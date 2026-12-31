@@ -9,7 +9,7 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_store::Store;
 
-use super::folder::name_of;
+use super::folder;
 use crate::{headless::args::RunArgs, out, sessions};
 
 /// Asks, and goes there. The session remembers where it went on, so this comes once. What can't be
@@ -30,18 +30,18 @@ pub fn settle(args: &RunArgs) {
         return;
     }
     if !there.is_dir() {
-        return out::note(&format!("{} is gone, so it works here.", name_of(&there)));
+        return out::note(&format!("{} is gone, so it works here.", folder::name(&there)));
     }
     if io::stdin().is_terminal()
         && !chooses_here(&title, &there, &here)
         && let Err(error) = std::env::set_current_dir(&there)
     {
-        out::error(&format!("{} can't be opened, so it works here: {error}", name_of(&there)));
+        out::error(&format!("{} can't be opened, so it works here: {error}", folder::name(&there)));
     }
 }
 
 fn chooses_here(title: &str, there: &Path, here: &Path) -> bool {
-    let (there, here) = (name_of(there), name_of(here));
+    let (there, here) = (folder::name(there), folder::name(here));
     out::note(&format!("“{title}” worked in {there}\n\n  1  Go on there\n  2  Go on here, in {here}\n"));
     loop {
         let mut answer = String::new();

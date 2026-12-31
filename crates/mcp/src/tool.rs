@@ -127,11 +127,11 @@ impl Work {
         };
         let answer = self.server.call(&self.def, input, &self.cancel, &progress).await;
         let result = answer.map_err(|error| failed(&self.server.entry.name, error))?;
-        let (content, is_error) = self.mcp.shelf.result(&self.id, result, self.def.result_limit);
+        let (content, is_error, display) = self.mcp.shelf.result(&self.id, result, self.def.result_limit);
         if is_error {
             return Err(ToolError::Failed(plain(&content)));
         }
-        Ok(ToolOutput { content, ..ToolOutput::default() })
+        Ok(ToolOutput { content, display, ..ToolOutput::default() })
     }
 }
 

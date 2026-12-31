@@ -53,15 +53,15 @@ impl ChosenKey {
     /// One or two sentences for `/status` and the start of a session.
     pub fn explain(&self) -> String {
         let why = match &self.source {
-            KeySource::CommandLine => "Using the key given with --api-key.".to_owned(),
-            KeySource::Variable => "Using the key in the BLINK_API_KEY variable.".to_owned(),
-            KeySource::Profile(name) => format!("Using the saved sign-in \"{name}\"."),
+            KeySource::CommandLine => "Using the key from --api-key".to_owned(),
+            KeySource::Variable => "Using the key from BLINK_API_KEY".to_owned(),
+            KeySource::Profile(name) => format!("Using the saved sign-in \"{name}\""),
         };
         match self.passed_over.as_slice() {
             [] => why,
             others => {
                 let names: Vec<String> = others.iter().map(ToString::to_string).collect();
-                format!("{why} It wins over {}, which has a different key.", names.join(" and "))
+                format!("{why}. It overrides the different key from {}.", names.join(" and "))
             }
         }
     }
@@ -70,11 +70,11 @@ impl ChosenKey {
 /// Why there is no key to use.
 #[derive(Debug, thiserror::Error)]
 pub enum NoKey {
-    #[error("You are not signed in. Run `blinkcode login`, or set BLINK_API_KEY.")]
+    #[error("You're not signed in. Run `blinkcode login` or set BLINK_API_KEY.")]
     SignedOut,
-    #[error("There is no saved sign-in named \"{name}\".{}", known_names(.known))]
+    #[error("No saved sign-in named \"{name}\".{}", known_names(.known))]
     UnknownProfile { name: String, known: Vec<String> },
-    #[error("The key from {source_name} can't be used. {problem}")]
+    #[error("{source_name}: {problem}")]
     Unusable { source_name: String, problem: PastedKeyProblem },
     #[error(transparent)]
     File(#[from] AccountError),
@@ -83,7 +83,7 @@ pub enum NoKey {
 fn known_names(names: &[String]) -> String {
     match names {
         [] => " Run `blinkcode login`.".into(),
-        names => format!(" There is: {}.", names.join(", ")),
+        names => format!(" Saved sign-ins: {}.", names.join(", ")),
     }
 }
 

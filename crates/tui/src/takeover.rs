@@ -8,9 +8,9 @@ use blinkcode_protocol::{Takeover, TakeoverText};
 use crate::{
     choices::{self, Choice},
     format,
-    style::{ACCENT, SOFT, TEXT, WARN},
+    look::frame,
+    style::{SOFT, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::VERBS,
 };
 
 /// The task is shown in full up to this many rows.
@@ -33,10 +33,7 @@ pub fn rows(offer: &Takeover, selected: usize, armed: bool, now: u64, width: usi
     out.append(&mut task);
     out.push(Line::default());
 
-    let mut fact = |name: &str, value: Line| {
-        let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
-        wrap(&value, width, &label, &Line::new(&" ".repeat(VERBS), SOFT), &mut out);
-    };
+    let mut fact = |name: &str, value: Line| frame::fact(name, SOFT, &value, width, &mut out);
     let files = format::plural(offer.files_changed as usize, "file changed", "files changed");
     let done = match offer.steps {
         Some((done, all)) => format!("{done} of {all} steps, {files}"),
@@ -49,7 +46,7 @@ pub fn rows(offer: &Takeover, selected: usize, armed: bool, now: u64, width: usi
     let price = offer.cost.map_or("price unknown".to_owned(), |cost| format::about(cost.usd));
     let mut reads = Line::new(&format!("{} tokens, {price}, to ", format::count(offer.tokens)), TEXT);
     reads.push(&text::exact(&offer.host), TEXT);
-    reads.push(" only after your yes", SOFT);
+    reads.push(" only after your approval", SOFT);
     fact("Reads", reads);
     if let Some(warning) = warning(offer) {
         fact("Careful", Line::new(&text::exact(&warning), WARN));
@@ -75,11 +72,11 @@ fn warning(offer: &Takeover) -> Option<String> {
     let agent = &offer.agent;
     match offer.still_open {
         Some(false) => None,
-        Some(true) => {
-            Some(format!("{agent} still has it open. Close it there first, or both change the same files"))
-        }
+        Some(true) => Some(format!(
+            "{agent} still has it open. Close it there first or both agents will edit the same files."
+        )),
         None => Some(format!(
-            "{agent} may still have it open, there is no telling. Close it there first, or both change the same files"
+            "{agent} may still have it open. Close it there first or both agents will edit the same files."
         )),
     }
 }
@@ -128,7 +125,7 @@ impl Shown {
             self.rows = (width, out);
         }
         let about = format!(
-            "What would be sent to {}, for {}: {} tokens. Nothing has been sent",
+            "What would be sent to {} for {} ({} tokens) · Nothing sent yet",
             self.text.host,
             self.text.model,
             format::count(self.text.tokens)
@@ -142,7 +139,7 @@ impl Shown {
         out.push(Line::default());
         let place = format!("{} to {} of {} lines", self.top + 1, last, self.rows.1.len());
         out.push(Line::new(
-            &text::shorten(&format!("{place}   ↑↓ page up, page down   esc goes back"), width),
+            &text::shorten(&format!("{place}   ↑↓ page up, page down   esc back"), width),
             SOFT,
         ));
         out
@@ -170,5 +167,3 @@ fn ago(ms: u64) -> String {
         _ => format::plural(minutes as usize / 1_440, "day ago", "days ago"),
     }
 }
-
-pub const MARK: (&str, crate::style::Style) = ("▍", ACCENT);

@@ -9,10 +9,11 @@ use tokio::task::spawn_blocking;
 
 use crate::{
     Limits, Spent,
+    asides::WITHIN,
     host::Shared,
     meter::{Meter, dollars},
     receipt::Standing,
-    schedule::{Ends, now},
+    schedule::{Ends, asks_how, now},
 };
 
 /// Both are shown before the first round, and the person can choose others.
@@ -63,6 +64,7 @@ impl Pursuit {
             rounds: 0,
             spent_usd: 0.0,
             budget_usd: ends.usd.unwrap_or(BUDGET_USD),
+            own_budget: ends.usd.is_some(),
             until: now() + ends.after.unwrap_or(LASTS) * 1_000,
         };
         Ok(Self { since, ..Self::new(goal) })
@@ -95,7 +97,11 @@ impl Pursuit {
                      more to do. `GOAL: reached` when a command has shown it and nothing changed since. `GOAL: \
                      impossible` when nobody could do it, with the reason above it. The goal gives you no rights you \
                      don't have, and what the person says meanwhile comes before it.";
-        let lead = if *rounds == 0 { first.to_owned() } else { format!("Round {} of the goal.", rounds + 1) };
+        let lead = if *rounds == 0 {
+            format!("{first} {WITHIN}")
+        } else {
+            format!("Round {} of the goal.", rounds + 1)
+        };
         let more = if more.is_empty() { String::new() } else { format!("\n{more}") };
         format!("{lead}\n<goal>\n{}\n</goal>{more}", text.replace("</goal", "<\\/goal"))
     }
@@ -164,8 +170,18 @@ pub(crate) fn wish(words: &str) -> &str {
     match words.to_lowercase().as_str() {
         "stop" | "clear" | "off" | "cancel" | "none" | "reset" | "pause" | "end" => "stop",
         "go on" | "go" | "resume" | "continue" => "go on",
+        _ if asks_how(words) => "help",
         _ => words,
     }
+}
+
+pub(crate) fn how() -> String {
+    format!(
+        "/goal for 2h max $3 npm test passes. The agent works round after round until a command shows that it is \
+         reached, so name that command. Without limits it ends after {}h or ${BUDGET_USD}. /goal stop stops it, \
+         /goal go on continues it.",
+        LASTS / 3600
+    )
 }
 
 /// Looks how files and checks stand, before and after a round. Only so can be told whether it got on.
@@ -224,6 +240,7 @@ mod tests {
     fn it_goes_on_until_a_command_shows_it() {
         let mut goal = Pursuit::read("for 2h max $3 all tests pass, also on Windows", 0).unwrap();
         assert_eq!((goal.goal.budget_usd, goal.goal.text.as_str()), (3.0, "all tests pass, also on Windows"));
+        assert!(goal.goal.own_budget && !Pursuit::read("all tests pass", 0).unwrap().goal.own_budget);
         assert!(goal.round("").contains("GOAL: impossible"));
         let done = TurnOutcome::Done;
         let next =

@@ -231,7 +231,7 @@ impl Surroundings for Around {
         };
         // The engine asks on a thread that may wait.
         let config = self.config();
-        let state = facts::repository(&self.cwd, &config.settings().attribution);
+        let state = facts::repository(&self.cwd, &config);
         if let Some(state) = tokio::runtime::Handle::current().block_on(state) {
             text.push_str("\n\n");
             text.push_str(&state);

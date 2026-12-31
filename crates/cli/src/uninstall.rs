@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_account::{Environment, Hosts, Profiles};
+use blinkcode_account::{Environment, Hosts, Profiles, SecretPlace};
 use blinkcode_config::Paths;
 use blinkcode_update::Installation;
 
@@ -31,7 +31,7 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 23] = [
+const DATA: [&str; 25] = [
     "sessions",
     "changes",
     "outputs",
@@ -44,7 +44,9 @@ const DATA: [&str; 23] = [
     "company-rules.json",
     "memory",
     "plugins",
+    "secrets",
     "locks",
+    "mcp",
     "trust.json",
     "takeovers.json",
     // Written by versions before 0.1.2.
@@ -65,16 +67,16 @@ const CACHE: [&str; 2] = ["sandbox", "locks"];
 
 #[derive(clap::Args)]
 pub struct Arguments {
-    /// Remove your settings too, with your own skills, agents and commands and saved provider keys
+    /// Also delete your settings, skills, agents, commands and saved provider keys
     #[arg(long)]
     settings: bool,
-    /// Remove your data too: sessions, undo history, notes and plugins
+    /// Also delete sessions, undo history, notes and plugins
     #[arg(long)]
     data: bool,
     /// Remove settings and data
     #[arg(long)]
     all: bool,
-    /// Only show what would go and what would stay
+    /// Preview what Blink Code would remove and keep
     #[arg(long)]
     dry_run: bool,
     /// Remove without asking
@@ -90,6 +92,7 @@ struct Plan {
     cache: Option<PathBuf>,
     paths: Paths,
     update: PathBuf,
+    secrets: SecretPlace,
 }
 
 pub fn run(arguments: Arguments) -> Exit {
@@ -124,6 +127,8 @@ fn uninstall(arguments: &Arguments) -> Result<Exit, Failure> {
     }
     // The program goes last: as long as something is left, it can be asked again.
     if data {
+        // First, because their names are in the folder.
+        forget_secrets(&plan.secrets)?;
         remove_all(&plan.data, &plan.paths.data)?;
         plan.cache.iter().for_each(|cache| remove_if_empty(cache));
     }
@@ -160,7 +165,8 @@ impl Plan {
         settings.dedup();
         let cache = cache_folder().filter(|cache| !cache.starts_with(&paths.data));
         data.extend(cache.iter().flat_map(|cache| there(cache, &CACHE)));
-        Ok(Self { installation, settings, data, cache, paths, update })
+        let secrets = SecretPlace::of_this_computer(&paths.data);
+        Ok(Self { installation, settings, data, cache, paths, update, secrets })
     }
 
     fn show(&self, settings: bool, data: bool) -> Result<(), Failure> {
@@ -196,6 +202,12 @@ impl Plan {
                 if chosen { &mut goes } else { &mut stays }.push(format!("{what}{more}:{list}"));
             }
         }
+        if !self.secrets.names().is_empty() {
+            let words =
+                "In the system keychain: sign-ins and keys of MCP servers, and secrets you gave the agent"
+                    .to_owned();
+            if data { &mut goes } else { &mut stays }.push(words);
+        }
         if let Ok(shared) = Profiles::of_this_person()
             && shared.path().exists()
         {
@@ -223,13 +235,31 @@ impl Plan {
     }
 }
 
+fn forget_secrets(secrets: &SecretPlace) -> Result<(), Failure> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let all = async {
+        for name in secrets.names() {
+            secrets.forget(&name).await?;
+        }
+        Ok(())
+    };
+    runtime.block_on(all).map_err(|reason: String| {
+        let words = format!(
+            "A sign-in or key is still in the system keychain: {reason}\nThe program and your data \
+             are still there: try again."
+        );
+        Failure::new(words, Exit::Failed)
+    })
+}
+
+/// What the sandbox keeps for all projects. There is none on Windows.
 #[cfg(unix)]
-fn cache_folder() -> Option<PathBuf> {
+pub fn cache_folder() -> Option<PathBuf> {
     Some(blinkcode_sandbox::cache_folder())
 }
 
 #[cfg(not(unix))]
-fn cache_folder() -> Option<PathBuf> {
+pub fn cache_folder() -> Option<PathBuf> {
     None
 }
 

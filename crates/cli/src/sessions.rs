@@ -236,8 +236,20 @@ pub fn find(store: &Store, text: &str, here: &Path) -> Result<SessionId, Failure
                 format!("More than one session fits “{text}”. Use its id:\n\n{}", fit.join("\n")),
             ))
         }
+        Err(StoreError::NoSuchSession(_) | StoreError::BadSessionId(_)) => {
+            Err((Exit::Usage, format!("No session is called “{text}”")))
+        }
         Err(error) => Err((Exit::Usage, error.to_string())),
     }
+}
+
+/// Before the screen opens: without this session it is of no use to anybody.
+pub fn look_for(text: &str, here: &Path) -> Result<(), String> {
+    let found = open().and_then(|(store, _)| find(&store, text, here));
+    found.map(drop).map_err(|(_, why)| match why.contains('\n') {
+        true => why,
+        false => format!("{why}. Run `blinkcode` to start a new session."),
+    })
 }
 
 /// Never over a file that exists.
@@ -260,15 +272,19 @@ pub fn fulfil(wish: &SessionWish, session: Option<&str>, here: &Path) -> Result<
     };
     match wish {
         SessionWish::Open(text) => {
-            let id = find(&store, text, here).map_err(words)?;
+            let id = find(&store, text, here).map_err(words).map_err(|why| match why.contains('\n') {
+                true => why,
+                false => format!("{why}. /resume and a space lists them"),
+            })?;
             if session == Some(id.to_string().as_str()) {
                 return Err("That is this session".into());
             }
             Ok(SessionReply::Go(id.to_string()))
         }
         SessionWish::Fork => {
-            let new = NewSession { cwd: here.to_owned(), id: None, title: None };
-            let copy = store.fork(&current()?, ForkPoint::End, new).map_err(|error| error.to_string())?;
+            let id = current()?;
+            let new = NewSession { cwd: here.to_owned(), id: None, title: store.name_of_copy(&id).ok() };
+            let copy = store.fork(&id, ForkPoint::End, new).map_err(|error| error.to_string())?;
             Ok(SessionReply::Go(copy.id().to_string()))
         }
         SessionWish::Rename(name) => {

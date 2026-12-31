@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use blinkcode_protocol::{EventBody, Role, Usage};
+use blinkcode_protocol::{EventBody, Goal, Role, Schedule, Usage};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::{
@@ -36,6 +36,8 @@ pub struct SessionSummary {
     pub usd: f64,
     pub usage: Usage,
     pub events: u64,
+    /// How often the person wrote to the model.
+    pub prompts: u64,
     /// Milliseconds since 1970.
     pub created_at: u64,
     pub used_at: u64,
@@ -48,8 +50,8 @@ pub struct SessionSummary {
     pub damaged: bool,
 }
 
-/// Sessions without any prompt or name are left out: somebody opened the program and closed
-/// it again.
+/// Sessions without any prompt, command of the person or name are left out: somebody opened the program and
+/// closed it again.
 #[derive(Debug, Clone, Default)]
 pub struct ListQuery {
     /// `None` lists every project.
@@ -110,8 +112,12 @@ pub enum IndexState {
     Unavailable,
 }
 
-/// Another version uses another file, so two versions can run side by side.
-const NAME: &str = "index-v1";
+/// Another version uses another file, so two versions can run side by side. The number goes up when a
+/// session is read in another way, so that all of them are read once more.
+const NAME: &str = "index-v2";
+/// The same of earlier versions. They hold what was said in sessions.
+const EARLIER: [&str; 1] = ["index-v1"];
+const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PAGE: usize = 50;
 /// More of one message than this is not searched.
 const MOST_TEXT: usize = 32 * 1024;
@@ -156,7 +162,7 @@ pub(crate) struct Index {
 /// What was read from one session file.
 struct Read {
     summary: SessionSummary,
-    prompts: usize,
+    /// Or the first command with `!` in front, as long as there is no prompt.
     first_prompt: String,
     /// Bytes of the file that are in it.
     covered: u64,
@@ -172,7 +178,6 @@ struct Known {
     covered: u64,
     meta: i64,
     summary: SessionSummary,
-    prompts: usize,
     first_prompt: String,
 }
 
@@ -306,7 +311,7 @@ impl Index {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The file in use: `index-v1.sqlite`, or the last `index-v1.<n>.sqlite` after damage.
+    /// The file in use: `index-v2.sqlite`, or the last `index-v2.<n>.sqlite` after damage.
     fn file(&self) -> PathBuf {
         let last = (1..).take_while(|n| self.numbered(*n).exists()).last();
         last.map_or_else(|| self.dir.join(format!("{NAME}.sqlite")), |n| self.numbered(n))
@@ -403,7 +408,27 @@ impl Index {
         })
     }
 
+    /// Those of earlier versions go when nobody has used them for `unused`. Until then a window of such a
+    /// version may still be open. It makes its own again when it misses it.
+    fn drop_earlier(&self, unused: Duration) {
+        let is_earlier = |path: &PathBuf| {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            EARLIER.iter().any(|earlier| name.strip_prefix(earlier).is_some_and(|rest| rest.starts_with('.')))
+        };
+        let entries = fs::read_dir(&self.dir).into_iter().flatten().flatten().map(|entry| entry.path());
+        let all: Vec<PathBuf> = entries.filter(is_earlier).collect();
+        let is_unused = |path: &PathBuf| {
+            let time = fs::metadata(path).and_then(|meta| meta.modified());
+            time.is_ok_and(|time| time.elapsed().is_ok_and(|since| since >= unused))
+        };
+        if all.iter().all(is_unused) {
+            all.iter().for_each(|path| drop(fs::remove_file(path)));
+        }
+    }
+
     pub fn remove(&self, id: &SessionId) -> Result<()> {
+        // It must not live on in one of them.
+        self.drop_earlier(Duration::ZERO);
         self.with(|db| {
             let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             drop_session(&transaction, id.as_str())?;
@@ -455,7 +480,9 @@ impl Index {
             }
             transaction.execute("INSERT OR REPLACE INTO facts VALUES ('complete', 1)", [])?;
             transaction.commit()
-        })
+        })?;
+        self.drop_earlier(A_DAY);
+        Ok(())
     }
 
     fn read_all(&self, all: &[(Paths, u64, SystemTime)], known: &HashMap<String, Known>) -> Result<()> {
@@ -500,7 +527,7 @@ impl Index {
             return Ok(self.list_files(query, limit));
         }
         let listed = self.with(|db| {
-            let mut wanted = vec!["(prompts > 0 OR named = 1)".to_owned()];
+            let mut wanted = vec!["(first_prompt != '' OR prompts > 0 OR named = 1)".to_owned()];
             let mut with: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
             let mut add = |condition: &str, value: Box<dyn rusqlite::ToSql>| {
                 with.push(value);
@@ -565,7 +592,7 @@ impl Index {
             };
             let summary = read.summary;
             let title = summary.title.to_lowercase();
-            let wanted = (read.prompts > 0 || summary.named)
+            let wanted = (!read.first_prompt.is_empty() || summary.prompts > 0 || summary.named)
                 && summary.deleted_at.is_some() == query.deleted
                 && (query.deleted || summary.archived == query.archived)
                 && query.tag.as_ref().is_none_or(|tag| summary.tags.contains(tag))
@@ -682,7 +709,7 @@ fn session_files(sessions: &Path, project: Option<&ProjectId>) -> Vec<(Paths, u6
             let id =
                 name.to_str().and_then(|name| name.strip_suffix(".jsonl")).and_then(|id| id.parse().ok());
             let Some(id) = id else { continue };
-            let Some(meta) = entry.metadata().ok().filter(fs::Metadata::is_file) else { continue };
+            let Some(meta) = fsio::metadata_now(&entry).ok().filter(fs::Metadata::is_file) else { continue };
             let time = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             all.push((Paths::new(dir.clone(), id), meta.len(), time));
         }
@@ -723,7 +750,6 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
         summary.deleted_at = changed.deleted_at;
         return Some(Read {
             summary,
-            prompts: 0,
             first_prompt: String::new(),
             covered: len,
             meta: names,
@@ -745,13 +771,15 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
         },
         |k| k.summary.clone(),
     );
-    let mut prompts = known.map_or(0, |k| k.prompts);
     let mut first_prompt = known.map_or(String::new(), |k| k.first_prompt.clone());
     let mut texts = Vec::new();
     let from = known.map_or(0, |k| reader.first_after(k.covered));
     for at in from..reader.len() {
         let kind = reader.kind(at)?;
-        if !matches!(kind, EventKind::Prompt | EventKind::Message | EventKind::Usage | EventKind::State) {
+        if !matches!(
+            kind,
+            EventKind::Prompt | EventKind::Message | EventKind::Usage | EventKind::State | EventKind::Goal
+        ) {
             continue;
         }
         // Subagents cost money, but what they say is not what the person looks for.
@@ -777,14 +805,33 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
                     message.plain_text()
                 };
                 if kind == EventKind::Prompt {
-                    prompts += 1;
-                    if first_prompt.is_empty() {
+                    summary.prompts += 1;
+                    if summary.prompts == 1 || first_prompt.is_empty() {
                         first_prompt = meta::one_line(&text);
                     }
                 }
                 if !text.trim().is_empty() {
                     texts.push((record.seq, text));
                 }
+            }
+            // The person's words too, though no message holds them: a session with nothing else is one to
+            // go on with.
+            Some(
+                EventBody::Goal { goal: Goal { text, rounds: 0, .. }, .. }
+                | EventBody::Scheduled { schedule: Schedule { prompt: text, rounds: 0, .. } },
+            ) => {
+                summary.prompts += 1;
+                if summary.prompts == 1 || first_prompt.is_empty() {
+                    first_prompt = meta::one_line(text);
+                }
+                texts.push((record.seq, text.clone()));
+            }
+            // Work of the person's own is worth coming back to as well.
+            Some(EventBody::OwnStarted { command, .. }) => {
+                if first_prompt.is_empty() {
+                    first_prompt = meta::one_line(&format!("! {command}"));
+                }
+                texts.push((record.seq, command.clone()));
             }
             Some(EventBody::UsageUpdated { usage, cost, .. }) if record.seq > header.copied() => {
                 summary.usage += *usage;
@@ -807,7 +854,7 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
         (changed.tags, changed.archived, changed.deleted_at);
     // Half a line at the end is read next time, when it is whole.
     let covered = reader.end().0;
-    Some(Read { summary, prompts, first_prompt, covered, meta: names, texts, more: known.is_some() })
+    Some(Read { summary, first_prompt, covered, meta: names, texts, more: known.is_some() })
 }
 
 /// `codex 1798639500000 <id>`: what the index keeps about an import. The first word is shown.
@@ -833,6 +880,7 @@ impl SessionSummary {
             usd: 0.0,
             usage: Usage::default(),
             events: 0,
+            prompts: 0,
             created_at: 0,
             used_at: 0,
             archived: false,
@@ -870,6 +918,7 @@ fn known_of(row: &Row) -> rusqlite::Result<Known> {
             reasoning: number("reasoning")?,
         },
         events: number("events")?,
+        prompts: number("prompts")?,
         created_at: number("created")?,
         used_at: number("used")?,
         archived: row.get("archived")?,
@@ -880,7 +929,6 @@ fn known_of(row: &Row) -> rusqlite::Result<Known> {
     };
     Ok(Known {
         summary,
-        prompts: number("prompts")? as usize,
         first_prompt: row.get("first_prompt")?,
         covered: number("covered")?,
         meta: row.get("meta")?,
@@ -920,7 +968,7 @@ fn put(db: &Connection, read: &Read) -> rusqlite::Result<()> {
         one.usage.output as i64,
         one.usage.reasoning as i64,
         one.events as i64,
-        read.prompts as i64,
+        one.prompts as i64,
         one.created_at as i64,
         one.used_at as i64,
         one.archived,

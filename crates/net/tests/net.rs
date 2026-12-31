@@ -46,7 +46,7 @@ async fn this_machine_and_excepted_hosts_are_reached_directly() {
     let excepted =
         Net::new(Settings { no_proxy: Some(".corp.invalid".into()), ..proxied("http://127.0.0.1:9") });
     let error = get(&excepted, "http://api.corp.invalid/").await.unwrap_err();
-    assert!(error.message.contains("api.corp.invalid can't be found"), "{error}");
+    assert!(error.message.contains("Couldn't find api.corp.invalid"), "{error}");
 }
 
 /// MODEL-070, MODEL-071
@@ -60,13 +60,13 @@ async fn a_broken_proxy_is_named_without_its_password() {
 /// MODEL-062, MODEL-063
 #[tokio::test]
 async fn a_dead_or_wrong_address_is_named() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}/v1", listener.local_addr().unwrap());
-    drop(listener);
+    // Nobody is at port 9. One that was just closed can be given to the caller itself, who then reads its own
+    // request as the answer.
+    let address = "http://127.0.0.1:9/v1";
     let net = Net::new(Settings::default());
-    let error = get(&net, &address).await.unwrap_err();
-    assert_eq!(error.kind, FailureKind::Unreachable);
-    assert!(error.message.contains(&address), "{error}");
+    let error = get(&net, address).await.unwrap_err();
+    assert_eq!(error.kind, FailureKind::NotRunning);
+    assert!(error.message.contains(address), "{error}");
 
     for wrong in ["", "example.com/v1", "ftp://example.com"] {
         assert_eq!(get(&net, wrong).await.unwrap_err().kind, FailureKind::Settings, "{wrong}");
@@ -101,7 +101,7 @@ async fn a_certificate_file_that_is_missing_or_empty_is_named() {
     assert!(missing.message.contains("roots.pem"), "{missing}");
     std::fs::write(&file, "not a certificate").unwrap();
     let empty = get(&net(&file), "https://model.invalid/").await.unwrap_err();
-    assert!(empty.message.contains("holds no certificate"), "{empty}");
+    assert!(empty.message.contains("Couldn't read a certificate"), "{empty}");
 }
 
 /// A TLS server with a certificate from an authority nobody knows. Returns its address and
@@ -203,7 +203,7 @@ async fn a_proxy_that_refuses_is_named_as_the_cause() {
     let proxy = FakeModel::start([refusal]).await.unwrap();
     let refused = get(&Net::new(proxied(proxy.url())), "https://model.invalid/").await.unwrap_err();
     assert_eq!(refused.kind, FailureKind::Proxy, "{refused}");
-    assert!(refused.message.contains("Only the Basic method is supported"), "{refused}");
+    assert!(refused.message.contains("Basic authentication, the only method supported"), "{refused}");
 }
 
 #[tokio::test]
@@ -213,5 +213,5 @@ async fn a_server_that_says_nothing_can_be_asked_again() {
     let net = Net::new(Settings::default());
     let request = net.client(&url).await.unwrap().get(&url).timeout(std::time::Duration::from_millis(50));
     let silent = net.explain(&url, &request.send().await.unwrap_err());
-    assert!(silent.message.contains("took too long") && silent.may_retry(), "{silent}");
+    assert!(silent.message.contains("didn't respond in time") && silent.may_retry(), "{silent}");
 }

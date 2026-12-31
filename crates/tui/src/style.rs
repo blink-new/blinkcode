@@ -7,6 +7,8 @@ pub enum Ink {
     Text,
     /// Second to the text beside it, and still easy to read.
     Soft,
+    /// What was said before a question, while that is open.
+    Past,
     /// Lines and marks that carry no words.
     Faint,
     /// The one accent: what is alive, and where the keyboard is.
@@ -14,6 +16,12 @@ pub enum Ink {
     Good,
     Bad,
     Warn,
+    /// The one mode that asks nothing: seen at once, and no alarm.
+    Rose,
+    /// The blue of Blink itself, for large letters. As text it is [`Ink::Accent`].
+    Brand,
+    /// Whatever can be read on a badge.
+    Tag,
     Keyword,
     Str,
     Number,
@@ -31,8 +39,33 @@ pub enum Paper {
     Panel,
     Added,
     AddedWord,
+    /// Behind the row that says what was proved.
+    Passed,
     Removed,
     RemovedWord,
+    /// Where the person writes, and what they have said.
+    Field,
+    /// The row that Enter takes.
+    Chosen,
+    /// A command that can do harm.
+    Careful,
+    /// The logo of Blink.
+    Logo,
+    /// A cell of its large name: where it lies between the first color and the last, how far it is lit, and
+    /// how much of the gleam is on it.
+    Name {
+        at: u8,
+        lit: u8,
+        hot: u8,
+    },
+    /// Its letter in one row, quieter than what happens below it.
+    Icon,
+    /// Badges: Blink itself, who has spoken, that something was proved, that somebody is asked, and that it went wrong.
+    Brand,
+    Slate,
+    Proved,
+    Asks,
+    Failed,
     Selected,
     Match,
     CurrentMatch,
@@ -77,5 +110,4 @@ pub const ACCENT: Style = Style::ink(Ink::Accent);
 pub const GOOD: Style = Style::ink(Ink::Good);
 pub const BAD: Style = Style::ink(Ink::Bad);
 pub const WARN: Style = Style::ink(Ink::Warn);
-/// What the person runs themselves.
-pub const OWN: Style = Style::ink(Ink::Keyword);
+pub const ROSE: Style = Style::ink(Ink::Rose);

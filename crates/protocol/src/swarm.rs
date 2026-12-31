@@ -552,7 +552,7 @@ mod tests {
     }
 
     fn cost(agent: &str, usd: f64) -> Event {
-        let cost = Some(Cost { usd, reported: true });
+        let cost = Some(Cost::reported(usd));
         event(
             Some(agent),
             EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 },

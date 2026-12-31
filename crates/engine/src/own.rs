@@ -9,11 +9,13 @@ use blinkcode_protocol::{
     EventBody, OwnCommand, OwnEnd, Question, Todo, ToolCall, ToolContent, ToolSpec, message::OWN_COMMAND,
 };
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, task::spawn_blocking};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    calls::Ready,
+    Does,
+    calls::{Ready, masked},
+    checks::only_tells_git,
     host::{AgentHost, Input},
 };
 
@@ -40,29 +42,61 @@ impl AgentHost {
         let started = Instant::now();
         let began = self.shared.evidence.now();
         let held = self.shared.switches.hold(None, &id, CancellationToken::new());
+        // Nobody watches what the person does with their files, so what isn't known to be harmless counts as a
+        // change. For Git, which they call most, it is worth a look.
+        let only_tells_git = only_tells_git(&command);
+        let before = if only_tells_git { self.state_of_files().await } else { None };
+        let files = &self.shared.parts.files;
+        let may_write = self.shared.parts.permissions.does(&command, &self.place.cwd) != Does::OnlyReads;
+        if may_write {
+            files.person_begins();
+        }
         let outcome = self.drive_own(&id, &command, &held.stop).await;
         let was_stopped = held.stop.is_cancelled();
         drop(held);
-        let (output, exit_code, goes_on) = match outcome {
+        let (output, display, exit_code, goes_on) = match outcome {
             Ok(output) => {
                 let goes_on = output.exit_code.is_none();
-                (text_of(output.content), output.exit_code, goes_on)
+                (text_of(output.content), output.display, output.exit_code, goes_on)
             }
-            Err(ToolError::Failed(text) | ToolError::Interrupted(text)) => (text, None, false),
+            Err(ToolError::Stopped(output)) => (text_of(output.content), output.display, None, false),
+            Err(ToolError::Failed(text) | ToolError::Interrupted(text)) => (text, None, None, false),
         };
+        let display = display.map(|display| masked(display, &self.shared.masker));
+        if may_write {
+            files.person_ends(goes_on);
+        }
         let output = self.shared.masker.mask(&output).into_owned();
         let how = match (was_stopped, goes_on) {
             (true, _) => OwnEnd::Stopped,
             (false, true) => OwnEnd::InBackground,
             (false, false) => OwnEnd::Ended,
         };
-        if let Some(code) = exit_code {
+        let changes =
+            may_write && (!only_tells_git || before.is_none() || self.state_of_files().await != before);
+        match exit_code {
             // Tests the person ran prove as much as those of the model.
-            self.shared.evidence.ran(&command, code, &output, began, false);
+            Some(code) => {
+                self.shared.evidence.ran(&command, code, &output, began, changes, started.elapsed());
+            }
+            None if changes => self.shared.evidence.changed(),
+            None => {}
         }
         self.deliver(Input::Own(told(&self.shared.masker.mask(&command), &output)));
         let duration_ms = started.elapsed().as_millis() as u64;
-        self.emit(EventBody::OwnFinished { id, how, exit_code, output, duration_ms });
+        self.emit(EventBody::OwnFinished { id, how, exit_code, output, duration_ms, display });
+    }
+
+    async fn state_of_files(&self) -> Option<u64> {
+        let files = Arc::clone(&self.shared.parts.files);
+        spawn_blocking(move || files.state()).await.ok().flatten()
+    }
+
+    /// The program that ran these is gone, and no prompt has taken them along.
+    pub(crate) fn tell_own(&self, commands: &[(String, String)]) {
+        for (command, output) in commands {
+            self.deliver(Input::Own(told(&self.shared.masker.mask(command), output)));
+        }
     }
 
     async fn drive_own(

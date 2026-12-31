@@ -5,9 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_config::{Config, Edit, Level, Options, Paths};
+use blinkcode_config::{Config, Edit, Level, Notify, Options, Paths};
 use blinkcode_protocol::PermissionMode;
-use blinkcode_tui::{Look, ThemeFile, View};
+use blinkcode_tui::{Attention, Look, ThemeFile, View};
 
 /// The modes that the company or the settings don't allow, so that nobody is offered one.
 pub fn forbidden_modes(config: &Config) -> Vec<PermissionMode> {
@@ -25,12 +25,21 @@ pub fn of(config: &Config) -> Look {
         theme_file: screen.theme.as_ref().and_then(|name| theme_file(config, name)),
         still: screen.reduced_motion == Some(true),
         copies_by_key: screen.copy_on_select == Some(false),
+        leaves_title: screen.terminal_title == Some(false),
+        attention: match screen.notify.unwrap_or_default() {
+            Notify::Auto => Attention::Auto,
+            Notify::Bell => Attention::Bell,
+            Notify::Desktop => Attention::Desktop,
+            Notify::Off => Attention::Off,
+        },
+        cost: screen.cost == Some(true),
         text_width: screen.prose_width.and_then(|width| usize::try_from(width).ok()),
         view: match screen.view {
             Some(blinkcode_config::View::Verbose) => View::Verbose,
             Some(blinkcode_config::View::Focus) => View::Focus,
             Some(blinkcode_config::View::Normal) | None => View::Normal,
         },
+        steps: false,
     }
 }
 
@@ -87,6 +96,11 @@ pub fn themes(config: &Config) -> Vec<ThemeFile> {
 /// The person leaves the mouse to the terminal.
 pub fn is_without_mouse(config: &Config) -> bool {
     config.settings().screen.mouse == Some(false)
+}
+
+/// The person hears the screen.
+pub fn is_plain(config: &Config) -> bool {
+    config.settings().screen.screen_reader == Some(true)
 }
 
 /// The person wants the terminal's own scrollback.

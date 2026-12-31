@@ -9,19 +9,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_protocol::{Event, EventBody};
+use blinkcode_protocol::{Event, EventBody, report::FileCount};
 
-use super::clipboard::Copied;
+use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
+    all_output::AllOutput,
     app::{Look, PullRequest},
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand, SessionReply},
+    connect::Page,
     history::Earlier,
+    hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
-    servers::Server,
+    servers::{MoreServers, Server},
+    settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
+    usage::News,
 };
 
 /// Of what a running command prints, only the end is shown; its result has the whole.
@@ -37,6 +42,15 @@ pub enum Message {
     Written,
     /// There is no terminal any more.
     Gone,
+    /// Who is paid for the model, or `None` when nobody is signed in.
+    Payer(Option<String>),
+    /// What the empty prompt can suggest.
+    Idea(String),
+    News(String),
+    /// A page over the conversation: its title, and its words in Markdown.
+    Show(String, String),
+    /// The next one before the first session, with its number.
+    Page(u64, Box<Page>),
     /// Files for the list that asked. Later answers to the same question aren't the first.
     Found {
         asked: u64,
@@ -62,28 +76,49 @@ pub enum Message {
     StatusLine(String),
     Commands(Vec<CustomCommand>),
     Servers(Vec<Server>),
+    MoreServers(MoreServers),
+    /// What came of an order about servers.
+    ServersSaid(Result<String, String>),
     /// Text from the clipboard, as if the terminal had pasted it.
     Pasted(String),
     /// The person's own keys, and what to say about it.
     Shortcuts(String, Option<String>),
     Changes {
         since: Since,
-        found: Result<String, String>,
+        found: Result<Option<String>, String>,
     },
     /// The change that a question asks about.
     Preview {
         request_id: String,
         path: String,
         change: String,
+        is_new: bool,
     },
     Status(Vec<(String, String)>),
-    Hooks(Vec<(String, String)>),
+    /// For the page of a call.
+    Output {
+        call: String,
+        read: Result<AllOutput, String>,
+    },
+    /// For the page of `/usage`.
+    Usage(News),
+    Hooks(Vec<HookRow>),
+    Settings(Kept),
+    Configured(Result<Configured, String>),
+    /// The kinds of agents, those of the person and ours.
+    Kinds([Vec<(String, String)>; 2]),
     /// What the project would run, and may not yet.
     Held(HeldBack),
+    /// Do walls hold the commands of the agent?
+    Sandbox(bool),
+    /// So many notes about the set-up of the person wait in `/doctor`.
+    SetUp(usize),
+    /// What other programs have for the person, and the command that shows it.
+    Elsewhere(String, &'static str),
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
-    WithoutSandbox,
     PullRequest(Option<PullRequest>),
+    InFolder(Option<FileCount>),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
     /// The same, found before anybody asked.
@@ -166,6 +201,21 @@ impl Inbox {
         self.0.changed.notify_one();
     }
 
+    /// Who is paid for the model, such as `Blink Max` or `OpenRouter`. `None` when nobody is signed in.
+    pub fn payer(&self, payer: Option<String>) {
+        self.system(Message::Payer(payer));
+    }
+
+    /// What came with the version that runs for the first time, in a few words.
+    pub fn news(&self, news: String) {
+        self.system(Message::News(news));
+    }
+
+    /// Open a page over the conversation, with words in Markdown.
+    pub fn show(&self, title: &str, markdown: String) {
+        self.system(Message::Show(title.to_owned(), markdown));
+    }
+
     /// The settings have been read.
     pub fn look(&self, look: Look) {
         self.system(Message::Look(look));
@@ -183,8 +233,8 @@ impl Inbox {
 
     /// The change that the question `request_id` asks about, as a unified diff. Best sent before
     /// the question itself.
-    pub fn preview(&self, request_id: String, path: String, change: String) {
-        self.system(Message::Preview { request_id, path, change });
+    pub fn preview(&self, request_id: String, path: String, change: String, is_new: bool) {
+        self.system(Message::Preview { request_id, path, change, is_new });
     }
 
     /// The person's own commands and skills, for the list after `/`.
@@ -207,14 +257,30 @@ impl Inbox {
         self.system(Message::PullRequest(pull));
     }
 
+    /// What isn't committed in the folder, or that Git can't tell. Send it again after each look, also
+    /// when it is the same.
+    pub fn in_folder(&self, files: Option<FileCount>) {
+        self.system(Message::InFolder(files));
+    }
+
+    /// Whether commands run inside a sandbox in this session.
+    pub fn sandbox(&self, holds: bool) {
+        self.system(Message::Sandbox(holds));
+    }
+
+    /// How many notes about the set-up of the person `/doctor` has, for the start page.
+    pub fn set_up(&self, notes: usize) {
+        self.system(Message::SetUp(notes));
+    }
+
+    /// The very first start says this in the place of that number.
+    pub fn others_have(&self, what: String, place: &'static str) {
+        self.system(Message::Elsewhere(what, place));
+    }
+
     /// Nothing will answer in this session, and this is why and what helps.
     pub fn trouble(&self, help: Help) {
         self.system(Message::Trouble(help));
-    }
-
-    /// Commands run without walls in this session.
-    pub fn without_sandbox(&self) {
-        self.system(Message::WithoutSandbox);
     }
 
     pub fn lines(&self, together: Vec<String>) {
@@ -277,21 +343,28 @@ impl Inbox {
         batch.events = events;
     }
 
-    /// Wait until the terminal has answered its last question, throwing away what comes before.
-    pub(super) fn wait_for_last_answer(&self, most: Duration) {
+    /// Wait until the terminal has answered its last question. Gives what came before that. Events and
+    /// signals stay for whoever comes back.
+    pub(super) fn wait_for_last_answer(&self, most: Duration) -> Vec<u8> {
         let deadline = Instant::now() + most;
         let mut seen = Vec::new();
+        let mut batch = self.lock();
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            let batch = self.take(Some(left), false);
-            seen.extend(batch.bytes.concat());
-            let is_answer = |part: &[u8]| {
-                part.starts_with(b"\x1b[?")
-                    && part[3..].iter().find(|byte| byte.is_ascii_alphabetic()) == Some(&b'c')
-            };
-            if (0..seen.len()).any(|at| is_answer(&seen[at..])) {
-                return;
+            if batch.bytes.is_empty() {
+                batch = self.0.changed.wait_timeout(batch, left).unwrap_or_else(PoisonError::into_inner).0;
+            }
+            seen.extend(std::mem::take(&mut batch.bytes).concat());
+            if let Some(at) = seen.windows(LAST_ANSWER.len()).position(|part| part == LAST_ANSWER) {
+                seen.drain(at..at + LAST_ANSWER.len());
+                break;
             }
         }
+        seen
+    }
+
+    /// What was typed and nobody has read.
+    pub(super) fn take_bytes(&self) -> Vec<u8> {
+        std::mem::take(&mut self.lock().bytes).concat()
     }
 
     fn lock(&self) -> MutexGuard<'_, Batch> {

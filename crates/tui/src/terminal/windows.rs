@@ -57,6 +57,8 @@ static IN_HAND: Mutex<()> = Mutex::new(());
 
 pub struct System {
     kind: Kind,
+    /// Who had the keys before.
+    before: Option<Inbox>,
 }
 
 fn now() -> MutexGuard<'static, Option<Inbox>> {
@@ -89,9 +91,10 @@ impl System {
         // SAFETY: a call without pointers.
         let code_page = unsafe { GetConsoleOutputCP() };
         BEFORE.get_or_init(|| Before { input: input_mode, output: output_mode, code_page });
-        *now() = Some(inbox.clone());
-        let system = Self { kind };
-        system.enter()?;
+        let before = now().replace(inbox.clone());
+        // From here on it is given back when this is dropped, also by an error on the way.
+        let system = Self { kind, before };
+        system.enter().inspect_err(|_| set_before())?;
         // SAFETY: the handler has the right type and lives as long as the program.
         unsafe { check(SetConsoleCtrlHandler(Some(on_close), 1))? };
         // The one before left it paused.
@@ -130,18 +133,33 @@ impl System {
         write_all(&self.kind.enter())
     }
 
-    pub fn close(&self, inbox: &Inbox) {
+    /// As in `unix.rs`.
+    pub fn close(&self, inbox: &Inbox, goes_on: bool) -> Vec<u8> {
         if !ACTIVE.swap(false, Ordering::SeqCst) {
-            return;
+            return Vec::new();
         }
         // Nothing can be done about a terminal that is gone.
         let _ = write_all(self.kind.leave());
         let _ = write_all(modes::LAST_QUESTION);
-        inbox.wait_for_last_answer(Duration::from_millis(50));
+        let mut typed = inbox.wait_for_last_answer(Duration::from_millis(50));
         self.pause();
-        // SAFETY: a call without pointers.
-        unsafe { FlushConsoleInputBuffer(handle(STD_INPUT_HANDLE)) };
+        typed.extend(inbox.take_bytes());
+        if !goes_on {
+            // SAFETY: a call without pointers.
+            unsafe { FlushConsoleInputBuffer(handle(STD_INPUT_HANDLE)) };
+        }
         set_before();
+        typed
+    }
+
+    /// After [`Self::close`]: the keys go to whoever had them before. With nobody there, Ctrl+C ends the
+    /// program again.
+    pub fn hand_back(mut self) {
+        if self.before.is_none() {
+            // SAFETY: the same handler as in `open`.
+            unsafe { SetConsoleCtrlHandler(Some(on_close), 0) };
+        }
+        *now() = self.before.take();
     }
 
     pub fn pause(&self) {
@@ -156,8 +174,14 @@ impl System {
         Ok(())
     }
 
+    /// Give the console to another program until [`Self::resume`].
+    pub fn lend(&self, _: &Inbox) {
+        self.pause();
+        restore();
+    }
+
     /// Windows has no job control.
-    pub fn suspend(&self) -> io::Result<bool> {
+    pub fn suspend(&self, _: &Inbox) -> io::Result<bool> {
         Ok(false)
     }
 
@@ -174,6 +198,13 @@ impl System {
             })
         };
         super::or_default_size(size)
+    }
+}
+
+/// As in `unix.rs`.
+impl Drop for System {
+    fn drop(&mut self) {
+        restore();
     }
 }
 

@@ -3,21 +3,30 @@
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal, Read},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 
-use blinkcode_account::{Environment, ProviderKeyError, ProviderKeys, usual_variable};
-use blinkcode_config::Paths;
+use blinkcode_account::{Environment, ProviderKeyError, ProviderKeySource, ProviderKeys, usual_variable};
+use blinkcode_config::{Config, Edit, Level, Paths};
+use blinkcode_models::{Endpoint, Key};
 use blinkcode_protocol::Secret;
+use serde_json::json;
+use url::Url;
 
 use crate::{
     account::{Failure, Here},
     exit::Exit,
-    out,
+    first, out,
+    provider_check::{models_with, to_begin},
     secret_field::{Input, SecretField},
+    session::{complaint, other_provider},
 };
 
-pub const NOT_A_KEY: &str = "A key is one word without spaces. Copy it again.";
+pub const NOT_A_KEY: &str = "Keys can't contain spaces. Copy the key again.";
+
+/// What to do with the key of a provider that we have never heard of.
+pub const ANOTHER: &str = "For another provider, set its name and `baseUrl` under `providers` in your settings \
+     first. Then: blinkcode login NAME";
 
 /// The name of the file for people without a keychain.
 pub const FILE: &str = "provider-keys.json";
@@ -27,7 +36,7 @@ pub const FILE: &str = "provider-keys.json";
 pub fn saved(environment: &Environment, paths: &Paths) -> (ProviderKeys, Option<String>) {
     let keys = ProviderKeys::new(environment.clone(), paths.data.join(FILE));
     let trouble = keys.take_over(&paths.config.join(FILE)).err();
-    (keys, trouble.map(|error| format!("Saved keys could not be moved to {}: {error}", paths.data.display())))
+    (keys, trouble.map(|error| format!("Couldn't move saved keys to {}: {error}", paths.data.display())))
 }
 
 /// Keys that were pasted where no keychain keeps them. They are gone with the program.
@@ -51,21 +60,118 @@ fn keys(here: &Here) -> ProviderKeys {
     keys
 }
 
+/// What a model of another provider is asked with.
+pub struct Found {
+    /// `None` where none is needed.
+    pub key: Option<Secret>,
+    /// `OPENAI_API_KEY`, `keychain`, `file` and so on.
+    pub source: String,
+    /// Something to say once, such as that the keychain did not answer.
+    pub note: Option<String>,
+}
+
+impl Found {
+    fn new(key: Secret, source: impl Into<String>) -> Self {
+        Self { key: Some(key), source: source.into(), note: None }
+    }
+
+    /// Behind the name of the key, in the middle of a sentence.
+    pub fn place(&self) -> String {
+        match &*self.source {
+            "keychain" => "saved in the system keychain".into(),
+            "file" => "saved in a file only you can read".into(),
+            variable => format!("from {variable}"),
+        }
+    }
+}
+
+/// The key for a provider: a variable, else what was pasted or saved.
+pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint) -> Result<Found, Failure> {
+    let none_needed = || Ok(Found { key: None, source: "none needed".into(), note: None });
+    let variables = match &endpoint.key {
+        Key::Env(variables) => variables.as_slice(),
+        // An address of the person's own: it may want a key, and then they have saved one.
+        Key::None if Endpoint::preset(&endpoint.id).is_none() => &[],
+        _ => return none_needed(),
+    };
+    for name in variables {
+        if let Some(key) = environment.get(name) {
+            return Ok(Found::new(Secret::new(key), name));
+        }
+    }
+    if let Some(key) = of_this_run(&endpoint.id) {
+        return Ok(Found::new(key, "what you pasted"));
+    }
+    let home = endpoint.base_url.parse().map_err(|error| {
+        Failure::new(format!("The address of {} can't be used: {error}", endpoint.title()), Exit::Usage)
+    })?;
+    let (saved, _) = saved(environment, config.paths());
+    match saved.get(&endpoint.id, &ProviderKeySource::Auto, &home).await {
+        Ok(key) => Ok(Found { note: key.note.clone(), ..Found::new(key.secret().clone(), key.source) }),
+        Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {
+            none_needed()
+        }
+        Err(error) => Err(Failure::new(error.to_string(), Exit::SignIn)),
+    }
+}
+
+/// Every provider whose key is saved on this computer, in the order of our list.
+pub async fn all_saved(config: &Config) -> Vec<(Endpoint, Found)> {
+    let own = config.settings().providers.keys().map(String::as_str);
+    let known = first::providers().map(|one| one.id.as_str());
+    let mut names: Vec<&str> = known.collect();
+    names.extend(own.filter(|name| Endpoint::preset(name).is_none()));
+    names.retain(|name| config.policy().provider(name).is_ok());
+    // Without the variables: the question is what was saved.
+    let keys = Arc::new(ProviderKeys::new(Environment::default(), config.paths().data.join(FILE)));
+    // A keychain takes a moment for each question.
+    let mut asked = Vec::new();
+    for name in names {
+        let Some(endpoint) = other_provider(config, name) else { continue };
+        let Ok(home) = endpoint.base_url.parse::<Url>() else { continue };
+        let keys = Arc::clone(&keys);
+        asked.push(tokio::spawn(async move {
+            let key = keys.get(&endpoint.id, &ProviderKeySource::Auto, &home).await.ok()?;
+            Some((endpoint, Found::new(key.secret().clone(), key.source)))
+        }));
+    }
+    let mut found = Vec::new();
+    for one in asked {
+        found.extend(one.await.ok().flatten());
+    }
+    found
+}
+
 pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -> Result<Exit, Failure> {
     here.config.policy().provider(provider)?;
     ProviderKeys::check_name(provider)?;
+    let endpoint = other_provider(&here.config, provider).ok_or_else(|| nobody(&here.config, provider))?;
     let key = if from_pipe { Some(from_input()?) } else { typed(provider).await? };
     let Some(key) = key else {
-        out::error("Cancelled. Nothing was changed.");
+        out::error("Canceled. Nothing changed.");
         return Ok(Exit::Failed);
+    };
+    if !from_pipe {
+        out::note(&format!("Asking {} whether this key works …", endpoint.title()));
+    }
+    let models = match models_with(&endpoint, &key).await {
+        Ok(models) => models,
+        Err(problem) if problem.is_refused => {
+            return Err(Failure::new(format!("{}\nNothing was saved.", problem.words), Exit::SignIn));
+        }
+        // It may well be right, and a network that is gone must not lose it.
+        Err(problem) => {
+            out::note(&format!("Couldn't check the key. {}", problem.words));
+            Vec::new()
+        }
     };
     let keys = keys(here);
     if in_file {
         keys.save_in_file(provider, &key)?;
-        out::line(&format!("Saved the key for {provider} in a file only you can read."));
+        out::line(&format!("Saved your {provider} key in a file only you can read"));
     } else {
         match keys.save_in_keychain(provider, &key).await {
-            Ok(()) => out::line(&format!("Saved the key for {provider} in the system keychain.")),
+            Ok(()) => out::line(&format!("Saved your {provider} key in the system keychain")),
             Err(error @ (ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept)) => {
                 let words =
                     format!("{error}\nTo keep it in a private file: blinkcode login {provider} --in-file");
@@ -76,17 +182,41 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
     }
     let variable = usual_variable(provider);
     if here.environment.get(&variable).is_some() {
-        out::note(&format!("{variable} is set and wins over the saved key."));
+        out::note(&format!("{variable} overrides the saved key"));
+    }
+    if let Some(model) = to_begin(provider, &models) {
+        begin_with(here, &format!("{provider}:{model}"))?;
     }
     Ok(Exit::Done)
 }
 
+/// Whoever has no other model yet begins with this one, as after a paste on the first page.
+fn begin_with(here: &Here, model: &str) -> Result<(), Failure> {
+    if here.config.settings().model.is_none() && here.is_signed_out() {
+        here.config.write(Level::User, &[Edit::Set(vec!["model".into()], json!(model))])?;
+        out::line(&format!("New sessions use {model}. /model changes it at any time."));
+    } else {
+        out::line(&format!("To use it: blinkcode --model {model}"));
+    }
+    Ok(())
+}
+
+fn nobody(config: &Config, provider: &str) -> Failure {
+    let words = complaint(config, provider).unwrap_or_else(|| {
+        let known: Vec<_> = first::providers().map(|one| one.id.as_str()).collect();
+        format!("There is no provider \"{provider}\". Use one of these: {}.\n{ANOTHER}", known.join(", "))
+    });
+    Failure::new(words, Exit::Usage)
+}
+
 pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
     keys(here).forget(provider).await?;
-    out::line(&format!("Forgot the key for {provider}. It still works until you delete it at {provider}."));
+    out::line(&format!(
+        "Removed your saved {provider} key. It still works until you delete it at {provider}."
+    ));
     let variable = usual_variable(provider);
     if here.environment.get(&variable).is_some() {
-        out::note(&format!("{variable} is still set, and its key is used."));
+        out::note(&format!("Blink Code still uses the key in {variable}"));
     }
     Ok(Exit::Done)
 }
@@ -103,7 +233,7 @@ async fn typed(provider: &str) -> Result<Option<Secret>, Failure> {
             format!("Give the key through a pipe: printenv KEY | blinkcode login {provider} --with-key");
         return Err(Failure::new(words, Exit::Usage));
     }
-    let mut field = SecretField::open(&format!("Paste your {provider} key. It is not shown."))?;
+    let mut field = SecretField::open(&format!("Paste your {provider} key. It stays hidden."))?;
     loop {
         match field.next().await {
             Input::Cancel => return Ok(None),

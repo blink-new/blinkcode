@@ -1,0 +1,87 @@
+//! What a test has in place of this computer's keychain. Only builds for tests know it.
+//!
+//! No test may reach the real one: on a person's own computer that opens a window that asks for their
+//! password, and leaves entries of tests behind. So a build for tests goes there only when it is told to,
+//! and one that is told nothing stops with a sentence that says what to do.
+
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{self, Write as _},
+    path::PathBuf,
+};
+
+use crate::{long_secret::Entries, profiles::save_private};
+
+/// `none`, `locked`, `system`, or a folder that is the keychain.
+const VARIABLE: &str = "BLINKCODE_TEST_KEYCHAIN";
+
+pub(crate) enum StandIn {
+    /// As on most servers.
+    None,
+    /// It is there and refuses, as on a Mac somebody came to over SSH.
+    Locked,
+    Folder(PathBuf),
+}
+
+/// `None` stands for the real one.
+pub(crate) fn here() -> Option<StandIn> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    match std::env::var_os(VARIABLE) {
+        Some(kind) if kind == OsStr::new("system") => None,
+        Some(kind) if kind == OsStr::new("none") => Some(StandIn::None),
+        Some(kind) if kind == OsStr::new("locked") => Some(StandIn::Locked),
+        Some(folder) => Some(StandIn::Folder(folder.into())),
+        None => stop(),
+    }
+}
+
+/// An error could be swallowed on its way, and the test would pass.
+fn stop() -> ! {
+    let _ = writeln!(
+        io::stderr(),
+        "This build is for tests and may not reach the real keychain of this computer. In a test, set {VARIABLE} \
+         to `none` or to a folder, as `Stage::command` does. By hand, set it to `system`."
+    );
+    std::process::exit(70)
+}
+
+impl StandIn {
+    pub fn is_there(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    fn file(&self, name: &str) -> Result<PathBuf, String> {
+        match self {
+            Self::None => Err("this computer has none".into()),
+            Self::Locked => Err("it is locked".into()),
+            Self::Folder(folder) => {
+                // Names have signs that no file may have.
+                let file: String = name.bytes().map(|byte| format!("{byte:02x}")).collect();
+                Ok(folder.join(file))
+            }
+        }
+    }
+}
+
+impl Entries for StandIn {
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        match fs::read_to_string(self.file(name)?) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            read => read.map(Some).map_err(|error| error.to_string()),
+        }
+    }
+
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        save_private(&self.file(name)?, value.as_bytes()).map_err(|error| error.to_string())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), String> {
+        match fs::remove_file(self.file(name)?) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        }
+    }
+}

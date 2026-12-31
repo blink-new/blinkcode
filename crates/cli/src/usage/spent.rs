@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use blinkcode_config::Paths;
 use blinkcode_protocol::{EventBody, Part, Role, Usage};
 use blinkcode_store::{SessionReader, Store};
+use blinkcode_tui::{format::Spent as Paid, usage::Week};
 use clap::ValueEnum;
 use jiff::{Timestamp, ToSpan, ZonedDateTime, tz::TimeZone};
 use serde_json::{Value, json};
@@ -40,6 +41,11 @@ struct Sum {
     usd: f64,
     /// Calls whose price nobody told. They are in the tokens and not in the dollars.
     without_price: u64,
+    /// The credits of a plan that paid for a part of `usd`, and what was paid in dollars.
+    credits: f64,
+    in_dollars: f64,
+    /// The balance paid a part beside the credits, and nobody told how much.
+    has_rest: bool,
 }
 
 impl Sum {
@@ -47,6 +53,9 @@ impl Sum {
         self.usage += other.usage;
         self.usd += other.usd;
         self.without_price += other.without_price;
+        self.credits += other.credits;
+        self.in_dollars += other.in_dollars;
+        self.has_rest |= other.has_rest;
     }
 
     /// Equal parts that together are the whole again, to the last token.
@@ -63,6 +72,9 @@ impl Sum {
             },
             usd: self.usd / count as f64,
             without_price: part(self.without_price, at),
+            credits: self.credits / count as f64,
+            in_dollars: self.in_dollars / count as f64,
+            has_rest: self.has_rest,
         };
         (0..count).map(of).collect()
     }
@@ -90,8 +102,9 @@ impl Spent {
     }
 }
 
-/// `days` are whole days on this computer's clock, today included.
-pub fn run(days: u32, by: Option<By>, json: bool) -> Result<Exit, Failure> {
+/// Everything that was spent in so many whole days on this computer's clock, today included, with the first
+/// day and the last.
+fn collect(days: u32) -> Result<(Spent, ZonedDateTime, ZonedDateTime), Failure> {
     let zone = TimeZone::system();
     let today = ZonedDateTime::now().with_time_zone(zone.clone()).start_of_day()?;
     let first = today.checked_sub(i64::from(days.max(1) - 1).days())?.start_of_day()?;
@@ -110,6 +123,39 @@ pub fn run(days: u32, by: Option<By>, json: bool) -> Result<Exit, Failure> {
             Err(_) => spent.unread += 1,
         }
     }
+    Ok((spent, first, today))
+}
+
+/// The last 7 days for `/usage`. `None` when nothing was spent in them, or nobody can tell.
+pub fn week() -> Option<Week> {
+    let (spent, first, _) = collect(7).ok()?;
+    let total = &spent.total;
+    if total.usage == Usage::default() {
+        return None;
+    }
+    // Without any price the tokens say who used how much.
+    let measure =
+        |sum: &Sum| if total.usd > 0.0 { sum.usd } else { (sum.usage.input + sum.usage.output) as f64 };
+    let days = (0..7).filter_map(|day| {
+        let day = first.checked_add(day.days()).ok()?;
+        let sum = spent.groups[By::Day as usize].get(&day.date().to_string());
+        Some((day.strftime("%a").to_string(), sum.map_or(0.0, measure)))
+    });
+    let whole = measure(total).max(f64::MIN_POSITIVE);
+    let models = spent.groups[By::Model as usize].iter();
+    let mut models: Vec<_> = models.map(|(model, sum)| (model.clone(), measure(sum) / whole)).collect();
+    models.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let paid = Paid {
+        usd: total.usd,
+        has_unknown: total.without_price > 0 || total.has_rest,
+        credits: total.credits,
+        in_dollars: total.in_dollars,
+    };
+    Some(Week { days: days.collect(), spent: paid, models })
+}
+
+pub fn run(days: u32, by: Option<By>, json: bool) -> Result<Exit, Failure> {
+    let (spent, first, today) = collect(days)?;
     if json {
         let list = |by: By| {
             let rows = spent.groups[by as usize].iter().map(|(key, sum)| {
@@ -183,8 +229,11 @@ fn read(
             match record.known() {
                 Some(EventBody::UsageUpdated { model, usage, cost, .. }) => {
                     let without_price = u64::from(cost.is_none());
-                    let usd = cost.map_or(0.0, |cost| cost.usd);
-                    let sum = Sum { usage: *usage, usd, without_price };
+                    let mut paid = Paid::default();
+                    paid.add(*cost);
+                    let Paid { usd, credits, in_dollars, has_unknown } = paid;
+                    let has_rest = has_unknown && cost.is_some();
+                    let sum = Sum { usage: *usage, usd, without_price, credits, in_dollars, has_rest };
                     let time = Timestamp::from_millisecond(i64::try_from(record.at).unwrap_or(i64::MAX))?;
                     let day = time.to_zoned_datetime(zone.clone()).date().to_string();
                     spent.total.add(&sum);

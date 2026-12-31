@@ -165,6 +165,11 @@ enum Kind {
     Other(&'static str),
 }
 
+/// Also one that no model can read.
+pub fn is_picture(bytes: &[u8]) -> bool {
+    kind(bytes).is_some()
+}
+
 /// By the content. A name can say anything.
 fn kind(start: &[u8]) -> Option<Kind> {
     Some(match start {

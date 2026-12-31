@@ -1,29 +1,56 @@
 //! What the first screen says and which answers it takes. How that looks is not decided here.
 
+use blinkcode_tui::{KeyHere, Way};
+
 use super::whose;
 
-/// One question with its answers. Everything is plain text, in the order it is read.
+/// One question with its answers.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Page {
-    /// What went wrong with the last answer.
-    pub trouble: Option<String>,
-    pub question: String,
-    pub ways: Vec<Way>,
-    pub hints: Vec<String>,
-    /// A key can be pasted here.
-    pub takes_a_key: bool,
-    /// Esc goes to the page before, and else leaves the program.
-    pub has_a_page_before: bool,
-    /// Nothing is marked until the person marks it, so an Enter that was meant for something else
-    /// takes nothing.
-    pub starts_unmarked: bool,
+    pub shown: blinkcode_tui::Page,
+    /// What each of the ways means.
+    pub answers: Vec<Answer>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Way {
-    pub name: String,
-    pub about: String,
-    pub answer: Answer,
+impl Page {
+    fn new(question: impl Into<String>, ways: impl IntoIterator<Item = (Way, Answer)>) -> Self {
+        let (ways, answers) = ways.into_iter().unzip();
+        let shown = blinkcode_tui::Page { question: question.into(), ways, ..blinkcode_tui::Page::default() };
+        Self { shown, answers }
+    }
+
+    pub fn with_trouble(mut self, trouble: Option<String>) -> Self {
+        self.shown.trouble = trouble;
+        self
+    }
+
+    /// A key can be pasted below the way with this number, or below all of them. One that is typed by hand
+    /// begins like one of `begins`.
+    fn takes_a_key(mut self, below: Option<usize>, hint: &str, begins: Vec<String>) -> Self {
+        let said = hint.replace(DOTS, "What you type is not shown");
+        self.shown.key = Some(KeyHere { below, hint: hint.into(), said, begins });
+        self
+    }
+
+    /// To open in a browser.
+    pub fn with(mut self, address: &str) -> Self {
+        self.shown.address = Some(address.into());
+        self
+    }
+
+    /// What is chosen here can't be taken back, so an Enter from before finds the last answer, which sends
+    /// nothing to anybody.
+    fn that_starts_at_the_end(mut self) -> Self {
+        self.shown.starts_at_the_end = true;
+        self
+    }
+
+    /// Esc goes back to the page before.
+    fn after_another(mut self, hints: impl IntoIterator<Item = String>) -> Self {
+        self.shown.hints = hints.into_iter().collect();
+        self.shown.has_a_page_before = true;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +77,8 @@ pub struct Variable {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {
     pub variables: Vec<Variable>,
+    /// A provider whose key is saved, for a script.
+    pub saved: Option<String>,
     pub local: Vec<Local>,
     pub has_ollama: bool,
     /// Who is signed in already and has no plan with models.
@@ -63,31 +92,32 @@ pub struct Local {
     pub models: Vec<String>,
 }
 
+/// On the screen. For a screen reader nothing is shown at all.
+const DOTS: &str = "It shows as dots";
 pub const START_OLLAMA: &str = "ollama run qwen3.5";
-const PASTE: &str = "You can also paste a key right here. It is never shown.";
 
-fn way(name: &str, about: impl Into<String>, answer: Answer) -> Way {
-    Way { name: name.into(), about: about.into(), answer }
+fn way(name: &str, about: impl Into<String>, answer: Answer) -> (Way, Answer) {
+    (Way { name: name.into(), about: about.into() }, answer)
 }
 
-pub fn ways(found: &Found, trouble: Option<String>) -> Page {
+pub fn ways(found: &Found) -> Page {
     let (question, first) = match &found.free {
         None => (
-            "Where should the models come from? You can change it at any time.".to_owned(),
-            way("Sign in with Blink", "DeepSeek, GLM, Kimi, Claude, GPT; on a paid plan", Answer::SignIn),
+            "How do you want to connect?".to_owned(),
+            way("Sign in with Blink", "One balance for every model, on a paid plan", Answer::SignIn),
         ),
         Some(who) => (
             format!("{who} The Free plan has no models yet."),
-            way("See the paid plans", "opens blink.new, and this goes on by itself", Answer::SeePlans),
+            way("See the paid plans", "Opens blink.new, and this goes on by itself", Answer::SeePlans),
         ),
     };
     let own = match &found.variables[..] {
-        [] => "Anthropic, OpenAI, OpenRouter, DeepSeek, others".into(),
+        [] => "OpenAI, Anthropic, OpenRouter and others".into(),
         [one] => format!("{} is set, for {}", one.name, one.title),
         [one, others @ ..] => format!("{} and {} more are set", one.name, others.len()),
     };
     let local = match &found.local[..] {
-        [] if found.has_ollama => format!("start one: {START_OLLAMA}"),
+        [] if found.has_ollama => format!("Start one: {START_OLLAMA}"),
         [] => "Ollama or LM Studio, when one is running".into(),
         [one, ..] => match &one.models[..] {
             [] => format!("{} is running", one.title),
@@ -95,83 +125,73 @@ pub fn ways(found: &Found, trouble: Option<String>) -> Page {
             [model, more @ ..] => format!("{} has {model} and {} more", one.title, more.len()),
         },
     };
-    Page {
-        trouble,
-        question,
-        ways: vec![
-            first,
-            way("Use my own key", own, Answer::OwnKey),
-            way("A model on this computer", local, Answer::Local),
-        ],
-        hints: vec![PASTE.into()],
-        takes_a_key: true,
-        has_a_page_before: false,
-        starts_unmarked: false,
+    let ways = [
+        first,
+        way("Use my own API key", own, Answer::OwnKey),
+        way("Run a model on this computer", local, Answer::Local),
+    ];
+    let mut page = Page::new(question, ways);
+    if found.free.is_none() {
+        page.shown.aside = "/model changes it at any time".into();
     }
+    page.takes_a_key(Some(1), "or paste a key right here. It shows as dots.", whose::begins())
+}
+
+/// The browser is open, and here one can paste instead.
+pub fn sign_in(address: &str) -> Page {
+    let mut page = Page::new("Finish signing in in your browser", []);
+    page = page.takes_a_key(None, "or paste a Blink key (blnk_ak_…)", vec![whose::BLINK.into()]);
+    page.after_another(["No page in your browser? Open this address, or press c to copy it:".into()])
+        .with(address)
 }
 
 /// Some keys are there already, or none is.
 pub fn own_key(found: &Found) -> Page {
     let ready = found.variables.iter();
-    let ways = ready.map(|one| way(&one.title, &one.name, Answer::Variable(one.clone()))).collect::<Vec<_>>();
-    let question = if ways.is_empty() {
-        "Paste your key. It is not shown, and goes only to whom it belongs."
+    let ways = ready.map(|one| way(&one.title, &one.name, Answer::Variable(one.clone())));
+    let (question, hint, begins) = if found.variables.is_empty() {
+        ("Paste your API key", "It shows as dots, and goes only to the provider it belongs to", Vec::new())
     } else {
-        "Which key? You can also paste another one."
+        ("Which key?", "or paste another one. It shows as dots.", whose::begins())
     };
-    Page {
-        question: question.into(),
-        ways,
-        hints: vec!["Anthropic, OpenAI, OpenRouter, DeepSeek, Google, Moonshot, Z.ai and others.".into()],
-        takes_a_key: true,
-        has_a_page_before: true,
-        ..Page::default()
-    }
+    let all = "Anthropic, OpenAI, OpenRouter, DeepSeek, Google, Moonshot, Z.ai and others";
+    Page::new(question, ways).takes_a_key(None, hint, begins).after_another([all.into()])
 }
 
 /// `likely` are those whose keys begin like the pasted one. Without any, all are asked for.
 pub fn whose_key(likely: &[&str], length: usize) -> Page {
     let title = |id: &str| whose::all().find(|one| one.id == id).map(|one| one.title().to_owned());
     let provider = |id: &str| Some(way(&title(id)?, "", Answer::Provider(id.into())));
-    let (question, ways) = if likely.is_empty() {
+    let (question, mut ways): (_, Vec<_>) = if likely.is_empty() {
         let ways = whose::all().filter_map(|one| provider(&one.id)).collect();
-        (format!("Whose key is this? It has {length} characters and is not shown."), ways)
+        (format!("Whose key is this? It has {length} characters."), ways)
     } else {
-        let mut ways: Vec<Way> = likely.iter().filter_map(|id| provider(id)).collect();
-        ways.push(way("Another one", "", Answer::OtherProvider));
+        let ways = likely.iter().filter_map(|id| provider(id)).collect();
         (format!("Whose key is this? Several begin like it. It has {length} characters."), ways)
     };
-    Page {
-        question,
-        ways,
-        hints: vec!["It is sent only to the one you choose, once, to see whether it works.".into()],
-        has_a_page_before: true,
-        // The key can't be taken back, and Enter often follows a paste.
-        starts_unmarked: true,
-        ..Page::default()
-    }
+    ways.push(way("Another one", "", Answer::OtherProvider));
+    let sent = "The key goes only to the provider you choose.";
+    Page::new(question, ways).that_starts_at_the_end().after_another([sent.into()])
 }
 
 pub fn which_model(title: &str, models: &[String]) -> Page {
-    Page {
-        question: format!("Which model of {title}? /model changes it at any time."),
-        ways: models.iter().map(|id| way(id, "", Answer::Model(id.clone()))).collect(),
-        has_a_page_before: true,
-        ..Page::default()
-    }
+    let ways = models.iter().map(|id| way(id, "", Answer::Model(id.clone())));
+    Page::new(format!("Which model of {title}? /model changes it at any time."), ways).after_another([])
 }
 
 /// Nothing to choose: it goes on by itself.
 pub fn waiting(question: impl Into<String>, hints: &[&str]) -> Page {
-    let hints = hints.iter().map(|hint| (*hint).to_owned()).collect();
-    Page { question: question.into(), hints, has_a_page_before: true, ..Page::default() }
+    Page::new(question, []).after_another(hints.iter().map(|hint| (*hint).to_owned()))
 }
 
 /// The same three ways for a script, each with the line to type.
 pub fn for_a_script(found: &Found) -> String {
-    let own = match found.variables.first() {
-        Some(one) => format!("blinkcode -p \"…\" --model {}:MODEL   ({} is set)", one.provider, one.name),
-        None => {
+    let own = match (&found.saved, found.variables.first()) {
+        (Some(id), _) => format!("blinkcode -p \"…\" --model {id}:MODEL   (its key is saved)"),
+        (None, Some(one)) => {
+            format!("blinkcode -p \"…\" --model {}:MODEL   ({} is set)", one.provider, one.name)
+        }
+        (None, None) => {
             "OPENROUTER_API_KEY=… blinkcode -p \"…\" --model openrouter:deepseek/deepseek-v4.1-flash".into()
         }
     };

@@ -3,7 +3,9 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    pin::Pin,
     sync::{Arc, atomic::Ordering},
+    task::{Context, Poll, Waker},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -21,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     EarlierCommand, Limits, ModelInfo, Resume, Unrecorded,
     answer::{Answer, Draft},
-    asides::Told,
+    asides::{Told, WITHIN},
     change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN, nobody_watches},
@@ -33,6 +35,7 @@ use crate::{
     listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
+    meter::Wish,
     receipt::Mark,
     record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
@@ -74,6 +77,15 @@ pub(crate) fn margin(window: u64) -> u64 {
     (window / 16).min(2_000)
 }
 
+/// How long providers keep at least what they have in their caches.
+const STAYS_CACHED: Duration = Duration::from_secs(5 * 60);
+
+/// As much as the model can write and the window has room for.
+pub(crate) fn longest_answer(info: &ModelInfo, input: u64) -> u32 {
+    let left = info.context_window.saturating_sub(input + margin(info.context_window));
+    info.max_output_tokens.unwrap_or(u32::MAX).min(left.clamp(1_000, u32::MAX.into()) as u32)
+}
+
 pub(crate) struct Agent {
     pub host: Arc<AgentHost>,
     pub history: History,
@@ -103,6 +115,8 @@ pub(crate) struct Agent {
     pub start_hooks: Option<JoinHandle<Said>>,
     guard: LoopGuard,
     answered_by: Option<String>,
+    /// What the provider read from its cache for the last answer, and when that was.
+    from_cache: Option<(u64, Instant)>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
     /// The end of the last turn, until it is told.
@@ -119,7 +133,7 @@ pub(crate) struct Agent {
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
-    /// Or why nobody was asked.
+    /// Or why a reviewer who was asked came to no end.
     not_reviewed: Option<String>,
 }
 
@@ -182,6 +196,7 @@ impl Agent {
             fixed_tokens: 0,
             guard: LoopGuard::default(),
             answered_by: None,
+            from_cache: None,
             last_error: None,
             end: None,
             notes: Vec::new(),
@@ -259,6 +274,7 @@ impl Agent {
         self.turn += 1;
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
+        let asked = shared.asking.so_far();
         let mark = shared.evidence.mark(event, shared.meter.read());
         (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
         if self.host.id.is_none() && !shared.is_prepared.swap(true, Ordering::Relaxed) {
@@ -293,8 +309,8 @@ impl Agent {
                 TurnOutcome::Failed
             }
         };
-        // Only what the person waited for: the model, and what it did.
-        let took = started.elapsed();
+        // Only what the person waited for: the model, and what it did. Not what waited for them.
+        let took = started.elapsed().saturating_sub(shared.asking.so_far() - asked);
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
@@ -385,7 +401,7 @@ impl Agent {
     pub fn session_start(host: &Arc<AgentHost>, source: &'static str) -> JoinHandle<Said> {
         let host = Arc::clone(host);
         // The session waits for them at its end, also when no prompt comes any more.
-        host.shared.hooks.aside.clone().spawn(async move {
+        Arc::clone(&host.shared.hooks).beside(async move {
             let moment = Moment::new("SessionStart", source, json!({"source": source}));
             host.hooks(moment, &CancellationToken::new()).await
         })
@@ -418,6 +434,23 @@ impl Agent {
             }
         }
         self.hear_start_hooks(cancel).await
+    }
+
+    /// What only comes in with the first prompt, as far as it is there by now: the tools of the servers, and the
+    /// texts that go before the person's words. Looking changes nothing about the request that will be sent.
+    pub fn still_to_come(&mut self) -> (Vec<ToolSpec>, Vec<String>) {
+        if self.has_begun {
+            return Default::default();
+        }
+        let mut texts: Vec<String> = look_at(&mut self.opening_rest).flatten().into_iter().collect();
+        let hooks = look_at(&mut self.start_hooks).unwrap_or_default().context.into_iter().map(from_hook);
+        // The toolset of the agent remembers what the model was told. This one is thrown away.
+        let window = self.info().context_window;
+        let servers = self.host.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        let told = servers.as_ref().and_then(|servers| servers.update());
+        texts.extend(hooks.chain(told).map(|note| from_program(&note)));
+        let tools = servers.map(|servers| servers.tools()).unwrap_or_default();
+        (tools.iter().map(|tool| tool.spec().clone()).collect(), texts)
     }
 
     async fn hear_start_hooks(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
@@ -511,18 +544,12 @@ impl Agent {
             return Ok(false);
         }
         if options.when == ReviewWhen::Large && is_small(&change) && shared.evidence.is_shown_good() {
-            self.not_reviewed = Some("small, and its tests passed".into());
             return Ok(false);
-        }
-        if options.by_itself {
-            self.not_reviewed = Some("The agent looked at its own change again".into());
-            self.notes.push(review::look_again(&change, &shared.evidence.in_words()));
-            return Ok(true);
         }
         let task = self.words.last().cloned().unwrap_or_default();
         let reviewed = tokio::select! {
             biased;
-            () = cancel.cancelled() => return Err(Stop::Interrupted),
+            // It ends with the turn, and before it: nothing goes on after that.
             reviewed = self.host.review(&task, &change, options) => reviewed,
             // The answer is there already. Whoever goes on doesn't wait for a second opinion.
             () = self.host.until_prompt() => {
@@ -840,7 +867,6 @@ impl Agent {
                 self.host.emit(EventBody::Notice { text: text.into() });
             }
             let input = self.context_tokens();
-            let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
             if info.price.is_none() && self.host.purses.need_a_price() {
                 tokio::select! {
                     biased;
@@ -848,12 +874,20 @@ impl Agent {
                     () = shared.parts.catalog.look_for_prices() => info = self.info(),
                 }
             }
+            let wish = Wish {
+                price: shared.parts.catalog.dearest(&self.using.model, input),
+                input,
+                cached: self.surely_cached(input),
+                output: longest_answer(&info, input).into(),
+            };
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
+                reserved = self.host.purses.reserve(wish) => reserved.map_err(Stop::Budget)?,
             };
-            let request = self.request(&info, input);
+            let mut request = self.request(&info, input);
+            // Nobody may write more than what is left pays for.
+            request.max_output_tokens = reservation.most_output.or(request.max_output_tokens);
             let asked_for = input + request.max_output_tokens.map_or(0, u64::from);
             *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
@@ -862,6 +896,7 @@ impl Agent {
                     self.say_who_answered(model);
                     self.see_where_the_window_ends(reason, usage);
                     self.room.read_by = Some(self.using.clone());
+                    self.from_cache = usage.map(|usage| (usage.cache_read, Instant::now()));
                     if let Some(withheld) = withheld {
                         self.say_what_was_withheld(withheld);
                     }
@@ -903,7 +938,11 @@ impl Agent {
                             let asked = shared.retry_now.notified();
                             self.host.emit(EventBody::Retrying {
                                 attempt: failures.count.max(1),
-                                max_attempts: failures.most(&shared.retry),
+                                max_attempts: match &error {
+                                    ModelError::Offline { .. } => 0,
+                                    ModelError::NotRunning { .. } => 1,
+                                    _ => failures.most(&shared.retry),
+                                },
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
                                 status: error.status(),
@@ -943,8 +982,12 @@ impl Agent {
         self.host.emit(EventBody::Notice { text });
     }
 
-    fn history_was_sent(&self) -> bool {
-        self.turn > 1 || self.history.was_counted()
+    /// As much of the next request as the last answer showed to be in the provider's cache. A summary or
+    /// another model begins anew, and nothing stays there for long.
+    pub fn surely_cached(&self, input: u64) -> u64 {
+        let is_same = self.history.was_counted() && self.room.read_by.as_ref() == Some(&self.using);
+        let last = self.from_cache.filter(|(_, at)| is_same && at.elapsed() < STAYS_CACHED);
+        last.map_or(0, |(tokens, _)| tokens.min(input))
     }
 
     /// One provider refused one agent: the others would only be refused too.
@@ -991,8 +1034,6 @@ impl Agent {
             *extras.entry(part.clone()).or_default() += tokens;
         }
         *lock(&self.host.extras) = extras;
-        let left = info.context_window.saturating_sub(input + margin(info.context_window));
-        let left = left.clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
             model: using.model.clone(),
             conversation: self.conversation.clone(),
@@ -1001,7 +1042,7 @@ impl Agent {
             tools: self.specs.clone(),
             effort: using.effort,
             temperature: None,
-            max_output_tokens: info.max_output_tokens.map(|most| most.min(left)),
+            max_output_tokens: info.max_output_tokens.map(|_| longest_answer(info, input)),
             output_schema: None,
         }
     }
@@ -1206,7 +1247,7 @@ impl Agent {
             && let Some(note) = unfinished(text, &lock(&self.host.todos))
         {
             tries.pushed = true;
-            self.notes.push(note);
+            self.notes.push(format!("{note} {WITHIN}"));
             return Step::Again;
         }
         // With no call left it could not answer.
@@ -1214,7 +1255,7 @@ impl Agent {
             let can_run = self.host.tools.has("Bash");
             if let Some(note) = self.host.shared.evidence.doubt(text, can_run) {
                 tries.doubted = true;
-                self.notes.push(note);
+                self.notes.push(format!("{note} {WITHIN}"));
                 return Step::Again;
             }
         }
@@ -1234,7 +1275,9 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::ContextTooLong { .. } => (ErrorKind::ContextTooLong, None),
         ModelError::Refused { .. } => (ErrorKind::Refused, None),
         ModelError::BadRequest { .. } => (ErrorKind::BadRequest, None),
-        ModelError::Unavailable { .. } | ModelError::Offline { .. } => (ErrorKind::Unavailable, None),
+        ModelError::Unavailable { .. } | ModelError::Offline { .. } | ModelError::NotRunning { .. } => {
+            (ErrorKind::Unavailable, None)
+        }
     };
     Stop::Failed { kind, message, url }
 }
@@ -1251,6 +1294,15 @@ fn skill_call(text: &str) -> Option<(&str, &str)> {
     let (name, arguments) = rest.split_at(end);
     let fits = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.');
     (!name.is_empty() && name.chars().all(fits)).then(|| (name, arguments.trim()))
+}
+
+/// What a task gave, when it is done. Whoever waits for it later gets the same.
+fn look_at<T: Clone + Send + 'static>(waiting: &mut Option<JoinHandle<T>>) -> Option<T> {
+    let task = waiting.as_mut().filter(|task| task.is_finished())?;
+    let Poll::Ready(done) = Pin::new(task).poll(&mut Context::from_waker(Waker::noop())) else { return None };
+    let done = done.ok();
+    *waiting = done.clone().map(|done| tokio::spawn(std::future::ready(done)));
+    done
 }
 
 fn from_hook(text: String) -> String {

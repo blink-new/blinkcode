@@ -1,27 +1,27 @@
 ---
 source: crates/tui/tests/look.rs
-expression: screen.text()
+expression: of_any_version(&screen.text())
 ---
 
 
 
 
+                    Blink Code   vvvvvv
+
+                    ~/code
 
 
 
-  ▍ Blink Code   (version)
-    ~/code
-
-    Model
-
-    Screen reader? Start with --plain
-
-    3 notes about your set-up · /doctor
 
 
+      ›    What should we work on?
 
-  ──────────────────────────────────────────────────────────────────────────
 
-  › Ask for anything, / for commands, ? for help
+          @ files    / commands    ? help    alt+p model    esc esc go back
 
-    Asks first                                                         $0.00
+          3 setup notes · /doctor
+
+
+
+
+          ▸▸ Ask first on (shift+tab change)                      0% context

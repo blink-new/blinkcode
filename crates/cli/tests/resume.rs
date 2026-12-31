@@ -6,7 +6,7 @@ mod support;
 
 use std::fs;
 
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{Key, Reply, look::has_begun};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -125,7 +125,7 @@ async fn a_session_from_another_folder_asks_where_to_work() {
             terminal.type_text(answer).unwrap();
             terminal.press(Key::Enter).unwrap();
         }
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
         assert!(answer.is_some() || !terminal.screen().contains("1 or 2"), "{}", terminal.screen());
         there.model.push(Reply::tool_calls(&[("c1", "Glob", json!({"pattern": "*.txt"}))]));
         there.model.push(Reply::text(&format!("Looked {round}.")));

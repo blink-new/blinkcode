@@ -118,9 +118,15 @@ async fn the_variables_of_a_program_are_not_read() {
     let bench = Bench::new();
     std::os::unix::fs::symlink("/proc/self/environ", bench.root().join("notes")).unwrap();
     for path in ["/proc/self/environ", "/proc/self/task/../environ", "notes"] {
-        assert!(bench.err("Read", json!({"file_path": path})).await.contains("may not be read"), "{path}");
         assert!(
-            bench.err("Grep", json!({"pattern": "PATH", "path": path})).await.contains("may not be read")
+            bench.err("Read", json!({"file_path": path})).await.contains("Read access denied for"),
+            "{path}"
+        );
+        assert!(
+            bench
+                .err("Grep", json!({"pattern": "PATH", "path": path}))
+                .await
+                .contains("Read access denied for")
         );
     }
     let all = json!({"pattern": "PATH=", "path": "/proc/self", "output_mode": "content"});
@@ -201,6 +207,8 @@ async fn a_picture_is_made_to_fit_the_model() {
 
     let (text, kind, bytes) = picture(&bench, "small.png").await;
     assert_eq!((text.as_str(), kind.as_str()), ("small.png: picture, 40×20", "image/png"));
+    let shown = bench.call("Read", json!({"file_path": "small.png"})).await.unwrap().display.unwrap();
+    assert_eq!(shown["summary"], "picture, 40×20");
     assert_eq!(image::load_from_memory(&bytes).unwrap().dimensions(), (40, 20));
 
     let (text, _, bytes) = picture(&bench, "large.png").await;
@@ -322,7 +330,7 @@ async fn a_notebook_is_changed_by_cell() {
         .await;
     assert_eq!(cells().as_array().unwrap().len(), 2);
     let error = bench.err("NotebookEdit", json!({"file_path": "n.ipynb", "cell_id": "gone"})).await;
-    assert!(error.contains("The cells are: new-0, calc"), "{error}");
+    assert!(error.contains("Available cells: new-0, calc."), "{error}");
     assert!(bench.read("n.ipynb").ends_with("}\n"));
 }
 
@@ -340,11 +348,11 @@ async fn a_hidden_file_is_refused() {
         network: false,
         only_hosts: None,
     };
-    assert!(bench.err("Read", json!({"file_path": "keys/id"})).await.contains("may not be read"));
+    assert!(bench.err("Read", json!({"file_path": "keys/id"})).await.contains("Read access denied for"));
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&secret, bench.root().join("harmless")).unwrap();
-        assert!(bench.err("Read", json!({"file_path": "harmless"})).await.contains("may not be read"));
+        assert!(bench.err("Read", json!({"file_path": "harmless"})).await.contains("Read access denied for"));
     }
 }
 
@@ -365,7 +373,7 @@ async fn a_path_that_moved_after_the_question_is_refused() {
     std::fs::remove_file(bench.root().join("link")).unwrap();
     std::os::unix::fs::symlink("other", bench.root().join("link")).unwrap();
     let error = tool.run(input, context).await.unwrap_err().to_string();
-    assert!(error.contains("leads somewhere else"), "{error}");
+    assert!(error.contains("points to a different location than it did at approval"), "{error}");
 }
 
 /// STATE-101: a name that is not UTF-8 breaks nothing around it.

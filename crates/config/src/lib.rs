@@ -22,6 +22,7 @@
 mod check;
 mod company;
 mod config;
+mod effect;
 mod extension;
 mod fetched_rules;
 mod files;
@@ -30,6 +31,7 @@ mod front;
 pub mod git;
 mod instructions;
 mod jsonc;
+mod keys;
 mod load_extensions;
 mod loosens;
 mod managed;
@@ -56,6 +58,7 @@ mod trust;
 pub use check::clean;
 pub use company::CompanyRules;
 pub use config::{Config, GUARDING_EVENTS, Options, WriteError, is_event};
+pub use effect::{IDLE, Idle};
 pub use extension::*;
 pub use fetched_rules::{FRESH, LARGEST_RULES, RulesAnswer, RulesToFetch, keep_rules, rules_to_fetch};
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
@@ -64,6 +67,7 @@ pub use instructions::{
     render as render_instructions,
 };
 pub use jsonc::{Edit, read_json};
+pub use keys::{SetError, Setting};
 pub use load_extensions::{Extensions, unknown_tools};
 pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
@@ -75,7 +79,7 @@ pub use policy::{
 };
 pub use project::Project;
 pub use pull_request::{ProjectFiles, PullRequest};
-pub use secrets::{SECRET_VARIABLES, find_secrets, has_secret, hide_secrets};
+pub use secrets::{SECRET_VARIABLES, find_secrets, has_secret, hide_secrets, replace_secrets};
 pub use settings::*;
 pub use shape::settings_schema;
 pub use spending::{Period, Room, SetAside, Spending, SpendingLimit, Totals};

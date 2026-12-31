@@ -131,7 +131,7 @@ async fn a_tool_call_takes_10_ms() {
 #[cfg(unix)]
 #[ignore = "a limit: run with --release"]
 fn the_first_frame_is_there_within_50_ms() {
-    use blinkcode_testkit::{Answers, Terminal, TerminalOptions};
+    use blinkcode_testkit::{Answers, Terminal, TerminalOptions, look::is_idle};
     let home = tempfile::tempdir().unwrap();
     // Somebody who is signed in, and a network that swallows everything, as on a train. One that
     // refuses at once would bring the card about it in place of the prompt.
@@ -159,7 +159,7 @@ fn the_first_frame_is_there_within_50_ms() {
                     cols: 120,
                 };
                 let terminal = Terminal::start_with(options, answers.clone()).unwrap();
-                terminal.wait_for("Ask for anything").unwrap();
+                terminal.wait_until("an empty prompt", is_idle).unwrap();
                 terminal.elapsed()
             })
             .collect();
@@ -179,20 +179,20 @@ mod typing {
         thread,
     };
 
-    use blinkcode_testkit::{Key, Terminal};
+    use blinkcode_testkit::{Key, Terminal, look::is_idle};
 
     use super::{support::person::*, *};
 
     /// How long each key of a word takes to its letter on the screen. The word is taken away
     /// again. The terminal of the test looks every 5 ms, so up to that much is the test.
     fn keys(terminal: &Terminal, what: &str, word: &str) {
-        let mut typed = String::from("› ");
+        let mut typed = String::new();
         let mut times = Vec::new();
         for letter in word.chars() {
             typed.push(letter);
             let begun = Instant::now();
             terminal.type_text(&letter.to_string()).unwrap();
-            terminal.wait_for(&typed).unwrap();
+            terminal.wait_for_marked(&typed).unwrap();
             times.push(begun.elapsed());
             thread::sleep(Duration::from_millis(15));
         }
@@ -253,7 +253,7 @@ mod typing {
         say(&terminal, "tell me all of it");
         terminal.wait_for("word500").unwrap();
         keys(&terminal, "there, while an answer streams", WORD);
-        assert!(terminal.screen().contains("esc to stop"), "it streamed all the time");
+        assert!(terminal.screen().contains("esc stop"), "it streamed all the time");
     }
 
     /// F-0586: `@` in a repository of a million files, from the first moment on.
@@ -280,15 +280,15 @@ mod typing {
         });
         stage.write("d42/f0850/needle_in_the_hay.rs", "");
         let terminal = open(&stage, &[], &[]);
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         keys(&terminal, "while a million files are looked through", "@needleinthehay");
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         terminal.type_text("@needleinthehay").unwrap();
         terminal.wait_for("d42/f0850/needle_in_the_hay.rs").unwrap();
         let took = terminal.elapsed();
         println!("found among a million files after another {took:?}");
         terminal.press(Key::Ctrl('u')).unwrap();
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         keys(&terminal, "with all of them known", "@m999rs");
     }
 
@@ -316,9 +316,9 @@ mod typing {
         let words: String = (0..20_000).map(|n| format!("word{n} ")).collect();
         stage.model.push(Reply::text(&words).split_every(40).with_pause(Duration::from_millis(1)));
         let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         say(&terminal, "change it");
-        terminal.wait_for("esc to stop").unwrap();
+        terminal.wait_for("esc stop").unwrap();
         keys(&terminal, "while they are read and changed", WORD);
         terminal.wait_for("word500").unwrap();
         keys(&terminal, "with a line of 10 MB and a file of 1 GB open", WORD);

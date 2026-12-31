@@ -8,6 +8,7 @@
 
 use crate::{
     HeldBack, HookGroup, McpEntry,
+    effect::is_retired,
     jsonc::{Kind, Member, Node, join_double},
     origin::{Level, Origin, Problem, Severity},
     runs::{Line, line_of_variable, lines_of_hook, lines_of_server},
@@ -63,6 +64,11 @@ impl<'a> Check<'a> {
         let Kind::Object(members) = node.kind else { return node };
         let mut kept: Vec<Member> = Vec::with_capacity(members.len());
         for mut member in members {
+            // It stays in the file's own values, where whoever says what has no effect finds it.
+            if !self.foreign && is_retired(&join(path, &member.key)) {
+                kept.push(member);
+                continue;
+            }
             let Some(field) = self.field(&mut member, fields, path) else { continue };
             let key = join(path, field.key);
             if !self.may_set(field, &key, &member) {

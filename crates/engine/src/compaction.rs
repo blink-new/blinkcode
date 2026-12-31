@@ -16,12 +16,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ModelInfo, RetryPolicy,
-    agent::{Agent, NO_TOOLS, Stop, from_program, margin, writes_a_call},
+    agent::{Agent, NO_TOOLS, Stop, from_program, longest_answer, margin, writes_a_call},
     fit::within,
     hooks::Moment,
     host::{AgentHost, Wanted},
     listen::{Call, Heard},
     lock,
+    meter::Wish,
     record::{StartText, skills_in},
     retry::{Failures, Next},
     steps,
@@ -532,7 +533,8 @@ impl Agent {
         request.messages.push(Arc::new(Message::user(text)));
         let host = Arc::clone(&self.host);
         let (info, input) = (info.clone(), self.context_tokens().min(info.context_window));
-        let task = tokio::spawn(async move { ask_beside(&host, &info, request, input).await });
+        let cached = if *using == self.using { self.surely_cached(input) } else { 0 };
+        let task = tokio::spawn(async move { ask_beside(&host, &info, request, (input, cached)).await });
         Job { upto: self.upto(why), task }
     }
 }
@@ -546,7 +548,7 @@ pub(crate) async fn ask_beside(
     host: &AgentHost,
     info: &ModelInfo,
     mut request: ModelRequest,
-    input: u64,
+    (input, cached): (u64, u64),
 ) -> Result<String, String> {
     let attempts = host.shared.retry.attempts.min(SUMMARY_TRIES);
     // The work goes on without a summary, so nobody waits long for one.
@@ -556,9 +558,17 @@ pub(crate) async fn ask_beside(
     let mut failures = Failures::default();
     let mut without_text = 0;
     loop {
-        let reservation = host.purses.reserve(info, input, input * 9 / 10).await?;
+        let wish = Wish {
+            price: host.shared.parts.catalog.dearest(&request.model, input),
+            input,
+            cached,
+            output: request.max_output_tokens.unwrap_or_else(|| longest_answer(info, input)).into(),
+        };
+        let reservation = host.purses.reserve(wish).await?;
         let call = Call { host, info, input, live: false };
-        let error = match call.make(request.clone(), reservation, &never).await {
+        let most = reservation.most_output.or(request.max_output_tokens);
+        let asked = ModelRequest { max_output_tokens: most, ..request.clone() };
+        let error = match call.make(asked, reservation, &never).await {
             Heard::Finished { draft, reason, .. } => {
                 let answer = draft.finish(reason);
                 // A call in it is never run, also one written as text, and half a summary would lose

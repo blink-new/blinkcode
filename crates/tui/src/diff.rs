@@ -2,6 +2,7 @@
 
 use crate::{
     code::{self, Language, Open},
+    look::rows::{DIFF_PREVIEW, more_lines, more_of_a_change},
     style::{BAD, GOOD, Paper, SOFT, TEXT},
     text::{self, Line, wrap},
 };
@@ -57,13 +58,22 @@ impl Diff {
         diff
     }
 
+    /// What was changed in the same file after this, below it.
+    pub fn follow(&mut self, later: &Self) {
+        self.added += later.added;
+        self.removed += later.removed;
+        self.hunks.extend(later.hunks.iter().cloned());
+    }
+
     /// Lines in all parts.
     pub fn len(&self) -> usize {
         self.hunks.iter().map(|hunk| hunk.lines.len()).sum()
     }
 
-    pub fn holds(&self, wanted: &str) -> bool {
-        self.hunks.iter().flat_map(|hunk| &hunk.lines).any(|(_, line)| crate::search::contains(line, wanted))
+    /// How often this stands in its lines.
+    pub fn places(&self, wanted: &str) -> usize {
+        let lines = self.hunks.iter().flat_map(|hunk| &hunk.lines);
+        lines.map(|(_, line)| crate::search::count(line, wanted)).sum()
     }
 
     /// As a unified diff again.
@@ -99,10 +109,47 @@ impl Diff {
         line
     }
 
-    /// At most `limit` rows, then a line that says how many are left.
+    /// The first `most` changed lines without those around them, and how many more there are.
+    pub fn beginning(&self, most: usize, width: usize, out: &mut Vec<Line>) {
+        let mut left = most;
+        let mut begun = Self { path: self.path.clone(), ..Self::default() };
+        for hunk in &self.hunks {
+            let mut lines = Vec::new();
+            for line in &hunk.lines {
+                if line.0 != Change::Same {
+                    if left == 0 {
+                        break;
+                    }
+                    left -= 1;
+                }
+                lines.push(line.clone());
+            }
+            if lines.iter().any(|(change, _)| *change != Change::Same) {
+                begun.hunks.push(Hunk { lines, ..*hunk });
+            }
+            if left == 0 {
+                break;
+            }
+        }
+        begun.draw(width, (usize::MAX, 0), out);
+        let more = (self.added + self.removed).saturating_sub(most - left);
+        if more > 0 {
+            out.push(more_of_a_change(more));
+        }
+    }
+
+    /// At most `limit` rows, then a line that says how many are left. A short look at it has one line around
+    /// each change.
     pub fn rows(&self, width: usize, limit: usize, out: &mut Vec<Line>) {
+        let around = if limit > DIFF_PREVIEW { usize::MAX } else { 1 };
+        self.draw(width, (limit, around), out);
+    }
+
+    fn draw(&self, width: usize, (limit, around): (usize, usize), out: &mut Vec<Line>) {
+        // Instead of saying that one or two are hidden, they can stand there.
+        let limit = if self.len() <= limit.saturating_add(2) { usize::MAX } else { limit };
         let last = self.hunks.iter().map(|hunk| hunk.old_start.max(hunk.new_start) + hunk.lines.len()).max();
-        let digits = last.unwrap_or(0).to_string().len().max(3);
+        let digits = last.unwrap_or(0).to_string().len().max(2);
         let language = Language::of_file(&self.path);
         let begin = out.len();
         let mut hidden = 0;
@@ -114,11 +161,10 @@ impl Diff {
             if index > 0 {
                 out.push(Line::new(&format!("{:>digits$}", "⋯"), SOFT));
             }
-            hidden += hunk.rows(width, digits, language, begin.saturating_add(limit), out);
+            hidden += hunk.rows(width, (digits, around), language, begin.saturating_add(limit), out);
         }
         if hidden > 0 {
-            let line = Line::new(&format!("{:digits$}  {hidden} more lines", ""), SOFT);
-            out.push(line);
+            out.push(more_lines(hidden, width));
         }
     }
 }
@@ -136,12 +182,17 @@ impl Hunk {
     fn rows(
         &self,
         width: usize,
-        digits: usize,
+        (digits, around): (usize, usize),
         language: Option<&'static Language>,
         end: usize,
         out: &mut Vec<Line>,
     ) -> usize {
         let changed = self.changed_words(end - out.len());
+        let is_shown = |index: usize| {
+            let near = index.saturating_sub(around)
+                ..index.saturating_add(around).saturating_add(1).min(self.lines.len());
+            around == usize::MAX || self.lines[near].iter().any(|(change, _)| *change != Change::Same)
+        };
         let (mut old, mut new) = (self.old_start, self.new_start);
         // The two versions are colored apart: a comment opened in one isn't open in the other.
         let (mut old_open, mut new_open) = (Open::default(), Open::default());
@@ -165,15 +216,22 @@ impl Hunk {
                 let word = if *change == Change::Added { Paper::AddedWord } else { Paper::RemovedWord };
                 line.restyle(from, to, |style| style.on(word));
             }
+            let number = if self.old_start == 0 { String::new() } else { number.to_string() };
             old += usize::from(*change != Change::Added);
             new += usize::from(*change != Change::Removed);
+            if !is_shown(index) {
+                // What is left out in the middle leaves a mark, and what is left out at an end doesn't.
+                if index > 0 && is_shown(index - 1) && (index..self.lines.len()).any(is_shown) {
+                    out.push(Line::new(&format!("{:>digits$}", "⋯"), SOFT));
+                }
+                continue;
+            }
 
             let number_style = SOFT.on(paper);
-            let number = if self.old_start == 0 { String::new() } else { number.to_string() };
-            let mut first = Line::new(&format!("{number:>digits$} "), number_style);
+            let mut first = Line::new(&format!("{number:>digits$}  "), number_style);
             first.push(sign, sign_style.on(paper));
-            first.push(" ", number_style);
-            let rest = Line::new(&" ".repeat(digits + 3), number_style);
+            first.push("  ", number_style);
+            let rest = Line::new(&" ".repeat(digits + 5), number_style);
             wrap(&line, width, &first, &rest, out);
         }
         0
@@ -307,12 +365,12 @@ mod tests {
         assert_eq!(
             text,
             [
-                "  9       let a = 1;",
-                " 10 −     let wait = header.parse();",
-                " 10 +     let wait = parse_wait(header);",
-                " 11 +     log(wait);",
-                " 12       a",
-                " 13   }",
+                " 9         let a = 1;",
+                "10  −      let wait = header.parse();",
+                "10  +      let wait = parse_wait(header);",
+                "11  +      log(wait);",
+                "12         a",
+                "13     }",
             ]
         );
         assert_eq!(&rows[1].text[rows[1].skip..], "    let wait = header.parse();");

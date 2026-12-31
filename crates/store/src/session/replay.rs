@@ -55,6 +55,8 @@ pub struct Replay {
     pub crew: Vec<AgentLeft>,
     /// Background commands that were running when the program ended, and nobody has heard of that yet.
     pub commands: Vec<CommandLeft>,
+    /// Commands the person ran before the first prompt, with what they printed. No message has them yet.
+    pub own: Vec<(String, String)>,
     /// Everything that was spent in this session, rewound turns and subagents included, by
     /// model. A budget goes on counting from here. What a fork copied was paid for in the
     /// session it comes from, and is not in it.
@@ -142,8 +144,10 @@ pub(crate) fn visible(reader: &SessionReader, upto: usize) -> Result<Vec<Range<u
 pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>) -> Result<Replay> {
     let mut state = Replay::default();
     let mut standing = Vec::new();
-    let is_state =
-        |at: &usize| matches!(reader.kind(*at), Some(EventKind::State | EventKind::Usage | EventKind::Swarm));
+    let is_state = |at: &usize| {
+        use EventKind::{Goal, State, Swarm, Usage};
+        matches!(reader.kind(*at), Some(State | Usage | Swarm | Goal))
+    };
     for at in (0..upto).filter(is_state) {
         for record in reader.records(at..at + 1)? {
             let ours = record.agent_id.as_deref() == agent_id;
@@ -264,6 +268,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             _ => {}
         }
     }
+    if messages.is_empty() && state.summary.is_none() && agent_id.is_none() {
+        state.own = own_commands(reader, &positions)?;
+    }
     for (message, number) in messages.iter_mut().zip(&numbers) {
         if withheld.contains(number) {
             message.withhold();
@@ -282,7 +289,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
         if let Some(result) = result_of(answer, call) {
             return result;
         }
-        if started.contains(&(answer, call.id.clone())) {
+        if started.contains(&(answer, call.id.clone())) && WAIT_FOR_THE_PERSON.contains(&call.name.as_str()) {
+            ToolResult::error(&call.id, "The program stopped before the person answered. Nothing was run.")
+        } else if started.contains(&(answer, call.id.clone())) {
             state.interrupted.push(call.clone());
             ToolResult::error(
                 &call.id,
@@ -295,12 +304,31 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     Ok(state)
 }
 
+/// These show something and wait, so they never have half done anything.
+const WAIT_FOR_THE_PERSON: [&str; 2] = ["ExitPlanMode", "AskUserQuestion"];
+
 /// What holds until something else takes its place, however long ago it was said.
 fn stands(body: &EventBody) -> bool {
     matches!(
         body,
         EventBody::TodosChanged { .. } | EventBody::PlanProposed { .. } | EventBody::PlanAnswered { .. }
     )
+}
+
+fn own_commands(reader: &SessionReader, positions: &[usize]) -> Result<Vec<(String, String)>> {
+    let (mut began, mut ended) = (BTreeMap::new(), Vec::new());
+    for &at in positions {
+        let Some(record) = reader.records(at..at + 1)?.pop() else { continue };
+        let record = if record.long.is_empty() { record } else { reader.whole(&record)? };
+        match record.known() {
+            Some(EventBody::OwnStarted { id, command }) => drop(began.insert(id.clone(), command.clone())),
+            Some(EventBody::OwnFinished { id, output, .. }) => {
+                ended.extend(began.remove(id).map(|command| (command, output.clone())));
+            }
+            _ => {}
+        }
+    }
+    Ok(ended)
 }
 
 /// Every model API wants a result for each call, right after the message that makes them,
@@ -442,7 +470,7 @@ impl Replay {
                 let of_it = self.crew.iter_mut().filter(|agent| agent.id == *id);
                 of_it.for_each(|agent| agent.is_done = !cut_off);
             }
-            Some(EventBody::Goal { goal }) => self.goal = Some(goal.clone()),
+            Some(EventBody::Goal { goal, .. }) => self.goal = Some(goal.clone()),
             Some(EventBody::GoalEnded { goal, end, .. }) => {
                 let is_over = matches!(end, GoalEnd::Reached | GoalEnd::Impossible);
                 self.goal = (!is_over).then(|| goal.clone());

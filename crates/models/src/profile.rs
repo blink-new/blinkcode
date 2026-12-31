@@ -168,14 +168,14 @@ pub(crate) fn other_effort(model: &str, asked: Effort, chosen: &ChosenEffort) ->
         ChosenEffort::Off => None,
         ChosenEffort::Level(word) if word == asked_word => None,
         ChosenEffort::Level(word) if asked == Effort::Off => {
-            Some(format!("{model} can't stop thinking. It thinks as little as it can: {word}."))
+            Some(format!("{model} requires thinking, so it uses the lowest effort level ({word})"))
         }
         ChosenEffort::Level(word) => {
-            Some(format!("{model} has no effort level {asked_word}, so it works at {word}."))
+            Some(format!("{model} doesn't support {asked_word} effort, so it uses {word}"))
         }
-        ChosenEffort::Unset => {
-            Some(format!("{model} has no setting for effort that we know, so {asked_word} changes nothing."))
-        }
+        ChosenEffort::Unset => Some(format!(
+            "Blink Code doesn't know how to set effort for {model}, so {asked_word} has no effect"
+        )),
     }
 }
 

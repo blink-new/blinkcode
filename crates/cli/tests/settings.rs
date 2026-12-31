@@ -6,7 +6,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::*;
 
@@ -322,6 +322,16 @@ async fn a_refusal_of_the_company_beats_everything() {
     assert_eq!(office.stage.read("a.txt"), "a", "also when the model calls it all the same");
 }
 
+/// A setting that an earlier version knew stops nobody after an update. It is a note, as for any setting without effect.
+#[tokio::test]
+async fn an_old_setting_in_the_companys_file_stops_nothing() {
+    let office = Office::new([Reply::text("Hi.")]).await;
+    office.put("company/managed.json", r#"{"plansDirectory": "plans", "screen": {"tips": false}}"#);
+    let ended = office.run(&["-p", "hi", "--model", MODEL]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Hi.\n"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("`screen.tips` has no effect in this version."), "{}", ended.stderr);
+}
+
 /// F-0192: with a mistake in the company's file nothing starts, and the message says where it is.
 #[tokio::test]
 async fn a_mistake_in_the_companys_file_stops_the_start() {
@@ -413,7 +423,7 @@ async fn the_rules_of_the_company_are_named() {
     let more = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.to_str().unwrap()), ("BLINKCODE_MODEL", "")];
     let terminal = person::open(&office.stage, &[], &more);
     terminal.resize(60, 160).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     person::say(&terminal, "/status");
     // A long path goes over several rows, in the middle of a word. The view may be there before the
     // session is, and fills up then.

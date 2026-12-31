@@ -8,40 +8,40 @@ pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 pub enum StoreError {
     #[error("{}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
-    #[error("no session {0}")]
+    #[error("Session {0} not found")]
     NoSuchSession(String),
-    #[error("session {0} was deleted; it can still be brought back")]
+    #[error("Session {0} was deleted and can still be restored")]
     Deleted(String),
-    #[error("no project {0}")]
+    #[error("Project {0} not found")]
     NoSuchProject(String),
-    #[error("more than one session is called \"{0}\"; use its id")]
+    #[error("Several sessions are named \"{0}\". Use the session ID.")]
     AmbiguousName(String),
-    #[error("\"{0}\" can't be a session id: use 1 to 64 letters, digits, - and _")]
+    #[error("Invalid session ID \"{0}\". Use 1 to 64 letters, digits, hyphens or underscores.")]
     BadSessionId(String),
-    #[error("session {0} exists already")]
+    #[error("Session {0} already exists")]
     SessionExists(String),
     /// Reading and forking still work.
-    #[error("this session is open in another program{}", holder.as_deref().map(|h| format!(" ({h})")).unwrap_or_default())]
+    #[error("This session is open in another program{}.", holder.as_deref().map(|h| format!(" ({h})")).unwrap_or_default())]
     InUse { holder: Option<String> },
     #[error(
-        "this disk can't lock files, so two programs could write one session; fork it, or move the data folder with BLINKCODE_HOME"
+        "This disk can't lock files, so two programs could write to the same session. Fork the session or move the data folder with BLINKCODE_HOME."
     )]
     LockUnsupported,
-    #[error("another program wrote to this session while it was open here; fork it to go on")]
+    #[error("Another program wrote to this session while it was open here. Fork it to continue.")]
     WrittenByOther,
-    #[error("this session was given up")]
+    #[error("This session was discarded")]
     Discarded,
-    #[error("this session was made by a newer version of Blink Code (format {found}, this version knows {known}); update to {}", if *.readable { "add to it" } else { "read it" })]
+    #[error("This session uses a newer format ({found}, supported: {known}). Update Blink Code to {}.", if *.readable { "add to it" } else { "read it" })]
     NewerFormat { found: u32, known: u32, readable: bool },
     #[error("not a session file: {}", .0.display())]
     NotASession(PathBuf),
-    #[error("this session can't hold more events; fork it to go on")]
+    #[error("This session is full. Fork it to continue.")]
     Full,
-    #[error("there is no event {event} in this session; it has {last}")]
+    #[error("Event {event} doesn't exist in this session. The last event is {last}.")]
     NoSuchEvent { event: u64, last: u64 },
-    #[error("the index: {0}")]
+    #[error("Session index error: {0}")]
     Index(String),
-    #[error("the export: {0}")]
+    #[error("Session export failed: {0}")]
     Export(String),
     #[error("{0}")]
     Changes(String),

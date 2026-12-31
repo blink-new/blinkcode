@@ -164,7 +164,7 @@ impl Reading {
         let finished = self.to.close();
         self.ready.extend(self.to.take().into_iter().map(Ok));
         if !finished {
-            let cut = || self.place.interrupted("it stopped before the model was done");
+            let cut = || self.place.interrupted("the stream ended early");
             self.ready.push_back(Err(error.unwrap_or_else(cut)));
         }
     }
@@ -195,6 +195,7 @@ pub fn decode_pieces<'a>(
         url: String::new(),
         model: model.to_owned(),
         sign_in: String::new(),
+        start: None,
         masker: Masker::default(),
     };
     let to = Emitter::new(origin, Names::default(), prices, None);

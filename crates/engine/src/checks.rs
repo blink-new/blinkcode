@@ -219,23 +219,24 @@ const WRAPPERS: [&str; 21] = [
     "caffeinate",
 ];
 
-fn checks_of(words: &[String]) -> Vec<Found> {
+/// A simple command without variables and programs in front of it.
+fn unwrapped(words: &[String]) -> Option<Vec<&str>> {
     let mut words: Vec<&str> = words.iter().map(String::as_str).collect();
     loop {
-        let Some(first) = words.first() else { return Vec::new() };
+        let first = words.first()?;
         let sets_variable = first.split_once('=').is_some_and(|(name, _)| {
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
         if sets_variable || matches!(*first, "!" | "{" | "then" | "do") {
             // `! cargo test` turns the result around.
             if *first == "!" {
-                return Vec::new();
+                return None;
             }
             words.remove(0);
             continue;
         }
         if !WRAPPERS.contains(&program(first)) {
-            break;
+            return Some(words);
         }
         words.remove(0);
         // Their own options, a time such as `60s`, and `run` or `exec`.
@@ -247,6 +248,10 @@ fn checks_of(words: &[String]) -> Vec<Found> {
             words.remove(0);
         }
     }
+}
+
+fn checks_of(words: &[String]) -> Vec<Found> {
+    let Some(words) = unwrapped(words) else { return Vec::new() };
     let name = program(words[0]);
     let rest = &words[1..];
     if matches!(name, "sh" | "bash" | "zsh" | "dash")
@@ -312,6 +317,9 @@ fn kind_of(name: &str, rest: &[&str]) -> Option<Kind> {
             }
         }
         "python" | "python3" | "py" | "pypy3" => {
+            if let Some(at) = rest.iter().position(|word| *word == "-c") {
+                return runner_in(rest.get(at + 1)?).map(|_| Tests);
+            }
             if let Some(at) = rest.iter().position(|word| *word == "-m") {
                 return match *rest.get(at + 1)? {
                     "unittest" | "doctest" | "nose2" => Some(Tests),
@@ -353,6 +361,177 @@ fn kind_of(name: &str, rest: &[&str]) -> Option<Kind> {
         // A script of the project, such as `./scripts/test.sh`.
         _ => by_name(name).filter(|_| name.contains('.') || name.contains('-') || name.contains('_')),
     }
+}
+
+/// The test runner that a script in the line itself starts.
+fn runner_in(script: &str) -> Option<&'static str> {
+    let runners = [("doctest.test", "doctest"), ("unittest.main", "unittest"), ("pytest.main", "pytest")];
+    runners.into_iter().find(|(call, _)| script.contains(call)).map(|(_, runner)| runner)
+}
+
+/// Whether a script in the line itself runs the tests. Its exit code is then what somebody made of it, and only
+/// the counts of the runner say how they went.
+pub(crate) fn is_script(line: &str) -> bool {
+    tests_in(line).iter().any(|run| run.is_script)
+}
+
+/// A run of tests, to compare it with another one.
+struct TestRun {
+    runner: String,
+    /// Paths and modules are written the same way. Of a script it is the whole text.
+    words: Vec<String>,
+    is_script: bool,
+    /// Where a `cd` before it leads.
+    folder: Vec<String>,
+}
+
+fn tests_in(line: &str) -> Vec<TestRun> {
+    let mut folder = Vec::new();
+    let mut runs = Vec::new();
+    for (part, _) in split(line).unwrap_or_default() {
+        let words = words_of(&part);
+        let Some(words) = unwrapped(&words) else { continue };
+        let (name, rest) = (program(words[0]), &words[1..]);
+        if name == "cd" {
+            folder.extend(rest.iter().map(|word| (*word).to_owned()));
+        }
+        if kind_of(name, rest) != Some(Kind::Tests) {
+            continue;
+        }
+        let after = |option: &str| rest.iter().position(|word| *word == option).map(|at| &rest[at + 1..]);
+        let is_python = matches!(name, "python" | "python3" | "py" | "pypy3");
+        let script = after("-c").filter(|_| is_python);
+        let (runner, words) = match (script, after("-m").filter(|_| is_python)) {
+            (Some([text, ..]), _) => (runner_in(text).unwrap_or(name), &script.unwrap_or_default()[..1]),
+            (_, Some([module, more @ ..])) => (*module, more),
+            _ => (name, rest),
+        };
+        let words = words.iter().map(|word| as_module(word)).collect();
+        let is_script = script.is_some();
+        runs.push(TestRun { runner: runner.to_owned(), words, is_script, folder: folder.clone() });
+    }
+    runs
+}
+
+/// `tests/test_a.py` and `tests.test_a` are the same.
+fn as_module(word: &str) -> String {
+    let word = word.strip_prefix("./").unwrap_or(word);
+    let word = word.strip_suffix(".py").or_else(|| word.strip_suffix('/')).unwrap_or(word);
+    word.replace('/', ".")
+}
+
+/// Whether a run of `whole` has `part` in it by its name: the same, or a folder or module around it.
+fn is_within(part: &str, whole: &str) -> bool {
+    part.strip_prefix(whole).is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', ':']))
+}
+
+/// Words that leave nothing out: how much is printed, and when to stop.
+const HARMLESS: [&str; 12] = [
+    "-q",
+    "-qq",
+    "-v",
+    "-vv",
+    "-s",
+    "-x",
+    "--verbose",
+    "--quiet",
+    "--tb",
+    "--color",
+    "--locked",
+    "--no-fail-fast",
+];
+
+/// Whether `later` ran at least the tests of `failed`, only started in another way. Then its
+/// result is the one that counts. When in doubt it did not, and the failure stays. `has_counts`:
+/// the failed run came as far as its tests.
+pub(crate) fn runs_again(later: &str, failed: &str, has_counts: bool) -> bool {
+    let is_harmless = |word: &&String| HARMLESS.contains(&word.split('=').next().unwrap_or_default());
+    // Anything else in the line may be what failed.
+    let others = |line: &str| {
+        let parts = split(line).unwrap_or_default().into_iter().map(|(part, _)| part.trim().to_owned());
+        parts.filter(|part| tests_in(part).is_empty() && !part.starts_with("cd ")).collect::<Vec<_>>()
+    };
+    let same_beside = others(later);
+    if !others(failed).iter().all(|part| same_beside.contains(part)) {
+        return false;
+    }
+    let (later, failed) = (tests_in(later), tests_in(failed));
+    // Of two runs in a line the exit code may hide how the first one ended.
+    let [new] = &later[..] else { return false };
+    let covers = |old: &TestRun| {
+        if new.runner != old.runner || new.folder != old.folder || old.is_script {
+            return false;
+        }
+        let names = |run: &TestRun| run.words.iter().any(|word| !word.starts_with('-'));
+        if new.is_script {
+            return !has_counts
+                && names(old)
+                && old.words.iter().all(|word| new.words[0].contains(word.as_str()));
+        }
+        // Without a name nobody knows which tests ran: the project's settings can leave some out. That is
+        // enough only for a run that came to none of its own.
+        if names(old) && !names(new) {
+            return !has_counts
+                && new.words.iter().all(|word| is_harmless(&word) || old.words.contains(word));
+        }
+        let is_name = |word: &&String| !word.starts_with('-');
+        let within =
+            |word: &String, wholes: &TestRun| wholes.words.iter().any(|whole| is_within(word, whole));
+        let options = |some: &TestRun, others: &TestRun| {
+            let mut options = some.words.iter().filter(|word| word.starts_with('-'));
+            options.all(|word| is_harmless(&word) || others.words.contains(word))
+        };
+        let keeps_all = old.words.iter().filter(is_name).all(|word| within(word, new));
+        // A name more could be one that leaves others out.
+        let adds_none = new.words.iter().filter(is_name).all(|whole| {
+            let mut parts = old.words.iter().filter(is_name);
+            parts.any(|part| is_within(part, whole))
+        });
+        keeps_all && adds_none && options(new, old) && options(old, new)
+    };
+    !failed.is_empty() && failed.iter().all(covers)
+}
+
+/// Whether something behind the last check of a line may have changed what the check saw.
+pub(crate) fn goes_on_after_checks(line: &str) -> bool {
+    const ONLY_SAY: [&str; 14] = [
+        "echo", "printf", "true", "false", ":", "exit", "cat", "head", "tail", "grep", "ls", "wc", "test",
+        "[",
+    ];
+    let parts = split(line).unwrap_or_default();
+    let is_check = |(part, _): &(String, Joint)| !checks_of(&words_of(part)).is_empty();
+    let Some(last) = parts.iter().rposition(is_check) else { return false };
+    let may_change = |at: usize| {
+        // What a check prints is often kept in a file. That is a report, and none of the work.
+        if parts[last..at].iter().all(|(_, joint)| *joint == Joint::Pipe) {
+            return false;
+        }
+        let part = parts[at].0.replace("2>&1", "").replace(">/dev/null", "").replace("> /dev/null", "");
+        let words = words_of(&part);
+        let name = unwrapped(&words).map(|words| program(words[0]).to_owned()).unwrap_or_default();
+        part.contains('>') || !ONLY_SAY.contains(&name.as_str())
+    };
+    (last + 1..parts.len()).any(may_change)
+}
+
+/// Whether a line only tells Git about files. A hook of the project may still change some.
+pub(crate) fn only_tells_git(line: &str) -> bool {
+    let parts = split(line).unwrap_or_default();
+    let tells = |(part, _): &(String, Joint)| {
+        let words = words_of(part);
+        let words = unwrapped(&words).unwrap_or_default();
+        matches!(words[..], ["git", "add" | "commit" | "push" | "fetch" | "tag", ..])
+    };
+    !parts.is_empty() && parts.iter().all(tells)
+}
+
+/// Whether the program that runs the tests isn't there at all.
+pub(crate) fn is_missing(line: &str, output: &str) -> bool {
+    tests_in(line).iter().any(|run| {
+        let ends = ["No module named {}", "{}: not found", "{}: command not found"]
+            .map(|words| format!(": {}", words.replace("{}", &run.runner)));
+        output.lines().any(|line| ends.iter().any(|end| line.trim_end().ends_with(end)))
+    })
 }
 
 /// What a script, target or task is for, going by its name.
@@ -399,6 +578,14 @@ pub(crate) fn summary(output: &str) -> Option<Option<String>> {
             seen = true;
             if good { passed += number } else { failed += number }
         }
+    }
+    // What `doctest.testmod()` returns.
+    static RESULTS: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"TestResults\(failed=(\d+), attempted=(\d+)").ok());
+    for counted in RESULTS.as_ref()?.captures_iter(output) {
+        let number = |at: usize| counted[at].parse::<u64>().unwrap_or_default();
+        (seen, failed) = (true, failed + number(1));
+        passed += number(2).saturating_sub(number(1));
     }
     let lower = output.to_ascii_lowercase();
     match (passed, failed) {
@@ -799,6 +986,86 @@ mod tests {
         }
         assert_eq!(summary("ok  \texample.com/a\t0.2s"), None);
         assert_eq!(summary("the user passed 3 passed values"), None);
+    }
+
+    #[test]
+    fn the_same_tests_in_another_way_are_known() {
+        let script = |call: &str| format!("python3 -c \"import doctest, a.more as m; r = {call}; print(r)\"");
+        let (doctests, own) = ("python3 -m doctest a/more.py", script("doctest.testmod(m)"));
+        for (later, failed, has_counts) in [
+            (own.as_str(), doctests, false),
+            ("PYTHONPATH=src pytest tests/test_a.py", "pytest tests/test_a.py", true),
+            ("python3 -m pytest -q tests/test_a.py", ".venv/bin/pytest tests/test_a.py --tb=short", true),
+            ("python3 -m unittest tests.test_a", "python -m unittest tests/test_a.py", true),
+            ("pytest", "pytest tests/test_a.py", false),
+            ("pytest -q", "pytest", true),
+            ("pytest tests/", "pytest tests/test_a.py", true),
+            ("pytest tests/test_a.py", "pytest tests/test_a.py::test_sum", true),
+            ("cargo test parser", "cargo test parser::nested", true),
+            ("cd web && npx vitest run", "cd web && vitest run", true),
+            ("cargo test --locked", "cargo test", true),
+            (". env/bin/activate && X=1 pytest a.py", ". env/bin/activate && pytest a.py", true),
+        ] {
+            assert!(runs_again(later, failed, has_counts), "{later} after {failed}");
+        }
+        for (later, failed, has_counts) in [
+            (own.as_str(), doctests, true),
+            (own.as_str(), "python3 -m doctest a/other.py", false),
+            (&script("print(m)"), doctests, false),
+            ("pytest tests/test_b.py", "pytest tests/test_a.py", false),
+            // The project's settings may leave it out.
+            ("pytest", "pytest integration/test_x.py", true),
+            ("pytest -q", "pytest tests/test_a.py", true),
+            ("pytest test", "pytest tests/test_a.py", true),
+            ("cargo test parser", "cargo test", true),
+            ("pytest tests/test_a.py", "pytest", true),
+            ("pytest -k easy tests/test_a.py", "pytest tests/test_a.py", true),
+            ("pytest tests/test_a.py", "pytest tests/test_a.py tests/test_b.py", true),
+            ("pytest", "./scripts/run_tests.sh", false),
+            ("cd web && npm test", "npm test", false),
+            ("cargo test -p a", "cargo test", true),
+            ("cargo test", "cargo test && cargo clippy", true),
+            ("pytest a.py", "pytest a.py && ./deploy.sh", true),
+            ("pytest a.py; pytest b.py", "pytest a.py", true),
+            ("cargo clippy", "cargo test", true),
+            ("ls", "pytest", false),
+        ] {
+            assert!(!runs_again(later, failed, has_counts), "{later} after {failed}");
+        }
+        assert!(is_script(&own) && !is_script(doctests));
+        assert_eq!(summary("TestResults(failed=0, attempted=585)"), Some(Some("585 passed".into())));
+        assert_eq!(summary("TestResults(failed=2, attempted=5)"), Some(Some("3 passed, 2 failed".into())));
+        assert_eq!(summary("TestResults(failed=0, attempted=0)"), Some(None));
+        assert!(is_missing("pytest -q", "sh: 1: pytest: not found\n[exit code 127]"));
+        assert!(is_missing("python3 -m pytest", "/usr/bin/python3: No module named pytest"));
+        assert!(!is_missing("python3 -m pytest", "ModuleNotFoundError: No module named 'pytest'"));
+        assert!(!is_missing("./run_tests.sh", "./run_tests.sh: line 3: coverage: command not found"));
+    }
+
+    #[test]
+    fn what_comes_behind_a_check_can_change_what_it_saw() {
+        for line in [
+            "pytest && sed -i s/a/b/ src/x.py",
+            "cargo test; ./generate.sh",
+            "pytest && echo 'x = 1' > src/x.py",
+            "pytest | tail -5 && mv a.py b.py",
+        ] {
+            assert!(goes_on_after_checks(line), "{line}");
+        }
+        for line in [
+            "pytest",
+            "sed -i s/a/b/ src/x.py && pytest",
+            "pytest 2>&1 | tee report.txt",
+            "pytest > out.txt; tail -3 out.txt",
+            "cargo test 2>&1 && echo ok",
+            "ls",
+        ] {
+            assert!(!goes_on_after_checks(line), "{line}");
+        }
+        assert!(only_tells_git("git add src/x.py && git commit -m 'It works'"));
+        for line in ["git commit -m x && rm a", "git checkout main", "rm a", ""] {
+            assert!(!only_tells_git(line), "{line}");
+        }
     }
 
     /// AGENT-038

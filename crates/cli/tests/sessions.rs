@@ -7,7 +7,10 @@ mod support;
 
 use std::{fs, path::PathBuf, process::Stdio, time::Duration};
 
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{
+    Key, Reply,
+    look::{Marks as _, has_begun, is_chosen, is_idle, is_over},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
 use tokio::io::AsyncWriteExt;
@@ -153,10 +156,9 @@ async fn a_conversation_is_saved_for_people_or_without_its_contents() {
 async fn a_session_is_named_copied_saved_and_left_from_inside() {
     let stage = Stage::new([Reply::text("Seven."), Reply::text("Eight."), Reply::text("Nine.")]).await;
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "count them");
-    terminal.wait_for("Seven.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "Seven.")).unwrap();
     say(&terminal, "/rename the count");
     terminal.wait_for("It is called “the count” now").unwrap();
     say(&terminal, "/export");
@@ -173,22 +175,18 @@ async fn a_session_is_named_copied_saved_and_left_from_inside() {
         .wait_until("the copy", |screen| screen.contains("count them") && screen.contains("Seven."))
         .unwrap();
     say(&terminal, "count again");
-    terminal.wait_for("Eight.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "Eight.")).unwrap();
     assert!(all_of(&stage.asked()[1]).contains("count them"), "the copy has the history");
 
     say(&terminal, "/clear");
-    terminal
-        .wait_until("a new start", |screen| !screen.contains("Eight.") && screen.contains("Ask for"))
-        .unwrap();
+    terminal.wait_until("a new start", |screen| !screen.contains("Eight.") && is_idle(screen)).unwrap();
     say(&terminal, "something new");
-    terminal.wait_for("Nine.").unwrap();
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "Nine.")).unwrap();
     assert!(!all_of(&stage.asked()[2]).contains("count"), "{}", stage.asked()[2]);
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
 
     // Back to the first one by its name. A name nobody has takes nobody away from here.
     say(&terminal, "/resume nobody has this");
-    terminal.wait_for("no session").unwrap();
+    terminal.wait_for("No session is called “nobody has this”").unwrap();
     say(&terminal, "/resume the count");
     terminal
         .wait_until("the first one", |screen| screen.contains("Seven.") && !screen.contains("Nine."))
@@ -222,7 +220,7 @@ async fn the_shell_sees_what_a_session_in_a_window_does() {
     stage.model.push(Reply::text("Written."));
     assert_eq!(agents(&stage).await, Vec::<Value>::new());
     let terminal = open(&stage, &["--permission-mode", "default"], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "write a note");
     let one = wait_for_agent(&stage, "waits", |one| one["state"] == "needs_you").await;
     let id = one["id"].as_str().unwrap();
@@ -232,8 +230,7 @@ async fn the_shell_sees_what_a_session_in_a_window_does() {
     let row = stage.run(&["agents"]).await.stdout;
     assert!(row.contains("needs you") && row.contains("asks: Write note.txt"), "{row}");
 
-    let no = |screen: &str| screen.lines().any(|line| line.contains("No") && line.contains("esc"));
-    terminal.wait_until("the question to count", no).unwrap();
+    terminal.wait_until("the question to count", |screen| is_chosen(screen, "1 ")).unwrap();
     terminal.press(Key::Escape).unwrap();
     wait_for_agent(&stage, "is over", |one| one["state"] != "needs_you").await;
     let shown = stage.run(&["agents", "show", id]).await.stdout;
@@ -290,13 +287,13 @@ async fn a_second_window_reads_and_goes_on_in_a_copy() {
 
     let second = open(&stage, &["--resume", &id], &[]);
     second.wait_for("The only answer.").unwrap();
-    second.wait_for("What you say here goes on in a copy").unwrap();
+    second.wait_for("The original is open in another window").unwrap();
     assert_eq!(leave(second), 0);
     assert_eq!(sessions(), 1, "it was only read");
 
     // From inside a session too, and `-c` means the same one.
     let second = open(&stage, &["-c"], &[]);
-    second.wait_for("What you say here goes on in a copy").unwrap();
+    second.wait_for("The original is open in another window").unwrap();
     stage.model.push(Reply::text("Answered in the copy."));
     say(&second, "and now?");
     second.wait_for("Answered in the copy.").unwrap();
@@ -343,7 +340,7 @@ async fn what_comes_by_itself_does_not_come_twice() {
     talk.until("scheduled").await;
 
     let second = open(&stage, &["--resume", &id], &[]);
-    second.wait_for("What you say here goes on in a copy").unwrap();
+    second.wait_for("The original is open in another window").unwrap();
     while talk.until("result").await["result"] != "Called." {}
     for _ in 0..3 {
         assert_eq!(talk.until("result").await["result"], "Hi.");
@@ -394,7 +391,7 @@ async fn a_word_finds_an_old_session_and_shows_where_it_was_said() {
     say_once(&stage, "first the login", "The cookie was marzipan.", &[]).await;
     say_once(&stage, "then the logout", "Fine.", &[]).await;
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/resume marzipan").unwrap();
     terminal.wait_until("the one that fits", |screen| screen.contains("first the login")).unwrap();
     let screen = terminal.screen();
@@ -417,7 +414,7 @@ async fn a_person_goes_back_to_any_prompt() {
         Reply::tool_calls(&[(id, "Write", json!({"file_path": path, "content": text}))])
     };
     let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     for (prompt, calls) in [
         ("make one", vec![write("c1", &first, "one\n")]),
         ("make two", vec![write("c2", &first, "one, changed\n"), write("c3", &second, "two\n")]),
@@ -426,8 +423,9 @@ async fn a_person_goes_back_to_any_prompt() {
         calls.into_iter().for_each(|call| stage.model.push(call));
         stage.model.push(Reply::text(&format!("Answer to {prompt}.")));
         say(&terminal, prompt);
-        terminal.wait_for(&format!("Answer to {prompt}.")).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        terminal
+            .wait_until("the turn to end", |screen| is_over(screen, &format!("Answer to {prompt}.")))
+            .unwrap();
     }
     fs::write(&second, "two, by hand\n").unwrap();
     let go_back = |to: &str| {
@@ -448,16 +446,14 @@ async fn a_person_goes_back_to_any_prompt() {
         terminal.press(Key::Enter).unwrap();
         terminal.wait_for(&format!("Back to before “{to}”")).unwrap();
         // Before that, a key is too early to be an answer.
-        let counts = |line: &str| line.contains("1  Undo") && line.contains("enter");
-        terminal.wait_until("the choices to count", |screen| screen.lines().any(counts)).unwrap();
+        terminal.wait_until("the choices to count", |screen| is_chosen(screen, "1 ")).unwrap();
         let screen = terminal.screen();
         assert!(screen.contains("you changed it since") && screen.contains("second.txt"), "{screen}");
     };
     let asks = |words: &'static str| {
         stage.model.push(Reply::text(&format!("Heard {words}.")));
         say(&terminal, words);
-        terminal.wait_for(&format!("Heard {words}.")).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        terminal.wait_until("the turn to end", |screen| is_over(screen, &format!("Heard {words}."))).unwrap();
         all_of(stage.asked().last().unwrap())
     };
     let files = || [&first, &second, &third].map(|path| fs::read_to_string(path).unwrap_or_default());
@@ -472,7 +468,7 @@ async fn a_person_goes_back_to_any_prompt() {
         |screen: &str| !screen.contains("Back to before") && !screen.contains("Answer to make two.");
     terminal.wait_until("the prompt to go", is_gone).unwrap();
     // It comes back to be changed and sent again.
-    let is_back = |screen: &str| screen.lines().rev().take(4).any(|line| line.contains("› make two"));
+    let is_back = |screen: &str| screen.marks("make two");
     terminal.wait_until("the prompt in the input line", is_back).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty input line", |screen| !is_back(screen)).unwrap();

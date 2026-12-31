@@ -2,16 +2,18 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use blinkcode_config::{Config, HeldBack, Instructions, RunFile};
-use blinkcode_tui::{self as tui, ServerOrder, Trusted};
+use blinkcode_protocol::Masker;
+use blinkcode_tui::{self as tui, Trusted};
 use similar::TextDiff;
 use tokio::sync::Notify;
 
 use super::{
+    hooks,
     servers::Desk,
     status::{self, About},
 };
@@ -56,13 +58,23 @@ impl Waiting {
         waiting.as_ref()?.about.start["session_id"].as_str().map(str::to_owned)
     }
 
-    /// What the person wants with a server. A sign-in takes as long as it takes, and nothing else
-    /// waits for it.
-    pub fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
-        let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let desk = waiting.as_ref().and_then(|held| held.servers.clone());
-        drop(waiting);
-        desk.ok_or("There are no servers in this session")?.do_this(name, order)
+    /// The servers of the session, once it has started. What is done with them can take long, such as
+    /// a sign-in, and nothing else waits for that.
+    pub fn desk(&self) -> Result<Desk, String> {
+        let held = self.started();
+        held.as_ref()
+            .and_then(|held| held.servers.clone())
+            .ok_or("There are no servers in this session".into())
+    }
+
+    /// Belongs on a thread of its own: somebody who asks while the session starts waits until it has.
+    fn started(&self) -> MutexGuard<'_, Option<Held>> {
+        let (held, started) = &*self.0;
+        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        started
+            .wait_timeout_while(held, PATIENCE, |held| held.is_none())
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
     }
 
     /// The settings were written, and count at once.
@@ -72,23 +84,28 @@ impl Waiting {
         }
     }
 
-    /// What `/status` says. Somebody who asks while the session starts gets the answer once it has,
-    /// so this belongs on a thread of its own.
+    /// What `/status` says.
     pub fn status(&self) -> Vec<(String, String)> {
         self.ask(|held| status::rows(&held.about, &held.config))
     }
 
-    /// The hooks that count, and what runs at which moment.
-    pub fn hooks(&self) -> Vec<(String, String)> {
-        self.ask(|held| held.about.hooks.clone())
+    /// The hooks as they are now, and which of them can't run.
+    pub fn hooks(&self) -> Vec<tui::HookRow> {
+        self.ask(|held| hooks::rows(&held.about.live.now(), held.about.is_bare))
     }
 
-    fn ask(&self, about: impl Fn(&Held) -> Vec<(String, String)>) -> Vec<(String, String)> {
-        let (held, started) = &*self.0;
-        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
-        let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
-        held.as_ref().map_or_else(Vec::new, about)
+    /// The kinds of agents, those of the person and ours.
+    pub fn kinds(&self) -> [Vec<(String, String)>; 2] {
+        self.ask(|held| held.about.kinds.clone())
+    }
+
+    /// Takes keys out of what the screen reads from a file.
+    pub fn masker(&self) -> Masker {
+        self.ask(|held| held.about.masker.clone())
+    }
+
+    fn ask<T: Default>(&self, about: impl Fn(&Held) -> T) -> T {
+        self.started().as_ref().map_or_else(T::default, about)
     }
 
     /// What waits right now. A hook or its script may have changed since the start. `None` before the
@@ -112,12 +129,12 @@ impl Waiting {
     pub fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
         let mut waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(Held { config, things, about, .. }) = waiting.as_mut() else {
-            return Err("the session hasn't started yet".into());
+            return Err("The session hasn't started yet".into());
         };
         let chosen: Vec<HeldBack> = which.iter().filter_map(|at| things.get(*at)).cloned().collect();
         // All of nothing would be a yes to the whole project.
         if chosen.is_empty() {
-            return Err("nothing was chosen".into());
+            return Err("Select what you want to trust".into());
         }
         let all = chosen.len() == things.len();
         let next = if all { config.trust_project_with(&chosen, true) } else { config.approve(&chosen, true) };
@@ -137,11 +154,12 @@ const LOOKED_UP: [&str; 3] = ["hooks", "permissions", "statusLine"];
 
 fn counts_when(chosen: &[HeldBack]) -> String {
     let at_once = chosen.iter().filter(|held| LOOKED_UP.contains(&held.kind.as_str())).count();
-    let they = if chosen.len() == 1 { "It counts" } else { "They count" };
+    let they = if chosen.len() == 1 { "It takes effect" } else { "They take effect" };
     match at_once {
-        0 => format!("{they} from the next start of blinkcode"),
-        count if count == chosen.len() => format!("{they} from now on"),
-        _ => "Hooks and rules count from now on, the rest from the next start of blinkcode".to_owned(),
+        0 => format!("{they} when you restart Blink Code."),
+        count if count == chosen.len() => format!("{they} now."),
+        _ => "Hooks, rules and the status line take effect now, and the rest when you restart Blink Code."
+            .to_owned(),
     }
 }
 
@@ -222,8 +240,9 @@ mod tests {
         let about = About {
             start: serde_json::Value::Null,
             live: Arc::clone(&live),
-            hooks: Vec::new(),
+            kinds: Default::default(),
             is_bare: false,
+            masker: Masker::default(),
         };
         waiting.hold(config, Vec::new(), about, None, Arc::default());
         (waiting, live)

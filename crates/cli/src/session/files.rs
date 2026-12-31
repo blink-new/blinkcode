@@ -8,14 +8,13 @@ use std::{
 };
 
 use blinkcode_api::FileJournal;
-use blinkcode_config::Sessions;
 use blinkcode_engine::{Does, Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    BaselineState, ChangeJournal, ChangeLimits, ChangedFile, CommandWatch, FileState, OnConflict,
+    BaselineState, ChangeJournal, ChangedFile, CommandChanges, CommandWatch, FileState, OnConflict,
     RewindScope, SessionWriter, StoreError,
 };
 use similar::TextDiff;
@@ -36,13 +35,6 @@ fn patience() -> Duration {
 
 /// What a reviewer gets to read, in bytes.
 const LONGEST_DIFF: usize = 120_000;
-
-/// What the settings say about undo.
-pub fn change_limits(sessions: &Sessions) -> ChangeLimits {
-    let usual = ChangeLimits::default();
-    let disk = sessions.undo_megabytes.map_or(usual.disk, |megabytes| megabytes.saturating_mul(1 << 20));
-    ChangeLimits { disk, stands_in: blinkcode_sandbox::is_placeholder, ..usual }
-}
 
 /// How many files a plan lists.
 const SHOWN: usize = 200;
@@ -120,6 +112,14 @@ impl Files for ProjectFiles {
         Some(Box::new(Watched { watch, began: Instant::now(), work: self.work.clone() }))
     }
 
+    fn person_begins(&self) {
+        self.journal.person_begins();
+    }
+
+    fn person_ends(&self, goes_on: bool) {
+        self.journal.person_ends(goes_on);
+    }
+
     fn changed_since(&self, event: u64) -> FileCount {
         let mut count = FileCount::default();
         // Going back would do the opposite of what was done.
@@ -185,13 +185,14 @@ impl Files for ProjectFiles {
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
-        let to_event = to_event.ok_or("There is nothing to take back.")?;
+        let to_event = to_event.ok_or("Nothing to undo")?;
+        let is_only = prompts.len() < 2;
         // Redo goes to an event that is no prompt.
         let at = prompts.iter().position(|prompt| prompt.seq == to_event);
         let text = at.map(|at| prompts[at].text.clone()).unwrap_or_default();
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
         let plan = self.journal.describe(&plan, text, SHOWN);
-        Ok(report::RewindPlan { prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
+        Ok(report::RewindPlan { is_only, prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
@@ -213,13 +214,13 @@ impl Files for ProjectFiles {
         let report = self.journal.rewind(&plan, on_conflict).map_err(words)?;
         let number = report.event.ok_or("Nothing was changed.")?;
         let reader = self.session.reader().map_err(words)?;
-        let at = reader.position(number).ok_or("The session file does not have the step back.")?;
+        let at = reader.position(number).ok_or("The session file is missing the undo record")?;
         let record = reader.records(at..at + 1).map_err(words)?.into_iter().next();
         let event = record.and_then(|record| {
             let body = record.known()?.clone();
             Some(Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body })
         });
-        let event = event.ok_or("The session file does not have the step back.")?;
+        let event = event.ok_or("The session file is missing the undo record")?;
         Ok(WentBack { event, now: super::saved::replay(&self.session).map_err(words)? })
     }
 }
@@ -259,6 +260,10 @@ struct Watched {
     work: Work,
 }
 
+fn count(work: &Work, changes: &CommandChanges) -> usize {
+    changes.files.iter().filter(|file| !work.is_by_the_way(&file.path)).count()
+}
+
 impl Watch for Watched {
     fn finish(self: Box<Self>) -> Option<usize> {
         if presence::TERMINAL.was_in_front_since(self.began) {
@@ -266,7 +271,15 @@ impl Watch for Watched {
             let _ = self.watch.nobody_else();
         }
         let changes = self.watch.finish_within(patience()).ok().flatten()?;
-        Some(changes.files.iter().filter(|file| !self.work.is_by_the_way(&file.path)).count())
+        Some(count(&self.work, &changes))
+    }
+
+    fn goes_on(&mut self, began_there: bool) -> Option<usize> {
+        if presence::TERMINAL.was_in_front_since(self.began) {
+            let _ = self.watch.nobody_else();
+        }
+        let changes = self.watch.goes_on(began_there, patience()).ok().flatten()?;
+        Some(count(&self.work, &changes))
     }
 }
 

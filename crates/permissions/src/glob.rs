@@ -62,6 +62,20 @@ impl Pattern {
         self.0.iter().any(|token| !matches!(token, Token::Char(_)))
     }
 
+    /// Whether a text that begins like this can match, whatever follows.
+    pub(crate) fn can_begin_with(&self, start: &str, fold: bool) -> bool {
+        let same = |a: char, b: char| a == b || fold && a.to_lowercase().eq(b.to_lowercase());
+        for (token, c) in self.0.iter().zip(start.nfc()) {
+            match token {
+                Token::Char(wanted) if same(*wanted, c) => {}
+                Token::Char(_) => return false,
+                // Anything may stand here, so nothing behind it has a place of its own.
+                Token::Star | Token::One | Token::Class { .. } => return true,
+            }
+        }
+        true
+    }
+
     /// `fold`: capital letters make no difference.
     pub(crate) fn matches(&self, text: &str, fold: bool) -> bool {
         let text: Vec<char> = text.nfc().collect();

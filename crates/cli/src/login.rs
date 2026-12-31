@@ -18,22 +18,22 @@ pub struct Arguments {
     /// Save the key of another provider, such as `openai`, instead of signing in to Blink
     #[arg(value_name = "PROVIDER", conflicts_with_all = ["ai_only", "profile", "no_browser"])]
     provider: Option<String>,
-    /// Keep that provider's key in a private file, for a computer without a keychain
+    /// Save the provider key in a private file on computers without a keychain
     #[arg(long, requires = "provider")]
     in_file: bool,
-    /// Make a key that runs AI and nothing else, with a monthly limit you set on the page
+    /// Create an AI-only key and set its monthly limit in your browser
     #[arg(long)]
     ai_only: bool,
-    /// Dollars a month to suggest for that limit
+    /// Suggest a monthly limit in dollars
     #[arg(long, value_name = "DOLLARS", requires = "ai_only")]
     limit: Option<u32>,
-    /// Save it under a name of your own, beside other sign-ins
+    /// Save this sign-in under a separate name
     #[arg(long, value_name = "NAME")]
     profile: Option<String>,
     /// Read a key from standard input instead: `printenv KEY | blinkcode login --with-key`
     #[arg(long, conflicts_with = "ai_only")]
     with_key: bool,
-    /// Only show the address
+    /// Print the sign-in URL without opening a browser
     #[arg(long, conflicts_with = "with_key")]
     no_browser: bool,
 }
@@ -64,7 +64,7 @@ async fn login(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
         in_browser(&here, &arguments).await?
     };
     let Some(done) = done else {
-        out::error("Cancelled. Nothing was changed.");
+        out::error("Canceled. Nothing changed.");
         return Ok(Exit::Failed);
     };
     save(&here, &arguments, &done)?;
@@ -137,11 +137,11 @@ async fn in_browser(here: &Here, arguments: &Arguments) -> Result<Option<SignedI
         place == Place::Here && !arguments.no_browser && open_browser(sign_in.address(), &here.environment);
     let can_type = io::stdin().is_terminal() && io::stderr().is_terminal();
     let words = match (opened, can_type) {
-        (true, true) => "Your browser should open now. You can also paste a key here.",
+        (true, true) => "Your browser should open now. You can also paste a Blink key (blnk_ak_…).",
         (true, false) => "Your browser should open now.",
         (false, true) => {
             "If the browser is on another computer, its last page will not load. That is fine: copy the \
-             address of that page and paste it here. You can also paste a key."
+             address of that page and paste it here. You can also paste a Blink key (blnk_ak_…)."
         }
         (false, false) => "Waiting for the browser.",
     };
@@ -190,7 +190,7 @@ fn save(here: &Here, arguments: &Arguments, done: &SignedIn) -> Result<(), Failu
                 out::note(&step.to_string());
             }
         }
-        Err(error) => out::note(&format!("Your plan could not be checked: {error}")),
+        Err(error) => out::note(&format!("Couldn't check your plan: {error}")),
     }
     Ok(())
 }

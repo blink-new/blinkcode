@@ -45,7 +45,7 @@ impl Rules {
         match &self.pin {
             Some(pin) if pin != version => Err(UpdateError::NotAllowed {
                 version: version.clone(),
-                rule: format!("your settings pin version {pin}. Change `updates.version` first"),
+                rule: format!("your settings pin version {pin}. Change `updates.version` first."),
             }),
             _ => Ok(()),
         }
@@ -54,7 +54,9 @@ impl Rules {
     pub(crate) fn company_allows(&self, version: &Version) -> Result<(), UpdateError> {
         let refuse = |rule: String| Err(UpdateError::NotAllowed { version: version.clone(), rule });
         match (&self.minimum, &self.maximum) {
-            (Some(least), _) if version < least => refuse(format!("your company wants at least {least}")),
+            (Some(least), _) if version < least => {
+                refuse(format!("your company requires version {least} or later"))
+            }
             (_, Some(most)) if version > most => refuse(format!("your company allows at most {most}")),
             _ => Ok(()),
         }

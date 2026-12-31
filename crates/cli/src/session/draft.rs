@@ -13,16 +13,18 @@ use blinkcode_store::SessionWriter;
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
+use super::before;
 use super::{
     Failure, Ground, around, cash_desk, extensions, facts, failed,
     files::{ProjectFiles, Work},
     own_models,
     parts::{Log, Models},
     payer::Payer,
-    prompt, rules, servers, stand_ins, start, swarm, tools,
+    prompt, rules,
+    saved::undo_limits,
+    servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
-use super::{before, files::change_limits};
 
 pub type Refuses = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
@@ -82,7 +84,7 @@ impl Draft {
     pub fn new(ground: &Ground<'_>) -> Result<Self, Failure> {
         let (settings, provider, saved) = (ground.config.settings(), &ground.provider, &ground.saved);
         let client = provider.client.clone();
-        let limits = change_limits(&settings.sessions);
+        let limits = undo_limits(&ground.config);
         let journal = saved.store.journal(&saved.writer, ground.roots.clone(), limits).map_err(failed)?;
         let parts = Parts::new(
             Arc::new(client.clone()),
@@ -169,7 +171,7 @@ fn review(ground: &Ground<'_>) -> Option<ReviewOptions> {
         Chosen::Large => ReviewWhen::Large,
         Chosen::Never => return None,
     };
-    Some(ReviewOptions { when, model: settings.model.clone(), by_itself: measures("own-look") })
+    Some(ReviewOptions { when, model: settings.model.clone() })
 }
 
 /// Holds until the rules are in. A session that somehow starts without them may do nothing.

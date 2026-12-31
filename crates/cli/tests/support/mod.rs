@@ -19,6 +19,11 @@ pub const MODEL: &str = "test/model";
 
 pub use blinkcode_testkit::HANGS;
 
+/// No test may reach the keychain of the computer it runs on, so the program has to be told what it has
+/// instead: nothing, or `locked`, or a folder that is the keychain.
+pub const NO_KEYCHAIN: (&str, &str) = (KEYCHAIN, "none");
+pub const KEYCHAIN: &str = "BLINKCODE_TEST_KEYCHAIN";
+
 pub struct Stage {
     pub model: FakeModel,
     pub home: TempDir,
@@ -50,6 +55,7 @@ impl Stage {
         let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
         route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
         route("/api/v1/ai/credits", json!({"data": {"remaining": 20.0, "plan_credits": 0}}));
+        route("/api/v1/plan", json!({"plan": {"id": "pro", "name": "Pro"}}));
         route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
         stage
     }
@@ -65,6 +71,14 @@ impl Stage {
         };
         let rows: Vec<Value> = models.iter().map(row).collect();
         self.model.route("/api/v1/ai/models", Reply::json(json!({"data": rows})));
+    }
+
+    /// Nobody in a test asks the real OpenAI whether a key works.
+    pub fn has_openai_nowhere(&self) {
+        let folder = self.home.path().join("blinkcode");
+        std::fs::create_dir_all(&folder).unwrap();
+        let nowhere = json!({"providers": {"openai": {"baseUrl": "http://127.0.0.1:9/v1"}}});
+        std::fs::write(folder.join("settings.json"), nowhere.to_string()).unwrap();
     }
 
     pub fn write(&self, name: &str, content: &str) -> PathBuf {
@@ -103,6 +117,7 @@ impl Stage {
             .env("BLINK_APP_URL", self.model.url())
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
+            .envs([NO_KEYCHAIN])
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_UNDO", "yes")

@@ -18,7 +18,7 @@
 //! sessions/<project>/<id>.big         long texts and pictures the lines only point to
 //! sessions/<project>/<id>.out/        complete output of tools, as plain files
 //! sessions/<project>/<id>.idx         where each line starts; can be rebuilt
-//! sessions/index-v1.sqlite            lists and search; can be rebuilt
+//! sessions/index-v2.sqlite            lists and search; can be rebuilt
 //! changes/<project>/undo-v1.sqlite    old contents of files, once each, compressed
 //! changes/<project>/clones/           large ones, on disks that can share their space
 //! ```
@@ -47,6 +47,7 @@ pub use changes::{
 };
 pub use error::{Result, StoreError};
 pub use export::{ExportFormat, ExportOptions};
+pub use fsio::open_output;
 pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSummary};
 pub use live::{LiveList, LiveSession, SessionState, WaitsFor};
 pub use project::{Project, ProjectId};

@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use blinkcode_testkit::{FakeModel, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal, TerminalOptions, look::is_idle};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -46,6 +46,7 @@ impl Computer {
             ("BLINK_APP_URL", url),
             ("BLINK_APIS_URL", url),
             ("BLINKCODE_CONSOLE_URL", url),
+            ("BLINKCODE_TEST_KEYCHAIN", "none"),
         ];
         all.extend_from_slice(more);
         let mut all: Vec<(String, String)> = all.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
@@ -85,6 +86,12 @@ impl Computer {
             cols,
         })
         .unwrap()
+    }
+
+    /// Nobody in a test asks the real OpenAI whether a key works.
+    fn has_openai_nowhere(&self) {
+        let nowhere = json!({"providers": {"openai": {"baseUrl": "http://127.0.0.1:9/v1"}}});
+        fs::write(self.home.path().join("settings.json"), nowhere.to_string()).unwrap();
     }
 
     fn file(&self) -> PathBuf {
@@ -168,11 +175,11 @@ async fn several_sign_ins_can_be_switched() {
     assert!(out(&computer.run(&["auth", "status"], &[], "")).contains("the saved sign-in \"default\""));
     let unknown = computer.run(&["auth", "switch", "nobody"], &[], "");
     assert_eq!(unknown.status.code(), Some(1));
-    assert!(err(&unknown).contains("There is: default, work."), "{}", err(&unknown));
+    assert!(err(&unknown).contains("Saved sign-ins: default, work."), "{}", err(&unknown));
 
     let variable = out(&computer.run(&["auth", "status"], &[("BLINK_API_KEY", OTHER)], ""));
     assert!(
-        variable.contains("BLINK_API_KEY variable. It wins over the saved sign-in \"default\""),
+        variable.contains("BLINK_API_KEY. It overrides the different key from the saved sign-in \"default\""),
         "{variable}"
     );
 }
@@ -226,7 +233,7 @@ async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     terminal.paste("not a key").unwrap();
     terminal.wait_for("Pasted, 9 characters").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("That is not a Blink key").unwrap();
+    terminal.wait_for("That isn't a Blink key").unwrap();
     // A console of Windows turns a paste into keys, so there the line end would already send it.
     let end = if cfg!(windows) { "" } else { "\n" };
     let back = format!("http://localhost:{}/callback?code=c0de&state={}{end}", value("port"), value("state"));
@@ -248,7 +255,7 @@ async fn nothing_asks_for_a_key_before_it_is_hidden() {
     let computer = Computer::new("pro").await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4")];
     for (arguments, words) in [
-        (["login", "--no-browser"].as_slice(), "You can also paste a key"),
+        (["login", "--no-browser"].as_slice(), "You can also paste a Blink key (blnk_ak_"),
         (&["login", "openrouter"], "Paste your openrouter key"),
     ] {
         let mut terminal = computer.terminal(arguments, &ssh);
@@ -282,7 +289,7 @@ async fn a_key_for_automation_is_shown_once_and_saved_nowhere() {
     terminal.wait_for("Pasted,").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
-    let screen = terminal.wait_for("not shown again").unwrap();
+    let screen = terminal.wait_for("won't be shown again or saved here").unwrap();
     assert_eq!(screen.matches(limited).count(), 1, "{screen}");
     assert_eq!(files(computer.home.path()), before, "no file changes");
     assert!(computer.saved().contains(KEY), "the sign-in is as it was");
@@ -325,7 +332,7 @@ async fn escape_cancels_at_any_time() {
         terminal.wait_for("Paste here").unwrap();
         terminal.press(key).unwrap();
         assert_eq!(terminal.wait_for_exit().unwrap(), 1);
-        terminal.wait_for("Cancelled. Nothing was changed.").unwrap();
+        terminal.wait_for("Canceled. Nothing changed.").unwrap();
         assert_eq!(computer.saved(), "");
     }
 }
@@ -363,30 +370,31 @@ exec /usr/bin/env python3 -I -c "import urllib.request; urllib.request.urlopen('
 #[tokio::test(flavor = "multi_thread")]
 async fn the_key_of_another_provider_is_kept_where_the_person_says() {
     let computer = Computer::new("pro").await;
+    computer.has_openai_nowhere();
     let file = computer.home.path().join("data/provider-keys.json");
     let saved = computer.run(&["login", "openai", "--with-key", "--in-file"], &[], "sk-one\n");
     assert!(saved.status.success(), "{}", err(&saved));
-    assert_eq!(out(&saved), "Saved the key for openai in a file only you can read.\n");
+    assert_eq!(out(&saved), "Saved your openai key in a file only you can read\n");
     assert!(fs::read_to_string(&file).unwrap().contains("sk-one"));
     let set =
         computer.run(&["login", "openai", "--with-key", "--in-file"], &[("OPENAI_API_KEY", "x")], "sk-two");
-    assert!(err(&set).contains("OPENAI_API_KEY is set and wins"), "{}", err(&set));
+    assert!(err(&set).contains("OPENAI_API_KEY overrides the saved key"), "{}", err(&set));
     let two = computer.run(&["login", "openai", "--with-key", "--in-file"], &[], "two words");
     assert_eq!(two.status.code(), Some(1));
-    assert_eq!(err(&two), "A key is one word without spaces. Copy it again.\n");
+    assert_eq!(err(&two), "Keys can't contain spaces. Copy the key again.\n");
     assert!(fs::read_to_string(&file).unwrap().contains("sk-two"), "a bad paste changes nothing");
     let forgotten = computer.run(&["logout", "openai"], &[], "");
-    assert!(out(&forgotten).starts_with("Forgot the key for openai."), "{}", err(&forgotten));
+    assert!(out(&forgotten).starts_with("Removed your saved openai key."), "{}", err(&forgotten));
     assert!(!fs::read_to_string(&file).unwrap().contains("sk-two"));
     assert!(computer.service.requests().is_empty(), "the service never hears of it");
     assert_eq!(computer.saved(), "", "and the shared file never holds it");
 }
 
 /// MODEL-295
-#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_keychain_the_other_ways_are_named() {
     let computer = Computer::new("pro").await;
+    computer.has_openai_nowhere();
     let refused = computer.run(&["login", "openai", "--with-key"], &[], "sk-one");
     assert_eq!(refused.status.code(), Some(1));
     assert!(err(&refused).contains("blinkcode login openai --in-file"), "{}", err(&refused));
@@ -400,15 +408,12 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     let computer = Computer::new("pro").await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4"), ("TERM", "xterm-256color")];
     let mut first = computer.terminal_of(&[], &ssh, 110);
-    first.wait_for("Where should the models come from?").unwrap();
+    first.wait_for("How do you want to connect?").unwrap();
     first.wait_for("paste a key").unwrap();
     first.paste(KEY).unwrap();
-    // A Windows console puts no marks around what is pasted, so somebody has to say where it ends.
-    if cfg!(windows) {
-        first.wait_for(&format!("{} characters, not shown", KEY.len())).unwrap();
-        first.press(Key::Enter).unwrap();
-    }
-    let screen = first.wait_for("Ask for anything").unwrap();
+    first.wait_for(&format!("{} characters, not shown", KEY.len())).unwrap();
+    first.press(Key::Enter).unwrap();
+    let screen = first.wait_until("an empty prompt", is_idle).unwrap();
     let raw = String::from_utf8_lossy(&first.raw_output()).into_owned();
     assert!(!raw.contains(KEY), "pasted at the first word that asks for it, and not shown even so");
     assert!(!screen.contains("Sign in"), "{screen}");
@@ -419,6 +424,6 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     assert_eq!(first.wait_for_exit().unwrap(), 0);
 
     let second = computer.terminal_of(&[], &ssh, 110);
-    second.wait_for("Ask for anything").unwrap();
+    second.wait_until("an empty prompt", is_idle).unwrap();
     assert!(!String::from_utf8_lossy(&second.raw_output()).contains("Welcome to Blink Code."));
 }
