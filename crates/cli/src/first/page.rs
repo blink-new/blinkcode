@@ -24,9 +24,11 @@ impl Page {
         self
     }
 
-    /// A key can be pasted below the way with this number, or below all of them.
-    fn takes_a_key(mut self, below: Option<usize>, hint: &str) -> Self {
-        self.shown.key = Some(KeyHere { below, hint: hint.into() });
+    /// A key can be pasted below the way with this number, or below all of them. One that is typed by hand
+    /// begins like one of `begins`.
+    fn takes_a_key(mut self, below: Option<usize>, hint: &str, begins: Vec<String>) -> Self {
+        let said = hint.replace(DOTS, "What you type is not shown");
+        self.shown.key = Some(KeyHere { below, hint: hint.into(), said, begins });
         self
     }
 
@@ -90,6 +92,8 @@ pub struct Local {
     pub models: Vec<String>,
 }
 
+/// On the screen. For a screen reader nothing is shown at all.
+const DOTS: &str = "It shows as dots";
 pub const START_OLLAMA: &str = "ollama run qwen3.5";
 
 fn way(name: &str, about: impl Into<String>, answer: Answer) -> (Way, Answer) {
@@ -130,13 +134,13 @@ pub fn ways(found: &Found) -> Page {
     if found.free.is_none() {
         page.shown.aside = "/model changes it at any time".into();
     }
-    page.takes_a_key(Some(1), "or paste a key right here. It shows as dots.")
+    page.takes_a_key(Some(1), "or paste a key right here. It shows as dots.", whose::begins())
 }
 
 /// The browser is open, and here one can paste instead.
 pub fn sign_in(address: &str) -> Page {
     let mut page = Page::new("Finish signing in in your browser", []);
-    page = page.takes_a_key(None, "or paste a Blink key (blnk_ak_…)");
+    page = page.takes_a_key(None, "or paste a Blink key (blnk_ak_…)", vec![whose::BLINK.into()]);
     page.after_another(["No page in your browser? Open this address, or press c to copy it:".into()])
         .with(address)
 }
@@ -145,13 +149,13 @@ pub fn sign_in(address: &str) -> Page {
 pub fn own_key(found: &Found) -> Page {
     let ready = found.variables.iter();
     let ways = ready.map(|one| way(&one.title, &one.name, Answer::Variable(one.clone())));
-    let (question, hint) = if found.variables.is_empty() {
-        ("Paste your API key", "It shows as dots, and goes only to the provider it belongs to")
+    let (question, hint, begins) = if found.variables.is_empty() {
+        ("Paste your API key", "It shows as dots, and goes only to the provider it belongs to", Vec::new())
     } else {
-        ("Which key?", "or paste another one. It shows as dots.")
+        ("Which key?", "or paste another one. It shows as dots.", whose::begins())
     };
-    let whose = "Anthropic, OpenAI, OpenRouter, DeepSeek, Google, Moonshot, Z.ai and others";
-    Page::new(question, ways).takes_a_key(None, hint).after_another([whose.into()])
+    let all = "Anthropic, OpenAI, OpenRouter, DeepSeek, Google, Moonshot, Z.ai and others";
+    Page::new(question, ways).takes_a_key(None, hint, begins).after_another([all.into()])
 }
 
 /// `likely` are those whose keys begin like the pasted one. Without any, all are asked for.

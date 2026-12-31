@@ -429,9 +429,14 @@ async fn a_typed_key_is_counted_and_never_shown() {
     take_all(&stage);
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL]);
     terminal.wait_for("How do you want to connect?").unwrap();
-    // It begins with a number, and that chooses nothing.
-    terminal.type_text("2blnk").unwrap();
-    terminal.wait_for("5 characters, not shown").unwrap();
+    // 2N7: a word is no key. The next one begins with a number, and that chooses nothing.
+    for letter in "hello".chars() {
+        terminal.type_text(&letter.to_string()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    terminal.type_text("2blnk_ak_0123456789").unwrap();
+    let screen = terminal.wait_for("19 characters, not shown").unwrap();
+    assert!(screen.contains("enter use this key"), "{screen}");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("esc quit").unwrap();
     terminal.type_text(NEW).unwrap();
@@ -453,14 +458,18 @@ async fn the_first_page_in_words() {
     let terminal = open(&stage, &["--plain"], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
     let screen = terminal.wait_for("Type a number from 1 to 3. Esc leaves.").unwrap();
     assert!(screen.contains("2. Use my own API key: OPENROUTER_API_KEY is set"), "{screen}");
-    terminal.type_text("abc").unwrap();
-    terminal.wait_for("What you type is not shown.").unwrap();
+    // 2N14: nothing is shown here, so nobody is told of dots.
+    assert!(
+        !screen.contains("dots") && screen.contains("or paste a key right here. What you type is not shown.")
+    );
+    terminal.type_text("sk-abc").unwrap();
+    terminal.wait_for("Enter takes it as your key").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("It is dropped.").unwrap();
     let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
     // The console of Windows writes codes of its own.
     let has_codes = raw.contains('\u{1b}') && !cfg!(windows);
-    assert!(!has_codes && !raw.contains("abc"), "{raw:?}");
+    assert!(!has_codes && !raw.contains("sk-abc"), "{raw:?}");
     assert_eq!(raw.matches("How do you want to connect?").count(), 1, "{raw}");
     terminal.type_text("2").unwrap();
     other.push(Reply::text("Hello."));
