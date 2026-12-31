@@ -67,12 +67,14 @@ pub enum Picked {
 
 /// The widest its text gets, as on the first screen of a session.
 const WIDEST: usize = 76;
+/// The choice behind the key 0.
+const TENTH: usize = 9;
 /// Less room than this says too little about an answer to stand beside it.
 const LEAST_ABOUT: usize = 24;
 /// A number alone is a choice. With a letter right behind it, it begins a key.
 const TOGETHER_MS: u64 = 20;
-/// A paste is taken at once. Whoever presses Enter after it means the paste, and not the next page.
-const ENTER_OF_PASTE_MS: u64 = 1_000;
+/// Somebody who presses Enter once more right after the one that took a key doesn't mean the next page.
+const ENTER_OF_KEY_MS: u64 = 1_000;
 
 #[derive(Debug, Default)]
 pub struct Connect {
@@ -83,7 +85,8 @@ pub struct Connect {
     marked: Option<usize>,
     key: Option<Field>,
     number: Option<(char, u64)>,
-    pasted_at: Option<u64>,
+    /// When Enter took a key.
+    taken_at: Option<u64>,
 }
 
 /// How much air there is.
@@ -132,9 +135,14 @@ impl Connect {
         match input {
             Input::Key(key) => self.press(key, now),
             Input::Paste(text) | Input::Burst(text) => {
-                (self.key, self.number, self.pasted_at) = (None, None, Some(now));
-                let is_one = self.page.key.is_some() && !text.trim().is_empty();
-                is_one.then(|| Picked::Key(Secret::new(text)))
+                // It is shown as dots, so that somebody sees that it is there. What stood there before can't
+                // be read, so nobody can want to add to it.
+                self.number = None;
+                if self.page.key.is_some() && !text.trim().is_empty() {
+                    let mut field = Field::hidden();
+                    self.key = field.paste(&text).then_some(field);
+                }
+                None
             }
             _ => None,
         }
@@ -160,7 +168,8 @@ impl Connect {
     }
 
     fn numbered(&self, number: char) -> Option<Picked> {
-        let at = usize::try_from(number.to_digit(10)?).ok()?.checked_sub(1)?;
+        // On a keyboard the 0 stands behind the 9.
+        let at = usize::try_from(number.to_digit(10)?).ok()?.checked_sub(1).unwrap_or(TENTH);
         (at < self.page.ways.len()).then_some(Picked::Way(at))
     }
 
@@ -170,13 +179,16 @@ impl Connect {
         if !is_letter && let Some(picked) = number.and_then(|number| self.numbered(number)) {
             return Some(picked);
         }
-        let is_of_paste = self.pasted_at.take().is_some_and(|at| now < at + ENTER_OF_PASTE_MS);
+        let is_once_more = self.taken_at.take().is_some_and(|at| now < at + ENTER_OF_KEY_MS);
         match key.code {
             Code::Char('c' | 'd') if key.ctrl => return Some(Picked::Back),
             Code::Escape if self.has_key() => self.key = None,
             Code::Escape => return Some(Picked::Back),
-            Code::Enter if self.has_key() => return self.key.take().map(|mut key| Picked::Key(key.take())),
-            Code::Enter if is_of_paste || key.burst => {}
+            Code::Enter if self.has_key() => {
+                self.taken_at = Some(now);
+                return self.key.take().map(|mut key| Picked::Key(key.take()));
+            }
+            Code::Enter if is_once_more || key.burst => {}
             Code::Enter => {
                 return self.marked.filter(|at| *at < self.page.ways.len()).map(Picked::Way);
             }
@@ -185,7 +197,10 @@ impl Connect {
                 let last = self.page.ways.len().saturating_sub(1);
                 self.marked = Some(self.marked.map_or(0, |at| (at + 1).min(last)));
             }
-            Code::Char(number @ '1'..='9') if is_letter && !key.burst && !self.has_key() => {
+            // Another digit begins a key.
+            Code::Char(number)
+                if is_letter && !key.burst && !self.has_key() && self.numbered(number).is_some() =>
+            {
                 if self.page.key.is_none() {
                     return self.numbered(number);
                 }
@@ -355,6 +370,11 @@ impl Connect {
             lines.push(Line::new(&text::shorten(&about.text, width), about.runs[0].style));
         }
         choices::number(&mut lines, at, is_marked);
+        if at == TENTH
+            && let Some(first) = lines.first_mut()
+        {
+            first.sign = Some(signs::tenth(is_marked));
+        }
         lines
     }
 
@@ -395,6 +415,9 @@ impl Connect {
     pub fn words(&self) -> String {
         let page = &self.page;
         let mut out: Vec<String> = page.trouble.iter().map(|text| text::prose(text).into_owned()).collect();
+        if !page.has_a_page_before {
+            out.push(format!("{}.", start::WHAT_IT_IS));
+        }
         out.push(text::prose(&page.question).into_owned());
         for (at, Way { name, about }) in page.ways.iter().enumerate() {
             let about = if about.is_empty() { String::new() } else { format!(": {}", text::exact(about)) };
@@ -406,7 +429,8 @@ impl Connect {
         out.push(match page.ways.len() {
             0 => leaves.to_owned(),
             1 if !page.starts_unmarked => format!("Enter takes it. {leaves}"),
-            count => format!("Type a number from 1 to {}. {leaves}", count.min(9)),
+            count @ ..=TENTH => format!("Type a number from 1 to {count}. {leaves}"),
+            _ => format!("Type a number from 1 to 9, or 0 for the tenth. {leaves}"),
         });
         out.join("\n")
     }
@@ -460,13 +484,14 @@ mod tests {
     fn everything_stands_where_it_was_drawn() {
         let rows = drawn(&connect(page()), 120, 36);
         for (row, col, words) in [
-            (15, 20, "~/code/orders   on main"),
+            (15, 20, "An AI agent that writes"),
+            (16, 20, "~/code/orders   on main"),
             (18, 20, "How do you want to connect?"),
             (20, 26, "Sign in with Blink"),
             (20, 57, "One balance"),
             (22, 26, "Use my own API key"),
             (22, 57, "OpenAI"),
-            (23, 26, "You can paste a key right here"),
+            (23, 26, "or paste a key right here"),
             (25, 26, "Run a model on this computer"),
             (35, 26, "↑↓ move"),
         ] {
@@ -507,18 +532,30 @@ mod tests {
         typed(&mut one, "abc");
         assert_eq!(press(&mut one, Code::Escape, 0), None);
         assert_eq!(press(&mut one, Code::Escape, 0), Some(Picked::Back));
+        // With ten answers the last one has the 0, and with fewer it begins a key.
+        let ways = (1..=10).map(|n| Way { name: format!("Provider {n}"), ..Way::default() }).collect();
+        let mut ten = connect(Page { ways, key: None, ..page() });
+        assert!(drawn(&ten, 120, 36).iter().any(|row| row.contains("0") && row.contains("Provider 10")));
+        assert_eq!(press(&mut ten, Code::Char('0'), 0), Some(Picked::Way(9)));
+        let mut one = connect(page());
+        typed(&mut one, "0123abcd");
+        assert!(drawn(&one, 120, 36).iter().any(|row| row.contains("8 characters")));
         // A page without a place for a key takes a number at once.
         let mut one = connect(Page { key: None, ..page() });
         assert_eq!(press(&mut one, Code::Char('3'), 0), Some(Picked::Way(2)));
         assert_eq!(press(&mut one, Code::Char('9'), 0), None);
     }
 
-    /// Without this, the Enter behind a paste would send the key to the first of those it may belong to.
+    /// N6: a paste is seen at once, as dots, and Enter takes it. Pressed twice, it isn't for the next page.
     #[test]
     fn enter_behind_a_paste_is_not_for_the_next_page() {
         let mut one = connect(page());
-        let key = Picked::Key(Secret::new("sk-1234"));
-        assert_eq!(one.input(Input::Paste("sk-1234".into()), 10), Some(key));
+        assert_eq!(one.input(Input::Paste("sk-old\n".into()), 10), None);
+        assert_eq!(one.input(Input::Paste("sk-1234\n".into()), 20), None);
+        let rows = drawn(&one, 120, 36);
+        assert!(rows.iter().any(|row| row.contains("•••••••  7 characters")), "{}", rows.join("\n"));
+        assert!(rows[34].contains("enter use this key"), "{}", rows[34]);
+        assert_eq!(press(&mut one, Code::Enter, 100), Some(Picked::Key(Secret::new("sk-1234"))));
         one.set(Page { key: None, ..page() });
         assert_eq!(press(&mut one, Code::Enter, 200), None);
         assert_eq!(press(&mut one, Code::Enter, 300), Some(Picked::Way(0)));
@@ -530,7 +567,8 @@ mod tests {
     fn whose_key_it_is_nobody_says_by_accident() {
         let whose = || Page { key: None, starts_unmarked: true, ..page() };
         let mut one = connect(page());
-        assert!(one.input(Input::Paste("sk-1234".into()), 0).is_some());
+        one.input(Input::Paste("sk-1234".into()), 0);
+        assert!(press(&mut one, Code::Enter, 10).is_some());
         one.set(whose());
         assert_eq!(press(&mut one, Code::Enter, 5_000), None);
         let mut one = connect(page());
@@ -562,11 +600,11 @@ mod tests {
         let words = connect(Page { trouble: Some("That key was refused.".into()), ..page() }).words();
         assert_eq!(
             words,
-            "That key was refused.\nHow do you want to connect?\n\
+            "That key was refused.\nAn AI agent that writes, runs and fixes code in this folder.\nHow do you want to connect?\n\
              1. Sign in with Blink: One balance for every model, on a paid plan\n\
              2. Use my own API key: OpenAI, Anthropic, OpenRouter and others\n\
              3. Run a model on this computer: Start one: ollama run qwen3.5\n\
-             You can paste a key right here. It is never shown.\n\
+             or paste a key right here. It shows as dots.\n\
              Type a number from 1 to 3. Esc leaves."
         );
     }

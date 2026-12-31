@@ -248,7 +248,7 @@ async fn nothing_asks_for_a_key_before_it_is_hidden() {
     let computer = Computer::new("pro").await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4")];
     for (arguments, words) in [
-        (["login", "--no-browser"].as_slice(), "You can also paste a key"),
+        (["login", "--no-browser"].as_slice(), "You can also paste a Blink key (blnk_ak_"),
         (&["login", "openrouter"], "Paste your openrouter key"),
     ] {
         let mut terminal = computer.terminal(arguments, &ssh);
