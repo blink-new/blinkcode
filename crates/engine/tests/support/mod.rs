@@ -543,6 +543,9 @@ impl CommandRunner for NoCommands {
     }
 }
 
+/// The agent, its id for the call, and the places.
+pub type Opened = (Option<String>, String, Vec<std::path::PathBuf>);
+
 /// Holds no file. It remembers who asked, and says about commands what a test wants.
 #[derive(Default)]
 pub struct FakeFiles {
@@ -552,6 +555,8 @@ pub struct FakeFiles {
     /// How long the diff is.
     pub lines: AtomicUsize,
     pub agents: Mutex<Vec<Option<String>>>,
+    /// The places that were opened for a call, and none when they were closed again.
+    pub allowed: Mutex<Vec<Opened>>,
     /// The events from which changes were counted.
     pub counted_from: Mutex<Vec<u64>>,
     /// Counting them ends only when somebody says so.
@@ -574,6 +579,11 @@ impl Files for FakeFiles {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
         self.agents.lock().unwrap().push(agent_id.map(str::to_owned));
         if self.on_disk.load(Ordering::SeqCst) { Arc::new(OnDisk) } else { Arc::new(NoFiles) }
+    }
+
+    fn allow(&self, agent_id: Option<&str>, call_id: &str, places: &[std::path::PathBuf]) {
+        let call = (agent_id.map(str::to_owned), call_id.to_owned(), places.to_vec());
+        self.allowed.lock().unwrap().push(call);
     }
 
     fn watch(&self, _: Option<&str>, call_id: &str, _: &str) -> Option<Box<dyn Watch>> {

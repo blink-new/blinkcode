@@ -134,22 +134,26 @@ impl Story {
 
     /// Files changed by calls that did not fail, each once, in order.
     fn edited(&self) -> Vec<PathBuf> {
-        let failed: HashSet<&str> =
-            self.results().filter(|result| result.is_error).map(|result| result.call_id.as_str()).collect();
-        let answered: HashSet<&str> = self.results().map(|result| result.call_id.as_str()).collect();
         let mut seen = HashSet::new();
-        let calls = self.messages().flat_map(Message::tool_calls);
-        calls
-            .filter(|call| answered.contains(call.id.as_str()) && !failed.contains(call.id.as_str()))
+        self.answered()
+            .filter(|(_, result)| !result.is_error)
+            .map(|(call, _)| call)
             .flat_map(changed_files)
             .chain(self.changed.iter().cloned())
             .filter(|path| seen.insert(path.clone()))
             .collect()
     }
 
-    fn results(&self) -> impl Iterator<Item = &ToolResult> {
-        self.messages().flat_map(|message| &message.parts).filter_map(|part| match part {
-            Part::ToolResult(result) => Some(result),
+    /// Every call that has a result, in the order of the results. Some models count the ids of their calls from
+    /// the start in every answer, so a result belongs to the last call before it that has its id.
+    fn answered(&self) -> impl Iterator<Item = (&ToolCall, &ToolResult)> {
+        let mut open: HashMap<&str, &ToolCall> = HashMap::new();
+        self.messages().flat_map(|message| &message.parts).filter_map(move |part| match part {
+            Part::ToolCall(call) => {
+                open.insert(&call.id, call);
+                None
+            }
+            Part::ToolResult(result) => Some((open.remove(result.call_id.as_str())?, result)),
             _ => None,
         })
     }
@@ -198,11 +202,8 @@ impl Story {
 
     /// The last failure that the same tool did not make good later.
     fn last_failure(&self) -> Option<String> {
-        let calls: HashMap<&str, &ToolCall> =
-            self.messages().flat_map(Message::tool_calls).map(|call| (call.id.as_str(), call)).collect();
         let mut open: BTreeMap<&str, (usize, String)> = BTreeMap::new();
-        for (i, result) in self.results().enumerate() {
-            let Some(call) = calls.get(result.call_id.as_str()) else { continue };
+        for (i, (call, result)) in self.answered().enumerate() {
             open.remove(call.name.as_str());
             if result.is_error {
                 let said = result.content.iter().find_map(|c| match c {
