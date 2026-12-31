@@ -68,6 +68,8 @@ fn resuming_goes_on_where_it_stopped() {
         name: name.into(),
         model: "model-c".into(),
         task: "help".into(),
+        kind: Some("general".into()),
+        folder: None,
     };
     add(&session, helper("helper"));
     let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();
@@ -153,7 +155,7 @@ fn the_list_and_the_plan_outlive_a_summary() {
     let list = |text: &str| vec![Todo { text: text.into(), status: TodoStatus::Pending }];
     let propose = |id: &str, plan: &str, approved| {
         add(&session, EventBody::PlanProposed { request_id: id.into(), plan: plan.into() });
-        add(&session, EventBody::PlanAnswered { request_id: id.into(), approved });
+        add(&session, EventBody::PlanAnswered { request_id: id.into(), approved, plan: None });
     };
     add(&session, user("first"));
     add(&session, EventBody::TodosChanged { todos: list("one") });
@@ -181,6 +183,11 @@ fn the_list_and_the_plan_outlive_a_summary() {
     assert_eq!(now(), ("two".into(), "1. Test more.".into()));
     add(&session, EventBody::Rewound { to_event: second, files: vec![], conversation: true });
     assert_eq!(now(), ("one".into(), "1. Test.".into()));
+    // What the person changed in it before the yes is the plan.
+    add(&session, EventBody::PlanProposed { request_id: "4".into(), plan: "1. Guess.".into() });
+    let plan = Some("1. Measure.".to_owned());
+    add(&session, EventBody::PlanAnswered { request_id: "4".into(), approved: true, plan });
+    assert_eq!(now().1, "1. Measure.");
 }
 
 /// STATE-175, CC-738: only what follows the summary goes to the model; the file keeps all.

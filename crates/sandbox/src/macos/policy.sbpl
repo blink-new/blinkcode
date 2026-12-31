@@ -95,8 +95,9 @@
 ; Unix sockets between its own processes. Which files it may use as one follows in mod.rs.
 (allow system-socket (socket-domain AF_UNIX))
 
-; Any address can be taken, but only this computer can connect to it, and only it can be
-; connected to.
+; Any address can be taken, because servers of Node and others take all of them when nobody says
+; which. Only this computer can be connected to. The rule for connections that come in lets those
+; through that arrive at an address of the network too.
 (allow network-bind (local ip "*:*"))
 (allow network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))

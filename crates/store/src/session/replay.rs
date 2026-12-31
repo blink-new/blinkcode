@@ -46,12 +46,28 @@ pub struct Replay {
     /// How many agents were started, also in turns that were rewound, so that new ones get
     /// names of their own.
     pub agents: u64,
+    /// The same agents one by one, also those of rewound turns, in the order they began.
+    pub crew: Vec<AgentLeft>,
     /// Everything that was spent in this session, rewound turns and subagents included, by
     /// model. A budget goes on counting from here. What a fork copied was paid for in the
     /// session it comes from, and is not in it.
     pub spent: BTreeMap<String, Spent>,
     /// The same by agent, skill and server.
     pub usage: UsageReport,
+}
+
+/// An agent as the events leave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLeft {
+    pub id: String,
+    pub name: String,
+    /// The name of its definition. Absent in sessions of older versions.
+    pub kind: Option<String>,
+    /// Where it worked, when that was a copy and not the project.
+    pub folder: Option<PathBuf>,
+    pub model: String,
+    /// False for one that was at work when the session or the program ended.
+    pub is_done: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -162,6 +178,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     let mut started = Vec::new();
     let mut finished = BTreeMap::new();
     let mut messages = Vec::new();
+    let mut withheld = Vec::new();
     for &at in &positions[start..] {
         let wanted = matches!(
             reader.kind(at),
@@ -200,6 +217,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             Some(EventBody::ToolFinished { call_id, .. }) => {
                 finished.insert(call_id.clone(), record);
             }
+            Some(EventBody::Withheld { call_ids }) => withheld.extend(call_ids.iter().cloned()),
             Some(EventBody::TurnStarted { .. }) => state.open_permissions.clear(),
             Some(body @ EventBody::PermissionRequested { .. }) => state.open_permissions.push(body.clone()),
             Some(EventBody::PermissionResolved { request_id, .. }) => {
@@ -232,6 +250,9 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             ToolResult::error(&call.id, "Not run: the program stopped before this started.")
         }
     });
+    if !withheld.is_empty() {
+        state.messages.iter_mut().for_each(|message| message.withhold(&withheld));
+    }
     Ok(state)
 }
 
@@ -286,8 +307,9 @@ impl Replay {
             match body {
                 EventBody::TodosChanged { todos } => self.todos = todos,
                 EventBody::PlanProposed { request_id, plan } => drop(shown.insert(request_id, plan)),
-                EventBody::PlanAnswered { request_id, approved: true } => {
-                    self.plan = shown.remove(&request_id).or(self.plan.take());
+                EventBody::PlanAnswered { request_id, approved: true, plan } => {
+                    // What the person changed in it is what holds.
+                    self.plan = plan.or(shown.remove(&request_id)).or(self.plan.take());
                 }
                 _ => {}
             }
@@ -309,7 +331,25 @@ impl Replay {
                 self.model = Some(model.clone());
                 self.permission_mode = Some(*permission_mode);
             }
-            Some(EventBody::AgentStarted { .. }) => self.agents += 1,
+            Some(EventBody::AgentStarted { id, name, model, kind, folder, .. }) => {
+                self.agents += 1;
+                match self.crew.iter_mut().find(|agent| agent.id == *id) {
+                    // It goes on, and stays what it was.
+                    Some(agent) => agent.is_done = false,
+                    None => self.crew.push(AgentLeft {
+                        id: id.clone(),
+                        name: name.clone(),
+                        kind: kind.clone(),
+                        folder: folder.as_ref().map(PathBuf::from),
+                        model: model.clone(),
+                        is_done: false,
+                    }),
+                }
+            }
+            Some(EventBody::AgentFinished { id, cut_off, .. }) => {
+                let of_it = self.crew.iter_mut().filter(|agent| agent.id == *id);
+                of_it.for_each(|agent| agent.is_done = !cut_off);
+            }
             Some(EventBody::Scheduled { schedule }) => {
                 self.schedules.retain(|known| known.id != schedule.id);
                 self.schedules.push(schedule.clone());

@@ -16,7 +16,7 @@ use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Durati
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
-use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
+use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use folder::Folder;
@@ -63,11 +63,12 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return exit;
     }
     let look = config.as_ref().map(look::of).unwrap_or_default();
+    let forbidden = config.as_ref().map(look::forbidden_modes).unwrap_or_default();
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, &look, waits.take()) {
+        match one_session(&args, screen, &look, &forbidden, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -86,7 +87,13 @@ enum Next {
     Session(Option<String>),
 }
 
-fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<String>) -> Next {
+fn one_session(
+    args: &RunArgs,
+    screen: &ScreenArgs,
+    look: &Look,
+    forbidden: &[PermissionMode],
+    waits: Option<String>,
+) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
     let waiting = Waiting::default();
@@ -97,6 +104,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
+        forbidden_modes: forbidden.to_vec(),
         mode_comes: true,
         ..Options::default()
     });
@@ -114,6 +122,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
     setup.host = Arc::new(folder);
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
+    let plain = plain.then(|| forbidden.to_vec());
     show(app, &setup, &inbox, plain, first, args.in_worktree, start(args.clone(), waiting))
 }
 
@@ -169,12 +178,13 @@ fn notice(text: String) -> Event {
     Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } }
 }
 
-/// Shows the session that `start` puts together, until the person leaves.
+/// Shows the session that `start` puts together, until the person leaves. In plain lines when
+/// `plain` is there, with the modes that are not allowed.
 fn show(
     app: App,
     setup: &Setup,
     inbox: &Inbox,
-    plain: bool,
+    plain: Option<Vec<PermissionMode>>,
     first: Option<String>,
     in_worktree: bool,
     start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
@@ -198,13 +208,25 @@ fn show(
         let _ = commands.try_send(command);
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
-    let ended = if plain { run_plain(inbox, send) } else { blinkcode_tui::run(app, setup, inbox, send) };
+    let ended = match plain {
+        Some(forbidden) => run_plain(inbox, forbidden, send),
+        None => blinkcode_tui::run(app, setup, inbox, send),
+    };
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
     if over.is_err() {
         out::note("Something was still running and has been stopped.");
     }
     runtime.shutdown_background();
-    let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
+    let Over { exit, again, cut_off } = over.ok().and_then(Result::ok).unwrap_or_default();
+    match cut_off {
+        0 => {}
+        1 => out::note(
+            "One agent was still at work and has been stopped. What it did stays, and it can go on later.",
+        ),
+        many => out::note(&format!(
+            "{many} agents were still at work and have been stopped. What they did stays, and they can go on later."
+        )),
+    }
     if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left))) {
         let there = if in_worktree { "--worktree " } else { "" };
         out::note(&format!("To go on: blinkcode {there}--resume {id}"));
@@ -226,11 +248,13 @@ struct Over {
     exit: Exit,
     /// The session to come back to, when anything was said in it.
     again: Option<String>,
+    /// Agents that were at work and end with the session.
+    cut_off: usize,
 }
 
 impl Default for Over {
     fn default() -> Self {
-        Self { exit: Exit::Done, again: None }
+        Self { exit: Exit::Done, again: None, cut_off: 0 }
     }
 }
 
@@ -247,7 +271,7 @@ async fn relay(
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
             // The person reads it, and leaves when they want to.
             while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return Over { exit, again: None };
+            return Over { exit, again: None, cut_off: 0 };
         }
     };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
@@ -255,11 +279,12 @@ async fn relay(
     inbox.hold(held);
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
-    let mut is_leaving = false;
+    let (mut is_leaving, mut cut_off) = (false, 0);
     loop {
         tokio::select! {
             event = session.next_event() => match event {
                 Some(event) => {
+                    cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
                     if facts.event(&event) {
                         tell.send_replace(facts.clone());
                     }
@@ -281,5 +306,5 @@ async fn relay(
         }
     }
     inbox.close();
-    Over { exit: Exit::Done, again: id.filter(|_| was_used) }
+    Over { exit: Exit::Done, again: id.filter(|_| was_used), cut_off }
 }

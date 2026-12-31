@@ -156,10 +156,26 @@ pub struct Resume {
     pub usage: UsageReport,
     /// How many agents it had started.
     pub agents: u64,
+    /// The same agents one by one.
+    pub crew: Vec<EarlierAgent>,
     /// Prompts that were still to come by themselves.
     pub schedules: Vec<Schedule>,
     /// A goal that was not reached yet. It goes on when the person says so.
     pub goal: Option<Goal>,
+}
+
+/// An agent of an earlier program, which can be gone on with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierAgent {
+    pub id: String,
+    pub name: String,
+    /// The name of its definition. Without it nobody knows what the agent may do.
+    pub kind: Option<String>,
+    /// Where it worked, when that was a copy and not the project.
+    pub folder: Option<PathBuf>,
+    pub model: String,
+    /// False for one that was at work when the program ended.
+    pub is_done: bool,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -175,7 +191,8 @@ impl Session {
     pub fn start(mut parts: Parts, options: SessionOptions) -> Self {
         let hooks = Arc::new(HookSet::new(options.hooks, options.session_id.clone()));
         let earlier = options.resume.as_ref().map_or(0, |resume| resume.agents);
-        let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier);
+        let left = options.resume.as_ref().map(|resume| resume.crew.clone()).unwrap_or_default();
+        let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier, left);
         let tools = Toolbox::new(parts.tools.clone(), parts.later_tools.clone());
         // The model learns these here, and the list of tools stays the same.
         let lists: Vec<String> = [tools.has(TASK).then(|| crew.describe()), tools.describe_later()]
@@ -263,6 +280,7 @@ impl Session {
                 )));
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
+            host.tell_cut_off(&resume.crew);
             agent.resume(resume.messages, resume.turn);
         }
         if let Some(look) = options.second_look {
@@ -429,7 +447,9 @@ impl Desk {
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
             // Words in place of a yes are no yes.
-            Command::Prompt { parts } if shared.object_to_plan(&parts) => {}
+            // After an interrupt nobody waits for that yes, though the plan may still be there.
+            Command::Prompt { parts }
+                if !lock(&self.host.turn).is_cancelled() && shared.object_to_plan(&parts) => {}
             Command::Prompt { parts } => {
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
