@@ -28,6 +28,9 @@ use crate::{
     loop_guard::LoopGuard,
 };
 
+/// Somebody stopped a call before it ran.
+struct Interrupted;
+
 /// Whoever waits longer than this is told for what.
 const UNNOTICED: Duration = Duration::from_millis(300);
 /// Calls that only read run side by side, up to this many.
@@ -224,10 +227,9 @@ impl AgentHost {
             Access::Read { paths } | Access::Write { paths } => paths.clone(),
             _ => Vec::new(),
         };
-        let watch = self.watch(&id, &access, &context.confinement, &cancel).await;
-        if cancel.is_cancelled() && matches!(access, Access::Execute { .. }) {
+        let Ok(watch) = self.watch(&id, &access, &context.confinement, &cancel).await else {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
-        }
+        };
         let began = self.shared.evidence.now();
         let started = Instant::now();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
@@ -272,31 +274,31 @@ impl AgentHost {
         self.context(id, live, &lock(&self.turn).clone())
     }
 
-    /// Looks at the files before a command that may write.
+    /// Looks at the files before a command that may write. An error when somebody stopped it while it waited.
     async fn watch(
         &self,
         id: &str,
         access: &Access,
         confinement: &Confinement,
         cancel: &CancellationToken,
-    ) -> Option<Box<dyn Watch>> {
+    ) -> Result<Option<Box<dyn Watch>>, Interrupted> {
         let writes = match confinement {
             Confinement::None => true,
             Confinement::Sandbox { writable, .. } => !writable.is_empty(),
         };
-        let Access::Execute { command, cwd, .. } = access else { return None };
+        let Access::Execute { command, cwd, .. } = access else { return Ok(None) };
         if !writes || self.is_apart() {
-            return None;
+            return Ok(None);
         }
         let does = self.shared.parts.permissions.does(command, cwd);
         if does == Does::OnlyReads {
-            return None;
+            return Ok(None);
         }
         let (files, agent) = (Arc::clone(&self.shared.parts.files), self.id.clone());
         let (call, command) = (id.to_owned(), command.clone());
         let mut look = spawn_blocking(move || files.watch(agent.as_deref(), &call, &command, does));
         tokio::select! {
-            looked = &mut look => return looked.ok().flatten(),
+            looked = &mut look => return Ok(looked.ok().flatten()),
             () = tokio::time::sleep(UNNOTICED) => {}
         }
         if does == Does::Destroys {
@@ -305,7 +307,7 @@ impl AgentHost {
             self.emit(EventBody::ToolOutputDelta { call_id: id.to_owned(), text });
         }
         tokio::select! {
-            looked = &mut look => looked.ok().flatten(),
+            looked = &mut look => Ok(looked.ok().flatten()),
             () = cancel.cancelled() => {
                 // It never runs, so nothing that changes from now on is its work.
                 tokio::spawn(async move {
@@ -313,7 +315,7 @@ impl AgentHost {
                         spawn_blocking(move || watch.finish()).await.ok();
                     }
                 });
-                None
+                Err(Interrupted)
             }
         }
     }

@@ -89,12 +89,10 @@ async fn a_project_in_a_home_is_covered() {
     assert!(known(&stage).iter().all(|name| !Path::new(name).starts_with("Documents")));
 }
 
-/// Before the project was saved once, only a command that destroys a lot waits for that, and its row says so.
-/// What it deletes comes back.
-#[tokio::test(flavor = "multi_thread")]
-async fn rm_waits_until_the_project_is_saved_once() {
+/// A project that no session has saved yet, and that can't be saved until the lock is given back.
+async fn unsaved_project() -> (Stage, fs::File) {
     let stage = Stage::new([Reply::text("Hello.")]).await;
-    std::fs::create_dir(stage.project.path().join("src")).unwrap();
+    fs::create_dir(stage.project.path().join("src")).unwrap();
     stage.write("src/a.txt", "keep me\n");
     // A session that made the folder of the project's history, which begins anew.
     stage.run(&["-p", "hi"]).await;
@@ -105,6 +103,30 @@ async fn rm_waits_until_the_project_is_saved_once() {
     }
     let busy = fs::File::options().create(true).append(true).open(history.join("look.lock")).unwrap();
     busy.lock().unwrap();
+    (stage, busy)
+}
+
+/// Esc ends that wait, and the command never runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn esc_while_rm_waits_deletes_nothing() {
+    let (stage, busy) = unsaved_project().await;
+    stage.model.push(bash("rm -rf src"));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[("BLINKCODE_TEST_WAITS_FOR_UNDO", "")]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "clean up");
+    terminal.wait_for("Saving the project first").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    busy.unlock().unwrap();
+    assert_eq!(leave(terminal), 0);
+    assert_eq!(stage.read("src/a.txt"), "keep me\n");
+}
+
+/// Before the project was saved once, only a command that destroys a lot waits for that, and its row says so.
+/// What it deletes comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn rm_waits_until_the_project_is_saved_once() {
+    let (stage, busy) = unsaved_project().await;
 
     for reply in [bash("touch quick.txt"), bash("rm -rf src"), Reply::text("All done.")] {
         stage.model.push(reply);
@@ -124,7 +146,7 @@ async fn rm_waits_until_the_project_is_saved_once() {
     let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
     terminal.wait_until("the plan to take keys", takes_keys).unwrap();
     terminal.press(Key::Enter).unwrap();
-    let is_back = |screen: &str| screen.contains("back") && screen.contains("› clean up");
+    let is_back = |screen: &str| screen.contains("/redo returns") && screen.contains("› clean up");
     terminal.wait_until("the prompt to be back in the input line", is_back).unwrap();
     assert_eq!(stage.read("src/a.txt"), "keep me\n");
     terminal.press(Key::Ctrl('u')).unwrap();
