@@ -241,7 +241,11 @@ async fn agents_whose_calls_have_the_same_id_keep_apart() {
     assert_eq!(one.call_id, two.call_id);
     tool.access(&input("one.txt"), &one).unwrap();
     let stolen = tool.run(input("one.txt"), two.clone()).await.unwrap_err().to_string();
-    assert!(stolen.contains("leads somewhere else") && !bench.root().join("one.txt").exists(), "{stolen}");
+    assert!(
+        stolen.contains("points to a different location than it did at approval")
+            && !bench.root().join("one.txt").exists(),
+        "{stolen}"
+    );
     tool.access(&input("two.txt"), &two).unwrap();
     tool.run(input("one.txt"), one).await.unwrap();
     tool.run(input("two.txt"), two).await.unwrap();

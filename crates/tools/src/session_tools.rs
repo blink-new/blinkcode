@@ -193,7 +193,7 @@ impl Tool for AskUserQuestion {
         let answers = tokio::select! {
             answers = context.session.ask(questions) => answers?,
             () = context.cancel.cancelled() => {
-                return Err(ToolError::Interrupted("the question was not answered".into()));
+                return Err(ToolError::Interrupted("The question went unanswered".into()));
             }
         };
         let lines: Vec<String> = asked
@@ -251,7 +251,7 @@ impl Tool for ExitPlanMode {
         tokio::select! {
             decided = context.session.propose_plan(args.plan) => decided,
             () = context.cancel.cancelled() => {
-                Err(ToolError::Interrupted("the plan was not decided on".into()))
+                Err(ToolError::Interrupted("No decision was made on the plan".into()))
             }
         }
     }

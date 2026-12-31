@@ -303,7 +303,7 @@ impl WholeFile {
                     )
                 }
             },
-            FileState::Failed(reason) => format!("The whole output could not be saved: {reason}"),
+            FileState::Failed(reason) => format!("Couldn't save the full output: {reason}"),
         }
     }
 }
@@ -530,7 +530,7 @@ mod tests {
             output.line(&format!("line {n}"));
         }
         let text = output.text().0;
-        assert!(text.contains("could not be saved") && text.ends_with("line 999\n"));
+        assert!(text.contains("Couldn't save the full output") && text.ends_with("line 999\n"));
         assert!(output.file().is_none());
     }
 }
