@@ -488,6 +488,9 @@ impl App {
     /// Esc with nothing to stop or to close: twice empties the draft, and with an empty one it
     /// goes back in the conversation.
     fn escape(&mut self) {
+        if self.take_back_queue() {
+            return;
+        }
         let is_second = self.now <= self.escaping_until;
         self.escaping_until = if is_second { 0 } else { self.now + LEAVE_MS };
         match (self.draft.is_empty(), is_second) {
@@ -511,6 +514,9 @@ impl App {
 
     /// The prompts of this session, to go back to before one of them.
     fn open_prompts(&mut self) {
+        if self.transcript.prompts().next().is_none() {
+            return;
+        }
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;
         self.menu = Some(Menu::new(Kind::Turn, 0));
@@ -617,6 +623,22 @@ impl App {
     fn queue_draft(&mut self) {
         self.remember();
         self.queue.push(std::mem::take(&mut self.draft));
+    }
+
+    /// After a stop nobody would send what is queued, so all of it goes back into the empty prompt.
+    pub(super) fn take_back_queue(&mut self) -> bool {
+        let is_free = self.draft.is_empty()
+            && !self.draft.is_own()
+            && self.menu.is_none()
+            && self.browsing.is_none()
+            && self.shown_agent.is_none();
+        if self.queue.is_empty() || !is_free {
+            return false;
+        }
+        for queued in std::mem::take(&mut self.queue) {
+            self.draft.append(&queued);
+        }
+        true
     }
 
     /// What is in the prompt, before it is sent or run.
@@ -861,6 +883,9 @@ impl App {
     }
 
     fn open_history(&mut self) {
+        if self.earlier().is_empty() {
+            return self.say("Nothing in the history yet");
+        }
         if self.unsent.is_none() {
             self.unsent = Some(std::mem::take(&mut self.draft));
         }

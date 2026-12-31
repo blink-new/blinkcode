@@ -304,6 +304,82 @@ fn odd_titles_take_one_row_each() {
     assert!(!screen.contains('\x1b') && screen.contains("two lines"), "{screen}");
 }
 
+/// TUI-268: nobody would send it any more, so it doesn't stay above the prompt.
+#[test]
+fn a_stop_gives_back_what_was_queued() {
+    let stopped = |person: &mut Person| {
+        person.press(Code::Escape);
+        assert_eq!(person.sent(), [Command::Interrupt]);
+        person.sees(
+            None,
+            json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 900}),
+        );
+        person.screen()
+    };
+    let queue = |person: &mut Person, text: &str| {
+        person.types(text);
+        person.press(Code::Tab)
+    };
+    let mut person = working();
+    queue(&mut person, "then run the tests");
+    assert!(queue(&mut person, "and say how it went").contains("up takes it back"));
+    let screen = stopped(&mut person);
+    assert!(!screen.contains("takes it back") && !screen.contains("Next   "), "{screen}");
+    assert!(screen.marks("then run the tests") && screen.contains("and say how it went"), "{screen}");
+    person.press(Code::Enter);
+    let sent = format!("{:?}", person.sent());
+    assert!(sent.contains(r"then run the tests\nand say how it went"), "one message, in their order: {sent}");
+
+    // What is being written stays as it is. The next Esc on an empty prompt takes the other one back.
+    let mut person = working();
+    queue(&mut person, "later");
+    person.types("half a tho");
+    let screen = stopped(&mut person);
+    assert!(screen.marks("half a tho") && screen.contains("Next        later"), "{screen}");
+    person.ctrl('u');
+    let screen = person.press(Code::Escape);
+    assert!(screen.marks("later") && !screen.contains("Next   "), "{screen}");
+    assert_eq!(person.sent(), []);
+}
+
+/// A list with the prompt to itself says what it is and what the keys do, and never opens empty.
+#[test]
+fn the_lists_of_prompts_have_a_title_and_keys() {
+    let mut person = Person::new();
+    let screen = person.ctrl('r');
+    assert!(screen.contains("Nothing in the history yet") && !screen.contains("Type to search"), "{screen}");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let screen = person.types("/usa");
+    assert!(screen.marks("/usage"), "nothing swallows it: {screen}");
+
+    let mut person = working();
+    person.turn_ends();
+    person.types("a second question");
+    person.press(Code::Enter);
+    let mut opens = |keys: &[Key], title: &str| {
+        keys.iter().for_each(|key| drop(person.press(*key)));
+        let screen = person.screen();
+        let row = |words: &str| screen.lines().position(|row| row.contains(words));
+        let (title, keys, field) =
+            (row(title), row("↑↓ move    enter choose    esc back"), row("Type to search"));
+        assert!(title.is_some() && title < keys && keys < field, "{screen}");
+        assert!(!screen.contains("@ files"), "they would be searched for: {screen}");
+        let screen = person.types("zzz");
+        assert!(screen.contains("esc back") && !screen.contains("enter choose"), "nothing fits: {screen}");
+        person.ctrl('u');
+        // In a low window the prompts themselves come first.
+        person.size = (90, 9);
+        let screen = person.screen();
+        assert!(screen.marks("split the work") || screen.marks("a second question"), "{screen}");
+        person.size = (90, 24);
+        assert!(person.press(Code::Escape).contains("@ files"));
+        person.waits(10_000);
+    };
+    opens(&[Key { ctrl: true, ..Key::new(Code::Char('r')) }], "History");
+    opens(&[Code::Escape.into(), Code::Escape.into()], "Go back to before a prompt");
+}
+
 /// SAFE-070: the question is whole in a tiny window, and one answer counts once.
 #[test]
 fn a_question_survives_a_tiny_window() {
