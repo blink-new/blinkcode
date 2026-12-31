@@ -4,7 +4,7 @@
 
 ## `waiting/limits.js`
 
-`limit(most)` gives a function `run(work)` that starts `work()` at once when fewer than `most` are running, and otherwise when it is its turn (first come, first served), and gives a promise of its result; a throw, also one before the first `await`, is a rejection and frees the place. `run.active` and `run.waiting` are counts. `run.clear()` drops those that wait: their promises are rejected with an `Error` named `AbortError`. `mapLimit(items, most, work)` gives a promise of all results in order; `work` gets the item and its index; after the first failure nothing new is started and the promise is rejected with it. A `most` below 1 is a `RangeError` (thrown by `limit`, a rejection of `mapLimit`).
+`limit(most)` gives a function `run(work)` that starts `work()` at once when fewer than `most` are running, and otherwise when it is its turn (first come, first served), and gives a promise of its result; a throw, also one before the first `await`, is a rejection and frees the place. `run.active` and `run.waiting` are counts. `run.clear()` drops those that wait: their promises are rejected with an `Error` named `AbortError`. `mapLimit(items, most, work)` takes anything that can be gone through and gives a promise of all results in order; `work` gets the item and its index; after the first failure nothing new is started and the promise is rejected with it. A `most` below 1 is a `RangeError` (thrown by `limit`, a rejection of `mapLimit`).
 
 ## `waiting/retries.js`
 

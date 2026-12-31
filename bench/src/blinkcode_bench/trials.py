@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from . import answers, harbor_job
+from . import answers, harbor_job, variants
 from .harbor_job import Arm, Finished
 from .proxy import Proxy
 from .sets import Task
@@ -304,6 +304,7 @@ class Bench:
                 f"{kind}_tokens": sum(call[f"{kind}_tokens"] for call in calls)
                 for kind in ("input", "cached", "output")
             },
+            **variants.habits(finished.trajectory if finished else None),
             **found,
         )
 
