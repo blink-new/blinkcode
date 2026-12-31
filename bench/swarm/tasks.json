@@ -31,5 +31,5 @@
  "waiting": "sha256:181ff4e688aa4f64059fd0c2fce6d4efb95f90d8472be23e7bde1fbd9251bc12",
  "desk-workspaces": "sha256:a323678dac74d0699ee1675133f52685b27f56122b5ef03e70f6549e3add62fc",
  "untested-package": "sha256:6bbd80b8b120e8e4ed740d09274e4f00ce3ec8cbe8ecbebf4d233fe7d85e75d9",
- "untyped-package": "sha256:5f38179131c95de082629005fcac394a6996c3e7a9cc5cd4950a02b6dca4346b"
+ "untyped-house": "sha256:0e7158d10a76ff2480166f50d5e68ca51de3aabff8ad8c63880071f796a92c05"
 }

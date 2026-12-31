@@ -2617,7 +2617,7 @@ class Heating:
             raise ValueError("a boost takes some time")
         self._boost = (degrees, now + seconds)
 
-    def away(self, until: float) -> None:
+    def away(self, until: float | None) -> None:
         self._away = until
 
     def _target(self, now: float, weekday: int, minute: int) -> float:
@@ -2825,7 +2825,7 @@ from collections.abc import Iterable
 from fractions import Fraction
 from math import floor
 
-Percent = float | str
+Percent = int | str
 
 
 def _round(exact: Fraction) -> int:

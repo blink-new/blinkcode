@@ -783,9 +783,16 @@ def original(job: str, folder_in_it: str, name: str) -> tuple[str, str, str]:
     section = re.search(rf"## `{folder_in_it}/{name}\.py`\n\n(.*?)\n\n(?:## |`commands` |Run all tests)", words, re.S)
     assert code and section, name
     about = more_hints.WORDS.get(name, section[1].strip())
+    if name in more_hints.CORRECTED:
+        said, right = more_hints.CORRECTED[name]
+        assert about.count(said) == 1, name
+        about = about.replace(said, right)
     tests = (folder / "tests" / f"test_hidden_{name}.py").read_text(encoding="utf-8")
     tests = "\n".join(line for line in tests.split("\n") if MARK not in line).strip() + "\n"
     tests = tests.replace(f"from {folder_in_it}.{name} import", f"from workshop.{name} import").replace("test_hidden", f"test_{name}")
+    if name == "vending":
+        # What is in a slot is a tuple, here and in what is written about it.
+        tests = re.sub(r'\["(\w+)", (\d+), (\d+)\]', r'("\1", \2, \3)', tests)
     return code[1], about, tests
 
 

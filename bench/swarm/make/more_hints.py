@@ -38,6 +38,12 @@ WORDS = {
     "the numbers of a year, `total(number)` the cents with tax.",
 }
 
+#: Where the text of the small job says something else than the kinds of things here.
+CORRECTED = {
+    "vending": ("`[name, price, count]`", "`(name, price, count)`"),
+    "tables": ("`rows` is a list of lists; every cell", "`rows` are rows of cells; every cell"),
+}
+
 HINTS: dict[str, tuple[str, str, str, list[tuple[str, str]], str, str]] = {
     "sheets": (
         "A day is a `date`, everything else is a whole number or a text.",
@@ -596,13 +602,13 @@ Vending({"a1": ("Tea", 120, 3)})
     ),
     "heating": (
         "Degrees and moments are floats, a weekday and a minute of the day whole numbers. The plan is only read, and has a "
-        "sequence of tuples for each weekday. The measured degrees can be missing.",
+        "sequence of tuples for each weekday. The measured degrees can be missing, and so can the end of being away.",
         "from collections.abc import Mapping, Sequence",
         """
 def __init__(self, plan: Mapping[int, Sequence[tuple[int, float]]], low: float = 7.0, swing: float = 0.5) -> None:
 def wanted(self, weekday: int, minute: int) -> float:
 def boost(self, degrees: float, now: float, seconds: float) -> None:
-def away(self, until: float) -> None:
+def away(self, until: float | None) -> None:
 def _target(self, now: float, weekday: int, minute: int) -> float:
 def update(self, now: float, weekday: int, minute: int, measured: float | None) -> bool:
 """,
@@ -618,6 +624,7 @@ plan: dict[int, list[tuple[int, int]]] = {0: [(360, 20)]}
 home = Heating(plan, low=5)
 home.boost(22, 0, 600)
 home.away(100.5)
+home.away(None)
 on: bool = home.update(0, 0, 360, None) or home.update(1.5, 0, 361, 19.5)
 warm: float = home.wanted(0, 400)
 """,
@@ -751,9 +758,9 @@ schedule("100000", 5, 12)
 """,
     ),
     "taxes": (
-        "Cents are whole numbers. A percent is a number or a text, such as `19`, `5.5` or `\"7.7\"`. Brackets are tuples of "
+        "Cents are whole numbers. A percent is a whole number or a text, such as `19` or `\"7.7\"`. Brackets are tuples of "
         "the cents they begin at and a percent. Brackets and lines can be anything that can be gone through once.",
-        ITERABLE + "\n\nPercent = float | str",
+        ITERABLE + "\n\nPercent = int | str",
         """
 def _round(exact: Fraction) -> int:
 def income_tax(cents: int, brackets: Iterable[tuple[int, Percent]]) -> int:
@@ -777,9 +784,9 @@ def per_line(lines: Iterable[int], percent: Percent) -> list[int]:
             ("_round(sum(exact)) - sum(parts)", "_round(sum(exact, Fraction(0))) - sum(parts)"),
         ],
         """
-due: int = income_tax(5000000, [(0, 0), (1000000, "14.5"), (2000000, 20.5)])
+due: int = income_tax(5000000, [(0, 0), (1000000, "14.5"), (2000000, 21)])
 net, tax, whole = sales_tax((cents for cents in (100, 250)), 19, included=True)
-first: int = per_line({100, 200}, 7.5)[0] + net + tax + whole
+first: int = per_line({100, 200}, "7.5")[0] + net + tax + whole
 """,
         """
 income_tax(100, [0, 10])

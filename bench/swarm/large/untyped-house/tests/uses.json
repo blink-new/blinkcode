@@ -168,7 +168,7 @@
   "Vending({\"a1\": (\"Tea\", 120)}, {})\nVending({}, {}).insert(\"10\")\nVending({}, {}).buy(\"a1\").name\nVending({}, {}).credit()\nVending({\"a1\": (\"Tea\", 120, 3)})\n"
  ],
  "heating": [
-  "plan: dict[int, list[tuple[int, int]]] = {0: [(360, 20)]}\nhome = Heating(plan, low=5)\nhome.boost(22, 0, 600)\nhome.away(100.5)\non: bool = home.update(0, 0, 360, None) or home.update(1.5, 0, 361, 19.5)\nwarm: float = home.wanted(0, 400)\n",
+  "plan: dict[int, list[tuple[int, int]]] = {0: [(360, 20)]}\nhome = Heating(plan, low=5)\nhome.boost(22, 0, 600)\nhome.away(100.5)\nhome.away(None)\non: bool = home.update(0, 0, 360, None) or home.update(1.5, 0, 361, 19.5)\nwarm: float = home.wanted(0, 400)\n",
   "Heating()\nHeating({0: [360]})\nHeating({}).update(0, 0, 360)\nHeating({}).wanted(\"0\", 5)\nHeating({}).boost(22, 0)\n"
  ],
  "alarmsystem": [
@@ -188,7 +188,7 @@
   "payment(100000, 5.5, 12)\npayment(100000, 5)\nschedule(100000, 5, 12)[0].left\nschedule(\"100000\", 5, 12)\n"
  ],
  "taxes": [
-  "due: int = income_tax(5000000, [(0, 0), (1000000, \"14.5\"), (2000000, 20.5)])\nnet, tax, whole = sales_tax((cents for cents in (100, 250)), 19, included=True)\nfirst: int = per_line({100, 200}, 7.5)[0] + net + tax + whole\n",
+  "due: int = income_tax(5000000, [(0, 0), (1000000, \"14.5\"), (2000000, 21)])\nnet, tax, whole = sales_tax((cents for cents in (100, 250)), 19, included=True)\nfirst: int = per_line({100, 200}, \"7.5\")[0] + net + tax + whole\n",
   "income_tax(100, [0, 10])\nsales_tax(100, 19)\nsales_tax([100], 19).net\nper_line([\"1\"], 19)\nper_line([1])\n"
  ],
  "ledger": [

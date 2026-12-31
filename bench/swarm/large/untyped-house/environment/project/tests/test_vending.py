@@ -4,7 +4,7 @@ from workshop.vending import *
 
 
 def test_vending():
-    slots, coins = {"a": ["tea", 60, 2], "b": ["bar", 85, 1], "c": ["none", 5, 0], "d": ["dear", 500, 5]}, {50: 1, 20: 4, 5: 0}
+    slots, coins = {"a": ("tea", 60, 2), "b": ("bar", 85, 1), "c": ("none", 5, 0), "d": ("dear", 500, 5)}, {50: 1, 20: 4, 5: 0}
     machine = Vending(slots, coins)
     def reason(slot):
         with pytest.raises(Refused) as caught:
@@ -27,4 +27,4 @@ def test_vending():
     for call in [lambda: machine.insert(1), lambda: machine.insert(True), lambda: machine.insert("5"), lambda: machine.refill("a", -1), lambda: machine.refill("z", 1)]:
         with pytest.raises(ValueError):
             call()
-    assert slots["a"] == ["tea", 60, 2] and coins == {50: 1, 20: 4, 5: 0} and issubclass(Refused, ValueError)
+    assert slots["a"] == ("tea", 60, 2) and coins == {50: 1, 20: 4, 5: 0} and issubclass(Refused, ValueError)
