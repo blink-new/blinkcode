@@ -31,6 +31,7 @@ pub mod git;
 mod instructions;
 mod jsonc;
 mod load_extensions;
+mod loosens;
 mod managed;
 mod memory;
 mod merge;

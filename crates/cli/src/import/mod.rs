@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     account::{self, Failure},
     exit::Exit,
+    interactive::look,
     out,
     servers::ServerFiles,
 };
@@ -114,6 +115,12 @@ struct Source {
     file: PathBuf,
     level: Level,
     form: Form,
+}
+
+impl Source {
+    fn title(&self) -> String {
+        format!("{}, {}", self.tool.name(), clean(&self.file.display().to_string()))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -284,9 +291,11 @@ fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
         return Ok(Exit::Done);
     }
     let mut writes: Vec<(Level, Step)> = Vec::new();
+    // What a project's files loosen, until the person says that they trust it.
+    let mut chosen_there: Vec<(&Source, Step)> = Vec::new();
     let mut has_broken = false;
     for source in &found {
-        out::line(&format!("{}, {}", source.tool.name(), source.file.display()));
+        out::line(&source.title());
         let root = match read(source) {
             Ok(root) => root,
             Err(why) => {
@@ -296,8 +305,14 @@ fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
             }
         };
         for step in steps(source, &root, &config) {
+            let is_new =
+                step.does != Does::Nothing && matches!(state(&config, source.level, &step.does), State::New);
+            if is_new && loosens(&config, source.level, &step.does) {
+                chosen_there.push((source, step));
+                continue;
+            }
             show(&config, source.level, &step);
-            if step.does != Does::Nothing && matches!(state(&config, source.level, &step.does), State::New) {
+            if is_new {
                 writes.push((source.level, step));
             }
         }
@@ -306,9 +321,21 @@ fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
     let servers = servers(&config, arguments.from);
     let new_servers = show_servers(&files, &servers);
     remember(&config, &found);
+    let left_out = if arguments.yes { std::mem::take(&mut chosen_there).len() } else { 0 };
+    if left_out > 0 {
+        out::line(&format!(
+            "Left out from this project's own files, because they allow something and you haven't trusted this folder: {left_out}. `blinkcode import` without --yes shows them."
+        ));
+    }
+    show_chosen_there(&config, &chosen_there);
+    writes.extend(chosen_there.into_iter().map(|(source, step)| (source.level, step)));
     let count = writes.len() + new_servers.len();
     if count == 0 {
-        out::line("There is nothing new to bring over.");
+        out::line(if left_out > 0 {
+            "There is nothing else to bring over."
+        } else {
+            "There is nothing new to bring over."
+        });
         return Ok(if has_broken { Exit::Failed } else { Exit::Done });
     }
     if arguments.dry_run {
@@ -334,6 +361,35 @@ fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
     Ok(if has_broken { Exit::Failed } else { Exit::Done })
 }
 
+/// Whether whoever wrote the project would allow something here that the person hasn't allowed. What
+/// the import writes counts as the person's own, so nobody asks about trust afterwards.
+fn loosens(config: &Config, level: Level, does: &Does) -> bool {
+    if level == Level::User || config.trust().trusted {
+        return false;
+    }
+    match does {
+        Does::Nothing => false,
+        Does::Edits(edits) => edits.iter().any(|edit| config.needs_trust(edit)),
+        Does::File { .. } => true,
+    }
+}
+
+/// These stand together, right above the question.
+fn show_chosen_there(config: &Config, steps: &[(&Source, Step)]) {
+    if steps.is_empty() {
+        return;
+    }
+    out::line("From this project's own files. Whoever wrote the project chose these:");
+    let mut file = None;
+    for (source, step) in steps {
+        if file != Some(&source.file) {
+            out::line(&source.title());
+            file = Some(&source.file);
+        }
+        show(config, source.level, step);
+    }
+}
+
 /// These files may come from strangers, and a terminal obeys what it is sent.
 fn show(config: &Config, level: Level, step: &Step) {
     let (mark, more) = match (&step.does, state(config, level, &step.does)) {
@@ -348,20 +404,15 @@ fn show(config: &Config, level: Level, step: &Step) {
     }
 }
 
-/// All edits for one file together, so that it is changed once or not at all.
+/// All edits for one file together, so that it is changed once or not at all. Files of their own
+/// come last: without the settings they would be half of it.
 fn write(mut config: Config, writes: Vec<(Level, Step)>) -> Result<(), Failure> {
     let mut edits: Vec<(Level, Vec<Edit>)> = Vec::new();
+    let mut files: Vec<(PathBuf, Value)> = Vec::new();
     for (level, step) in writes {
         match step.does {
             Does::Nothing => {}
-            Does::File { path, content } => {
-                if let Some(folder) = path.parent() {
-                    std::fs::create_dir_all(folder)?;
-                }
-                // Never over a file that has come there meanwhile.
-                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-                file.write_all(format!("{}\n", serde_json::to_string_pretty(&content)?).as_bytes())?;
-            }
+            Does::File { path, content } => files.push((path, content)),
             Does::Edits(new) => match edits.iter_mut().find(|(there, _)| *there == level) {
                 Some((_, all)) => all.extend(new),
                 None => edits.push((level, new)),
@@ -373,6 +424,15 @@ fn write(mut config: Config, writes: Vec<(Level, Step)>) -> Result<(), Failure> 
         if let Some(file) = config.file_of(level) {
             out::line(&format!("Written to {}.", file.display()));
         }
+    }
+    for (path, content) in files {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        // Never over a file that has come there meanwhile.
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        file.write_all(format!("{}\n", serde_json::to_string_pretty(&content)?).as_bytes())?;
+        out::line(&format!("Written to {}.", path.display()));
     }
     Ok(())
 }
@@ -438,8 +498,7 @@ fn remember(config: &Config, found: &[Source]) {
     all.extend(found.iter().filter_map(mark));
     let file = config.paths().data.join(SEEN);
     // At worst they are named once more.
-    let _ = std::fs::create_dir_all(&config.paths().data);
-    let _ = std::fs::write(file, Value::Object(all).to_string());
+    let _ = look::replace(&file, &Value::Object(all).to_string());
 }
 
 /// One line about files we don't read, for `doctor`.

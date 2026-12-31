@@ -9,7 +9,7 @@ mod earlier;
 mod effort;
 mod first_start;
 mod folder;
-mod look;
+pub mod look;
 mod own_line;
 mod preview;
 mod status;
