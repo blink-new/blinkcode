@@ -238,16 +238,16 @@ fn used_lately() -> Vec<String> {
 const SESSIONS_TO_LOOK_AT: usize = 20;
 const MOST_USED: usize = 3;
 
-/// First those used lately, then the recommended ones, then all others, the newest first in both.
+/// First those used lately, then the recommended ones in their order, then all others, the newest first.
 fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
     let mut models = catalog.list();
-    let is_recommended = |id: &str| RECOMMENDED.iter().any(|(known, _)| *known == id);
+    let place = |id: &str| RECOMMENDED.iter().position(|(known, _)| *known == id).unwrap_or(usize::MAX);
     // Dearer ones that answer faster, and names that move, such as `~zai/glm-latest`, stand behind the others.
     let is_other_name = |id: &str| id.contains(':') || id.ends_with("-fast") || id.starts_with('~');
     models.sort_by_key(|model| {
         let lately = used.iter().position(|id| *id == model.id).unwrap_or(usize::MAX);
         let is_other = is_other_name(&model.id);
-        (lately, !is_recommended(&model.id), is_other, std::cmp::Reverse(model.released))
+        (lately, place(&model.id), is_other, std::cmp::Reverse(model.released))
     });
     // One such as `:batch` answers hours later, and nobody means it here.
     let is_for_later = |id: &str| id.ends_with(":batch") || id.ends_with("-batch");
