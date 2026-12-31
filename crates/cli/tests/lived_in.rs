@@ -237,8 +237,46 @@ async fn a_guard_that_does_not_work_speaks_up() {
     assert!(!text.contains("Bell"), "{screen}");
 
     let screen = ask(&terminal);
-    assert_eq!(screen.matches("for PreToolUse did not work").count(), 1, "once, not at each call: {screen}");
-    assert!(!screen.contains("bell fell"), "{screen}");
+    let line = "The hook `echo 'guard fell' >&2; exit 3` doesn't work, so it stops nothing · /doctor";
+    assert_eq!(in_one_line(&screen).matches(line).count(), 1, "once, not at each call: {screen}");
+    assert!(!screen.contains("bell fell") && !screen.contains("exit code"), "{screen}");
     say(&terminal, "/doctor");
-    terminal.wait_for("bell fell").unwrap();
+    let doctor = in_one_line(&terminal.wait_for("bell fell").unwrap());
+    assert!(
+        doctor.contains("for PreToolUse did not work: it ended with exit code 3. guard fell"),
+        "{doctor}"
+    );
+}
+
+/// The same hook isn't named again when some other setting changes, and the model, which can't mend it,
+/// never hears of it, also when it runs in the background.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_that_does_not_work_is_named_once_in_a_session() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let fails = |word: &str| json!({"type": "command", "command": format!("echo '{word} fell' >&2; exit 3")});
+    let mut behind = fails("bell");
+    behind["async"] = json!(true);
+    let mut settings =
+        json!({"hooks": {"PreToolUse": [{"hooks": [fails("guard")]}], "PostToolUse": [{"hooks": [behind]}]}});
+    let terminal = {
+        put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
+        open(&stage, ASKS, &[])
+    };
+    for (word, effort) in [("first", "low"), ("second", "high")] {
+        let calls = ["c1", "c2"]
+            .map(|id| Reply::tool_calls(&[(&format!("{id}{word}"), "Read", json!({"file_path": "a.txt"}))]));
+        calls.into_iter().for_each(|call| stage.model.push(call));
+        stage.model.push(Reply::text(&format!("That was the {word}.")));
+        say(&terminal, word);
+        terminal.wait_for(&format!("That was the {word}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        settings["effort"] = json!(effort);
+        put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
+    }
+    let screen = terminal.screen();
+    assert_eq!(in_one_line(&screen).matches("so it stops nothing").count(), 1, "{screen}");
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 6);
+    assert!(!asked.iter().any(|request| request.to_string().contains("fell")), "{}", asked[5]);
 }
