@@ -46,6 +46,7 @@ pub use changes::{
 };
 pub use error::{Result, StoreError};
 pub use export::{ExportFormat, ExportOptions};
+pub use fsio::open_output;
 pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSummary};
 pub use project::{Project, ProjectId};
 pub use session::{

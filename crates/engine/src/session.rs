@@ -32,7 +32,7 @@ use crate::{
     crew::{Crew, TASK, ended_with_the_program},
     goal::{self, After, Pursuit},
     hooks::{Exports, HookSet},
-    host::{AgentHost, Input, Shared, Wanted},
+    host::{AgentHost, Asking, Input, Shared, Wanted},
     lock,
     meter::Meter,
     outbox::Outbox,
@@ -267,6 +267,7 @@ impl Session {
             may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
+            asking: Asking::default(),
             last_request: AtomicU64::new(0),
             parts,
         });
@@ -385,6 +386,11 @@ impl Session {
     /// without losing one.
     pub async fn next_event(&self) -> Option<Event> {
         self.shared.outbox.next().await
+    }
+
+    /// Takes the keys of this session out of text that didn't come through it, such as a saved output.
+    pub fn masker(&self) -> Masker {
+        self.shared.masker.clone()
     }
 
     /// The settings changed: these hooks count from now on.

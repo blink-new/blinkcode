@@ -129,6 +129,11 @@ impl Output {
         }
     }
 
+    /// How much of what was printed is in the file, and whether that is all of it.
+    pub fn saved(&self) -> (u64, bool) {
+        (self.file.bytes, self.file.stopped.is_none())
+    }
+
     pub fn file(&self) -> Option<&Path> {
         matches!(self.file.state, FileState::Open(_)).then_some(&*self.file.path)
     }

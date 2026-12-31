@@ -50,6 +50,26 @@ async fn a_call_waits_for_the_answer_and_shows_what_will_run() {
     assert_eq!(stage.tools[0].count(), 1);
 }
 
+/// The time in which a question stood open is the person's, and not the turn's.
+#[tokio::test]
+async fn a_turn_does_not_count_the_time_of_a_question() {
+    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+        .with(FakeTool::echo("Bash"))
+        .asks_about("Bash");
+    let (session, began) = (stage.start(), std::time::Instant::now());
+    session.send(prompt_of("go")).await;
+    let question = wait_for(&session, "the question", is_question).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    answer(&session, request_id(&question), Decision::Allow).await;
+    let events = until_turn_ends(&session).await;
+    let all = began.elapsed().as_millis() as u64;
+    let took = events.iter().find_map(|event| match event.body {
+        EventBody::TurnFinished { duration_ms, .. } => Some(duration_ms),
+        _ => None,
+    });
+    assert!(took.is_some_and(|took| took + 690 <= all), "{took:?} of {all}");
+}
+
 /// While a question is open, a link can come to lead elsewhere. The yes was for the place it
 /// was asked about, so the new one is a new question.
 #[tokio::test]
@@ -225,6 +245,7 @@ async fn an_interrupt_leaves_a_history_every_provider_accepts() {
     session.send(Command::Interrupt).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    assert_eq!(stopped(&events), ["b", "c"], "the screen doesn't call them failed");
     session.send(prompt_of("something else")).await;
     until_turn_ends(&session).await;
     let request = &stage.requests()[1];

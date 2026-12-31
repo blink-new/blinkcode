@@ -7,6 +7,7 @@ use std::{
 };
 
 use blinkcode_config::{Config, HeldBack, Instructions, RunFile};
+use blinkcode_protocol::Masker;
 use blinkcode_tui::{self as tui, Trusted};
 use similar::TextDiff;
 use tokio::sync::Notify;
@@ -96,6 +97,11 @@ impl Waiting {
     /// The kinds of agents, those of the person and ours.
     pub fn kinds(&self) -> [Vec<(String, String)>; 2] {
         self.ask(|held| held.about.kinds.clone())
+    }
+
+    /// Takes keys out of what the screen reads from a file.
+    pub fn masker(&self) -> Masker {
+        self.ask(|held| held.about.masker.clone())
     }
 
     fn ask<T: Default>(&self, about: impl Fn(&Held) -> T) -> T {
@@ -236,6 +242,7 @@ mod tests {
             live: Arc::clone(&live),
             kinds: Default::default(),
             is_bare: false,
+            masker: Masker::default(),
         };
         waiting.hold(config, Vec::new(), about, None, Arc::default());
         (waiting, live)
