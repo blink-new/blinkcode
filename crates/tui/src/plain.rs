@@ -56,6 +56,10 @@ pub struct Plain {
     waiting: Vec<Waiting>,
     asked_at: u64,
     titles: Vec<(String, String)>,
+    /// Which call each open permission question is about.
+    asked_about: Vec<(String, String)>,
+    /// Calls the person said no to.
+    declined: Vec<String>,
     out: Vec<String>,
     commands: Vec<Command>,
     spent: Spent,
@@ -88,7 +92,15 @@ impl Plain {
             EventBody::ToolFinished { call_id, result, duration_ms, .. } => {
                 let at = self.titles.iter().position(|(id, _)| id == call_id);
                 let title = at.map(|at| self.titles.remove(at).1).unwrap_or_default();
-                if result.is_error {
+                if self.declined.contains(call_id) {
+                    self.declined.retain(|id| id != call_id);
+                    // It never started, so it can be without a title.
+                    self.say(if title.is_empty() {
+                        format!("{who}Declined.")
+                    } else {
+                        format!("{who}Declined: {title}")
+                    });
+                } else if result.is_error {
                     self.say(format!("{who}Failed: {title}"));
                 } else if *duration_ms > 5_000 {
                     self.say(format!("{who}Done after {}: {title}", format::elapsed(*duration_ms)));
@@ -128,6 +140,7 @@ impl Plain {
                     may_free_edits: false,
                     preview: None,
                 };
+                self.asked_about.push((request_id.clone(), call.id.clone()));
                 self.waiting.push(Waiting::Permission(Box::new(permission)));
                 self.ask_first(now, 1);
             }
@@ -145,6 +158,13 @@ impl Plain {
             EventBody::PlanAnswered { request_id, .. }
             | EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => {
+                if let EventBody::PermissionResolved { allowed: false, by, .. } = &event.body
+                    && by.starts_with("person")
+                    && let Some((_, call)) = self.asked_about.iter().find(|(id, _)| id == request_id)
+                {
+                    self.declined.push(call.clone());
+                }
+                self.asked_about.retain(|(id, _)| id != request_id);
                 let before = self.waiting.len();
                 self.waiting.retain(|waiting| waiting.id() != request_id);
                 if self.waiting.len() < before {

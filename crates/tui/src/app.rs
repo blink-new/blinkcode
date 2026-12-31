@@ -158,6 +158,8 @@ pub struct App {
     mode_is_known: bool,
     /// The session was started with full access. Only then does the engine let it go back to that.
     began_with_all: bool,
+    /// Which call each open permission question is about.
+    asked_about: Vec<(String, String)>,
     transcript: Transcript,
     questions: Questions,
     meter: Meter,
@@ -469,6 +471,7 @@ impl App {
             effort: None,
             mode: PermissionMode::Default,
             began_with_all: false,
+            asked_about: Vec::new(),
             transcript: Transcript::default(),
             questions: Questions::default(),
             meter,
@@ -625,6 +628,7 @@ impl App {
                 destructive,
             } => {
                 let agent = self.asker(event.agent_id);
+                self.asked_about.push((request_id.clone(), call.id.clone()));
                 self.notify("A permission is needed".to_owned());
                 self.questions.ask(Permission {
                     request_id,
@@ -672,8 +676,16 @@ impl App {
                     self.transcript.note("You approved the plan. /plan shows it again", SOFT);
                 }
             }
-            EventBody::PermissionResolved { request_id, .. }
-            | EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
+            EventBody::PermissionResolved { request_id, allowed, by } => {
+                if let Some(at) = self.asked_about.iter().position(|(id, _)| *id == request_id) {
+                    let (_, call_id) = self.asked_about.swap_remove(at);
+                    if !allowed && by.starts_with("person") {
+                        self.transcript_of(event.agent_id.as_deref()).declined(&call_id);
+                    }
+                }
+                self.withdraw(&request_id);
+            }
+            EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
             EventBody::AgentStarted { id, name, model, task, .. } => {
                 let mut agent = Agent::new(id, name, model, task, self.now);
                 agent.transcript.set_folder(&self.folder);
