@@ -79,6 +79,10 @@
             "minimum": 0,
             "description": "How much answers vary. Zero is the least. In a project's file it counts once you trust it."
           },
+          "remindToCheck": {
+            "type": "boolean",
+            "description": "Tell the model after a change that nothing has checked it yet. This is on unless you switch it off. In a project's file it counts once you trust it."
+          },
           "price": {
             "type": "object",
             "properties": {
@@ -1001,9 +1005,13 @@
     "review": {
       "type": "object",
       "properties": {
-        "auto": {
-          "type": "boolean",
-          "description": "Do it after every turn that changed files. Empty leaves it to the profile of the model. In a project's file it counts once you trust it."
+        "when": {
+          "enum": [
+            "always",
+            "large",
+            "never"
+          ],
+          "description": "After which turns that changed files. Empty leaves it to the profile of the model. In a project's file it counts once you trust it."
         },
         "model": {
           "type": "string",
