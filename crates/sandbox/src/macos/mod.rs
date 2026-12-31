@@ -8,7 +8,7 @@ use std::{
     fmt::Write,
     io,
     os::unix::ffi::{OsStrExt, OsStringExt},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -16,6 +16,7 @@ use std::{
 use tokio::net::TcpSocket;
 
 use crate::{
+    doors::{self, Note},
     plan::{Lookup, Plan, Rule, Wanted},
     proxy::{Policy as Hosts, Proxy},
     runner::Confined,
@@ -41,9 +42,28 @@ const DOORS: std::ops::Range<u16> = 42_600..42_664;
 
 /// The one of this session, once a command may use the network.
 #[derive(Debug)]
-struct Door {
-    port: u16,
-    _proxy: Proxy,
+struct Door(Proxy);
+
+impl Door {
+    fn open(hosts: &Hosts) -> io::Result<Self> {
+        let known = doors::still_known(&notes()?);
+        let listener = DOORS.into_iter().filter(|port| !known.contains(port)).find_map(|port| {
+            let socket = TcpSocket::new_v4().ok()?;
+            socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
+            socket.listen(CALLERS_WAITING).ok()
+        });
+        Proxy::start(listener.ok_or(io::ErrorKind::AddrInUse)?, hosts.clone()).map(Self)
+    }
+
+    /// Its port, and its address for the command.
+    fn way(&self) -> (u16, String) {
+        (self.0.port(), self.0.address())
+    }
+}
+
+/// Who still knows which port. No command can read or change it.
+fn notes() -> io::Result<PathBuf> {
+    Ok(crate::folders::shared()?.join("doors"))
 }
 
 /// The process groups of the commands that run. They may talk to each other's servers.
@@ -57,20 +77,13 @@ impl Groups {
 }
 
 impl Session {
-    /// The port of the proxy, which listens from now on.
-    async fn open_door(&self, hosts: &Hosts) -> io::Result<u16> {
+    /// The way to the proxy, which listens from now on.
+    async fn open_door(&self, hosts: &Hosts) -> io::Result<(u16, String)> {
         let mut door = self.door.lock().await;
         if let Some(door) = &*door {
-            return Ok(door.port);
+            return Ok(door.way());
         }
-        let listener = DOORS.into_iter().find_map(|port| {
-            let socket = TcpSocket::new_v4().ok()?;
-            socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
-            Some((port, socket.listen(CALLERS_WAITING).ok()?))
-        });
-        let (port, listener) = listener.ok_or(io::ErrorKind::AddrInUse)?;
-        *door = Some(Door { port, _proxy: Proxy::start(listener, hosts.clone()) });
-        Ok(port)
+        Ok(door.insert(Door::open(hosts)?).way())
     }
 }
 
@@ -78,20 +91,26 @@ const CALLERS_WAITING: u32 = 128;
 
 pub struct Setup {
     groups: Groups,
+    /// Of a command that has one for itself. It closes when the command ends.
+    door: Option<Door>,
+    /// The port that the command may connect to.
+    port: Option<u16>,
 }
 
 /// Seatbelt holds for a process and all it starts, for good. There is nothing to watch.
 pub struct Walls {
     groups: Groups,
     group: i32,
+    _door: Option<Door>,
+    _note: Option<Note>,
 }
 
 impl Setup {
     pub async fn enter(&mut self, first: Option<i32>) -> io::Result<Option<Walls>> {
-        Ok(first.map(|group| {
-            self.groups.get().insert(group);
-            Walls { groups: self.groups.clone(), group }
-        }))
+        let Some(group) = first else { return Ok(None) };
+        let note = self.port.map(|port| Note::new(&notes()?, port, group)).transpose()?;
+        self.groups.get().insert(group);
+        Ok(Some(Walls { groups: self.groups.clone(), group, _door: self.door.take(), _note: note }))
     }
 }
 
@@ -141,13 +160,24 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
             "(allow file-read* file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))"
         );
     }
-    policy.servers(&confined.session.groups)?;
+    let (mut door, mut known) = (None, None);
+    if confined.network.is_some_and(Hosts::is_for_one) {
+        // Another command's server could send on what it is told.
+        policy.rules.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
+    } else {
+        policy.servers(&confined.session.groups)?;
+    }
     policy.doors();
     if let Some(hosts) = confined.network {
-        let port = confined.session.open_door(hosts).await;
-        let port = port.map_err(|error| format!("there is no port for the proxy: {error}"))?;
+        let way = if hosts.is_for_one() {
+            Door::open(hosts).map(|own| door.insert(own).way())
+        } else {
+            confined.session.open_door(hosts).await
+        };
+        let (port, address) = way.map_err(|error| format!("there is no port for the proxy: {error}"))?;
         let _ = writeln!(policy.rules, "(allow network-outbound (remote ip \"localhost:{port}\"))");
-        confined.reach_through(port);
+        confined.reach_through(&address);
+        known = Some(port);
     }
     // Two commands to the disk that change a file which is only open for reading.
     policy.rules.push_str("(deny system-fcntl (fcntl-command 80 110))\n");
@@ -164,7 +194,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         keep: vec![],
         terminal: confined.terminal.map(|_| STATUS + 1),
     };
-    Ok((launch, Setup { groups: confined.session.groups.clone() }))
+    Ok((launch, Setup { groups: confined.session.groups.clone(), door, port: known }))
 }
 
 #[derive(Default)]
