@@ -10,7 +10,6 @@ use crate::{
         conversation::{self, Reader},
         foot::Foot,
         frame::{self, ledger, put_row, put_sign},
-        letters::{self, Face},
         rows::step_rows,
         signs::{GAP, NARROW, VERBS},
         start::{self, Start},
@@ -164,14 +163,11 @@ impl App {
             return false;
         }
         let floor = self.draw_meter(screen, &place, floor);
-        let now = self.now;
-        let ms = is_large.then(|| now.saturating_sub(*self.arrived.get_or_insert(now)));
-        let ms = ms.filter(|_| !self.options.still);
         let arranged = self.start(notes).arrange(&place, is_large, floor);
         let usual = arranged.field_end - 3;
         let rows = self.draft.rows(place.width).len().min((screen.rows() / 3).max(1));
         let field_end = usual + rows + 2;
-        arranged.draw(screen, &place, rows - 1, floor, ms);
+        arranged.draw(screen, &place, rows - 1, floor);
         self.draw_prompt(screen, &place, field_end, true);
         if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
             // For as long as it is there, it covers what stands below the field.
@@ -198,21 +194,8 @@ impl App {
             folder: &options.folder,
             branch: options.branch.as_deref(),
             pull_request: self.pull_request.as_ref(),
-            draws_sixths: self.draws_sixths,
             held: is_held.then(|| trust::notice(&self.held)),
             notes,
-        }
-    }
-
-    /// The face at the top looks as the work stands.
-    fn face(&self) -> Face {
-        let panel = self.panel.as_ref().map(|panel| &panel.what);
-        if !self.questions.is_empty() || panel.is_some_and(|what| !matches!(what, What::Server(..))) {
-            Face::Asking
-        } else if self.turn.is_some() || !self.own.is_empty() || self.agents.running() > 0 {
-            Face::Working
-        } else {
-            self.ended
         }
     }
 
@@ -255,10 +238,7 @@ impl App {
             line =
                 start::folder(folder.rsplit(['/', '\\']).next().unwrap_or(folder), branch, room, TEXT.bold());
         }
-        put_row(screen, place, 1, &line);
-        for (at, row) in letters::small(self.face(), self.draws_sixths).iter().enumerate() {
-            screen.put_line(place.mark, 1 + at, place.left, row);
-        }
+        put_row(screen, place, 1, &line.with_sign(signs::OURS));
         let from = place.right.saturating_sub(changed.width());
         screen.put_line(from, 1, place.right, &changed);
         if changed.text.ends_with(receipt::UNDO) {

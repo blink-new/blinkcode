@@ -33,12 +33,7 @@ use crate::{
     diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
-    look::{
-        foot,
-        frame::Place,
-        letters::{self, Face},
-        signs,
-    },
+    look::{foot, frame::Place, signs},
     menu::Menu,
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
@@ -261,11 +256,6 @@ pub struct App {
     /// The folder of the session, and where its commands run now, once one of them went elsewhere.
     folder: String,
     command_folder: Option<PathBuf>,
-    draws_sixths: bool,
-    /// When the large sign was first on the screen. It blinks once.
-    arrived: Option<u64>,
-    /// How the face looks when nothing goes on: as the last turn ended.
-    ended: Face,
 }
 
 /// What only the terminal can do.
@@ -512,9 +502,6 @@ impl App {
             goes_behind: None,
             folder: String::new(),
             command_folder: None,
-            draws_sixths: false,
-            arrived: None,
-            ended: Face::Waiting,
         }
     }
 
@@ -834,13 +821,6 @@ impl App {
         let now = self.now;
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
-        // It winks when something was proved, and not only because the turn is over.
-        let has_passed = self.receipt.as_ref().is_some_and(crate::receipt::has_passed);
-        self.ended = match outcome {
-            TurnOutcome::Done if has_passed => Face::Content,
-            TurnOutcome::Failed => Face::Sorry,
-            _ => Face::Waiting,
-        };
         if let Some(receipt) = self.receipt.take() {
             {
                 let now = self.now;
@@ -1046,11 +1026,6 @@ impl App {
         self.transcript.set_view(self.look.view);
     }
 
-    /// The terminal has said its name.
-    pub fn set_terminal(&mut self, name: &str) {
-        self.draws_sixths = letters::draws_sixths(name);
-    }
-
     /// The session stands in the terminal's own scrollback, and not in a window of its own.
     pub fn set_inline(&mut self) {
         self.is_inline = true;
@@ -1225,9 +1200,6 @@ impl App {
         }
         if !self.options.still && self.transcript.has_moment(self.now) {
             times.push(after(self.now + 16));
-        }
-        if let Some(arrived) = self.arrived.filter(|_| !self.options.still) {
-            times.push(letters::next_look(self.now.saturating_sub(arrived)).map(|ms| arrived + ms));
         }
         times.into_iter().flatten().min()
     }

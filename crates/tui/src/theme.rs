@@ -62,6 +62,19 @@ const ON_LIGHT: Tones = Tones {
     kind: Rgb(0x00, 0x60, 0x81),
 };
 
+/// The colors of Blink itself, which no theme changes. Where nobody knows the ground, they are those of the text.
+#[derive(Debug, Clone, PartialEq)]
+struct Ours {
+    logo: Rgb,
+    /// The ground, and the letter on it.
+    icon: (Rgb, Rgb),
+}
+
+const OURS_ON_DARK: Ours =
+    Ours { logo: Rgb(0xff, 0xff, 0xff), icon: (Rgb(0x31, 0x39, 0x4a), Rgb(0xf2, 0xf6, 0xff)) };
+const OURS_ON_LIGHT: Ours =
+    Ours { logo: Rgb(0x0a, 0x0a, 0x0a), icon: (Rgb(0xdf, 0xe5, 0xef), Rgb(0x10, 0x17, 0x27)) };
+
 /// Words on a badge are one of these, whichever can be read better.
 const TAGS: [Rgb; 2] = [Rgb(0x06, 0x11, 0x28), Rgb(0xff, 0xff, 0xff)];
 
@@ -186,6 +199,7 @@ struct Palette {
     inks: Inks,
     papers: Option<Papers>,
     badges: Badges,
+    ours: Option<Ours>,
 }
 
 /// They have their own words on them, so they can be read on any background.
@@ -425,6 +439,7 @@ impl Palette {
         Self {
             badges: Badges::of(&inks),
             inks,
+            ours: Some(if is_dark { OURS_ON_DARK } else { OURS_ON_LIGHT }),
             papers: Some(Papers {
                 panel: named(own.panel, sheet(tones.brand, by_ground(0.115, 0.07))),
                 added: named(own.added, sheet(tones.good, added)),
@@ -461,11 +476,14 @@ impl Palette {
             brand: tones.brand,
             tag: None,
         };
-        Self { badges: Badges::of(&inks), inks, papers: None }
+        Self { badges: Badges::of(&inks), inks, papers: None, ours: None }
     }
 
     /// The color of words on this background. `None` is the text color itself.
     fn ink(&self, ink: Ink, paper: Paper) -> Option<Rgb> {
+        if paper == Paper::Icon {
+            return self.ours.as_ref().map(|ours| ours.icon.1);
+        }
         let inks = self.sheet(paper).map_or(&self.inks, |sheet| &sheet.inks);
         Some(match ink {
             Ink::Text | Ink::Ansi(_) => return None,
@@ -486,7 +504,11 @@ impl Palette {
     }
 
     fn paper(&self, paper: Paper) -> Option<Rgb> {
-        self.sheet(paper).map(|sheet| sheet.color)
+        match paper {
+            Paper::Logo => self.ours.as_ref().map(|ours| ours.logo),
+            Paper::Icon => self.ours.as_ref().map(|ours| ours.icon.0),
+            _ => self.sheet(paper).map(|sheet| sheet.color),
+        }
     }
 
     fn sheet(&self, paper: Paper) -> Option<&Sheet> {
@@ -500,7 +522,14 @@ impl Palette {
         }
         let papers = self.papers.as_ref()?;
         Some(match paper {
-            Paper::None | Paper::Brand | Paper::Slate | Paper::Proved | Paper::Asks | Paper::Failed => {
+            Paper::None
+            | Paper::Brand
+            | Paper::Slate
+            | Paper::Proved
+            | Paper::Asks
+            | Paper::Failed
+            | Paper::Logo
+            | Paper::Icon => {
                 return None;
             }
             Paper::Field => &papers.field,
@@ -580,6 +609,8 @@ fn is_strong(paper: Paper) -> bool {
             | Paper::Proved
             | Paper::Asks
             | Paper::Failed
+            | Paper::Logo
+            | Paper::Icon
     )
 }
 
@@ -591,7 +622,7 @@ fn write_sixteen(style: Style, out: &mut Vec<u8>) {
         Paper::Proved => b";30;42",
         Paper::Asks => b";30;43",
         Paper::Failed => b";97;41",
-        Paper::Chosen | Paper::Slate => b";7",
+        Paper::Chosen | Paper::Slate | Paper::Logo | Paper::Icon => b";7",
         _ => b"",
     };
     if !badge.is_empty() {

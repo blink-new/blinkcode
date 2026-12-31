@@ -133,11 +133,6 @@ pub fn is_all_proved(receipt: &Receipt) -> bool {
         && receipt.review.as_ref().is_none_or(|review| review.passed)
 }
 
-/// Something was checked, and nothing failed.
-pub fn has_passed(receipt: &Receipt) -> bool {
-    !receipt.checks.is_empty() && receipt.checks.iter().all(|check| check.exit_code == 0)
-}
-
 /// What takes the turn back. A click on it does, and so does `u` in an empty prompt.
 pub const UNDO: &str = "/undo";
 

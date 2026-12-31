@@ -19,6 +19,9 @@ const fn tag(paper: Paper) -> Style {
     Style::ink(Ink::Tag).on(paper).bold()
 }
 
+/// Whose window this is: the icon of Blink in one row.
+pub const OURS: Sign = badge("B", tag(Paper::Icon));
+
 // At the left edge, beside the text that it is about: who speaks, or what happens there.
 
 /// Where the person writes.

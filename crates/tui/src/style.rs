@@ -47,6 +47,10 @@ pub enum Paper {
     Chosen,
     /// A command that can do harm.
     Careful,
+    /// The logo of Blink.
+    Logo,
+    /// Its letter in one row, quieter than what happens below it.
+    Icon,
     /// Badges: Blink itself, who has spoken, that something was proved, that somebody is asked, and that it went wrong.
     Brand,
     Slate,

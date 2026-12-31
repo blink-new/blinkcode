@@ -2,9 +2,9 @@
 
 use super::{
     foot::in_short,
-    frame::{self, Place, put_row},
-    letters::{self, Face},
-    signs::{GAP, HANG, NARROW},
+    frame::{self, Place, put_row, put_sign},
+    logo,
+    signs::{self, GAP, HANG, NARROW},
 };
 use crate::{
     app::PullRequest,
@@ -19,8 +19,6 @@ pub struct Start<'a> {
     pub folder: &'a str,
     pub branch: Option<&'a str>,
     pub pull_request: Option<&'a PullRequest>,
-    /// The terminal draws fine blocks itself.
-    pub draws_sixths: bool,
     /// What the project brings and may not run yet.
     pub held: Option<String>,
     /// What the program has to say about the start.
@@ -35,7 +33,6 @@ pub struct Arranged {
     /// The first row of the sign, large or small.
     top: usize,
     is_large: bool,
-    draws_sixths: bool,
 }
 
 /// A row, with what a click on its parts does.
@@ -57,7 +54,7 @@ impl Drawn {
     }
 }
 
-/// A smaller window has the small face.
+/// A smaller window has the sign in one row.
 const ROWS_FOR_SIGN: usize = 20;
 const FIELD: usize = 3;
 
@@ -67,7 +64,7 @@ impl Start<'_> {
         let known = self.known(place.width);
         // Beside the large sign there is air. The small one is as high as the two rows beside it.
         let (head, beside, first, folder) = if is_large {
-            (letters::mark(None).len(), place.indented(letters::WIDTH + 4 - HANG), 1, 3)
+            (logo::HEIGHT, place.indented(logo::WIDTH + 4 - HANG), 2, 4)
         } else {
             (2, *place, 0, 1)
         };
@@ -79,7 +76,7 @@ impl Start<'_> {
         out.push((field_end + 1, *place, keys(place.width)));
         let known = known.into_iter().enumerate();
         out.extend(known.map(|(at, line)| (field_end + 3 + at, *place, line)));
-        Arranged { rows: out, field_end, top, is_large, draws_sixths: self.draws_sixths }
+        Arranged { rows: out, field_end, top, is_large }
     }
 
     /// Is there room for the large sign?
@@ -154,9 +151,8 @@ fn keys(width: usize) -> Drawn {
 }
 
 impl Arranged {
-    /// `extra` rows of the field stand below its usual end, and move what comes after it. The sign looks as
-    /// it does `ms` after the start.
-    pub fn draw(&self, screen: &mut Screen, place: &Place, extra: usize, rows: usize, ms: Option<u64>) {
+    /// `extra` rows of the field stand below its usual end, and move what comes after it.
+    pub fn draw(&self, screen: &mut Screen, place: &Place, extra: usize, rows: usize) {
         for (at, place, Drawn { line, areas }) in &self.rows {
             let row = if *at < self.field_end { *at } else { at + extra };
             if row >= rows {
@@ -168,13 +164,10 @@ impl Arranged {
             };
             screen.areas.extend(areas.iter().map(moved));
         }
-        // In the smallest windows there is no place for a face.
-        let mark = match self.is_large {
-            true => letters::mark(ms),
-            false if place.left - place.mark < HANG => Vec::new(),
-            false => letters::small(Face::Waiting, self.draws_sixths).to_vec(),
-        };
-        for (at, line) in mark.iter().enumerate() {
+        if !self.is_large {
+            return put_sign(screen, place, self.top, signs::OURS);
+        }
+        for (at, line) in logo::rows().iter().enumerate() {
             screen.put_line(place.mark, self.top + at, place.right, line);
         }
     }
