@@ -1067,7 +1067,7 @@ async fn a_rule_that_comes_later_holds_for_formatters_too() {
 /// session begins in its own folder again, and says that too.
 #[tokio::test]
 async fn the_program_says_where_the_shell_is() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     std::fs::create_dir(stage.project.path().join("sub")).unwrap();
     let real = |name: &str| stage.project.path().join(name).canonicalize().unwrap().display().to_string();
     let folders = |lines: &[Value]| -> Vec<String> {
