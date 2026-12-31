@@ -236,13 +236,16 @@ fn an_earlier_prompt_comes_when_it_was_read() {
     let earlier = || vec!["rename the module".to_owned(), "count the refunds".to_owned()];
     let mut app = App::new(blinkcode_tui::Options::default());
     "my draft".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
+    assert!(shown(&mut app).contains("› my draft"));
     press(&mut app, Code::Up);
+    assert!(shown(&mut app).contains("› my draft"), "there is nothing earlier yet");
     app.set_history(earlier());
     assert!(shown(&mut app).contains("› count the refunds"), "{}", shown(&mut app));
     press(&mut app, Code::Down);
     assert!(shown(&mut app).contains("› my draft"), "{}", shown(&mut app));
     // Whoever goes on writing meanwhile keeps what they write.
     let mut app = App::new(blinkcode_tui::Options::default());
+    shown(&mut app);
     press(&mut app, Code::Up);
     press(&mut app, Code::Char('a'));
     app.set_history(earlier());
