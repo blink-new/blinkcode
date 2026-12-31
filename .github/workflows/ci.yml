@@ -111,6 +111,8 @@ jobs:
       # The server that the tests of MCP start has to be built by its name then.
       - run: cargo build --locked --profile limits -p blinkcode-mcp --examples
       - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only --test load --no-capture
+      # Something of ours breaks on purpose in one agent, in a build like the released one.
+      - run: cargo nextest run --locked --cargo-profile limits -p blinkcode --features breaks-for-tests --test mistakes
 
   # Undo once more on a disk that can share space between files, as on many Linux machines.
   undo-on-clones:
