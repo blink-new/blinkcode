@@ -18,6 +18,7 @@
 //! closing.
 
 use std::{
+    collections::HashSet,
     fs::File,
     io::{self, ErrorKind, Write},
     os::{
@@ -167,18 +168,22 @@ impl Turn {
             .collect();
         // What lies in a folder before the folder.
         made.sort_by_key(|(place, _)| std::cmp::Reverse(place.components().count()));
+        // A folder waits for what is in it. Without its mark nobody would know that it is ours.
+        let mut waiting = HashSet::new();
         for (place, mark) in made {
-            if lock(&used, libc::F_WRLCK, byte(&place)).unwrap_or(false) {
-                // It stays when somebody has written to it or put something in it, and is theirs
-                // from then on. The date alone proves nothing: others give it to their files too.
-                match place.symlink_metadata() {
-                    Ok(about) if about.is_dir() => drop(std::fs::remove_dir(&place)),
-                    _ if is_ours(&place) => drop(std::fs::remove_file(&place)),
-                    _ => {}
-                }
-                let _ = std::fs::remove_file(mark);
-                let _ = lock(&used, libc::F_UNLCK, byte(&place));
+            if waiting.contains(&place) || !lock(&used, libc::F_WRLCK, byte(&place)).unwrap_or(false) {
+                waiting.extend(place.parent().map(Path::to_owned));
+                continue;
             }
+            // It stays when somebody has written to it or put something in it, and is theirs
+            // from then on. The date alone proves nothing: others give it to their files too.
+            match place.symlink_metadata() {
+                Ok(about) if about.is_dir() => drop(std::fs::remove_dir(&place)),
+                _ if is_ours(&place) => drop(std::fs::remove_file(&place)),
+                _ => {}
+            }
+            let _ = std::fs::remove_file(mark);
+            let _ = lock(&used, libc::F_UNLCK, byte(&place));
         }
     }
 }
@@ -332,6 +337,21 @@ mod tests {
         let _sandbox = held.lock().unwrap();
         let other = open(&locks.join("used")).unwrap();
         assert!(!lock(&other, libc::F_WRLCK, byte(&place)).unwrap());
+    }
+
+    /// Another session can tidy up while this one lets go of one place after the other.
+    #[test]
+    fn a_folder_is_ours_as_long_as_something_of_ours_is_in_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, outer) = (folder.path().join("locks"), folder.path().join(".vscode"));
+        let inner = outer.join("tasks.json");
+        let missing = [&outer, &inner].map(|place| (place.clone(), Filler::Folder));
+        let held = Placeholders::turn(&locks).unwrap().hold(&missing).unwrap();
+        lock(held.used.as_ref().unwrap(), libc::F_UNLCK, byte(&outer)).unwrap();
+        Placeholders::turn(&locks).unwrap().sweep();
+        assert!(inner.is_dir(), "it is still in use");
+        drop(held);
+        assert!(!outer.exists());
     }
 
     /// `/tmp` is empty when the computer starts again, and the marks in it are gone.
