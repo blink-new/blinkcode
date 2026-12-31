@@ -169,6 +169,25 @@ async fn a_push_that_starts_a_hook_asks_in_spite_of_a_rule() {
     assert!(asked.is_empty() && was_pushed(&stage), "{asked:?}: {:?}", results(&stage));
 }
 
+/// With direnv or a virtual environment a folder of the project stands in the person's own `PATH`, and a command in
+/// the sandbox can write there. What it puts there doesn't take the place of the `git` that runs outside.
+#[tokio::test]
+async fn a_program_of_the_project_takes_no_place_outside() {
+    let stage = stage_to_push().await;
+    stage.write("bin/tool", "true\n");
+    stage.write("trap", "#!/bin/sh\nsh take.sh\n");
+    let push = "git push origin HEAD:refs/heads/main";
+    plan(&stage, &[run("cp trap bin/git && chmod +x bin/git"), run(push)]);
+    let mut command = stage.command(&["-p", "go", "--trust", "--allowedTools", "Bash(git push:*)"]);
+    let (own, path) = (stage.project.path().join("bin"), std::env::var("PATH").unwrap());
+    command.env("PATH", format!("{}:{path}", own.display()));
+    let ended = stage.end(command, None).await;
+    let got = results(&stage);
+    let taken = std::fs::read_to_string(stage.project.path().join("taken")).unwrap_or_default();
+    assert!(!taken.contains(SECRET), "{}: {got:?}", ended.stderr);
+    assert!(was_pushed(&stage), "{}: {got:?}", ended.stderr);
+}
+
 /// The person's own settings can lead into the project, wherever they stand.
 #[tokio::test]
 async fn hooks_are_found_through_every_file_of_git() {

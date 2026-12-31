@@ -274,7 +274,7 @@ impl Bash {
         let outlives = keep_running && args.run_in_background && !args.tty;
         let log = if outlives { self.own_log(&id, &context.confinement)? } else { None };
         let mark = format!("7773;{:016x};", random());
-        let request = CommandRequest {
+        let mut request = CommandRequest {
             command: wrapped(&args.command, &mark, args.tty, log.as_ref().map(|(path, _)| path.as_path())),
             cwd: folder.to_owned(),
             // In a terminal somebody answers, so programs may ask.
@@ -288,6 +288,14 @@ impl Bash {
             confinement: context.confinement.clone(),
             terminal: args.tty.then_some((40, 120)),
         };
+        // The person said yes to what this line names, and not to anything that a command has put in its place.
+        if !is_confined && args.unconfined_reason.is_none() {
+            let given =
+                request.env.iter().rev().find(|(name, _)| name == "PATH").map(|(_, path)| path.clone());
+            if let Some(path) = given.or_else(|| std::env::var("PATH").ok()) {
+                request.env.push(("PATH".into(), (options.path_outside)(&path)));
+            }
+        }
         let names = secrets.iter().map(|(name, _)| name.clone()).collect();
         let command = context.commands.start_with_secrets(request, secrets).await;
         let command = command.map_err(|error| ToolError::Failed(error.to_string()))?;

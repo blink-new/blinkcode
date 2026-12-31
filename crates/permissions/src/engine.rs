@@ -5,6 +5,7 @@ mod online;
 pub use online::{Busy, Listener, Listeners, Opens};
 
 use std::{
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -396,6 +397,19 @@ impl PermissionEngine {
     pub fn with_shell(mut self, shell: Shell) -> Self {
         self.shell = shell;
         self
+    }
+
+    /// This `PATH` without the folders that commands in the sandbox can write to, and without those that depend on
+    /// where a command runs. Outside, a `git` that a command has put there would run with every right of the
+    /// person. With direnv or a virtual environment such a folder stands in their own `PATH`.
+    pub fn path_outside(&self, path: &OsStr) -> OsString {
+        let view = self.view(None);
+        let is_safe = |folder: &PathBuf| {
+            folder.is_absolute() && !view.can_write(folder) && !view.can_write(&paths::real(folder))
+        };
+        let kept: Vec<PathBuf> = std::env::split_paths(path).filter(is_safe).collect();
+        // They were one text before, so they can be one again.
+        std::env::join_paths(kept).unwrap_or_default()
     }
 
     /// Whether commands run in a sandbox here, unless one is let out.
