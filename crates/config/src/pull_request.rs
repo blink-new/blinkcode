@@ -357,8 +357,35 @@ fn differing(root: &Path, commit: Option<&str>) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// The queue's branch holds pull requests that aren't merged yet, and so does its parent commit when others
+    /// wait before it. A trigger for every push runs there too.
+    #[test]
+    fn in_a_merge_queue_the_branch_it_merges_into_counts() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("event.json");
+        let event = r#"{"merge_group": {"base_ref": "refs/heads/release/2", "base_sha": "c0ffee"}}"#;
+        fs::write(&file, event).unwrap();
+        let of = |event: &str, branch: &str| {
+            PullRequest::from_vars(|name| match name {
+                "GITHUB_ACTIONS" => Some("true".into()),
+                "GITHUB_EVENT_NAME" => Some(event.into()),
+                "GITHUB_SHA" => Some("c0ffee".into()),
+                "GITHUB_REF" => Some(format!("refs/heads/{branch}")),
+                "GITHUB_EVENT_PATH" => Some(file.display().to_string()),
+                _ => None,
+            })
+            .map(|request| (request.base, request.commit))
+        };
+        let into = |base: &str| Some((Some(base.to_owned()), None));
+        assert_eq!(of("push", "gh-readonly-queue/release/2/pr-12-c0ffee"), into("release/2"));
+        assert_eq!(of("push", "gh-readonly-queue/fix/pr-1/pr-12-c0ffee"), into("fix/pr-1"));
+        assert_eq!(of("merge_group", "gh-readonly-queue/release/2/pr-12-c0ffee"), into("release/2"));
+        assert_eq!(of("merge_group", "named/another/way"), into("release/2"), "the event says it too");
+        assert_eq!(of("push", "release/2"), None);
+    }
+
     /// Who may have written what lies in the folder of a build on GitHub. `GITHUB_SHA` is a commit of the project
-    /// but for pull requests and deployments.
+    /// but for pull requests, merge queues and deployments.
     #[test]
     fn on_github_everything_but_a_push_goes_by_what_started_the_build() {
         let folder = tempfile::tempdir().unwrap();
