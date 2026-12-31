@@ -780,7 +780,7 @@ impl App {
         let (now, waits_already) = (self.now, self.questions.agents().contains(&id));
         let Some(agent) = self.agents.get(&id) else { return Some(Asker { name: id.clone(), id }) };
         if !waits_already {
-            agent.asked = now;
+            agent.needs_you_since = now;
         }
         Some(Asker { name: agent.name.clone(), id })
     }

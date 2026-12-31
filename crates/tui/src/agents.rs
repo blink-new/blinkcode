@@ -58,7 +58,7 @@ pub struct Agent {
     /// When it last sent something.
     pub heard: u64,
     /// When it asked the person, while they haven't answered.
-    pub asked: u64,
+    pub needs_you_since: u64,
     /// The name it was given. With a number behind it when another one had it before, it is `name`.
     called: String,
     pub transcript: Transcript,
@@ -256,7 +256,7 @@ impl Agent {
             ended: None,
             meter: Meter::default(),
             heard: now,
-            asked: now,
+            needs_you_since: now,
             transcript: Transcript::default(),
             draft: Composer::default(),
         }
@@ -279,7 +279,7 @@ impl Agent {
     /// For the rows: how long it has waited for the person, or else worked.
     pub fn time(&self, waiting: &[String], now: u64) -> u64 {
         if Agents::group(self, waiting) == Group::NeedsYou {
-            now.saturating_sub(self.asked)
+            now.saturating_sub(self.needs_you_since)
         } else {
             self.took(now)
         }
