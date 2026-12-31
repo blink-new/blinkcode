@@ -417,6 +417,7 @@ impl Permissions for Rules {
                         readable: Vec::new(),
                         unix_sockets: Vec::new(),
                         network: false,
+                        only_hosts: None,
                     },
                     None => Confinement::None,
                 },

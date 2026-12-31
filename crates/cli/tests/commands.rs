@@ -23,7 +23,10 @@ fn it_says_its_version() {
     for flag in ["--version", "-V"] {
         let output = blinkcode(&[flag]);
         assert!(output.status.success());
-        assert_eq!(text(&output.stdout), format!("blinkcode {}\n", env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            text(&output.stdout),
+            format!("blinkcode {} (early preview)\n", env!("CARGO_PKG_VERSION"))
+        );
         assert_eq!(text(&output.stderr), "");
     }
 }
