@@ -113,7 +113,9 @@ impl Around {
             return None;
         }
         let (name, data) = (&skill.entry.name, &config.paths().data);
-        let is_news = !self.remembers || told_hooks::is_news(data, name, &config.version_of(skill));
+        // Two projects can each have one of this name.
+        let file = &skill.entry.origin.file;
+        let is_news = !self.remembers || told_hooks::is_news(data, file, &config.version_of(skill));
         is_news
             .then(|| format!("The skill {name} brings a hook that can answer permission questions · /hooks"))
     }

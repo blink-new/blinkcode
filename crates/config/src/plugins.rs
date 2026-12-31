@@ -608,21 +608,21 @@ impl Plugins<'_> {
         Ok(self.named_marketplaces().into_iter().filter(|(name, _)| !here.contains_key(name)).collect())
     }
 
-    /// Those of the settings, and those that Claude Code wrote down for this person.
+    /// Those of the settings, and those that Claude Code wrote down for this person. A project can't lead
+    /// a name that the person knows to another address.
     fn named_marketplaces(&self) -> BTreeMap<String, String> {
         let settings = self.config.settings();
-        let mut all = BTreeMap::new();
+        let ours = settings.marketplaces.iter();
+        let mut all: BTreeMap<String, String> =
+            ours.filter_map(|(name, it)| Some((name.clone(), address_of(it.source.as_ref()?)?))).collect();
         if settings.claude_files != Some(false)
             && let Some(home) = &self.config.paths().home
             && let Ok(content) = files::read(&home.join(".claude/plugins/known_marketplaces.json"), 4 << 20)
             && let Ok(Value::Object(known)) = serde_json::from_slice(&content.bytes)
         {
-            all.extend(
-                known.iter().filter_map(|(name, it)| Some((name.clone(), address_of(it.get("source")?)?))),
-            );
+            let known = known.iter();
+            all.extend(known.filter_map(|(name, it)| Some((name.clone(), address_of(it.get("source")?)?))));
         }
-        let ours = settings.marketplaces.iter();
-        all.extend(ours.filter_map(|(name, it)| Some((name.clone(), address_of(it.source.as_ref()?)?))));
         all.retain(|name, _| is_plain(name));
         all
     }
@@ -656,6 +656,9 @@ impl Plugins<'_> {
         if read_marketplace(&draft.0)?.name != market {
             return refused(format!("The marketplace at {} is not called {market}.", clean(&source)));
         }
+        // Read from another folder later.
+        let source =
+            if let Source::Folder { path, .. } = &place { path.display().to_string() } else { source };
         self.change(|installed| {
             replace_folder(&draft.0, &self.root.join("marketplaces").join(market))?;
             installed.marketplaces.insert(market.to_owned(), Known { source, commit, auto_update: false });

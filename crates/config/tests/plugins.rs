@@ -930,7 +930,29 @@ fn a_named_marketplace_must_be_the_one_it_says() {
     assert!(error.to_string().contains("is not called other"), "{error}");
     assert!(world.load().plugins().marketplaces().unwrap().is_empty());
 
+    // A project says the name leads to its own folder. The person's address counts.
+    world.write(
+        "project/.blinkcode/settings.json",
+        r#"{"marketplaces": {"other": {"source": "./mine"}, "near": {"source": "./near"}}}"#,
+    );
+    let config = world.trusted();
+    let near = world.at("project/near").display().to_string();
+    let named = config.plugins().marketplaces_to_fetch().unwrap();
+    assert_eq!(
+        named,
+        [("near".to_owned(), "./near".to_owned()), ("other".to_owned(), address(&world, "repo"))]
+    );
+    plugin(&world, "project/near/greet", "greet");
+    world.write(
+        "project/near/.claude-plugin/marketplace.json",
+        r#"{"name": "near", "owner": {"name": "x"}, "plugins": [{"name": "greet", "source": "./greet"}]}"#,
+    );
+    let config = Config::load(world.options_in("project/near")).unwrap();
+    config.plugins().fetch_for_here("greet@near").unwrap();
+    assert_eq!(config.plugins().marketplaces().unwrap()[0].source, near);
+
     world.user(r#"{"claudeFiles": false}"#);
+    world.write("project/.blinkcode/settings.json", "{}");
     let config = world.load();
     assert!(config.plugins().missing().unwrap().is_empty());
     assert!(config.plugins().marketplaces_to_fetch().unwrap().is_empty());
