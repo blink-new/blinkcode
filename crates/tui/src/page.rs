@@ -38,6 +38,8 @@ pub enum About {
     Status(Status),
     /// The keys, in as many columns as there is room for.
     Keys,
+    /// All calls of the conversation, to go to one of them.
+    Calls,
     /// All of one call of the conversation.
     Call(Box<Call>),
     /// What people change most.

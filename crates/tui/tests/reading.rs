@@ -621,3 +621,30 @@ fn a_paste_in_a_search_is_looked_for() {
     assert!(screen.contains("the first one") && !screen.contains("the second one"), "{screen}");
     assert!(person.press(Code::Escape).contains("half a tho"), "{}", person.screen());
 }
+
+/// 2A18: the page says which call of how many it is, and `l` opens the list of them, where Enter goes to another.
+#[test]
+fn a_call_is_found_in_the_list_of_all() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 30);
+    calls(&mut person, "c1", "Read", json!({"file_path": "map.txt"}), "a road", Value::Null);
+    let alone = person.ctrl('o');
+    assert!(alone.contains("a road") && !alone.contains("1 of 1") && !alone.contains("l list"), "{alone}");
+    person.press(Code::Escape);
+    calls(&mut person, "c2", "Read", json!({"file_path": "sea.txt"}), "a boat", Value::Null);
+    calls(&mut person, "c3", "Bash", json!({"command": "make"}), "all is made", Value::Null);
+    let newest = person.ctrl('o');
+    assert!(newest.contains("3 of 3") && newest.contains("←→ other calls    l list"), "{newest}");
+    assert!(person.press(Code::Left).contains("2 of 3"));
+    let list = person.press(Code::Char('l'));
+    for words in ["Calls", "map.txt", "sea.txt", "make", "enter open"] {
+        assert!(list.contains(words), "{words}: {list}");
+    }
+    person.waits(1_000);
+    person.press(Code::Up);
+    let first = person.press(Code::Enter);
+    assert!(
+        first.contains("Read map.txt") && first.contains("1 of 3") && first.contains("a road"),
+        "{first}"
+    );
+}

@@ -1025,6 +1025,11 @@ impl Transcript {
         }
     }
 
+    /// All of them, with where they stand.
+    pub fn calls(&self) -> impl Iterator<Item = (usize, &Tool)> {
+        (0..self.items.len()).filter_map(|item| Some((item, self.call(item)?)))
+    }
+
     pub fn call_beside(&self, from: usize, to: Direction) -> Option<usize> {
         let is_one = |index: &usize| self.call(*index).is_some();
         match to {

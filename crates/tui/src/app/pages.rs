@@ -7,6 +7,7 @@ use crate::{
     areas::Hit,
     choices,
     commands::{self, Asked},
+    find::Find,
     look::{
         context,
         frame::{choose, put_row},
@@ -227,6 +228,7 @@ impl App {
                 ..Sheet::default()
             },
             About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
+            About::Calls => self.calls_sheet(width),
             About::Call(call) => self.call_sheet(call, width),
         }
     }
@@ -263,6 +265,12 @@ impl App {
         // What was chosen stays in sight, however high it is afterwards.
         page.was_scrolled &= !matches!(did, Did::Choice(_));
         match (&mut page.about, did) {
+            (About::Calls, Did::Choice(at)) => {
+                let item = self.transcript.calls().nth(at).map(|(item, _)| item);
+                if let Some(item) = item {
+                    self.open_call(item, Find::default());
+                }
+            }
             (About::Changes(files), Did::Choice(at)) => {
                 if let Some(file) = files.get_mut(at) {
                     file.open = Some(file.open != Some(true));
@@ -325,6 +333,7 @@ impl App {
                 | About::Usage(_)
                 | About::Status(_)
                 | About::Settings(_)
+                | About::Calls
                 | About::Keys
                 | About::Context(_)
                 | About::Call(_),
@@ -720,10 +729,15 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
     keys.push(("esc", "back"));
     let mut line = choices::keys_of(&keys, width);
     let more = match page.below() {
-        0 => String::new(),
+        0 => return line,
         below => format!("{below} more ↓"),
     };
-    if !more.is_empty() && line.width() + GAP.len() + text::width(&more) <= width {
+    let fits = |line: &Line| line.width() + GAP.len() + text::width(&more) <= width;
+    if !fits(&line) && page.choices == 0 {
+        // How much there is below says that it scrolls.
+        line = choices::keys_of(&keys[1..], width);
+    }
+    if fits(&line) {
         line.push(&" ".repeat(width - line.width() - text::width(&more)), TEXT);
         line.push(&more, SOFT);
     }

@@ -5,9 +5,10 @@ use crate::{
     all_output::AllOutput,
     choices,
     find::Find,
+    look::signs::GAP,
     menu::{Kind, Menu},
     page::{Did, Sheet},
-    transcript::{Detail, Direction, State, Tool},
+    transcript::{Detail, State, Tool},
 };
 
 /// Cells for what is looked for. The keys make room for it.
@@ -152,20 +153,45 @@ impl App {
     pub(super) fn call_sheet(&self, call: &mut Call, width: usize) -> Sheet {
         let Some(tool) = self.transcript.call(call.item) else { return Sheet::default() };
         call.lay(tool, width);
-        let beside = |to| self.transcript.call_beside(call.item, to).is_some();
-        Sheet {
+        let count = self.transcript.calls().count();
+        let result = &tool.result.text;
+        let mut sheet = Sheet {
             rows: std::mem::take(&mut call.rows),
-            aside: tool.result.text.clone(),
-            beside: if beside(Direction::Up) || beside(Direction::Down) { "other calls" } else { "" },
+            aside: result.clone(),
             keys: vec![('/', "search"), ('c', "copy")],
             ..Sheet::default()
+        };
+        if count > 1 {
+            let at = self.transcript.calls().take_while(|(item, _)| *item <= call.item).count();
+            sheet.aside = format!("{at} of {count}{}{result}", if result.is_empty() { "" } else { GAP });
+            sheet.beside = "other calls";
+            sheet.keys.insert(0, ('l', "list"));
         }
+        sheet
+    }
+
+    /// A row for each call, as in the conversation.
+    pub(super) fn calls_sheet(&self, width: usize) -> Sheet {
+        let rows: Vec<Line> = self.transcript.calls().map(|(_, tool)| tool.row(width)).collect();
+        Sheet { choices: (0..rows.len()).collect(), rows, enter: "open", ..Sheet::default() }
+    }
+
+    /// The list of all calls, with the mark on the one that was read.
+    fn open_calls(&mut self, item: usize) {
+        let mut page = Page::new("Calls", About::Calls);
+        page.selected = self.transcript.calls().position(|(at, _)| at == item).unwrap_or(0);
+        self.page = None;
+        self.open_page(page);
     }
 
     pub(super) fn call_does(&mut self, did: Did) {
         let Some(Page { about: About::Call(call), .. }) = &mut self.page else { return };
         match did {
             Did::Key('/', _) => call.find.begin(),
+            Did::Key('l', _) => {
+                let item = call.item;
+                self.open_calls(item);
+            }
             Did::Key('c', _) => match &call.rest {
                 Rest::Here(all) if all.missing.is_none() => {
                     let (text, what) = (all.start.clone(), "the output".to_owned());

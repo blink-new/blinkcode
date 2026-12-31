@@ -178,12 +178,17 @@ impl Tool {
         }
     }
 
-    pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
+    /// What was done, to what, and what came of it.
+    pub fn row(&self, width: usize) -> Line {
         let verb_style = match self.state {
             State::Running { .. } => ACCENT.bold(),
             State::Failed => BAD,
             State::Waiting | State::Done => SOFT,
         };
+        ledger(&self.verb, verb_style, &self.object, TEXT, &self.with_worker(width), width)
+    }
+
+    pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
         if self.is_own {
             // The person's own words, as a prompt is.
             let room = width.saturating_sub(self.result.width() + 2);
@@ -192,9 +197,8 @@ impl Tool {
             line.push_line(&self.result);
             out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
         } else {
-            let result = self.with_worker(width);
-            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &result, width));
-            let is_cut = VERBS + text::width(&self.object) + result.width() + 2 > width;
+            out.push(self.row(width));
+            let is_cut = VERBS + text::width(&self.object) + self.with_worker(width).width() + 2 > width;
             if is_cut && (all || self.open == Some(true)) {
                 let whole = Line::new(&text::exact(&self.object), SOFT);
                 wrap(&whole, width, &frame::indent(), &frame::indent(), out);
