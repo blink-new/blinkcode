@@ -566,7 +566,7 @@ impl Desk {
                 let report = lock(&shared.usage).clone();
                 self.host.emit(EventBody::Usage { report });
             }
-            Command::Context => match &self.resting {
+            Command::Context => match &mut self.resting {
                 Some(agent) => agent.show_filling(),
                 // It looks before its next request.
                 None => self.host.deliver(Input::Look),
