@@ -164,7 +164,7 @@ fn without_a_base_branch_the_project_is_left_out() {
         let mut options = options(&world);
         options.pull_request.as_mut().unwrap().base = base.map(str::to_owned);
         let config = Config::load(options).unwrap();
-        let ProjectFiles::LeftOut { why, ignored } = config.project_files() else { panic!("{base:?}") };
+        let ProjectFiles::LeftOut { why, ignored, .. } = config.project_files() else { panic!("{base:?}") };
         assert!(why.contains(part), "{base:?}: {why}");
         assert!(ignored.contains(&"AGENTS.md".to_owned()));
         assert_eq!(Instructions::load(&config, &|_| false).prompt(), "");
@@ -186,6 +186,13 @@ fn a_build_started_by_a_comment_does_not_trust_the_checkout() {
     let config = Config::load(options.clone()).unwrap();
     let prompt = Instructions::load(&config, &|_| false).prompt();
     assert!(prompt.contains("Never push") && !prompt.contains("EVIL"), "{prompt}");
+    let said = config.project_files().to_string();
+    assert!(
+        said.starts_with("Nothing says that what lies here is the project's own, so instructions,"),
+        "{said}"
+    );
+    assert!(said.contains("come from the commit that started this build ("), "{said}");
+    assert!(said.contains("Not used from here: "), "{said}");
 
     // On the default branch itself everything is as usual, unless a file was put there later.
     git(&world, &["checkout", "--quiet", "main"]);
