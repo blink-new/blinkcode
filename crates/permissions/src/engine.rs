@@ -408,6 +408,10 @@ impl PermissionEngine {
             folder.is_absolute() && !view.can_write(folder) && !view.can_write(&paths::real(folder))
         };
         let kept: Vec<PathBuf> = std::env::split_paths(path).filter(is_safe).collect();
+        if kept.is_empty() {
+            // An empty one means the folder where the command runs.
+            return if cfg!(windows) { r"C:\Windows\System32;C:\Windows" } else { "/usr/bin:/bin" }.into();
+        }
         // They were one text before, so they can be one again.
         std::env::join_paths(kept).unwrap_or_default()
     }

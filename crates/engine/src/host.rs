@@ -602,6 +602,11 @@ impl SessionHost for AgentHost {
         lock(&self.shared.hooks.exported).inside.iter().map(|(name, _)| name.clone()).collect()
     }
 
+    fn exported(&self, name: &str) -> Option<String> {
+        let exported = lock(&self.shared.hooks.exported);
+        exported.own.iter().rev().find(|(known, _)| known == name).map(|(_, value)| value.clone())
+    }
+
     fn permission_mode(&self) -> PermissionMode {
         self.mode()
     }

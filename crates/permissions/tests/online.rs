@@ -344,19 +344,23 @@ fn a_yes_to_compose_ends_where_a_path_leads_elsewhere() {
     write(
         "compose.yaml",
         "services:\n  db:\n    image: postgres:18\n    env_file: db.env\n    volumes:\n      - \"./data:/data\"\n      \
-         - type: bind\n        source: ${LOGS}\n        target: /logs\n      - later:/later\nsecrets:\n  key:\n    \
-         file: ./key.txt\n",
+         - type: bind\n        source: ${LOGS}\n        target: /logs\n      - later:/later\n      - ./a=b:/ab\n      \
+         - ~/../app/own:/own\nsecrets:\n  key:\n    file: ./key.txt\n",
     );
     write(".env", "LOGS=./logs/db\n");
     write("db.env", "A=1\n");
     write("key.txt", "x\n");
     fs::create_dir_all(world.root.join("data")).unwrap();
     fs::create_dir_all(world.root.join("logs/db")).unwrap();
+    fs::create_dir_all(world.root.join("a=b")).unwrap();
+    fs::create_dir_all(world.root.join("own")).unwrap();
+    // The name of a variable is no path, whatever else has it.
+    symlink(world.home.join(".ssh"), world.root.join("LOGS")).ok();
     let line = "docker compose up -d";
     let offer = world.run(&world.engine(RuleSet::new(), true), Default, line).offer.unwrap();
     let engine = world.engine(allow(&[&offer.rule]), true);
     assert_eq!(world.run(&engine, Default, line).action, Allow, "nothing is a link, and one isn't there yet");
-    for name in ["data", "logs", "logs/db", "db.env", "key.txt"] {
+    for name in ["data", "logs", "logs/db", "a=b", "own", "db.env", "key.txt"] {
         let (place, aside) = (world.root.join(name), world.root.join("aside"));
         fs::rename(&place, &aside).unwrap();
         symlink(world.home.join(".ssh"), &place).unwrap();
@@ -434,6 +438,8 @@ fn programs_outside_are_not_found_where_commands_write() {
     let path = world.fill("ROOT/node_modules/.bin:/usr/bin::bin:HOME/link/bin:/tmp/x:HOME/.local/bin:/bin");
     let kept = engine.path_outside(path.as_ref());
     assert_eq!(kept.to_str().unwrap(), world.fill("/usr/bin:HOME/.local/bin:/bin"));
+    // An empty one would mean the folder where the command runs.
+    assert_eq!(engine.path_outside(world.fill("ROOT/bin").as_ref()), "/usr/bin:/bin");
 }
 
 /// What only reaches another computer, a judge may let out. What starts a program on the way, or goes to a device
