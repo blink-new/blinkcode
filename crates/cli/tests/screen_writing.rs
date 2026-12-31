@@ -291,6 +291,25 @@ async fn the_first_list_of_models_grows() {
     assert!(!screen.contains("still coming"), "{screen}");
 }
 
+/// CC-178: on a slow line nobody is told to wait for ever, and the account's models still come.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_models_of_the_account_may_come_late() {
+    let stage = Stage::new([]).await;
+    let gate = Arc::new(Barrier::new(2));
+    let row = json!({"id": "ours/new-one", "type": "language", "context_window": 300_000,
+        "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    alt(&terminal, 'p');
+    terminal.wait_for("The models of your account are still coming").unwrap();
+    terminal.wait_until("the end of the waiting", |screen| !screen.contains("still coming")).unwrap();
+    terminal.type_text("new-one").unwrap();
+    terminal.wait_for("Nothing known fits").unwrap();
+    gate.wait().await;
+    terminal.wait_for("› ours/new-one").unwrap();
+}
+
 /// F-0416: around once, and the line under the prompt says each.
 #[tokio::test(flavor = "multi_thread")]
 async fn shift_tab_changes_the_mode() {

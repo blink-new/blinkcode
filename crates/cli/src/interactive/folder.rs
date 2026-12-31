@@ -206,12 +206,16 @@ impl Host for Folder {
         if catalog.age().is_none() {
             // In the first session of all, the session fetches them while the person looks around.
             show(choices(&catalog), true);
-            for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
-                std::thread::sleep(LOOK_AGAIN);
-                catalog = read();
-                if catalog.age().is_some() {
-                    break;
+            let begun = Instant::now();
+            let mut pause = LOOK_AGAIN;
+            while catalog.age().is_none() {
+                std::thread::sleep(pause);
+                if pause == LOOK_AGAIN && begun.elapsed() > FIRST_MODELS {
+                    // Nobody is told to wait any more. On a slow line they still come.
+                    show(choices(&catalog), false);
+                    pause = LOOK_LATER;
                 }
+                catalog = read();
             }
         }
         show(choices(&catalog), false);
@@ -230,10 +234,11 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
     short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
 }
 
-/// How long the first list of models may take, and how often to look for it. After that, those that
-/// the program knows by itself are all there are.
+/// So long the screen says that the first list of models is still coming, and so often somebody looks for it.
+/// After that they look less often, for as long as the program runs: without a network it never comes.
 const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
+const LOOK_LATER: Duration = Duration::from_secs(2);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
