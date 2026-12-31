@@ -156,7 +156,7 @@ pub fn real(path: &Path) -> PathBuf {
 }
 
 /// Windows gives real paths as `\\?\C:\…`, which other programs refuse.
-fn plain(path: PathBuf) -> PathBuf {
+pub fn plain(path: PathBuf) -> PathBuf {
     match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
         Some(text) if !text.starts_with("UNC") => PathBuf::from(text),
         _ => path,
