@@ -158,6 +158,15 @@ fn a_project_of_50_000_files_is_covered_and_restored_quickly() {
     let place = Place::new();
     println!("{} MB in 50,000 files", many_files(&place.project) >> 20);
     let root = place.project.canonicalize().unwrap();
+    // Its repository, with 10,000 loose objects.
+    let git = root.join(".git");
+    for i in 0..10_000 {
+        let folder = git.join(format!("objects/{:02x}", i % 256));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(format!("{i:038x}")), i.to_string()).unwrap();
+    }
+    fs::write(git.join("HEAD"), format!("00{:038x}\n", 0)).unwrap();
+    fs::create_dir(git.join("refs")).unwrap();
     let session = place.start();
     let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
     // What was written a moment ago is read again. An old project is not that new.
@@ -168,13 +177,13 @@ fn a_project_of_50_000_files_is_covered_and_restored_quickly() {
         Duration::from_secs(20),
     );
     println!("on disk for undo: {} MB", journal.disk_used().unwrap() >> 20);
-    let look = || journal.watch_command("c", Duration::from_secs(9)).unwrap().finish().unwrap();
+    let look = || journal.watch_command("c", "make", Duration::from_secs(9)).unwrap().finish().unwrap();
     within("before and after a command that changes nothing", best(5, look), Duration::from_millis(600));
 
     let prompt = add(&session, user("x"));
-    let watch = journal.watch_command("c", Duration::from_secs(9)).unwrap();
-    for part in fs::read_dir(&root).unwrap() {
-        fs::remove_dir_all(part.unwrap().path()).unwrap();
+    let watch = journal.watch_command("c", "make", Duration::from_secs(9)).unwrap();
+    for part in fs::read_dir(&root).unwrap().map(Result::unwrap).filter(|part| part.file_name() != ".git") {
+        fs::remove_dir_all(part.path()).unwrap();
     }
     let start = Instant::now();
     let changes = watch.finish().unwrap();
@@ -196,7 +205,7 @@ fn a_project_of_50_000_files_is_covered_and_restored_quickly() {
         // Delete them all again, which is redo, and once more back.
         let again = journal.plan_rewind(done.event.unwrap(), RewindScope::Files).unwrap();
         let redone = journal.rewind(&again, OnConflict::Stop).unwrap();
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "only the repository");
         back = journal.plan_rewind(redone.event.unwrap(), RewindScope::Files).unwrap();
     }
     journal.rewind(&back, OnConflict::Stop).unwrap();
