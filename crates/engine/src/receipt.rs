@@ -292,7 +292,7 @@ fn end_of(output: &str) -> String {
     output[from..].to_owned()
 }
 
-fn short(command: &str) -> String {
+pub(crate) fn short(command: &str) -> String {
     let line = command.trim().replace('\n', "; ");
     if line.chars().count() > 80 { line.chars().take(77).chain("...".chars()).collect() } else { line }
 }
