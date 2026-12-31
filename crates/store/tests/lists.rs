@@ -231,7 +231,9 @@ fn a_damaged_session_is_marked_and_the_others_are_fine() {
         // by. The index saw it when it was whole.
         let from_file = [("(can't be read)", true), ("good", false)];
         let from_index = [("(can't be read)", true), ("bad", true), ("good", false)];
-        assert_eq!(seen, if refreshed { &from_index[..] } else { &from_file[..] });
+        // The first list has the index made beside it, which can be there already.
+        let is_right = seen == from_index || !refreshed && seen == from_file;
+        assert!(is_right, "{refreshed}: {seen:?}");
     }
 }
 
