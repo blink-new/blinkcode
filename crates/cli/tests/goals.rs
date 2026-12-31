@@ -231,3 +231,38 @@ async fn words_of_other_agents_set_no_goal() {
     }
     assert!(stage.asked().is_empty());
 }
+
+/// In the first seconds of the very first session the prices are still on their way. What has a budget waits for
+/// them, and doesn't end before its first request.
+#[tokio::test]
+async fn a_goal_waits_for_the_price_that_its_budget_needs() {
+    let stage = Stage::new([Reply::text("Nobody can.\nGOAL: impossible")]).await;
+    let row = json!({"id": MODEL, "type": "language", "context_window": 200_000, "max_tokens": 8_000,
+        "modalities": {"input": ["text"]}, "supported_parameters": ["tools"],
+        "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
+                   {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]});
+    let list = Reply::json(json!({"data": [row]})).with_pause(std::time::Duration::from_millis(1_500));
+    stage.model.route("/api/v1/ai/models", list);
+    let ended = stage.run(&["-p", "/goal square the circle"]).await;
+    assert_eq!(stage.asked().len(), 1, "{}", ended.stderr);
+    assert!(ended.stderr.contains("The goal is not reached: Nobody can."), "{}", ended.stderr);
+}
+
+/// Without a price nobody can keep a budget in dollars. So nothing is sent, and the reason is the true one.
+#[tokio::test]
+async fn work_with_a_budget_says_that_the_price_is_missing() {
+    let stage = Stage::new([]).await;
+    let row = json!({"id": MODEL, "type": "language", "context_window": 200_000, "max_tokens": 8_000});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+    for words in ["/goal square the circle", "/loop 5m Look at the build"] {
+        let ended = stage.run(&["-p", words]).await;
+        let (_, reason) = ended.stderr.split_once("doesn't allow the next call").unwrap_or_default();
+        assert!(reason.contains("has no known price"), "{words}: {}", ended.stderr);
+        assert!(
+            reason.contains("`models`") && !ended.stderr.contains("used up"),
+            "{words}: {}",
+            ended.stderr
+        );
+    }
+    assert!(stage.asked().is_empty());
+}

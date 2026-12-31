@@ -90,9 +90,14 @@ impl Parts {
 }
 
 /// What is known about each model.
+#[async_trait::async_trait]
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
+    /// is in the next [`info`](Self::info).
+    async fn look_for_prices(&self) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
