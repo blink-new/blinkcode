@@ -5,6 +5,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use crate::Rgb;
+
 /// Terminals differ in what they can be asked. An old console would print the newer codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -60,10 +62,18 @@ pub const LAST_ANSWER: &[u8] = b"\x1b[0n";
 /// End a sequence that was cut off, and a frame that was never finished. Then everything
 /// back. The keyboard level goes before the second screen, because each screen has its own.
 const LEAVE: &[u8] = b"\x1b\\\x1b[?2026l\x1b[0m\x1b[?1004l\x1b[?2004l\x1b[?1007r\x1b[?7h\x1b[0 q\x1b[?25h\x1b[?1049l\x1b[23;2t";
-const LEAVE_MODERN: &[u8] = b"\x1b\\\x1b[?2026l\x1b]8;;\x1b\\\x1b[0m\x1b[?2031l\x1b[<u\x1b[>4;0m\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1004l\x1b[?2004l\x1b[?1007r\x1b[?7h\x1b[0 q\x1b[?25h\x1b[?1049l\x1b[23;2t";
+const LEAVE_MODERN: &[u8] = b"\x1b\\\x1b[?2026l\x1b]8;;\x1b\\\x1b[0m\x1b]112\x1b\\\x1b[?2031l\x1b[<u\x1b[>4;0m\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1004l\x1b[?2004l\x1b[?1007r\x1b[?7h\x1b[0 q\x1b[?25h\x1b[?1049l\x1b[23;2t";
 
 /// Without the second screen there is none to leave, and that code would move the cursor.
-const LEAVE_INLINE: &[u8] = b"\x1b\\\x1b[?2026l\x1b]8;;\x1b\\\x1b[0m\x1b[?2031l\x1b[<u\x1b[>4;0m\x1b[?1004l\x1b[?2004l\x1b[?7h\x1b[0 q\x1b[?25h\x1b[23;2t";
+const LEAVE_INLINE: &[u8] = b"\x1b\\\x1b[?2026l\x1b]8;;\x1b\\\x1b[0m\x1b]112\x1b\\\x1b[?2031l\x1b[<u\x1b[>4;0m\x1b[?1004l\x1b[?2004l\x1b[?7h\x1b[0 q\x1b[?25h\x1b[23;2t";
+
+/// A cursor of this color, or the terminal's own again.
+pub fn cursor_color(color: Option<Rgb>) -> Vec<u8> {
+    color.map_or_else(
+        || b"\x1b]112\x1b\\".to_vec(),
+        |Rgb(red, green, blue)| format!("\x1b]12;#{red:02x}{green:02x}{blue:02x}\x1b\\").into_bytes(),
+    )
+}
 
 impl Kind {
     /// It understands questions about colors and keys.
