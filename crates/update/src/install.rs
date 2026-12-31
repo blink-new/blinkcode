@@ -67,9 +67,13 @@ fn package(parts: &[String], is_project: bool) -> How {
         let is_yarn = has(".yarn") || starts("xfs-");
         return How::Package(if is_yarn { Manager::Yarn } else { Manager::Pnpm }, Reach::Once);
     }
-    // These three keep what is installed everywhere in a project of their own.
+    // Bun's folder can have any name, and these two in it are always the same.
+    if parts.windows(3).any(|three| three == ["install", "global", "node_modules"]) {
+        return How::Package(Manager::Bun, Reach::Everywhere);
+    }
+    // These two keep what is installed everywhere in a project of their own, too.
     if has("global") {
-        for (name, manager) in [("pnpm", Manager::Pnpm), ("yarn", Manager::Yarn), (".bun", Manager::Bun)] {
+        for (name, manager) in [("pnpm", Manager::Pnpm), ("yarn", Manager::Yarn)] {
             if has(name) {
                 return How::Package(manager, Reach::Everywhere);
             }
@@ -212,6 +216,7 @@ mod tests {
             ("/Users/a/Library/pnpm/global/v11/x/node_modules", true, "pnpm add -g", "pnpm remove -g"),
             ("/home/a/.config/yarn/global/node_modules", true, "yarn global add", "yarn global remove"),
             ("/home/a/.bun/install/global/node_modules", true, "bun add -g", "bun remove -g"),
+            ("/opt/tools/bun/install/global/node_modules", true, "bun add -g", "bun remove -g"),
             ("/home/a/work/node_modules", true, "npm install", "npm uninstall"),
             ("/home/a/work/node_modules/.pnpm/x/node_modules", true, "pnpm add", "pnpm remove"),
             ("/home/a/work/node_modules/.bun/x/node_modules", true, "bun add", "bun remove"),

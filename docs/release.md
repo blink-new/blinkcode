@@ -17,7 +17,7 @@
 | `blinkcode` | Only the name, so that nobody else can take it |
 
 - **Nothing runs during the installation.** npm 12, pnpm and Bun allow no install scripts by default, and an agent with access to your files shouldn't need one.
-- **The first start puts the program in the place of the starter,** where the command is a link to that file: with npm, Yarn and Bun on macOS and Linux. Later starts don't wait for Node.js. With pnpm and on Windows it stays in front, and where the folder can't be written too.
+- **Node.js stands in front of each start,** which costs about 30 ms. The program can't take the place of the starter at the first start: another start at that moment would read a program as a script. `measure.mjs` says what it costs on a machine.
 - **The program for Linux is static.** It needs no libraries of the system.
 - **A download may have 20 MB at most.** `pack.mjs` refuses more.
 

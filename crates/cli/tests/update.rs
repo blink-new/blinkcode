@@ -200,6 +200,19 @@ async fn a_copy_from_npm_names_the_line_of_who_installed_it() {
         assert!(said.contains(&format!("Blink Code 9.1.0 is available. You have {NOW}.")), "{said}");
         assert!(said.contains(&format!("{line} @blinkdotnew/blinkcode@9.1.0")), "{said}");
         assert_eq!(out(&run(&["--version"])), format!("blinkcode {NOW} (early preview)"));
+        // What stands in PATH is the starter beside it, and that is no other copy.
+        let commands = computer.home.path().join(folder).join("commands");
+        fs::create_dir_all(&commands).unwrap();
+        fs::write(commands.join("blinkcode"), "exec node ../@blinkdotnew/blinkcode/bin/blinkcode").unwrap();
+        fs::set_permissions(commands.join("blinkcode"), fs::Permissions::from_mode(0o755)).unwrap();
+        let doctor = Command::new(&program)
+            .arg("doctor")
+            .env_clear()
+            .envs(computer.environment())
+            .env("PATH", &commands)
+            .output()
+            .unwrap();
+        assert!(!out(&doctor).contains("another copy"), "{}", out(&doctor));
         let removal = out(&run(&["uninstall", "--yes"]));
         assert!(removal.contains("Remove it with: ") && program.exists(), "{removal}");
     }

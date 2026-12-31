@@ -1,15 +1,17 @@
-// A small npm registry for proving packages before they are published. It has the packages of the
-// given folders and nothing else, so nothing can come from the real one by accident.
+// What prove.mjs needs from the world, in a process of its own: a small npm registry that has the
+// packages of the given folders and nothing else, so nothing can come from the real one by
+// accident, and a model that says "It works." to every prompt.
 //
-// node packaging/npm/registry.mjs <port> <folder>…
+// node packaging/npm/stage.mjs <folder>…
+// Its first line of output is its address.
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import zlib from 'node:zlib'
 
-const [port, ...folders] = process.argv.slice(2)
-const base = `http://127.0.0.1:${port}`
+const folders = process.argv.slice(2)
+let base
 const packages = new Map()
 const files = new Map()
 
@@ -25,6 +27,19 @@ function manifest(bytes) {
   throw new Error('no package.json')
 }
 
+/** In the form of Chat Completions. */
+function answer(response) {
+  response.writeHead(200, { 'content-type': 'text/event-stream' })
+  const say = (choice, more) => response.write(`data: ${JSON.stringify({ id: 'x', choices: [choice], ...more })}\n\n`)
+  say({ index: 0, delta: { role: 'assistant', content: 'It works.' }, finish_reason: null })
+  say({ index: 0, delta: {}, finish_reason: 'stop' }, { usage: { prompt_tokens: 1, completion_tokens: 1 } })
+  response.end('data: [DONE]\n\n')
+}
+
+const server = http.createServer()
+server.listen(0, '127.0.0.1')
+await new Promise((resolve) => server.once('listening', resolve))
+base = `http://127.0.0.1:${server.address().port}`
 for (const folder of folders) {
   for (const file of fs.readdirSync(folder).filter((file) => file.endsWith('.tgz'))) {
     const bytes = fs.readFileSync(path.join(folder, file))
@@ -49,16 +64,19 @@ for (const folder of folders) {
   }
 }
 
-const server = http.createServer((request, response) => {
+server.on('request', (request, response) => {
+  request.resume()
   const url = decodeURIComponent(new URL(request.url, base).pathname)
   const send = (status, type, body) => {
     response.writeHead(status, { 'content-type': type, 'content-length': body.length })
     response.end(body)
   }
+  if (url.endsWith('/chat/completions')) return answer(response)
+  if (url.startsWith('/api/')) return send(200, 'application/json', Buffer.from('{"data":{"plan":"pro"}}'))
   if (files.has(url)) return send(200, 'application/octet-stream', files.get(url))
   const tags = url.match(/^\/-\/package\/(.+)\/dist-tags$/)
   const found = packages.get(tags ? tags[1] : url.slice(1))
   if (!found) return send(404, 'application/json', Buffer.from('{"error":"not found"}'))
   send(200, 'application/json', Buffer.from(JSON.stringify(tags ? found['dist-tags'] : found)))
 })
-server.listen(Number(port), '127.0.0.1', () => console.log(`${packages.size} packages at ${base}`))
+console.log(base)

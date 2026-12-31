@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Starts the program of this system, which npm has put beside this package. Nothing runs when the
-// package is installed. Instead, the first start puts the program in the place of this file, where
-// that works, and from then on no Node.js stands in front of it.
+// package is installed.
+//
+// The program can't take the place of this file, which would save Node.js at each start: a start
+// that has just opened this file as a script would then read a program. prove.mjs saw it happen.
 'use strict'
 
 const fs = require('fs')
@@ -25,17 +27,6 @@ function find() {
     )
     process.exit(1)
   }
-}
-
-// Only where the name that people type is a link to this file. Others, such as pnpm and Windows,
-// have written down that Node.js starts it. A folder that can't be written stays as it is.
-function takeThisPlace(program) {
-  try {
-    if (isWindows || !fs.lstatSync(process.argv[1]).isSymbolicLink()) return
-    const next = `${__filename}.${process.pid}`
-    fs.linkSync(program, next)
-    fs.renameSync(next, __filename)
-  } catch {}
 }
 
 function start(program, args) {
@@ -66,5 +57,4 @@ if (!isWindows) {
     } catch {}
   }
 }
-takeThisPlace(program)
 start(program, process.argv.slice(2))

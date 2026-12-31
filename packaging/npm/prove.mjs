@@ -7,7 +7,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,27 +22,12 @@ const version = (folder) => {
 }
 const [now, next] = [version(packages), version(newer)]
 
-const PORT = 4873
-const registry = spawn(process.execPath, [path.join(here, 'registry.mjs'), String(PORT), packages, newer])
-await new Promise((resolve, reject) => {
-  registry.stdout.once('data', resolve)
-  registry.stderr.once('data', (words) => reject(new Error(String(words))))
+const stage = spawn(process.execPath, [path.join(here, 'stage.mjs'), packages, newer])
+const address = await new Promise((resolve, reject) => {
+  stage.stdout.once('data', (line) => resolve(String(line).trim()))
+  stage.stderr.once('data', (words) => reject(new Error(String(words))))
 })
-
-/** Says "It works." to every prompt, in the form of Chat Completions. */
-const model = http.createServer((request, response) => {
-  request.resume()
-  if (!request.url.endsWith('/chat/completions')) {
-    response.writeHead(200, { 'content-type': 'application/json' })
-    return response.end('{"data":{"plan":"pro","is_free_tier":false}}')
-  }
-  response.writeHead(200, { 'content-type': 'text/event-stream' })
-  const say = (choice, more) => response.write(`data: ${JSON.stringify({ id: 'x', choices: [choice], ...more })}\n\n`)
-  say({ index: 0, delta: { role: 'assistant', content: 'It works.' }, finish_reason: null })
-  say({ index: 0, delta: {}, finish_reason: 'stop' }, { usage: { prompt_tokens: 1, completion_tokens: 1 } })
-  response.end('data: [DONE]\n\n')
-})
-await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve))
+process.on('exit', () => stage.kill())
 
 /** An empty home, and a folder for commands that stands first in PATH. */
 class Computer {
@@ -55,12 +39,12 @@ class Computer {
     const prefix = at('prefix')
     this.commands = {
       npm: isWindows ? prefix : path.join(prefix, 'bin'),
-      pnpm: at('pnpm'),
+      pnpm: at('pnpm', 'bin'),
       yarn: at('yarn', 'bin'),
       bun: at('bun', 'bin'),
     }
     for (const folder of [prefix, ...Object.values(this.commands)]) fs.mkdirSync(folder, { recursive: true })
-    const url = `http://127.0.0.1:${PORT}/`
+    const url = `${address}/`
     this.env = {
       ...process.env,
       HOME: this.home,
@@ -79,10 +63,11 @@ class Computer {
       YARN_GLOBAL_FOLDER: at('yarn', 'global'),
       BUN_CONFIG_REGISTRY: url,
       BUN_INSTALL: at('bun'),
-      PNPM_HOME: this.commands.pnpm,
+      PNPM_HOME: at('pnpm'),
+      pnpm_config_registry: url,
       BLINK_API_KEY: `blnk_ak_${'a'.repeat(32)}`,
-      BLINK_APIS_URL: `http://127.0.0.1:${model.address().port}`,
-      BLINK_APP_URL: `http://127.0.0.1:${model.address().port}`,
+      BLINK_APIS_URL: url,
+      BLINK_APP_URL: url,
       BLINKCODE_HOME: at('blinkcode'),
       CI: '',
     }
@@ -92,15 +77,10 @@ class Computer {
 
   /** Runs a line in the person's shell, and gives what it said. */
   run(line, { cwd = this.project, code = 0 } = {}) {
-    const ended = spawnSync(line, { cwd, env: this.env, shell: true, encoding: 'utf8', input: '', timeout: 180_000 })
+    const ended = spawnSync(line, { cwd, env: this.env, shell: true, encoding: 'utf8', input: '', timeout: 60_000 })
     const said = `${ended.stdout}${ended.stderr}`
     assert.equal(ended.status, code, `${line}\nended with ${ended.status ?? ended.signal}\n${said}`)
     return said
-  }
-
-  /** The file behind the command, with links followed. */
-  file(manager) {
-    return fs.realpathSync(path.join(this.commands[manager], 'blinkcode'))
   }
 
   works(line = 'blinkcode') {
@@ -125,8 +105,10 @@ function everywhere(manager) {
   const computer = new Computer(manager)
   computer.run(`${ADD[manager]} ${MAIN}@${now}`)
   computer.works()
-  computer.works()
-  assert.match(computer.run('blinkcode doctor', { code: 0 }), /program/)
+  // The scripted account is no real one, and doctor says so. Its first line is about this copy.
+  const doctor = computer.run('blinkcode doctor', { code: 1 })
+  assert.match(doctor, new RegExp(`ok +program .*installed with ${manager}`, 'i'))
+  assert.doesNotMatch(doctor, /another copy/)
 
   // The line it says is the one that works.
   const update = computer.run('blinkcode update --check')
@@ -171,44 +153,44 @@ function inOneProject() {
   computer.done()
 }
 
+/** The starter's own file, installed by npm for everybody. */
+function own(computer) {
+  const modules = path.join(computer.commands.npm, isWindows ? 'node_modules' : '../lib/node_modules')
+  return fs.realpathSync(path.join(modules, MAIN, 'bin/blinkcode'))
+}
+
 /** Without the program of this system nothing can start, and the words say what to do. */
 function withoutTheProgram() {
   const computer = new Computer('omit')
-  computer.run(`npm install -g --omit=optional ${MAIN}@${now}`)
+  computer.run(`npm install -g ${MAIN}@${now}`)
+  const system = `blinkcode-${process.platform}-${process.arch}`
+  const places = ['..', '../blinkcode/node_modules/@blinkdotnew'].map((place) => path.join(own(computer), '../..', place, system))
+  for (const place of places) fs.rmSync(place, { recursive: true, force: true })
   assert.match(computer.run('blinkcode --version', { code: 1 }), /--include=optional/)
   computer.run(`npm install -g --include=optional ${MAIN}@${now}`)
   computer.works()
   computer.done()
 }
 
-/** The first start puts the program in the place of the starter. Many at once, and where it can't. */
-async function firstStarts() {
-  const computer = new Computer('first')
+/** Nothing changes at a start, so many at once are fine, and a folder that can't be written too. */
+async function manyStarts() {
+  const computer = new Computer('many')
   computer.run(`npm install -g ${MAIN}@${now}`)
+  const folder = path.dirname(own(computer))
+  fs.chmodSync(folder, 0o555)
+  const before = fs.readFileSync(own(computer), 'utf8')
   const start = () =>
     new Promise((resolve) => {
-      const child = spawn('blinkcode', ['--version'], { env: computer.env, cwd: computer.project })
+      const child = spawn('blinkcode', ['--version'], { env: computer.env, cwd: computer.project, shell: isWindows })
       let said = ''
       for (const pipe of [child.stdout, child.stderr]) pipe.on('data', (part) => (said += part))
       child.on('close', (code) => resolve([code, said.trim()]))
     })
-  const ends = await Promise.all(Array.from({ length: 40 }, start))
+  const ends = await Promise.all(Array.from({ length: 20 }, start))
   for (const end of ends) assert.deepEqual(end, [0, `blinkcode ${now} (early preview)`])
-  const folder = path.dirname(computer.file('npm'))
-  assert.deepEqual(fs.readdirSync(folder), ['blinkcode'], 'nothing is left beside it')
-  assert.ok(fs.statSync(computer.file('npm')).size > 1_000_000, 'the program stands there now')
-  computer.run(`npm install -g ${MAIN}@${next}`)
-  computer.works()
-  computer.run(`npm uninstall -g ${MAIN}`)
-  assert.ok(!fs.existsSync(path.join(computer.commands.npm, 'blinkcode')))
-
-  computer.run(`npm install -g ${MAIN}@${now}`)
-  const own = path.dirname(computer.file('npm'))
-  fs.chmodSync(own, 0o555)
-  computer.works()
-  computer.works()
-  if (process.getuid() !== 0) assert.ok(fs.statSync(computer.file('npm')).size < 10_000, 'it stayed as it was')
-  fs.chmodSync(own, 0o755)
+  assert.equal(fs.readFileSync(own(computer), 'utf8'), before)
+  assert.deepEqual(fs.readdirSync(folder), ['blinkcode'])
+  fs.chmodSync(folder, 0o755)
   computer.done()
 }
 
@@ -231,8 +213,7 @@ for (const manager of managers) {
 if (managers.includes('npm')) {
   await prove('npm: in one project, with --ignore-scripts', inOneProject)
   await prove('npm: without optional dependencies', withoutTheProgram)
-  if (!isWindows) await prove('npm: 40 first starts at once, and a folder that can’t be written', firstStarts)
+  await prove('npm: 20 starts at once, in a folder that can’t be written', manyStarts)
 }
-registry.kill()
-model.close()
+stage.kill()
 process.exit(failed ? 1 : 0)

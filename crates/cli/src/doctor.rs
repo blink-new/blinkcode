@@ -146,11 +146,22 @@ fn program(found: &mut Findings) {
     let name = if cfg!(windows) { "blinkcode.exe" } else { "blinkcode" };
     if let Some(first) = in_path(name).and_then(|first| first.canonicalize().ok())
         && first != program
+        && !(matches!(install_method(&program), How::Package(..)) && is_our_starter(&first))
     {
         let says =
             format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", first.display());
         found.add("program", State::Note, says);
     }
+}
+
+/// With the package from npm, a small file starts the program: ours, or one that the package manager
+/// has written, which names ours.
+fn is_our_starter(file: &Path) -> bool {
+    const PACKAGE: &str = "@blinkdotnew/blinkcode/";
+    let named = |text: &str| text.replace('\\', "/").contains(PACKAGE);
+    named(&file.to_string_lossy())
+        || (file.metadata().is_ok_and(|about| about.len() < 16 * 1024)
+            && std::fs::read_to_string(file).is_ok_and(|text| named(&text)))
 }
 
 /// `None` when a company's rules can't be followed; then the program doesn't start either.
