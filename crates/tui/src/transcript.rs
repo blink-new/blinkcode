@@ -17,24 +17,15 @@ use crate::{
     changes::Changed,
     diff::Diff,
     format,
+    look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
     markdown::Document,
     receipt, search,
-    style::{ACCENT, BAD, GOOD, OWN, SOFT, Style, TEXT, WARN},
+    style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
     terminal::keep_end,
-    text::{self, Line, wrap},
+    text::{self, Line},
     words::Words,
 };
 
-/// The width of the verb column, with the space after it.
-pub const VERBS: usize = 9;
-/// Rows of a change that are shown before it has to be opened.
-const DIFF_PREVIEW: usize = 24;
-/// Rows of a failed command that are shown without opening it.
-const FAILURE_PREVIEW: usize = 6;
-/// Rows of what a running command prints that are shown under it.
-const LIVE_PREVIEW: usize = 3;
-/// Of a command that the person ran.
-const OWN_PREVIEW: usize = 16;
 /// Bytes of a running command's output that are kept. Its result has the whole.
 const MAX_LIVE: usize = 64 * 1024;
 /// Bytes of output that all commands together may keep. After that the oldest keep only what
@@ -43,8 +34,6 @@ const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
 /// Changed lines up to which a view of changes shows all of them at once.
 const MOST_OPEN: usize = 80;
-/// Rows of an opened block. Longer output has its own view.
-const MAX_OPEN: usize = 400;
 
 /// How much of the conversation is shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -135,14 +124,14 @@ struct Item {
 
 /// The calls of a turn, for a view that only counts them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Calls {
-    all: usize,
-    failed: usize,
-    is_running: bool,
+pub struct Calls {
+    pub all: usize,
+    pub failed: usize,
+    pub is_running: bool,
 }
 
 #[derive(Debug)]
-enum Body {
+pub enum Body {
     Prompt {
         text: String,
         /// Where it came from elsewhere, in bytes.
@@ -170,6 +159,8 @@ enum Body {
         ms: u64,
         since: u64,
         open: Option<bool>,
+        /// What changed stands at the top of the window.
+        is_told: bool,
     },
     Counted {
         count: u64,
@@ -179,23 +170,25 @@ enum Body {
 }
 
 #[derive(Debug)]
-struct Tool {
-    call_id: String,
-    verb: String,
-    object: String,
-    state: State,
-    result: Line,
-    detail: Detail,
+pub struct Tool {
+    pub call_id: String,
+    pub verb: String,
+    pub object: String,
+    pub state: State,
+    pub result: Line,
+    pub detail: Detail,
     /// Why it wasn't allowed to run.
-    refused: Option<String>,
+    pub refused: Option<String>,
     /// The person's choice; without one, changes and failures are open.
-    open: Option<bool>,
+    pub open: Option<bool>,
+    /// A change of a turn that is over is one row.
+    pub is_folded: bool,
     /// The person ran it, so its output is what they want to see.
-    is_own: bool,
+    pub is_own: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+pub enum State {
     /// The model has asked for it, and it hasn't started.
     Waiting,
     Running {
@@ -206,7 +199,7 @@ enum State {
 }
 
 #[derive(Debug)]
-enum Detail {
+pub enum Detail {
     None,
     /// The end of what was printed, and how many lines there were in all.
     Output {
@@ -237,8 +230,6 @@ pub struct Row<'a> {
     pub line: &'a Line,
     /// Drawn at the right edge: how long it has been running.
     pub since: Option<u64>,
-    /// The first row of something the person wrote.
-    pub is_prompt: bool,
     /// The item it belongs to, which row of it this is, blank ones before it included.
     pub item: usize,
     pub row: usize,
@@ -266,14 +257,6 @@ pub enum Moment {
 
 /// How long a moment takes.
 pub const MOMENT_MS: u64 = 600;
-
-/// `41,208 files are back`
-pub fn counted(count: u64) -> Line {
-    let mut line = Line::new(&format::thousands(count), TEXT.bold());
-    line.push(if count == 1 { " file is back" } else { " files are back" }, TEXT);
-    line.push("   /redo returns to where you were", SOFT);
-    line
-}
 
 impl Transcript {
     pub fn is_empty(&self) -> bool {
@@ -347,12 +330,26 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
+    /// The turn is over: its changes are a row each, and `/diff turn` shows them. Not under the eyes of
+    /// somebody who reads above.
+    pub fn fold_changes(&mut self) {
+        if self.anchor.is_some() {
+            return;
+        }
+        for item in self.items.iter_mut().rev().take_while(|item| !item.body.is_prompt()) {
+            let Body::Tool(tool) = &mut item.body else { continue };
+            if !tool.is_own && !tool.call_id.is_empty() && matches!(tool.detail, Detail::Diff(_)) {
+                (tool.is_folded, item.rows) = (true, None);
+            }
+        }
+    }
+
     pub fn note(&mut self, text: &str, style: Style) {
         self.add(Body::Note { text: text.to_owned(), style });
     }
 
     pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
-        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None });
+        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None, is_told: false });
     }
 
     /// A model call begins: what comes now is live until its message arrives.
@@ -638,6 +635,7 @@ impl Transcript {
             detail: Detail::None,
             refused: None,
             open: None,
+            is_folded: false,
             is_own: true,
         })));
     }
@@ -744,6 +742,15 @@ impl Transcript {
         self.collect(first, item, height)
     }
 
+    /// The newest rows, wherever somebody reads meanwhile.
+    pub fn tail(&mut self, width: usize, height: usize) -> Vec<Row<'_>> {
+        let size = std::mem::replace(&mut self.size, (width, height));
+        self.fold();
+        let first = self.newest(height);
+        self.size = size;
+        self.collect(first, self.items.len(), height)
+    }
+
     /// Where a view of the newest rows begins: not in what the scrollback has already.
     fn newest(&mut self, height: usize) -> Anchor {
         let from = self.back_from_end(height);
@@ -780,20 +787,12 @@ impl Transcript {
     fn collect(&self, first: Anchor, end: usize, height: usize) -> Vec<Row<'_>> {
         let mut rows = Vec::new();
         static BLANK: Line =
-            Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: None, fill: TEXT };
+            Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: None, fill: TEXT, sign: None };
         for index in first.item..end {
             let skip = if index == first.item { first.row } else { 0 };
             let gap = self.gap_before(index);
             for row in skip..gap {
-                rows.push(Row {
-                    row,
-                    line: &BLANK,
-                    since: None,
-                    is_prompt: false,
-                    item: index,
-                    undo: None,
-                    moment: None,
-                });
+                rows.push(Row { row, line: &BLANK, since: None, item: index, undo: None, moment: None });
             }
             let item = &self.items[index];
             let since = item.running_since();
@@ -807,7 +806,6 @@ impl Transcript {
                     row: gap + at,
                     line,
                     since: since.filter(|_| at == 0),
-                    is_prompt: at == 0 && item.body.is_prompt(),
                     item: index,
                     undo: if offers_undo { undo(line) } else { None },
                     moment: item.moment().filter(|_| at == 0),
@@ -899,6 +897,46 @@ impl Transcript {
         })
     }
 
+    /// The last prompt, and what was said to it so far.
+    pub fn last_exchange(&self) -> Option<(String, String)> {
+        let at = self.items.iter().rposition(|item| item.body.is_prompt())?;
+        let Body::Prompt { text, .. } = &self.items[at].body else { return None };
+        let said = self.items[at..].iter().rev().find_map(|item| match &item.body {
+            Body::Answer(document) => Some(document.source().trim()).filter(|said| !said.is_empty()),
+            _ => None,
+        });
+        Some((text.clone(), said.unwrap_or_default().to_owned()))
+    }
+
+    /// What the tool that runs now does: `Reading`.
+    pub fn at_work(&self) -> Option<&'static str> {
+        self.items.iter().rev().take(256).find_map(|item| match &item.body {
+            Body::Tool(tool) if tool.is_running() && !tool.is_own => Some(match tool.verb.as_str() {
+                "Read" => "Reading",
+                "Edit" | "Write" => "Editing",
+                "Find" | "Search" | "Web" | "Fetch" => "Searching",
+                "Run" => "Running a command",
+                _ => "Working",
+            }),
+            _ => None,
+        })
+    }
+
+    /// The files that were read or changed last, the newest first and each once.
+    pub fn files_in_hand(&self, most: usize) -> Vec<String> {
+        let mut files: Vec<String> = Vec::new();
+        for item in self.items.iter().rev() {
+            if let Body::Tool(tool) = &item.body
+                && matches!(tool.verb.as_str(), "Read" | "Edit" | "Write")
+                && files.len() < most
+                && !files.contains(&tool.object)
+            {
+                files.push(tool.object.clone());
+            }
+        }
+        files
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -924,10 +962,53 @@ impl Transcript {
         }
     }
 
+    /// The prompt of the turn that `item` belongs to, when `item` comes after it, and how many parts of the
+    /// turn stand between the two.
+    pub fn above(&self, item: usize) -> Option<(String, usize)> {
+        if self.items.get(item)?.body.is_prompt() {
+            return None;
+        }
+        let from = self.prompt(item, Direction::Up)?;
+        let Body::Prompt { text, .. } = &self.items[from].body else { return None };
+        let parts = self.items[from + 1..item].iter().filter(|item| !item.is_hidden).count();
+        Some((text::prose(text.trim()).replace('\n', " "), parts))
+    }
+
+    /// What the turn that goes on has changed so far, or else the last one that changed something.
+    pub fn changed(&self, works: bool) -> Option<FileCount> {
+        let mut files = Vec::new();
+        let now = self.items.iter().rev().take_while(|item| works && !item.body.is_prompt());
+        for item in now {
+            if let Body::Tool(tool) = &item.body
+                && let Detail::Diff(diff) = &tool.detail
+                && tool.state == State::Done
+                && !files.contains(&&diff.path)
+            {
+                files.push(&diff.path);
+            }
+        }
+        if !files.is_empty() {
+            return Some(FileCount { changed: files.len() as u64, ..FileCount::default() });
+        }
+        self.items.iter().rev().find_map(|item| item.body.files())
+    }
+
+    /// The head of the window says what the last turn changed, or it can't.
+    pub fn set_head(&mut self, has_head: bool) {
+        // Only the last one is told, and the one before may have been.
+        let receipts = self.items.iter_mut().rev().filter(|item| item.body.files().is_some());
+        for (item, tells) in receipts.zip([has_head, false]) {
+            if let Body::Receipt { is_told, .. } = &mut item.body
+                && *is_told != tells
+            {
+                (*is_told, item.rows) = (tells, None);
+            }
+        }
+    }
+
     /// The last thing is the receipt of a turn that changed files.
     pub fn offers_undo(&self) -> bool {
-        let last = self.items.last().map(|item| &item.body);
-        matches!(last, Some(Body::Receipt { receipt, .. }) if receipt.files != FileCount::default())
+        self.items.last().is_some_and(|item| item.body.files().is_some())
     }
 
     /// The prompts of the session, each with its number, the newest first.
@@ -969,47 +1050,6 @@ impl Transcript {
         match turn {
             Some(turn) => turns.into_iter().nth(turn - 1),
             None => Some(turns.into_iter().rfind(|turn| !turn.is_empty()).unwrap_or_default()),
-        }
-    }
-
-    /// A view of what changed. Gives the item that is its first file.
-    pub fn changes(&mut self, title: &str, files: Vec<Changed>) -> usize {
-        let sum = |count: fn(&Diff) -> usize| files.iter().map(|file| count(&file.diff)).sum::<usize>();
-        let (added, removed) = (sum(|diff| diff.added), sum(|diff| diff.removed));
-        let count = format::plural(files.len(), "file", "files");
-        self.note(&format!("{title}: {count}, +{added} −{removed}"), TEXT.bold());
-        let first = self.live_from;
-        // A few lines are read at once. Many are a list to choose from.
-        let is_open = added + removed <= MOST_OPEN;
-        for Changed { verb, diff, is_binary } in files {
-            let result = if is_binary { Line::new("not text", SOFT) } else { diff.summary() };
-            let detail = if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff.clone()) };
-            self.add_asked_for(Body::Tool(Box::new(Tool {
-                call_id: String::new(),
-                verb: verb.to_owned(),
-                object: diff.path,
-                state: State::Done,
-                result,
-                detail,
-                refused: None,
-                open: Some(is_open),
-                is_own: false,
-            })));
-        }
-        first
-    }
-
-    /// Put the item at the top of the view, with what stands right above it.
-    pub fn show_top(&mut self, item: usize) {
-        self.go_to_end();
-        let (width, height) = self.size;
-        let below: usize = if width == 0 {
-            0
-        } else {
-            (item.saturating_sub(1)..self.items.len()).map(|item| self.height(item)).sum()
-        };
-        if below > height {
-            self.anchor = Some(Anchor { item: item.saturating_sub(1), row: 0 });
         }
     }
 
@@ -1083,7 +1123,7 @@ impl Transcript {
             }
             Body::Tool(tool) if !matches!(tool.detail, Detail::None) => {
                 tool.open = Some(match tool.detail {
-                    _ if all => !tool.is_open(all),
+                    _ if all || tool.is_folded => !tool.is_open(all),
                     // A change that is shown in part opens all the way first.
                     Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
                     Detail::Output { lines, .. } if tool.open.is_none() && tool.is_own => lines > OWN_PREVIEW,
@@ -1165,10 +1205,10 @@ impl Transcript {
             }
             Body::Receipt { receipt, ms, .. } => {
                 let mut rows = Vec::new();
-                receipt::rows(receipt, *ms, true, 80, &mut rows);
+                receipt::rows(receipt, *ms, (true, false), 80, &mut rows);
                 ("the receipt", rows.iter().skip(1).map(|row| format!("{}\n", row.text)).collect())
             }
-            Body::Counted { count, .. } => ("the line", counted(*count).text),
+            Body::Counted { count, .. } => ("the line", rows::counted(*count).text),
         })
     }
 
@@ -1314,30 +1354,14 @@ impl Transcript {
         out
     }
 
-    /// A page of our own, such as the help.
-    pub fn page(&mut self, markdown: &str) {
-        self.add_asked_for(Body::Answer(Document::new(markdown)));
-        self.go_to_end();
-        // A page that is higher than the window is read from its beginning.
-        let item = self.live_from - 1;
-        if self.size.0 > 0 && self.height(item) > self.size.1 {
-            self.anchor = Some(Anchor { item, row: 0 });
-        }
-    }
-
     /// Blank rows before an item. Rows of the ledger stand together; a prompt opens a chapter.
     fn gap_before(&self, index: usize) -> usize {
         if self.items[index].is_hidden {
             return 0;
         }
         let Some(before) = self.before(index).map(|index| &self.items[index]) else { return 0 };
-        match (&before.body, &self.items[index].body) {
-            (_, Body::Prompt { .. }) => 2,
-            (Body::Tool(_) | Body::Thinking { .. }, Body::Tool(_) | Body::Thinking { .. }) => {
-                usize::from(before.rows.as_ref().is_some_and(|(_, rows)| rows.len() > 1))
-            }
-            _ => 1,
-        }
+        let height = before.rows.as_ref().map_or(0, |(_, rows)| rows.len());
+        rows::gap(&before.body, height, &self.items[index].body)
     }
 }
 
@@ -1368,17 +1392,6 @@ fn fold_turn(items: &mut [Item]) {
     let calls = Some(calls).filter(|calls| calls.all > 0);
     if prompt.calls != calls {
         (prompt.calls, prompt.rows) = (calls, None);
-    }
-}
-
-impl Calls {
-    fn row(self, width: usize) -> Line {
-        let (verb, style) = if self.is_running { ("Working", ACCENT) } else { ("Worked", SOFT) };
-        let result = match self.failed {
-            0 => Line::default(),
-            failed => Line::new(&format!("{failed} failed"), BAD),
-        };
-        ledger(verb, style, &format::plural(self.all, "call", "calls"), TEXT, &result, width)
     }
 }
 
@@ -1435,59 +1448,18 @@ impl Item {
 }
 
 impl Body {
-    fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
-        match self {
-            Self::Prompt { text, images, told, open, .. } => {
-                let text = text::prose(text);
-                let (first, rest) = (Line::default(), Line::default());
-                for line in text.trim_end().split('\n') {
-                    wrap(&Line::new(line, TEXT.bold()), width, &first, &rest, out);
-                }
-                if *images > 0 {
-                    out.push(Line::new(&format::plural(*images, "image", "images"), SOFT));
-                }
-                for told in told.iter().filter(|_| *open) {
-                    out.push(Line::new("Told the model:", SOFT));
-                    let indent = Line::new("  ", TEXT);
-                    for line in text::prose(told).split('\n') {
-                        wrap(&Line::new(line, SOFT), width, &indent, &indent, out);
-                    }
-                }
-            }
-            Self::Answer(_) => {}
-            Self::Thinking { text, took, open, .. } => {
-                let is_open = open.unwrap_or(all);
-                let gist = text::prose(text);
-                let gist = gist.trim().rsplit(". ").next().unwrap_or("").replace('\n', " ");
-                let verb = if took.is_some() { "Thought" } else { "Thinking" };
-                let mut result = Line::default();
-                if let Some(ms) = took.filter(|ms| *ms > 0) {
-                    result.push(&format::took(ms), SOFT);
-                }
-                out.push(ledger(verb, SOFT, if is_open { "" } else { &gist }, SOFT.italic(), &result, width));
-                if is_open {
-                    let indent = Line::new(&" ".repeat(VERBS), TEXT);
-                    for line in text::prose(text.trim()).split('\n') {
-                        wrap(&Line::new(line, SOFT.italic()), width, &indent, &indent, out);
-                    }
-                }
-            }
-            Self::Tool(tool) => tool.rows(width, all, out),
-            Self::Receipt { receipt, ms, open, .. } => {
-                receipt::rows(receipt, *ms, open.unwrap_or(all), width, out)
-            }
-            Self::Counted { count, .. } => out.push(counted(*count)),
-            Self::Todos(todos) => todos.iter().for_each(|todo| step_rows(todo, width, out)),
-            Self::Note { text, style } => {
-                for line in text::prose(text).split('\n') {
-                    wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);
-                }
-            }
-        }
-    }
-
     fn is_prompt(&self) -> bool {
         matches!(self, Self::Prompt { .. })
+    }
+
+    /// Of a receipt: what the turn has changed.
+    fn files(&self) -> Option<FileCount> {
+        match self {
+            Self::Receipt { receipt, .. } => {
+                Some(receipt.files).filter(|files| *files != FileCount::default())
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1525,28 +1497,6 @@ fn told(parts: &[Part]) -> Vec<String> {
     notes.map(|text| text.trim().trim_end_matches("</program-note>").trim().to_owned()).collect()
 }
 
-/// One row of the ledger.
-pub fn ledger(
-    verb: &str,
-    verb_style: Style,
-    object: &str,
-    style: Style,
-    result: &Line,
-    width: usize,
-) -> Line {
-    let mut line = Line::new(&text::shorten(verb, VERBS - 1), verb_style);
-    line.push(&" ".repeat(VERBS.saturating_sub(line.width())), TEXT);
-    let room = width.saturating_sub(VERBS + result.width() + 2);
-    let is_path = object.contains('/') && !object.contains(' ');
-    let object = if is_path { text::shorten_middle(object, room) } else { text::shorten(object, room) };
-    line.push(&object, style);
-    if !result.is_empty() {
-        line.push(&" ".repeat(width.saturating_sub(line.width() + result.width()).max(1)), TEXT);
-        line.push_line(result);
-    }
-    line
-}
-
 impl Tool {
     fn new(call: &ToolCall, title: &str) -> Self {
         let (verb, object) = describe(call, title);
@@ -1559,6 +1509,7 @@ impl Tool {
             detail: Detail::None,
             refused: None,
             open: None,
+            is_folded: false,
             is_own: false,
         }
     }
@@ -1567,8 +1518,9 @@ impl Tool {
         matches!(self.state, State::Running { .. })
     }
 
-    fn is_open(&self, all: bool) -> bool {
-        let is_usually = self.is_own || matches!(self.detail, Detail::Diff(_)) || self.state == State::Failed;
+    pub fn is_open(&self, all: bool) -> bool {
+        let is_change = matches!(self.detail, Detail::Diff(_)) && !self.is_folded;
+        let is_usually = self.is_own || is_change || self.state == State::Failed;
         self.open.unwrap_or(all || is_usually)
     }
 
@@ -1585,7 +1537,10 @@ impl Tool {
             .join("\n");
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
         self.result = match shown("summary") {
-            Some(summary) => Line::new(&one_line(summary), SOFT),
+            Some(summary) => {
+                let is_new = summary.starts_with('+') && !summary.contains(' ');
+                Line::new(&one_line(summary), if is_new { GOOD } else { SOFT })
+            }
             None => self.summary(&output, ms),
         };
         if let Some(unified) = shown("diff") {
@@ -1613,83 +1568,6 @@ impl Tool {
             _ => format::took(ms),
         };
         Line::new(&what, SOFT)
-    }
-
-    /// How many rows are shown until somebody opens it all the way.
-    fn limit(&self, usual: usize, all: bool) -> usize {
-        match self.open {
-            _ if all => usize::MAX,
-            Some(true) => MAX_OPEN,
-            _ if self.is_own => OWN_PREVIEW,
-            _ => usual,
-        }
-    }
-
-    fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
-        let verb_style = match self.state {
-            _ if self.is_own => OWN,
-            State::Running { .. } => ACCENT,
-            State::Failed => BAD,
-            State::Waiting | State::Done => SOFT,
-        };
-        out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
-        if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
-            let limit = self.limit(LIVE_PREVIEW, all);
-            return output_rows(text, *lines, width, limit, false, out);
-        }
-        if !self.is_open(all) {
-            return;
-        }
-        match &self.detail {
-            Detail::None => {}
-            Detail::Diff(diff) => {
-                out.push(Line::default());
-                let limit = self.limit(DIFF_PREVIEW, all);
-                diff.rows(width, limit, out);
-            }
-            Detail::Output { text, lines } => {
-                let limit = self.limit(FAILURE_PREVIEW, all);
-                if !self.is_own {
-                    out.push(Line::default());
-                }
-                output_rows(text, *lines, width, limit, true, out);
-            }
-        }
-    }
-}
-
-/// One step with its state.
-pub fn step_rows(todo: &Todo, width: usize, out: &mut Vec<Line>) {
-    let (mark, mark_style, style) = match todo.status {
-        TodoStatus::Done => ("✓ ", GOOD, SOFT),
-        TodoStatus::InProgress => ("▸ ", ACCENT, TEXT),
-        TodoStatus::Pending => ("○ ", SOFT, TEXT),
-    };
-    let text = Line::new(&text::prose(&todo.text).replace('\n', " "), style);
-    wrap(&text, width, &Line::new(mark, mark_style), &Line::new("  ", TEXT), out);
-}
-
-/// The end of what a command printed: that is where it says what went wrong.
-fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
-    let indent = Line::new(&" ".repeat(VERBS), TEXT);
-    // Instead of saying that one line is hidden, it can stand there itself.
-    let limit = if lines - 1 == limit { lines } else { limit };
-    let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
-    if say_more && lines > kept.len() {
-        let mut line = indent.clone();
-        line.push(&format!("{} more lines", lines - kept.len()), SOFT);
-        out.push(line);
-    }
-    for line in kept.into_iter().rev() {
-        let mut line = line;
-        // No row shows more of a line than this, whatever is hidden in it.
-        let most = width * 16;
-        if line.len() > most {
-            line = &line[..(0..=most).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0)];
-        }
-        let line = text::output(line);
-        let line = Line::new(&text::shorten(&line, width.saturating_sub(VERBS)), SOFT);
-        wrap(&line, width, &indent, &indent, out);
     }
 }
 
@@ -1722,6 +1600,28 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// What a tool does, in one word, and to what.
+/// What changed, as a title and a row for each file.
+pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
+    let sum = |count: fn(&Diff) -> usize| files.iter().map(|file| count(&file.diff)).sum::<usize>();
+    let (added, removed) = (sum(|diff| diff.added), sum(|diff| diff.removed));
+    let count = format::plural(files.len(), "file", "files");
+    // A few lines are read at once. Many are a list to choose from.
+    let is_open = added + removed <= MOST_OPEN;
+    let row = |Changed { verb, diff, is_binary }: Changed| Tool {
+        call_id: String::new(),
+        verb: verb.to_owned(),
+        object: diff.path.clone(),
+        state: State::Done,
+        result: if is_binary { Line::new("not text", SOFT) } else { diff.summary() },
+        detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
+        refused: None,
+        open: Some(is_open),
+        is_folded: false,
+        is_own: false,
+    };
+    (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
+}
+
 /// What a plan is about: its first line with words, without the signs of a heading.
 fn heading(plan: &str) -> String {
     let line = plan.lines().map(|line| line.trim_start_matches(['#', ' '])).find(|line| !line.is_empty());
@@ -1803,7 +1703,7 @@ mod tests {
         transcript.text_delta("```rust\nfn main() {", 0);
         transcript.message(&Message::assistant("```rust\nfn main() {"), 1);
         transcript.message(&Message::user("go on"), 2);
-        assert_eq!(text(&mut transcript), "  fn main() {\n\n\ngo on\n");
+        assert_eq!(text(&mut transcript), "fn main() {\n\ngo on\n");
     }
 
     #[test]
@@ -1904,7 +1804,7 @@ mod tests {
         transcript.set_view(View::Normal);
         assert!(!shown.contains("Be careful"), "{shown}");
         assert!(shown.starts_with("fix it\n") && shown.contains("<environment>\nmine"), "{shown}");
-        assert!(shown.contains("Read     src/a.rs\n") && shown.contains("/work/shopping/b.rs"), "{shown}");
+        assert!(shown.contains("Read        src/a.rs\n") && shown.contains("/work/shopping/b.rs"), "{shown}");
     }
 
     #[test]

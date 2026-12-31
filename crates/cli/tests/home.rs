@@ -5,7 +5,10 @@ mod support;
 
 use std::{fs, path::Path};
 
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{
+    Key, Reply,
+    look::{Marks as _, is_chosen, is_idle},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -50,7 +53,7 @@ async fn a_home_folder_is_never_gone_through() {
     }
     let terminal =
         open(&stage, &["--permission-mode", "bypass"], &[("HOME", is_home), ("USERPROFILE", is_home)]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "work");
     terminal.wait_for("All done.").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
@@ -60,16 +63,15 @@ async fn a_home_folder_is_never_gone_through() {
     say(&terminal, "/undo");
     let screen = terminal.wait_for("never looked through").unwrap();
     assert!(screen.contains("list.txt"), "{screen}");
-    let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
-    terminal.wait_until("the plan to take keys", takes_keys).unwrap();
+    terminal.wait_until("the plan to take keys", |screen| is_chosen(screen, "1 ")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal
         .wait_until("the edit to go back", |_| fs::read_to_string(home.join("list.txt")).unwrap() == "one\n")
         .unwrap();
-    let is_back = |screen: &str| screen.contains("1 file is back") && screen.contains("› work");
+    let is_back = |screen: &str| screen.contains("1 file is back") && screen.marks("work");
     terminal.wait_until("the prompt to be back in the input line", is_back).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert_eq!(leave(terminal), 0);
     assert_eq!(known(&stage), Vec::<String>::new());
     assert!(home.join("made.txt").exists(), "what isn't covered stays");
@@ -115,7 +117,7 @@ async fn esc_while_rm_waits_deletes_nothing() {
     let (stage, busy) = unsaved_project().await;
     stage.model.push(bash("rm -rf src"));
     let terminal = open(&stage, &["--permission-mode", "bypass"], &[("BLINKCODE_TEST_WAITS_FOR_UNDO", "")]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "clean up");
     terminal.wait_for("Saving the project first").unwrap();
     terminal.press(Key::Escape).unwrap();
@@ -135,7 +137,7 @@ async fn rm_waits_until_the_project_is_saved_once() {
         stage.model.push(reply);
     }
     let terminal = open(&stage, &["--permission-mode", "bypass"], &[("BLINKCODE_TEST_WAITS_FOR_UNDO", "")]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "clean up");
     terminal.wait_for("Saving the project first").unwrap();
     assert!(stage.project.path().join("quick.txt").exists(), "this one waited for nobody");
@@ -146,13 +148,12 @@ async fn rm_waits_until_the_project_is_saved_once() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
 
     say(&terminal, "/undo");
-    let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
-    terminal.wait_until("the plan to take keys", takes_keys).unwrap();
+    terminal.wait_until("the plan to take keys", |screen| is_chosen(screen, "1 ")).unwrap();
     terminal.press(Key::Enter).unwrap();
-    let is_back = |screen: &str| screen.contains("/redo returns") && screen.contains("› clean up");
+    let is_back = |screen: &str| screen.contains("/redo returns") && screen.marks("clean up");
     terminal.wait_until("the prompt to be back in the input line", is_back).unwrap();
     assert_eq!(stage.read("src/a.txt"), "keep me\n");
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert_eq!(leave(terminal), 0);
 }

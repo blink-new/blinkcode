@@ -3,25 +3,25 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"takeover\", 80, 24)"
 ---
 
+      B   Blink Code   ~/code/orders   on main
 
 
-  ▍ Claude Code stopped here 6 minutes ago, at its usage limit
+      ?   Claude Code stopped here 6 minutes ago, at its usage limit
 
-    “Make refunds idempotent, so that a webhook sent twice never pays a
-    customer twice. Keep the old endpoint working.”
+          “Make refunds idempotent, so that a webhook sent twice never pays
+          a customer twice. Keep the old endpoint working.”
 
-    Done     4 of 7 steps, 5 files changed
-    Failing  webhook retry test: expected 1 refund, got 2
-    Reads    142k tokens, about $0.04, to core.blink.new only after your yes
+          Done        4 of 7 steps, 5 files changed
+          Failing     webhook retry test: expected 1 refund, got 2
+          Reads       142k tokens, about $0.04, to core.blink.new only after
+                      your yes
 
-  › 1  Go on with deepseek-v4.1-flash                                  enter
-    2  See what would be sent                                              v
-    3  Start fresh                                                       esc
+      1   Go on with deepseek-v4.1-flash
+      2   See what would be sent
+      3   Start fresh
 
 
+      ›    Or ask for something else       @ files    / commands    ? help
 
-  ──────────────────────────────────────────────────────────────────────────
 
-  › Or ask for something else
-
-    Asks first   deepseek-v4.1-flash high                     $0.00 of $2.00
+          deepseek-v4.1-flash  high    ▸▸ Ask first on            0% context

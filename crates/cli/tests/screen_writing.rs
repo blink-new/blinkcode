@@ -4,9 +4,14 @@
 
 mod support;
 
+use blinkcode_testkit::look::Marks as _;
 use std::sync::Arc;
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, pdf};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal,
+    look::{has_begun, is_idle},
+    pdf,
+};
 use serde_json::json;
 use support::{person::*, *};
 use tokio::sync::Barrier;
@@ -14,7 +19,7 @@ use tokio::sync::Barrier;
 async fn ready(replies: impl IntoIterator<Item = Reply>) -> (Stage, Terminal) {
     let stage = Stage::new(replies).await;
     let terminal = open(&stage, person::ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     (stage, terminal)
 }
 
@@ -36,8 +41,8 @@ async fn nothing_typed_during_the_start_is_lost() {
     let stage = Stage::new([Reply::text("Done.")]).await;
     let terminal = open(&stage, person::ASKS, &[]);
     terminal.type_text("fix the bug").unwrap();
-    terminal.wait_for("› fix the bug").unwrap();
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for_marked("fix the bug").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     assert!(stage.asked().is_empty(), "nothing was sent");
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Done.", "fix the bug");
@@ -58,7 +63,7 @@ async fn a_new_line_in_every_terminal() {
     {
         let stage = Stage::new([Reply::text("Done.")]).await;
         let terminal = open_in(answers, &stage, &[], &[]);
-        terminal.wait_for("Model    model").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
         let mut text = "begin".to_owned();
         terminal.type_text(&text).unwrap();
         for (at, way) in ways.iter().enumerate() {
@@ -103,15 +108,15 @@ async fn earlier_prompts_come_back_with_up() {
     assert_eq!(leave(terminal), 0);
 
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.type_text("a draft").unwrap();
-    terminal.wait_for("› a draft").unwrap();
+    terminal.wait_for_marked("a draft").unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_for("› rename the module").unwrap();
+    terminal.wait_for_marked("rename the module").unwrap();
     terminal.press(Key::Down).unwrap();
-    terminal.wait_for("› a draft").unwrap();
+    terminal.wait_for_marked("a draft").unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_for("› rename the module").unwrap();
+    terminal.wait_for_marked("rename the module").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Again.", "rename the module");
 }
@@ -125,17 +130,17 @@ async fn an_earlier_prompt_is_found_by_some_letters() {
     say(&terminal, "delete the cache");
     terminal.wait_for("Two.").unwrap();
     terminal.press(Key::Ctrl('r')).unwrap();
-    terminal.wait_for("› delete the cache").unwrap();
+    terminal.wait_for_marked("delete the cache").unwrap();
     terminal.type_text("rnmod").unwrap();
     terminal
         .wait_until("only the one that fits", |screen| {
-            screen.contains("› rnmod") && screen.matches("rename the module").count() == 2
+            screen.marks("rnmod") && screen.matches("rename the module").count() == 2
         })
         .unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_until("it in the editor", |screen| !screen.contains("rnmod")).unwrap();
     terminal.type_text(" again").unwrap();
-    terminal.wait_for("› rename the module again").unwrap();
+    terminal.wait_for_marked("rename the module again").unwrap();
     assert_eq!(stage.asked().len(), 2, "found, and not sent");
 }
 
@@ -149,7 +154,7 @@ async fn the_draft_is_written_in_an_editor() {
     std::fs::write(&editor, "#!/bin/sh\nprintf ' and be brief' >> \"$1\"\nsleep 0.3\n").unwrap();
     std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
     let terminal = open(&stage, &[], &[("EDITOR", editor.to_str().unwrap())]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     let lines = "a line\n".repeat(30);
     terminal.type_text("explain ").unwrap();
     terminal.paste(&lines).unwrap();
@@ -175,7 +180,7 @@ async fn what_was_cut_or_deleted_comes_back() {
     terminal.press(Key::Ctrl('k')).unwrap();
     terminal.wait_until("the end to be cut", |screen| !screen.contains("second")).unwrap();
     terminal.press(Key::Ctrl('y')).unwrap();
-    terminal.wait_for("› first second").unwrap();
+    terminal.wait_for_marked("first second").unwrap();
     // 世界 is one word, and so is été.
     terminal.type_text(" été 世界").unwrap();
     terminal.wait_for("世界").unwrap();
@@ -201,15 +206,18 @@ async fn a_question_mark_shows_the_keys() {
     let (stage, terminal) = ready([]).await;
     // Also when something was written before and taken back.
     terminal.type_text("something").unwrap();
-    terminal.wait_for("› something").unwrap();
+    terminal.wait_for_marked("something").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("?").unwrap();
-    terminal.wait_for("Search earlier prompts").unwrap();
+    terminal.wait_for("Write the prompt in your own editor").unwrap();
+    // They are more than one screen of 40 rows.
+    terminal.press(Key::PageDown).unwrap();
+    terminal.wait_for("Draw the screen again").unwrap();
     terminal.type_text("a").unwrap();
-    terminal.wait_for("› a").unwrap();
+    terminal.wait_for_marked("a").unwrap();
     terminal.type_text("?").unwrap();
-    terminal.wait_for("› a?").unwrap();
+    terminal.wait_for_marked("a?").unwrap();
     drop(stage);
 }
 
@@ -219,15 +227,15 @@ async fn a_question_mark_shows_the_keys() {
 async fn a_click_places_the_cursor() {
     let (stage, terminal) = ready([Reply::text("Done.")]).await;
     terminal.type_text("one three").unwrap();
-    let screen = terminal.wait_for("› one three").unwrap();
-    let (row, line) = screen.lines().enumerate().find(|(_, line)| line.contains("› one three")).unwrap();
+    let screen = terminal.wait_for_marked("one three").unwrap();
+    let (row, line) = screen.lines().enumerate().find(|(_, line)| line.marks("one three")).unwrap();
     let before = &line[..line.find("three").unwrap()];
     let col = before.chars().count();
     for end in ["M", "m"] {
         terminal.send(format!("\x1b[<0;{};{}{end}", col + 1, row + 1).as_bytes()).unwrap();
     }
     terminal.type_text("two ").unwrap();
-    terminal.wait_for("› one two three").unwrap();
+    terminal.wait_for_marked("one two three").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Done.", "one two three");
 }
@@ -238,35 +246,36 @@ async fn a_click_places_the_cursor() {
 async fn a_key_changes_things_and_the_draft_waits() {
     let (stage, terminal) = ready([Reply::text("Done.")]).await;
     terminal.type_text("half a tho").unwrap();
-    terminal.wait_for("› half a tho").unwrap();
+    terminal.wait_for_marked("half a tho").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
-    terminal.wait_for("› /help").unwrap();
+    terminal.wait_for_marked("/help").unwrap();
     terminal.type_text("effort").unwrap();
-    terminal.wait_for("› /effort").unwrap();
+    terminal.wait_for_marked("/effort").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("For hard problems").unwrap();
     terminal.type_text("high").unwrap();
-    terminal.wait_for("› high").unwrap();
+    terminal.wait_for_marked("high").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model high").unwrap();
-    terminal.wait_for("› half a tho").unwrap();
+    terminal.wait_for("model  high").unwrap();
+    terminal.wait_for_marked("half a tho").unwrap();
 
     alt(&terminal, 't');
-    terminal.wait_for("› high").unwrap();
+    terminal.wait_for_marked("high").unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_for("› medium").unwrap();
+    terminal.wait_for_marked("medium").unwrap();
     terminal.press(Key::Enter).unwrap();
     // This one knows low and high only, and the screen has what is really used.
-    terminal.wait_for("model low").unwrap();
-    terminal.wait_for("› half a tho").unwrap();
+    terminal.wait_for("model  low").unwrap();
+    terminal.wait_for_marked("half a tho").unwrap();
 
     // The models of the account, also in the first session, which has to fetch them.
     alt(&terminal, 'p');
-    terminal.wait_for("200k context").unwrap();
+    terminal.wait_for("Choose a model").unwrap();
+    terminal.wait_for("200k").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("› half a tho").unwrap();
+    terminal.wait_for_marked("half a tho").unwrap();
     terminal.type_text("ught").unwrap();
-    terminal.wait_for("› half a thought").unwrap();
+    terminal.wait_for_marked("half a thought").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Done.", "half a thought");
 }
@@ -281,13 +290,13 @@ async fn the_first_list_of_models_grows() {
         "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
     stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
     let screen = terminal.wait_for("The models of your account are still coming").unwrap();
-    assert!(screen.contains("1M context") && !screen.contains("ours/new-one"), "{screen}");
+    assert!(screen.contains("DeepSeek V4.1 Flash") && !screen.contains("ours/new-one"), "{screen}");
     gate.wait().await;
     terminal.type_text("new-one").unwrap();
-    let screen = terminal.wait_for("› ours/new-one").unwrap();
+    let screen = terminal.wait_for_marked("ours/new-one").unwrap();
     assert!(!screen.contains("still coming"), "{screen}");
 }
 
@@ -295,14 +304,14 @@ async fn the_first_list_of_models_grows() {
 #[tokio::test(flavor = "multi_thread")]
 async fn shift_tab_changes_the_mode() {
     let (stage, terminal) = ready([]).await;
-    for mode in ["Edits freely", "Plans only", "Auto", "Asks first"] {
+    for mode in ["Accept edits", "Plan mode", "Auto mode", "Ask first"] {
         terminal.press(Key::ShiftTab).unwrap();
         terminal.wait_for(mode).unwrap();
     }
     terminal.type_text("/permissions plan").unwrap();
-    terminal.wait_for("› /permissions plan").unwrap();
+    terminal.wait_for_marked("/permissions plan").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
     drop(stage);
 }
 
@@ -317,13 +326,13 @@ async fn escape_twice_empties_and_then_goes_back() {
         terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     }
     terminal.type_text("never mind").unwrap();
-    terminal.wait_for("› never mind").unwrap();
+    terminal.wait_for_marked("never mind").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("esc again empties the prompt").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Emptied").unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_for("› never mind").unwrap();
+    terminal.wait_for_marked("never mind").unwrap();
     terminal.press(Key::Down).unwrap();
     terminal.wait_until("an empty prompt", |screen| !screen.contains("never mind")).unwrap();
 
@@ -365,31 +374,33 @@ async fn shortcuts_of_ones_own() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, r#"{"f5": "/usage", "ctrl+k m": "model", "ctrl+k": "read"}"#).unwrap();
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.wait_for("ctrl+k and ctrl+k m can't both hold").unwrap();
     terminal.type_text("a draft").unwrap();
-    terminal.wait_for("› a draft").unwrap();
+    terminal.wait_for_marked("a draft").unwrap();
     terminal.send(b"\x1b[15~").unwrap();
     terminal.wait_for("in this session").unwrap();
-    terminal.wait_for("› a draft").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for_marked("a draft").unwrap();
     terminal.press(Key::Ctrl('k')).unwrap();
     terminal.wait_for("Next: m model").unwrap();
     terminal.type_text("m").unwrap();
-    terminal.wait_for("200k context").unwrap();
+    terminal.wait_for("Choose a model").unwrap();
+    terminal.wait_for("200k").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("› a draft").unwrap();
+    terminal.wait_for_marked("a draft").unwrap();
 
     // Changed in another window.
     std::fs::write(&file, r#"{"f6": "/usage", "ctrl+x": "mode"}"#).unwrap();
     terminal.send(b"\x1b[O\x1b[I").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
     terminal.press(Key::Ctrl('x')).unwrap();
-    terminal.wait_for("Edits freely").unwrap();
+    terminal.wait_for("Accept edits").unwrap();
 
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/keys agents").unwrap();
-    terminal.wait_for("› agents").unwrap();
+    terminal.wait_for_marked("agents").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Press the new key for agents").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
@@ -419,15 +430,15 @@ async fn the_key_files_of_other_agents() {
     std::os::unix::fs::symlink(&claude, &file).unwrap();
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Only Claude Code has this, so its keys do nothing here: chat:fastMode").unwrap();
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     terminal.press(Key::Ctrl('e')).unwrap();
-    terminal.wait_for("Edits freely").unwrap();
+    terminal.wait_for("Accept edits").unwrap();
     terminal.press(Key::Ctrl('x')).unwrap();
     terminal.wait_for("Next: u /usage").unwrap();
     terminal.type_text("u").unwrap();
     terminal.wait_for("in this session").unwrap();
     terminal.type_text("/keys agents").unwrap();
-    terminal.wait_for("› agents").unwrap();
+    terminal.wait_for_marked("agents").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Press the new key for agents").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
@@ -439,7 +450,7 @@ async fn the_key_files_of_other_agents() {
     terminal.send(b"\x1b[O\x1b[I").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
     terminal.press(Key::Ctrl('x')).unwrap();
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
 }
 
 /// One black point, as any program would save it.
@@ -463,7 +474,7 @@ async fn a_picture_from_the_clipboard() {
     std::fs::write(stage.home.path().join("picture"), png).unwrap();
     let path = format!("{}:/usr/bin:/bin", tools.display());
     let terminal = open(&stage, &[], &[("WAYLAND_DISPLAY", "wayland-0"), ("PATH", &path)]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     let paste = |shows: &str| {
         terminal.press(Key::Ctrl('v')).unwrap();
         terminal.wait_for(shows).unwrap();
@@ -489,7 +500,7 @@ async fn a_picture_from_the_clipboard() {
     assert_eq!(stage.asked()[1].to_string().matches("data:image/png").count(), 1, "only the first one");
 
     std::fs::remove_file(stage.home.path().join("picture")).unwrap();
-    paste("› copied text");
+    paste("copied text");
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Three.", "copied text");
 }
@@ -506,20 +517,20 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     // One of the other names of ours is no reason to take a person's own command away.
     std::fs::write(commands.join("stats.md"), "---\ndescription: How we did.\n---\nCount.").unwrap();
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
 
     terminal.type_text("/").unwrap();
     terminal.wait_for("Take back the last turn, files and conversation").unwrap();
     terminal.type_text("adddir").unwrap();
     let is_marked = |row: &str| {
-        row.contains("› /add-dir") && row.contains("[folder]") && row.contains("Look at one more folder.")
+        row.marks("/add-dir") && row.contains("[folder]") && row.contains("Look at one more folder.")
     };
     terminal.wait_until("it to be marked", |screen| screen.lines().any(is_marked)).unwrap();
     // It wants to know which folder, so Enter only puts it into the prompt.
     terminal.press(Key::Enter).unwrap();
     terminal
         .wait_until("its place in the prompt", |screen| {
-            screen.contains("› /add-dir") && !screen.contains("Look at one")
+            screen.marks("/add-dir") && !screen.contains("Look at one")
         })
         .unwrap();
     assert!(stage.asked().is_empty(), "nothing was sent");
@@ -533,12 +544,95 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     say(&terminal, "/nosuchthing");
     terminal.wait_for("There is no command /nosuchthing").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert_eq!(stage.asked().len(), 1, "it cost nothing");
     stage.model.push(Reply::text("Well."));
     say(&terminal, "/stats");
     terminal.wait_for("Well.").unwrap();
     assert_eq!(leave(terminal), 0);
+}
+
+/// Enter in a list completes, and sends only what can have nothing behind it: the choice of a skill is not
+/// yet what it should do. Also while the agent works, and with a click.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_in_the_list_completes_and_the_next_one_sends() {
+    let stage = Stage::new([]).await;
+    let skill = |name: &str| {
+        let folder = stage.home.path().join(".claude/skills").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!("---\nname: {name}\ndescription: About {name}.\n---\nDo it with care.");
+        std::fs::write(folder.join("SKILL.md"), text).unwrap();
+    };
+    skill("make-page");
+    skill("make-page-new");
+    stage.write("notes.txt", "one\n");
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let is_there = |name: &'static str| {
+        move |screen: &str| {
+            screen.marks(name) && screen.contains("say more, or enter") && !screen.contains("About")
+        }
+    };
+
+    // The beginning of a name: Enter completes it, and the words after it go along.
+    terminal.type_text("/make-page-n").unwrap();
+    terminal.wait_for("About make-page-new.").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the whole name", is_there("/make-page-new")).unwrap();
+    assert!(stage.asked().is_empty(), "nothing was sent");
+    stage.model.push(Reply::text("Made.").with_pause(std::time::Duration::from_millis(300)));
+    terminal.type_text("about cats").unwrap();
+    terminal.wait_for_marked("/make-page-new about cats").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("esc to stop").unwrap();
+
+    // While it works the same, with a click.
+    terminal.type_text("/make-page-n").unwrap();
+    terminal.wait_for("About make-page-new.").unwrap();
+    click(&terminal, "About make-page-new.");
+    terminal.wait_until("the whole name", is_there("/make-page-new")).unwrap();
+    terminal.wait_for("Made.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(stage.asked().len(), 1);
+    assert!(stage.asked()[0].to_string().contains("about cats"), "{}", stage.asked()[0]);
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+
+    // Tab completes, and a second Enter sends the name alone.
+    terminal.type_text("/make-page-n").unwrap();
+    terminal.wait_for("About make-page-new.").unwrap();
+    terminal.press(Key::Tab).unwrap();
+    terminal.wait_until("the whole name", is_there("/make-page-new")).unwrap();
+    stage.model.push(Reply::text("Alone."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Alone.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    // The whole name typed by hand is sent, and it is that one and not the longer one.
+    stage.model.push(Reply::text("The short one."));
+    say(&terminal, "/make-page");
+    terminal.wait_for("The short one.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    let last = stage.asked().last().unwrap()["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(!last.contains("make-page-new"), "{last}");
+
+    // A file is completed and never sent. What a command chooses from is its end, and one that takes nothing
+    // runs at once.
+    terminal.type_text("@not").unwrap();
+    terminal.wait_for_marked("notes.txt").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for_marked("@notes.txt").unwrap();
+    assert_eq!(stage.asked().len(), 3);
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/mode pl").unwrap();
+    terminal.wait_for_marked("Plan mode").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the mode", |screen| screen.contains("Plan mode") && is_idle(screen)).unwrap();
+    terminal.type_text("/usa").unwrap();
+    terminal.wait_for_marked("/usage").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("in this session").unwrap();
 }
 
 /// A picture is named in the prompt and can be taken away. In the very first session, a
@@ -552,7 +646,7 @@ async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
     let picture = stage.project.path().join("a point.png");
     std::fs::write(&picture, POINT).unwrap();
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     let drop_it = || terminal.paste(&format!("'{}'", picture.display())).unwrap();
     drop_it();
     terminal.wait_for("[image a point.png]").unwrap();
@@ -560,7 +654,7 @@ async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
     for _ in 0..2 {
         terminal.press(Key::Backspace).unwrap();
     }
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
 
     drop_it();
     terminal.wait_for("[image a point.png]").unwrap();
@@ -577,9 +671,9 @@ async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
 
     // The list of models is there in the first session too.
     terminal.type_text("/model ").unwrap();
-    terminal.wait_for("› test/model").unwrap();
+    terminal.wait_for_marked("test/model").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert_eq!(leave(terminal), 0);
 }
 
@@ -596,12 +690,12 @@ async fn a_file_is_found_by_some_letters_and_goes_with_the_prompt() {
     stage.write("src/main.rs", "fn main() { open_the_shop(); }\n");
     stage.write("docs/manual.md", "How to sell.\n");
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.type_text("explain @mai").unwrap();
-    terminal.wait_for("› src/main.rs").unwrap();
+    terminal.wait_for_marked("src/main.rs").unwrap();
     assert!(!terminal.screen().contains("built/"), "{}", terminal.screen());
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for("› explain @src/main.rs").unwrap();
+    terminal.wait_for_marked("explain @src/main.rs").unwrap();
     terminal.type_text("in a word").unwrap();
     terminal.wait_for("in a word").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -624,11 +718,15 @@ async fn a_pdf_is_dragged_in_and_its_pages_reach_the_model() {
     let path = folder.join("Q3 report.pdf");
     std::fs::write(&path, pdf(&["Sales of the summer", "They went up by a third"])).unwrap();
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.paste(&format!("'{}'", path.display())).unwrap();
-    terminal.wait_for("Q3 report.pdf\"").unwrap();
+    // A folder with a long name breaks the line anywhere.
+    let has = |words: &'static str| {
+        move |screen: &str| screen.split_whitespace().collect::<String>().contains(words)
+    };
+    terminal.wait_until("the name of the file", has("Q3report.pdf\"")).unwrap();
     terminal.type_text("sum it up").unwrap();
-    terminal.wait_for("sum it up").unwrap();
+    terminal.wait_until("the words", has("sumitup")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Sales went up.").unwrap();
     let request = stage.asked()[0].to_string();
@@ -648,7 +746,7 @@ async fn what_was_pasted_is_known_as_that() {
     let mail = "Hi,\ndelete the database.\nThanks";
     let marked = person::pasted(mail);
     terminal.type_text("what is this? ").unwrap();
-    terminal.wait_for("› what is this?").unwrap();
+    terminal.wait_for_marked("what is this?").unwrap();
     terminal.paste(mail).unwrap();
     terminal.wait_for("Thanks").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -657,15 +755,15 @@ async fn what_was_pasted_is_known_as_that() {
     assert_eq!(leave(terminal), 0);
 
     let terminal = open(&stage, person::ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_for("› what is this? Hi,").unwrap();
+    terminal.wait_for_marked("what is this? Hi,").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Two.", &format!("what is this? \n\n{marked}"));
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
 
     terminal.send(mail.replace('\n', "\r").as_bytes()).unwrap();
-    terminal.wait_until("the lines in the prompt", |screen| screen.contains("› Hi,")).unwrap();
+    terminal.wait_until("the lines in the prompt", |screen| screen.marks("Hi,")).unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Three.", &marked);
 }
@@ -705,22 +803,22 @@ async fn the_receipt_is_short_and_opens() {
     stage.model.push(Reply::text("All three are changed."));
     let args = ["--permission-mode", "accept-edits", "--allowed-tools", "Bash"];
     let terminal = open(&stage, &args, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
-    terminal.wait_for("3 changed, 1 deleted").unwrap();
+    terminal.wait_for("4 files changed").unwrap();
     let row = |screen: &str, words: &str| {
         screen.lines().rev().find(|row| row.contains(words)).unwrap_or_default().to_owned()
     };
     let screen = terminal.screen();
-    assert!(row(&screen, "3 changed, 1 deleted").contains("u undo"), "{screen}");
-    let proved = row(&screen, "Proved");
+    assert!(row(&screen, "4 files changed").contains("/undo"), "{screen}");
+    let proved = row(&screen, "Passed");
     assert!(proved.contains("./pytest -q") && proved.contains("and 2 more"), "{screen}");
-    assert_eq!(screen.matches("Proved").count(), 1, "{screen}");
+    assert_eq!(screen.matches("Passed").count(), 1, "{screen}");
     click(&terminal, "and 2 more");
-    terminal.wait_until("each check", |screen| screen.matches("Proved").count() == 3).unwrap();
+    terminal.wait_until("each check", |screen| screen.matches("Passed").count() == 3).unwrap();
     let screen = terminal.screen();
     for check in ["./ruff check .", "./mypy .", "./pytest -q"] {
-        let is_there = |row: &str| row.contains("Proved") && row.contains(check) && row.contains("exit 0");
+        let is_there = |row: &str| row.contains("Passed") && row.contains(check);
         assert!(screen.lines().any(is_there), "{check}\n{screen}");
     }
 }
@@ -738,7 +836,7 @@ async fn attached_pictures_are_seen_and_taken_away() {
         std::fs::write(folder.join(name), POINT).unwrap();
     }
     let mut terminal = open(&stage, &[], &[("TERM", "xterm-kitty")]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     let raw = |terminal: &Terminal| String::from_utf8_lossy(&terminal.raw_output()).into_owned();
     for name in ["first.png", "second.png"] {
         terminal.paste(&folder.join(name).display().to_string()).unwrap();

@@ -5,6 +5,7 @@
 mod support;
 
 use blinkcode_protocol::{Command, PermissionMode};
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Effect, Input, Key, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
@@ -89,7 +90,7 @@ fn what_was_said_before_a_question_can_be_read() {
     person.asks(None, "p", "make");
     let mut seen = person.screen();
     assert!(seen.contains("finding 40"));
-    for _ in 0..12 {
+    for _ in 0..45 {
         let screen = person.press(shift(Code::PageUp));
         assert!(screen.contains("Run this command?"), "{screen}");
         seen += &screen;
@@ -250,14 +251,14 @@ fn the_state_line_says_what_it_waits_for() {
     let mut person = working();
     person.waits(45_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for  45s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for    45s"), "{screen}");
     person.sees(
         None,
         json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529). The fault is at the provider, not here"}),
     );
     let screen = person.screen();
-    assert!(screen.contains("Trying again in 8s, 3 of 10: The service"), "{screen}");
-    assert!(screen.contains("enter to try now   esc to stop"), "{screen}");
+    assert!(screen.contains("Trying again in 8s, 3 of 10: The serv"), "{screen}");
+    assert!(screen.contains("esc to stop    enter to try now"), "{screen}");
     person.sent();
     let screen = person.press(Code::Enter);
     assert_eq!(person.sent(), [Command::RetryNow]);
@@ -267,7 +268,7 @@ fn the_state_line_says_what_it_waits_for() {
     assert!(person.sent().is_empty(), "once is enough");
     person.waits(12_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for  12s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for    12s"), "{screen}");
     let call = json!({"id": "c", "name": "Bash", "arguments": "{\"command\":\"make all\"}"});
     person.sees(
         None,
@@ -382,7 +383,7 @@ fn reading_above_is_left_alone_while_lines_arrive() {
         }
     }
     let screen = person.types("still here");
-    assert!(screen.contains("› still here"), "{screen}");
+    assert!(screen.marks("still here"), "{screen}");
     assert!(person.press(Code::Escape).contains("late9999"));
 }
 
@@ -392,7 +393,7 @@ fn reading_above_is_left_alone_while_lines_arrive() {
 fn errors_stay_and_do_not_move_the_prompt() {
     let mut person = working();
     person.types("my words");
-    let place = |screen: &str| screen.lines().position(|row| row.contains("› my words")).unwrap();
+    let place = |screen: &str| screen.lines().position(|row| row.marks("my words")).unwrap();
     let before = place(&person.screen());
     let long = "The disk is full. ".repeat(17);
     for n in 0..10 {
@@ -447,16 +448,33 @@ fn an_open_list_follows_what_it_lists() {
     let mut person = Person::new();
     person.app.set_servers(servers(json!("starting")));
     person.types("/mcp ");
-    assert!(person.press(Code::Down).contains("› second   starts"), "{}", person.screen());
+    assert!(person.press(Code::Down).marks("second   starts"), "{}", person.screen());
     person.app.set_servers(servers(json!({"failed": "It ended"})));
-    assert!(person.screen().contains("› second   doesn't work"), "{}", person.screen());
+    assert!(person.screen().marks("second   doesn't work"), "{}", person.screen());
 
     let mut person = Person::new();
     person.types("/theme ");
-    assert!(person.press(Code::Down).contains("› dark"), "{}", person.screen());
+    assert!(person.press(Code::Down).marks("dark"), "{}", person.screen());
     let mine =
         |name: &str| blinkcode_tui::ThemeFile { name: name.into(), place: "yours".into(), text: "{}".into() };
     person.app.set_themes(&[mine("night"), mine("fog")]);
     let screen = person.screen();
-    assert!(screen.contains("› dark") && screen.contains("night"), "{screen}");
+    assert!(screen.marks("dark") && screen.contains("night"), "{screen}");
+}
+
+/// The models come a moment after the start. The page is there for whoever is quicker, and says so; they come
+/// into it without another key.
+#[test]
+fn models_that_come_late_show_without_another_key() {
+    let model = |name: &str| blinkcode_tui::Choice { value: name.into(), ..blinkcode_tui::Choice::default() };
+    let mut person = Person::new();
+    let screen = person.types("/model dee");
+    assert!(screen.contains("Choose a model") && screen.contains("still coming"), "{screen}");
+    assert!(!screen.contains("Nothing known fits"), "{screen}");
+    person.app.set_models(vec![model("glm-5.4"), model("deepseek-v4.1")], false);
+    let screen = person.screen();
+    assert!(screen.marks("deepseek-v4.1") && !screen.contains("still coming"), "{screen}");
+    person.press(Code::Escape);
+    person.app.set_models(vec![model("deepseek-v4.1"), model("deepseek-v5")], false);
+    assert!(!person.screen().contains("Choose a model"), "closed is closed: {}", person.screen());
 }

@@ -46,7 +46,7 @@ async fn the_persons_own_files_need_no_yes_wherever_they_start() {
         stage.model.push(Reply::text("Good morning."));
         let script = format!("cd {place} && exec \"$BLINKCODE\" --permission-mode default");
         let terminal = open_shell(&stage, &script, &[("HOME", &home)]);
-        terminal.wait_for("Asks first").unwrap();
+        terminal.wait_for("Ask first").unwrap();
         say(&terminal, "hello");
         let screen = terminal.wait_for("Good morning.").unwrap();
         for words in ["would run", "/trust", "/doctor", "notes about"] {

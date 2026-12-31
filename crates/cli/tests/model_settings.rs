@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{FakeModel, RecordedRequest, Reply};
+use blinkcode_testkit::{FakeModel, RecordedRequest, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -88,11 +88,11 @@ async fn short_names_reach_the_newest_tested_model() {
         assert_eq!(ended.lines()[0]["model"], full);
     }
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     for (short, full) in full {
         say(&terminal, &format!("/model {short}"));
         let shown = full.split('/').next_back().unwrap();
-        wait_for_bottom(&terminal, shown);
+        wait_for_model(&terminal, shown);
         say(&terminal, "/status");
         terminal.wait_for(full).unwrap();
     }
@@ -109,15 +109,15 @@ async fn the_screen_has_the_effort_that_is_really_used() {
     let stage = Stage::new([Reply::text("The first."), Reply::text("The second.")]).await;
     settings(&stage, &json!({"models": {"zai/glm-5.4": {"effort": "max"}}}));
     let terminal = open(&stage, &["--model", "zai/glm-5.4"], &[]);
-    terminal.wait_for("glm-5.4 max").unwrap();
+    terminal.wait_for("glm-5.4  max").unwrap();
     say(&terminal, "/effort medium");
-    terminal.wait_for("glm-5.4 low").unwrap();
+    terminal.wait_for("glm-5.4  low").unwrap();
     say(&terminal, "one");
     terminal.wait_for("The first.").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     // Its maker says that medium means high there.
     say(&terminal, "/model deepseek");
-    terminal.wait_for("deepseek-v4.1-flash-1214 high").unwrap();
+    terminal.wait_for("deepseek-v4.1-flash-1214  high").unwrap();
     say(&terminal, "two");
     terminal.wait_for("The second.").unwrap();
     let efforts: Vec<Value> =
@@ -195,11 +195,11 @@ async fn a_model_without_a_price_is_not_free() {
     assert_eq!((&result["total_cost_usd"], &result["cost_is_complete"]), (&Value::Null, &json!(false)));
 
     let terminal = open(&stage, &["--model", OTHER], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
-    terminal.wait_for("no price").unwrap();
-    assert!(!terminal.screen().contains("$0"), "{}", terminal.screen());
+    let screen = terminal.screen();
+    assert!(!screen.contains('$') && !screen.contains("no price"), "it says so when somebody asks: {screen}");
     say(&terminal, "/usage");
     terminal.wait_for("no price in this session").unwrap();
     assert!(!terminal.screen().contains("$0"), "{}", terminal.screen());
@@ -291,7 +291,7 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
     assert!(!ended.stdout.contains("glm-5.4-fp8"), "{}", ended.stdout);
 
     let terminal = open(&stage, &["--model", "zai:ours"], &[("ZAI_API_KEY", "sk-of-my-own")]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
     let screen = terminal.screen();
@@ -305,9 +305,9 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
 async fn a_model_of_another_provider_needs_another_session() {
     let stage = Stage::new([Reply::text("Hi there.")]).await;
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "/model openai:gpt-6-luna");
-    terminal.wait_for("This session is with blink. For openai, start another one").unwrap();
+    wait_for_words(&terminal, "This session is with blink. For openai, start another");
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
     assert_eq!(asked(&stage)[0].body["model"], MODEL);

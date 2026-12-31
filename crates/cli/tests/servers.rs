@@ -351,7 +351,10 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
-    use blinkcode_testkit::{Key, Reply, Terminal};
+    use blinkcode_testkit::{
+        Key, Reply, Terminal,
+        look::{has_begun, is_chosen},
+    };
     use support::person::{ASKS, leave, open, say};
 
     let replies = ["With it.", "Without it.", "Still without."].map(Reply::text);
@@ -363,18 +366,18 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     let look = |terminal: &Terminal| {
         say(terminal, "/mcp team");
         // The key stands on the row once it counts.
-        let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        let is_ready = |screen: &str| is_chosen(screen, "1 ");
         terminal.wait_until("the view to take keys", is_ready).unwrap();
     };
     let knows = |request: usize| stage.asked()[request].to_string().contains("mcp__team__echo");
 
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.wait_for("this project would run").unwrap();
     look(&terminal);
     let screen = terminal.screen();
     assert!(screen.contains("waits for your yes") && screen.contains("test -e ready"), "{screen}");
-    assert!(screen.contains("› 1  Leave it off"), "a careless Enter starts nothing\n{screen}");
+    assert!(is_chosen(&screen, "1 Leave it off"), "a careless Enter starts nothing\n{screen}");
     terminal.type_text("2").unwrap();
     terminal.wait_for("team is trusted from now on").unwrap();
 
@@ -386,7 +389,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     look(&terminal);
     terminal.wait_until("why it doesn't work", fails).unwrap();
     stage.write("ready", "");
-    assert!(terminal.screen().contains("› 1  Start it again"), "{}", terminal.screen());
+    assert!(is_chosen(&terminal.screen(), "1 Start it again"), "{}", terminal.screen());
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("team was started again").unwrap();
     say(&terminal, "go");
@@ -404,10 +407,10 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     assert_eq!(leave(terminal), 0);
 
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "and now?");
     terminal.wait_for("Still without.").unwrap();
     assert!(!knows(2), "{}", stage.asked()[2]);
     look(&terminal);
-    assert!(terminal.screen().contains("› 1  Switch it on from now on"), "{}", terminal.screen());
+    assert!(is_chosen(&terminal.screen(), "1   Switch it on from now on"), "{}", terminal.screen());
 }

@@ -5,7 +5,8 @@
 
 mod support;
 
-use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
+use blinkcode_testkit::look::is_idle;
+use blinkcode_testkit::{Answers, FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -97,7 +98,7 @@ async fn gateway(models: &[&str]) -> FakeModel {
 
 /// The first prompt after the first screen is answered. That is what each way has to lead to.
 fn first_answer(terminal: &Terminal, service: &FakeModel) {
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     service.push(Reply::text("Hello."));
     say(terminal, "hi");
     terminal.wait_for("Hello.").unwrap();
@@ -114,7 +115,10 @@ async fn without_a_sign_in_a_key_from_a_variable_answers() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
     terminal.wait_for("OPENROUTER_API_KEY is set").unwrap();
     let screen = terminal.screen();
-    assert!(screen.contains("Sign in with Blink") && screen.contains("A model on this computer"), "{screen}");
+    assert!(
+        screen.contains("Sign in with Blink") && screen.contains("Run a model on this computer"),
+        "{screen}"
+    );
     terminal.type_text("2").unwrap();
     first_answer(&terminal, &other);
     assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
@@ -132,7 +136,7 @@ async fn without_a_sign_in_a_pasted_key_answers() {
     let (stage, other) = (Stage::new([]).await, gateway(&["deepseek/deepseek-v4.1-flash", "tiny"]).await);
     settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
-    terminal.wait_for("Where should the models come from?").unwrap();
+    terminal.wait_for("How do you want to connect?").unwrap();
     terminal.paste("sk-or-v1-pasted").unwrap();
     first_answer(&terminal, &other);
     assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-pasted");
@@ -153,7 +157,7 @@ async fn enter_after_a_key_sends_it_to_nobody() {
         let (stage, other) = (Stage::new([]).await, gateway(&["gpt-6.2-sol", "tiny"]).await);
         settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", other.url())}}}));
         let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
-        terminal.wait_for("Where should the models come from?").unwrap();
+        terminal.wait_for("How do you want to connect?").unwrap();
         if has_marks {
             terminal.paste(key).unwrap();
         } else {
@@ -163,17 +167,17 @@ async fn enter_after_a_key_sends_it_to_nobody() {
             terminal.press(Key::Enter).unwrap();
         }
         let screen = terminal.wait_for("Whose key is this?").unwrap();
-        assert!(!screen.contains('›') && !screen.contains("enter takes"), "nothing is marked: {screen}");
+        assert!(screen.contains("↑↓ choose") && !screen.contains("enter"), "nothing is marked: {screen}");
         terminal.press(Key::Enter).unwrap();
         terminal.press(Key::Enter).unwrap();
         // The next key is read after those two, and the page is still there.
         terminal.press(Key::Down).unwrap();
-        let screen = terminal.wait_for("enter takes the marked one").unwrap();
-        assert!(screen.contains("Whose key is this?") && screen.contains("› 1"), "{screen}");
+        let screen = terminal.wait_for("enter choose").unwrap();
+        assert!(screen.contains("Whose key is this?"), "{screen}");
         assert_eq!(other.requests().len(), 0, "nobody has got it");
         // Now somebody has chosen.
         terminal.press(Key::Enter).unwrap();
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         let got = other.requests()[0].header("authorization").unwrap_or_default().to_owned();
         assert_eq!(got, format!("Bearer {key}"));
         assert_eq!(leave(terminal), 0);
@@ -186,12 +190,12 @@ async fn a_typed_key_is_counted_and_never_shown() {
     let stage = Stage::new([]).await;
     take_all(&stage);
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL]);
-    terminal.wait_for("Where should the models come from?").unwrap();
+    terminal.wait_for("How do you want to connect?").unwrap();
     // It begins with a number, and that chooses nothing.
     terminal.type_text("2blnk").unwrap();
     terminal.wait_for("5 characters, not shown").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("esc leaves").unwrap();
+    terminal.wait_for("esc quit").unwrap();
     terminal.type_text(NEW).unwrap();
     terminal.wait_for(&format!("{} characters, not shown", NEW.len())).unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -201,6 +205,94 @@ async fn a_typed_key_is_counted_and_never_shown() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// For a screen reader: each page once and in words, without a single code for the terminal. What is typed
+/// is said to be there, and nothing of it is shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_page_in_words() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
+    settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let key = ("OPENROUTER_API_KEY", "sk-or-v1-mine");
+    let terminal = open(&stage, &["--plain"], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
+    let screen = terminal.wait_for("Type a number from 1 to 3. Esc leaves.").unwrap();
+    assert!(screen.contains("2. Use my own API key: OPENROUTER_API_KEY is set"), "{screen}");
+    terminal.type_text("abc").unwrap();
+    terminal.wait_for("What you type is not shown.").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("It is dropped.").unwrap();
+    let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    // The console of Windows writes codes of its own.
+    let has_codes = raw.contains('\u{1b}') && !cfg!(windows);
+    assert!(!has_codes && !raw.contains("abc"), "{raw:?}");
+    assert_eq!(raw.matches("How do you want to connect?").count(), 1, "{raw}");
+    terminal.type_text("2").unwrap();
+    other.push(Reply::text("Hello."));
+    terminal.wait_for("Type what you want done").unwrap();
+    terminal.type_text("hi").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
+}
+
+/// In the terminal's own scrollback the page stands below what was there, and nothing is left of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_page_in_the_scrollback() {
+    let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
+    settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let key = ("OPENROUTER_API_KEY", "sk-or-v1-mine");
+    let terminal = open(&stage, &["--inline"], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
+    terminal.wait_for("esc quit").unwrap();
+    // The same page is drawn over itself.
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.press(Key::Down).unwrap();
+    let screen = terminal.wait_until("the second to be marked", |_| true).unwrap();
+    assert_eq!(screen.matches("How do you want to connect?").count(), 1, "{screen}");
+    assert!(!String::from_utf8_lossy(&terminal.raw_output()).contains("\u{1b}[?1049h"));
+    terminal.press(Key::Enter).unwrap();
+    first_answer(&terminal, &other);
+    assert!(!terminal.scrollback().contains("How do you want"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}
+
+/// The page opens over a session, too. Afterwards the keys and the size of the window are the session's again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_gets_its_terminal_back_from_the_page() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    refuse_all(&stage);
+    save(&stage, DEAD);
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, OVER_SSH]);
+    terminal.wait_for(ENDED).unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Paste your API key").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the prompt to be back", is_idle).unwrap();
+    terminal.resize(70, 30).unwrap();
+    terminal
+        .wait_until("the new size", |screen| screen.lines().all(|line| line.chars().count() <= 70))
+        .unwrap();
+    terminal.type_text("still here").unwrap();
+    terminal.wait_for_marked("still here").unwrap();
+}
+
+/// The window gets another size after the page has opened its screen and before anything is on it. That is a
+/// moment of 30 ms in a terminal that says nothing about itself, and Windows does it each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_size_before_the_first_picture_loses_no_page() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    for cols in [90, 95, 110] {
+        // The console of Windows itself waits for this one answer.
+        let terminal = open_in(Answers::cursor(), &stage, &[], &[NOBODY, NO_LOCAL]);
+        let has_opened = |_: &str| terminal.raw_output().windows(8).any(|code| code == b"\x1b[?1049h");
+        terminal.wait_until("the screen to open", has_opened).unwrap();
+        terminal.resize(35, cols).unwrap();
+        terminal.wait_for("How do you want to connect?").unwrap();
+    }
+}
+
 /// Nothing runs yet. The page says what to start, and goes on by itself when it runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_sign_in_a_model_on_this_computer_answers() {
@@ -208,7 +300,7 @@ async fn without_a_sign_in_a_model_on_this_computer_answers() {
     local.route("/v1/models", Reply::error(503, json!({})));
     let here = ("OLLAMA_HOST", local.url());
     let terminal = open(&stage, &[], &[NOBODY, here, ("BLINKCODE_MODEL", "")]);
-    terminal.wait_for("A model on this computer").unwrap();
+    terminal.wait_for("Run a model on this computer").unwrap();
     terminal.type_text("3").unwrap();
     terminal.wait_for("Start Ollama or LM Studio").unwrap();
     local.route("/v1/models", Reply::json(json!({"object": "list", "data": [{"id": "qwen3.5"}]})));
@@ -229,7 +321,7 @@ async fn whoever_signs_in_on_the_free_plan_is_told_at_once() {
     finish_in_browser(&terminal);
     terminal.wait_for("The Free plan has no models yet").unwrap();
     let screen = terminal.wait_for("See the paid plans").unwrap();
-    assert!(screen.contains("Use my own key"), "{screen}");
+    assert!(screen.contains("Use my own API key"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("/pricing").unwrap();
     take_all(&stage);
@@ -250,7 +342,8 @@ async fn a_dead_sign_in_is_said_at_the_start_and_replaced() {
     let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
     terminal.wait_for(ENDED).unwrap();
     let screen = terminal.wait_for("enter").unwrap();
-    for way in ["The `blink` command uses it too", "Sign in with Blink", "Use my own key", "on this computer"]
+    for way in
+        ["The `blink` command uses it too", "Sign in with Blink", "Use my own API key", "on this computer"]
     {
         assert!(screen.contains(way), "{way}: {screen}");
     }
@@ -277,7 +370,7 @@ async fn a_dead_sign_in_can_be_left_for_a_model_on_this_computer() {
     terminal.press(Key::Down).unwrap();
     terminal.press(Key::Down).unwrap();
     terminal.press(Key::Enter).unwrap();
-    wait_for_bottom(&terminal, "qwen3.5");
+    wait_for_model(&terminal, "qwen3.5");
     first_answer(&terminal, &local);
     assert!(saved(&stage).contains(DEAD), "nobody asked to touch it");
     assert_eq!(leave(terminal), 0);
@@ -290,7 +383,7 @@ async fn a_dead_key_in_the_variable_is_named_and_passed_over() {
     let stage = Stage::new([]).await;
     save(&stage, NEW);
     let terminal = open(&stage, &[], &[("BLINK_API_KEY", DEAD), OVER_SSH]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     until_looked(&stage, &terminal);
     refuse_all(&stage);
     stage.model.push(refusal(401, "invalid_api_key"));
@@ -314,7 +407,7 @@ async fn a_key_without_rights_for_ai_leads_to_a_way() {
         stage.model.route(path, refusal(403, "insufficient_scope"));
     }
     let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
-    let screen = terminal.wait_for("Use my own key").unwrap();
+    let screen = terminal.wait_for("Use my own API key").unwrap();
     assert!(screen.contains("The sign-in saved on this computer"), "{screen}");
     assert!(screen.contains("Sign in with Blink"), "{screen}");
     terminal.wait_for("enter").unwrap();
@@ -332,7 +425,7 @@ async fn used_up_money_is_said_at_the_start_with_the_page() {
     let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
     terminal.wait_for("Your AI balance and your plan credits are used up.").unwrap();
     let screen = terminal.wait_for("enter").unwrap();
-    assert!(screen.contains("/ai/balance") && screen.contains("Use my own key"), "{screen}");
+    assert!(screen.contains("/ai/balance") && screen.contains("Use my own API key"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Waiting for what you do on the page").unwrap();
     take_all(&stage);
@@ -373,7 +466,7 @@ async fn without_a_network_a_model_on_this_computer_is_offered() {
     let more = [NOBODY, ("BLINK_APIS_URL", nowhere), ("BLINK_APP_URL", nowhere), OVER_SSH];
     let terminal = open(&stage, &[], &more);
     terminal.wait_for("Blink can't be reached").unwrap();
-    let screen = terminal.wait_for("Use a model on this computer").unwrap();
+    let screen = terminal.wait_for("Run a model on this computer").unwrap();
     assert!(!screen.contains("no longer works"), "{screen}");
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Escape).unwrap();

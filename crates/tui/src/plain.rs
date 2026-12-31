@@ -215,8 +215,7 @@ impl Plain {
                     TurnOutcome::TurnLimit => "Stopped at the turn limit",
                     TurnOutcome::BudgetLimit => "Stopped at the budget",
                 };
-                let (took, spent) = (format::took(*duration_ms), self.spent.text());
-                self.say(format!("{how} after {took}. {spent} so far. Your turn."));
+                self.say(format!("{how} after {}. Your turn.", format::took(*duration_ms)));
             }
             _ => {}
         }
@@ -413,6 +412,7 @@ impl Plain {
                 | Asked::Trust
                 | Asked::Switch(_)
                 | Asked::Theme(_)
+                | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
                 | Asked::Line(_)
@@ -460,7 +460,7 @@ impl Permission {
         self.subject(100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
-        self.facts(100_000, &mut facts);
+        self.facts(None, 100_000, &mut facts);
         lines.extend(facts.iter().map(|line| line.text.clone()));
         lines.push(self.how_to_answer());
         lines
@@ -544,7 +544,7 @@ pub fn run_plain(
         for message in batch.system {
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
-                Arrived::WithoutSandbox => plain.say("There is no sandbox here."),
+                Arrived::Sandbox(false) => plain.say("There is no sandbox here."),
                 _ => {}
             }
         }

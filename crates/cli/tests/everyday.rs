@@ -4,7 +4,13 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use std::time::Duration;
+
+use blinkcode_testkit::look::Marks as _;
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{has_begun, is_idle},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -18,7 +24,7 @@ async fn marked_text_is_copied_as_it_was_written() {
     let stage = Stage::new([Reply::text(&format!("{long}\n\n```rust\n{code}\n```\n\nDone."))]).await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4"), ("SSH_TTY", "/dev/pts/1")];
     let terminal = open(&stage, ASKS, &ssh);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     say(&terminal, "go");
     terminal.wait_for("Done.").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
@@ -42,7 +48,7 @@ async fn thoughts_are_folded_until_somebody_opens_them() {
     ]);
     let stage = Stage::new([reply]).await;
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     say(&terminal, "which way?");
     let screen = terminal.wait_for("Take the bridge.").unwrap();
     assert!(screen.contains("Thought") && !screen.contains("older than"), "{screen}");
@@ -106,17 +112,17 @@ async fn all_agents_are_stopped_with_one_key_pressed_twice() {
     }
     stage.model.push(Reply::text("All are at work."));
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     say(&terminal, "go");
     terminal.wait_for("All are at work.").unwrap();
     terminal.wait_for("3 agents").unwrap();
     terminal.type_text("my draft").unwrap();
-    terminal.wait_for("› my draft").unwrap();
+    terminal.wait_for_marked("my draft").unwrap();
     alt(&terminal, 'x');
     let screen = terminal.wait_for("alt+x again stops 3 agents").unwrap();
-    assert!(screen.contains("› my draft"), "{screen}");
+    assert!(screen.marks("my draft"), "{screen}");
     alt(&terminal, 'x');
-    let foot = |screen: &str| screen.lines().rev().find(|row| row.contains("Asks first")).map(str::to_owned);
+    let foot = |screen: &str| screen.lines().rev().find(|row| row.contains("Ask first")).map(str::to_owned);
     terminal
         .wait_until("nobody to be at work", |screen| foot(screen).is_some_and(|row| !row.contains("agent")))
         .unwrap();
@@ -139,7 +145,7 @@ async fn the_steps_are_shown_and_hidden_with_a_key() {
     // The model is told more than once that something is left to do.
     (0..4).for_each(|_| stage.model.push(Reply::text(&long)));
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     say(&terminal, "go");
     terminal.wait_for("line 60").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
@@ -147,7 +153,7 @@ async fn the_steps_are_shown_and_hidden_with_a_key() {
     alt(&terminal, 's');
     let screen = terminal.wait_for("○ Test it").unwrap();
     assert!(screen.contains("✓ Read the code") && screen.contains("▸ Write it"), "{screen}");
-    terminal.resize(12, 60).unwrap();
+    terminal.resize(10, 60).unwrap();
     let screen = terminal.wait_for("1 of 3 done   Write it").unwrap();
     assert!(!screen.contains("Test it"), "{screen}");
     terminal.resize(40, 100).unwrap();
@@ -175,13 +181,16 @@ async fn one_chooses_how_much_one_sees() {
     stage.model.push(Reply::tool_calls(&calls));
     stage.model.push(Reply::text("All are read."));
     let terminal = open(&stage, args, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "/view focus");
     terminal.wait_for("focus, from now on").unwrap();
     say(&terminal, "go");
     terminal.wait_for("All are read.").unwrap();
-    let screen = terminal.wait_for("Worked   30 calls").unwrap();
-    let from = screen.lines().position(|row| row.trim() == "› go").unwrap_or_else(|| panic!("{screen}"));
+    let screen = terminal.wait_for("Worked      30 calls").unwrap();
+    let from = screen
+        .lines()
+        .position(|row| row.marks("go") && row.trim_end().ends_with(" go"))
+        .unwrap_or_else(|| panic!("{screen}"));
     let rows: Vec<&str> =
         screen.lines().skip(from + 1).map(str::trim).filter(|row| !row.is_empty()).collect();
     assert!(rows[0].starts_with("Worked ") && rows[0].ends_with("1 failed"), "{screen}");
@@ -210,7 +219,7 @@ async fn one_chooses_how_much_one_sees() {
 
     drop(terminal);
     let terminal = open(&stage, &[args, &["--continue"][..]].concat(), &[]);
-    let screen = terminal.wait_for("Worked   30 calls").unwrap();
+    let screen = terminal.wait_for("Worked      30 calls").unwrap();
     assert!(!screen.contains("file28"), "{screen}");
 }
 
@@ -225,9 +234,9 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     let picture = stage.project.path().join("point.png");
     std::fs::write(&picture, POINT).unwrap();
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     terminal.type_text("the first one").unwrap();
-    terminal.wait_for("› the first one").unwrap();
+    terminal.wait_for_marked("the first one").unwrap();
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_for("Put aside").unwrap();
 
@@ -244,6 +253,13 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     }
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_until("it to go", |screen| !screen.contains("[image")).unwrap();
+    // Nobody is asked to wait for the disk, and what follows is no way to leave.
+    let drafts = stage.home.path().join("blinkcode/data/drafts");
+    let kept = || {
+        let files = std::fs::read_dir(&drafts).into_iter().flatten().flatten();
+        files.filter(|file| file.path().extension().is_some_and(|end| end == "json")).count()
+    };
+    terminal.wait_until("both to be kept", |_| kept() == 2).unwrap();
     drop(terminal);
 
     let terminal = open(&stage, ASKS, &[]);
@@ -258,11 +274,12 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     assert!(request.contains("data:image/png;base64,iVBOR"), "{request}");
     assert!(request.contains("pasted line 20") && request.contains("the end"), "{request}");
     terminal.press(Key::Ctrl('s')).unwrap();
-    terminal.wait_for("› the first one").unwrap();
+    terminal.wait_for_marked("the first one").unwrap();
+    terminal.wait_until("none to be kept any more", |_| kept() == 0).unwrap();
     drop(terminal);
 
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_for("Nothing was put aside").unwrap();
 }
@@ -290,32 +307,32 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     let servers = json!({"mcpServers": {"tickets": {"command": "/no/such/program"}}});
     stage.write(".mcp.json", &servers.to_string());
     let terminal = open(&stage, &[ASKS, &["--trust"]].concat(), &[]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     // The list has them as soon as they were read.
     terminal.type_text("/dep").unwrap();
     terminal.wait_for("Brings it out.").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
 
     terminal.type_text("/effort h").unwrap();
     terminal.wait_for("For hard problems").unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for("› /effort high").unwrap();
+    terminal.wait_for_marked("/effort high").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/mcp ").unwrap();
     terminal.wait_for("tickets").unwrap();
     terminal.type_text("tick").unwrap();
-    terminal.wait_for("› /mcp tick").unwrap();
+    terminal.wait_for_marked("/mcp tick").unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for("› /mcp tickets").unwrap();
+    terminal.wait_for_marked("/mcp tickets").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
 
     terminal.type_text("run the tests, then /com").unwrap();
     terminal.wait_for("Writes a commit.").unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for("› run the tests, then /commit").unwrap();
+    terminal.wait_for_marked("run the tests, then /commit").unwrap();
     terminal.wait_until("the list to close", |screen| !screen.contains("Writes a commit.")).unwrap();
     terminal.type_text("and look at /tmp/zzz").unwrap();
     let screen = terminal.wait_for("/tmp/zzz").unwrap();
@@ -356,7 +373,7 @@ async fn the_pull_request_of_the_branch_is_shown_until_it_is_merged() {
     on_branch("main");
     say_of_it("OPEN", "");
     let terminal = open(&stage, ASKS, &[("PATH", &path)]);
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     say(&terminal, "go");
     terminal.wait_for("One.").unwrap();
     drop(terminal);
@@ -373,4 +390,30 @@ async fn the_pull_request_of_the_branch_is_shown_until_it_is_merged() {
     say(&terminal, "and now?");
     terminal.wait_for("Three.").unwrap();
     terminal.wait_until("it to go", |screen| !screen.contains("#1")).unwrap();
+}
+
+/// Somebody goes on writing while one session ends and the next begins. Every letter is in the next one, in
+/// its order.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
+    let stage = Stage::new([Reply::text("One.")]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "first");
+    terminal.wait_for("One.").unwrap();
+    for pause in [0, 5, 30] {
+        terminal.type_text("/clear").unwrap();
+        terminal.wait_for_marked("/clear").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        // What comes in one piece with Enter is taken for a paste, and that stays in the prompt.
+        std::thread::sleep(Duration::from_millis(20));
+        let words = "none of these words is lost on the way";
+        for word in words.split_inclusive(' ') {
+            terminal.type_text(word).unwrap();
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        terminal.wait_for_marked(words).unwrap();
+        terminal.press(Key::Ctrl('c')).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    }
 }

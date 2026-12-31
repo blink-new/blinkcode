@@ -25,6 +25,7 @@ pub fn of(config: &Config) -> Look {
         theme_file: screen.theme.as_ref().and_then(|name| theme_file(config, name)),
         still: screen.reduced_motion == Some(true),
         copies_by_key: screen.copy_on_select == Some(false),
+        cost: screen.cost == Some(true),
         text_width: screen.prose_width.and_then(|width| usize::try_from(width).ok()),
         view: match screen.view {
             Some(blinkcode_config::View::Verbose) => View::Verbose,

@@ -54,7 +54,8 @@ fn start(program: &str, answers: Answers, stage: &Stage, args: &[&str], more: &[
 
 pub fn say(terminal: &Terminal, text: &str) {
     terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
+    // The page to choose a model on shows what follows the command.
+    terminal.wait_for_marked(text.strip_prefix("/model ").unwrap_or(text)).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
 
@@ -100,12 +101,22 @@ pub fn leave(mut terminal: Terminal) -> u32 {
     terminal.wait_for_exit().unwrap()
 }
 
-/// Waits until the line at the very bottom has these words, such as the model of the moment.
-pub fn wait_for_bottom(terminal: &Terminal, words: &str) {
+/// Waits until this is the model of the moment: in the last line, or at the top of the first screen.
+pub fn wait_for_model(terminal: &Terminal, words: &str) {
     let is_there = |screen: &str| {
-        screen.lines().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| line.contains(words))
+        let mut rows = screen.lines().filter(|line| !line.trim().is_empty());
+        let first = rows.next().is_some_and(|line| line.trim_start().starts_with(words));
+        first || rows.next_back().is_some_and(|line| line.contains(words))
     };
-    terminal.wait_until(&format!("{words:?} at the bottom"), is_there).unwrap();
+    terminal.wait_until(&format!("the model {words:?}"), is_there).unwrap();
+}
+
+/// Waits for a sentence that may go over several rows.
+pub fn wait_for_words(terminal: &Terminal, words: &str) {
+    let close = |text: &str| text.split_whitespace().collect::<String>();
+    terminal
+        .wait_until(&format!("the words {words:?}"), |screen| close(screen).contains(&close(words)))
+        .unwrap();
 }
 
 /// Press the button of the mouse on these words, where they stand first, and let it go.
@@ -160,7 +171,9 @@ pub fn mark(terminal: &Terminal, from: &str, to: &str) {
 pub fn go_up_to(terminal: &Terminal, block: &str) {
     let marked = |screen: &str| screen.lines().find(|row| row.contains('▸')).map(str::to_owned);
     let mut screen = terminal.wait_for("▸").unwrap();
-    while !screen.contains(&format!("▸ {block}")) {
+    let is_there =
+        |row: &str| row.split_once('▸').is_some_and(|(_, rest)| rest.trim_start().starts_with(block));
+    while !screen.lines().any(is_there) {
         let before = marked(&screen);
         terminal.press(Key::Up).unwrap();
         screen = terminal.wait_until("the mark to move", |screen| marked(screen) != before).unwrap();

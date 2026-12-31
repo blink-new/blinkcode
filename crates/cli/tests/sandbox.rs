@@ -9,7 +9,10 @@ mod support;
 
 use std::{path::Path, time::Duration};
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal, TerminalOptions,
+    look::{is_chosen, is_idle},
+};
 use serde_json::{Value, json};
 use support::{calls::*, *};
 
@@ -399,9 +402,9 @@ async fn a_run_says_what_holds_its_commands() {
         say(&terminal, "hi");
         terminal.wait_for("Hello.").unwrap();
         if is_shown {
-            terminal.wait_for("no sandbox").unwrap();
+            terminal.wait_for("No sandbox").unwrap();
         }
-        assert_eq!(terminal.screen().contains("no sandbox"), is_shown, "{}", terminal.screen());
+        assert_eq!(terminal.screen().contains("No sandbox"), is_shown, "{}", terminal.screen());
     }
 }
 
@@ -494,11 +497,11 @@ async fn a_remembered_sandbox_that_is_gone_is_noticed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_shows_the_mode_it_starts_in() {
     let stage = Stage::apart().await;
-    for (args, mode) in [(&[][..], "Edits freely"), (ASKS, "Asks first"), (GO_ON, "No questions")] {
+    for (args, mode) in [(&[][..], "Accept edits"), (ASKS, "Ask first"), (GO_ON, "Full access")] {
         let terminal = open(&stage, args);
         terminal.wait_for(mode).unwrap();
         let drawn = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
-        assert!(mode == "Asks first" || !drawn.contains("Asks first"), "{args:?}");
+        assert!(mode == "Ask first" || !drawn.contains("Ask first"), "{args:?}");
     }
 }
 
@@ -1235,15 +1238,14 @@ fn open(stage: &Stage, args: &[&str]) -> Terminal {
 
 /// A question takes no key before the person had a moment to see it.
 fn say_yes(terminal: &Terminal) {
-    let is_ready = |line: &str| line.contains("1  Yes") && line.trim_end().ends_with(" y");
-    terminal.wait_until("a question that takes a key", |screen| screen.lines().any(is_ready)).unwrap();
+    terminal.wait_until("a question that takes a key", |screen| is_chosen(screen, "1 Yes")).unwrap();
     terminal.type_text("y").unwrap();
 }
 
 fn say(terminal: &Terminal, text: &str) {
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.wait_for_marked(text).unwrap();
     terminal.press(Key::Enter).unwrap();
 }
 

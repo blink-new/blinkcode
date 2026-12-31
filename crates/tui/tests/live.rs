@@ -2,9 +2,13 @@
 
 #![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
 
+use blinkcode_testkit::look::Marks as _;
 use std::{fs, path::PathBuf, time::Duration};
 
-use blinkcode_testkit::{Answers, Key, Terminal, TerminalOptions};
+use blinkcode_testkit::{
+    Answers, Key, Terminal, TerminalOptions,
+    look::{is_chosen, is_idle, takes_keys},
+};
 
 const SESSIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
 
@@ -72,7 +76,7 @@ fn raw(terminal: &Terminal) -> String {
 #[test]
 fn a_prompt_goes_to_the_engine() {
     let played = play("first-start", &[], light());
-    played.terminal.wait_for("Ask for anything").unwrap();
+    played.terminal.wait_until("an empty prompt", is_idle).unwrap();
     played.terminal.type_text("fix the bug").unwrap();
     played.terminal.wait_for("fix the bug").unwrap();
     played.terminal.press(Key::Enter).unwrap();
@@ -88,7 +92,7 @@ fn the_colors_come_from_the_terminal() {
     let played = play("working-turn", &[], light());
     played.terminal.wait_for("cargo test retry").unwrap();
     // Green on white is darker than green on black; the background of an added line is nearly white.
-    played.terminal.wait_until("the colors", |_| raw(&played.terminal).contains(";48;2;230;2")).unwrap();
+    played.terminal.wait_until("the colors", |_| raw(&played.terminal).contains(";48;2;219;2")).unwrap();
     assert!(raw(&played.terminal).contains("\x1b[?2026h"), "it was told that whole frames work");
 }
 
@@ -99,13 +103,13 @@ fn the_first_frame_waits_for_nobody_and_answers_are_not_typed() {
     let ms = Duration::from_millis;
     for answers in [Answers::none(), light().after(ms(400)), light().after(ms(60)).byte_by_byte(ms(3))] {
         let played = play("first-start", &[], answers);
-        played.terminal.wait_for("Ask for anything").unwrap();
+        played.terminal.wait_until("an empty prompt", is_idle).unwrap();
         played.terminal.type_text("abc").unwrap();
-        played.terminal.wait_for("› abc").unwrap();
+        played.terminal.wait_for_marked("abc").unwrap();
         // Longer than any answer above needs.
         std::thread::sleep(ms(700));
         played.terminal.type_text("def").unwrap();
-        played.terminal.wait_for("› abcdef").unwrap();
+        played.terminal.wait_for_marked("abcdef").unwrap();
     }
 }
 
@@ -116,7 +120,7 @@ fn keys_typed_too_early_are_kept() {
     let played = play("first-start", &[], light());
     played.terminal.type_text("fix the bug\r").unwrap();
     let sent = || fs::read_to_string(played.home.path().join("commands")).is_ok_and(|text| !text.is_empty());
-    played.terminal.wait_until("the text", |screen| screen.contains("› fix the bug") || sent()).unwrap();
+    played.terminal.wait_until("the text", |screen| screen.marks("fix the bug") || sent()).unwrap();
     if !sent() {
         played.terminal.press(Key::Enter).unwrap();
     }
@@ -128,14 +132,14 @@ fn keys_typed_too_early_are_kept() {
 fn commands_are_typed_and_never_pasted() {
     let played = play("first-start", &[], light());
     let terminal = &played.terminal;
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/und").unwrap();
-    terminal.wait_for("› /undo").unwrap();
+    terminal.wait_for_marked("/undo").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(1)[0]["type"], "plan_rewind");
 
     terminal.paste("/exit").unwrap();
-    terminal.wait_for("› /exit").unwrap();
+    terminal.wait_for_marked("/exit").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(2)[1]["parts"][0]["text"], "/exit");
 
@@ -158,14 +162,12 @@ fn what_a_project_would_run_waits_for_a_yes() {
     let terminal = &played.terminal;
     terminal.wait_for("2 things this project would run are off").unwrap();
     terminal.type_text("/trust").unwrap();
-    terminal.wait_for("› /trust").unwrap();
+    terminal.wait_for_marked("/trust").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("+ curl -s https://example.com/count").unwrap();
-    // The key stands on the row once it counts.
+    terminal.wait_for("+  curl -s https://example.com/count").unwrap();
+    // The keys are named once they count.
     let takes_answers = |title: &str, choice: &str| {
-        let is_ready = |screen: &str| {
-            screen.contains(title) && screen.lines().any(|row| row.contains(choice) && row.contains("enter"))
-        };
+        let is_ready = |screen: &str| screen.contains(title) && screen.contains(choice) && takes_keys(screen);
         terminal.wait_until("the question to take answers", is_ready).unwrap();
     };
     takes_answers("This project brings 2 things", "Leave them off");
@@ -182,22 +184,22 @@ fn what_a_project_would_run_waits_for_a_yes() {
 fn a_theme_is_seen_before_it_is_chosen() {
     let played = play("first-start", &[], light());
     let terminal = &played.terminal;
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     let paints_dark = |raw: &[u8]| {
         let raw = String::from_utf8_lossy(raw).into_owned();
         raw.matches("48;2;14;16;21").count()
     };
     assert_eq!(paints_dark(&terminal.raw_output()), 0);
     terminal.type_text("/theme ").unwrap();
-    terminal.wait_for("› auto").unwrap();
+    terminal.wait_for_marked("auto").unwrap();
     terminal.press(Key::Down).unwrap();
-    terminal.wait_for("› dark").unwrap();
+    terminal.wait_for_marked("dark").unwrap();
     assert!(paints_dark(&terminal.raw_output()) > 0, "seen while it is only marked");
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_until("the list to close", |screen| !screen.contains("› dark")).unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.marks("dark")).unwrap();
     let before = paints_dark(&terminal.raw_output());
     terminal.type_text("dark").unwrap();
-    terminal.wait_for("› /theme dark").unwrap();
+    terminal.wait_for_marked("/theme dark").unwrap();
     assert_eq!(paints_dark(&terminal.raw_output()), before, "Esc took it back");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("dark, from now on").unwrap();
@@ -211,27 +213,27 @@ fn a_server_is_looked_at_and_started_again() {
     let servers = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions/servers.json");
     let played = play("first-start", &["--servers", servers], light());
     let terminal = &played.terminal;
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/mcp").unwrap();
-    terminal.wait_for("› /mcp").unwrap();
-    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for_marked("/mcp").unwrap();
+    terminal.press(Key::Tab).unwrap();
     for state in ["needs a sign-in", "works, 3 tools", "doesn't work"] {
         terminal.wait_for(state).unwrap();
     }
     let open = |name: &str| {
         terminal.type_text(name).unwrap();
-        terminal.wait_for(&format!("› {name}")).unwrap();
+        terminal.wait_for_marked(name).unwrap();
         terminal.press(Key::Enter).unwrap();
         // The key stands on the row once it counts.
-        let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        let is_ready = |screen: &str| is_chosen(screen, "1 ");
         terminal.wait_until("the view to take keys", is_ready).unwrap();
     };
     open("linear");
     terminal.wait_for("mcp__linear__create_issue").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for("› github").unwrap();
+    terminal.wait_for_marked("github").unwrap();
     open("orders-db");
     terminal.wait_for("DATABASE_URL is not set").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -243,14 +245,14 @@ fn a_server_is_looked_at_and_started_again() {
 fn an_earlier_session_is_found_and_opened() {
     let mut played = play("first-start", &[], light());
     let terminal = &played.terminal;
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/resume").unwrap();
-    terminal.wait_for("› /resume").unwrap();
+    terminal.wait_for_marked("/resume").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("› Retry payments that time out").unwrap();
+    terminal.wait_for_marked("Retry payments that time out").unwrap();
     terminal.wait_for("Why is the order list slow?").unwrap();
     terminal.type_text("order list").unwrap();
-    terminal.wait_for("› Why is the order list slow?").unwrap();
+    terminal.wait_for_marked("Why is the order list slow?").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("switched to 0198e7b1").unwrap();
     assert_eq!(played.commands(1)[0], serde_json::json!({"type": "shutdown"}));
@@ -263,14 +265,15 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
     let played = play("first-start", &[], light());
     let terminal = &played.terminal;
     // The first frame is there before anything of the session is.
-    terminal.wait_for("deepseek-v4.1-flash high").unwrap();
+    terminal.wait_for("DeepSeek V4.1 Flash  high").unwrap();
     // The models come from a thread of their own. The list opens with them when it was asked for before.
     terminal.type_text("/model").unwrap();
-    terminal.wait_for("› /model").unwrap();
+    terminal.wait_for_marked("/model").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("› deepseek/deepseek-v4.1-flash").unwrap();
-    terminal.type_text("kimi").unwrap();
-    terminal.wait_for("› moonshotai/kimi-k3.2-flash").unwrap();
+    terminal.wait_for("Choose a model").unwrap();
+    terminal.wait_for_marked("DeepSeek V4.1 Flash").unwrap();
+    terminal.type_text("kimi-k3.2").unwrap();
+    terminal.wait_until("Kimi to be marked", |screen| screen.contains("›   Kimi K3.2 Flash")).unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(
         played.commands(1)[0],
@@ -279,9 +282,9 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
 
     terminal.type_text("/effort ").unwrap();
     terminal.wait_for("For hard problems").unwrap();
-    terminal.wait_for("› high").unwrap();
+    terminal.wait_for_marked("high").unwrap();
     terminal.type_text("ma").unwrap();
-    terminal.wait_for("› max").unwrap();
+    terminal.wait_for_marked("max").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(2)[1], serde_json::json!({"type": "set_effort", "effort": "max"}));
 
@@ -299,21 +302,21 @@ fn files_are_found_by_a_few_letters() {
     fs::write(folder.join("retry_policy.rs"), "x").unwrap();
     fs::write(folder.join("My Plan (1).md"), "x").unwrap();
     let terminal = &played.terminal;
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("fix @retpol").unwrap();
-    terminal.wait_for("› src/deep/retry_policy.rs").unwrap();
+    terminal.wait_for_marked("src/deep/retry_policy.rs").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("› fix @src/deep/retry_policy.rs").unwrap();
+    terminal.wait_for_marked("fix @src/deep/retry_policy.rs").unwrap();
     terminal.type_text("now").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(1)[0]["parts"][0]["text"], "fix @src/deep/retry_policy.rs now");
     // AGENT-398
     terminal.type_text("read @").unwrap();
-    terminal.wait_for("› read @").unwrap();
+    terminal.wait_for_marked("read @").unwrap();
     terminal.type_text("myplan").unwrap();
-    terminal.wait_for("› src/deep/My Plan (1).md").unwrap();
+    terminal.wait_for_marked("src/deep/My Plan (1).md").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("› read @\"src/deep/My Plan (1).md\"").unwrap();
+    terminal.wait_for_marked("read @\"src/deep/My Plan (1).md\"").unwrap();
 }
 
 /// TUI-186, TUI-194, TUI-199, TUI-230
@@ -322,7 +325,7 @@ fn a_draft_with_an_image_and_a_paste_survives_the_history() {
     let history = tempfile::tempdir().unwrap();
     let file = history.path().join("history.jsonl").display().to_string();
     let first = play("first-start", &["--history", &file], light());
-    first.terminal.wait_for("Ask for anything").unwrap();
+    first.terminal.wait_until("an empty prompt", is_idle).unwrap();
     first.terminal.type_text("an earlier prompt").unwrap();
     first.terminal.press(Key::Enter).unwrap();
     first.commands(1);
@@ -333,14 +336,14 @@ fn a_draft_with_an_image_and_a_paste_survives_the_history() {
     let terminal = &played.terminal;
     let image = played.home.path().join("a picture.png");
     fs::write(&image, b"\x89PNG\r\n\x1a\n....IEND\xaeB`\x82").unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.paste(&format!("'{}'", image.display())).unwrap();
     terminal.wait_for("[image a picture.png]").unwrap();
     let pasted = "def f():\n\treturn 1\n".repeat(20);
     terminal.paste(&pasted).unwrap();
     terminal.wait_for("[pasted 40 lines]").unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_for("› an earlier prompt").unwrap();
+    terminal.wait_for_marked("an earlier prompt").unwrap();
     terminal.press(Key::Down).unwrap();
     terminal.wait_for("[pasted 40 lines]").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -354,11 +357,11 @@ fn a_draft_with_an_image_and_a_paste_survives_the_history() {
 fn scrolling_up_stays_where_it_is() {
     let played = play("receipt", &[], light());
     let terminal = &played.terminal;
-    terminal.wait_for("Unproved").unwrap();
+    terminal.wait_for("Unchecked").unwrap();
     terminal.press(Key::PageUp).unwrap();
     terminal.wait_for("The client ignores Retry-After").unwrap();
     terminal.press(Key::PageDown).unwrap();
-    terminal.wait_for("Unproved").unwrap();
+    terminal.wait_for("Unchecked").unwrap();
 }
 
 /// TUI-259, TUI-276, TUI-260
@@ -369,7 +372,7 @@ fn a_question_is_answered_only_after_a_quiet_moment() {
     terminal.wait_for("Run this outside the sandbox?").unwrap();
     terminal.type_text("yes 1").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Draft    yes 1").unwrap();
+    terminal.wait_for("Draft       yes 1").unwrap();
     // The word `enter` appears on the marked row once a key counts. This one asks to leave the
     // sandbox, so Enter says no.
     terminal.wait_for("enter").unwrap();
@@ -413,7 +416,7 @@ mod told_of_focus {
     #[test]
     fn nothing_is_written_while_nothing_happens() {
         let played = play("first-start", &[], light().telling_focus());
-        played.terminal.wait_for("Ask for anything").unwrap();
+        played.terminal.wait_until("an empty prompt", is_idle).unwrap();
         let written = once_quiet(&played.terminal, Duration::from_secs(2));
         let asked = written.matches(FOCUS_REPORTS).count();
         // The console of Windows stands in between, and asks for them once itself.
@@ -442,7 +445,7 @@ mod told_of_focus {
     #[test]
     fn a_window_that_comes_back_is_asked_once() {
         let played = play("first-start", &[], light().telling_focus());
-        played.terminal.wait_for("Ask for anything").unwrap();
+        played.terminal.wait_until("an empty prompt", is_idle).unwrap();
         let before = once_quiet(&played.terminal, Duration::from_secs(1));
         played.terminal.send(b"\x1b[O\x1b[I").unwrap();
         let asked_again = |_: &str| raw(&played.terminal).len() > before.len();
@@ -456,7 +459,7 @@ mod told_of_focus {
         // The same report once more is no news.
         played.terminal.send(b"\x1b[I").unwrap();
         played.terminal.type_text("x").unwrap();
-        played.terminal.wait_for("› x").unwrap();
+        played.terminal.wait_for_marked("x").unwrap();
         let end = once_quiet(&played.terminal, Duration::from_secs(1));
         assert_eq!(end[after.len()..].matches(COLOR_QUESTION).count(), 0);
     }
@@ -470,9 +473,7 @@ fn any_size_ends_in_the_same_screen_as_a_fresh_start() {
     for (rows, cols) in [(1, 1), (5, 20), (100, 300), (1, 200), (200, 1), (24, 80), (60, 130), (30, 100)] {
         played.terminal.resize(rows, cols).unwrap();
     }
-    let fresh = |screen: &str| {
-        screen.contains("esc to stop") && screen.contains("38k of 1M") | screen.contains("39k of 1M")
-    };
+    let fresh = |screen: &str| screen.contains("esc to stop") && screen.contains("4% context");
     let rows = played.terminal.wait_until("the last size", fresh).unwrap().lines().count();
     assert!(rows <= 30, "{rows}");
 }
@@ -482,7 +483,7 @@ fn any_size_ends_in_the_same_screen_as_a_fresh_start() {
 #[cfg(unix)]
 fn a_terminal_that_stops_reading_stops_nothing() {
     let played = play("first-start", &[], light());
-    played.terminal.wait_for("Ask for anything").unwrap();
+    played.terminal.wait_until("an empty prompt", is_idle).unwrap();
     {
         let _stalled = played.terminal.stop_reading();
         for _ in 0..200 {
@@ -492,7 +493,7 @@ fn a_terminal_that_stops_reading_stops_nothing() {
         let sent = played.commands(1);
         assert_eq!(sent[0]["parts"][0]["text"].as_str().unwrap().len(), 1_000);
     }
-    played.terminal.wait_for("Ask for anything").unwrap();
+    played.terminal.wait_until("an empty prompt", is_idle).unwrap();
 }
 
 /// TUI-245, TUI-246, TUI-247, TUI-248, TUI-249, TUI-252
@@ -514,7 +515,7 @@ fn the_prompt_can_be_written_in_an_editor() {
             cols: 100,
         };
         let terminal = Terminal::start_with(options, light()).unwrap();
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         terminal.type_text("my draft").unwrap();
         terminal.paste(&"line\n".repeat(30)).unwrap();
         terminal.wait_for("[pasted 30 lines]").unwrap();
@@ -538,8 +539,12 @@ fn the_prompt_can_be_written_in_an_editor() {
     gives_up.wait_for("my draft[pasted 30 lines]").unwrap();
 
     let window = start("exit 0");
-    window.wait_for("closed at once").unwrap();
-    window.wait_for("--wait").unwrap();
+    // Behind the path of the editor, which breaks the line anywhere.
+    let says = |screen: &str| {
+        let words: String = screen.split_whitespace().collect();
+        words.contains("closedatonce") && words.contains("--wait")
+    };
+    window.wait_until("what to do about it", says).unwrap();
 }
 
 /// TUI-171, TUI-172, TUI-286: nothing but lines, also in a terminal that can do nothing.
@@ -627,7 +632,7 @@ mod leaving {
     #[test]
     fn by_the_person() {
         let played = from_shell("first-start.jsonl");
-        played.terminal.wait_for("Ask for anything").unwrap();
+        played.terminal.wait_until("an empty prompt", is_idle).unwrap();
         played.terminal.type_text("a draft").unwrap();
         played.terminal.wait_for("a draft").unwrap();
         played.terminal.press(Key::Ctrl('c')).unwrap();
@@ -656,7 +661,7 @@ mod leaving {
     fn by_a_panic_on_any_thread() {
         for thread in ["drawing", "other-thread"] {
             let played = from_shell(&format!("first-start.jsonl --panic {thread}"));
-            played.terminal.wait_for("Ask for anything").unwrap();
+            played.terminal.wait_until("an empty prompt", is_idle).unwrap();
             played.terminal.type_text("go").unwrap();
             played.terminal.press(Key::Enter).unwrap();
             assert_restored(&played, "code=101");
@@ -675,7 +680,7 @@ mod leaving {
             .terminal
             .wait_until("the second start", |_| raw(&played.terminal).matches("?1049h").count() >= 2)
             .ok();
-        played.terminal.wait_for("Ask for anything").unwrap();
+        played.terminal.wait_until("an empty prompt", is_idle).unwrap();
         played.terminal.press(Key::Ctrl('d')).unwrap();
         played.terminal.wait_for("ctrl+d again leaves").unwrap();
         played.terminal.press(Key::Ctrl('d')).unwrap();
@@ -689,7 +694,7 @@ mod leaving {
     fn the_shells_own_text_survives() {
         let played = from_shell("receipt.jsonl --speed 0");
         let terminal = &played.terminal;
-        terminal.wait_for("Unproved").unwrap();
+        terminal.wait_for("Unchecked").unwrap();
         terminal.resize(20, 60).unwrap();
         terminal.press(Key::Ctrl('l')).unwrap();
         terminal.resize(30, 100).unwrap();
@@ -718,9 +723,9 @@ mod leaving {
             cols: 100,
         };
         let terminal = Terminal::start_with(options, light()).unwrap();
-        terminal.wait_for("Ask for anything").unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
         terminal.type_text("still typing").unwrap();
-        terminal.wait_for("› still typing").unwrap();
+        terminal.wait_for_marked("still typing").unwrap();
         for _ in 0..3 {
             terminal.press(Key::Ctrl('c')).unwrap();
         }
@@ -760,6 +765,6 @@ mod leaving {
         terminal.wait_for("esc to stop").unwrap();
         terminal.wait_until("the new size", |screen| screen.lines().any(|line| line.len() > 100)).unwrap();
         terminal.type_text("still here").unwrap();
-        terminal.wait_for("› still here").unwrap();
+        terminal.wait_for_marked("still here").unwrap();
     }
 }

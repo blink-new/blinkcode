@@ -17,6 +17,7 @@ use crate::{
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand},
+    connect::Page,
     history::Earlier,
     own_theme::ThemeFile,
     payer::Help,
@@ -37,6 +38,15 @@ pub enum Message {
     Written,
     /// There is no terminal any more.
     Gone,
+    /// Who is paid for the model, or `None` when nobody is signed in.
+    Payer(Option<String>),
+    /// What the empty prompt can suggest.
+    Idea(String),
+    News(String),
+    /// A page over the conversation: its title, and its words in Markdown.
+    Show(String, String),
+    /// The next one before the first session, with its number.
+    Page(u64, Box<Page>),
     /// Files for the list that asked. Later answers to the same question aren't the first.
     Found {
         asked: u64,
@@ -80,9 +90,10 @@ pub enum Message {
     Hooks(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
+    /// Do walls hold the commands of the agent?
+    Sandbox(bool),
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
-    WithoutSandbox,
     PullRequest(Option<PullRequest>),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
@@ -164,6 +175,21 @@ impl Inbox {
         self.0.changed.notify_one();
     }
 
+    /// Who is paid for the model, such as `Blink Max` or `OpenRouter`. `None` when nobody is signed in.
+    pub fn payer(&self, payer: Option<String>) {
+        self.system(Message::Payer(payer));
+    }
+
+    /// What came with the version that runs for the first time, in a few words.
+    pub fn news(&self, news: String) {
+        self.system(Message::News(news));
+    }
+
+    /// Open a page over the conversation, with words in Markdown.
+    pub fn show(&self, title: &str, markdown: String) {
+        self.system(Message::Show(title.to_owned(), markdown));
+    }
+
     /// The settings have been read.
     pub fn look(&self, look: Look) {
         self.system(Message::Look(look));
@@ -205,14 +231,14 @@ impl Inbox {
         self.system(Message::PullRequest(pull));
     }
 
+    /// Whether commands run inside a sandbox in this session.
+    pub fn sandbox(&self, holds: bool) {
+        self.system(Message::Sandbox(holds));
+    }
+
     /// Nothing will answer in this session, and this is why and what helps.
     pub fn trouble(&self, help: Help) {
         self.system(Message::Trouble(help));
-    }
-
-    /// Commands run without walls in this session.
-    pub fn without_sandbox(&self) {
-        self.system(Message::WithoutSandbox);
     }
 
     pub fn lines(&self, together: Vec<String>) {
@@ -275,8 +301,8 @@ impl Inbox {
         batch.events = events;
     }
 
-    /// Wait until the terminal has answered its last question, throwing away what comes before.
-    pub(super) fn wait_for_last_answer(&self, most: Duration) {
+    /// Wait until the terminal has answered its last question. Gives what came before that.
+    pub(super) fn wait_for_last_answer(&self, most: Duration) -> Vec<u8> {
         let deadline = Instant::now() + most;
         let mut seen = Vec::new();
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -286,10 +312,18 @@ impl Inbox {
                 part.starts_with(b"\x1b[?")
                     && part[3..].iter().find(|byte| byte.is_ascii_alphabetic()) == Some(&b'c')
             };
-            if (0..seen.len()).any(|at| is_answer(&seen[at..])) {
-                return;
+            if let Some(at) = (0..seen.len()).find(|at| is_answer(&seen[*at..])) {
+                let length = seen[at + 3..].iter().position(u8::is_ascii_alphabetic).map_or(0, |end| end + 1);
+                seen.drain(at..at + 3 + length);
+                break;
             }
         }
+        seen
+    }
+
+    /// What was typed and nobody has read.
+    pub(super) fn take_bytes(&self) -> Vec<u8> {
+        std::mem::take(&mut self.lock().bytes).concat()
     }
 
     fn lock(&self) -> MutexGuard<'_, Batch> {

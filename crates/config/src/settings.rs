@@ -486,6 +486,8 @@ settings! {
         screen_reader "screenReader": Option<bool> = Replace, Person;
         /// Show the model's thinking.
         reasoning "reasoning": Option<bool> = Replace, Person;
+        /// Show all the time what each answer and the session cost. `/usage` always says it.
+        cost "cost": Option<bool> = Replace, Person;
         /// Color code.
         syntax_colors "syntaxColors": Option<bool> = Replace, Person;
         /// Follow new text to the bottom.

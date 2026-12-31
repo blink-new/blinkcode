@@ -3,6 +3,7 @@
 mod support;
 
 use blinkcode_protocol::Command;
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Effect, Input};
 use serde_json::json;
 use support::*;
@@ -19,7 +20,7 @@ fn a_draft_stays_when_an_agent_comes_back() {
     person.sees(None, json!({"type": "turn_started", "turn": 2}));
     person.sees(None, json!({"type": "text_delta", "text": "The agent says it is done."}));
     let screen = person.types("whole ");
-    assert!(screen.contains("› half a whole line") && screen.contains("says it is done"), "{screen}");
+    assert!(screen.marks("half a whole line") && screen.contains("says it is done"), "{screen}");
     assert_eq!(person.sent(), []);
 }
 
@@ -30,7 +31,7 @@ fn clearing_the_line_stops_nobody() {
     person.turn_ends();
     person.types("abc");
     let screen = person.ctrl('c');
-    assert!(!screen.contains("› abc") && screen.contains("6 agents"), "{screen}");
+    assert!(!screen.marks("abc") && screen.contains("6 agents"), "{screen}");
     assert_eq!(person.sent(), []);
 }
 
@@ -142,7 +143,7 @@ fn every_conversation_keeps_its_place() {
 
 /// AGENT-192
 #[test]
-fn the_view_of_an_agent_shows_its_own_model_and_cost() {
+fn the_view_of_an_agent_shows_its_own_model_and_context() {
     let mut person = Person::with_agents(1);
     let used = |model: &str, input: u64, usd: f64| {
         json!({"type": "usage_updated", "model": model, "context_window": 100_000,
@@ -152,13 +153,13 @@ fn the_view_of_an_agent_shows_its_own_model_and_cost() {
     person.sees(None, used("a/big", 80_000, 1.5));
     person.sees(Some("a1"), used("b/small", 5_000, 0.25));
     let main = person.screen();
-    assert!(main.contains("big") && main.contains("80k of 100k") && main.contains("$1.75"), "{main}");
+    assert!(main.contains("big") && main.contains("80% context") && !main.contains('$'), "{main}");
     person.ctrl('t');
     let agent = person.press(Code::Enter);
-    assert!(agent.contains("small") && agent.contains("5k of 100k") && agent.contains("$0.25"), "{agent}");
-    assert!(!agent.contains("$1.75") && !agent.contains("80k"), "{agent}");
+    assert!(agent.contains("small") && agent.contains("5% context"), "{agent}");
+    assert!(!agent.contains("80%"), "{agent}");
     // Before its first word there is its task, and Esc has one meaning.
-    assert!(agent.contains("Task     part 1 of the work") && !agent.contains("esc to stop"), "{agent}");
+    assert!(agent.contains("Task        part 1 of the work") && !agent.contains("esc to stop"), "{agent}");
 }
 
 /// AGENT-193
@@ -179,7 +180,7 @@ fn words_go_to_the_agent_on_screen_and_commands_of_the_main_one_do_not() {
     person.types("and spaces");
     person.sees(None, json!({"type": "agent_finished", "id": "a7", "ok": true, "summary": "x"}));
     let screen = person.press(Code::Enter);
-    assert!(screen.contains("This agent has ended") && screen.contains("› and spaces"), "{screen}");
+    assert!(screen.contains("This agent has ended") && screen.marks("and spaces"), "{screen}");
     assert_eq!(person.sent(), []);
 }
 
@@ -273,4 +274,23 @@ fn a_notice_says_who_still_works() {
     person.turn_ends();
     assert_eq!(notices(&mut person), ["Done after 9.0s"]);
     assert!(!person.app.title().contains("working"), "{}", person.app.title());
+}
+
+/// On a slow line a word, Enter and the words after it arrive at once. They belong to the agent that Enter
+/// opened, and neither they nor a paste go to a prompt that nobody sees.
+#[test]
+fn words_behind_an_enter_reach_the_agent_they_were_typed_for() {
+    let mut person = Person::with_agents(5);
+    person.types("my draft");
+    person.ctrl('t');
+    person.app.input(Input::Burst("agent 2\nbe brief".into()));
+    let screen = person.screen();
+    assert!(screen.marks("be brief") && !screen.contains("my draft"), "{screen}");
+    assert_eq!(person.sent(), []);
+    person.ctrl('t');
+    person.app.input(Input::Paste("agent 4\n".into()));
+    let screen = person.screen();
+    assert!(screen.marks("agent 4") && !screen.contains("agent 3 "), "{screen}");
+    assert!(person.press(Code::Enter).contains("Tell agent 4 something"));
+    assert!(person.press(Code::Escape).marks("my draft"));
 }

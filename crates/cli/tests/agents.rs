@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::*;
 use tokio::sync::Barrier;
@@ -463,7 +463,7 @@ async fn agents_at_work_end_with_the_session_and_the_person_hears_it() {
     stage.model.push(start(&tasks));
     stage.model.push(Reply::text("They count."));
     let mut terminal = person::open(&stage, &[], &[]);
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     person::say(&terminal, "count them");
     terminal.wait_for("They count.").unwrap();
     stage.until_asked(5).await;

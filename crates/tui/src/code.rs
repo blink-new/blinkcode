@@ -19,6 +19,8 @@ pub struct Language {
     quotes: &'static str,
     /// Quotes whose strings may go on over several lines.
     long_quotes: &'static [&'static str],
+    /// Code stands between `${` and `}` in a string of this quote.
+    template: Option<char>,
     /// `key: value` and `key = value` formats color the key.
     keys: bool,
     ignore_case: bool,
@@ -31,6 +33,7 @@ const PLAIN: Language = Language {
     block_comment: None,
     quotes: "\"'",
     long_quotes: &[],
+    template: None,
     keys: false,
     ignore_case: false,
 };
@@ -67,6 +70,7 @@ static LANGUAGES: &[Language] = &[
                 protected public readonly return satisfies set static string super switch this throw true try \
                 type typeof undefined unknown var void while with yield",
         long_quotes: &["`"],
+        template: Some('`'),
         ..C_LIKE
     },
     Language {
@@ -234,6 +238,14 @@ pub fn color(language: Option<&'static Language>, open: &mut Open, code: &str, p
         return;
     };
     let mut at = 0;
+    // Inside a template: the braces that are open in each `${` around this place.
+    let (mut is_template, mut holes) = (false, Vec::new());
+    let quote = language.template.filter(|quote| code.contains(*quote) || open.0.is_some());
+    if let Some((end, false)) = open.0
+        && quote.is_some_and(|quote| end.starts_with(quote))
+    {
+        (is_template, open.0) = (true, None);
+    }
     if let Some((end, is_comment)) = open.0 {
         at = code.find(end).map_or(code.len(), |found| found + end.len());
         if at < code.len() || code.ends_with(end) {
@@ -242,10 +254,62 @@ pub fn color(language: Option<&'static Language>, open: &mut Open, code: &str, p
         out.push(&code[..at], style(if is_comment { Ink::Comment } else { Ink::Str }, paper));
     }
     while at < code.len() {
-        let (length, ink) = language.piece(&code[at..], code[..at].chars().next_back(), open);
+        let rest = &code[at..];
+        let (length, ink) = if let Some(quote) = quote.filter(|_| is_template) {
+            let (length, has_hole) = template(rest, quote);
+            // It ends here, or code comes, or it goes on in the next line.
+            is_template = !has_hole && !rest[..length].ends_with(quote);
+            holes.extend(has_hole.then_some(0));
+            (length, Ink::Str)
+        } else if quote.is_some_and(|quote| rest.starts_with(quote)) {
+            is_template = true;
+            (1, Ink::Str)
+        } else {
+            match (holes.last_mut(), rest.as_bytes()[0]) {
+                (Some(0), b'}') => {
+                    holes.pop();
+                    is_template = true;
+                    (1, Ink::Str)
+                }
+                (Some(braces), b'}') => {
+                    *braces -= 1;
+                    (1, Ink::Text)
+                }
+                (Some(braces), b'{') => {
+                    *braces += 1;
+                    (1, Ink::Text)
+                }
+                _ => language.piece(rest, code[..at].chars().next_back(), open),
+            }
+        };
         out.push(&code[at..at + length], style(ink, paper));
         at += length;
     }
+    if is_template || !holes.is_empty() {
+        open.0 = language
+            .long_quotes
+            .iter()
+            .find(|end| quote.is_some_and(|quote| end.starts_with(quote)))
+            .map(|end| (*end, false));
+    }
+}
+
+/// The part of a template up to its end, with the quote, or up to where code begins, with `${`.
+fn template(rest: &str, quote: char) -> (usize, bool) {
+    let mut before = ' ';
+    for (at, letter) in rest.char_indices() {
+        match (before, letter) {
+            ('\\', _) => {
+                before = ' ';
+                continue;
+            }
+            (_, letter) if letter == quote => return (at + letter.len_utf8(), false),
+            ('$', '{') => return (at + 1, true),
+            _ => {}
+        }
+        before = letter;
+    }
+    (rest.len(), false)
 }
 
 fn style(ink: Ink, paper: Paper) -> Style {
@@ -367,6 +431,27 @@ mod tests {
             ]
         );
         assert_eq!(colored("json", "\"a\": 1")[0], ("\"a\"".into(), Ink::Type));
+    }
+
+    #[test]
+    fn code_inside_a_template_has_its_own_colors() {
+        let inks = |code: &str| {
+            let pieces = colored("ts", code).into_iter().filter(|(_, ink)| *ink != Ink::Text);
+            pieces.map(|(text, ink)| format!("{text}:{ink:?}")).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(inks("`a ${new Day({b: 1})} c`;"), "`a ${:Str new:Keyword Day:Type 1:Number } c`:Str");
+        assert_eq!(inks("`${a ? `${b}` : 'c'}` + 2"), "`${:Str `${:Str }`:Str 'c'}`:Str 2:Number");
+        assert_eq!(inks(r"`\`${1}\``"), r"`\`${:Str 1:Number }\``:Str");
+        // It goes on in the next line, also when the code in it does.
+        let mut open = Open::default();
+        let mut line = Line::default();
+        for code in ["x = `one", "two ${3}` + 4"] {
+            line = Line::default();
+            color(Language::named("js"), &mut open, code, Paper::None, &mut line);
+        }
+        let inks: Vec<Ink> = line.runs.iter().map(|run| run.style.ink).collect();
+        assert_eq!(inks, [Ink::Str, Ink::Number, Ink::Str, Ink::Text, Ink::Number]);
+        assert_eq!(open, Open::default());
     }
 
     /// TUI-065, TUI-066
