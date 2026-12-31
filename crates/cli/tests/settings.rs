@@ -504,7 +504,10 @@ async fn a_rule_added_in_an_editor_counts_at_once() {
     let there = |name: &str| office.stage.project.path().join(name).exists();
     assert!(there("before.txt") && !there("after.txt") && !there("later.txt"));
     let told = last_text(&office.stage.asked()[2]);
-    assert!(told.contains("Write is refused by") && told.contains("settings.json"), "{told}");
+    assert!(
+        told.contains("Your rule `Write` refuses it. It is in") && told.contains("settings.json:1"),
+        "{told}"
+    );
     assert!(ended.stderr.contains(&file.display().to_string()), "the half file is named: {}", ended.stderr);
 }
 

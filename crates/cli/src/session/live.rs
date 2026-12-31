@@ -2,9 +2,8 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use blinkcode_config::{Behavior, Config, Origin, Severity};
-use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
-use blinkcode_protocol::RuleScope;
+use blinkcode_config::{Config, Severity};
+use blinkcode_permissions::RuleSet;
 
 /// Shared by all that ask what holds in a session.
 pub struct Live(Mutex<State>);
@@ -60,6 +59,11 @@ impl Live {
         self.is_broken() || config.cautious() || !not_applied(&config).is_empty()
     }
 
+    /// Something the person should hear, as soon as there is something else to show.
+    pub fn tell(&self, text: String) {
+        self.state().news.push(text);
+    }
+
     /// Mistakes that came in since the last time. Each is told once.
     pub fn news(&self) -> Vec<String> {
         std::mem::take(&mut self.state().news)
@@ -69,56 +73,14 @@ impl Live {
 /// The problems a person should know, one line each.
 pub fn said(config: &Config) -> impl Iterator<Item = String> + '_ {
     let problems = config.problems().iter().filter(|problem| problem.severity != Severity::Hint);
-    problems.map(|problem| format!("{}: {}", problem.origin, problem.message))
+    let rules = RuleSet::from_config(config);
+    let misread: Vec<String> =
+        rules.problems().iter().map(|problem| format!("{}: {}", problem.origin, problem.message)).collect();
+    problems.map(|problem| format!("{}: {}", problem.origin, problem.message)).chain(misread)
 }
 
-/// Rules of the settings that name a whole tool are asked before everything else.
-pub struct LivePermissions {
-    pub live: Arc<Live>,
-    pub usual: Arc<dyn Permissions>,
-    /// For the time in which something that protects the person can't be honoured.
-    pub careful: Arc<dyn Permissions>,
-}
-
-impl LivePermissions {
-    fn that_count(&self) -> &dyn Permissions {
-        if self.live.is_careful() { &*self.careful } else { &*self.usual }
-    }
-}
-
-impl Permissions for LivePermissions {
-    fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
-        let config = self.live.now();
-        match refusal(&config, request.tool) {
-            Some(origin) => Verdict::Deny { reason: format!("{} is refused by {origin}.", request.tool) },
-            None => self.that_count().check(request),
-        }
-    }
-
-    fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
-        self.that_count().rule_fits(rule, request)
-    }
-
-    fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
-        self.usual.remember(rule, scope)
-    }
-}
-
-/// The rule that takes a whole tool away.
-fn refusal(config: &Config, tool: &str) -> Option<Origin> {
-    let rules = config.permission_rules().into_iter();
-    rules.filter(|rule| rule.behavior == Behavior::Deny && rule.rule == tool).map(|rule| rule.origin).next()
-}
-
-/// Rules that need the permission engine, which is not part of this version yet. Until it is, one
-/// such rule makes every call a question, and none is passed over in silence.
+/// Settings that protect something and can't be honoured yet. Until they can, every call is a
+/// question, and none is passed over in silence.
 pub fn not_applied(config: &Config) -> Vec<String> {
-    let is_for_a_part = |rule: &str| rule.contains('(');
-    let rules = config.permission_rules().into_iter().filter(|rule| match rule.behavior {
-        Behavior::Allow => false,
-        Behavior::Deny => is_for_a_part(&rule.rule),
-        Behavior::Ask => true,
-    });
-    let read_only = config.settings().sandbox.read_only.iter();
-    rules.map(|rule| rule.rule).chain(read_only.map(|place| format!("sandbox.readOnly {place}"))).collect()
+    config.settings().sandbox.read_only.iter().map(|place| format!("sandbox.readOnly {place}")).collect()
 }

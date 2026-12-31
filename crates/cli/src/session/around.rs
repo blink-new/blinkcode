@@ -15,7 +15,9 @@ use blinkcode_engine::{HooksNow, SkillText, Surroundings};
 use blinkcode_net::Net;
 
 use super::{
-    Draft, Ground, Live, Notes, changes, extensions,
+    Draft, Ground, Live, Notes, changes,
+    draft::Refuses,
+    extensions,
     facts::{self, Beginning},
     setup,
 };
@@ -27,7 +29,7 @@ const MOST_NAMES: usize = 100;
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if !ground.cli.bare {
-        draft.parts.surroundings = Arc::new(Around::new(ground));
+        draft.parts.surroundings = Arc::new(Around::new(ground, draft));
     }
 }
 
@@ -35,6 +37,8 @@ struct Around {
     live: Arc<Live>,
     /// The settings the hooks were made from.
     seen: Mutex<Arc<Config>>,
+    /// Files that a rule keeps from being read.
+    refuses: Refuses,
     found: Arc<Extensions>,
     session_id: String,
     cwd: PathBuf,
@@ -46,11 +50,12 @@ struct Around {
 }
 
 impl Around {
-    fn new(ground: &Ground<'_>) -> Self {
+    fn new(ground: &Ground<'_>, draft: &Draft) -> Self {
         let beginning = Beginning::of(ground);
         Self {
             live: Arc::clone(&ground.live),
             seen: Mutex::new(ground.live.now()),
+            refuses: Arc::clone(&draft.refuses),
             found: Arc::clone(&ground.found),
             session_id: ground.session_id(),
             cwd: ground.cwd.clone(),
@@ -142,8 +147,8 @@ impl Surroundings for Around {
         let mut told = self.told();
         let own = told
             .entry(agent_id.map(str::to_owned))
-            .or_insert_with(|| Instructions::load(&self.config(), &|_| false));
-        let new = own.touch(paths, &|_| false);
+            .or_insert_with(|| Instructions::load(&self.config(), &*self.refuses));
+        let new = own.touch(paths, &*self.refuses);
         Some(render_instructions(&new)).filter(|text| !text.is_empty())
     }
 
@@ -155,7 +160,7 @@ impl Surroundings for Around {
         if agent_id.is_none() {
             gone.push_str(&self.new_day(facts::today()));
         }
-        for change in own.refresh(&self.config(), &|_| false) {
+        for change in own.refresh(&self.config(), &*self.refuses) {
             match change {
                 InstructionChange::Changed(file) => files.push(file),
                 InstructionChange::Gone(path) => {
@@ -211,7 +216,7 @@ impl Surroundings for Around {
 
     fn forgotten(&self, agent_id: Option<&str>) {
         if let Some(own) = self.told().get_mut(&agent_id.map(str::to_owned)) {
-            own.forget_touched(&self.config(), &|_| false);
+            own.forget_touched(&self.config(), &*self.refuses);
         }
     }
 }

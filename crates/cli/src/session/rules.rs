@@ -1,58 +1,539 @@
-//! What a session may do without asking, and the walls around its commands.
+//! What a session may do without asking, and the walls around its commands. The rules of the
+//! settings, as they are at this moment, are judged by the permission engine; what then holds for
+//! a command comes from [`Walls`].
 
-use std::sync::Arc;
-
-use super::{
-    Draft, Ground,
-    careful::CarefulPermissions,
-    live::{self, LivePermissions},
-    walls::{self, Walls},
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
-    let (config, settings) = (&ground.config, ground.config.settings());
-    let ignored = live::not_applied(config);
-    if !ignored.is_empty() {
-        ground.notes.add(format!(
-            "This version can't apply these rules yet, so it asks about every call: {}",
-            ignored.join(", ")
+use blinkcode_api::Confinement;
+use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
+use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
+use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, Places, RuleSet};
+use blinkcode_protocol::{Access, PermissionMode, RuleScope};
+use blinkcode_tools::PassesOver;
+use serde_json::json;
+
+use super::{
+    Draft, Failure, Ground, Live,
+    draft::Refuses,
+    live, usage,
+    walls::{self, Refused, Walls},
+};
+
+pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
+    let (config, notes) = (&ground.config, &ground.notes);
+    let not_applied = live::not_applied(config);
+    if !not_applied.is_empty() {
+        let names = not_applied.join(", ");
+        notes.add(format!(
+            "This version can't apply these settings yet, so it asks about every call: {names}"
         ));
     }
-    let cautious = config.cautious() || !ignored.is_empty();
     let idle = walls::without_effect(config);
     if !idle.is_empty() {
-        ground.notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
+        notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
     }
     let build = |cautious| {
         Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())
     };
-    let walls = build(cautious);
-    let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
-    (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
-
-    draft.tools.output_folder = walls.outputs().to_owned();
-    draft.tools.language_servers = walls.language_servers();
+    let (usual, careful) = (build(false), build(true));
     // Helpers run without a question, so they too hear of a rule that comes later.
-    let (live, usual, careful) = (Arc::clone(&ground.live), build(false).helpers(), build(true).helpers());
+    let (live, usually, carefully) = (Arc::clone(&ground.live), usual.helpers(), careful.helpers());
     draft.tools.helpers =
         Arc::new(
-            move |mode, helper| if live.is_careful() { careful(mode, helper) } else { usual(mode, helper) },
+            move |mode, helper| {
+                if live.is_careful() { carefully(mode, helper) } else { usually(mode, helper) }
+            },
         );
+    let walls = if ground.live.is_careful() { &careful } else { &usual };
+    let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
+    if let Some(why) = walls.needs_questions().filter(|_| mode == PermissionMode::Bypass) {
+        return Err(usage(why));
+    }
+    (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
+    draft.tools.output_folder = walls.outputs().to_owned();
+    draft.tools.language_servers = walls.language_servers();
     draft.tools.formatters = walls.formatters(config);
 
-    let mut roots = ground.roots.clone();
-    // The model reads there what was too long for the conversation.
-    roots.push(ground.outputs.clone());
-    let commands_run_unasked = settings.sandbox.auto_allow != Some(false);
-    // A rule can come while the session runs, so both are ready, each with walls of its own.
-    let rules = |cautious| {
-        let (roots, walls) = (roots.clone(), build(cautious));
-        Arc::new(CarefulPermissions { roots, cautious, walls, commands_run_unasked })
+    let (live, found) = (Arc::clone(&ground.live), Arc::clone(&ground.found));
+    let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs);
+    draft.tools.passes_over = rules.passes_over();
+    draft.refuses = rules.refuses();
+    draft.parts.permissions = rules;
+    Ok(())
+}
+
+/// The walls of a session, and those for the time in which something that protects the person
+/// can't be honoured.
+struct Both {
+    usual: Walls,
+    careful: Walls,
+}
+
+/// The permissions of one session, shared by all who ask.
+struct Rules {
+    live: Arc<Live>,
+    walls: Both,
+    /// The model reads there what was too long for the conversation.
+    outputs: PathBuf,
+    /// Skills and plugins, and the folders of those that were on when the session began.
+    found: Arc<Extensions>,
+    brought: Vec<PathBuf>,
+    now: Mutex<Now>,
+}
+
+#[derive(Default)]
+struct Now {
+    /// The settings an engine was made from, and whether they could be relied on.
+    made_from: Option<(Arc<Config>, bool)>,
+    engine: Option<Arc<PermissionEngine>>,
+    places: Places,
+    /// What the person allowed for this session.
+    given: Vec<String>,
+}
+
+impl Rules {
+    /// Looks through the project at once for files that rules refuse, beside whatever comes next,
+    /// so that the first command doesn't wait for it.
+    fn new(live: Arc<Live>, walls: Both, found: Arc<Extensions>, outputs: &Path) -> Arc<Self> {
+        let config = live.now();
+        let brought = config.readable_folders(&found);
+        let rules = Self { live, walls, outputs: outputs.to_owned(), found, brought, now: Mutex::default() };
+        // Before any command runs, because one could change where these folders lead.
+        rules.now().places = rules.places(&config, Places::from_config(&config));
+        let rules = Arc::new(rules);
+        let looks = Arc::clone(&rules);
+        std::thread::spawn(move || {
+            if let Some(folder) = looks.engine().refused_files().unseen {
+                looks.live.tell(format!(
+                    "This project has more files than are looked through for those your rules refuse. A \
+                     program in the sandbox could read one from {} on.",
+                    folder.display()
+                ));
+            }
+        });
+        rules
+    }
+
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The engine for the settings as they are now. It is made again when a file has changed.
+    fn engine(&self) -> Arc<PermissionEngine> {
+        self.engine_for(self.live.now()).0
+    }
+
+    /// With the walls that hold now.
+    fn engine_for(&self, config: Arc<Config>) -> (Arc<PermissionEngine>, &Walls) {
+        let is_broken = self.live.is_broken();
+        let is_careful = is_broken || config.cautious() || !live::not_applied(&config).is_empty();
+        let walls = if is_careful { &self.walls.careful } else { &self.walls.usual };
+        let mut now = self.now();
+        if let (Some((from, was_broken)), Some(engine)) = (&now.made_from, &now.engine)
+            && Arc::ptr_eq(from, &config)
+            && *was_broken == is_broken
+        {
+            return (Arc::clone(engine), walls);
+        }
+        let places = self.places(&config, Places::from_config_after(&config, &now.places));
+        for folder in places.left_out().iter().filter(|folder| !now.places.left_out().contains(folder)) {
+            self.live.tell(format!(
+                "{} is a link that a command could have made, so this session doesn't open it. The next one does.",
+                folder.display()
+            ));
+        }
+        let can_confine = walls.why_unconfined().is_none();
+        let mut engine = PermissionEngine::from_config(&config, places.clone(), can_confine);
+        now.places = places;
+        if is_careful {
+            engine = engine.asking_about_all();
+        }
+        for rule in &now.given {
+            // It was read when it was given.
+            let _ = engine.allow(rule, Origin::default());
+        }
+        let engine = Arc::new(engine);
+        now.made_from = Some((config, is_broken));
+        now.engine = Some(Arc::clone(&engine));
+        (engine, walls)
+    }
+
+    /// The mode that counts: the company can take one away while a session runs, and a screen can
+    /// ask for one that isn't for this person.
+    fn mode(&self, wanted: PermissionMode, config: &Config) -> PermissionMode {
+        let is_refused = config.may_use_mode(wanted).is_err()
+            || wanted == PermissionMode::Bypass && self.walls.usual.needs_questions().is_some();
+        if is_refused { PermissionMode::Default } else { wanted }
+    }
+
+    /// The places of the settings, and those of this session.
+    fn places(&self, config: &Config, places: Places) -> Places {
+        let places = with_private_places(config, places).with_readable(&self.outputs);
+        // One that was switched off since is shut. None is resolved again.
+        let on = config.readable_folders(&self.found);
+        let brought = self.brought.iter().filter(|folder| on.contains(folder));
+        let notes = [MemoryScope::Project, MemoryScope::User].map(|scope| config.memory(scope));
+        let places = brought.fold(places, Places::with_readable);
+        notes.iter().fold(places, |places, notes| places.with_open(notes.folder()))
+    }
+
+    /// Whether a rule refuses to read a file, for instructions.
+    fn refuses(self: &Arc<Self>) -> Refuses {
+        let rules = Arc::clone(self);
+        Arc::new(move |path| rules.engine().refuses_reading(path).is_some())
+    }
+
+    /// What `Grep` and `Glob` leave out.
+    fn passes_over(self: &Arc<Self>) -> PassesOver {
+        let rules = Arc::clone(self);
+        Arc::new(move |root, shows_text| Box::new(rules.engine().passes_over(root, shows_text)))
+    }
+}
+
+impl Permissions for Rules {
+    fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
+        if cfg!(windows) && matches!(request.access, Access::Execute { .. }) {
+            return Verdict::Deny {
+                reason: "This version can't run commands on Windows yet. Do what you can with the file \
+                         tools, and say which command is left to run."
+                    .into(),
+            };
+        }
+        let config = self.live.now();
+        let request = &PermissionCheck { mode: self.mode(request.mode, &config), ..*request };
+        let (engine, walls) = self.engine_for(config);
+        verdict(request, engine.decide(&call(request)), &engine, walls)
+    }
+
+    fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
+        self.engine().speaks_about(rule, &call(request))
+    }
+
+    /// Counts at once, and in later sessions when it was kept in a file.
+    fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
+        let level = match scope {
+            RuleScope::Session => None,
+            RuleScope::ProjectLocal => Some(Level::ProjectLocal),
+            RuleScope::Project => Some(Level::Project),
+            RuleScope::User => Some(Level::User),
+        };
+        // Read once more: what can't be read must not reach a file.
+        let mut trial = (*self.engine()).clone();
+        trial.allow(rule, Origin::default())?;
+        if let Some(level) = level {
+            let list = ["permissions", "allow"].map(str::to_owned).to_vec();
+            let edit = Edit::Add(list, rule.into());
+            return self.live.now().write(level, &[edit]).map(|_| ()).map_err(|error| error.to_string());
+        }
+        let mut now = self.now();
+        now.given.push(rule.to_owned());
+        now.made_from = None;
+        Ok(())
+    }
+}
+
+/// The verdict for a command, or for anything else.
+fn verdict(
+    request: &PermissionCheck<'_>,
+    found: Evaluation,
+    engine: &PermissionEngine,
+    walls: &Walls,
+) -> Verdict {
+    let mode = request.mode;
+    let mut reason = found.reason;
+    // In the sandbox it might have needed no question, so say what is missing.
+    if found.action != Action::Allow
+        && found.rule.is_none()
+        && matches!(request.access, Access::Execute { .. })
+        && let Some(why) = walls.why_unconfined()
+    {
+        reason = format!("{reason} {why}");
+    }
+    if found.action == Action::Deny {
+        let is_outside = found.hold == Some(Hold::Outside);
+        // What the model does next, so that it doesn't try the same again.
+        let next = match (found.rule, mode) {
+            (Some(rule), _) => format!(" It is in {}.", rule.origin),
+            (None, PermissionMode::Plan) if is_outside => {
+                " Don't try it again: make it a step of your plan, and find out what you need with \
+                 commands that work inside or with the file tools."
+                    .into()
+            }
+            (None, PermissionMode::Plan) => " Show your plan with ExitPlanMode first.".into(),
+            (None, PermissionMode::DontAsk) => {
+                " Don't try it again: go on without it, and say at the end what is left to do.".into()
+            }
+            _ => String::new(),
+        };
+        return Verdict::Deny { reason: format!("{reason}{next}") };
+    }
+    let held = match &found.hold {
+        None => Ok(Confinement::None),
+        Some(hold @ Hold::Outside) => walls.confinement(mode, hold, &[]),
+        Some(hold) => walls.confinement(mode, hold, &engine.refused_files().files),
     };
-    draft.parts.permissions = Arc::new(LivePermissions {
-        live: Arc::clone(&ground.live),
-        usual: rules(false),
-        careful: rules(true),
-    });
+    let facts = found.facts.map(|facts| json!(facts)).unwrap_or_default();
+    match (held, found.action) {
+        (Ok(confinement), Action::Allow) => {
+            let by = found.rule.map(|rule| format!("{} in {}", rule.text, rule.origin));
+            Verdict::Allow { by: by.unwrap_or(reason), confinement }
+        }
+        (Ok(confinement), _) => Verdict::Ask {
+            reason,
+            suggested_rule: found.offer.map(|offer| offer.rule),
+            destructive: found.destructive,
+            answered_by: found.answered_by,
+            facts,
+            confinement,
+        },
+        (Err(Refused::Never(reason)), _) => Verdict::Deny { reason },
+        // The engine thought the sandbox works. Without it, a person decides.
+        (Err(Refused::NeedsYes(reason)), _) => Verdict::Ask {
+            reason,
+            suggested_rule: None,
+            destructive: found.destructive,
+            answered_by: found.answered_by,
+            facts,
+            confinement: Confinement::None,
+        },
+    }
+}
+
+fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
+    Call { tool: request.tool, input: request.input, access: request.access, mode: request.mode }
+}
+
+/// What nobody reads: the same places that the sandbox hides.
+fn with_private_places(config: &Config, places: Places) -> Places {
+    let places = places.with_private([config.paths().data.clone()]);
+    #[cfg(unix)]
+    let places = places.with_private(blinkcode_sandbox::private_places());
+    places
+}
+
+/// The same as [`Rules::refuses`] for the instructions a session begins with.
+pub fn refuses(config: &Config) -> impl Fn(&Path) -> bool + use<> {
+    let places = with_private_places(config, Places::from_config(config));
+    let engine = PermissionEngine::new(RuleSet::from_config(config), places);
+    move |path| engine.refuses_reading(path).is_some()
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, reason = "a test may panic")]
+mod tests {
+    use blinkcode_config::{Options, Paths};
+    use serde_json::Value;
+
+    use super::{
+        super::walls::tests::{nothing_leaves, walls, without_a_sandbox},
+        *,
+    };
+
+    struct Desk {
+        folder: tempfile::TempDir,
+        rules: Arc<Rules>,
+        live: Arc<Live>,
+    }
+
+    impl Desk {
+        /// A person with these settings, in a project of their own.
+        fn new(walls: Walls, settings: &Value) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let at = |name: &str| folder.path().join(name);
+            for name in ["project", "config", "data", "company"] {
+                std::fs::create_dir(at(name)).unwrap();
+            }
+            std::fs::write(at("config/settings.json"), settings.to_string()).unwrap();
+            let paths = Paths {
+                config: at("config"),
+                data: at("data"),
+                home: Some(folder.path().to_owned()),
+                company: vec![at("company")],
+                managed: Vec::new(),
+            };
+            let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap());
+            let rules = Rules::new(
+                Arc::clone(&live),
+                Both { usual: walls.clone(), careful: walls },
+                Arc::default(),
+                &at("data/outputs"),
+            );
+            Self { folder, rules, live }
+        }
+
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.folder.path().join(name), text).unwrap();
+        }
+
+        fn check(&self, tool: &str, access: &Access) -> Verdict {
+            let (input, cwd) = (json!({}), self.folder.path().join("project"));
+            let mode = PermissionMode::Default;
+            self.rules.check(&PermissionCheck { tool, input: &input, access, mode, cwd: &cwd })
+        }
+
+        fn command(&self, command: &str) -> Verdict {
+            let cwd = self.folder.path().join("project");
+            self.check("Bash", &Access::Execute { command: command.into(), cwd, unconfined_reason: None })
+        }
+    }
+
+    fn is_allowed(verdict: &Verdict) -> bool {
+        matches!(verdict, Verdict::Allow { .. })
+    }
+
+    /// F-0095: what the person allowed for the session survives a change of the settings, and a
+    /// refusal that comes with it is stronger.
+    #[test]
+    fn rules_change_while_a_session_runs() {
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let made = "make all";
+        let Verdict::Ask { reason, .. } = desk.command(made) else { panic!() };
+        assert!(reason.ends_with("There is no sandbox here."), "it says why it asks at all: {reason}");
+        desk.rules.remember("Bash(make:*)", RuleScope::Session).unwrap();
+        assert!(is_allowed(&desk.command(made)) && !is_allowed(&desk.command("ninja")));
+
+        desk.write("config/settings.json", r#"{"permissions": {"allow": ["Bash(ninja:*)"]}}"#);
+        assert!(is_allowed(&desk.command(made)) && is_allowed(&desk.command("ninja")));
+
+        desk.write("config/settings.json", r#"{"permissions": {"deny": ["Bash(make:*)"]}}"#);
+        let Verdict::Deny { reason } = desk.command(made) else { panic!() };
+        assert!(
+            reason.contains("Your rule `Bash(make:*)`") && reason.contains("settings.json:1"),
+            "{reason}"
+        );
+
+        // The company's file can't be read: nothing goes through unasked, not even a look.
+        let look = |desk: &Desk| is_allowed(&desk.command("ls"));
+        assert!(look(&desk));
+        desk.write("company/managed.json", "{");
+        assert!(!look(&desk) && matches!(desk.command(made), Verdict::Deny { .. }));
+        assert_eq!(desk.live.news().len(), 1);
+        std::fs::remove_file(desk.folder.path().join("company/managed.json")).unwrap();
+        assert!(look(&desk));
+    }
+
+    #[test]
+    fn a_lasting_rule_is_kept_where_the_person_wants_it() {
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        for (scope, file) in [
+            (RuleScope::ProjectLocal, "project/.blinkcode/settings.local.json"),
+            (RuleScope::User, "config/settings.json"),
+        ] {
+            let tool = format!("tool-{scope:?}");
+            assert!(!is_allowed(&desk.command(&tool)));
+            desk.rules.remember(&format!("Bash({tool})"), scope).unwrap();
+            assert!(is_allowed(&desk.command(&tool)), "{scope:?}");
+            let text = std::fs::read_to_string(desk.folder.path().join(file)).unwrap();
+            assert!(text.contains(&tool), "{text}");
+        }
+        assert!(desk.rules.remember("Bash(", RuleScope::User).is_err());
+    }
+
+    /// A mode that the company takes away stops counting at the next call.
+    #[test]
+    fn a_mode_can_be_taken_away() {
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let cwd = desk.folder.path().join("project");
+        let access = Access::Execute { command: "make".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let runs = || {
+            let (input, mode) = (json!({}), PermissionMode::Bypass);
+            let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd: &cwd };
+            is_allowed(&desk.rules.check(&check))
+        };
+        assert!(runs());
+        desk.write("company/managed.json", r#"{"policy": {"deniedModes": ["bypass"]}}"#);
+        assert!(!runs());
+    }
+
+    /// The model gets the names of long outputs from us, so it may read them, and nothing else in
+    /// our folder. Notes are saved only after a yes.
+    #[test]
+    fn what_is_open_in_our_own_folder() {
+        let desk = Desk::new(walls(), &json!({}));
+        let at = |name: &str| desk.folder.path().join(name);
+        let read = |name: &str| desk.check("Read", &Access::Read { paths: vec![at(name)] });
+        assert!(is_allowed(&read("data/outputs/one.txt")));
+        assert!(!is_allowed(&read("data/sessions/one.jsonl")));
+        let notes = desk.live.now().memory(MemoryScope::Project).index_file();
+        assert!(matches!(desk.check("Notes", &Access::Write { paths: vec![notes] }), Verdict::Ask { .. }));
+    }
+
+    /// What the engine wants and what the walls give fit together.
+    #[test]
+    fn where_a_command_runs() {
+        let inside = |verdict: &Verdict| match verdict {
+            Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. } => {
+                *confinement != Confinement::None
+            }
+            Verdict::Deny { .. } => panic!("{verdict:?}"),
+        };
+        let settings = json!({"permissions": {"deny": ["Read(.env)"]}});
+        let desk = Desk::new(walls(), &settings);
+        desk.write("project/.env", "x");
+        let held = desk.command("./anything");
+        assert!(is_allowed(&held) && inside(&held));
+        let Verdict::Allow { confinement: Confinement::Sandbox { unreadable, .. }, .. } = held else {
+            panic!()
+        };
+        assert!(unreadable.iter().any(|path| path.ends_with("project/.env")), "{unreadable:?}");
+        let asked = desk.command("docker ps");
+        assert!(!is_allowed(&asked) && !inside(&asked), "it only works outside, after a yes");
+
+        let strict = json!({"sandbox": {"allowUnconfined": false}});
+        let desk = Desk::new(nothing_leaves(walls()), &strict);
+        assert!(inside(&desk.command("./anything")));
+        assert!(matches!(desk.command("docker ps"), Verdict::Deny { .. }));
+        let desk = Desk::new(nothing_leaves(without_a_sandbox(walls())), &strict);
+        assert!(matches!(desk.command("./anything"), Verdict::Deny { .. }));
+    }
+
+    /// A judge gets the facts with the question, and only in its mode. A yes to a script is one to
+    /// what is in it.
+    #[test]
+    fn what_a_judge_is_told() {
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let cwd = desk.folder.path().join("project");
+        let access =
+            Access::Execute { command: "sh go.sh".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let facts = |mode| {
+            let input = json!({});
+            let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd: &cwd };
+            let Verdict::Ask { facts, .. } = desk.rules.check(&check) else { panic!() };
+            facts
+        };
+        desk.write("project/go.sh", "make");
+        let first = facts(PermissionMode::Auto);
+        assert_eq!(first["does"][0]["words"][1]["text"], "go.sh", "{first}");
+        assert_eq!(facts(PermissionMode::Auto), first);
+        desk.write("project/go.sh", "rm -rf src");
+        assert_ne!(facts(PermissionMode::Auto), first);
+        assert!(facts(PermissionMode::Default).is_null());
+    }
+
+    /// For the `if` of a hook.
+    #[test]
+    fn which_calls_a_rule_speaks_about() {
+        let desk = Desk::new(walls(), &json!({}));
+        let cwd = desk.folder.path().join("project");
+        let run = Access::Execute { command: "git push".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let edit = Access::Write { paths: vec![cwd.join("src/a.rs")] };
+        for (rule, tool, access, fits) in [
+            ("Bash(git *)", "Bash", &run, true),
+            ("Bash(npm *)", "Bash", &run, false),
+            ("Bash", "Bash", &run, true),
+            ("Edit(src/**)", "Edit", &edit, true),
+            ("Edit(docs/**)", "Edit", &edit, false),
+            ("Read(src/**)", "Edit", &edit, false),
+            ("Bash(git", "Bash", &run, true),
+        ] {
+            let input = json!({});
+            let mode = PermissionMode::Plan;
+            let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd };
+            assert_eq!(desk.rules.rule_fits(rule, &check), fits, "{rule}");
+        }
+    }
 }

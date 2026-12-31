@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 use blinkcode_permissions::{CommandFacts, Places, ShellParser, Word};
 use proptest::{prelude::*, test_runner::TestRunner};
@@ -63,10 +63,7 @@ const PIECES: [&str; 47] = [
 ];
 
 fn run(shell: &str, line: &str) -> (Vec<String>, bool) {
-    let mut command = Command::new(shell);
-    if shell.ends_with("zsh") {
-        command.arg("-f");
-    }
+    let mut command = common::start(shell);
     // Nothing else can start: no program is found, and no piece holds `/` before a name or `>`.
     let folder = tempfile::tempdir().unwrap();
     let output = command
@@ -104,7 +101,8 @@ fn check(line: &str, commands: &[CommandFacts]) -> Result<(), String> {
         return Ok(());
     }
     for shell in common::shells() {
-        if shell.ends_with("dash") && (line.contains('{') || line.contains("$'")) {
+        let is_small = shell.ends_with("dash") || shell.ends_with("busybox");
+        if is_small && (line.contains('{') || line.contains("$'")) {
             continue;
         }
         // Zsh fills in `$(…)` once and then the braces, Bash the other way round.

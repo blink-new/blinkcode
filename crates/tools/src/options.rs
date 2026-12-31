@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use blinkcode_api::{Confinement, ToolError};
 use blinkcode_lsp::Servers;
@@ -34,6 +38,8 @@ pub struct ToolOptions {
     pub formatters: Option<Arc<Formatters>>,
     /// What holds for programs that run by themselves after an edit.
     pub helpers: HoldHelpers,
+    /// What `Grep` and `Glob` leave out besides.
+    pub passes_over: PassesOver,
     pub net: Net,
     /// Let `WebFetch` open addresses of this machine and of the network around it.
     pub local_pages: bool,
@@ -54,6 +60,7 @@ impl ToolOptions {
             language_servers: None,
             formatters: None,
             helpers: Arc::new(|_, _| None),
+            passes_over: Arc::new(|_, _| Box::new(|_| false)),
             net: Net::new(Settings::from_env()),
             local_pages: false,
             search: Vec::new(),
@@ -72,6 +79,13 @@ pub enum Helper {
     /// Found in the project or on this computer.
     Found,
 }
+
+/// Made for each search, from the folder it goes through and whether it shows what is in files.
+pub type PassesOver = Arc<dyn Fn(&Path, bool) -> Skips + Send + Sync>;
+
+/// Whether a search leaves this file or folder out. It is asked about every one it meets, by the
+/// real path, because a rule can refuse a single file deep in a folder that may be searched.
+pub type Skips = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// How a model names the place it wants to change. A setting of the model's profile.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
