@@ -408,14 +408,14 @@ async fn relay(
     // Beside the first frames: nobody should find out by typing in vain.
     let (asked, answered) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { asked.trouble().await.into_iter().for_each(|help| answered.trouble(help)) });
+    // While a new provider is made ready, events go on and later commands wait: the next prompt is
+    // for the new model.
+    let mut switching: Option<JoinHandle<Result<Command, String>>> = None;
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
-    // While a new provider is made ready, events go on and later commands wait: the next prompt is
-    // for the new model.
-    let mut switching: Option<JoinHandle<Result<Command, String>>> = None;
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     loop {
         tokio::select! {
