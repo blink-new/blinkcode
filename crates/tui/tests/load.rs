@@ -225,6 +225,7 @@ fn a_frame_allocates_and_writes_little() {
     stage.app.set_time(60_000);
     stage.frame();
     println!("allocations for a frame: {same}; bytes when a clock moves: {}", stage.bytes.len());
+    println!("SEEN {:?}", String::from_utf8_lossy(&stage.bytes));
     assert!(same < 60, "{same} allocations");
     assert!(stage.bytes.len() < 260, "{} bytes", stage.bytes.len());
 }

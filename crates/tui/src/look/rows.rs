@@ -112,6 +112,11 @@ impl Tool {
             out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
         } else {
             out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
+            let is_cut = VERBS + text::width(&self.object) + self.result.width() + 2 > width;
+            if is_cut && (all || self.open == Some(true)) {
+                let whole = Line::new(&text::exact(&self.object), SOFT);
+                wrap(&whole, width, &frame::indent(), &frame::indent(), out);
+            }
         }
         if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);
