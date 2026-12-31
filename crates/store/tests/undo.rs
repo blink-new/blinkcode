@@ -773,6 +773,65 @@ fn a_history_from_before_stays_with_its_folder() {
     }
 }
 
+/// While a command of the agent runs, the person runs one of their own with `!`. Nobody can tell whose work
+/// is whose, so undo asks, whatever the terminal says about its window.
+#[test]
+fn what_the_person_runs_meanwhile_is_asked_about() {
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join("notes.txt"), "mine").unwrap();
+        fs::write(root.join("old.txt"), "old").unwrap();
+    });
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    let run = |theirs: &dyn Fn(), person: bool| {
+        let watch = work.journal.watch_command("call", "make", LONG).unwrap();
+        work.put("made.txt", "by the agent");
+        if person {
+            work.journal.person_begins();
+            theirs();
+            work.journal.person_ends(false);
+        }
+        watch.nobody_else().unwrap();
+        watch.finish().unwrap();
+    };
+    run(
+        &|| {
+            work.put("notes.txt", "mine, and more");
+            fs::remove_file(work.root.join("old.txt")).unwrap();
+        },
+        true,
+    );
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let mut asked: Vec<_> = plan.conflicts.iter().map(|one| one.path.file_name().unwrap()).collect();
+    asked.sort_unstable();
+    assert_eq!(asked, ["made.txt", "notes.txt", "old.txt"]);
+    assert!(plan.conflicts.iter().all(|one| one.during_command));
+    work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+    assert_eq!(work.get("notes.txt"), b"mine, and more");
+    assert!(!work.exists("old.txt"));
+
+    // Once it has ended, the next command of the agent is the agent's alone.
+    let prompt = work.prompt();
+    fs::remove_file(work.root.join("made.txt")).unwrap();
+    run(&|| {}, false);
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    assert_eq!((plan.files.len(), plan.conflicts.len()), (1, 0));
+}
+
+/// It began before the agent's command and still runs when that has ended: a look in the middle knows it too.
+#[test]
+fn a_long_command_of_the_person_is_seen_by_every_look() {
+    let work = Work::with(ChangeLimits::default(), |_| {});
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.journal.person_begins();
+    for name in ["one.txt", "two.txt"] {
+        work.command(|| work.put(name, "x"));
+    }
+    assert_eq!(work.journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts.len(), 2);
+    work.journal.person_ends(false);
+}
+
 /// The program writes its own files while a command runs. Where its folders lie in the project, that is not
 /// the work of the command, also when an older version wrote it down as that.
 #[test]

@@ -175,6 +175,12 @@ pub trait Files: Send + Sync {
         does: Does,
     ) -> Option<Box<dyn Watch>>;
 
+    /// The person runs a command of their own that may change files, beside whatever the agent does.
+    fn person_begins(&self) {}
+
+    /// It has ended, or `goes_on` in the background.
+    fn person_ends(&self, _goes_on: bool) {}
+
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
 

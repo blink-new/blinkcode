@@ -113,6 +113,29 @@ async fn a_session_begins_with_the_first_command() {
     assert!(screen.marks("! echo $((40 + 2)) apples"), "{screen}");
 }
 
+/// The person edits a file with `!` while a command of the agent runs, in the same terminal. Undo takes back
+/// neither without asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_leaves_alone_what_the_person_ran_beside_the_agent() {
+    let wait = "until [ -e go ]; do sleep 0.02; done; echo two > agent.txt";
+    let stage =
+        Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]), Reply::text("Done.")])
+            .await;
+    stage.write("notes.txt", "mine\n");
+    let terminal = open(&stage, &["--permission-mode", "default", "--allowed-tools", "Bash"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "work");
+    terminal.wait_for("Run         until").unwrap();
+    run(&terminal, "echo more >> notes.txt; touch go");
+    terminal.wait_for("Done.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    let is_kept = |name: &str| screen.lines().any(|row| row.contains("Keep") && row.contains(name));
+    assert!(is_kept("notes.txt") && is_kept("agent.txt") && screen.contains("maybe by you"), "{screen}");
+    assert_eq!(stage.read("notes.txt"), "mine\nmore\n");
+}
+
 /// F-0587: a sign of its own, a history of its own, and the way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
