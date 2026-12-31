@@ -82,7 +82,7 @@ fn the_same_text_is_sent_once() {
 #[test]
 fn strange_files_are_named_and_skipped() {
     let world = World::new();
-    fs::create_dir(world.at("project/AGENTS.md")).unwrap();
+    fs::create_dir_all(world.at("project/AGENTS.md/inside")).unwrap();
     common::link("nowhere", world.at("project/CLAUDE.md"));
     common::link("/dev/zero", world.at("project/CLAUDE.local.md"));
     let pipe = world.at("project/AGENTS.local.md");
@@ -457,11 +457,11 @@ fn a_failed_read_does_not_take_the_rules_away() {
     let config = world.load();
     let mut all = load(&config);
     fs::remove_file(&file).unwrap();
-    fs::create_dir(&file).unwrap();
+    fs::create_dir_all(file.join("inside")).unwrap();
     assert!(all.refresh(&config, &|_| false).is_empty());
     assert!(all.prompt().contains("never push"));
     assert!(told(&all).contains("the text from before counts"));
-    fs::remove_dir(&file).unwrap();
+    fs::remove_dir_all(&file).unwrap();
     assert_eq!(all.refresh(&config, &|_| false).len(), 1);
     assert_eq!(all.prompt(), "");
 }

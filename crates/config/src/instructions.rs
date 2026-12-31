@@ -620,11 +620,8 @@ impl Reader {
             && let Ok(inside) = folder.strip_prefix(&self.root)
         {
             let main = self.main.join(inside);
-            let missing: Vec<&str> = LOCAL_NAMES
-                .iter()
-                .copied()
-                .filter(|name| std::fs::symlink_metadata(folder.join(name)).is_err())
-                .collect();
+            let missing: Vec<&str> =
+                LOCAL_NAMES.iter().copied().filter(|name| !files::is_there(&folder.join(name))).collect();
             self.names(&main, &missing, Level::ProjectLocal, refuses);
         }
     }
@@ -635,7 +632,7 @@ impl Reader {
         }
         for name in names {
             let path = folder.join(name);
-            let stamp = std::fs::symlink_metadata(&path).ok();
+            let stamp = std::fs::symlink_metadata(&path).ok().filter(|_| files::is_there(&path));
             if stamp.is_none() {
                 self.stamps.push((path, None));
                 continue;

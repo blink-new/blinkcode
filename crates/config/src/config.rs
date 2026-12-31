@@ -685,6 +685,10 @@ pub(crate) fn company_texts(paths: &Paths) -> Result<CompanyTexts, PolicyError> 
             found.stamps.push((file.clone(), Stamp::of(&file)));
             match read_text(&file) {
                 Ok(text) => found.texts.push((file, text, index == 0)),
+                // Whatever took the place of the company's rules, it doesn't mean that there are none.
+                Err(Unread::Missing) if file.is_dir() => {
+                    return Err(refuse(&file, "it is a folder, not a file".into()));
+                }
                 Err(Unread::Missing) => {}
                 Err(Unread::Unusable(why)) => return Err(refuse(&file, why)),
             }

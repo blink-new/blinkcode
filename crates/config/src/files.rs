@@ -11,6 +11,17 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+/// Nothing of anybody's. While a command runs, the sandbox lays such folders where a file or folder is
+/// missing that nobody may make then.
+fn is_empty_folder(path: &Path) -> bool {
+    fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
+}
+
+/// Whether something of somebody's is there, also a link that leads nowhere.
+pub(crate) fn is_there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() || !is_empty_folder(path))
+}
+
 /// What tells that a file changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Stamp {
@@ -21,9 +32,10 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
-    /// `None` when there is no such file.
+    /// `None` when there is no such file. An empty folder is none.
     pub fn of(path: &Path) -> Option<Self> {
-        fs::metadata(path).ok().map(|meta| Self::new(&meta))
+        let meta = fs::metadata(path).ok()?;
+        (!meta.is_dir() || !is_empty_folder(path)).then(|| Self::new(&meta))
     }
 
     fn new(meta: &fs::Metadata) -> Self {
@@ -59,7 +71,7 @@ impl Content {
     }
 }
 
-/// Reads the start of a file. Never waits for a pipe or a device, and reads again when the
+/// Reads the start of a file. An empty folder in its place counts as missing. Never waits for a pipe or a device, and reads again when the
 /// file changed meanwhile or the system was short of something for a moment.
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Content, Unread> {
     let mut last = String::new();
@@ -78,6 +90,8 @@ pub(crate) fn read(path: &Path, limit: u64) -> Result<Content, Unread> {
                 io::ErrorKind::PermissionDenied => {
                     return Err(Unread::Unusable("you have no right to read it".into()));
                 }
+                // It can be gone again by now, too.
+                io::ErrorKind::InvalidInput if !is_there(path) => return Err(Unread::Missing),
                 io::ErrorKind::InvalidInput => return Err(Unread::Unusable(error.to_string())),
                 _ => last = error.to_string(),
             },
@@ -298,7 +312,8 @@ mod tests {
     fn strange_files_are_refused_at_once() {
         let folder = tempfile::tempdir().unwrap();
         let at = |name: &str| folder.path().join(name);
-        fs::create_dir(at("folder")).unwrap();
+        fs::create_dir_all(at("folder/inside")).unwrap();
+        fs::create_dir(at("empty")).unwrap();
         std::os::unix::fs::symlink("nowhere", at("broken")).unwrap();
         std::os::unix::fs::symlink("self", at("self")).unwrap();
         std::os::unix::fs::symlink("/dev/zero", at("zero")).unwrap();
@@ -307,6 +322,8 @@ mod tests {
             assert!(matches!(read(&at(name), 100), Err(Unread::Unusable(_))), "{name}");
         }
         assert_eq!(read(&at("none"), 100), Err(Unread::Missing));
+        assert_eq!(read(&at("empty"), 100), Err(Unread::Missing), "nothing of anybody's");
+        assert!(Stamp::of(&at("empty")).is_none() && Stamp::of(&at("folder")).is_some());
     }
 
     #[test]

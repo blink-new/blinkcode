@@ -364,7 +364,7 @@ impl Config {
             for part in ["skills", "agents", "commands", "output-styles"] {
                 let inside = Path::new(hidden).join(part);
                 let main = project.main.join(&inside);
-                if main.is_dir() && !project.root.join(&inside).exists() {
+                if main.is_dir() && !files::is_there(&project.root.join(&inside)) {
                     let message = format!(
                         "The main folder has {} and this worktree doesn't. If Git ignores it, link it here.",
                         inside.display()
@@ -532,7 +532,7 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
         for name in names.into_iter().filter(|name| !name.starts_with('.')) {
             let file = folder.join(&name).join("SKILL.md");
             // One stat for each folder. A folder without the file holds something else.
-            if std::fs::symlink_metadata(&file).is_ok() {
+            if files::is_there(&file) {
                 push(file, Thing::Skill, name);
             }
         }
