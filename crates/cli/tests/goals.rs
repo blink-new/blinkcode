@@ -87,7 +87,9 @@ async fn a_goal_that_gets_nowhere_ends_after_three_rounds() {
     for (what, commands, rounds) in cases {
         let stage = Stage::new([]).await;
         stage.write("price.txt", "12\n");
-        let tests = "if [ -z \"$1\" ]; then echo '3 passed in 0.01s'\nelse echo '1 failed, 2 passed in 0.01s'; exit 1; fi\n";
+        // As with real ones, each run takes another time.
+        let tests = "took=0.$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')s\n\
+                     if [ -z \"$1\" ]; then echo \"3 passed in $took\"\nelse echo \"1 failed, 2 passed in $took\"; exit 1; fi\n";
         stage.write("run_tests.sh", tests);
         let mut asked = 0;
         for round in 0..8 {
@@ -101,6 +103,12 @@ async fn a_goal_that_gets_nowhere_ends_after_three_rounds() {
         stage.model.push(Reply::text("Never sent.\nGOAL: impossible"));
         let ended = stage.run(&["-p", "/goal max $1 the prices are right"]).await;
         assert_eq!(stage.asked().len(), asked, "{what}: {}", ended.stderr);
+        if what.contains("check") {
+            let last = stage.asked().pop().unwrap()["messages"].to_string();
+            let times = last.split("passed in ").skip(1).filter_map(|text| text.split('s').next());
+            let times: std::collections::BTreeSet<_> = times.collect();
+            assert_eq!(times.len(), rounds, "each run printed a time of its own: {times:?}");
+        }
         assert!(ended.stderr.contains("3 rounds in a row brought nothing new"), "{what}: {}", ended.stderr);
         assert!(ended.stderr.contains("If it waits for something, `/loop` looks again"), "{}", ended.stderr);
         assert_ne!(ended.code, Some(0), "{what}");
