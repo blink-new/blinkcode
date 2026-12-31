@@ -125,6 +125,11 @@ fn a_quiet_sign_leads_down_again() {
     let mut person = Person::with_agents(0);
     let long: String = (1..=60).map(|n| format!("- point {n}\n")).collect();
     person.sees(None, message("assistant", &long));
+    // While it works, the row that says so says this too.
+    let above = person.press(Code::PageUp);
+    assert!(above.contains("esc to the newest") && !above.contains("↓ end"), "{above}");
+    person.press(Code::PageDown);
+    person.sees(None, json!({"type": "turn_finished", "turn": 1, "outcome": "done", "duration_ms": 5}));
     let end = person.screen();
     assert!(!end.contains("↓ end"), "{end}");
     let above = person.press(Code::PageUp);
