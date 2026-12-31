@@ -60,6 +60,37 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
+# A panic ends what it happened in and not the program, and the tables for that made the download
+# larger than it may be. So what is used now and then, and waits for a network, a disk or a person
+# when it is, is built to be small: servers, schemas, PDF files, web pages, the keychain, signing in,
+# updates and the command line.
+[profile.release.package]
+rmcp = { opt-level = "s" }
+oauth2 = { opt-level = "s" }
+blinkcode-mcp = { opt-level = "s" }
+blinkcode-lsp = { opt-level = "s" }
+jsonschema = { opt-level = "s" }
+referencing = { opt-level = "s" }
+fancy-regex = { opt-level = "s" }
+hayro-interpret = { opt-level = "s" }
+hayro-syntax = { opt-level = "s" }
+hayro-font = { opt-level = "s" }
+hayro-cmap = { opt-level = "s" }
+hayro-jbig2 = { opt-level = "s" }
+hayro-jpeg2000 = { opt-level = "s" }
+read-fonts = { opt-level = "s" }
+skrifa = { opt-level = "s" }
+html5ever = { opt-level = "s" }
+htmd = { opt-level = "s" }
+brotli-decompressor = { opt-level = "s" }
+zbus = { opt-level = "s" }
+zbus-secret-service-keyring-store = { opt-level = "s" }
+secret-service = { opt-level = "s" }
+blinkcode-account = { opt-level = "s" }
+blinkcode-update = { opt-level = "s" }
+clap_builder = { opt-level = "s" }
+clap_complete = { opt-level = "s" }
+
 # What the limits of docs/performance.md are measured with: as fast, but quicker to build.
 [profile.limits]
 inherits = "release"
