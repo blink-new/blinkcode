@@ -8,8 +8,8 @@ use std::{
     sync::Arc,
 };
 
-use blinkcode_protocol::{EventBody, Part, ToolContent};
-use serde_json::json;
+use blinkcode_protocol::{Access, EventBody, Part, ToolContent};
+use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 
 use crate::{
@@ -22,10 +22,6 @@ use crate::{
 
 /// More things than this in one prompt are no mentions any more, but a pasted list.
 const MOST: usize = 50;
-/// Names of a folder that are listed.
-const NAMES: usize = 200;
-/// A folder is not counted to its end when it holds more than this.
-const COUNTED: usize = 100_000;
 /// What a name may not end with when it is only the end of a sentence.
 const ENDS: [char; 10] = ['.', ',', ';', ':', '!', '?', ')', ']', '}', '\''];
 
@@ -148,29 +144,6 @@ fn is_probably_a_file(cwd: &Path, name: &str) -> bool {
     name.contains(['/', '.']) && path.parent().is_some_and(Path::is_dir) && path.file_name().is_some()
 }
 
-fn list(folder: &Path) -> String {
-    let Ok(entries) = std::fs::read_dir(folder) else { return "It can't be read.".into() };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .take(COUNTED)
-        .map(|entry| {
-            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            let name = entry.file_name().to_string_lossy().escape_debug().to_string();
-            if is_folder { format!("{name}/") } else { name }
-        })
-        .collect();
-    let count = names.len();
-    names.sort_unstable();
-    names.truncate(NAMES);
-    let more = match count {
-        0 => return "It is empty.".into(),
-        COUNTED.. => format!("\n… and more than {} others", COUNTED - NAMES),
-        count if count > NAMES => format!("\n… and {} more", count - NAMES),
-        _ => String::new(),
-    };
-    names.join("\n") + &more
-}
-
 impl AgentHost {
     /// The parts to put behind a prompt for what it names. What can't be attached is said to
     /// the person, and the prompt goes on without it.
@@ -202,14 +175,9 @@ impl AgentHost {
         let wanted = std::mem::take(&mut *lock(&self.shows));
         let mut shown = Vec::new();
         for path in wanted {
-            // A model named it and no person, so nothing goes in that a rule would ask about.
-            let access = blinkcode_protocol::Access::Read { paths: vec![path.clone()] };
-            let input = json!({"file_path": path});
-            if !matches!(self.verdict(&self.check("Read", &input, &access)), Verdict::Allow { .. }) {
-                continue;
-            }
             let name = path.strip_prefix(&self.place.cwd).unwrap_or(&path);
-            shown.extend(self.attach_file(&path, name, None).await.unwrap_or_default());
+            let wanted = Wanted { what: "file", path: &path, name, lines: None, by_person: false };
+            shown.extend(self.attach_read(&wanted).await.unwrap_or_default());
         }
         shown
     }
@@ -224,12 +192,11 @@ impl AgentHost {
         });
         let (place, is_missing) = place.await.map_err(|error| error.to_string())?;
         match place {
-            Some((Place::File(path), lines)) => return self.attach_file(&path, &path, lines).await,
+            Some((Place::File(path), lines)) => {
+                return self.attach_read(&Wanted { lines, ..Wanted::by_person("file", &path) }).await;
+            }
             Some((Place::Folder(path), _)) => {
-                self.may_read(&path)?;
-                let shown = path.display().to_string();
-                let names = spawn_blocking(move || list(&path)).await.unwrap_or_default();
-                return Ok(vec![attached(&format!("folder=\"{shown}\""), &names)]);
+                return self.attach_read(&Wanted::by_person("folder", &path)).await;
             }
             Some((Place::Other, _)) => return Err("It is a device, a pipe or a socket, not a file.".into()),
             None => {}
@@ -247,27 +214,22 @@ impl AgentHost {
         if is_missing { Err("There is no such file.".into()) } else { Ok(Vec::new()) }
     }
 
-    /// The person named it, which answers every question. A rule that says no still counts.
-    fn may_read(&self, path: &Path) -> Result<(), String> {
-        let access = blinkcode_protocol::Access::Read { paths: vec![path.to_path_buf()] };
-        let input = json!({"file_path": path});
-        match self.verdict(&self.check("Read", &input, &access)) {
-            Verdict::Deny { reason } => Err(reason),
-            Verdict::Allow { .. } | Verdict::Ask { .. } => Ok(()),
+    /// When the person named it, that answers every question. A rule that says no still counts. When
+    /// a model did, nothing goes in that a rule would ask about.
+    fn may_read(&self, input: &Value, access: &Access, by_person: bool) -> Result<(), String> {
+        match self.verdict(&self.check("Read", input, access)) {
+            Verdict::Allow { .. } => Ok(()),
+            Verdict::Ask { .. } if by_person => Ok(()),
+            Verdict::Ask { reason, .. } | Verdict::Deny { reason } => Err(reason),
         }
     }
 
-    async fn attach_file(
-        self: &Arc<Self>,
-        path: &Path,
-        name: &Path,
-        lines: Option<(u64, u64)>,
-    ) -> Result<Vec<Part>, String> {
-        self.may_read(path)?;
+    async fn attach_read(self: &Arc<Self>, wanted: &Wanted<'_>) -> Result<Vec<Part>, String> {
+        let Wanted { what, path, name, lines, by_person } = *wanted;
         let tool =
             self.tools.take("Read").map_err(|_| "The tool that reads files is switched off.".to_owned())?;
         let mut input = json!({"file_path": path});
-        let mut label = format!("file=\"{}\"", name.display());
+        let mut label = format!("{what}=\"{}\"", name.display());
         if let Some((first, last)) = lines {
             if first == 0 || last < first {
                 return Err(format!("Lines {first} to {last} are no lines. Write #20-45."));
@@ -277,12 +239,32 @@ impl AgentHost {
             label.push_str(&format!(" lines=\"{first}-{last}\""));
         }
         let input = tool.prepare(input).map_err(|error| error.to_string())?;
-        let output = tool.run(input, self.context_for("mention")).await.map_err(|error| error.to_string())?;
+        let context = self.context_for("mention");
+        // As for a call: the tool keeps where this leads, and opens nothing else after the answer.
+        let access = tool.access(&input, &context).map_err(|error| error.to_string())?;
+        self.may_read(&input, &access, by_person)?;
+        let output = tool.run(input, context).await.map_err(|error| error.to_string())?;
         let mut parts = as_parts(&label, output.content);
         if let Some(text) = self.told_by(&[path.to_path_buf()]).await {
             parts.push(Part::Text { text: from_program(&text) });
         }
         Ok(parts)
+    }
+}
+
+/// A file or a folder that goes into a message.
+struct Wanted<'a> {
+    what: &'a str,
+    path: &'a Path,
+    /// What it's called there.
+    name: &'a Path,
+    lines: Option<(u64, u64)>,
+    by_person: bool,
+}
+
+impl<'a> Wanted<'a> {
+    fn by_person(what: &'a str, path: &'a Path) -> Self {
+        Self { what, path, name: path, lines: None, by_person: true }
     }
 }
 
@@ -353,10 +335,5 @@ mod tests {
         assert!(!is_probably_a_file(root, "Injectable"));
         #[cfg(unix)]
         assert!(matches!(look(root, None, &mentions("@/dev/zero")[0]), Some((Place::Other, _))));
-        for n in 0..250 {
-            std::fs::write(root.join("sub").join(format!("f{n:03}")), "").unwrap();
-        }
-        let listed = list(&root.join("sub"));
-        assert!(listed.starts_with("f000\n") && listed.ends_with("… and 50 more"), "{listed}");
     }
 }

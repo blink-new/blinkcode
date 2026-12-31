@@ -12,7 +12,7 @@ use blinkcode_api::{Confinement, ToolContext, ToolError};
 use blinkcode_protocol::ToolSpec;
 use serde_json::{Value, json};
 
-use crate::{Helper, ToolOptions, shell::Shells};
+use crate::{Helper, ToolOptions, place::Place, shell::Shells};
 
 /// A call among those of all agents: whose it is, and its id. Services that number their calls give
 /// those of several agents the same ids.
@@ -24,7 +24,7 @@ pub struct Shared {
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
     /// Where the paths of each call led when it asked for permission.
-    pub(crate) asked: Mutex<HashMap<CallName, Vec<PathBuf>>>,
+    pub(crate) asked: Mutex<HashMap<CallName, Vec<Place>>>,
     pub(crate) shells: Arc<Shells>,
 }
 

@@ -593,7 +593,7 @@ impl Files for FakeFiles {
 struct OnDisk;
 
 impl FileJournal for OnDisk {
-    fn read(&self, path: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, path: &Path, _: &std::fs::File) -> Result<Vec<u8>, ToolError> {
         std::fs::read(path).map_err(|error| ToolError::Failed(error.to_string()))
     }
 
@@ -612,7 +612,7 @@ impl FileJournal for OnDisk {
 struct NoFiles;
 
 impl FileJournal for NoFiles {
-    fn read(&self, _: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, _: &Path, _: &std::fs::File) -> Result<Vec<u8>, ToolError> {
         Err(ToolError::Failed("no files in this test".into()))
     }
 

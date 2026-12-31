@@ -7,6 +7,7 @@ mod support;
 
 use std::{
     fs,
+    path::Path,
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
@@ -108,11 +109,16 @@ impl Tool for Write {
         let path = context.cwd.join(input["file_path"].as_str().unwrap());
         let content = Some(input["content"].as_str().unwrap().as_bytes().to_vec());
         if path.exists() {
-            context.files.read(&path)?;
+            read(&context, &path)?;
         }
         context.files.apply(&context.call_id, vec![FileChange { path, content }])?;
         Ok(ToolOutput::text("Written."))
     }
+}
+
+fn read(context: &ToolContext, path: &Path) -> Result<Vec<u8>, ToolError> {
+    let file = fs::File::open(path).map_err(|error| ToolError::Failed(error.to_string()))?;
+    context.files.read(path, &file)
 }
 
 /// Reads a file through the files of whoever calls.
@@ -130,7 +136,7 @@ impl Tool for Read {
         input["file_path"].to_string()
     }
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let content = context.files.read(&context.cwd.join(input["file_path"].as_str().unwrap()))?;
+        let content = read(&context, &context.cwd.join(input["file_path"].as_str().unwrap()))?;
         Ok(ToolOutput::text(String::from_utf8(content).unwrap()))
     }
 }

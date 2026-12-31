@@ -369,7 +369,9 @@ impl Crew for Team {
             for file in &files {
                 if file.path.exists() {
                     // What it knows of a file is what it lets us replace.
-                    journal.read(&file.path).map_err(|error| error.to_string())?;
+                    let real = blinkcode_swarm::real(&file.path)?;
+                    let open = std::fs::File::open(&real).map_err(|error| error.to_string())?;
+                    journal.read(&real, &open).map_err(|error| error.to_string())?;
                 }
                 changes.push(FileChange { path: file.path.clone(), content: file.content.clone() });
             }
