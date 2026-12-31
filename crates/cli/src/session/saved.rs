@@ -80,6 +80,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         crew: replay.crew.into_iter().map(earlier).collect(),
         schedules: replay.schedules,
         goal: replay.goal,
+        swarm: replay.swarm,
         needs_opening,
     })
 }

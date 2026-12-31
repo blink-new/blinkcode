@@ -42,6 +42,8 @@ mod touched;
 
 pub(crate) use touched::Touched;
 
+pub(crate) use orders::Working;
+
 const NOTE: &str = include_str!("agent-note.md");
 const COPY_NOTE: &str = "From here on you are an agent with a copy of this conversation, started for one piece of side work. The other one goes on with the main work and reads only your last message. Do what follows and nothing else, don't go on with what was going on above, and report what you did or found in your last message.";
 /// The tool that starts agents.

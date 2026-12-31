@@ -255,6 +255,24 @@ fn a_new_session_is_first_whatever_the_clock_says() {
     assert_eq!(titles(&place.store, &ListQuery::default()), ["new", "from the future"]);
 }
 
+/// The marks around a paste are for whoever judges a call. In a title and an export they aren't seen.
+#[test]
+fn a_paste_is_shown_without_its_marks() {
+    let place = Place::new();
+    let session = place.start();
+    let parts =
+        vec![Part::brought("error: no such file\nin src"), Part::Text { text: "why is that?".into() }];
+    add(&session, EventBody::MessageAdded { message: Message { role: Role::User, parts } });
+    let id = session.id().clone();
+    drop(session);
+    let title = titles(&place.store, &ListQuery::default()).remove(0);
+    assert!(title.starts_with("error: no such file") && !title.contains("pasted"), "{title}");
+    let mut out = Vec::new();
+    place.store.export(&id, &ExportOptions::default(), &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("in src") && out.contains("why is that?") && !out.contains("pasted>"), "{out}");
+}
+
 /// What the program puts beside a prompt is no prompt, no title, not found and not exported.
 #[test]
 fn only_the_persons_own_words_count() {
