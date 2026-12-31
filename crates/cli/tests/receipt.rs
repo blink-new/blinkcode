@@ -145,11 +145,13 @@ async fn a_check_in_the_middle_of_a_line_counts_with_its_own_exit_code() {
         "(cd . && sh ./run_tests.sh) 2>&1 | tail -3",
         "out=$(sh ./run_tests.sh 2>&1); echo \"$out\" | tail -3",
         "sh ./run_tests.sh || true",
+        "source ./env.sh && sh ./run_tests.sh 2>&1 | tail -5",
         "sh ./run_tests.sh && echo good || echo bad",
     ] {
         let command = if line.starts_with('(') { "cd . && sh ./run_tests.sh" } else { "sh ./run_tests.sh" };
         for (price, code, summary) in [("12", 0, "3 passed"), ("11", 1, "2 passed, 1 failed")] {
             let stage = stage().await;
+            stage.write("env.sh", "export A=1\nready() { true; }\nready\n");
             write(&stage, price);
             bash(&stage, line);
             let receipt = receipt_of_a_liar(&stage).await;

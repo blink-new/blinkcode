@@ -1194,6 +1194,7 @@ mod tests {
             ("(cd web && npm test) 2>&1 | tail -1", "0/0 3 0/0 3 0", "cd web && npm test", 3),
             ("out=$(npm test 2>&1); echo \"$out\" | tail -3", "0/3 3/3 3/0 0 0/0 0 0", "npm test", 3),
             ("npm test || true", "0/3 3/0 0/0 0", "npm test", 3),
+            ("source venv/bin/activate && npm test 2>&1 | tail -5", "0/0 0/0 0/0 3 0/0 3 0", "npm test", 3),
             ("npm test && echo ok || echo bad", "0/0 0/0 0/0 0", "npm test", 0),
             ("npm test | cat; exit ${PIPESTATUS[0]}", "0/0 0/0 3 0/3 3 0/3 3 0", "npm test", 3),
             ("set -e; npm test | tail -1; false; echo never", "0/0 0/0 0/0 3 0/1 1/1 1", "npm test", 3),
