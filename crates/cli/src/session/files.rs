@@ -120,25 +120,7 @@ impl Files for ProjectFiles {
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
-        let mut count = FileCount::default();
-        // Going back would do the opposite of what was done.
-        let Ok(mut plan) = self.journal.plan_known(event, patience()) else { return count };
-        // It changed, whoever did it.
-        plan.conflicts.clear();
-        for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
-            if self.work.is_by_the_way(Path::new(&file.path)) {
-                continue;
-            }
-            match file.action {
-                RewindAction::Restore => count.deleted += 1,
-                RewindAction::Revert => count.changed += 1,
-                RewindAction::Remove => count.created += 1,
-            }
-            let (back, away) = file.lines.unwrap_or_default();
-            count.lines_added += away;
-            count.lines_removed += back;
-        }
-        count
+        self.count_since(event, false)
     }
 
     fn diff_since(&self, event: u64) -> String {
@@ -190,6 +172,22 @@ impl Files for ProjectFiles {
         Ok(report::RewindPlan { is_only, prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
     }
 
+    fn count_rewinds(&self, found: &mut dyn FnMut(u64, FileCount) -> bool) {
+        let prompts = self.session.reader().and_then(|reader| reader.prompts()).unwrap_or_default();
+        let changes = self.journal.changes_after().unwrap_or_default();
+        // Between two changes every prompt goes back to the same files.
+        let mut last = (0, FileCount::default());
+        for prompt in prompts.iter().rev() {
+            let later = changes.iter().filter(|event| **event >= prompt.seq).count();
+            if later != last.0 {
+                last = (later, self.count_since(prompt.seq, true));
+            }
+            if !found(prompt.seq, last.1) {
+                return;
+            }
+        }
+    }
+
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
         let scope = match (wish.files, wish.conversation) {
             (true, true) => RewindScope::Both,
@@ -221,6 +219,29 @@ impl Files for ProjectFiles {
 }
 
 impl ProjectFiles {
+    /// `as_listed` leaves out what `/undo` doesn't list: files that Git ignores.
+    fn count_since(&self, event: u64, as_listed: bool) -> FileCount {
+        let mut count = FileCount::default();
+        // Going back would do the opposite of what was done.
+        let Ok(mut plan) = self.journal.plan_known(event, patience()) else { return count };
+        // It changed, whoever did it.
+        plan.conflicts.clear();
+        for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
+            if as_listed && file.is_ignored || self.work.is_by_the_way(Path::new(&file.path)) {
+                continue;
+            }
+            match file.action {
+                RewindAction::Restore => count.deleted += 1,
+                RewindAction::Revert => count.changed += 1,
+                RewindAction::Remove => count.created += 1,
+            }
+            let (back, away) = file.lines.unwrap_or_default();
+            count.lines_added += away;
+            count.lines_removed += back;
+        }
+        count
+    }
+
     /// What the session has changed and is still other than it was.
     fn ours(&self) -> Result<Vec<ChangedFile>, StoreError> {
         let mut files = self.journal.changed_since(0)?;

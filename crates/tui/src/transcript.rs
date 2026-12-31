@@ -1262,20 +1262,6 @@ impl Transcript {
         self.items.last().is_some_and(|item| item.body.files().is_some())
     }
 
-    /// The prompts of the session, each with its number, the newest first.
-    /// The same, with what changed after each of them until the next.
-    pub fn turns(&self) -> impl Iterator<Item = (u64, &str, FileCount)> {
-        let mut files = FileCount::default();
-        self.items.iter().rev().filter_map(move |item| match &item.body {
-            Body::Receipt { receipt, .. } => {
-                files = receipt.files;
-                None
-            }
-            Body::Prompt { text, .. } => Some((item.seq, text.as_str(), std::mem::take(&mut files))),
-            _ => None,
-        })
-    }
-
     /// What was sent last, with what in it was pasted.
     pub fn last_prompt(&self) -> Option<Words> {
         self.items.iter().rev().find_map(|item| match &item.body {
@@ -1284,6 +1270,7 @@ impl Transcript {
         })
     }
 
+    /// The prompts of the session, each with its number, the newest first.
     pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
         self.items.iter().rev().filter_map(|item| match &item.body {
             Body::Prompt { text, .. } => Some((item.seq, text.as_str())),

@@ -1667,6 +1667,14 @@ impl Core {
 
     // ---- Answers ----
 
+    pub fn changes_after(&self) -> Result<Vec<u64>> {
+        let db = locked(&self.db);
+        let mut query =
+            db.db.prepare("SELECT event FROM changes WHERE session = ?1 AND done = 1 ORDER BY event")?;
+        let events = query.query_map([self.session.id().as_str()], |row| row.get::<_, i64>(0))?;
+        Ok(events.map(|event| event.map(|event| event as u64)).collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Recorded for a command, and it was the program itself, which wrote its own files meanwhile.
     fn is_own_work(&self, row: &Row, own: &Own) -> bool {
         row.source == ChangeSource::Command && own.has(&self.path(&row.path))

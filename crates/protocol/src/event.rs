@@ -7,7 +7,7 @@ use crate::{
     Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
     Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
-    report::{CarriedPart, ContextReport, UsageReport},
+    report::{CarriedPart, ContextReport, FileCount, UsageReport},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -299,6 +299,12 @@ pub enum EventBody {
     RewindPlanned {
         plan: RewindPlan,
     },
+    /// An answer to `CountRewinds`: the files that a rewind to this event would bring back. Never written to
+    /// the session file.
+    RewindCounted {
+        to_event: u64,
+        files: FileCount,
+    },
     AgentStarted {
         id: String,
         name: String,
@@ -405,6 +411,7 @@ impl EventBody {
                 | Self::TakeoverFound { .. }
                 | Self::TakeoverShown { .. }
                 | Self::RewindPlanned { .. }
+                | Self::RewindCounted { .. }
         )
     }
 }

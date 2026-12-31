@@ -231,6 +231,33 @@ fn a_plan_goes_back_with_the_conversation() {
     assert!(asks(&mut person).contains("Sort the shelves."));
 }
 
+/// Each row says what going back to exactly there would take back, as soon as it is counted. The mark stays where
+/// somebody has put it, also between two prompts with the same words.
+#[test]
+fn the_list_of_prompts_fills_with_what_goes_back() {
+    let mut person = Person::new();
+    let mut prompts = Vec::new();
+    for text in ["first", "go on", "go on"] {
+        person.sees(None, message("user", text));
+        prompts.push(person.last_event());
+    }
+    person.press(Code::Escape);
+    let screen = person.press(Code::Escape);
+    assert!(screen.contains("first") && !screen.contains("changed"), "{screen}");
+    assert!(person.sent().contains(&Command::CountRewinds));
+    person.press(Code::Down);
+    for (at, count) in [(2, 0), (1, 1), (0, 2)] {
+        let files =
+            json!({"changed": count, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
+        person.sees(None, json!({"type": "rewind_counted", "to_event": prompts[at], "files": files}));
+    }
+    let screen = person.screen();
+    let row = |words: &str| screen.lines().find(|row| row.contains(words)).unwrap().to_owned();
+    assert!(row("2 changed").contains("first") && row("1 changed").marks("go on"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::PlanRewind { to_event: Some(prompts[1]) }]);
+}
+
 /// An earlier session is read in a moment. Its agents have worked as long as they did then.
 #[test]
 fn agents_of_an_earlier_session_keep_their_time() {

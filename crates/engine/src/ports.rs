@@ -221,6 +221,10 @@ pub trait Files: Send + Sync {
         Err("There is no undo in this session.".into())
     }
 
+    /// Tells `found` for each prompt what going back to before it would bring back, the newest first. It asks the
+    /// record once for each, so nobody waits for it. It ends when `found` says no.
+    fn count_rewinds(&self, _found: &mut dyn FnMut(u64, FileCount) -> bool) {}
+
     /// Goes back, files first. When this returns, the session file knows it.
     fn rewind(&self, _wish: &RewindWish) -> Result<WentBack, String> {
         Err("There is no undo in this session.".into())

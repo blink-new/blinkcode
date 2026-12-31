@@ -1006,6 +1006,43 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
     assert_eq!(stage.read("count.txt"), "two\n");
 }
 
+/// Going back to before the first prompt takes both files, and to before the second only its own. What Git
+/// ignores is counted, and a key names it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn each_prompt_says_what_going_back_there_takes() {
+    let stage = Stage::new([]).await;
+    stage.write(".gitignore", "*.log\n");
+    for name in ["one", "two"] {
+        let command =
+            json!({"command": format!("echo x > {name}.txt; mkdir -p out; echo x > out/{name}.log")});
+        stage.model.push(Reply::tool_calls(&[("c1", "Bash", command)]));
+        stage.model.push(Reply::text(&format!("Made {name}.")));
+    }
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    for name in ["one", "two"] {
+        say(&terminal, &format!("make {name}"));
+        terminal.wait_for(&format!("Made {name}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    }
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Go back further").unwrap();
+    assert!(screen.contains("1 file goes back") && screen.contains("and 1 ignored file "), "{screen}");
+    terminal.press(Key::Ctrl('o')).unwrap();
+    let screen = terminal.wait_for("Ignored by Git").unwrap();
+    assert!(screen.contains("two.txt") && screen.contains("out/two.log"), "{screen}");
+    assert!(!screen.contains("one."), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the plan to take an answer", |screen| is_chosen(screen, "1 ")).unwrap();
+    terminal.type_text("4").unwrap();
+    let says = |screen: &str, prompt: &str, count: &str| {
+        screen.lines().any(|row| row.contains(prompt) && row.contains(count))
+    };
+    let counted = |screen: &str| says(screen, "make two", "1 new") && says(screen, "make one", "2 new");
+    terminal.wait_until("both prompts to say what goes", counted).unwrap();
+}
+
 /// The first screen suggests a question about the file that was changed last, and says once what is new since
 /// the version before. `/changelog` opens it all, and nothing of that stays in the conversation.
 #[tokio::test(flavor = "multi_thread")]

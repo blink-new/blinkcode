@@ -82,6 +82,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_event: Option<u64>,
     },
+    /// Ask what going back to before each prompt would take back. `RewindCounted` answers, once for each, the
+    /// newest first.
+    CountRewinds,
     /// Go on with the session offered in `TakeoverFound`. Only now may anything of it leave
     /// this machine.
     TakeOver {

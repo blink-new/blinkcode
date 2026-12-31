@@ -1,0 +1,8 @@
+### Changed
+
+- "Go back further" says for each prompt what going back to exactly there would bring back. Before, a turn with two prompts had its number at the second one.
+- `/undo` says how many ignored files go back, and ctrl+o shows the names of all files.
+
+### Fixed
+
+- Undo asks about what a command changed after Blink Code was closed, also when only something that the command had started went on. The next session in the folder ends the watch, so later changes of your own are not taken for its work.

@@ -425,6 +425,8 @@ pub struct App {
     redo: Option<u64>,
     /// The last step, and whether it was a return: going back to before a step returns to what was there.
     rewound: Option<(u64, bool)>,
+    /// What going back to before each prompt would bring back, as far as it is counted.
+    rewinds: HashMap<u64, FileCount>,
     /// Ignored files among those that go back now. The plan has told them apart from the others.
     uncounted: u64,
     /// The prompt that a step back has put into the line, as long as nothing came after it.
@@ -774,6 +776,7 @@ impl App {
             receipt: None,
             redo: None,
             rewound: None,
+            rewinds: HashMap::new(),
             uncounted: 0,
             given_back: None,
             contexts: Vec::new(),
@@ -934,6 +937,12 @@ impl App {
                 }
             }
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
+            EventBody::RewindCounted { to_event, files } => {
+                self.rewinds.insert(to_event, files);
+                if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Turn) {
+                    self.list_again();
+                }
+            }
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "not answered");
                 let agent = self.asker(event.agent_id);

@@ -67,7 +67,9 @@ pub fn rows(
         out.push(ledger("", SOFT, &more, SOFT, &Line::default(), width));
     }
     if plan.ignored > 0 {
-        out.push(ledger("", SOFT, "and ignored files", SOFT, &Line::default(), width));
+        let more = format!("and {}", format::plural(plan.ignored as usize, "ignored file", "ignored files"));
+        let key = Line::new("ctrl+o names", SOFT);
+        out.push(ledger("", SOFT, &more, SOFT, &key, width));
     }
     if !exceptions.is_empty() {
         air(&mut out);
@@ -137,13 +139,32 @@ pub fn known(plan: &RewindPlan) -> u64 {
     plan.file_count.saturating_sub(plan.ignored)
 }
 
+/// Every file by its name, for the page. The plan has only the first of very many.
+pub fn names(plan: &RewindPlan) -> String {
+    let list = |is_ignored: bool| {
+        let files = plan.files.iter().filter(move |file| file.is_ignored == is_ignored);
+        files.map(|file| format!("- `{}`\n", text::exact(&file.path).replace('`', "'"))).collect::<String>()
+    };
+    let mut out = list(false);
+    if plan.ignored > 0 {
+        out.push_str(&format!("\n**Ignored by Git**\n\n{}", list(true)));
+    }
+    let hidden = plan.file_count.saturating_sub(plan.files.len() as u64);
+    if hidden > 0 {
+        out.push_str(&format!("\nand {}\n", format::plural(hidden as usize, "more file", "more files")));
+    }
+    out
+}
+
 fn title(plan: &RewindPlan) -> String {
     if plan.file_count == 0 && plan.conflicts.is_empty() && plan.uncovered.is_empty() {
         let is_sure = plan.notes.is_empty();
         return if is_sure { "No file changed since then" } else { "No file goes back" }.to_owned();
     }
     let files = match known(plan) {
-        0 if plan.ignored > 0 => "Ignored files go back".to_owned(),
+        0 if plan.ignored > 0 => {
+            format::plural(plan.ignored as usize, "ignored file goes back", "ignored files go back")
+        }
         files => format::plural(files as usize, "file goes back", "files go back"),
     };
     match (plan.conflicts.len(), plan.uncovered.len()) {
@@ -273,10 +294,15 @@ mod tests {
         let (rows, _) = rows(&plan, 0, true, 70, 20);
         let text: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
         assert!(text.starts_with("2 files go back, nothing is lost\n"), "{text}");
-        assert!(text.contains("folder1/1.ts") && text.contains("and ignored files"), "{text}");
+        assert!(
+            text.contains("folder1/1.ts")
+                && text.contains("and 3 ignored files")
+                && text.contains("ctrl+o names"),
+            "{text}"
+        );
         assert!(!text.contains("pyc"), "{text}");
         (plan.files, plan.file_count, plan.ignored) = (Vec::new(), 1, 1);
-        assert_eq!(title(&plan), "Ignored files go back, nothing is lost");
+        assert_eq!(title(&plan), "1 ignored file goes back, nothing is lost");
     }
 
     #[test]

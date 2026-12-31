@@ -220,6 +220,11 @@ impl ChangeJournal {
         }
     }
 
+    /// After which events of this session something changed, oldest first, one for each change.
+    pub fn changes_after(&self) -> Result<Vec<u64>> {
+        self.core.changes_after()
+    }
+
     /// Files this session changed since just before an event, compared with then.
     pub fn changed_since(&self, event: u64) -> Result<Vec<ChangedFile>> {
         self.core.changed_since(event)

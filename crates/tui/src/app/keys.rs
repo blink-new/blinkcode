@@ -3,7 +3,7 @@
 use std::{cmp::Reverse, collections::HashSet};
 
 use super::{prompts::Sent, *};
-use blinkcode_protocol::{message::BROUGHT, report::FileCount};
+use blinkcode_protocol::message::BROUGHT;
 
 use crate::{
     ask::Done,
@@ -599,6 +599,9 @@ impl App {
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;
         self.menu = Some(Menu::new(Kind::Turn, 0));
+        // The files can have changed since the last time.
+        self.rewinds.clear();
+        self.commands.push(Command::CountRewinds);
         self.search(String::new());
     }
 
@@ -1364,11 +1367,14 @@ impl App {
             Kind::Skill => self.custom_commands().collect(),
             Kind::Argument => self.arguments(),
             Kind::Turn => {
-                let prompt = |(seq, text, files): (u64, &str, FileCount)| Item {
+                let prompt = |(seq, text): (u64, &str)| Item {
                     value: Some(seq.to_string()),
-                    ..Item::new(text::prose(text).replace('\n', " "), receipt::in_short(&files))
+                    ..Item::new(
+                        text::prose(text).replace('\n', " "),
+                        self.rewinds.get(&seq).map(receipt::in_short).unwrap_or_default(),
+                    )
                 };
-                self.transcript.turns().map(prompt).collect()
+                self.transcript.prompts().map(prompt).collect()
             }
             _ => {
                 // Among prompts a command has its sign, as it was typed.
@@ -1869,6 +1875,10 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        if let (What::Undo(plan), Code::Char('o'), true) = (&panel.what, key.code, key.ctrl) {
+            let names = undo::names(plan);
+            return self.open_words("What goes back", &names);
         }
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {

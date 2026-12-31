@@ -679,6 +679,15 @@ impl Desk {
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
+            Command::CountRewinds => {
+                let (files, shared) = (Arc::clone(&shared.parts.files), Arc::clone(shared));
+                spawn_blocking(move || {
+                    files.count_rewinds(&mut |to_event, files| {
+                        shared.outbox.emit(None, EventBody::RewindCounted { to_event, files });
+                        true
+                    });
+                });
+            }
             Command::Swarm(order) => self.swarm.order(&self.host, order),
             // The program that starts sessions takes these before they come here.
             Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {
