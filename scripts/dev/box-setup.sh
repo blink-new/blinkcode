@@ -8,29 +8,7 @@ rm -rf ~/.config/gh ~/.git-credentials ~/.netrc ~/.npmrc ~/.aws ~/.azure ~/.kube
   ~/.config/gcloud ~/.vercel ~/.local/share/com.vercel.cli ~/.config/com.vercel.cli ~/.config/blink \
   ~/.claude ~/.claude.json ~/.codex ~/.gemini ~/.config/opencode ~/.local/share/opencode \
   ~/.config/google-chrome ~/.config/chromium ~/.config/op ~/.ssh
-# Browsers keep their logins under many names, so what counts is the file and not the folder: a database of
-# cookies or passwords. A name alone could be anybody's file.
-browser_logins() {
-  find "$HOME" -xdev -type f \( -name Cookies -o -name 'Login Data' -o -name cookies.sqlite -o -name logins.json \) -print0 |
-    while IFS= read -r -d '' file; do
-      if [ "${file##*/}" = logins.json ]; then
-        grep -q '"encryptedPassword"\|"nextId"' "$file" || continue
-      else
-        [ "$(head -c 15 "$file" | tr -d '\0')" = "SQLite format 3" ] || continue
-      fi
-      printf '%s\0' "$file"
-    done
-}
-browser_logins | while IFS= read -r -d '' file; do
-  [ -e "$file" ] || continue # Its browser is gone already.
-  folder=$(dirname "$file") above=$(dirname "$file")
-  # All profiles of a browser lie in one folder, beside a file that lists them.
-  while [ "$above" != "$HOME" ] && [ "$above" != / ]; do
-    if [ -e "$above/Local State" ] || [ -e "$above/profiles.ini" ]; then folder=$above; fi
-    above=$(dirname "$above")
-  done
-  if [ "$folder" = "$HOME" ]; then rm -f "$file"; else rm -rf "$folder"; fi
-done
+"$(dirname "$0")/no-browser-logins.sh"
 git config --global --unset-all credential.helper || true
 git config --global --remove-section 'credential.https://github.com' 2>/dev/null || true
 git config --global --remove-section 'credential.https://gist.github.com' 2>/dev/null || true
@@ -52,8 +30,5 @@ for tool in gh vercel npm; do
     echo "refusing: $tool is signed in for the tester user" >&2; exit 1
   fi
 done
-left=$(browser_logins | tr '\0' '\n')
-if [ -n "$left" ]; then
-  printf 'refusing: a browser still has its logins here:\n%s\n' "$left" >&2; exit 1
-fi
+"$(dirname "$0")/no-browser-logins.sh" --look
 echo "ready: $(cargo --version), $(cargo nextest --version | head -1)"
