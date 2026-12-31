@@ -169,7 +169,7 @@ async fn enter_after_a_key_sends_it_to_nobody() {
         terminal.wait_for("35 characters, not shown").unwrap();
         terminal.press(Key::Enter).unwrap();
         let screen = terminal.wait_for("Whose key is this?").unwrap();
-        assert!(screen.contains("↑↓ choose") && !screen.contains("enter"), "nothing is marked: {screen}");
+        assert!(screen.contains("1 to 4 choose") && !screen.contains("enter"), "nothing is marked: {screen}");
         terminal.press(Key::Enter).unwrap();
         terminal.press(Key::Enter).unwrap();
         // The next key is read after those two, and the page is still there.

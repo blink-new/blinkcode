@@ -397,7 +397,12 @@ impl Connect {
         } else if self.page.ways.is_empty() {
             choices::keys_of(&[("esc", leave)], width)
         } else if self.marked.is_none() {
-            choices::keys_of(&[("↑↓", "choose"), ("esc", leave)], width)
+            let numbers = match self.page.ways.len() {
+                1 => "1".to_owned(),
+                count @ ..=TENTH => format!("1 to {count}"),
+                _ => "1 to 9, 0".to_owned(),
+            };
+            choices::keys_of(&[(&numbers, "choose"), ("↑↓", "move"), ("esc", leave)], width)
         } else {
             choices::keys("choose", leave, true, width)
         };
@@ -579,7 +584,7 @@ mod tests {
             assert_eq!(press(&mut one, Code::Enter, now), None);
         }
         let rows = drawn(&one, 120, 36);
-        assert!(rows[34].contains("↑↓ choose") && !rows[34].contains("enter"), "{}", rows[34]);
+        assert!(rows[34].contains("1 to 3 choose") && !rows[34].contains("enter"), "{}", rows[34]);
         press(&mut one, Code::Down, 5_001);
         assert!(drawn(&one, 120, 36)[34].contains("enter choose"));
         assert_eq!(press(&mut one, Code::Enter, 5_002), Some(Picked::Way(0)));
