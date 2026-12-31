@@ -298,6 +298,7 @@ impl Session {
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
         agent.start_hooks = Some(Agent::session_start(&host, source));
+        agent.began_by = source;
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
         let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
