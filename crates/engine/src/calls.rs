@@ -71,6 +71,15 @@ impl AgentHost {
         cancel: &CancellationToken,
     ) -> CallsDone {
         self.hear_of_hooks().await;
+        // It knows the tool from last time, or from the instructions of the project.
+        let is_missing =
+            |call: &ToolCall| call.name.contains("mcp__") && self.tools.take(&call.name).is_err();
+        if calls.iter().any(is_missing) {
+            tokio::select! {
+                _ = blinkcode_api::SessionHost::wait_for_tools(&**self) => {}
+                () = cancel.cancelled() => {}
+            }
+        }
         let mut plans = self.plan(&calls);
         let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
         self.ask_about_many(&mut plans).await;

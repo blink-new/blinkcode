@@ -27,7 +27,7 @@ use crate::{
     change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN, nobody_watches},
-    filling::estimate_spec,
+    envelope,
     fit::{fit_message, fit_specs},
     history::{History, Withheld},
     hooks::{Moment, Said},
@@ -226,12 +226,12 @@ impl Agent {
             return;
         }
         self.specs = specs;
-        let tools = self.specs.iter().map(estimate_spec);
+        let tools = self.specs.iter().map(blinkcode_models::estimate_tool);
         self.fixed_tokens = estimate_tokens(&self.system) + tools.sum::<u64>();
         self.of_servers.clear();
         for (spec, server) in self.specs.iter().filter_map(|spec| Some((spec, server_of(&spec.name)?))) {
             let key = (ContextKind::Server, server.to_owned());
-            *self.of_servers.entry(key).or_default() += estimate_spec(spec);
+            *self.of_servers.entry(key).or_default() += blinkcode_models::estimate_tool(spec);
         }
     }
 
@@ -367,6 +367,9 @@ impl Agent {
             let inbox = self.bring_mentions(inbox).await;
             if tries.calls == 0 {
                 self.hear_changes().await;
+            } else {
+                // A server can bring tools because one of its tools was asked to.
+                self.notes.extend(self.host.tools.update());
             }
             self.hear_of_plan_mode();
             if tries.calls == 0 && came > 0 && inbox.is_empty() {
@@ -449,8 +452,9 @@ impl Agent {
         let servers = self.host.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
         let told = servers.as_ref().and_then(|servers| servers.update());
         texts.extend(hooks.chain(told).map(|note| from_program(&note)));
-        let tools = servers.map(|servers| servers.tools()).unwrap_or_default();
-        (tools.iter().map(|tool| tool.spec().clone()).collect(), texts)
+        let Some(servers) = servers.filter(|servers| servers.has_any()) else { return (Vec::new(), texts) };
+        let tools = servers.tools().into_iter().map(|tool| tool.spec().clone());
+        (self.host.tools.way_to_servers().chain(tools).collect(), texts)
     }
 
     async fn hear_start_hooks(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
@@ -642,7 +646,6 @@ impl Agent {
     fn hear_of_plan_mode(&mut self) {
         let is_planning = self.host.mode() == PermissionMode::Plan;
         if is_planning && !self.is_planning {
-            self.host.tools.find(&format!("select:{PLAN}"));
             let note = match self.host.id {
                 Some(_) => PLAN_MODE_OF_AGENT,
                 None if self.host.tools.has(PLAN) => PLAN_MODE,
@@ -691,6 +694,7 @@ impl Agent {
         *lock(&self.host.shared.plan) = now.plan;
         self.resume(now.messages, now.turn.max(self.turn));
         self.host.shared.parts.surroundings.forgotten(self.host.id.as_deref());
+        self.host.tools.forgotten();
     }
 
     /// The model is done. A hook may see that it isn't.
@@ -1038,7 +1042,7 @@ impl Agent {
             model: using.model.clone(),
             conversation: self.conversation.clone(),
             system: self.system.clone(),
-            messages: self.history.messages(),
+            messages: envelope::close(self.history.messages(), &self.specs),
             tools: self.specs.clone(),
             effort: using.effort,
             temperature: None,

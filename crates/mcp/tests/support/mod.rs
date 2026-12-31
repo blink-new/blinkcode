@@ -255,9 +255,8 @@ impl Bench {
 
     pub fn tool(&self, name: &str) -> Arc<dyn Tool> {
         self.tools.update();
-        let tools = self.tools.tools();
-        let found = tools.into_iter().find(|tool| tool.spec().name == name);
-        found.unwrap_or_else(|| panic!("no tool {name} among {:?}", self.names()))
+        let known = || panic!("no tool {name} among {:?}", self.tools.names());
+        self.tools.take(name).unwrap_or_else(known)
     }
 
     pub async fn run(&self, tool: &Arc<dyn Tool>, input: Value) -> Result<ToolOutput, ToolError> {

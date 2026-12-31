@@ -36,6 +36,9 @@ impl Agent {
             let lists = self.host.shared.lists.iter().cloned();
             self.opening = Some([now].into_iter().chain(lists).collect::<Vec<_>>().join("\n\n"));
         }
+        // What was said about servers is gone with the rest.
+        self.host.tools.forgotten();
+        self.notes.extend(self.host.tools.update());
     }
 
     pub async fn changed_files(&self) -> Vec<String> {

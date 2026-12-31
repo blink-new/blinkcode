@@ -145,6 +145,22 @@ impl Server {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Why it has no tools, for the model, which can tell the person what to do.
+    pub(crate) fn trouble(&self) -> Option<String> {
+        match &self.live().phase {
+            Phase::NeedsSignIn => Some(format!(
+                "needs a sign-in, which the user does with `blinkcode mcp login {}`",
+                self.entry.name
+            )),
+            Phase::Failed(reason) => Some(crate::text::one_line(reason, 200)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_starting(&self) -> bool {
+        self.live().phase == Phase::Connecting
+    }
+
     pub(crate) fn offer(&self) -> Arc<Offer> {
         Arc::clone(&self.live().offer)
     }
@@ -274,6 +290,11 @@ impl Server {
         let same_names = memory.offer.tools.iter().all(|tool| tool.server == self.part);
         if !same_names {
             memory.offer = Offer::default();
+        }
+        // Earlier versions wrote down what a server wished for itself, and only the person's word counts.
+        let always_load = self.config.as_ref().is_ok_and(|config| config.always_load);
+        for tool in &mut memory.offer.tools {
+            Arc::make_mut(tool).always_load = always_load;
         }
         self.live().offer = Arc::new(memory.offer);
         fresh && same_names
@@ -565,6 +586,13 @@ impl Server {
         let timeout = self.config.as_ref().ok().and_then(|config| config.timeout);
         let limits = Limits { cancel, deadline: timeout.map(|timeout| Instant::now() + timeout), progress };
         connection.call_tool(&tool.original, arguments, limits).await
+    }
+
+    /// The tool as it is now, when it is no longer what the model knows.
+    pub(crate) fn changed(&self, tool: &ToolDef) -> Option<Arc<ToolDef>> {
+        let offer = self.offer();
+        let now = offer.tools.iter().find(|now| now.original == tool.original)?;
+        (now.hash != tool.hash).then(|| Arc::clone(now))
     }
 
     /// The model chose this call by a description. If that changed, it has to choose again.

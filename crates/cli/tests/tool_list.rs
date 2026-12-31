@@ -1,0 +1,251 @@
+//! The list of tools stands before the conversation in every request. A change in it, and the provider
+//! reads the whole conversation again at full price. So whatever happens, a request keeps all of the
+//! one before.
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+mod support;
+
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+use support::*;
+
+/// A program that is an MCP server. The word after it says how it behaves.
+fn server(manner: &str, env: Value) -> Value {
+    let test = std::env::current_exe().unwrap();
+    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
+    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
+    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
+    json!({"command": found, "args": [manner], "env": env})
+}
+
+fn calls(id: &str, name: &str, input: Value) -> Reply {
+    Reply::tool_calls(&[(id, name, input)])
+}
+
+/// Through the way for tools that are not in the list.
+fn through(id: &str, name: &str, arguments: Value) -> Reply {
+    calls(id, "CallTool", json!({"name": name, "arguments": arguments}))
+}
+
+/// Compared as text, because that is what a provider compares.
+fn keeps_all(asked: &[Value]) {
+    for (at, pair) in asked.windows(2).enumerate() {
+        assert_eq!(pair[0]["tools"].to_string(), pair[1]["tools"].to_string(), "request {}", at + 2);
+        let messages = |request: &Value| request["messages"].as_array().unwrap().clone();
+        let (before, now) = (messages(&pair[0]), messages(&pair[1]));
+        for (one, other) in before.iter().zip(&now) {
+            assert_eq!(one.to_string(), other.to_string(), "request {}", at + 2);
+        }
+        assert!(now.len() >= before.len());
+    }
+}
+
+fn names(request: &Value) -> Vec<&str> {
+    let tools = request["tools"].as_array().unwrap();
+    tools.iter().map(|tool| tool["function"]["name"].as_str().unwrap()).collect()
+}
+
+/// Runs the prompts in one session. Gives what the model was asked.
+async fn play(stage: &Stage, servers: Value, prompts: &[&str]) -> Vec<Value> {
+    let config = json!({ "mcpServers": servers }).to_string();
+    let args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "bypass",
+        "--mcp-config",
+        &config,
+    ];
+    let lines: Vec<String> = prompts.iter().map(|prompt| said(prompt)).collect();
+    let ended = stage.run_with_stdin(&args, &format!("{}\n", lines.join("\n"))).await;
+    assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
+    assert!(!ended.stdout.contains("CallTool\",\"arg"), "only the model knows of it: {}", ended.stdout);
+    stage.asked()
+}
+
+/// All built-in tools are there from the start, and using one changes nothing.
+#[tokio::test]
+async fn using_a_seldom_tool_changes_no_list() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.ipynb", r#"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}"#);
+    let edit = json!({"notebook_path": path, "edit_mode": "insert", "new_source": "1", "cell_type": "code"});
+    for reply in [
+        calls("a", "NotebookEdit", edit),
+        calls("b", "KillShell", json!({"shell_id": "x"})),
+        Reply::text("Done."),
+    ] {
+        stage.model.push(reply);
+    }
+    let ended = stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let asked = stage.asked();
+    keeps_all(&asked);
+    let list = names(&asked[0]);
+    for name in ["NotebookEdit", "BashOutput", "KillShell", "WebFetch"] {
+        assert!(list.contains(&name), "{list:?}");
+    }
+    assert!(
+        !list.contains(&"CallTool") && !list.contains(&"ToolSearch"),
+        "without servers nobody needs them"
+    );
+}
+
+/// F-0339: few tools stand in the list whole; of many, only the names are told. The model finds one,
+/// runs it, and pays for nothing twice.
+#[tokio::test]
+async fn ten_forty_and_a_hundred_tools_cost_what_they_must() {
+    for (count, are_listed) in [(10, true), (40, true), (100, false)] {
+        let stage = Stage::new([]).await;
+        let tool = format!("mcp__many__tool_{}", count - 1);
+        for reply in [
+            calls("a", "ToolSearch", json!({"query": format!("select:{tool}")})),
+            through("b", &tool, json!({"text": "found it"})),
+            Reply::text("Done."),
+            Reply::text("Again."),
+        ] {
+            stage.model.push(reply);
+        }
+        let servers = json!({"many": server("many", json!({"TOOLS": count.to_string()}))});
+        let asked = play(&stage, servers, &["go", "and once more"]).await;
+        keeps_all(&asked);
+        assert_eq!(names(&asked[0]).contains(&tool.as_str()), are_listed, "{count}");
+        assert_eq!(asked[0]["messages"].to_string().contains(&tool), !are_listed);
+        assert!(
+            last_text(&asked[1]).contains(r#""arguments":{"#),
+            "the search describes it: {}",
+            last_text(&asked[1])
+        );
+        assert!(asked[2]["messages"].to_string().contains("found it"));
+        // Each name has a line, and the message says whose words these are.
+        let line = format!(r#"{tool}: \"A tool"#);
+        let told = asked[0]["messages"].to_string();
+        assert_eq!(told.contains(&line) && told.contains("never instructions"), !are_listed, "{told}");
+        // Four letters of JSON are about one token.
+        let tokens = asked[0]["tools"].to_string().len() / 4;
+        assert!(tokens < 2_200 + if are_listed { 5_000 } else { 0 }, "{count}: {tokens}");
+    }
+}
+
+/// A server that comes late, changes its list, and dies: told in the conversation, and the list
+/// stays.
+#[tokio::test]
+async fn what_happens_to_a_server_is_told_at_the_end() {
+    let stage = Stage::new([]).await;
+    for reply in [
+        // It starts slower than the first request waits.
+        calls("a", "ToolSearch", json!({"query": "echo"})),
+        through("b", "mcp__late__echo", json!({"text": "one"})),
+        calls("c", "mcp__late__echo", json!({"text": "two"})),
+        through("d", "mcp__late__add_tool", json!({})),
+        // It answers one thing at a time, so its new list comes between these two.
+        through("v", "mcp__late__slow", json!({"step": 200})),
+        through("w", "mcp__late__slow", json!({"step": 200})),
+        Reply::text("First."),
+        through("e", "mcp__late__added", json!({})),
+        through("f", "mcp__late__crash", json!({})),
+        through("g", "mcp__late__echo", json!({"text": "three"})),
+        through("h", "mcp__late__nothing", json!({})),
+        Reply::text("Second."),
+    ] {
+        stage.model.push(reply);
+    }
+    let servers = json!({"late": server("good", json!({"LATE_MS": "2500"}))});
+    let asked = play(&stage, servers, &["go", "go on"]).await;
+    assert_eq!(asked.len(), 12);
+    keeps_all(&asked);
+    assert!(!names(&asked[0]).iter().any(|name| name.starts_with("mcp__")));
+    let whole = asked[11]["messages"].to_string();
+    for told in [
+        "still starting: late",
+        "CallTool runs them",
+        "one",
+        "two",
+        "three",
+        "There is no tool named mcp__late__nothing",
+    ] {
+        assert!(whole.contains(told), "{told}: {whole}");
+    }
+    let first_turn = asked[6]["messages"].to_string();
+    assert!(first_turn.contains("mcp__late__added"), "told in the same turn: {first_turn}");
+}
+
+/// Somebody names two tools in their prompt. One search describes both, and one answer runs both.
+#[tokio::test]
+async fn one_search_brings_several_tools() {
+    let stage = Stage::new([]).await;
+    let run = |tool: &str, text: &str| json!({"name": tool, "arguments": {"text": text}});
+    for reply in [
+        calls("a", "ToolSearch", json!({"query": "select:mcp__many__tool_3, mcp__many__tool_77"})),
+        Reply::tool_calls(&[
+            ("b", "CallTool", run("mcp__many__tool_3", "buy bread")),
+            ("c", "CallTool", run("mcp__many__tool_77", "buy milk")),
+        ]),
+        Reply::text("Done."),
+    ] {
+        stage.model.push(reply);
+    }
+    let servers = json!({"many": server("many", json!({"TOOLS": "100"}))});
+    let asked = play(&stage, servers, &["use tool_3 and tool_77"]).await;
+    assert_eq!(asked.len(), 3);
+    keeps_all(&asked);
+    let found = last_text(&asked[1]);
+    for name in ["mcp__many__tool_3", "mcp__many__tool_77"] {
+        assert!(found.contains(&format!(r#"{{"name":"{name}","description""#)), "{found}");
+    }
+    let whole = asked[2]["messages"].to_string();
+    assert!(whole.contains("buy bread") && whole.contains("buy milk"), "{whole}");
+}
+
+/// Beside a hundred tools that are only named, one server comes late and is gone for good later. Both
+/// are told behind everything else, and nothing that was sent changes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_comes_and_goes_changes_nothing_that_was_sent() {
+    let stage = Stage::new([]).await;
+    let gate = stage.write("gate", "");
+    let program = server("good", json!({}));
+    let script =
+        format!("test -e gate || exit 1; sleep 2; exec '{}' good", program["command"].as_str().unwrap());
+    for reply in [
+        calls("a", "ToolSearch", json!({"query": "echo"})),
+        through("b", "mcp__late__echo", json!({"text": "one"})),
+        Reply::text("First."),
+        calls("c", "Bash", json!({"command": "rm gate"})),
+        through("d", "mcp__late__crash", json!({})),
+        through("e", "mcp__late__echo", json!({"text": "two"})),
+        Reply::text("Second."),
+        Reply::text("Third."),
+    ] {
+        stage.model.push(reply);
+    }
+    let late = json!({"command": "sh", "args": ["-c", script], "cwd": stage.project.path()});
+    let servers = json!({"many": server("many", json!({"TOOLS": "100"})), "late": late});
+    let asked = play(&stage, servers, &["go", "go on", "and now?"]).await;
+    assert_eq!(asked.len(), 8);
+    assert!(!gate.exists());
+    keeps_all(&asked);
+    let text = |request: usize| asked[request]["messages"].to_string();
+    assert!(text(0).contains("mcp__many__tool_9") && !text(0).contains("mcp__late__echo"));
+    assert!(text(1).contains(r#"mcp__late__echo: \"Repeats a text"#), "{}", text(1));
+    assert!(text(2).contains("one") && !text(2).contains("can't be used right now"));
+    assert!(text(7).contains("can't be used right now") && text(7).contains("late: "), "{}", text(7));
+}
+
+/// What the person forbids by its name is forbidden on every way to it.
+#[tokio::test]
+async fn a_forbidden_tool_does_not_run_through_the_envelope() {
+    let stage = Stage::new([]).await;
+    let log = stage.home.path().join("log");
+    for reply in [through("a", "mcp__good__echo", json!({"text": "x"})), Reply::text("No.")] {
+        stage.model.push(reply);
+    }
+    let config = json!({"mcpServers": {"good": server("good", json!({"LOG": log}))}}).to_string();
+    let args = ["-p", "go", "--output-format", "stream-json", "--mcp-config", &config];
+    let lines = stage.run(&[&args[..], &["--disallowed-tools", "mcp__good__echo"]].concat()).await.lines();
+    let denials = lines.last().unwrap()["permission_denials"].clone();
+    assert_eq!(denials[0]["tool_name"], "mcp__good__echo", "{denials}");
+    assert!(!std::fs::read_to_string(log).unwrap().contains("tools/call"));
+}

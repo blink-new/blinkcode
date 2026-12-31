@@ -639,7 +639,7 @@ async fn an_agent_gets_no_forbidden_mode() {
     assert_eq!(count(&events, told), 1, "{events:?}");
 }
 
-/// An agent is told of kinds of agents, tools and skills only when it can use them.
+/// An agent is told of kinds of agents, servers and skills only when it can use them.
 #[tokio::test]
 async fn an_agent_hears_only_of_what_it_can_use() {
     let mut stage = stage([
@@ -651,7 +651,7 @@ async fn an_agent_hears_only_of_what_it_can_use() {
     ])
     .with(FakeTool::echo("Read").reads())
     .with(FakeTool::echo("Skill").reads());
-    stage.later_tools.push(Arc::new(FakeTool::echo("WebFetch")));
+    stage.servers = Some(Arc::new(FakeServers::default()));
     stage.opening =
         Some("Date: x\n\n<skills>\nLoad one with Skill:\n- release\n</skills>\n\nUse tabs.".into());
     stage.agents.definitions = vec![AgentDefinition {
@@ -662,9 +662,12 @@ async fn an_agent_hears_only_of_what_it_can_use() {
     when(&stage, "as all", [say("ok")]);
     when(&stage, "as one", [say("ok")]);
     stage.play("go").await;
-    let first = |words: &str| requests_with(&stage, words)[0].messages[0].plain_text();
+    let first = |words: &str| {
+        let request = &requests_with(&stage, words)[0];
+        request.messages.iter().map(|message| message.plain_text()).collect::<String>()
+    };
     let (all, one) = (first("as all"), first("as one"));
-    for text in ["- release", "Kinds of agents", "WebFetch"] {
+    for text in ["- release", "Kinds of agents", "git: use log before blame"] {
         assert!(all.contains(text) && !one.contains(text), "{text}\n{one}");
     }
     assert!(one.contains("Date: x") && one.contains("Use tabs."), "{one}");

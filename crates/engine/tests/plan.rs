@@ -15,7 +15,7 @@ fn propose(id: &str) -> Script {
 
 fn stage(scripts: impl IntoIterator<Item = Script>) -> Stage {
     let mut stage = Stage::new(scripts).with(FakeTool::echo("Edit").writes());
-    stage.later_tools = vec![std::sync::Arc::new(ShowPlan::new())];
+    stage.more_tools = vec![std::sync::Arc::new(ShowPlan::new())];
     stage.mode = PermissionMode::Plan;
     stage
 }
