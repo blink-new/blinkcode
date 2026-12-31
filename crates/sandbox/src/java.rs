@@ -23,7 +23,22 @@ pub fn variables(project: &Path, own: &Path) -> Vec<(OsString, OsString)> {
     if gradle.is_dir() {
         all.extend(gradle_variables(own, &gradle));
     }
+    #[cfg(target_os = "macos")]
+    all.push(only_ipv4());
     all
+}
+
+/// Java writes 127.0.0.1 as an address of IPv6, which the rules of macOS don't take for this
+/// computer. Then Gradle doesn't start, and no program reaches a server of its own. Java has no
+/// quieter way to be told: it says on standard error that it has read this.
+#[cfg(target_os = "macos")]
+fn only_ipv4() -> (OsString, OsString) {
+    let mut options = OsString::from("-Djava.net.preferIPv4Stack=true");
+    if let Some(theirs) = passed_on("JAVA_TOOL_OPTIONS") {
+        options.push(" ");
+        options.push(theirs);
+    }
+    ("JAVA_TOOL_OPTIONS".into(), options)
 }
 
 /// A second repository in front of the person's. Maven has that since 3.9, like the variable. An

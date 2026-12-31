@@ -93,7 +93,8 @@ What works differently:
 - **Only HTTP and HTTPS go through the proxy**, and what else speaks to it. SSH, and with it `git push` to an address like `git@…`, runs outside, and so do databases elsewhere.
 - **A new crate** has to be fetched outside: Cargo has one folder for all projects, and a command that could write there could change what other projects build. Go, npm, pip and uv fetch into their own cache.
 - **On macOS, Go can't check certificates**, so `go get` and programs written in Go reach no HTTPS host, and `curl` misses a few. They ask a service of the system, which would load any address that a certificate names, around the proxy.
-- **On macOS, `ps` and `top`** don't start, because they run as root. **Java** reaches its own servers on `localhost` only with `-Djava.net.preferIPv4Stack=true`. A program that starts a session of its own is confined, but isn't ended with its command.
+- **On macOS, `ps` and `top`** don't start, because they run as root. A program that starts a session of its own is confined, but isn't ended with its command.
+- **On macOS, Java** gets `-Djava.net.preferIPv4Stack=true` in `JAVA_TOOL_OPTIONS`, in a project of Gradle, Maven or sbt and for a command that names `gradle` or `mvn`. Without it Gradle doesn't start and no Java program reaches a server of its own. Each Java program then says on standard error that it has read this, and reaches no server that listens only on `::1`. Elsewhere nothing is set.
 - **Signing with GPG** needs to run outside.
 - **Memory, processor time and disk space** are not limited.
 - Hooks, MCP servers and the status line aren't commands of the agent, and don't run in the sandbox.
