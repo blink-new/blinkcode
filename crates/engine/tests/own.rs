@@ -139,7 +139,7 @@ async fn a_turn_goes_on_beside_it() {
 async fn one_that_runs_is_stopped_alone() {
     let (stage, folder) = stage([bash("touch model; sleep 600"), say("It was stopped.")]);
     let session = stage.start();
-    session.send(typed("mine", "sleep 601 & echo $! > child; touch runs; echo begun; wait")).await;
+    session.send(typed("mine", "sleep 601 & echo $! > child; echo begun; touch runs; wait")).await;
     until_there(&folder.path().join("runs")).await;
     session.send(Command::Stop { id: "mine".into() }).await;
     let (how, code, output) = end_of(wait_for(&session, "its end", is_done).await);
