@@ -90,7 +90,7 @@ impl AgentHost {
             let (teller, name) = (Arc::clone(host), id.clone());
             let work = tokio::spawn(async move {
                 let report = teller.run_member(&name, None).await;
-                teller.tell_end(&name, report.ok(), report.error.as_ref().unwrap_or(&report.words));
+                teller.tell_finished(&name, &report);
                 report
             });
             let report = work.await.unwrap_or_else(|error| Report::failed(error.to_string()));
@@ -130,7 +130,7 @@ impl Drop for Hold {
             if let Some(member) = lock(&self.host.shared.crew.members).get_mut(&self.id) {
                 member.busy = false;
             }
-            self.host.tell_end(&self.id, false, "It was stopped before it began.");
+            self.host.tell_end(&self.id, TurnOutcome::Interrupted, "It was stopped before it began.");
         }
     }
 }

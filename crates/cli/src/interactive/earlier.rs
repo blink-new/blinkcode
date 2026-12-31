@@ -75,7 +75,13 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
         }
     }
     let summary = "The program ended before it was done.";
-    let ended = |id| EventBody::AgentFinished { id, ok: false, summary: summary.into(), cut_off: false };
+    let ended = |id| EventBody::AgentFinished {
+        id,
+        ok: false,
+        summary: summary.into(),
+        cut_off: false,
+        stopped: true,
+    };
     let ends = agents.into_iter().map(ended);
     let end = turn.map(|(turn, since)| EventBody::TurnFinished {
         turn,

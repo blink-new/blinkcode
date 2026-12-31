@@ -287,7 +287,7 @@ fn the_state_line_says_what_it_waits_for() {
 /// the conversation, once, and there it stays when somebody stops.
 #[test]
 fn the_reason_to_wait_is_whole_and_stays() {
-    let reason = "This computer has no network, so api.example.com can't be reached. It goes on by itself once there is one.";
+    let reason = "This computer has no network, so api.example.com can't be reached.";
     let words = |screen: &str| screen.split_whitespace().collect::<Vec<_>>().join(" ");
     let fails = |person: &mut Person, delay: u64| {
         person.sees(

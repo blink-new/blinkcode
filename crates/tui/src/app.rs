@@ -780,10 +780,11 @@ impl App {
                 agent.asked = main.asked_for_agent(&agent.name);
                 self.agents.add(agent);
             }
-            EventBody::AgentFinished { id, ok, summary, .. } => {
+            EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
                 let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
                     agent.ended = Some((now, ok, transcript::report_of(&summary).to_owned()));
+                    agent.was_stopped = stopped;
                 }
             }
             EventBody::Rewound { to_event, files, conversation } => {
