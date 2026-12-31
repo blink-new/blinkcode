@@ -399,6 +399,10 @@ impl Window<'_> {
                         let (draft, _) = app.left_behind();
                         return Ok(Ended::Switched { session, draft });
                     }
+                    Effect::Session(wish) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
+                    }
                     Effect::FindSessions { asked, query } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -742,6 +746,10 @@ impl Window<'_> {
                 }
                 Message::HeldNow(held) => {
                     app.ask_for_trust(held);
+                    self.is_dirty = true;
+                }
+                Message::Session(reply) => {
+                    app.session_replied(reply);
                     self.is_dirty = true;
                 }
                 Message::Trusted(result) => {

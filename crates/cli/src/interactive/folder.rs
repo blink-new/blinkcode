@@ -9,9 +9,10 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
-use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
+use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, StoreError};
 use blinkcode_tui::{
-    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted,
+    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SessionReply, SessionWish, SignedIn, Since,
+    ThemeFile, Trusted,
 };
 use ignore::WalkBuilder;
 
@@ -105,6 +106,24 @@ impl Host for Folder {
         };
         // A list that can't be read is an empty one, and the session goes on.
         find().unwrap_or_default()
+    }
+
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        let SessionWish::Open(text) = wish;
+        let data = Paths::from_env().map_err(|error| error.to_string())?.data;
+        let found = Store::open(data).and_then(|store| {
+            let project = store.project(&self.path)?.id;
+            store.find(text, Some(&project))
+        });
+        found.map(|id| SessionReply::Go(id.to_string())).map_err(|error| match error {
+            StoreError::NoSuchSession(_) | StoreError::BadSessionId(_) => {
+                format!("No session is called “{text}”. /resume and a space lists them")
+            }
+            StoreError::AmbiguousName(_) => {
+                format!("More than one session is called “{text}”. /resume and a space lists them")
+            }
+            error => format!("It can't be opened: {error}"),
+        })
     }
 
     fn changes(&self, since: &Since) -> Result<String, String> {

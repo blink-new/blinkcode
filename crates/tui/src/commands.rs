@@ -181,6 +181,20 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// What a person can want of the session as a whole. The program around the screen does it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionWish {
+    /// Go on with another one: its id, the beginning of its id, its name, or its file.
+    Open(String),
+}
+
+/// What came of a [`SessionWish`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionReply {
+    /// Leave this session for that one.
+    Go(String),
+}
+
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
@@ -200,8 +214,10 @@ pub enum Asked {
     Line(String),
     /// The next key is for this action.
     Keys(&'static str),
-    /// Leave this session for that one, or for a new one.
-    Switch(Option<String>),
+    /// Leave this session for a new one.
+    New,
+    /// Something about this session that is done outside of it.
+    Session(SessionWish),
     Copy,
     Exit,
     Redo,
@@ -267,9 +283,9 @@ pub fn read(line: &str) -> Asked {
             let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();
             Asked::Wrong(format!("Which theme? {}", names.join(", ")))
         }
-        "new" => Asked::Switch(None),
+        "new" => Asked::New,
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
-        "resume" => Asked::Switch(Some(rest.to_owned())),
+        "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })

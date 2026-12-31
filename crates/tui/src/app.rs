@@ -30,7 +30,7 @@ use crate::{
     ask::Ask,
     attach::{self, Dropped},
     changes::{self, Since},
-    commands::{self, CustomCommand},
+    commands::{self, CustomCommand, SessionReply, SessionWish},
     composer::{Composer, Kept},
     diff::Diff,
     format, fuzzy,
@@ -294,6 +294,7 @@ pub enum Effect {
     },
     /// Close this session and open that one, or a new one.
     Switch(Option<String>),
+    Session(SessionWish),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].
     Drop {
         text: String,
@@ -1239,6 +1240,22 @@ impl App {
             self.say("This project brings nothing that waits for a yes");
         } else {
             self.open(What::Trust(trust::Question::new(self.held.clone())));
+        }
+    }
+
+    /// Leaves this session for another one, or for a new one.
+    pub(crate) fn go(&mut self, session: Option<String>) {
+        self.commands.push(Command::Shutdown);
+        self.effects.push(Effect::Switch(session));
+    }
+
+    /// What came of something about the session as a whole.
+    pub fn session_replied(&mut self, reply: Result<SessionReply, String>) {
+        match reply {
+            // The person began something in the meantime, and nothing takes them away from it.
+            Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
+            Ok(SessionReply::Go(id)) => self.go(Some(id)),
+            Err(why) => self.say(&why),
         }
     }
 

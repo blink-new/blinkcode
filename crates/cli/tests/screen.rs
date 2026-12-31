@@ -296,6 +296,42 @@ async fn a_session_goes_on_after_a_restart() {
     assert_eq!(leave(second), 0);
 }
 
+/// Words that fit no session leave the person where they are, and the real one shows what was said in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_goes_only_to_a_session_that_is_there() {
+    let stage = Stage::new([Reply::text("Apples are red."), Reply::text("Pears are green.")]).await;
+    let id = "0198f0a0-0000-7000-8000-000000000007";
+    let first = open(&stage, &["--session-id", id, "about apples"], &[]);
+    first.wait_for("Apples are red.").unwrap();
+    first.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(leave(first), 0);
+
+    let terminal = open(&stage, &["about pears"], &[]);
+    terminal.wait_for("Pears are green.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, "/resume zzz nothing like this");
+    let screen = terminal.wait_for("No session is called “zzz nothing like this”").unwrap();
+    assert!(screen.contains("Pears are green."), "{screen}");
+
+    say(&terminal, &format!("/resume {id}"));
+    let screen = terminal.wait_for("Apples are red.").unwrap();
+    assert!(screen.marks("about apples") && !screen.contains("Pears"), "{screen}");
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// The reason stands on a screen that is whole, and Ctrl+C gets out of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_cannot_be_opened_can_be_left() {
+    let stage = Stage::new([]).await;
+    let mut terminal = open(&stage, &["--resume", "nothing-like-this"], &[]);
+    terminal.wait_for("no session nothing-like-this").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    assert_ne!(terminal.wait_for_exit().unwrap(), 0);
+}
+
 /// Nobody is signed in and nobody wants to be: the exit code says it to scripts.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_sign_in_nothing_opens() {

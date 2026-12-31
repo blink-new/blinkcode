@@ -147,7 +147,9 @@ impl Ignores {
         if path == self.root || !path.starts_with(&self.root) {
             return false;
         }
-        let Some((rules, is_inside)) = path.parent().map(|folder| self.rules_in(folder)) else { return false };
+        let Some((rules, is_inside)) = path.parent().map(|folder| self.rules_in(folder)) else {
+            return false;
+        };
         is_inside || rules.matches(path, false)
     }
 
