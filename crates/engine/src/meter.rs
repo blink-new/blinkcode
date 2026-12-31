@@ -289,9 +289,11 @@ impl State {
             if costs > free {
                 return Ok(None);
             }
-            // Free answers have no end here: a division by nothing is the largest number there is.
-            let pays_for = (free - wish.nano(0)) as f64 / (price.output * 1e3);
-            output = output.min(share_of(pays_for as u64));
+            // An answer that costs nothing has no end, also when nothing is left.
+            if price.output > 0.0 {
+                let pays_for = (free - wish.nano(0)) as f64 / (price.output * 1e3);
+                output = output.min(share_of(pays_for as u64));
+            }
         }
         Ok(Some(output.max(least)))
     }
@@ -439,6 +441,18 @@ mod tests {
         assert_eq!([first.output, second.output, third.output], [50_000, 32_000, 18_000]);
         let fourth = tokio::time::timeout(Duration::from_millis(20), meter.reserve(&long(128_000))).await;
         assert!(fourth.is_err());
+    }
+
+    /// Nothing by nothing is no number, and as a whole one it is 0.
+    #[tokio::test]
+    async fn an_answer_that_costs_nothing_has_no_end() {
+        let free = Wish { output: 128_000, ..wish(0.0, 0.0, 5_000, 0) };
+        let used_up = Meter::new(dollars_limit(1.0), Spent { usd: 1.0, ..Spent::default() });
+        assert_eq!(used_up.reserve(&free).await.unwrap().output, 128_000);
+        let held = Meter::new(dollars_limit(1.0), Spent { usd: 0.4, ..Spent::default() });
+        let _least = held.reserve(&wish(3.0, 15.0, 190_000, 0)).await.unwrap();
+        assert_eq!(lock(&held.state).reserved_nano, 600_000_000, "a call that runs holds all the rest");
+        assert_eq!(held.reserve(&free).await.unwrap().output, 128_000);
     }
 
     /// The same for tokens: what is read counts, and what others may still use.
