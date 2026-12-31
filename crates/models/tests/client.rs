@@ -706,10 +706,9 @@ async fn a_connection_that_breaks_can_be_tried_again() {
     );
     assert_eq!(events.iter().filter(|event| matches!(event, ModelEvent::TextDelta { .. })).count(), 6);
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gone = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let error = fail(&client(preset("ollama", &gone)), hello("m")).await;
+    // Nobody is at port 9. One that was just closed can be given to the caller itself, who then reads its own
+    // request as the answer.
+    let error = fail(&client(preset("ollama", "http://127.0.0.1:9")), hello("m")).await;
     assert!(error.may_retry() && error.to_string().contains("Is the server running?"), "{error}");
 }
 

@@ -60,13 +60,13 @@ async fn a_broken_proxy_is_named_without_its_password() {
 /// MODEL-062, MODEL-063
 #[tokio::test]
 async fn a_dead_or_wrong_address_is_named() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}/v1", listener.local_addr().unwrap());
-    drop(listener);
+    // Nobody is at port 9. One that was just closed can be given to the caller itself, who then reads its own
+    // request as the answer.
+    let address = "http://127.0.0.1:9/v1";
     let net = Net::new(Settings::default());
-    let error = get(&net, &address).await.unwrap_err();
+    let error = get(&net, address).await.unwrap_err();
     assert_eq!(error.kind, FailureKind::Unreachable);
-    assert!(error.message.contains(&address), "{error}");
+    assert!(error.message.contains(address), "{error}");
 
     for wrong in ["", "example.com/v1", "ftp://example.com"] {
         assert_eq!(get(&net, wrong).await.unwrap_err().kind, FailureKind::Settings, "{wrong}");

@@ -14,6 +14,7 @@ cargo run -p xtask -- ledger              # which features and edge cases a test
 ```
 
 `scripts/dev/box-setup.sh` prepares a fresh Linux machine and creates `tester`, a user without any login.
+**Only for a machine you throw away: it deletes every login on it.** It refuses to run on any other.
 
 ## Layout
 

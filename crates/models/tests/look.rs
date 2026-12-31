@@ -313,10 +313,9 @@ async fn a_redirect_ends_the_look() {
 
 #[tokio::test]
 async fn nobody_there_and_no_such_name() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let trouble = look(&format!("localhost:{port}"), true, None).await.unwrap_err();
+    // Nobody is at port 9. One that was just closed can be given to the caller itself, who then reads its own
+    // request as the answer.
+    let trouble = look("localhost:9", true, None).await.unwrap_err();
     assert_eq!(trouble.kind, Kind::NobodyThere, "{trouble}");
     let trouble = look("https://nobody.invalid", true, None).await.unwrap_err();
     // The machine that runs this may have no network.

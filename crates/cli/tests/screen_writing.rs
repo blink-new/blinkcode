@@ -921,6 +921,7 @@ async fn the_receipt_is_short_and_opens() {
     let row = |screen: &str, words: &str| {
         screen.lines().rev().find(|row| row.contains(words)).unwrap_or_default().to_owned()
     };
+    turn_ends(&terminal);
     let screen = terminal.screen();
     assert!(row(&screen, "4 files changed").contains("/undo"), "{screen}");
     let proved = row(&screen, "Passed");
