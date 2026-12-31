@@ -17,7 +17,7 @@ expression: of_any_version(&screen.text())
       ›    What should we work on?
 
 
-          @ files    / commands    ? help    alt+p model    esc esc go back
+          @ files    / commands    ? help    alt+p model
 
           3 setup notes · /doctor
 
