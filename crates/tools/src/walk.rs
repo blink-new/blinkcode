@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use blinkcode_api::Confinement;
 use ignore::WalkBuilder;
 
-use crate::paths::real;
+use crate::{options::Skips, paths::real};
 
 /// Folders that hold a tool's own data and never an answer.
 const NEVER: &[&str] = &[".git", ".hg", ".svn", ".jj"];
 
 /// Hidden files are part of a project (`.github`, `.env.example`). Ignore files count, also
 /// outside a Git repository. What the person keeps unreadable is left out in silence.
-pub fn files(root: &Path, confinement: &Confinement) -> WalkBuilder {
+pub fn files(root: &Path, confinement: &Confinement, skips: Skips) -> WalkBuilder {
     let hidden: Vec<PathBuf> = match confinement {
         Confinement::Sandbox { unreadable, .. } => unreadable.iter().map(|path| real(path)).collect(),
         Confinement::None => Vec::new(),
@@ -30,12 +30,10 @@ pub fn files(root: &Path, confinement: &Confinement) -> WalkBuilder {
         if real_root.starts_with("/proc") || entry.path() == Path::new("/proc") {
             return false;
         }
-        hidden.is_empty() || {
-            // Links are not followed, so below the root every path is real.
-            let inside = entry.path().strip_prefix(&given_root).unwrap_or(entry.path());
-            let path = real_root.join(inside);
-            !hidden.iter().any(|hidden| path.starts_with(hidden))
-        }
+        // Links are not followed, so below the root every path is real.
+        let inside = entry.path().strip_prefix(&given_root).unwrap_or(entry.path());
+        let path = real_root.join(inside);
+        !hidden.iter().any(|hidden| path.starts_with(hidden)) && !skips(&path)
     });
     walk
 }
