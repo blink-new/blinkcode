@@ -246,6 +246,34 @@ async fn a_dead_sign_in_can_be_left_for_a_model_on_this_computer() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// F-0510: the session is open in another window, and this one only shows it. Whoever takes another model
+/// here sees the same conversation again, and what they say goes on in a copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_model_in_a_second_window_keeps_the_conversation() {
+    let (stage, local) = (Stage::new([]).await, provider(&["qwen3.5"]).await);
+    stage.model.push(Reply::text("The only answer."));
+    let run = stage.run(&["-p", "the only question", "--output-format", "json"]).await;
+    let id = run.result()["session_id"].as_str().unwrap().to_owned();
+    let first = open(&stage, &["--resume", &id], &[]);
+    first.wait_for("The only answer.").unwrap();
+
+    refuse_all(&stage);
+    save(&stage, DEAD);
+    let second = open(&stage, &["--resume", &id], &[NOBODY, ("OLLAMA_HOST", local.url())]);
+    second.wait_for(ENDED).unwrap();
+    second.wait_for("enter").unwrap();
+    second.press(Key::Down).unwrap();
+    second.press(Key::Down).unwrap();
+    second.press(Key::Enter).unwrap();
+    wait_for_bottom(&second, "qwen3.5");
+    second.wait_for("The only answer.").unwrap();
+    second.wait_for("What you say here goes on in a copy").unwrap();
+    first_answer(&second, &local);
+    let asked = local.requests().last().unwrap().body.to_string();
+    assert!(asked.contains("the only question") && asked.contains("The only answer."), "{asked}");
+    assert_eq!((leave(second), leave(first)), (0, 0));
+}
+
 /// The variable is named, and passed over after a yes. The saved sign-in works, so nobody has to
 /// sign in, and the prompt goes out again by itself.
 #[tokio::test(flavor = "multi_thread")]
