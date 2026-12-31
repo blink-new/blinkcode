@@ -51,7 +51,15 @@ pub struct Ours {
 }
 
 /// While it lives, nobody takes the folder away.
-pub struct Held(#[allow(dead_code, reason = "the lock goes with the file")] File);
+pub struct Held(File);
+
+impl Drop for Held {
+    /// Closing the file is not enough: a program that is just being started has a copy of it for a
+    /// moment, and with it the lock.
+    fn drop(&mut self) {
+        self.0.unlock().ok();
+    }
+}
 
 /// What would be lost with the folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
