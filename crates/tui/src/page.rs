@@ -4,7 +4,7 @@
 //! Whoever brings a new page adds what it is about to [`About`], its content to `App::sheet`, and, when there
 //! is something to do on it, that to `App::page_does`. The title, the keys, scrolling and choosing are here.
 
-use crate::{markdown::Document, quiet::Quiet, text::Line, transcript::Tool};
+use crate::{look::context::Context, markdown::Document, quiet::Quiet, text::Line, transcript::Tool};
 
 #[derive(Debug)]
 pub enum About {
@@ -12,6 +12,8 @@ pub enum About {
     Words(Box<Document>),
     /// Changed files. One that is open shows its lines.
     Changes(Vec<Tool>),
+    /// What fills the conversation.
+    Context(Box<Context>),
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.

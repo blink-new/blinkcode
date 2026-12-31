@@ -326,7 +326,8 @@ async fn the_person_sees_what_fills_the_context() {
     assert!(has("instructions", "AGENTS.md") && has("tool", "Read") && has("program", ""), "{report}");
     assert!(has("result", "long.txt") && has("prompts", ""), "{report}");
     let advice = report["advice"].to_string();
-    assert!(advice.contains("AGENTS.md") && advice.contains("long.txt"), "{advice}");
+    assert!(advice.contains("Keep in ") && advice.contains("AGENTS.md"), "{advice}");
+    assert!(advice.contains("`/compact` makes about 1"), "{advice}");
     let text = stage.run(&["-p", "/context", "--resume", &id]).await.stdout;
     assert!(text.contains("of 60,000 tokens are used") && text.contains("AGENTS.md"), "{text}");
 }

@@ -583,7 +583,7 @@ impl App {
         self.commands.push(Command::Prompt { parts });
     }
 
-    fn model_name(&self) -> String {
+    pub(super) fn model_name(&self) -> String {
         self.model_title(&self.model)
     }
 
@@ -666,6 +666,7 @@ impl App {
             {
                 self.say("This mode isn't allowed here. /status says by whom");
             }
+            Asked::Engine(Command::Context) => self.open_context(),
             Asked::Engine(command) => self.commands.push(command),
             // Asks once more only when something would be lost.
             Asked::Exit if self.turn.is_some() || !self.queue.is_empty() || !self.own.is_empty() => {

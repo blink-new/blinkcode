@@ -1,10 +1,13 @@
 //! Pages over the conversation: opening them, their keys, and what stands on each.
 
+use blinkcode_protocol::report::ContextReport;
+
 use super::{draw::HIGH, *};
 use crate::{
     areas::Hit,
     choices,
     look::{
+        context,
         frame::{choose, put_row},
         signs::GAP,
     },
@@ -30,6 +33,19 @@ impl App {
         self.open_page(Page::words(title, markdown));
     }
 
+    /// The agent has to look what fills the conversation, and until then the bar is there.
+    pub(super) fn open_context(&mut self) {
+        self.open_page(Page::new("Context", About::Context(Box::default())));
+        self.commands.push(Command::Context);
+    }
+
+    /// It has looked. Whoever has gone on meanwhile isn't interrupted.
+    pub(super) fn knows_context(&mut self, report: ContextReport) {
+        if let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) {
+            context.report = Some(report);
+        }
+    }
+
     /// What stands on it now, in a window with room for so many columns.
     fn sheet(&self, about: &mut About, width: usize) -> Sheet {
         match about {
@@ -51,6 +67,20 @@ impl App {
                 }
                 sheet
             }
+            About::Context(context) => Sheet {
+                rows: {
+                    // Names from the person's home begin with `~`, and the session knows the whole path.
+                    let folders = [&*self.options.folder, &*self.folder];
+                    context::rows(context, &self.meter, folders, self.turn.is_some(), width)
+                },
+                aside: self.model_name(),
+                keys: match &context.report {
+                    Some(_) if context.has_details => vec![('d', "overview")],
+                    Some(_) => vec![('d', "every part")],
+                    None => Vec::new(),
+                },
+                ..Sheet::default()
+            },
         }
     }
 
@@ -63,7 +93,11 @@ impl App {
                     file.open = Some(file.open != Some(true));
                 }
             }
-            (About::Words(_) | About::Changes(_), _) => {}
+            (About::Context(context), Did::Key('d', _)) => {
+                context.has_details = !context.has_details;
+                page.scroll = 0;
+            }
+            (About::Words(_) | About::Changes(_) | About::Context(_), _) => {}
         }
     }
 

@@ -4,7 +4,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Effort};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Code, Input};
+use blinkcode_tui::{App, Code, Input, Options};
 use serde_json::json;
 use support::*;
 
@@ -137,5 +137,105 @@ fn the_page_of_models_takes_any_name_at_any_width() {
     for cols in 1..130 {
         person.size = (cols, 40);
         person.screen();
+    }
+}
+
+fn filling() -> serde_json::Value {
+    let part = |kind: &str, name: &str, tokens: u64| json!({"kind": kind, "name": name, "tokens": tokens});
+    let parts = [
+        part("result", "Read ~/code/orders/src/checkout/discounts.rs", 24_100),
+        part("result", "Bash cargo test --workspace --no-fail-fast -- --nocapture", 17_300),
+        part("instructions", "~/code/orders/AGENTS.md", 12_000),
+        part("answers", "", 8_200),
+        part("server", "mcp|github", 6_400),
+        part("result", "git log --oneline", 2_100),
+        part("program", "", 1_900),
+        part("prompts", "", 1_300),
+        part("result", "mcp__github__issues", 900),
+        part("tool", "Read", 700),
+        part("tool", "Bash", 600),
+        part("skills", "", 500),
+        part("pictures", "", 100),
+    ];
+    let used: u64 = parts.iter().map(|part| part["tokens"].as_u64().unwrap_or_default()).sum();
+    json!({"type": "context", "report": {
+    "model": "m", "window": 200_000, "summary_at": 180_000, "used": used, "parts": parts,
+    "advice": [
+        "`/compact` makes about 47k tokens of room and keeps a summary.",
+        "Your own set-up adds about 19k tokens to every request.",
+        "Keep in ~/code/orders/AGENTS.md what is always needed. The rest can be a skill, which is read when it is used.",
+        "Switch off the MCP server mcp|github while you don't need it: `/mcp`",
+    ]}})
+}
+
+/// F-0225, F-0208: how full it is, what fills it by its name, and what to do about it. Every part is one key
+/// away.
+#[test]
+fn the_context_is_a_page_of_its_own() {
+    let mut person = Person::new();
+    // As in the real program: the session knows the whole path, and names from the home begin with `~`.
+    person.app = App::new(Options { folder: "~/code/orders".into(), still: true, ..Options::default() });
+    person.sees(
+        None,
+        json!({"type": "session_started", "session_id": "s", "cwd": "/home/me/code/orders", "model": "deepseek/deepseek-v4",
+        "permission_mode": "default", "version": "1"}),
+    );
+    // The bar is there before the agent has looked.
+    let page = run(&mut person, "/context");
+    assert!(page.contains("In use") && page.contains("esc back"), "{page}");
+    assert_eq!(person.sent(), [Command::Context]);
+    person.sees(None, filling());
+    insta::assert_snapshot!(person.screen());
+    person.press(Code::Char('d'));
+    insta::assert_snapshot!("every_part", person.screen());
+    assert!(person.press(Code::Char('d')).contains("What fills it"));
+    person.size = (60, 24);
+    insta::assert_snapshot!("context_in_a_small_window", person.screen());
+    assert_eq!(person.sent(), []);
+}
+
+/// The agent looks only between two steps. Whoever has gone on until then isn't interrupted.
+#[test]
+fn a_page_that_was_closed_stays_closed() {
+    let mut person = Person::with_agents(0);
+    let page = run(&mut person, "/context");
+    assert!(page.contains("after this step"), "{page}");
+    person.press(Code::Escape);
+    person.types("and then");
+    person.sees(None, filling());
+    let screen = person.screen();
+    assert!(screen.marks("and then") && !screen.contains("What fills it"), "{screen}");
+}
+
+/// Nothing stands beyond the edge, and a name is there whole or not at all.
+#[test]
+fn the_context_fits_every_window() {
+    for cols in 40..130 {
+        let mut person = Person::with_agents(0);
+        person.size = (cols, 40);
+        run(&mut person, "/context");
+        person.sees(None, filling());
+        let shown = person.screen();
+        let rows = [
+            ("of 200k", "summarized at 180k"),
+            ("MCP servers", "mcp|github"),
+            ("Skills", "names of your skills"),
+        ];
+        for (name, words) in rows {
+            let row = shown.lines().find(|row| row.contains(name)).unwrap_or_default().trim_end();
+            assert!([words, "200k", "%"].iter().any(|end| row.ends_with(end)), "{cols}: {shown}");
+        }
+    }
+    // Letters of two cells and signs of three bytes, in windows where hardly anything fits.
+    let mut odd = filling();
+    odd["report"]["parts"][0]["name"] = "Read ~/code/orders/模型 “Größe”/三.rs".into();
+    odd["report"]["advice"][0] = "Keep in 模型 “Größe” what `is` always needed.".into();
+    for cols in 1..130 {
+        let mut person = Person::with_agents(0);
+        person.size = (cols, 40);
+        run(&mut person, "/context");
+        person.sees(None, odd.clone());
+        person.screen();
+        person.press(Code::Char('d'));
     }
 }

@@ -1,0 +1,27 @@
+---
+source: crates/tui/tests/pages.rs
+expression: person.screen()
+---
+
+      B   Blink Code   ~/code/orders
+
+
+          Context                                                          deepseek-v4
+
+            24k   Tool results    Read src/checkout/discounts.rs
+            17k   Tool results    Run cargo test --workspace --no-fail-fast -- --noca…
+            12k   Instructions    AGENTS.md
+           8.2k   Conversation    answers
+           6.4k   MCP servers     mcp|github
+           2.1k   Tool results    Run git log --oneline
+           1.9k   Blink Code      our instructions
+           1.3k   Conversation    your words
+            900   Tool results    Use github issues
+            700   Blink Code      Read
+            600   Blink Code      Bash
+            500   Skills          names of your skills
+            100   Attached        pictures
+
+          d overview    esc back
+
+          deepseek-v4    ▸▸ Ask first on (shift+tab to change)              0% context

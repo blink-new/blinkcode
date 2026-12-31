@@ -826,7 +826,7 @@ impl App {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
-            EventBody::Context { report } => self.open_words("Context", &crate::pages::context(&report)),
+            EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }

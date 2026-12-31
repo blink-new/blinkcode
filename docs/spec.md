@@ -335,7 +335,7 @@ They are named before the command runs and on the undo screen. Nothing can take 
 
 **A review** (`blinkcode review`, or `/review` in a session) hands what isn't committed, a branch, a commit or a pull request to a fresh agent that can't change files. It gets the difference and, where there is one, what the author said it is for. Git and `gh` only read, and programs a repository names in its own configuration don't run before the folder is trusted. Findings end the run with exit code 11. Nothing is posted. In a session the report is an answer like any other, so the next prompt can speak of it.
 
-**`/context`** takes the next request apart: our instructions, each tool, each server, each instruction file, and each tool call with its result. The parts add up to the count of the provider.
+**`/context`** takes the next request apart: our instructions, each tool, each server, each instruction file, and each tool call with its result. The parts add up to the count of the provider. On the screen it is a page: one bar for how full the conversation is, what fills it in at most seven groups with the largest things by name, and what can be done about it. `d` lists every part.
 
 ## The screen
 
