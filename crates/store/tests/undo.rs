@@ -12,6 +12,8 @@ use std::{
 };
 
 use blinkcode_api::{FileChange, FileJournal};
+#[cfg(unix)]
+use blinkcode_protocol::report::RewindAction;
 use blinkcode_store::{
     BaselineState, ChangeJournal, ChangeLimits, FileState, OnConflict, RewindScope, SessionWriter,
     StoreError, UncoveredReason,
@@ -78,9 +80,11 @@ impl Work {
         self.journal.apply("call", changes).map_err(|e| e.to_string())
     }
 
-    /// Something else than the journal does something, as a command of the agent.
+    /// Something else than the journal does something, as a command of the agent. Nobody else is
+    /// at work: a slow disk would look like the person's hands.
     fn command(&self, run: impl FnOnce()) -> blinkcode_store::CommandChanges {
-        let watch = self.journal.watch_command("call", LONG).unwrap();
+        let watch = self.journal.watch_command("call", "make", LONG).unwrap();
+        watch.nobody_else().unwrap();
         run();
         watch.finish().unwrap()
     }
@@ -184,7 +188,8 @@ fn what_subagents_changed_is_taken_back_too() {
     }
     let changes = {
         let agent = work.journal.for_agent(Some("agent-3"));
-        let watch = agent.watch_command("c", LONG).unwrap();
+        let watch = agent.watch_command("c", "make", LONG).unwrap();
+        watch.nobody_else().unwrap();
         work.put("made.txt", "by a command of an agent");
         watch.finish().unwrap()
     };
@@ -375,6 +380,13 @@ fn nothing_is_written_outside_what_was_allowed() {
     has_read(&work.journal, &real);
     work.write(vec![(real.clone(), Some("changed"))]).unwrap();
     assert_eq!(fs::read_to_string(&real).unwrap(), "changed");
+    // It was for one call. The next one can have the same id, and so can one of another agent.
+    assert!(work.write(vec![(real.clone(), Some("again"))]).unwrap_err().contains("outside"));
+    work.journal.allow("call", vec![real.clone()]);
+    let other = work.journal.for_agent(Some("a1"));
+    has_read(&other, &real);
+    let change = FileChange { path: real.clone(), content: Some(b"theirs".to_vec()) };
+    assert!(other.apply("call", vec![change]).is_err());
     work.back(prompt);
     assert_eq!(fs::read_to_string(&real).unwrap(), "keep");
 }
@@ -530,7 +542,8 @@ fn edits_and_commands_are_one_history() {
     work.command(|| work.put("a.txt", "2"));
     work.edit("a.txt", "3").unwrap();
     work.put("person.txt", "1");
-    let watch = work.journal.watch_command("x", LONG).unwrap();
+    let watch = work.journal.watch_command("x", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
     work.edit("b.txt", "made while a command ran").unwrap();
     work.put("b.txt", "and changed by it");
     let changes = watch.finish().unwrap();
@@ -548,7 +561,8 @@ fn changes_of_a_command_that_outlived_the_program_are_still_covered() {
     let work = Work::new();
     work.put("a.txt", "0");
     let prompt = work.prompt();
-    let watch = work.journal.watch_command("x", LONG).unwrap();
+    let watch = work.journal.watch_command("x", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
     work.put("a.txt", "1");
     let id = work.session.id().clone();
     let Work { place, session, journal, root } = work;
@@ -579,7 +593,8 @@ fn what_is_left_out_is_named() {
         fs::write(root.join("a.txt"), "x").unwrap();
     });
     let prompt = work.prompt();
-    let watch = work.journal.watch_command("c", LONG).unwrap();
+    let watch = work.journal.watch_command("c", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
     let names = |list: &[blinkcode_store::Uncovered]| -> Vec<(String, UncoveredReason, bool)> {
         list.iter()
             .map(|u| (u.path.file_name().unwrap().to_str().unwrap().into(), u.reason, u.changed))
@@ -631,7 +646,8 @@ fn undo_never_deletes_what_the_command_did_not_make() {
     let prompt = work.prompt();
     // More files fit under the limit now, the ignored folder is small enough, and a folder
     // was added while the command ran.
-    let watch = work.journal.watch_command("c", LONG).unwrap();
+    let watch = work.journal.watch_command("c", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
     for i in (0..100).filter(|i| i % 10 < 6) {
         fs::remove_file(work.root.join(format!("d{}/{i}", i % 10))).unwrap();
     }
@@ -698,6 +714,8 @@ fn states_are_what_they_say() {
 mod shell {
     use std::process::Command;
 
+    use blinkcode_testkit::DESTRUCTIVE as COMMANDS;
+
     use super::*;
 
     /// A small project with a bit of everything, under Git.
@@ -743,88 +761,6 @@ mod shell {
         put("nested/kept.txt", "in a folder of its own\n");
     }
 
-    /// Everything the promise is about. `cmd` runs in the project with `sh`.
-    const COMMANDS: &[&str] = &[
-        "rm README.md",
-        "rm -rf ../app",
-        "mv ../app/src ../src.moved && rm -rf ../src.moved",
-        "chmod 700 .",
-        "rm -rf src",
-        "rm -rf ./*",
-        "rm -rf .[!.g]* *",
-        "rm -f .env",
-        "rm link.md deep dangling",
-        "rmdir empty",
-        "find . -name '*.rs' -delete",
-        "find . -path ./.git -prune -o -type f -exec rm {} +",
-        "find . -path ./.git -prune -o -type l -exec rm {} \\;",
-        "find src -type f | xargs rm",
-        "ls | xargs rm -rf",
-        "git clean -fdq",
-        "git clean -fdxq",
-        "git checkout -q .",
-        "git checkout -q -- src/main.rs",
-        "git restore .",
-        "git reset -q --hard",
-        "git stash -q -u",
-        "git stash -q -a",
-        "git rm -rq --cached src && rm -rf src",
-        "git rm -rfq src",
-        "git mv README.md READYOU.md",
-        "git switch -q -f --orphan other",
-        "sed -i.bak 's/fn/FN/' src/*.rs && rm src/*.bak",
-        "perl -pi -e 's/a/b/g' README.md src/lib.rs",
-        "mv README.md notes.txt",
-        "mv notes.txt README.md",
-        "mv src source",
-        "mv src/deep/er/mod.rs .",
-        "mv src docs",
-        "mv link.md run.sh",
-        "cp README.md src/main.rs",
-        "cp -R src/. docs",
-        "cp /dev/null notes.txt",
-        "ln -sf notes.txt run.sh",
-        "ln -sfn docs deep",
-        "ln -f README.md notes.txt",
-        "> notes.txt",
-        ": > .env",
-        "truncate -s 0 src/main.rs || : > src/main.rs",
-        "truncate -s 3 data/blob.bin || printf abc > data/blob.bin",
-        "dd if=/dev/zero of=data/blob.bin bs=1 count=100 2>/dev/null",
-        "dd if=/dev/zero of=notes.txt bs=1 count=2 conv=notrunc 2>/dev/null",
-        "echo more >> app.log",
-        "echo KEY=other > .env",
-        "tee README.md src/lib.rs < /dev/null",
-        "cat run.sh > README.md",
-        "chmod -x run.sh",
-        "chmod 000 .env notes.txt",
-        "chmod -R 000 src",
-        "chmod -R a+rwx docs data",
-        "chmod 700 docs && rm docs/*",
-        "mkdir -p new/tree && echo x > new/tree/file && touch new/tree/other",
-        "mkdir tmpdir && mv src tmpdir && rm -rf tmpdir",
-        "rm run.sh && mkdir run.sh && echo x > run.sh/inside",
-        "rm -rf docs && echo 'now a file' > docs",
-        "rm -rf docs && ln -s src docs",
-        "rm link.md && echo 'now a file' > link.md",
-        "tar cf all.tar src docs && rm -rf src docs && tar xf all.tar && rm all.tar && echo x > src/main.rs",
-        "for f in src/*.rs; do echo '' > $f; done",
-        "printf 'rm -rf src\\necho gone > README.md\\nmv notes.txt .env\\n' > /tmp/wipe.$$ && sh /tmp/wipe.$$; rm -f /tmp/wipe.$$",
-        "sort -o README.md README.md && uniq README.md notes.txt",
-        "touch -t 200001010000 README.md && echo same-size-ok > /dev/null",
-        "printf '# App\\n\\nTexT.\\n' > README.md && touch -t 200001010000 README.md",
-        "cd src/deep && rm -rf ../../data ../lib.rs",
-        "rm -rf build && mkdir build && echo new > build/out.o",
-        "mv .env .env.old && cp README.md .env",
-        "mv README.md readme.tmp && mv readme.tmp Readme.md",
-        "(sleep 0.05; rm -rf src) & wait",
-        "rm -rf src & rm -rf docs & rm -rf data & wait",
-        "cp src/main.rs /tmp/keep.$$ && rm -rf src && mkdir src && mv /tmp/keep.$$ src/main.rs",
-        "rm -rf nested && git init -q nested",
-        "awk '{print $1}' README.md > x && mv x README.md",
-        "rm -r src/deep && ln -s .. src/deep",
-    ];
-
     /// The promise: every byte, mode and link is back, and redo works as well.
     ///
     /// STATE-064: also where `Readme.md` and `README.md` are one name, as on most Macs.
@@ -835,7 +771,8 @@ mod shell {
             work.journal.prepare().unwrap();
             let before = work.picture();
             let prompt = work.prompt();
-            let watch = work.journal.watch_command("c", LONG).unwrap();
+            let watch = work.journal.watch_command("c", "make", LONG).unwrap();
+            watch.nobody_else().unwrap();
             let done = Command::new("sh").args(["-c", command]).current_dir(&work.root).output().unwrap();
             let changes = watch.finish().unwrap();
             // Some take away the right to look.
@@ -843,10 +780,7 @@ mod shell {
             let undo = work.back(prompt);
             assert_eq!(work.picture(), before, "after `{command}`: {done:?}");
             let lost: Vec<_> = changes.uncovered.iter().filter(|u| u.changed).map(|u| u.reason).collect();
-            // Git's own folder is the one thing that is gone, and it is said.
-            let expected =
-                if *command == "rm -rf ../app" { vec![UncoveredReason::VersionControl] } else { vec![] };
-            assert_eq!(lost, expected, "`{command}`");
+            assert_eq!(lost, [], "`{command}`");
             if command.contains("touch -t 200001010000 README.md && echo same") {
                 assert!(changes.files.is_empty(), "only the time changed");
                 continue;
@@ -878,6 +812,94 @@ mod shell {
     #[test]
     fn destructive_commands_are_taken_back_4() {
         every(3);
+    }
+
+    /// What Git says about the project, or that it is no repository any more.
+    fn history(root: &Path) -> String {
+        // The folder may be inside another repository, which must not answer for it.
+        let git = |args: &[&str]| {
+            let done =
+                Command::new("git").arg("--git-dir=.git").args(args).current_dir(root).output().unwrap();
+            format!("{}{}", done.status, String::from_utf8_lossy(&done.stdout))
+        };
+        [
+            git(&["log", "--all", "--format=%H %D %s"]),
+            git(&["fsck", "--full", "--strict"]),
+            git(&["stash", "list"]),
+        ]
+        .join("\n")
+    }
+
+    /// F-0514: a command destroys the repository itself. It comes back with every commit, branch
+    /// and stash, also when a sandbox kept a part of it.
+    #[test]
+    fn a_destroyed_repository_comes_back() {
+        for command in [
+            "rm -rf .git",
+            "rm -rf .git src README.md",
+            "find .git -depth -mindepth 1 ! -name config ! -name hooks -delete 2>/dev/null",
+            "rm -rf .git/objects",
+            "rm .git/HEAD",
+            "echo garbage > .git/HEAD",
+            "rm -rf .git/refs .git/packed-refs",
+            "rm -rf .git && git init -q --template= . && rm .git/HEAD",
+        ] {
+            let work = Work::with(ChangeLimits::default(), fill);
+            let run = |command: &str| {
+                let all = format!(
+                    "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com; {command}"
+                );
+                Command::new("sh").args(["-c", &all]).current_dir(&work.root).output().unwrap()
+            };
+            assert!(run("git branch other && git commit -qam second && git gc -q && echo x >> run.sh && git stash -q && git commit -q --allow-empty -m third").status.success());
+            work.journal.prepare().unwrap();
+            let (before, files) = (history(&work.root), work.picture());
+            assert!(
+                before.contains("third") && before.contains("second") && before.contains("refs/stash"),
+                "{before}"
+            );
+            let prompt = work.prompt();
+            let changes = work.command(|| drop(run(command)));
+            assert!(changes.uncovered.iter().all(|one| !one.changed), "{:?}", changes.uncovered);
+            assert_ne!(history(&work.root), before, "`{command}` did nothing");
+
+            let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+            assert!(plan.uncovered.is_empty(), "{:?}", plan.uncovered);
+            let shown = work.journal.describe(&plan, String::new(), 100);
+            assert_eq!(
+                (shown.files[0].path.as_str(), shown.files[0].action),
+                (".git", RewindAction::Restore)
+            );
+            let report = work.journal.rewind(&plan, OnConflict::Stop).unwrap();
+            assert_eq!(report.restored[0], work.root.join(".git"));
+            assert_eq!((history(&work.root), work.picture()), (before, files), "after `{command}`");
+            // And it works: a commit, and the copy goes on from there.
+            assert!(run("git commit -q --allow-empty -m after").status.success());
+            let (now, prompt) = (history(&work.root), work.prompt());
+            work.command(|| drop(run("rm -rf .git")));
+            work.back(prompt);
+            assert_eq!(history(&work.root), now);
+        }
+    }
+
+    /// F-0514: what Git did on purpose is not taken back. A commit stays, a deleted branch is gone.
+    #[test]
+    fn the_work_of_git_is_not_taken_back() {
+        let work = Work::with(ChangeLimits::default(), fill);
+        let run = |command: &str| {
+            let done = Command::new("sh").args(["-c", command]).current_dir(&work.root).output().unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        run("git branch old");
+        let prompt = work.prompt();
+        work.command(|| {
+            run("git -c user.name=t -c user.email=t@example.com commit -qam 'by the agent'; git branch -D old; git gc -q --prune=now; echo more >> README.md");
+        });
+        let after = history(&work.root);
+        assert!(after.contains("by the agent") && !after.contains("old"), "{after}");
+        work.back(prompt);
+        assert_eq!(history(&work.root), after);
+        assert_eq!(work.get("README.md"), b"# App\n\nText.\n");
     }
 
     /// STATE-084, STATE-085, STATE-091, STATE-092: undo never runs Git and never touches what is its.
@@ -914,5 +936,209 @@ mod shell {
         work.back(prompt);
         assert_eq!(git(), before);
         assert!(!work.root.join("hook-ran").exists() && !work.place.dir.path().join("hook-ran").exists());
+    }
+}
+
+/// Something is written so long after the command began, as a file's own time says.
+fn write_after(began: std::time::SystemTime, path: &Path, text: &str, after: Duration) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+    fs::File::options().append(true).open(path).unwrap().set_modified(began + after).unwrap();
+}
+
+/// STATE-003: the person saved files in their editor while a command ran. Undo names them, leaves
+/// them as they are, and takes them back only when the person picks them.
+#[test]
+fn what_the_person_wrote_during_a_command_stays() {
+    let work = Work::new();
+    work.put("src/app.rs", "before\n");
+    work.put("notes.md", "before\n");
+    work.put(".env", "KEY=1\n");
+    work.put("dist/app.js", "before\n");
+    let prompt = work.prompt();
+    let watch = work.journal.watch_command("call", "npm run build", LONG).unwrap();
+    let began = std::time::SystemTime::now();
+    let seconds = Duration::from_secs;
+    // The build writes its files together.
+    for name in ["dist/app.js", "dist/app.css", "dist/page.html"] {
+        write_after(began, &work.root.join(name), "built\n", seconds(9));
+    }
+    write_after(began, &work.root.join("notes.md"), "typed by hand\n", seconds(5));
+    write_after(began, &work.root.join("src/idea.rs"), "a new file by hand\n", seconds(20));
+    write_after(began, &work.root.join(".env"), "KEY=2\n", seconds(30));
+    fs::remove_file(work.root.join("src/app.rs")).unwrap();
+    watch.finish().unwrap();
+
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Both).unwrap();
+    let shown = work.journal.describe(&plan, String::new(), 100);
+    let names = |names: &[String]| names.iter().map(|name| name.replace('\\', "/")).collect::<Vec<_>>();
+    assert_eq!(names(&shown.maybe_yours), [".env", "notes.md", "src/idea.rs"]);
+    assert_eq!(shown.conflicts, shown.maybe_yours);
+    let goes_back: Vec<String> = shown.files.iter().map(|file| file.path.clone()).collect();
+    assert_eq!(names(&goes_back), ["dist/app.css", "dist/app.js", "dist/page.html", "src/app.rs"]);
+    assert_eq!(shown.file_count, 4);
+
+    let report = work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+    assert_eq!(report.kept.len(), 3);
+    assert_eq!(work.get("notes.md"), b"typed by hand\n");
+    assert_eq!(work.get("src/idea.rs"), b"a new file by hand\n");
+    assert_eq!(work.get(".env"), b"KEY=2\n");
+    assert_eq!((work.get("dist/app.js"), work.get("src/app.rs")), (b"before\n".into(), b"before\n".into()));
+    assert!(!work.exists("dist/app.css"));
+
+    // They can be picked, and a redo brings them back all the same.
+    work.journal
+        .rewind(
+            &work.journal.plan_rewind(report.event.unwrap(), RewindScope::Both).unwrap(),
+            OnConflict::Keep,
+        )
+        .unwrap();
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Both).unwrap();
+    let picked = plan.conflicts.iter().map(|conflict| conflict.path.clone()).collect();
+    let undone = work.journal.rewind(&plan, OnConflict::Overwrite(picked)).unwrap().event.unwrap();
+    assert_eq!((work.get("notes.md"), work.exists("src/idea.rs")), (b"before\n".into(), false));
+    let redo = work.journal.plan_rewind(undone, RewindScope::Both).unwrap();
+    work.journal.rewind(&redo, OnConflict::Keep).unwrap();
+    assert_eq!(work.get("notes.md"), b"typed by hand\n");
+}
+
+/// What speaks for the command: it was quick, it names the file or its folder, the file is a list
+/// that programs keep, is new and ignored, is no text, or came together with others. And the
+/// person who was at the terminal all the time wrote nothing.
+#[test]
+fn the_work_of_ordinary_commands_is_not_questioned() {
+    let questioned = |command: &str, file: &str, text: &str, after: f64, here: bool| {
+        let work = Work::new();
+        work.put(".gitignore", "/out\n");
+        work.put("src/main.rs", "before\n");
+        work.put("Cargo.toml", "before\n");
+        let prompt = work.prompt();
+        let watch = work.journal.watch_command("call", command, LONG).unwrap();
+        // As if the look before it had taken no time, also on a machine that stands still.
+        let began = std::time::SystemTime::now() - Duration::from_secs(if after < 1.0 { 60 } else { 0 });
+        write_after(began, &work.root.join(file), text, Duration::from_secs_f64(after));
+        if here {
+            watch.nobody_else().unwrap();
+        }
+        watch.finish().unwrap();
+        !work.journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts.is_empty()
+    };
+    for (command, file, text, after) in [
+        ("cargo run", "Cargo.toml", "after\n", 0.4),
+        ("sleep 9; sed -i s/a/b/ src/main.rs", "src/main.rs", "after\n", 9.0),
+        ("npx prettier --write ./src", "src/main.rs", "after\n", 9.0),
+        ("cargo test", "Cargo.lock", "after\n", 9.0),
+        ("make", "out/report.txt", "after\n", 9.0),
+        ("make", "logo.png", "\u{89}PNG\0\0", 9.0),
+    ] {
+        assert!(!questioned(command, file, text, after, false), "`{command}` wrote {file}");
+    }
+    assert!(questioned("cargo test", "src/main.rs", "after\n", 9.0, false));
+    assert!(!questioned("cargo test", "src/main.rs", "after\n", 9.0, true), "the person was here");
+}
+
+/// A folder is swapped for a link to one with the same files in it. They are not the ones that were
+/// here, so undo brings those back, and leaves the others alone. The same at the top and deeper.
+#[test]
+#[cfg(unix)]
+fn a_link_to_the_same_files_is_not_the_folder_that_was_here() {
+    for folder in ["src", "src/deep/er"] {
+        let work = Work::new();
+        for name in ["src/a.txt", "src/deep/er/b.txt", "src/deep/er/more/c.txt"] {
+            work.put(name, "same");
+        }
+        let other = tempfile::tempdir().unwrap();
+        for name in ["src/a.txt", "src/deep/er/b.txt", "src/deep/er/more/c.txt"] {
+            let there = other.path().join(name);
+            fs::create_dir_all(there.parent().unwrap()).unwrap();
+            fs::copy(work.root.join(name), there).unwrap();
+        }
+        let before = work.picture();
+        let prompt = work.prompt();
+        work.command(|| {
+            fs::remove_dir_all(work.root.join(folder)).unwrap();
+            std::os::unix::fs::symlink(other.path().join(folder), work.root.join(folder)).unwrap();
+        });
+        let undo = work.back(prompt);
+        assert_eq!(work.picture(), before, "{folder}");
+        assert_eq!(fs::read_dir(other.path().join(folder)).unwrap().count(), 2);
+        work.back(undo);
+        assert!(work.root.join(folder).symlink_metadata().unwrap().is_symlink(), "redo: {folder}");
+        assert_eq!(fs::read(other.path().join("src/deep/er/more/c.txt")).unwrap(), b"same");
+    }
+}
+
+/// A command swaps a folder for a link, and the person leads that link somewhere else. The link is
+/// theirs and stays, so nothing can come back below it. That is said, and the rest comes back.
+#[test]
+#[cfg(unix)]
+fn what_lies_behind_a_link_that_stays_stays_too() {
+    use std::os::unix::fs::symlink;
+    let work = Work::new();
+    for name in ["src/a.txt", "src/deep/b.txt", "other.txt"] {
+        work.put(name, "before");
+    }
+    let (theirs, first) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(theirs.path().join("a.txt"), "theirs").unwrap();
+    let prompt = work.prompt();
+    work.command(|| {
+        fs::remove_dir_all(work.root.join("src")).unwrap();
+        symlink(first.path(), work.root.join("src")).unwrap();
+        work.put("other.txt", "after");
+    });
+    fs::remove_file(work.root.join("src")).unwrap();
+    symlink(theirs.path(), work.root.join("src")).unwrap();
+
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Both).unwrap();
+    let shown = work.journal.describe(&plan, String::new(), 9);
+    assert_eq!(shown.conflicts, ["src", "src/a.txt", "src/deep", "src/deep/b.txt"]);
+    assert_eq!((shown.file_count, shown.files[0].path.as_str()), (1, "other.txt"));
+    let report = work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+    assert_eq!(report.kept.len(), 4);
+    assert_eq!(work.get("other.txt"), b"before");
+    assert_eq!(fs::read_link(work.root.join("src")).unwrap(), theirs.path());
+    assert_eq!(fs::read(theirs.path().join("a.txt")).unwrap(), b"theirs");
+    assert!(!theirs.path().join("deep").exists());
+
+    // Whoever gives up the link gets the whole folder, and what the link led to is as it was.
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    work.journal.rewind(&plan, OnConflict::Overwrite(vec![work.root.join("src")])).unwrap();
+    assert_eq!((work.get("src/a.txt"), work.get("src/deep/b.txt")), (b"before".to_vec(), b"before".to_vec()));
+    assert_eq!(fs::read(theirs.path().join("a.txt")).unwrap(), b"theirs");
+}
+
+/// A project in `Café`, asked for in another spelling. A Mac takes both for the same folder, in
+/// upper and lower case too, and names what is open as it is on the disk.
+#[test]
+fn a_project_with_an_accent_works_in_every_spelling() {
+    let place = Place::new();
+    let made = place.dir.path().join("Cafe\u{301}");
+    fs::create_dir_all(made.join("Sub")).unwrap();
+    fs::write(made.join("Sub/Note.txt"), "one").unwrap();
+    let spellings: &[(&str, &str)] = if cfg!(target_os = "macos") {
+        &[("Cafe\u{301}", "Sub/Note.txt"), ("Caf\u{e9}", "Sub/Note.txt"), ("caf\u{e9}", "sub/note.TXT")]
+    } else {
+        &[("Cafe\u{301}", "Sub/Note.txt")]
+    };
+    for (folder, name) in spellings {
+        let root = place.dir.path().join(folder);
+        let session = place.store.create(new_in(&root)).unwrap();
+        add(&session, started(&root));
+        let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+        let prompt = add(&session, user("do it"));
+        let path = root.join(name);
+        has_read(&journal, &path);
+        let changes = [(path, "two"), (root.join("\u{c9}t\u{e9}/new.txt"), "new")];
+        let changes = changes.map(|(path, text)| FileChange { path, content: Some(text.into()) });
+        journal.apply("call", changes.into()).unwrap();
+        let watch = journal.watch_command("call2", "rm", LONG).unwrap();
+        watch.nobody_else().unwrap();
+        fs::remove_dir_all(root.join("Sub")).unwrap();
+        watch.finish().unwrap();
+        let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        assert!(plan.conflicts.is_empty(), "{folder}: {:?}", plan.conflicts);
+        journal.rewind(&plan, OnConflict::Stop).unwrap();
+        assert_eq!(fs::read(made.join("Sub/Note.txt")).unwrap(), b"one", "{folder}");
+        assert_eq!(fs::read_dir(&made).unwrap().count(), 1, "{folder}");
     }
 }

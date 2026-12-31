@@ -149,7 +149,7 @@ pub trait Files: Send + Sync {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
 
     /// Called before a command runs that may write. `None` when it can't be watched.
-    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>>;
+    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;

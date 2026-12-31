@@ -231,7 +231,9 @@ fn a_damaged_session_is_marked_and_the_others_are_fine() {
         // by. The index saw it when it was whole.
         let from_file = [("(can't be read)", true), ("good", false)];
         let from_index = [("(can't be read)", true), ("bad", true), ("good", false)];
-        assert_eq!(seen, if refreshed { &from_index[..] } else { &from_file[..] });
+        // The first list has the index made beside it, which can be there already.
+        let is_right = seen == from_index || !refreshed && seen == from_file;
+        assert!(is_right, "{refreshed}: {seen:?}");
     }
 }
 
@@ -317,7 +319,8 @@ fn everything(place: &Place) -> SessionId {
         &session,
         EventBody::MessageAdded { message: Message { role: Role::User, parts: vec![text, picture] } },
     );
-    let thinking = Part::Reasoning { text: "hmm".into(), opaque: Some(serde_json::json!({"sig": "s3cret"})) };
+    let thinking =
+        Part::Reasoning { text: "hmm, not sure".into(), opaque: Some(serde_json::json!({"sig": "s3 cret"})) };
     let made = call("c1", "cat x");
     let parts = vec![thinking, Part::Text { text: "I will".into() }, Part::ToolCall(made.clone())];
     add(&session, EventBody::MessageAdded { message: Message { role: Role::Assistant, parts } });
@@ -337,7 +340,7 @@ fn markdown_is_for_people() {
     let place = Place::new();
     let id = everything(&place);
     place.store.refresh_index().unwrap();
-    assert!(found(&place.store, "hmm").is_empty(), "STATE-051: thinking is not searched");
+    assert!(found(&place.store, "hmm not sure").is_empty(), "STATE-051: thinking is not searched");
     let path = place.dir.path().join("out.md");
     place.store.export_to(&id, &ExportOptions::default(), &path).unwrap();
     let text = fs::read_to_string(&path).unwrap();
@@ -354,13 +357,13 @@ fn markdown_is_for_people() {
     ] {
         assert!(text.contains(part), "{part} is missing in\n{}", &text[..2000]);
     }
-    for part in ["\u{1b}", "hmm", "s3cret", "oops"] {
+    for part in ["\u{1b}", "hmm, not", "s3 cret", "oops, never"] {
         assert!(!text.contains(part), "{part}");
     }
     let thinking = ExportOptions { reasoning: true, ..ExportOptions::default() };
     let mut out = Vec::new();
     place.store.export(&id, &thinking, &mut out).unwrap();
-    assert!(String::from_utf8(out).unwrap().contains("> hmm"));
+    assert!(String::from_utf8(out).unwrap().contains("> hmm, not sure"));
 
     assert!(place.store.export_to(&id, &ExportOptions::default(), &path).is_err(), "never over a file");
     assert_eq!(fs::read_to_string(&path).unwrap(), text);
@@ -429,8 +432,10 @@ fn json_is_complete_and_comes_back() {
     place.store.export(&id, &without, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
     serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    // The id is made of random letters, which can spell anything.
+    let text = text.replace(&id.to_string(), "");
     assert!(text.contains("\"name\":\"Bash\"") && text.contains("characters]"));
-    for secret in ["look", "s3cret", "cat x", "fenced", "thanks", "All", place.project.to_str().unwrap()] {
+    for secret in ["look", "s3 cret", "cat x", "fenced", "thanks", "All", place.project.to_str().unwrap()] {
         assert!(!text.contains(secret), "{secret}");
     }
 }
