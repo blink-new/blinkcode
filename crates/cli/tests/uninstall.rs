@@ -35,6 +35,8 @@ impl Computer {
             (data.join("sessions/project/one.jsonl"), "{}"),
             (data.join("sessions/project/two.jsonl"), "{}"),
             (data.join("sessions/project/one.lock"), ""),
+            (data.join("trusted/0a1b"), "a script"),
+            (data.join("base/1-0/AGENTS.md"), "words"),
             (data.join("memory/user/MEMORY.md"), "a note"),
             (data.join("not-ours.txt"), "keep me"),
             (data.join("update/before-0.0.1"), "an old program"),
