@@ -591,7 +591,7 @@ async fn a_background_command_reports_its_end() {
 /// so, and can wait for one it needs: see the test before.
 #[tokio::test]
 async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     plan(&stage, &[("Bash", json!({"command": "echo $$ > pid; exec sleep 600", "timeout": 1000}))]);
     let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await.expect("the run ends");
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
