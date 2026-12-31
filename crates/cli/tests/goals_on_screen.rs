@@ -100,7 +100,8 @@ async fn a_goal_whose_program_was_killed_rests() {
     wait_for_words(&terminal, "The goal rests: the program was closed. /goal go on continues it");
     let row = goal_row(&terminal.screen()).unwrap();
     assert!(row.contains("rests /goal go on"), "{row}");
-    type_command(&terminal, "/goal stop");
+    // As it is called elsewhere. It stops the goal, and never becomes one.
+    type_command(&terminal, "/goal Clear");
     wait_for_words(&terminal, "The goal rests: you stopped it.");
     assert_eq!(stage.asked().len(), 1);
 }
