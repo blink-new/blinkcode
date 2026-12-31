@@ -173,8 +173,14 @@ impl System {
         Ok(())
     }
 
+    /// Give the console to another program until [`Self::resume`].
+    pub fn lend(&self, _: &Inbox) {
+        self.pause();
+        restore();
+    }
+
     /// Windows has no job control.
-    pub fn suspend(&self) -> io::Result<bool> {
+    pub fn suspend(&self, _: &Inbox) -> io::Result<bool> {
         Ok(false)
     }
 
