@@ -290,7 +290,8 @@ async fn the_list_has_what_the_person_picked() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/model ").unwrap();
     terminal.wait_for("openai:gpt-6-luna").unwrap();
-    let screen = terminal.screen();
+    // Any of the providers may be the last one to answer.
+    let screen = terminal.wait_until("all of them", |screen| !screen.contains("Loading models")).unwrap();
     let place = |name: &str| screen.find(name).unwrap_or_else(|| panic!("{name} is missing: {screen}"));
     let places = ["test/second", "Lab/Special_1", "openai:gpt-6-luna", "test/first"].map(place);
     assert!(places.is_sorted(), "{screen}");
