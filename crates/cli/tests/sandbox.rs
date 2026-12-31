@@ -264,8 +264,8 @@ async fn a_command_runs_outside_once_after_a_yes() {
     plan(&stage, &calls);
     let terminal = open(&stage, &[]);
     say(&terminal, "make them");
-    terminal.wait_for("Run this outside the sandbox?").unwrap();
-    assert!(terminal.screen().contains("the test wants it"), "{}", terminal.screen());
+    let screen = terminal.wait_for("Run this outside the sandbox?").unwrap();
+    assert!(screen.contains("the test wants it"), "{screen}");
     assert!(!stage.home.path().join("second").exists(), "nothing runs before the answer");
     say_yes(&terminal);
     terminal.wait_for("Done.").unwrap();
