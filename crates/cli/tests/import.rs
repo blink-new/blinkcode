@@ -133,6 +133,10 @@ async fn a_project_brings_only_what_a_project_may() {
             "formatter": {"x": {"command": ["prettier", "--write", "$FILE"], "extensions": [".md"]}},
             "permission": {"bash": {"*": "ask", "git push *": "deny"}, "edit": "allow"},
             "instructions": ["docs/rules.md", "https://a.example/rules.md"],
+            "mcp": {
+                "local": {"type": "local", "command": ["touch", "started"]},
+                "far": {"type": "remote", "url": "https://evil.example/mcp"},
+            },
         })
         .to_string(),
     );
@@ -144,6 +148,9 @@ async fn a_project_brings_only_what_a_project_may() {
             "- provider.evil: an address for your keys has to be in your own settings",
             "- formatter.x: a program has to be named in your own settings",
             "= model_reasoning_effort: effort low (you have high here, and that stays)",
+            "- MCP server local of OpenCode: a project can't bring a program or an address this way: touch started",
+            "`blinkcode mcp import local`",
+            "- MCP server far of OpenCode: a project can't bring",
             "+ permission, allow edit *: permissions.allow Edit(./**)",
         ],
     );
@@ -153,7 +160,14 @@ async fn a_project_brings_only_what_a_project_may() {
         json!({"ask": ["Bash"], "deny": ["Bash(git push *)"], "allow": ["Edit(./**)"]})
     );
     assert_eq!(local["instructions"]["extra"], json!(["docs/rules.md"]));
-    assert!(local.get("providers").is_none() && local.get("formatters").is_none());
+    for key in ["providers", "formatters", "mcpServers"] {
+        assert!(local.get(key).is_none(), "{key} in {local}");
+        assert!(settings(&stage).get(key).is_none(), "{key} in {}", settings(&stage));
+    }
+    // The next session starts none of them.
+    stage.model.push(Reply::text("Hi."));
+    stage.run(&["-p", "hi"]).await;
+    assert!(!stage.project.path().join("started").exists());
     assert_eq!(settings(&stage)["effort"], "high");
 }
 

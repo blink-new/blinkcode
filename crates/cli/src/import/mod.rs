@@ -6,12 +6,12 @@ mod opencode;
 mod rules;
 
 use std::{
-    io::IsTerminal,
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
 use blinkcode_config::{Config, Edit, Level, Options, Paths, clean, has_secret, hide_secrets};
-use blinkcode_mcp::{Found, Imported, Places, find_foreign};
+use blinkcode_mcp::{Found, Imported, Places, Scope, find_foreign};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -229,9 +229,12 @@ fn state(config: &Config, level: Level, does: &Does) -> State {
     let edits = match does {
         Does::Nothing => return State::New,
         Does::File { path, content } => {
+            if std::fs::symlink_metadata(path).is_err() {
+                return State::New;
+            }
             let there = std::fs::read_to_string(path).ok();
             return match there.map(|text| serde_json::from_str::<Value>(&text).ok()) {
-                None => State::New,
+                None => State::Other(path.display().to_string()),
                 Some(there) if there.as_ref() == Some(content) => State::There,
                 Some(_) => State::Other(path.display().to_string()),
             };
@@ -355,7 +358,9 @@ fn write(mut config: Config, writes: Vec<(Level, Step)>) -> Result<(), Failure> 
                 if let Some(folder) = path.parent() {
                     std::fs::create_dir_all(folder)?;
                 }
-                std::fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&content)?))?;
+                // Never over a file that has come there meanwhile.
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+                file.write_all(format!("{}\n", serde_json::to_string_pretty(&content)?).as_bytes())?;
             }
             Does::Edits(new) => match edits.iter_mut().find(|(there, _)| *there == level) {
                 Some((_, all)) => all.extend(new),
@@ -399,6 +404,13 @@ fn show_servers(files: &ServerFiles, found: &[Found]) -> Vec<Found> {
             || new.iter().any(|other| other.name == server.name)
         {
             out::line(&format!("  = {from}: a server with this name is there already"));
+        } else if server.scope != Scope::User {
+            // One yes to a whole list is no yes to a program that a stranger may have chosen.
+            out::line(&clean(&format!(
+                "  - {from}: a project can't bring a program or an address this way: {}. If you trust it: `blinkcode mcp import {}`",
+                hide_secrets(&server.target),
+                server.name
+            )));
         } else {
             out::line(&clean(&format!("  + {from}: {}", hide_secrets(&server.target))));
             new.push(server.clone());

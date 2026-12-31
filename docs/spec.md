@@ -28,7 +28,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 
 **Precedence, strongest first:** company policy, command line, `BLINKCODE_*` variables, project local, project (the nearest folder first), user, defaults. Lists of permission rules add up across levels, and a `deny` anywhere wins. Of a spending limit the smallest counts. A person's own "off" beats a project's "on".
 
-**Settings of OpenCode and Codex** are not read in place. `blinkcode import` shows line by line what becomes what and what has no equal here, and writes after a yes. It copies no key, doubles nothing, keeps what the person has set here, and says aloud where something would be allowed that wasn't there. A project's file brings no provider and no program. The start names such files once, `doctor` every time.
+**Settings of OpenCode and Codex** are not read in place. `blinkcode import` shows line by line what becomes what and what has no equal here, and writes after a yes. It copies no key, doubles nothing, keeps what the person has set here, and says aloud where something would be allowed that wasn't there. A project's file brings no provider, no MCP server and no program. The start names such files once, `doctor` every time.
 
 **A mistake never switches off a protection.** This holds for `deny`, `ask`, the sandbox, spending limits and company policy:
 - A misspelled key such as `dney` is read as the one that was meant, and the person is told.
