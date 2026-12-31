@@ -1,6 +1,9 @@
 //! The arguments of a run and of a session, without the subcommands of the program.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use blinkcode_protocol::{Effort, PermissionMode};
 use clap::{Args, ValueEnum};
@@ -203,6 +206,37 @@ pub struct RunArgs {
     /// Print progress to stderr
     #[arg(long)]
     pub verbose: bool,
+
+    /// What the person should know that happened before the session, such as a new worktree.
+    #[arg(skip)]
+    pub began: Vec<String>,
+
+    /// The program went into a worktree, so the person is somewhere else than the session.
+    #[arg(skip)]
+    pub in_worktree: bool,
+}
+
+impl RunArgs {
+    /// Names every file from the folder the person is in, because the program is about to go
+    /// into another one.
+    pub fn name_from(&mut self, folder: &Path) {
+        let files = [
+            &mut self.output_last_message,
+            &mut self.system_prompt_file,
+            &mut self.append_system_prompt_file,
+        ];
+        let files = files.into_iter().filter_map(Option::as_mut);
+        for path in files.chain(&mut self.add_dir).chain(&mut self.file).chain(&mut self.image) {
+            *path = folder.join(&*path);
+        }
+        // These are a file or JSON.
+        let texts = self.output_schema.iter_mut().chain(&mut self.agents);
+        for text in texts.chain(&mut self.settings).chain(&mut self.mcp_config) {
+            if let Some(path) = Some(folder.join(&*text)).filter(|path| path.is_file()) {
+                *text = path.to_string_lossy().into_owned();
+            }
+        }
+    }
 }
 
 /// Said where nobody can choose from the list.
@@ -210,6 +244,11 @@ pub const WHICH_SESSION: &str =
     "--resume needs a session here: --resume <ID or name>. Use --continue for the most recent one.";
 
 impl RunArgs {
+    /// The command that goes on with this session, from the folder the person is in.
+    pub fn to_come_back(&self, id: &str) -> String {
+        format!("blinkcode {}--resume {id}", if self.in_worktree { "--worktree " } else { "" })
+    }
+
     /// `--resume` alone: the person wants to choose from the list.
     pub fn wants_the_list(&self) -> bool {
         self.resume.as_deref().is_some_and(|text| text.trim().is_empty())

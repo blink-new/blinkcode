@@ -71,7 +71,7 @@ use crate::{
     out, plan_credits,
     servers::Servers,
     session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
-    sessions,
+    sessions, worktree,
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -171,11 +171,22 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let mut chooses = chooses;
     let begins_with_earlier = args.resume.is_some() || args.continue_last;
     let mut chosen = if begins_with_earlier { Source::File(None) } else { Source::Start };
+    // `--worktree` has settled where the first one works.
+    let mut is_settled = args.in_worktree;
+    let (mut works_in, mut held) = (here, Vec::new());
     loop {
-        place::settle(&args);
+        if !std::mem::take(&mut is_settled) {
+            place::settle(&args);
+        }
         // It can go on in another folder than it was started in.
         if let Ok(here) = std::env::current_dir() {
             (wanted.entrance.folder, wanted.entrance.branch) = (folder::name(&here), folder::branch(&here));
+            if here != works_in {
+                let worktree = worktree::hold_here();
+                args.in_worktree = worktree.is_some();
+                held.push(worktree);
+                works_in = here;
+            }
         }
         let begins = Begins {
             waits: waits.take(),
@@ -205,6 +216,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 chosen = if session.is_some() { Source::File(Some(mode)) } else { Source::Before(before) };
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
+                args.began.clear();
                 (args.continue_last, args.fork_session) = (false, false);
             }
         }
@@ -483,7 +495,7 @@ fn show(
         }
     };
     let (commands, received) = mpsc::channel(COMMAND_QUEUE);
-    let has_task = first.is_some();
+    let (has_task, args) = (first.is_some(), start.0.clone());
     if let Some(parts) = first {
         // The channel is new, so there is room.
         let _ = commands.try_send(Command::Prompt { parts });
@@ -521,7 +533,7 @@ fn show(
         )),
     }
     if let Some(id) = again.as_ref().filter(|_| matches!(ended, Ok(Ended::Left | Ended::Signal(_)))) {
-        out::note(&format!("To go on: blinkcode --resume {id}"));
+        out::note(&format!("To go on: {}", args.to_come_back(id)));
     }
     Next::Leave(match ended {
         Ok(Ended::Switched { session, draft, look, mode }) => {

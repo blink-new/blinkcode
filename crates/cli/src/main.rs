@@ -42,6 +42,7 @@ mod update;
 mod usage;
 mod whose_key;
 mod without_blink;
+mod worktree;
 
 use std::path::PathBuf;
 
@@ -65,6 +66,10 @@ struct Arguments {
     run: RunArgs,
     #[command(flatten)]
     screen: interactive::ScreenArgs,
+    /// Work in a new Git worktree on a branch of its own, or go back into the one with this name.
+    /// `#12` starts from a pull request
+    #[arg(short = 'w', long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
+    worktree: Option<String>,
     /// Work in this folder instead of the one you are in
     #[arg(short = 'C', long = "cd", value_name = "FOLDER", global = true)]
     folder: Option<PathBuf>,
@@ -119,6 +124,8 @@ enum Command {
     Report(report::Arguments),
     /// Uninstall Blink Code and keep sessions and settings by default
     Uninstall(uninstall::Arguments),
+    /// List the worktrees made with --worktree, or delete one
+    Worktree(worktree::command::Arguments),
     /// Show the version
     #[command(hide = true)]
     Version,
@@ -166,8 +173,7 @@ fn main() -> Exit {
         company_rules::keep_fresh();
     }
     match arguments.command {
-        None if arguments.run.print => headless::main(arguments.run),
-        None => interactive::run(arguments.run, &arguments.screen),
+        None => work(arguments.run, &arguments.screen, arguments.worktree.as_deref()),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
@@ -189,7 +195,26 @@ fn main() -> Exit {
         Some(Command::Purge(arguments)) => purge::run(&arguments),
         Some(Command::Report(arguments)) => report::run(&arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
+        Some(Command::Worktree(arguments)) => worktree::command::run(arguments),
         // It has answered above, before anything was read.
         Some(Command::Version) => Exit::Done,
     }
+}
+
+/// A session with or without the screen.
+fn work(mut run: RunArgs, screen: &interactive::ScreenArgs, worktree: Option<&str>) -> Exit {
+    let has_screen = !run.print;
+    let entered = match worktree.map(|name| worktree::enter(&mut run, name)).transpose() {
+        Ok(entered) => entered,
+        Err(failure) => {
+            out::error(&failure.message);
+            return failure.exit;
+        }
+    };
+    let _held = entered.is_none().then(worktree::hold_here);
+    let exit = if has_screen { interactive::run(run, screen) } else { headless::main(run) };
+    if let Some(worktree) = entered {
+        worktree.leave(has_screen);
+    }
+    exit
 }

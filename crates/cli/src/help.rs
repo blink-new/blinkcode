@@ -44,7 +44,15 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ),
     (
         "Sessions",
-        &["continue_last", "resume", "fork_session", "session_id", "name", "no_session_persistence"],
+        &[
+            "continue_last",
+            "resume",
+            "fork_session",
+            "session_id",
+            "name",
+            "no_session_persistence",
+            "worktree",
+        ],
     ),
     ("Model", &["model", "fallback_model", "effort"]),
     (

@@ -1074,6 +1074,10 @@
             "type": "string"
           },
           "description": "Check out only these folders. In a project's file it counts once you trust it."
+        },
+        "folder": {
+          "type": "string",
+          "description": "Where they are made: a folder of yours, which gets one for each project. Without it that is beside the project, in `<project>-worktrees`. Ignored in a project's file."
         }
       },
       "additionalProperties": false,
