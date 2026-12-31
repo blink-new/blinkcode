@@ -635,7 +635,8 @@ async fn plan_credits_are_named_once_in_one_line() {
     let paid = || {
         Reply::chunks(vec![
             json!({"choices": [{"index": 0, "delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
-            json!({"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "notice": long}}),
+            json!({"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.025,
+                "credits": 0.1, "paid_with": "plan_credits", "notice": long}}),
         ])
     };
     let stage = Stage::new([paid(), paid()]).await;

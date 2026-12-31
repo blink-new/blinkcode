@@ -126,3 +126,37 @@ async fn that_credits_pay_is_said_once_and_never_again() {
         assert_eq!(leave(terminal), 0);
     }
 }
+
+/// A session that goes on says nothing new about who pays, also when 0.1.2 has written the long text into it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_goes_on_does_not_explain_prices() {
+    let long = "Plan credits paid for this, because the AI balance could not. They pay 3.33 times the price.";
+    let stage = Stage::new([paid_in_credits("Hello."), paid_in_credits("Again.")]).await;
+    let ended = stage.run(&["-p", "hi"]).await;
+    assert!(ended.stderr.contains("Paid from your plan credits"), "{}", ended.stderr);
+    let mut folders = vec![stage.home.path().to_owned()];
+    let mut written = 0;
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|end| end == "jsonl") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("Paid from your plan"), "what is said once isn't kept: {text}");
+                let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+                let Some(seq) = last["seq"].as_u64() else { continue };
+                let note = json!({"seq": seq + 1, "at": last["at"], "type": "notice", "text": long});
+                std::fs::write(&path, format!("{text}{note}\n")).unwrap();
+                written += 1;
+            }
+        }
+    }
+    assert_eq!(written, 1, "the one session");
+
+    let terminal = open(&stage, &["--continue", "--permission-mode", "default"], &[]);
+    terminal.wait_for("Hello.").unwrap();
+    say(&terminal, "more");
+    terminal.wait_for("Again.").unwrap();
+    let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert!(!screen.contains("lan credits") && !screen.contains("3.33"), "{screen}");
+}

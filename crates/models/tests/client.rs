@@ -1054,9 +1054,11 @@ async fn fifty_calls_at_once_get_their_own_answers() {
 async fn a_notice_is_told_once_in_a_conversation() {
     let server = FakeModel::start([]).await.unwrap();
     server.route("/v1/chat/completions", recorded("glm-5.4"));
-    let client = client(preset("blink", server.url()));
+    let client = client(preset("zai", server.url()));
     let told = async |conversation: &str| {
-        let mut request = hello("zai/glm-5.4");
+        // A level that this model doesn't have, so another one is taken.
+        let mut request = hello("glm-5.4");
+        request.effort = Some(Effort::Medium);
         request.conversation = Some(conversation.into());
         let (events, _) = collect(&client, request).await;
         events.iter().filter(|event| matches!(event, ModelEvent::Notice { .. })).count()
