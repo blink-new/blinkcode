@@ -135,8 +135,9 @@ fn needs(part: &Judged, places: &Places) -> Needs {
             }
         }
         Some(Way::Address) => {
-            let arguments = part.path.iter().skip(1);
-            arguments.for_each(|text| needs.address(text));
+            // A number alone is the value of an option that isn't in the table.
+            let is_number = |text: &&String| text.chars().all(|c| c.is_ascii_digit());
+            part.path.iter().skip(1).filter(|text| !is_number(text)).for_each(|text| needs.address(text));
             needs.elsewhere |= part.words.iter().any(|word| word.unknown().is_some());
         }
         Some(Way::Database(port)) => needs.database(part, *port),
@@ -441,6 +442,8 @@ mod tests {
             ("pip install six", &["pypi.org", "files.pythonhosted.org"]),
             ("curl -sS https://api.example.com:8443/v1 -o x", &["api.example.com"]),
             ("curl -H 'Origin: https://other.example' Example.com/x", &["example.com"]),
+            ("curl --silent --retry-delay 0 --user-agent me --new-option 3 example.com", &["example.com"]),
+            ("wget --quiet --waitretry 1 --user-agent me example.com", &["example.com"]),
             ("wget https://a.example/x https://b.example/y", &["a.example", "b.example"]),
             ("git clone https://me:pw@github.com/a/b.git", &["github.com"]),
             ("npm install --registry https://npm.example/ x", &["npm.example"]),
