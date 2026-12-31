@@ -7,4 +7,5 @@
 - Enter right after typing in the list of sessions or files takes what fits those words, and never what the list showed before.
 - `/resume` and `/fork` no longer stop a command of yours that you started while they were looking for the session.
 - With the list of agents over the list of models, Enter goes to the one you see.
+- A paste in `/search` or in the search of your earlier prompts goes into that search.
 - Ctrl+C in the search of your earlier prompts brings back what you were writing.

@@ -158,7 +158,7 @@ impl App {
         }
     }
 
-    fn look_for_query(&mut self) {
+    pub(super) fn look_for_query(&mut self) {
         let Some(reading) = &mut self.reading else { return };
         let wanted = search::query(&reading.query.full_text());
         if wanted != reading.wanted {
