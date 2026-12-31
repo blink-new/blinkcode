@@ -75,7 +75,7 @@ async fn a_command_of_the_person_finds_the_tools_of_the_project() {
     std::fs::set_permissions(tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", stage.project.path().join("bin").display(), std::env::var("PATH").unwrap());
     let terminal = open(&stage, ASKS, &[("PATH", &path)]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     run(&terminal, "tool-of-the-project");
     terminal.wait_for("found by 42").unwrap();
     assert_eq!(leave(terminal), 0);
