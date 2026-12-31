@@ -129,6 +129,36 @@ async fn stopping_ends_all_of_it_also_what_refuses_and_when_nobody_reads() {
     }
 }
 
+/// In many containers nobody takes note of the end of an orphan, so it stays in the list of the
+/// system for ever. It has ended all the same.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_dead_orphan_is_dead_also_when_nobody_clears_it_away() {
+    // SAFETY: orphans come to this process from now on, and it never asks for them.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }, 0);
+    let ground = Ground::new();
+    let is_kept = |name: &str| {
+        let id = std::fs::read_to_string(ground.project.join(name)).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", id.trim())).unwrap_or_default();
+        stat.contains(") Z ")
+    };
+    // One that is stopped with its shell.
+    let job = "sleep 601 & echo $! > stopped; echo ready; wait";
+    let mut command = ground.start(job, Confinement::None).await;
+    until(&mut command, "ready").await;
+    command.stop(LONG).await.expect("it is over");
+    assert!(!command.is_alive() && is_kept("stopped"));
+
+    // One that ends by itself, after its shell. It is no server that goes on.
+    let job = "(until [ -e go ]; do sleep 0.01; done) >/dev/null 2>&1 & echo $! > left; exit 0";
+    let mut command = ground.start(job, Confinement::None).await;
+    assert_eq!(command.wait().await, Ok(0));
+    assert!(command.is_alive());
+    std::fs::write(ground.project.join("go"), "").unwrap();
+    eventually_gone(&mut command).await;
+    assert!(is_kept("left"));
+}
+
 /// SAFE-007: on Linux nothing gets out of the namespace, not even a daemon in its own session.
 #[cfg(target_os = "linux")]
 #[tokio::test]
