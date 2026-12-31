@@ -4,6 +4,7 @@
 
 mod support;
 
+use blinkcode_tui::Code;
 use serde_json::{Value, json};
 use support::*;
 
@@ -49,4 +50,21 @@ fn a_no_is_quiet() {
     wants(&mut person, None);
     let screen = ends(&mut person, "interrupt", "Interrupted by the user before it ran.");
     assert!(!screen.contains("declined"), "{screen}");
+}
+
+/// The answers stand together, and one that lasts says for how long.
+#[test]
+fn the_answers_stand_together_and_say_how_long_they_last() {
+    let mut person = Person::new();
+    person.size = (110, 40);
+    wants(&mut person, Some("Bash(make test:*)"));
+    person.screen();
+    person.waits(2_000);
+    let screen = person.screen();
+    let rows: Vec<&str> = screen.lines().collect();
+    let first = rows.iter().position(|row| row.contains("Yes, run it once")).unwrap();
+    let lasting = "Yes, and don't ask again in this project for commands that start with make test";
+    assert!(rows[first + 1].contains(lasting), "{screen}");
+    assert!(rows[first + 2].contains("No") && rows[first + 3].contains("No, and say what"), "{screen}");
+    person.press(Code::Escape);
 }

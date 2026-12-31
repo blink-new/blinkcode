@@ -173,7 +173,7 @@ async fn a_yes_to_a_file_outside_the_project_counts_once() {
     terminal.wait_for("enter").unwrap();
     assert_eq!(text(), "two\n", "the yes counted: {}", terminal.screen());
     terminal.press(Key::Escape).unwrap();
-    yes("Change new.txt?");
+    yes("Create new.txt?");
     let screen = terminal.wait_for("All tried.").unwrap();
     // A no is nothing that went wrong, and what the model hears about it isn't for the person.
     assert!(screen.contains("declined") && !screen.contains("failed"), "{screen}");

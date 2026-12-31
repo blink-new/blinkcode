@@ -640,6 +640,7 @@ impl App {
                     destructive,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
+                    is_new: false,
                 });
             }
             // Whoever has begun something else isn't asked any more.
@@ -1083,8 +1084,8 @@ impl App {
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.
-    pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
-        self.questions.preview(request_id, Diff::parse(path, change));
+    pub fn preview(&mut self, request_id: String, path: &str, change: &str, is_new: bool) {
+        self.questions.preview(request_id, Diff::parse(path, change), is_new);
     }
 
     /// The project would run these, and may not yet. That stops nothing else.

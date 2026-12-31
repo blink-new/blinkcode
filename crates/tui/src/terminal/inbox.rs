@@ -85,6 +85,7 @@ pub enum Message {
         request_id: String,
         path: String,
         change: String,
+        is_new: bool,
     },
     Status(Vec<(String, String)>),
     Hooks(Vec<(String, String)>),
@@ -207,8 +208,8 @@ impl Inbox {
 
     /// The change that the question `request_id` asks about, as a unified diff. Best sent before
     /// the question itself.
-    pub fn preview(&self, request_id: String, path: String, change: String) {
-        self.system(Message::Preview { request_id, path, change });
+    pub fn preview(&self, request_id: String, path: String, change: String, is_new: bool) {
+        self.system(Message::Preview { request_id, path, change, is_new });
     }
 
     /// The person's own commands and skills, for the list after `/`.

@@ -139,6 +139,7 @@ impl Plain {
                     destructive: *destructive,
                     may_free_edits: false,
                     preview: None,
+                    is_new: false,
                 };
                 self.asked_about.push((request_id.clone(), call.id.clone()));
                 self.waiting.push(Waiting::Permission(Box::new(permission)));
