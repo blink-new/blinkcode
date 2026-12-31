@@ -24,6 +24,7 @@ mod reading_page;
 mod selecting;
 mod waiting;
 
+pub(crate) use key_page::key_name;
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
 use reading::Reading;
@@ -448,6 +449,8 @@ pub enum Effect {
         key: String,
         action: &'static str,
     },
+    /// All keys as they were at first; answer with [`App::set_shortcuts`].
+    ResetKeys,
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
     /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].

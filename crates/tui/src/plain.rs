@@ -491,6 +491,7 @@ impl Plain {
                 | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
+                | Asked::ResetKeys
                 | Asked::Line(_)
                 | Asked::Skills
                 | Asked::Server(_) => {

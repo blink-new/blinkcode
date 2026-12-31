@@ -468,7 +468,7 @@ async fn shortcuts_of_ones_own() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for_marked("a draft").unwrap();
     terminal.press(Key::Ctrl('k')).unwrap();
-    terminal.wait_for("Next: m model").unwrap();
+    terminal.wait_for("Next: m change the model").unwrap();
     terminal.type_text("m").unwrap();
     terminal.wait_for("Choose a model").unwrap();
     terminal.wait_for("200k").unwrap();
@@ -485,17 +485,32 @@ async fn shortcuts_of_ones_own() {
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/keys agents").unwrap();
-    terminal.wait_for_marked("agents").unwrap();
+    terminal.wait_for_marked("show agents").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Press the new key for agents").unwrap();
+    terminal.wait_for("Press the new key to show agents").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("so that there is a way out").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
-    terminal.wait_for("ctrl+b is agents from now on").unwrap();
+    terminal.wait_for("From now on ctrl+b: show agents").unwrap();
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(kept.contains(r#""ctrl+b": "agents""#) && kept.contains(r#""f6": "/usage""#), "{kept}");
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.press(Key::Escape).unwrap();
+
+    // 2K12: the way back to how it was. Nothing that somebody wrote is lost.
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/keys reset");
+    wait_for_words(&terminal, "Your keys are as they were at first. The old ones are in");
+    assert!(terminal.screen().contains("keys.old.json"), "{}", terminal.screen());
+    assert_eq!(std::fs::read_to_string(file.with_file_name("keys.old.json")).unwrap(), kept);
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("agents"));
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/keys reset");
+    wait_for_words(&terminal, "You have no keys of your own");
 }
 
 /// F-0699: a link to the file of Claude Code, and OpenCode's own words. Neither is ever written to.
@@ -524,12 +539,16 @@ async fn the_key_files_of_other_agents() {
     terminal.wait_for("This session").unwrap();
     close_the_page(&terminal);
     terminal.type_text("/keys agents").unwrap();
-    terminal.wait_for_marked("agents").unwrap();
+    terminal.wait_for_marked("show agents").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Press the new key for agents").unwrap();
+    terminal.wait_for("Press the new key to show agents").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal.wait_for("in the form of Claude Code").unwrap();
     assert_eq!(std::fs::read_to_string(&claude).unwrap(), theirs);
+    terminal.wait_until("the answer to go", |screen| !screen.contains("in the form of")).unwrap();
+    say(&terminal, "/keys reset");
+    terminal.wait_for("in the form of Claude Code").unwrap();
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), theirs, "and neither is it put back");
 
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, r#"{"keybinds": {"agent.cycle": "f6,ctrl+x", "leader": "ctrl+y"}}"#).unwrap();

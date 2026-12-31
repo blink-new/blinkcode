@@ -515,7 +515,7 @@ impl App {
     ) -> usize {
         let pad = usize::from(screen.rows() >= HIGH);
         let first = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
-        let mut line = Line::new(&format!("Press the new key for {action}"), TEXT);
+        let mut line = Line::new(&format!("Press the new key to {}", key_name(action)), TEXT);
         line.push("    esc cancel", SOFT);
         frame::put_in_field(screen, place, first + pad, &line);
         self.places.prompt = (first + pad, 1, place.left);

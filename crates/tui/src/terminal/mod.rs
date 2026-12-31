@@ -46,8 +46,13 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
-    input::Input, own, shortcuts, small, theme::Wish, words::Words,
+    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme,
+    app::{Effect, key_name},
+    attach, drafts, history,
+    input::Input,
+    own, shortcuts, small,
+    theme::Wish,
+    words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -464,12 +469,33 @@ impl Window<'_> {
                                 .and_then(|text| host.save_shortcuts(&text).map(|()| text));
                             inbox.system(match new {
                                 Ok(text) => {
-                                    Message::Shortcuts(text, Some(format!("{key} is {action} from now on")))
+                                    let said = format!("From now on {key}: {}", key_name(action));
+                                    Message::Shortcuts(text, Some(said))
                                 }
                                 Err(why) => {
                                     Message::Shortcuts(old, Some(format!("{key} was not kept: {why}")))
                                 }
                             });
+                        });
+                    }
+                    Effect::ResetKeys => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || {
+                            let old = host.shortcuts();
+                            let (now, said) = match shortcuts::has_own(&old) {
+                                Ok(false) => (old, "You have no keys of your own".to_owned()),
+                                Err(why) => (old, format!("Nothing was reset: {why}")),
+                                Ok(true) => match host.reset_shortcuts() {
+                                    Ok(place) => (
+                                        String::new(),
+                                        format!(
+                                            "Your keys are as they were at first. The old ones are in {place}"
+                                        ),
+                                    ),
+                                    Err(why) => (old, format!("Nothing was reset: {why}")),
+                                },
+                            };
+                            inbox.system(Message::Shortcuts(now, Some(said)));
                         });
                     }
                     Effect::SaveLine(parts) => {
