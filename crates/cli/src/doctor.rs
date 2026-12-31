@@ -143,14 +143,37 @@ fn program(found: &mut Findings) {
         How::Ours => String::new(),
         other => other.removal().map(|(name, _)| format!(", installed with {name}")).unwrap_or_default(),
     };
-    found.add("program", State::Good, format!("{version} at {}{by}", program.display()));
+    found.add("program", State::Good, format!("{version} at {}{by}", plain(&program)));
     let name = if cfg!(windows) { "blinkcode.exe" } else { "blinkcode" };
     if let Some(first) = in_path(name).and_then(|first| first.canonicalize().ok())
         && first != program
+        && !(matches!(install_method(&program), How::Package(..)) && is_our_starter(&first, &program))
     {
         let says =
-            format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", first.display());
+            format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", plain(&first));
         found.add("program", State::Note, says);
+    }
+}
+
+/// With the package from npm, a small file starts the program: ours, or one that the package manager
+/// has written, which names ours. Bun's on Windows is a program that names nobody, in `bin` beside the
+/// `install/global` that holds us.
+fn is_our_starter(file: &Path, program: &Path) -> bool {
+    const PACKAGE: &str = "@blinkdotnew/blinkcode/";
+    let named = |text: &str| text.replace('\\', "/").contains(PACKAGE);
+    let of_bun = |bun: &Path| program.starts_with(bun.join("install").join("global"));
+    named(&file.to_string_lossy())
+        || file.ancestors().nth(2).is_some_and(of_bun)
+        || (file.metadata().is_ok_and(|about| about.len() < 16 * 1024)
+            && std::fs::read_to_string(file).is_ok_and(|text| named(&text)))
+}
+
+/// A path as people know it: Windows gives the real one as `\\?\C:\…`.
+fn plain(path: &Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(short) if short.as_bytes().get(1) == Some(&b':') => short.to_owned(),
+        _ => text,
     }
 }
 
