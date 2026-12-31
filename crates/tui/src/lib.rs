@@ -31,6 +31,7 @@ mod markdown;
 mod menu;
 mod meter;
 mod own;
+mod own_folder;
 mod own_theme;
 mod page;
 mod pages;

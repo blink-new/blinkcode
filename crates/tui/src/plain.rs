@@ -20,6 +20,7 @@ use blinkcode_protocol::{
 use crate::{
     commands::{self, Asked, BUILTINS},
     format::{self, Spent},
+    own_folder::without_cd,
     pages, plan,
     question::{Asker, Permission},
     takeover,
@@ -56,6 +57,8 @@ pub struct Plain {
     waiting: Vec<Waiting>,
     asked_at: u64,
     titles: Vec<(String, String)>,
+    /// Where the session works.
+    folder: String,
     out: Vec<String>,
     commands: Vec<Command>,
     spent: Spent,
@@ -80,8 +83,9 @@ impl Plain {
             EventBody::MessageAdded { message } if message.role == Role::Assistant => {
                 self.answer(&who, message);
             }
+            EventBody::SessionStarted { cwd, .. } => self.folder.clone_from(cwd),
             EventBody::ToolStarted { call, title, .. } => {
-                let (verb, object) = describe(call, title);
+                let (verb, object) = describe(call, title, &self.folder);
                 self.say(format!("{who}{verb}: {object}"));
                 self.titles.push((call.id.clone(), format!("{verb} {object}")));
             }
@@ -201,7 +205,8 @@ impl Plain {
             EventBody::TurnReceipt { receipt, .. } => {
                 for check in &receipt.checks {
                     let word = if check.exit_code == 0 { "Proved" } else { "Failed" };
-                    self.say(format!("{word}: {}, exit {}", one_line(&check.command), check.exit_code));
+                    let command = one_line(without_cd(&check.command, &self.folder));
+                    self.say(format!("{word}: {command}, exit {}", check.exit_code));
                 }
                 for claim in &receipt.unproved {
                     self.say(format!("Not proved: {}", text::prose(claim)));
@@ -457,7 +462,7 @@ impl Permission {
         let mut lines = vec![format!("Permission needed: {}", self.title(400, 0).text.trim())];
         let mut subject = Vec::new();
         self.places(100_000, &mut subject);
-        self.subject(100_000, &mut subject);
+        self.subject(None, 100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
         self.facts(None, 100_000, &mut facts);

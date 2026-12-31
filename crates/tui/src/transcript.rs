@@ -19,6 +19,7 @@ use crate::{
     format,
     look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
     markdown::Document,
+    own_folder::without_cd,
     receipt, search,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
     terminal::keep_end,
@@ -348,7 +349,10 @@ impl Transcript {
         self.add(Body::Note { text: text.to_owned(), style });
     }
 
-    pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
+    pub fn receipt(&mut self, mut receipt: Receipt, ms: u64, now: u64) {
+        for check in &mut receipt.checks {
+            check.command = without_cd(&check.command, &self.folder).to_owned();
+        }
         self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None, is_told: false });
     }
 
@@ -374,7 +378,7 @@ impl Transcript {
     }
 
     fn new_tool(&self, call: &ToolCall, title: &str) -> Tool {
-        let mut tool = Tool::new(call, title);
+        let mut tool = Tool::new(call, title, &self.folder);
         let inside = tool.object.strip_prefix(self.folder.as_str()).filter(|_| !self.folder.is_empty());
         if let Some(path) =
             inside.and_then(|rest| rest.strip_prefix(['/', '\\'])).filter(|path| !path.is_empty())
@@ -597,7 +601,7 @@ impl Transcript {
     pub fn tool_started(&mut self, call: &ToolCall, access: &Access, title: &str, now: u64) {
         let mut tool = self.new_tool(call, title);
         if let Access::Execute { command, .. } = access {
-            tool.object = one_line(command);
+            tool.object = one_line(without_cd(command, &self.folder));
         }
         tool.state = State::Running { since: now };
         let body = Body::Tool(Box::new(tool));
@@ -1498,8 +1502,8 @@ fn told(parts: &[Part]) -> Vec<String> {
 }
 
 impl Tool {
-    fn new(call: &ToolCall, title: &str) -> Self {
-        let (verb, object) = describe(call, title);
+    fn new(call: &ToolCall, title: &str, folder: &str) -> Self {
+        let (verb, object) = describe(call, title, folder);
         Self {
             call_id: call.id.clone(),
             verb,
@@ -1628,7 +1632,8 @@ fn heading(plan: &str) -> String {
     one_line(line.unwrap_or_default())
 }
 
-pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
+/// In a session that works in `folder`.
+pub fn describe(call: &ToolCall, title: &str, folder: &str) -> (String, String) {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let argument = |names: &[&str]| {
         names.iter().find_map(|name| arguments.get(name).and_then(Value::as_str)).map(one_line)
@@ -1639,7 +1644,10 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
         "Edit" => ("Edit", argument(&["file_path", "path"])),
         "Glob" => ("Find", argument(&["pattern"])),
         "Grep" => ("Search", argument(&["pattern"])),
-        "Bash" => ("Run", argument(&["command"])),
+        "Bash" => {
+            let command = arguments.get("command").and_then(Value::as_str);
+            ("Run", command.map(|command| one_line(without_cd(command, folder))))
+        }
         "BashOutput" => ("Check", argument(&["shell_id"])),
         "KillShell" => ("Stop", argument(&["shell_id"])),
         "WebFetch" => ("Fetch", argument(&["url"])),
@@ -1661,6 +1669,8 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use blinkcode_protocol::report::Check;
+
     use super::*;
 
     fn text(transcript: &mut Transcript) -> String {
@@ -1684,6 +1694,24 @@ mod tests {
         assert_eq!(shown.matches("I read").count(), 1, "{shown}");
         assert!(shown.find("only a part") < shown.find("and be brief"), "{shown}");
         assert!(shown.find("and be brief") < shown.find("I read it."), "{shown}");
+    }
+
+    #[test]
+    fn a_row_and_a_receipt_leave_out_the_way_into_the_folder_of_the_session() {
+        let mut transcript = Transcript::default();
+        transcript.set_folder("/work/shop");
+        let command = "cd /work/shop && make test";
+        let arguments = serde_json::json!({"command": command}).to_string();
+        let call = ToolCall { id: "c".into(), name: "Bash".into(), arguments };
+        let access =
+            Access::Execute { command: command.into(), cwd: "/work/shop".into(), unconfined_reason: None };
+        transcript.tool_started(&call, &access, command, 1);
+        let check = |command: &str| Check { command: command.into(), exit_code: 0, summary: None };
+        let checks = vec![check(command), check("cd /work/other && make")];
+        transcript.receipt(Receipt { checks, ..Receipt::default() }, 5, 6);
+        let shown = text(&mut transcript);
+        assert_eq!(shown.matches("make test").count(), 2, "{shown}");
+        assert!(!shown.contains("/work/shop") && shown.contains("cd /work/other && make"), "{shown}");
     }
 
     #[test]
