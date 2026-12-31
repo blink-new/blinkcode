@@ -372,8 +372,11 @@ impl App {
     /// What came of an order about servers, in all its words where there is room for them.
     pub fn servers_said(&mut self, said: Result<String, String>) {
         match &mut self.page {
-            Some(Page { about: About::Servers(servers), scroll, .. }) => {
-                servers.has_said(said);
+            Some(Page { about: About::Servers(servers), scroll, selected, quiet, .. }) => {
+                if servers.has_said(said) {
+                    // The rows it stood among are gone.
+                    (*selected, *quiet) = (0, Quiet::default());
+                }
                 *scroll = 0;
                 self.effects.push(Effect::MoreServers);
             }
