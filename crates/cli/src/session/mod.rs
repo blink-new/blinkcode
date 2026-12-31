@@ -47,7 +47,7 @@ use tempfile::TempDir;
 use crate::{
     exit::Exit,
     headless::args::{Extra, RunArgs, split_rules},
-    out,
+    import, out,
 };
 use around::Around;
 use careful::CarefulPermissions;
@@ -416,6 +416,11 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
     own_models::check(cli, &config, notes);
+    if !cli.bare
+        && let Some(text) = import::found_new(&config, !cli.no_session_persistence)
+    {
+        notes.add(text);
+    }
     Ok(config)
 }
 

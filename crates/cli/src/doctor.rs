@@ -17,7 +17,7 @@ use blinkcode_protocol::Masker;
 use blinkcode_update::{How, install_method, this_version};
 use serde_json::json;
 
-use crate::{exit::Exit, out};
+use crate::{exit::Exit, import, out};
 
 /// A proxy that is there answers at once.
 const PROXY_TIME: Duration = Duration::from_secs(5);
@@ -170,6 +170,9 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     }
     for source in config.policy().sources() {
         found.add("company", State::Note, format!("Rules of your company count: {}", source.name));
+    }
+    if let Some(says) = import::found(&config) {
+        found.add("settings", State::Note, says);
     }
     if !config.held_back().is_empty() {
         let names: Vec<_> =

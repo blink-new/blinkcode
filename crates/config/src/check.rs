@@ -410,7 +410,7 @@ fn commands(node: &Node, out: &mut Vec<String>) {
 }
 
 /// Text from a file, made safe to show: no secrets, no control or hidden characters.
-pub(crate) fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     hide_secrets(text).chars().map(|letter| if is_hidden(letter) { '\u{fffd}' } else { letter }).collect()
 }
 
