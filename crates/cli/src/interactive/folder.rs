@@ -135,16 +135,15 @@ impl Host for Folder {
     }
 }
 
-/// The short names first, then the newest, which is what people look for.
 fn choices(catalog: &Catalog) -> Vec<Choice> {
     let mut models = catalog.list();
+    // The newest are what people look for.
     models.sort_by_key(|model| std::cmp::Reverse(model.released));
     let short = short_names().map(|(short, full)| {
         let Choice { detail, .. } = choice(&catalog.get(full));
         Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") }
     });
-    let all = models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model));
-    short.chain(all).collect()
+    short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
 }
 
 /// How long the first list of models may take, and how often to look for it. After that, those that
