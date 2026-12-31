@@ -468,6 +468,34 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
     }
 }
 
+/// S24: a program that is open for a week changes its session a hundred times. Each one gives back what it took of the
+/// system: the thread that reads the keyboard, and every open file.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ended_leaves_nothing_open() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let process = format!("/proc/{}", terminal.process_id().unwrap());
+    let count = || {
+        let names = |folder: &str| std::fs::read_dir(format!("{process}/{folder}")).unwrap().flatten();
+        let threads = names("task").filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok());
+        (threads.filter(|name| name.trim() == "keyboard").count(), names("fd").count())
+    };
+    let clear = || {
+        say(&terminal, "/clear");
+        std::thread::sleep(Duration::from_millis(400));
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    };
+    clear();
+    let (_, files) = count();
+    (0..6).for_each(|_| clear());
+    let after = count();
+    assert_eq!(after.0, 1, "one thread reads the keyboard");
+    // A connection or a file of the moment comes and goes.
+    assert!(after.1 <= files + 2, "{files} files were open, and now {}", after.1);
+}
+
 /// `/agents` shows the agents that the person has written, before any of them has worked.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_agents_of_the_person_are_on_a_page() {

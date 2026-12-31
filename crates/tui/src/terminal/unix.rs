@@ -1,7 +1,7 @@
 //! The terminal on macOS and Linux.
 //!
-//! One thread reads the keyboard and the signals. [`restore`] is the way back: it uses only
-//! calls that are safe in a signal handler, and it works once.
+//! One thread reads the keyboard and the signals, for all sessions one after the other. [`restore`] is the way
+//! back: it uses only calls that are safe in a signal handler, and it works once.
 
 use std::{
     ffi::CString,
@@ -10,7 +10,7 @@ use std::{
     path::Path,
     ptr,
     sync::{
-        Mutex, OnceLock, PoisonError,
+        Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicI32, Ordering},
     },
     thread,
@@ -32,8 +32,14 @@ static IN_HAND: Mutex<()> = Mutex::new(());
 static OUTPUT: AtomicI32 = AtomicI32::new(-1);
 /// The person's standard error, while ours goes to the log.
 static ERRORS: AtomicI32 = AtomicI32::new(-1);
-/// Signals and orders for the reader come through here, one byte each.
+/// Signals and orders for the reader come through here, one byte each. The other end is the reader's.
 static WAKE: AtomicI32 = AtomicI32::new(-1);
+static WOKEN: AtomicI32 = AtomicI32::new(-1);
+/// Who gets the keys and the signals now.
+static NOW: Mutex<Option<Inbox>> = Mutex::new(None);
+static HAS_READER: AtomicBool = AtomicBool::new(false);
+/// The reader has let go of the keyboard.
+static PAUSED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// A terminal answers within the time of its link. One that never does costs this much.
 const LAST_WORD: Duration = Duration::from_millis(500);
@@ -45,10 +51,24 @@ const SIGNALS: [i32; 7] =
 
 pub struct System {
     kind: Kind,
-    /// Tells when the reader has let go of the keyboard.
-    paused: std::sync::mpsc::Receiver<()>,
-    /// Where signals went before.
-    wake_before: i32,
+    /// Who had the keys and the signals before.
+    before: Option<Inbox>,
+}
+
+fn now() -> MutexGuard<'static, Option<Inbox>> {
+    NOW.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// For whoever has the terminal.
+fn tell(message: Message) {
+    if let Some(inbox) = now().as_ref() {
+        inbox.system(message);
+    }
+}
+
+fn set_paused(is_paused: bool) {
+    *PAUSED.0.lock().unwrap_or_else(PoisonError::into_inner) = is_paused;
+    PAUSED.1.notify_all();
 }
 
 fn check(result: i32) -> io::Result<i32> {
@@ -60,8 +80,11 @@ impl System {
     pub fn open(kind: Kind, log: Option<&Path>, inbox: &Inbox) -> io::Result<Self> {
         // SAFETY: plain calls on descriptors this process owns; pointers are to live values.
         unsafe {
+            let known = INPUT.load(Ordering::SeqCst);
             let input = if libc::isatty(0) == 1 {
                 0
+            } else if known > 0 {
+                known
             } else {
                 // Standard input is a pipe with something to read; the keyboard is still there.
                 // It is opened by its own name: macOS can't wait for keys on `/dev/tty`.
@@ -80,27 +103,41 @@ impl System {
             INPUT.store(input, Ordering::SeqCst);
             OUTPUT.store(1, Ordering::SeqCst);
 
-            let mut pipe = [0; 2];
-            check(libc::pipe(pipe.as_mut_ptr()))?;
-            for end in pipe {
-                check(libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC))?;
+            if WAKE.load(Ordering::SeqCst) == -1 {
+                let mut pipe = [0; 2];
+                check(libc::pipe(pipe.as_mut_ptr()))?;
+                for end in pipe {
+                    check(libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC))?;
+                }
+                // A handler must never wait, not even for a full pipe.
+                check(libc::fcntl(pipe[1], libc::F_SETFL, libc::O_NONBLOCK))?;
+                WOKEN.store(pipe[0], Ordering::SeqCst);
+                WAKE.store(pipe[1], Ordering::SeqCst);
             }
-            // A handler must never wait, not even for a full pipe.
-            check(libc::fcntl(pipe[1], libc::F_SETFL, libc::O_NONBLOCK))?;
-            let wake_before = WAKE.swap(pipe[1], Ordering::SeqCst);
-
-            let (sender, paused) = std::sync::mpsc::channel();
-            let reader = Reader { input, wake: pipe[0], inbox: inbox.clone(), paused: sender };
             // From here on it is given back when this is dropped, also by an error on the way.
-            let system = Self { kind, paused, wake_before };
+            let system = Self { kind, before: now().replace(inbox.clone()) };
             system.enter()?;
             system.redirect_errors(log)?;
             for signal in SIGNALS {
                 handle(signal, on_signal as *const () as libc::sighandler_t)?;
             }
-            thread::Builder::new().name("keyboard".into()).spawn(move || reader.run())?;
+            system.read()?;
             Ok(system)
         }
+    }
+
+    /// Keys are read from now on. The one before left the reader paused, or there is none yet.
+    fn read(&self) -> io::Result<()> {
+        set_paused(false);
+        wake(RESUME);
+        if HAS_READER.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let reader = thread::Builder::new().name("keyboard".into()).spawn(|| {
+            read_keys();
+            HAS_READER.store(false, Ordering::SeqCst);
+        });
+        reader.map(drop).inspect_err(|_| HAS_READER.store(false, Ordering::SeqCst))
     }
 
     /// Libraries that print to standard error would print over the screen.
@@ -178,12 +215,13 @@ impl System {
 
     /// After [`Self::close`]: signals and orders go to whoever had the terminal before. With nobody there, a
     /// signal ends the program again.
-    pub fn hand_back(self) {
-        WAKE.store(self.wake_before, Ordering::SeqCst);
-        if self.wake_before == -1 {
+    pub fn hand_back(mut self) {
+        let before = self.before.take();
+        if before.is_none() {
             // One that can't be set back stays as it is, and is heard by nobody.
             SIGNALS.iter().for_each(|signal| drop(handle(*signal, libc::SIG_DFL)));
         }
+        *now() = before;
     }
 
     /// Something was pressed that the screen hasn't taken yet.
@@ -198,13 +236,13 @@ impl System {
     pub fn pause(&self) {
         wake(PAUSE);
         // A reader that has ended reads nothing either.
-        let _ = self.paused.recv_timeout(Duration::from_millis(200));
+        let is_paused = PAUSED.0.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(PAUSED.1.wait_timeout_while(is_paused, Duration::from_millis(200), |is_paused| !*is_paused));
     }
 
     pub fn resume(&self) -> io::Result<()> {
         self.enter()?;
-        wake(RESUME);
-        Ok(())
+        self.read()
     }
 
     /// Stop like any other job, and come back when the shell says so. False when nobody
@@ -320,6 +358,7 @@ fn set_before() {
         let errors = ERRORS.swap(-1, Ordering::SeqCst);
         if errors != -1 {
             libc::dup2(errors, 2);
+            libc::close(errors);
         }
     }
 }
@@ -353,82 +392,78 @@ pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-struct Reader {
-    input: RawFd,
-    wake: RawFd,
-    inbox: Inbox,
-    paused: std::sync::mpsc::Sender<()>,
-}
-
-impl Reader {
-    fn run(self) {
-        let mut buffer = vec![0; 64 * 1024];
-        let mut is_paused = false;
-        loop {
-            let mut ready = [
-                libc::pollfd { fd: self.wake, events: libc::POLLIN, revents: 0 },
-                libc::pollfd { fd: self.input, events: libc::POLLIN, revents: 0 },
-            ];
-            let count = if is_paused { 1 } else { 2 };
-            // SAFETY: `count` is at most the length of the array.
-            if unsafe { libc::poll(ready.as_mut_ptr(), count, -1) } < 0 {
-                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return self.inbox.system(Message::Gone);
-            }
-            if ready[0].revents != 0 {
-                for order in self.read(self.wake, &mut buffer).unwrap_or(&[]).to_vec() {
-                    match order {
-                        PAUSE => {
-                            is_paused = true;
-                            // Nobody waits when the pause took too long.
-                            let _ = self.paused.send(());
-                        }
-                        RESUME => is_paused = false,
-                        signal => self.signal(i32::from(signal)),
-                    }
-                }
+/// Until the terminal is gone.
+fn read_keys() {
+    let mut buffer = vec![0; 64 * 1024];
+    let mut is_paused = false;
+    let woken = WOKEN.load(Ordering::SeqCst);
+    loop {
+        let input = INPUT.load(Ordering::SeqCst);
+        let mut ready = [
+            libc::pollfd { fd: woken, events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: input, events: libc::POLLIN, revents: 0 },
+        ];
+        let count = if is_paused { 1 } else { 2 };
+        // SAFETY: `count` is at most the length of the array.
+        if unsafe { libc::poll(ready.as_mut_ptr(), count, -1) } < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            if ready[1].revents != 0 {
-                let _in_hand = IN_HAND.lock().unwrap_or_else(PoisonError::into_inner);
-                match self.read(self.input, &mut buffer) {
-                    Some([]) | None => return self.inbox.system(Message::Gone),
-                    Some(bytes) => self.inbox.bytes(bytes),
+            return tell(Message::Gone);
+        }
+        if ready[0].revents != 0 {
+            for order in read(woken, &mut buffer).unwrap_or(&[]).to_vec() {
+                match order {
+                    PAUSE | RESUME => {
+                        is_paused = order == PAUSE;
+                        set_paused(is_paused);
+                    }
+                    signal => hear(i32::from(signal)),
+                }
+            }
+            continue;
+        }
+        if ready[1].revents != 0 {
+            let _in_hand = IN_HAND.lock().unwrap_or_else(PoisonError::into_inner);
+            match read(input, &mut buffer) {
+                Some([]) | None => return tell(Message::Gone),
+                Some(bytes) => {
+                    if let Some(inbox) = now().as_ref() {
+                        inbox.bytes(bytes);
+                    }
                 }
             }
         }
     }
+}
 
-    fn read<'a>(&self, from: RawFd, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
-        loop {
-            // SAFETY: the buffer is live and its length is the one given.
-            let count = unsafe { libc::read(from, buffer.as_mut_ptr().cast(), buffer.len()) };
-            if let Ok(count) = usize::try_from(count) {
-                return Some(&buffer[..count]);
-            }
-            match io::Error::last_os_error().kind() {
-                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => {}
-                _ => return None,
-            }
+fn read(from: RawFd, buffer: &mut [u8]) -> Option<&[u8]> {
+    loop {
+        // SAFETY: the buffer is live and its length is the one given.
+        let count = unsafe { libc::read(from, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if let Ok(count) = usize::try_from(count) {
+            return Some(&buffer[..count]);
+        }
+        match io::Error::last_os_error().kind() {
+            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => {}
+            _ => return None,
         }
     }
+}
 
-    fn signal(&self, signal: i32) {
-        match signal {
-            libc::SIGWINCH => self.inbox.system(Message::Resized),
-            libc::SIGCONT => self.inbox.system(Message::Continued),
-            libc::SIGTSTP => self.inbox.system(Message::Suspend),
-            _ => {
-                // First the terminal, then a moment for the program to save and end by itself.
-                restore();
-                self.inbox.system(Message::Signal(signal));
-                thread::spawn(move || {
-                    thread::sleep(Duration::from_secs(2));
-                    end_by(signal);
-                });
-            }
+fn hear(signal: i32) {
+    match signal {
+        libc::SIGWINCH => tell(Message::Resized),
+        libc::SIGCONT => tell(Message::Continued),
+        libc::SIGTSTP => tell(Message::Suspend),
+        _ => {
+            // First the terminal, then a moment for the program to save and end by itself.
+            restore();
+            tell(Message::Signal(signal));
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(2));
+                end_by(signal);
+            });
         }
     }
 }
