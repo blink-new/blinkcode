@@ -407,6 +407,8 @@ async fn a_status_line_of_ones_own() {
     terminal.wait_for("mine \"turns\":0 #7").unwrap();
     let screen = terminal.wait_for("second row").unwrap();
     assert!(screen.find("Ask first") < screen.find("mine") && !screen.contains("key!"), "{screen}");
+    let edge = |words: &str| screen.lines().find_map(|row| Some(row[..row.find(words)?].chars().count()));
+    assert_eq!(edge("mine"), edge("▸▸"), "on one edge with the line above: {screen}");
     let raw = raw(&terminal);
     assert!(raw.contains("38;5;2") && raw.contains("https://example.com/7"), "its color and its link");
     say(&terminal, "go");
