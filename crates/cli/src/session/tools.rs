@@ -83,7 +83,7 @@ fn choose_tools(
     let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
     for name in &wanted {
         if !tools.iter().any(|tool| tool.spec().name.eq_ignore_ascii_case(name)) {
-            notes.add(format!("--tools: there is no tool {name}."));
+            notes.speak_up(format!("--tools: there is no tool {name}."));
         }
     }
     tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));

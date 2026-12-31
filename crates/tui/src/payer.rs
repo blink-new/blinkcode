@@ -97,7 +97,7 @@ impl Question {
             let label = match answer {
                 Answer::SignIn => "Sign in with Blink, and go on",
                 Answer::OpenAndWait => "Open the page, and go on by itself after that",
-                Answer::OwnKey => "Use my own API key: OpenAI, Anthropic, DeepSeek, OpenRouter and more",
+                Answer::OwnKey => "Use my own API key: OpenAI, Anthropic, OpenRouter and others",
                 Answer::Local => "Run a model on this computer: Ollama or LM Studio",
                 Answer::TryAgain => "Try again",
                 Answer::Open => "Open the page",

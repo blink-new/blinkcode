@@ -47,7 +47,7 @@ impl StandIns {
                 let named = client.full_name(named);
                 match config.policy().model(main, client.name_there(&named)) {
                     Ok(()) => found.clients.push((client.clone(), named)),
-                    Err(refusal) => notes.add(format!("{named} can't stand in: {refusal}")),
+                    Err(refusal) => notes.set_up(format!("{named} can't stand in: {refusal}")),
                 }
                 continue;
             }
@@ -62,7 +62,7 @@ impl StandIns {
                     found.clients.push((provider.client, provider.model));
                     found.keys.extend(provider.key);
                 }
-                Err(failure) => notes.add(format!("{named} can't stand in: {}", failure.message)),
+                Err(failure) => notes.set_up(format!("{named} can't stand in: {}", failure.message)),
             }
         }
         found

@@ -32,4 +32,4 @@ expression: "screen(\"undo\", 80, 32)"
 
           ↑↓ move    enter choose    esc leave as it is
 
-          deepseek-v4.1-flash  high    Ask first               2% of context
+          deepseek-v4.1-flash  high    ▸▸ Ask first on            2% context

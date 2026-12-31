@@ -48,6 +48,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
+    builtin("context", &[], "", "What fills the window of the model, and what your own set-up adds"),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
     builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -63,7 +64,8 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
-    builtin("trust", &["hooks"], "", "What this project would run by itself, and whether it may"),
+    builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
+    builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
     builtin(
         "mcp",
         &["servers"],
@@ -187,6 +189,7 @@ pub enum Asked {
     Login,
     Logout,
     Trust,
+    Hooks,
     Theme(String),
     Changes(Since),
     /// Look at this server.
@@ -244,6 +247,8 @@ pub fn read(line: &str) -> Asked {
             View::named(if rest.is_empty() { name } else { rest }).map_or_else(|| wrong(builtin), Asked::View)
         }
         "trust" => Asked::Trust,
+        "hooks" => Asked::Hooks,
+        "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
             Some((name, ..)) => Asked::Keys(name),

@@ -202,6 +202,9 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
+    /// unless somebody has set them otherwise.
+    has_alt: bool,
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
@@ -354,6 +357,10 @@ pub enum Effect {
     Usage,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
+    /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
+    Held,
+    /// Collect the hooks that count; answer with [`App::show_hooks`].
+    Hooks,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
@@ -489,6 +496,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
+            has_alt: !cfg!(target_os = "macos"),
             payer: String::new(),
             is_signed_out: false,
             idea: None,
@@ -818,6 +826,7 @@ impl App {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
             }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
+            EventBody::Context { report } => self.open_words("Context", &crate::pages::context(&report)),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }
@@ -878,8 +887,10 @@ impl App {
                 // Whoever works in the background isn't part of the turn.
                 let go_on = match self.agents.running() {
                     0 => String::new(),
-                    1 => ". 1 agent goes on, alt+x twice stops it".to_owned(),
-                    count => format!(". {count} agents go on, alt+x twice stops them"),
+                    1 if self.has_alt => ". 1 agent goes on, alt+x twice stops it".to_owned(),
+                    1 => ". 1 agent goes on, ctrl+t shows it".to_owned(),
+                    count if self.has_alt => format!(". {count} agents go on, alt+x twice stops them"),
+                    count => format!(". {count} agents go on, ctrl+t shows them"),
                 };
                 self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
             }
@@ -1185,6 +1196,37 @@ impl App {
         }
         let (title, files) = transcript::changes(&since.title(), files);
         self.open_page(Page::new(&title, About::Changes(files)));
+    }
+
+    /// The hooks that count, and all that the model was told beside the words of the person.
+    pub fn show_hooks(&mut self, hooks: &[(String, String)]) {
+        let mut page = String::new();
+        if hooks.is_empty() {
+            page.push_str("No hook runs in this session.\n");
+        } else {
+            page.push_str("| | |\n|---|---|\n");
+        }
+        for (event, what) in hooks {
+            let [event, what] = [event, what].map(|text| crate::pages::cell(text));
+            page.push_str(&format!("| {event} | {what} |\n"));
+        }
+        for (at, told) in self.transcript.told().enumerate() {
+            if at == 0 {
+                page.push_str("\n**What the model was told beside your words**\n");
+            }
+            page.push_str(&format!("\n{}\n", crate::pages::block(told)));
+        }
+        self.open_words("Hooks", &page);
+    }
+
+    /// Asks about what waits right now. `None` when nobody looked, and then it is what was known.
+    pub fn ask_for_trust(&mut self, held: Option<HeldBack>) {
+        self.held = held.unwrap_or_else(|| self.held.clone());
+        if self.held.things.is_empty() {
+            self.say("This project brings nothing that waits for a yes");
+        } else {
+            self.open(What::Trust(trust::Question::new(self.held.clone())));
+        }
     }
 
     pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {

@@ -22,15 +22,6 @@ use tokio::{
 };
 use url::Url;
 
-/// A program that is an MCP server. The word after it says how it behaves.
-fn test_server() -> String {
-    let test = std::env::current_exe().unwrap();
-    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
-    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
-    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
-    found.to_str().unwrap().to_owned()
-}
-
 async fn servers(stage: &Stage) -> Vec<Value> {
     let listed = stage.run(&["mcp", "list", "--json"]).await;
     assert_eq!(listed.code, Some(0), "{}", listed.stderr);

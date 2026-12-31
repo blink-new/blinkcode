@@ -262,9 +262,9 @@ async fn instructions_larger_than_the_window(window: u64) -> Problems {
     if !last.contains("AGENTS.md") || !(last.contains("left out") || last.contains("cut")) {
         problems.push("the model isn't told that they were cut".into());
     }
-    let told = person.events.iter().any(|e| e["type"] == "notice" && e.to_string().contains("AGENTS.md"));
-    let told = told || person.events[0].to_string().contains("AGENTS.md");
-    if !told {
+    let said = lock(&person.said).clone();
+    let names_it = |line: &str| line.contains("is too long for") || line.contains("Only the first");
+    if !said.lines().any(|line| line.contains("AGENTS.md") && names_it(line)) {
         problems.push("the person isn't told that they were cut".into());
     }
     problems
@@ -763,15 +763,6 @@ in_windows!(
     of_32k = 32_000,
     of_128k = 128_000,
 );
-
-/// A program that is an MCP server. The word after it says how it behaves.
-fn test_server() -> String {
-    let test = std::env::current_exe().unwrap();
-    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
-    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
-    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
-    found.to_str().unwrap().to_owned()
-}
 
 /// A turn that is stopped in the middle of a command, and a session that then fills up.
 async fn a_turn_that_was_stopped(window: u64) -> Problems {
