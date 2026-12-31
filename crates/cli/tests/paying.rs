@@ -242,14 +242,14 @@ async fn logout_forgets_the_key_and_the_next_prompt_offers_to_sign_in() {
 async fn logout_reaches_an_account_that_came_later() {
     let stage = signed_in().await;
     let here = FakeModel::start([Reply::text("From here.")]).await.unwrap();
-    here.route("/v1/models", Reply::json(json!({"data": [{"id": "m", "context_length": 200_000}]})));
+    here.route("/v1/models", Reply::json(json!({"data": [{"id": "heron-9", "context_length": 200_000}]})));
     let folder = stage.home.path().join("blinkcode");
     std::fs::create_dir_all(&folder).unwrap();
     let own = json!({"providers": {"here": {"baseUrl": format!("{}/v1", here.url())}}});
     std::fs::write(folder.join("settings.json"), own.to_string()).unwrap();
     stage.model.push(Reply::text("From Blink."));
 
-    let terminal = open(&stage, &["--model", "here:m"], &OVER_SSH);
+    let terminal = open(&stage, &["--model", "here:heron-9"], &OVER_SSH);
     terminal.wait_for("Ask for anything").unwrap();
     say(&terminal, "/model blink:zai/glm-5.4");
     wait_for_bottom(&terminal, "glm-5.4");
@@ -264,8 +264,8 @@ async fn logout_reaches_an_account_that_came_later() {
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Escape).unwrap();
     // The other provider has nothing to do with it.
-    say(&terminal, "/model here:m");
-    wait_for_bottom(&terminal, "here:m");
+    say(&terminal, "/model here:heron-9");
+    wait_for_bottom(&terminal, "heron-9");
     say(&terminal, "third");
     terminal.wait_for("From here.").unwrap();
     here.push(Reply::error(401, json!({"error": {"message": "wrong key over here"}})));
