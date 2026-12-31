@@ -958,6 +958,36 @@ async fn a_project_inside_a_hidden_folder_works() {
     ground.only_seen_without("ls ../..").await;
 }
 
+/// A folder is the same one through a link, and with a slash at the end of its name.
+#[tokio::test]
+async fn a_folder_is_hidden_however_it_is_written() {
+    let mut ground = Ground::new();
+    write(&ground.outside.join("key"), "SECRET");
+    let link = ground.root.join("link");
+    std::os::unix::fs::symlink(&ground.outside, &link).unwrap();
+    for name in [ground.outside.clone(), ground.outside.join(""), link.clone(), link.join("")] {
+        ground.hidden = vec![name];
+        ground.only_seen_without("cat ../outside/key").await;
+        ground.only_seen_without("cat ../link/key").await;
+    }
+}
+
+#[tokio::test]
+async fn a_home_folder_is_kept_however_it_is_written() {
+    let mut ground = Ground::new();
+    let home = ground.root.join("link");
+    std::os::unix::fs::symlink(&ground.home, &home).unwrap();
+    // SAFETY: no command runs at this moment.
+    unsafe { std::env::set_var("HOME", &home) };
+    let made = ground.home.join(".bashrc");
+    for name in [ground.home.clone(), ground.home.join(""), home.clone(), home.join("")] {
+        (ground.project, ground.writable) = (name.clone(), vec![name]);
+        let undo = || std::fs::remove_file(&made).unwrap();
+        ground.only_without("echo x > .bashrc", || made.symlink_metadata().is_ok(), undo).await;
+        ground.inside("echo x > new && rm new").await.ok();
+    }
+}
+
 /// SAFE-036, SAFE-213: a link inside the project leads nowhere new.
 #[tokio::test]
 async fn a_link_does_not_widen_the_project() {

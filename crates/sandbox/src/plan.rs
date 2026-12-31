@@ -242,7 +242,14 @@ impl Plan {
         }
         // Whichever of its places was looked at first, one that is closed anywhere is closed.
         let mut opened = std::mem::take(&mut guard.found.opened);
-        opened.retain(|(path, _)| !guard.closed.contains(path));
+        // Nor can one be made behind a link that leads nowhere.
+        let leads_nowhere = |path: &Path| {
+            path.ancestors()
+                .skip(1)
+                .find(|part| part.symlink_metadata().is_ok())
+                .is_some_and(Path::is_symlink)
+        };
+        opened.retain(|(path, _)| !guard.closed.contains(path) && !leads_nowhere(path));
         let around = |path: &Path| -> Vec<_> {
             let missing = path.ancestors().skip(1).take_while(|folder| guard.is_missing(folder));
             missing.map(Path::to_owned).collect()
@@ -599,7 +606,10 @@ impl Lookup {
         }
         let has_dots = path.components().any(|part| part == Component::ParentDir);
         let found = match (path.parent(), path.file_name()) {
-            (Some(folder), Some(name)) if !has_dots && !path.is_symlink() => self.real(folder).join(name),
+            // Put together anew, because with a slash at its end a link looks like the folder behind it.
+            (Some(folder), Some(name)) if !has_dots && !folder.join(name).is_symlink() => {
+                self.real(folder).join(name)
+            }
             _ => real(path),
         };
         self.0.borrow_mut().insert(path.to_owned(), found.clone());
@@ -742,9 +752,10 @@ mod tests {
         std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
         assert_eq!(real(&root.join("link/x/y")), root.join("a/x/y"));
         let lookup = Lookup::default();
-        for path in ["link/x/y", "link/x/z", "link", "a", "a/../link/x", "none/x", "."] {
+        for path in ["link/x/y", "link/x/z", "link/", "link", "link/.", "a/", "a/../link/x", "none/x", "."] {
             let path = root.join(path);
             assert_eq!(lookup.real(&path), real(&path), "{}", path.display());
+            assert_eq!(Lookup::default().real(&path), real(&path), "alone: {}", path.display());
         }
         assert_eq!(real(Path::new("/")), Path::new("/"));
     }
