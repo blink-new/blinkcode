@@ -100,6 +100,13 @@ pub struct Ground {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Palette {
+    inks: Inks,
+    papers: Option<Papers>,
+}
+
+/// Colors for words, readable on one background.
+#[derive(Debug, Clone, PartialEq)]
+struct Inks {
     soft: Rgb,
     faint: Rgb,
     accent: Rgb,
@@ -110,20 +117,26 @@ struct Palette {
     string: Rgb,
     number: Rgb,
     kind: Rgb,
-    papers: Option<Papers>,
 }
 
 /// Backgrounds are only used when the terminal's own is known: a guess could hide the text.
 #[derive(Debug, Clone, PartialEq)]
 struct Papers {
-    panel: Rgb,
-    added: Rgb,
-    added_word: Rgb,
-    removed: Rgb,
-    removed_word: Rgb,
-    selected: Rgb,
-    found: Rgb,
-    current: Rgb,
+    panel: Sheet,
+    added: Sheet,
+    added_word: Sheet,
+    removed: Sheet,
+    removed_word: Sheet,
+    selected: Sheet,
+    found: Sheet,
+    current: Sheet,
+}
+
+/// A background, with the colors that can be read on it.
+#[derive(Debug, Clone, PartialEq)]
+struct Sheet {
+    color: Rgb,
+    inks: Inks,
 }
 
 impl Ground {
@@ -200,7 +213,8 @@ impl Theme {
         let own = self.ground.filter(|_| self.paints);
         if let Ink::Ansi(index) = style.ink {
             write_number(b";38;5;", index, out);
-        } else if let Some(color) = self.palette.ink(style.ink).or(own.map(|ground| ground.text)) {
+        } else if let Some(color) = self.palette.ink(style.ink, style.paper).or(own.map(|ground| ground.text))
+        {
             self.write_color(b'3', color, out);
         }
         match (self.palette.paper(style.paper).or(own.map(|ground| ground.paper)), style.paper) {
@@ -226,7 +240,7 @@ impl Theme {
     /// The colors of `style` for a picture: text, background.
     pub fn colors(&self, style: Style) -> (Rgb, Option<Rgb>) {
         let ground = self.ground.unwrap_or(Ground::DARK);
-        (self.palette.ink(style.ink).unwrap_or(ground.text), self.palette.paper(style.paper))
+        (self.palette.ink(style.ink, style.paper).unwrap_or(ground.text), self.palette.paper(style.paper))
     }
 }
 
@@ -234,11 +248,90 @@ impl Palette {
     fn mixed(ground: Ground, wish: Wish) -> Self {
         let Ground { text, paper } = ground;
         let (good, bad) = wish.good_and_bad();
-        let wanted = if wish.is_strong { STRONG } else { READABLE };
-        let readable = |color: Rgb| until_readable(color, text, paper, wanted);
-        let tint = |color: Rgb, amount: f32| mix(paper, color, amount);
+        let sheet = |color: Rgb, amount: f32| {
+            let color = mix(paper, color, amount);
+            Sheet { color, inks: Inks::on(color, text, wish) }
+        };
         // Pale blue and pale orange need more color to look different than green and red do.
         let (added, removed) = if wish.is_for_all { (0.18, 0.18) } else { (0.13, 0.12) };
+        Self {
+            inks: Inks::on(paper, text, wish),
+            papers: Some(Papers {
+                panel: sheet(text, if ground.is_dark() { 0.055 } else { 0.04 }),
+                added: sheet(good, added),
+                added_word: sheet(good, 0.32),
+                removed: sheet(bad, removed),
+                removed_word: sheet(bad, 0.30),
+                selected: sheet(ACCENT, 0.28),
+                found: sheet(WARN, 0.25),
+                current: sheet(WARN, 0.55),
+            }),
+        }
+    }
+
+    /// Readable on black and on white alike, for a terminal that doesn't say which it is.
+    fn for_any_ground(wish: Wish) -> Self {
+        let middle = between_black_and_white;
+        let (good, bad) = wish.good_and_bad();
+        let inks = Inks {
+            soft: Rgb(0x76, 0x76, 0x76),
+            faint: Rgb(0x76, 0x76, 0x76),
+            accent: middle(ACCENT),
+            good: middle(good),
+            bad: middle(bad),
+            warn: middle(WARN),
+            keyword: middle(KEYWORD),
+            string: middle(STRING),
+            number: middle(NUMBER),
+            kind: middle(TYPE),
+        };
+        Self { inks, papers: None }
+    }
+
+    /// The color of words on this background. `None` is the text color itself.
+    fn ink(&self, ink: Ink, paper: Paper) -> Option<Rgb> {
+        let inks = self.sheet(paper).map_or(&self.inks, |sheet| &sheet.inks);
+        Some(match ink {
+            Ink::Text | Ink::Ansi(_) => return None,
+            Ink::Soft | Ink::Comment => inks.soft,
+            Ink::Faint => inks.faint,
+            Ink::Accent => inks.accent,
+            Ink::Good => inks.good,
+            Ink::Bad => inks.bad,
+            Ink::Warn => inks.warn,
+            Ink::Keyword => inks.keyword,
+            Ink::Str => inks.string,
+            Ink::Number => inks.number,
+            Ink::Type => inks.kind,
+        })
+    }
+
+    fn paper(&self, paper: Paper) -> Option<Rgb> {
+        self.sheet(paper).map(|sheet| sheet.color)
+    }
+
+    fn sheet(&self, paper: Paper) -> Option<&Sheet> {
+        let papers = self.papers.as_ref()?;
+        Some(match paper {
+            Paper::None => return None,
+            Paper::Panel => &papers.panel,
+            Paper::Added => &papers.added,
+            Paper::AddedWord => &papers.added_word,
+            Paper::Removed => &papers.removed,
+            Paper::RemovedWord => &papers.removed_word,
+            Paper::Selected => &papers.selected,
+            Paper::Match => &papers.found,
+            Paper::CurrentMatch => &papers.current,
+        })
+    }
+}
+
+impl Inks {
+    /// Mixed so that each can be read on `paper`.
+    fn on(paper: Rgb, text: Rgb, wish: Wish) -> Self {
+        let (good, bad) = wish.good_and_bad();
+        let wanted = if wish.is_strong { STRONG } else { READABLE };
+        let readable = |color: Rgb| until_readable(color, text, paper, wanted);
         // Colored code sits closer to the text color, so a page of it stays quiet.
         let quiet = |color: Rgb| readable(mix(color, text, 0.22));
         Self {
@@ -252,67 +345,7 @@ impl Palette {
             string: quiet(STRING),
             number: quiet(NUMBER),
             kind: quiet(TYPE),
-            papers: Some(Papers {
-                panel: mix(paper, text, if ground.is_dark() { 0.055 } else { 0.04 }),
-                added: tint(good, added),
-                added_word: tint(good, 0.32),
-                removed: tint(bad, removed),
-                removed_word: tint(bad, 0.30),
-                selected: tint(ACCENT, 0.28),
-                found: tint(WARN, 0.25),
-                current: tint(WARN, 0.55),
-            }),
         }
-    }
-
-    /// Readable on black and on white alike, for a terminal that doesn't say which it is.
-    fn for_any_ground(wish: Wish) -> Self {
-        let middle = between_black_and_white;
-        let (good, bad) = wish.good_and_bad();
-        Self {
-            soft: Rgb(0x76, 0x76, 0x76),
-            faint: Rgb(0x76, 0x76, 0x76),
-            accent: middle(ACCENT),
-            good: middle(good),
-            bad: middle(bad),
-            warn: middle(WARN),
-            keyword: middle(KEYWORD),
-            string: middle(STRING),
-            number: middle(NUMBER),
-            kind: middle(TYPE),
-            papers: None,
-        }
-    }
-
-    fn ink(&self, ink: Ink) -> Option<Rgb> {
-        Some(match ink {
-            Ink::Text | Ink::Ansi(_) => return None,
-            Ink::Soft | Ink::Comment => self.soft,
-            Ink::Faint => self.faint,
-            Ink::Accent => self.accent,
-            Ink::Good => self.good,
-            Ink::Bad => self.bad,
-            Ink::Warn => self.warn,
-            Ink::Keyword => self.keyword,
-            Ink::Str => self.string,
-            Ink::Number => self.number,
-            Ink::Type => self.kind,
-        })
-    }
-
-    fn paper(&self, paper: Paper) -> Option<Rgb> {
-        let papers = self.papers.as_ref()?;
-        Some(match paper {
-            Paper::None => return None,
-            Paper::Panel => papers.panel,
-            Paper::Added => papers.added,
-            Paper::AddedWord => papers.added_word,
-            Paper::Removed => papers.removed,
-            Paper::RemovedWord => papers.removed_word,
-            Paper::Selected => papers.selected,
-            Paper::Match => papers.found,
-            Paper::CurrentMatch => papers.current,
-        })
     }
 }
 
@@ -447,7 +480,14 @@ mod tests {
             }
             for paper in [Paper::Panel, Paper::Added, Paper::Removed, Paper::Selected] {
                 let (color, behind) = theme.colors(TEXT.on(paper));
-                assert!(contrast(color, behind.unwrap()) >= wanted * 0.75, "{name}: {paper:?}");
+                let most = contrast(color, behind.unwrap());
+                assert!(most >= wanted * 0.75, "{name}: {paper:?}");
+                // On a colored row as well, such as the numbers of the lines of a change.
+                for ink in WORDS {
+                    let (color, behind) = theme.colors(Style::ink(ink).on(paper));
+                    let found = contrast(color, behind.unwrap());
+                    assert!(found >= 4.5f32.min(most * 0.8) - 0.01, "{name}: {ink:?} on {paper:?} {found}");
+                }
             }
         }
     }
