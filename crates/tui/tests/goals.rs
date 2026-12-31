@@ -40,6 +40,9 @@ fn the_page_of_a_goal() {
     assert!(person.screen().contains("There is no goal."), "{}", person.screen());
     person.turn_ends();
     person.sees(None, json!({"type": "goal", "goal": goal(0)}));
+    let page = close(&run(&mut person, "/goal"));
+    assert!(page.contains("Goal comes after this turn"), "as the row says: {page}");
+    person.press(Code::Escape);
     person.sees(None, json!({"type": "turn_started", "turn": 2}));
     let page = close(&run(&mut person, "/goal"));
     assert!(page.contains("Goal round 1") && page.contains("also on Windows"), "{page}");

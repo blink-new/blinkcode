@@ -149,7 +149,7 @@ impl Goals {
             None => {
                 let limit = lasts(*until, current.since);
                 say("Time", format!("{} of {limit}", elapsed(now.saturating_sub(current.since))));
-                (format!("round {}", rounds + 1), "/goal stop stops it, and so does Esc in the conversation")
+                (current.round(), "/goal stop stops it, and so does Esc in the conversation")
             }
         };
         out.push(Line::default());
@@ -212,17 +212,21 @@ impl Current {
 
     /// How far it is, what matters most first.
     fn facts(&self, now: u64) -> Vec<String> {
-        let Goal { rounds, spent_usd, budget_usd, until, .. } = &self.goal;
+        let Goal { spent_usd, budget_usd, until, .. } = &self.goal;
         let money = format!("{} of {}", dollars(spent_usd + self.spent), dollars(*budget_usd));
         if self.rests.is_some() {
             return vec!["rests".to_owned(), "/goal go on continues it".to_owned(), money];
         }
-        let round = match (rounds, self.is_round) {
-            (0, false) => "comes after this turn".to_owned(),
-            _ => format!("round {}", rounds + 1),
-        };
         let time = format!("{} of {}", elapsed(now.saturating_sub(self.since)), lasts(*until, self.since));
-        vec![round, time, money]
+        vec![self.round(), time, money]
+    }
+
+    /// Set while another turn runs, it waits for the end of that.
+    fn round(&self) -> String {
+        match (self.goal.rounds, self.is_round) {
+            (0, false) => "comes after this turn".to_owned(),
+            (rounds, _) => format!("round {}", rounds + 1),
+        }
     }
 }
 
