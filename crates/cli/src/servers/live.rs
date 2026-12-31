@@ -25,8 +25,9 @@ impl Servers {
             if let ServerState::Failed { reason } = &mut server.state
                 && let Some(file) = self.files.missed_by(&server.name)
             {
-                *reason =
-                    format!("write ./{file}, or give it a cwd. It starts away from your projects: {reason}");
+                *reason = format!(
+                    "This server starts outside the project ({reason}). Use `./{file}` or set `cwd`."
+                );
             }
         }
         servers.extend(self.files.waiting().into_iter().map(waiting));
@@ -201,7 +202,7 @@ mod tests {
         becomes(&servers, "team", works).await;
 
         let unknown = servers.restart("tem").await.unwrap_err().to_string();
-        assert!(unknown.contains("There are: team"), "{unknown}");
+        assert!(unknown.contains("Available servers: team."), "{unknown}");
         assert!(servers.sign_in("team").await.unwrap_err().to_string().contains("doesn't support sign-in"));
         servers.mcp.shutdown().await;
     }

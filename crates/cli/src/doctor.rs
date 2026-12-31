@@ -256,8 +256,8 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     }
     for open in servers::keys::open(&config) {
         let says = format!(
-            "A key of the MCP server {} is written out in {}, where every command can read it. Put it in a variable \
-             and write `${{NAME}}`",
+            "The key for MCP server {} is stored in plain text in {}, where every command can read it. \
+             Store it in an environment variable and use `${{NAME}}`.",
             open.server,
             open.file.display()
         );

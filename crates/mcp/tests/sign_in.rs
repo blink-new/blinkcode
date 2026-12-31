@@ -466,5 +466,5 @@ async fn more_scope_is_asked_for_together_with_the_old() {
 async fn a_program_has_no_sign_in() {
     let bench = Bench::new(&["good"]);
     let error = bench.mcp.sign_in("good").await.unwrap_err().to_string();
-    assert!(error.contains("runs on your computer"), "{error}");
+    assert!(error.contains("This local server doesn't support sign-in"), "{error}");
 }

@@ -94,7 +94,7 @@ async fn servers_of_every_tool_are_found_in_their_own_form() {
         found(&all, "Codex", "local").definition,
         json!({"args": ["s.js"], "enabledTools": ["a"], "command": "node", "env": {"HOME": "${HOME}"}})
     );
-    assert!(found(&all, "Codex", "off").problem.as_deref().unwrap().contains("switched off"));
+    assert!(found(&all, "Codex", "off").problem.as_deref().unwrap().contains("Disabled in the source app"));
     assert_eq!(found(&all, "Gemini CLI", "g").definition["type"], "http");
     assert_eq!(found(&all, "Windsurf", "w").target, "https://w.example");
     assert_eq!(
@@ -123,7 +123,9 @@ async fn an_imported_server_works_and_never_replaces_one() {
     bench.settings.set(Scope::User, "taken", Some(json!({"command": "mine"})));
     let results = import(&*bench.settings, &bench.keys(), &find_foreign(&places(&bench))).await;
     assert!(matches!(&results[0], Imported::Added { .. }));
-    assert!(matches!(&results[1], Imported::Skipped { reason } if reason.contains("another server")));
+    assert!(
+        matches!(&results[1], Imported::Skipped { reason } if reason.contains("Another server already uses this name"))
+    );
     bench.mcp.start();
     bench.connected("good").await;
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
@@ -176,7 +178,7 @@ async fn each_server_is_offered_once_and_the_tool_used_most_comes_first() {
     assert!(row(&all, "resend").has_key, "Codex wasn't given its key, and Claude Code was");
     assert_eq!(row(&all, "files").tools, ["Claude Code"], "Codex has it switched off");
     assert_eq!(row(&all, "db-claude-code").server.target, "db-server");
-    assert!(row(&all, "db-claude-code").about[0].contains("already a server named db"));
+    assert!(row(&all, "db-claude-code").about[0].contains("another server is named db"));
 
     // Taken over, also with its key put away and under a longer name, it isn't offered again.
     let picked: Vec<_> = all.into_iter().map(|row| row.server).collect();
@@ -219,10 +221,10 @@ async fn what_needs_thought_says_why() {
         ("here", true, false, ""),
         ("own", true, false, "Only for this project"),
         ("open", false, false, "Not encrypted"),
-        ("program", false, true, "Gets these variables: LOG"),
+        ("program", false, true, "This server receives these environment variables: LOG"),
         ("missing", false, false, "Set the missing environment variable NOT_SET"),
-        ("helper", false, false, "to get its headers: ./get-headers.sh"),
-        ("theirs", false, false, "Comes with this project's files"),
+        ("helper", false, false, "to get request headers: ./get-headers.sh"),
+        ("theirs", false, false, "Defined in this project's files"),
     ] {
         let row = row(&all, name);
         assert_eq!((row.is_plain, row.has_key), (is_plain, has_key), "{row:?}");

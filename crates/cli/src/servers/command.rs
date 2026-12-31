@@ -28,23 +28,23 @@ enum Command {
     Add {
         #[command(flatten)]
         place: Place,
-        /// How to talk to it: stdio, http or sse. Usually worked out from the rest
+        /// Transport (stdio, http or sse). Blink Code usually detects it automatically.
         #[arg(short, long, value_name = "KIND")]
         transport: Option<String>,
-        /// A variable for its program. `${NAME}` takes the value from your environment each time, and a key
-        /// you write out goes to the keychain
+        /// Use `${NAME}` to read a server variable from your environment at startup. Blink Code saves keys it detects
+        /// in private settings to the system keychain or, if unavailable, a file only you can read.
         #[arg(short, long, value_name = "NAME=VALUE")]
         env: Vec<String>,
-        /// A header for its address, such as `Authorization: Bearer ${TOKEN}`
+        /// Set an HTTP header, such as `Authorization: Bearer ${TOKEN}`
         #[arg(short = 'H', long, value_name = "NAME: VALUE")]
         header: Vec<String>,
-        /// The client id your company registered, for servers that don't register us by themselves
+        /// Your company's client ID for servers without automatic registration
         #[arg(long, value_name = "ID")]
         client_id: Option<String>,
-        /// The port the browser comes back to, when the registration names one
+        /// Callback port specified in the client registration
         #[arg(long, value_name = "PORT")]
         callback_port: Option<u16>,
-        /// A name of your choice. Its tools are called `mcp__name__tool`
+        /// Server name. Its tools use the format `mcp__name__tool`.
         name: String,
         /// Server URL or command without arguments
         #[arg(required_unless_present = "command", value_name = "ADDRESS|COMMAND")]
@@ -88,13 +88,13 @@ enum Command {
         #[arg(long)]
         no_browser: bool,
     },
-    /// Forget the sign-in to a server
+    /// Remove the saved sign-in for a server
     Logout { name: String },
     /// Import servers from Claude Code, Claude Desktop, Codex, Cursor and other tools
     Import {
         /// Import only these servers. Omit names to import all available servers.
         names: Vec<String>,
-        /// Don't ask
+        /// Import without confirmation
         #[arg(short, long)]
         yes: bool,
     },
@@ -117,7 +117,7 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Place {
-    /// Who has it: you in this project (local), everybody in the project, or you everywhere (user)
+    /// Choose who can use the server: just you here (local), everyone in this project (project) or just you across projects (user)
     #[arg(short, long, value_enum, default_value_t = Where::Local)]
     scope: Where,
 }
@@ -212,7 +212,7 @@ pub fn run(arguments: Arguments) -> Exit {
                     None => blinkcode_mcp::remove(&*files, &keys, scope, &name).await,
                 };
                 let file = file.map_err(refused)?;
-                out::line(&format!("Removed {name} from {}.", file.display()));
+                out::line(&format!("Removed {name} from {}", file.display()));
                 Ok(Exit::Done)
             }
             Command::Login { name, no_browser } => {
@@ -220,7 +220,7 @@ pub fn run(arguments: Arguments) -> Exit {
             }
             Command::Logout { name } => {
                 sign_out(&files, &name).await.map_err(refused)?;
-                out::line(&format!("Forgot the sign-in to {name}."));
+                out::line(&format!("Removed the saved sign-in for {name}"));
                 Ok(Exit::Done)
             }
             Command::Import { names, yes } => import::run(&files, &keys, &names, yes).await,
@@ -250,9 +250,9 @@ async fn sign_out(files: &ServerFiles, name: &str) -> Result<(), Error> {
 }
 
 fn say_added(name: &str, Added { file, kept }: &Added) {
-    out::line(&format!("Added {name} to {}.", file.display()));
+    out::line(&format!("Added {name} to {}", file.display()));
     if let Some(kept) = kept {
         out::line(&keys::place(kept));
     }
-    out::note(&format!("`blinkcode mcp get {name}` tries it."));
+    out::note(&format!("Run `blinkcode mcp get {name}` to test the connection"));
 }

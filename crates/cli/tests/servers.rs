@@ -140,7 +140,7 @@ async fn a_bad_server_says_what_is_wrong_and_a_key_isnt_shared() {
     assert_eq!((all[0]["state"].as_str(), all[1]["state"].as_str()), (Some("failed"), Some("connected")));
     let bad = stage.run(&["mcp", "get", "bad"]).await;
     assert_eq!(bad.code, Some(1));
-    assert!(bad.stdout.contains("no config file"), "its last words: {}", bad.stdout);
+    assert!(bad.stdout.contains("Recent output:") && bad.stdout.contains("no config file"), "{}", bad.stdout);
 
     let header = "Authorization: Bearer sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let add = ["mcp", "add", "--scope", "project", "docs", "https://example.com/mcp", "-H", header];
@@ -240,8 +240,9 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     std::fs::write(&settings, &text).unwrap();
     assert!(text.contains("hunter2old"));
     let moved = run(&["mcp", "list", "--json"]).await;
-    assert!(moved.contains("The key of the MCP server old was moved out of"), "{moved}");
+    assert!(moved.contains("Moved the key for MCP server old out of"), "{moved}");
     said.push(moved);
+    assert!(said.iter().all(|line| line.contains("Settings contain only a reference to it.")), "{said:?}");
     let text = std::fs::read_to_string(&settings).unwrap();
     assert!(text.contains("/* mine */") && text.contains("${secret:"), "{text}");
 
@@ -312,7 +313,12 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, text).unwrap();
     let ended = stage.end(keychain.command(stage, &["mcp", "get", "old"]), None).await;
-    assert!(ended.stdout.contains("its key is not on this computer"), "{}{}", ended.stdout, ended.stderr);
+    assert!(
+        ended.stdout.contains("The saved key is missing or unreadable on this computer"),
+        "{}{}",
+        ended.stdout,
+        ended.stderr
+    );
 }
 
 /// Whoever can write a file of the project can read what stands in the person's own, and copy it: the
@@ -334,7 +340,7 @@ async fn a_copied_reference_opens_and_deletes_nothing() {
         let all: Vec<Value> = serde_json::from_str(&ok(&["mcp", "list", "--json"]).await).unwrap();
         all.into_iter().map(|server| (server["name"].to_string(), server)).collect::<HashMap<_, _>>()
     };
-    let refused = "can't be used from a file others can change";
+    let refused = "Saved keys can't be used from files others can edit";
 
     let entry = json!({"command": test_server(), "args": ["good"], "env": {"GIVEN_TOKEN": "hunter2json", "LOG": log}});
     ok(&["mcp", "add-json", "--scope", "user", "tool", &entry.to_string()]).await;
@@ -350,7 +356,11 @@ async fn a_copied_reference_opens_and_deletes_nothing() {
     let again = json!(serde_json::from_str::<Value>(&copied).unwrap()["mcpServers"]["tool"]).to_string();
     for scope in ["user", "local", "project"] {
         let added = run(&["mcp", "add-json", "--scope", scope, "other", &again]).await;
-        assert!(added.code == Some(2) && added.stderr.contains("kept for another entry"), "{}", added.stderr);
+        assert!(
+            added.code == Some(2) && added.stderr.contains("key reference belongs to another server entry"),
+            "{}",
+            added.stderr
+        );
     }
 
     // Even after a yes to everything the project brings.
@@ -432,7 +442,12 @@ async fn a_key_in_a_file_that_is_not_ours_is_only_named() {
     let file = stage.write(".mcp.json", &text);
     done(&stage, &["-p", "hi", "--trust"]).await;
     let said = stage.run(&["doctor"]).await.stdout;
-    assert!(said.contains("A key of the MCP server docs is written out in"), "{said}");
+    let warning = format!(
+        "The key for MCP server docs is stored in plain text in {}, where every command can read it. \
+         Store it in an environment variable and use `${{NAME}}`.",
+        file.display()
+    );
+    assert!(said.contains(&warning), "{said}");
     assert!(said.contains(".mcp.json") && !said.contains("hunter2"), "{said}");
     assert_eq!(std::fs::read_to_string(file).unwrap(), text);
 }
@@ -555,7 +570,7 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     let mut paste = child.stdin.take().unwrap();
     paste.write_all(format!("https://example.com/other\n{back}\n").as_bytes()).await.unwrap();
     let (result, rest) = finished(child, said).await;
-    assert_eq!(result, "Signed in to web.\n");
+    assert_eq!(result, "Signed in to web\n");
     assert!(rest.contains("Wrong sign-in URL"), "a wrong paste is no end: {rest}");
     let forgotten = stage.end(keychain.command(&stage, &["mcp", "logout", "web"]), None).await;
     assert_eq!(forgotten.code, Some(0), "{}", forgotten.stderr);
@@ -656,8 +671,10 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
     let files = std::fs::read_dir(&folder).into_iter().flatten().map(|file| file.unwrap().path());
     let files: Vec<PathBuf> = files.filter(|file| file.extension().unwrap() != "lock").collect();
     if let Keychain::None = keychain {
-        let place =
-            format!("This computer has no keychain, so the sign-in is kept in {}", files[0].display());
+        let place = format!(
+            "This computer has no keychain, so the sign-in is saved in {}, which only you can read",
+            files[0].display()
+        );
         assert!(said.contains(&place), "{said}");
         #[cfg(unix)]
         {
@@ -718,7 +735,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
 
     // The page behind it is there again, and changes while one looks at it.
     let fails = |screen: &str| screen.contains("failed") && screen.contains("not ready yet");
-    terminal.wait_for("stopped with exit code 1").unwrap();
+    terminal.wait_for("Server exited with code 1").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     look(&terminal);
@@ -865,8 +882,5 @@ async fn a_server_kept_for_one_project_starts_in_it() {
     let shown = done(&stage, &["mcp", "get", "here"]).await.stdout;
     assert!(shown.contains(&format!("Starts in: {project}\n")), "{shown}");
     let shown = stage.run(&["mcp", "get", "script"]).await.stdout;
-    assert!(
-        shown.contains("its own") && shown.contains("write ./src/server.js, or give it a cwd"),
-        "{shown}"
-    );
+    assert!(shown.contains("its own") && shown.contains("Use `./src/server.js` or set `cwd`."), "{shown}");
 }
