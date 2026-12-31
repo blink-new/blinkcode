@@ -669,7 +669,13 @@ impl App {
             let foot = bottom.saturating_sub(1);
             match &mut page.about {
                 About::Call(call) if call.find.is_on() => self.draw_find(screen, place, foot, &mut call.find),
-                _ => put_row(screen, place, foot, &page_keys(&page, &sheet, place.width)),
+                _ => {
+                    let (keys, more) = page_keys(&page, &sheet, place.width);
+                    put_row(screen, place, foot, &keys);
+                    // In a narrow window it has the end of the empty row above them.
+                    let from = place.right.saturating_sub(text::width(&more));
+                    screen.put(from, foot.saturating_sub(1), place.right, &more, SOFT);
+                }
             }
         }
         let first = top + around;
@@ -714,8 +720,9 @@ fn key_name(letter: char) -> String {
     if letter == ' ' { "space".to_owned() } else { letter.to_string() }
 }
 
-/// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below.
-fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
+/// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below. When that has no
+/// room beside the keys, it comes by itself.
+fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> (Line, String) {
     let letters: Vec<(String, &str)> =
         sheet.keys.iter().map(|(letter, does)| (key_name(*letter), *does)).collect();
     let mut keys = Vec::new();
@@ -740,6 +747,7 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
     if !more.is_empty() && line.width() + GAP.len() + text::width(&more) <= width {
         line.push(&" ".repeat(width - line.width() - text::width(&more)), TEXT);
         line.push(&more, SOFT);
+        return (line, String::new());
     }
-    line
+    (line, more)
 }
