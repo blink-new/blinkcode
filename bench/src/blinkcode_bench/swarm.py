@@ -222,7 +222,9 @@ def parts_of(task: Task) -> list[Part]:
         users = {name for name, own in together.items() if _NEIGHBOUR.search("".join(own.values()))}
         others = tuple(name for name in together if name not in users)
         return [Part(name, own, others if name in users else ()) for name, own in together.items()]
-    alone = [name for name, own in together.items() if not any(path.startswith("tests/") for path in own)]
+    has_tests = {name for name, own in together.items() if any(path.startswith("tests/") for path in own)}
+    # Where the job is about the modules alone, each of them is a part.
+    alone = [name for name in together if has_tests and name not in has_tests]
     shared = {path: content for name in alone for path, content in together.pop(name).items()}
     first = [Part(_SHARED, shared)] if shared else []
     needs = (_SHARED,) if shared else ()

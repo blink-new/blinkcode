@@ -29,7 +29,7 @@ network_mode = "no-network"
 
 DOCKERFILE = """FROM python:3.13-slim-bookworm
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null \\
- && pip install -q --no-cache-dir pytest==8.4.2
+ && pip install -q --no-cache-dir pytest==8.4.2{more}
 COPY project /app
 WORKDIR /app
 RUN git init -q && git add {folders} && git -c user.name=dev -c user.email=dev@localhost commit -q -m 'start'
@@ -49,9 +49,9 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def around(name: str, about: str) -> None:
+def around(name: str, about: str, more: str = "") -> None:
     job = LARGE / name
     folders = sorted(folder.name for folder in (job / "environment" / "project").iterdir())
     write(job / "task.toml", TASK.format(name=name, about=about))
-    write(job / "environment" / "Dockerfile", DOCKERFILE.format(folders=" ".join(folders)))
+    write(job / "environment" / "Dockerfile", DOCKERFILE.format(folders=" ".join(folders), more=f" {more}" if more else ""))
     write(job / "tests" / "test.sh", TEST)

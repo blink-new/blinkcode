@@ -1,0 +1,5 @@
+# `workshop.units`
+
+`convert(value, unit, to)` gives a `Fraction`. Units: `mm cm m km in ft yd mi` (an inch is 25.4 mm, a foot 12 inches, a yard 3 feet, a mile 1760 yards), `mg g kg t oz lb` (a pound is 453.59237 g and 16 ounces), `ml cl dl l tsp tbsp cup pt qt gal` (US: a gallon is 3.785411784 l, 4 quarts, 8 pints, 16 cups; a cup has 16 tablespoons of 3 teaspoons), `s min h d`, and `C F K`. A power behind a length, such as `m2` or `cm3`, means square or cubic; cubic ones can be converted to volumes (`cm3` is `ml`); `km/h` and the like are any length, weight or volume over a time. `value` may be a text such as `"1.5"`, an int or a `Fraction`; a float is a `TypeError`. `simplest(value, unit)` gives `(value, unit)` in the largest unit of the same row among `mm cm m km`, `mg g kg t`, `ml l` or `s min h d` that makes the value at least 1; for a smaller or zero value the smallest unit; the sign doesn't matter. A temperature below absolute zero is an error.
+
+A value that is given is a whole number, a `Fraction` or a text, and never a float; units are texts. What comes back is a `Fraction`.

@@ -112,10 +112,9 @@ def test_every_job_has_a_plan_whose_parts_share_no_file():
 
 def test_a_large_job_has_many_parts_and_the_order_they_need():
     by_name = {task.name: swarm.parts_of(task) for task in TASKS if swarm_tasks.is_large(task)}
-    assert sorted(by_name) == ["desk-workspaces", "untested-package"]
-    assert len(by_name["untested-package"]) == 24 and not any(
-        part.after for part in by_name["untested-package"]
-    )
+    assert sorted(by_name) == ["desk-workspaces", "untested-package", "untyped-package"]
+    for name in ("untested-package", "untyped-package"):
+        assert len(by_name[name]) == 24 and not any(part.after for part in by_name[name])
     desk = {part.name: part for part in by_name["desk-workspaces"]}
     assert len(desk) == 22 and sorted(desk["shared"].files) == [
         "desk/access.py",
@@ -203,7 +202,7 @@ def test_the_script_knows_who_asks():
 def test_nothing_is_paid_without_being_told_to(tmp_path, capsys):
     swarm.main(["--out", str(tmp_path / "run")])
     told = capsys.readouterr().out
-    assert "6 trials" in told and "Nothing was run" in told and not (tmp_path / "run").exists()
+    assert "9 trials" in told and "Nothing was run" in told and not (tmp_path / "run").exists()
     swarm.main(["--out", str(tmp_path / "run"), "--small"])
     assert "90 trials" in capsys.readouterr().out
     few = ["--arms", "swarm", "one-worker", "--tasks", "money", "charts", "caches", "--repeats", "1"]

@@ -16,6 +16,8 @@ dev = [
     "anthropic>=0.80,<1",
     "openai>=2.0,<3",
     "pytest>=9,<10",
+    # The checks of one of the large jobs run it.
+    "mypy==1.18.2",
     "ruff>=0.14,<1",
 ]
 

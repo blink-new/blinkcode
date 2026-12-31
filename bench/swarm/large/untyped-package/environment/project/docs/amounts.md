@@ -1,0 +1,5 @@
+# `workshop.amounts`
+
+`parse(text)` reads an amount as cooks write it into `(low, high, rest)`: `"2 eggs"`, `"1/2 cup sugar"`, `"1 1/2 tsp salt"`, `"1½ l milk"`, `"½ onion"`, `"0.5 kg flour"`, `"2-3 apples"`, `"2 to 3 apples"`, `"1/2 - 3/4 l"`; `high` equals `low` when there is one number; a dash may be `-` or `–`; `rest` is without spaces at the ends. The amount stands at the beginning of the text; without one there it is `(None, None, text)`. A range that goes down, a zero below a fraction, and `"1/2/3"` are errors. `show(value)` writes a number for cooks: whole ones as they are, and fractions with the nearest of 1/8, 1/4, 1/3, 3/8, 1/2, 5/8, 2/3, 3/4, 7/8 as one sign (`⅛ ¼ ⅓ ⅜ ½ ⅝ ⅔ ¾ ⅞`) right behind the whole number; from 10 on whole numbers only, halves up; what is nearer to a whole number than to any fraction becomes it, but above zero never less than `⅛`; of two that are equally near the larger. Negative ones are an error. `show_range(low, high)` joins two with `–`, or gives one when both look the same.
+
+An amount that is read is a `Fraction`, one that is shown a whole number or a `Fraction`.
