@@ -463,6 +463,11 @@ impl AgentHost {
                 let shared = &self.shared;
                 match shared.secrets.question(want, access, confinement, shared.attended).await {
                     Ok(Question::Settled) => return Ok(confinement.clone()),
+                    Ok(Question::Ask(_)) if mode == PermissionMode::DontAsk => {
+                        let reason = "In this mode nobody is asked, and the person has not said yes to exactly \
+                                      this command with this secret.";
+                        return Err(self.deny(ready, access, reason.into()));
+                    }
                     Ok(Question::Ask(secret)) => Some(secret),
                     Ok(Question::None) => None,
                     Err(problem) => return Err(ToolResult::error(id, problem)),
