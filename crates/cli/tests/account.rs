@@ -257,7 +257,7 @@ async fn nothing_asks_for_a_key_before_it_is_hidden() {
         // Said right after the echo is off, and before anything else of the field.
         let hidden = raw.find("\x1b[?2004h").unwrap();
         assert!(raw.find(words).is_some_and(|asked| hidden < asked), "{words}: {raw:?}");
-        terminal.press(Key::Esc).unwrap();
+        terminal.press(Key::Escape).unwrap();
         terminal.wait_for_exit().unwrap();
     }
 }
