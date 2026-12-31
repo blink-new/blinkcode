@@ -347,7 +347,7 @@ async fn a_word_finds_an_old_session_and_shows_where_it_was_said() {
     assert_eq!(leave(terminal), 0);
 }
 
-/// F-0515, F-0601: the list says what going back to each prompt takes with it. Only the
+/// F-0515, F-0601: the list says what each prompt changed. Only the
 /// conversation, only the files, or both go back, and a file the person changed since is named and
 /// kept.
 #[tokio::test(flavor = "multi_thread")]
@@ -379,13 +379,14 @@ async fn a_person_goes_back_to_any_prompt() {
                 let has = |prompt: &str, what: &str| {
                     screen.lines().any(|line| line.contains(prompt) && line.contains(what))
                 };
-                has("make three", "1 file, 1 prompt")
-                    && has("make two", "3 files, 2 prompts")
-                    && has("make one", "3 files, 3 prompts")
+                has("make three", "1 new  +1")
+                    && has("make two", "1 changed, 1 new")
+                    && has("make one", "1 new  +1")
             })
             .unwrap();
         terminal.type_text(to).unwrap();
-        terminal.wait_until("one prompt", |screen| screen.matches("prompts").count() == 1).unwrap();
+        let is_listed = |line: &&str| line.contains("make ") && line.contains(" new  +");
+        terminal.wait_until("one prompt", |screen| screen.lines().filter(is_listed).count() == 1).unwrap();
         terminal.press(Key::Enter).unwrap();
         terminal.wait_for(&format!("Back to before “{to}”")).unwrap();
         // Before that, a key is too early to be an answer.

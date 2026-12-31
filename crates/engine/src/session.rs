@@ -431,7 +431,7 @@ impl Desk {
                 order = self.received.recv() => match order {
                     None | Some(Order::Command(Command::Shutdown)) => break,
                     Some(Order::Command(
-                        command @ (Command::ListPrompts | Command::PlanRewind { .. } | Command::Rewind { .. }),
+                        command @ (Command::PlanRewind { .. } | Command::Rewind { .. }),
                     )) => {
                         self.rewind(command).await;
                     }
@@ -547,7 +547,7 @@ impl Desk {
                     self.host.emit(EventBody::Notice { text: shared.crew.no_agent(&agent_id) });
                 }
             }
-            Command::Rewind { .. } | Command::PlanRewind { .. } | Command::ListPrompts => {}
+            Command::Rewind { .. } | Command::PlanRewind { .. } => {}
             // The program that starts sessions takes these before they come here.
             Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {
                 let text = "Only the start screen can take over a session of another agent.".into();
@@ -568,14 +568,6 @@ impl Desk {
         let shared = Arc::clone(&self.host.shared);
         let failed = |text: String| shared.outbox.emit(None, EventBody::Notice { text });
         let wish = match command {
-            Command::ListPrompts => {
-                match spawn_blocking(move || files.prompts()).await {
-                    Ok(Ok(prompts)) => shared.outbox.emit(None, EventBody::PromptsListed { prompts }),
-                    Ok(Err(problem)) => failed(problem),
-                    Err(_) => failed("The earlier prompts could not be read.".into()),
-                };
-                return;
-            }
             Command::PlanRewind { to_event } => {
                 match spawn_blocking(move || files.plan_rewind(to_event)).await {
                     Ok(Ok(plan)) => shared.outbox.emit(None, EventBody::RewindPlanned { plan }),

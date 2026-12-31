@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Cost, EarlierPrompt, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule,
-    SwarmStep, Takeover, TakeoverText, ToolCall, ToolResult, Usage,
+    Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
+    Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
     report::{CarriedPart, ContextReport, UsageReport},
 };
@@ -274,10 +274,6 @@ pub enum EventBody {
     TakeoverShown {
         shown: TakeoverText,
     },
-    /// The answer to `ListPrompts`, the newest first. Never written to the session file.
-    PromptsListed {
-        prompts: Vec<EarlierPrompt>,
-    },
     /// The answer to `PlanRewind`. Never written to the session file.
     RewindPlanned {
         plan: RewindPlan,
@@ -366,7 +362,6 @@ impl EventBody {
                 | Self::ToolOutputDelta { .. }
                 | Self::TakeoverFound { .. }
                 | Self::TakeoverShown { .. }
-                | Self::PromptsListed { .. }
                 | Self::RewindPlanned { .. }
         )
     }

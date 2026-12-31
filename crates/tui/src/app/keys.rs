@@ -422,35 +422,11 @@ impl App {
         }
     }
 
-    pub(super) fn prompts_listed(&mut self, prompts: Vec<EarlierPrompt>) {
-        self.earlier = prompts;
-        if self.menu.as_ref().is_none_or(|menu| menu.kind != Kind::Turn) {
-            return;
-        }
-        let all = self.prompts_to_go_back_to();
-        if let Some(menu) = &mut self.menu {
-            let items =
-                menu.items.iter().map(|old| all.iter().find(|new| new.id() == old.id()).unwrap_or(old));
-            menu.show(items.cloned().collect(), false);
-        }
-    }
-
-    fn prompts_to_go_back_to(&self) -> Vec<Item> {
-        let prompt = |(seq, text, files): (u64, &str, FileCount)| {
-            let known = self.earlier.iter().find(|prompt| prompt.seq == seq);
-            let goes = known.map_or_else(|| receipt::in_short(&files), what_goes);
-            Item { value: Some(seq.to_string()), ..Item::new(text::prose(text).replace('\n', " "), goes) }
-        };
-        self.transcript.turns().map(prompt).collect()
-    }
-
-    /// The prompts of this session, to go back to before one of them. They are there at once; what
-    /// going back to each would take with it comes when it is known.
+    /// The prompts of this session, to go back to before one of them.
     fn open_prompts(&mut self) {
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;
         self.menu = Some(Menu::new(Kind::Turn, 0));
-        self.commands.push(Command::ListPrompts);
         self.search(String::new());
     }
 
@@ -886,7 +862,13 @@ impl App {
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
             Kind::Argument => self.arguments(),
-            Kind::Turn => self.prompts_to_go_back_to(),
+            Kind::Turn => {
+                let prompt = |(seq, text, files): (u64, &str, FileCount)| Item {
+                    value: Some(seq.to_string()),
+                    ..Item::new(text::prose(text).replace('\n', " "), receipt::in_short(&files))
+                };
+                self.transcript.turns().map(prompt).collect()
+            }
             _ => {
                 let item = |words: &Words| Item::new(words.text(), "").that_wants_more(true);
                 self.earlier().iter().rev().map(item).collect()
@@ -1266,15 +1248,6 @@ impl App {
             },
         }
     }
-}
-
-/// Such as `3 files, 2 prompts`: what goes with it when one goes back there.
-fn what_goes(prompt: &EarlierPrompt) -> String {
-    let files = match prompt.files {
-        0 => "no files".to_owned(),
-        files => format::plural(files as usize, "file", "files"),
-    };
-    format!("{files}, {}", format::plural(prompt.prompts as usize, "prompt", "prompts"))
 }
 
 fn keys_page(own: &Shortcuts) -> String {

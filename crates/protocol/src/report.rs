@@ -51,21 +51,6 @@ pub struct TakeoverText {
     pub text: String,
 }
 
-/// A prompt of this session, and what going back to just before it would take back.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EarlierPrompt {
-    /// Names it in `Command::PlanRewind`, and stays the same as long as the session lives.
-    pub seq: u64,
-    /// Milliseconds since 1970.
-    pub at: u64,
-    /// The beginning of what the person wrote.
-    pub text: String,
-    /// Files this session has left different since then.
-    pub files: u64,
-    /// Prompts that would go, with their answers: this one and those after it.
-    pub prompts: u64,
-}
-
 /// What `Command::Rewind` would do. Nothing has changed yet.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RewindPlan {

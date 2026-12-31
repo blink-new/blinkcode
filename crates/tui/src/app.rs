@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use blinkcode_protocol::{
-    Command, Decision, EarlierPrompt, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
-    Takeover, event::TurnOutcome,
+    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
+    event::TurnOutcome,
 };
 use serde::Deserialize;
 
@@ -181,8 +181,6 @@ pub struct App {
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
     menu: Option<Menu>,
-    /// What the engine last said about the prompts to go back to.
-    earlier: Vec<EarlierPrompt>,
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
     /// Earlier prompts, newest last, and which of them is in the editor.
@@ -395,7 +393,6 @@ impl App {
             look: Look::default(),
             own_lines: Vec::new(),
             menu: None,
-            earlier: Vec::new(),
             asked: 0,
             history: Vec::new(),
             own_history: Vec::new(),
@@ -516,7 +513,6 @@ impl App {
                     *shown = Some(takeover::Shown::new(text));
                 }
             }
-            EventBody::PromptsListed { prompts } => self.prompts_listed(prompts),
             // Whoever went on writing after `u` never meant undo.
             EventBody::RewindPlanned { .. } if self.asked_with_u && !self.draft.is_empty() => {}
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),

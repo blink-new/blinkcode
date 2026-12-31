@@ -11,7 +11,7 @@ use blinkcode_config::Sessions;
 use blinkcode_engine::{Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
-    report::{self, EarlierPrompt, FileCount, RewindAction},
+    report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
     ChangeJournal, ChangeLimits, CleanRules, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter,
@@ -138,22 +138,6 @@ impl Files for ProjectFiles {
         let files = self.journal.changed_since(0).unwrap_or_default();
         let ours = files.iter().filter(|file| !is_by_the_way(&file.path) && file.before != file.after);
         ours.map(|file| self.name(&file.path)).collect()
-    }
-
-    fn prompts(&self) -> Result<Vec<EarlierPrompt>, String> {
-        let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
-        let events: Vec<u64> = prompts.iter().map(|prompt| prompt.seq).collect();
-        let files = self.journal.files_since_each(&events).map_err(words)?;
-        let all = prompts.into_iter().zip(files).rev().zip(1..);
-        Ok(all
-            .map(|((prompt, files), prompts)| EarlierPrompt {
-                seq: prompt.seq,
-                at: prompt.at,
-                text: prompt.text,
-                files: files as u64,
-                prompts,
-            })
-            .collect())
     }
 
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {

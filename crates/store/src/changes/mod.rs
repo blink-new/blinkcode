@@ -201,12 +201,6 @@ impl ChangeJournal {
         self.core.contents()?.bytes(id)
     }
 
-    /// For each of these events, how many files this session has left different since then. Reads
-    /// no file of the project, so it is quick for a list of all prompts.
-    pub fn files_since_each(&self, events: &[u64]) -> Result<Vec<usize>> {
-        self.core.files_since_each(events)
-    }
-
     /// What going back to just before an event would do. Changes nothing.
     ///
     /// Going back to a prompt is undo. Going back to a `Rewound` event is redo.
