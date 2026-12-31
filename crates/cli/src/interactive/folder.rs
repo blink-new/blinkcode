@@ -121,21 +121,23 @@ impl Host for Folder {
 
     /// First those of Blink as this program knows them, at once. Then those of every provider that
     /// is set up, asked now: Blink's first, and each other one's together.
-    fn models(&self, found: &mut dyn FnMut(Vec<Choice>)) {
+    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
         let known = Catalog::new(&Endpoint::blink().id, cache).list();
         let known: Vec<ModelInfo> = known.iter().map(|model| (**model).clone()).collect();
         let known = of_blink(known.into_iter().filter(|model| model.tools != Some(false)).collect());
         let config = look::load(&self.path).ok();
         let wanted = config.as_ref().map_or(&[][..], |config| &config.settings().model_picker);
-        found(chosen(wanted, known));
+        show(chosen(wanted, known.clone()), true);
         let asked = || {
             let config = config.clone()?;
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
             Some(runtime.block_on(offered(&self.args, &config)))
         };
         // Whoever has no key at all keeps the first list, to see what there is.
-        let Some(all) = asked().filter(|all| all.iter().any(|one| !one.models.is_empty())) else { return };
+        let Some(all) = asked().filter(|all| all.iter().any(|one| !one.models.is_empty())) else {
+            return show(chosen(wanted, known), false);
+        };
         let mut list = Vec::new();
         for one in all {
             if one.provider == BLINK {
@@ -145,7 +147,7 @@ impl Host for Folder {
                 list.extend(one.models.into_iter().map(|(name, model)| choice(name, &model, is_local)));
             }
         }
-        found(chosen(wanted, list));
+        show(chosen(wanted, list), false);
     }
 }
 
