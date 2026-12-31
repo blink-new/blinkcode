@@ -11,7 +11,7 @@ use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, cut,
     report::{ContextKind, Review},
 };
 use serde_json::json;
@@ -725,10 +725,14 @@ impl Agent {
         }
         if !parts.is_empty() {
             let mut message = Message { role: Role::User, parts };
-            self.fit_prompt(&mut message);
+            let kept_back = self.fit_prompt(&mut message);
             self.opening_due = still_due;
             self.words.extend(message.words_of_person().map(str::to_owned));
             self.add(message);
+            // Behind the message, which can be so long that nobody would see it above.
+            if let Some(text) = kept_back {
+                self.host.emit(EventBody::Notice { text });
+            }
         }
         compact
     }
@@ -761,7 +765,7 @@ impl Agent {
         let mut message = Message { role: Role::User, parts };
         let begins_with_ours = self.opening_due && self.opening.is_some();
         // Nothing is saved for it either, so a text that is cut names no file.
-        fit_message(&mut message, begins_with_ours.into(), self.room_for_unread(), &Unrecorded::default());
+        fit_message(&mut message, begins_with_ours.into(), self.room_for_prompt(), &Unrecorded::default());
         let info = self.info();
         let input = self.context_tokens() + estimate_message(&message);
         let mut request = self.request(&info, input);
@@ -770,19 +774,22 @@ impl Agent {
     }
 
     /// A text or a picture can be larger than the window. The model gets the start and the end,
-    /// and can open the file with all of it.
-    fn fit_prompt(&self, message: &mut Message) {
+    /// and can open the file with all of it. Returns what the person should hear then.
+    fn fit_prompt(&self, message: &mut Message) -> Option<String> {
         let begins_with_ours = self.opening_due && self.opening.is_some();
         let log = &*self.host.shared.parts.log;
-        let lost = fit_message(message, usize::from(begins_with_ours), self.room_for_unread(), log);
-        if lost > 0 && self.host.id.is_none() {
-            let text = format!(
-                "What you sent is larger than {} can read at once, so it gets the start and the end. Long texts are \
-                 kept whole in a file it can open.",
-                self.using.model
-            );
-            self.host.emit(EventBody::Notice { text });
-        }
+        let texts = |message: &Message| message.words_of_person().map(str::len).sum::<usize>();
+        let sent = texts(message);
+        let lost = fit_message(message, usize::from(begins_with_ours), self.room_for_prompt(), log);
+        (lost > 0 && self.host.id.is_none()).then(|| {
+            format!(
+                "What you sent is larger than {} can read at once. It gets the start and the end, {} of {}. Long \
+                 texts are kept whole in a file that it can open.",
+                self.using.model,
+                cut::in_words(texts(message) as u64),
+                cut::in_words(sent as u64),
+            )
+        })
     }
 
     pub fn add(&mut self, message: Message) {
