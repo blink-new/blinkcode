@@ -169,6 +169,8 @@ async fn a_yes_to_a_file_outside_the_project_counts_once() {
     yes("+  two");
     // The second one asks again, and gets a no.
     terminal.wait_for("+  three").unwrap();
+    // Before it takes keys, Esc would stop the whole turn.
+    terminal.wait_for("enter").unwrap();
     assert_eq!(text(), "two\n", "the yes counted: {}", terminal.screen());
     terminal.press(Key::Escape).unwrap();
     yes("Change new.txt?");
