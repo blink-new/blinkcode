@@ -104,6 +104,7 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         model.tools != Some(false)
             && model.unavailable.is_none()
             && !model.is_retired(now)
+            && client.retention_problem(&model.id).is_none()
             && config.policy().model(&provider, client.name_there(&model.id)).is_ok()
     });
     for model in &mut known {

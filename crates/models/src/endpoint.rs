@@ -87,6 +87,8 @@ pub struct Dialect {
     pub cache_marks: bool,
     /// Whether they are understood in Chat Completions, and where.
     pub chat_cache_marks: Marks,
+    /// Hands a request only to providers that keep nothing of it, when asked with `provider.zdr`.
+    pub zero_retention: bool,
     /// Every earlier answer has to carry the field for reasoning, also when it is empty. Absent,
     /// the model's profile knows.
     pub reasoning_required: Option<bool>,
@@ -120,6 +122,7 @@ impl fmt::Debug for Dialect {
             .field("output_schema", &self.output_schema)
             .field("cache_marks", &self.cache_marks)
             .field("chat_cache_marks", &self.chat_cache_marks)
+            .field("zero_retention", &self.zero_retention)
             .field("reasoning_required", &self.reasoning_required)
             .field("signature_required", &self.signature_required)
             .field("assistant_after_results", &self.assistant_after_results)
@@ -144,6 +147,7 @@ impl Default for Dialect {
             output_schema: true,
             cache_marks: true,
             chat_cache_marks: Marks::None,
+            zero_retention: false,
             reasoning_required: None,
             signature_required: false,
             assistant_after_results: false,
@@ -247,6 +251,8 @@ pub struct Endpoint {
     pub query: BTreeMap<String, String>,
     /// The address that tells what one call cost, with `{id}` for the call.
     pub generation_url: Option<String>,
+    /// Whoever set it up says that nothing of a request is kept here.
+    pub keeps_nothing: bool,
     /// How long to wait for the first sign of life. The time to send the request is added.
     pub first_byte_seconds: u64,
     /// How long a stream may be silent. A comment counts as life.
@@ -299,6 +305,7 @@ impl Default for Endpoint {
             urls: BTreeMap::new(),
             models_url: None,
             key_url: None,
+            keeps_nothing: false,
             key: Key::None,
             key_seconds: None,
             key_header: None,
@@ -358,6 +365,8 @@ impl Endpoint {
         self.urls.clear();
         self.models_url = None;
         self.key_url = None;
+        // Whatever stands there now may read over the wish.
+        self.dialect.zero_retention = false;
         self.generation_url = None;
         self
     }

@@ -50,6 +50,9 @@ pub struct ModelInfo {
     /// The smallest Blink plan that has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// Whether at least one of its providers keeps nothing of a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zero_retention: Option<bool>,
     /// Why it can't be used right now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
@@ -153,6 +156,7 @@ impl ModelInfo {
             efforts: efforts(row),
             prices: prices(row),
             plan: row.text("required_plan").map(str::to_owned),
+            zero_retention: row.text("zdr").map(|providers| providers != "none"),
             unavailable: (row.at("callable") == Some(&Value::Bool(false)))
                 .then(|| row.text("callable_reason").unwrap_or("not available").to_owned()),
             released: first(&["released"]).map(as_seconds),
@@ -457,6 +461,7 @@ fn overlay(below: Option<ModelInfo>, top: &ModelInfo) -> ModelInfo {
         efforts: top.efforts.or(below.efforts),
         prices: top.prices.or(below.prices),
         plan: top.plan.or(below.plan),
+        zero_retention: top.zero_retention.or(below.zero_retention),
         unavailable: top.unavailable.or(below.unavailable),
         released: top.released.or(below.released),
         retires: top.retires.or(below.retires),

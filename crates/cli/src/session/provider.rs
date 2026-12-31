@@ -143,6 +143,7 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
             endpoint.headers_command = shell(line);
         }
         endpoint.idle_seconds = own.idle_timeout_ms.map_or(endpoint.idle_seconds, |ms| ms.div_ceil(1_000));
+        endpoint.keeps_nothing = own.keeps_nothing == Some(true);
         endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
     }
     Some(endpoint)

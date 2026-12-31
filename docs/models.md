@@ -53,6 +53,16 @@ The first of these decides:
 
 `maxEffort` is a limit for all of them: with `medium` there, `--effort high` sends medium.
 
+## Only providers that keep nothing
+
+With `"zeroRetention": true` no request to a model goes to somebody who keeps anything of it. A company can set it in `managed.json`, and nobody can switch it off below.
+
+- **Blink and OpenRouter** are asked for it with every request (`provider.zdr`). A model that no such provider has is refused before anything is sent, with three that do, and the list of `/model` leaves it out.
+- **A model on this computer** needs nothing. Ollama's `cloud` models run elsewhere and don't count as such.
+- **Every other provider** can't be asked for a single request. It is refused, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings.
+
+This is about models. What a tool sends, such as a web search or an MCP server, goes where that tool sends it.
+
 ## Where prices come from
 
 At Blink from the gateway's own list, which is read again when it is older than ten minutes. The program brings no price of its own along. Other providers' prices come from their lists, where they have them (OpenRouter, LiteLLM), or from your settings.

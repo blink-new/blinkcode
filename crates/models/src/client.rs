@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    net::IpAddr,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime},
@@ -9,7 +10,7 @@ use blinkcode_api::{ModelClient, ModelError, ModelStream};
 use blinkcode_net::{
     Net,
     reqwest::{
-        RequestBuilder, Response,
+        RequestBuilder, Response, Url,
         header::{HeaderName, HeaderValue},
     },
 };
@@ -68,6 +69,8 @@ pub struct ClientOptions {
     pub effort: Option<Effort>,
     /// Nobody gets more than this, whatever they ask for.
     pub max_effort: Option<Effort>,
+    /// Nothing goes to a provider that keeps anything of it.
+    pub zero_retention: bool,
     /// Is told every key this client uses, whenever it comes, so that all are hidden in what the
     /// session shows and saves.
     pub masker: Masker,
@@ -83,6 +86,7 @@ impl Default for ClientOptions {
             variables: Arc::new(|name| std::env::var(name).ok()),
             effort: None,
             max_effort: None,
+            zero_retention: false,
             masker: Masker::default(),
             own: Arc::default(),
         }
@@ -609,6 +613,7 @@ impl Client {
             refused: &refused,
             reasoning_from,
             cache_for_an_hour: self.0.options.cache_for_an_hour,
+            zero_retention: self.0.options.zero_retention && endpoint.dialect.zero_retention,
         };
         let mut body = call.body();
         let name = self.name_there(&request.model);
@@ -694,17 +699,59 @@ impl Client {
 
     /// Every step of the work is a tool call, so a model without them can't do anything here.
     fn needs_tools(&self, model: &str) -> ModelError {
-        let mut others: Vec<_> =
-            self.catalog().list().into_iter().filter(|other| other.tools == Some(true)).collect();
-        others.sort_by_key(|other| std::cmp::Reverse(other.released));
-        let names: Vec<&str> = others.iter().take(3).map(|other| other.id.as_str()).collect();
-        let instead = match names.is_empty() {
-            true => "Choose another one with /model or --model.".to_owned(),
-            false => format!("These can: {}.", names.join(", ")),
-        };
+        let instead = self.others("These can", |other| other.tools == Some(true));
         ModelError::BadRequest {
             message: format!("{model} can't use tools, and nothing works here without them. {instead}"),
         }
+    }
+
+    /// Up to three models that fit, the newest first.
+    fn others(&self, title: &str, fits: impl Fn(&ModelInfo) -> bool) -> String {
+        let mut others: Vec<_> = self.catalog().list().into_iter().filter(|other| fits(other)).collect();
+        others.sort_by_key(|other| std::cmp::Reverse(other.released));
+        let names: Vec<&str> = others.iter().take(3).map(|other| other.id.as_str()).collect();
+        match names.is_empty() {
+            true => "Choose another one with /model or --model.".to_owned(),
+            false => format!("{title}: {}.", names.join(", ")),
+        }
+    }
+
+    /// Whether a request for this model never leaves this computer.
+    fn stays_here(&self, model: &str) -> bool {
+        let is_here = |url: &str| {
+            let url = self.resolve(url, model).ok().and_then(|url| Url::parse(&url).ok());
+            url.and_then(|url| url.host_str().map(str::to_owned)).is_some_and(|host| {
+                let host = host.trim_matches(['[', ']']);
+                host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            })
+        };
+        // Ollama hands these on to a computer of its own.
+        let is_elsewhere = [":cloud", "-cloud"].iter().any(|end| model.ends_with(end));
+        !is_elsewhere && self.0.endpoint.addresses().all(is_here)
+    }
+
+    /// Why nothing may be sent for this model while only providers count that keep nothing.
+    pub fn retention_problem(&self, model: &str) -> Option<String> {
+        let endpoint = &self.0.endpoint;
+        if !self.0.options.zero_retention || endpoint.keeps_nothing {
+            return None;
+        }
+        if !endpoint.dialect.zero_retention {
+            return (!self.stays_here(model)).then(|| {
+                format!(
+                    "{} can't be asked to keep nothing, and `zeroRetention` is on. Use Blink, OpenRouter or \
+                     a model on this computer. If your contract with it says so, set `keepsNothing` for \
+                     this provider.",
+                    endpoint.title()
+                )
+            });
+        }
+        (self.model(model).zero_retention == Some(false)).then(|| {
+            let instead = self.others("These do", |other| {
+                other.zero_retention == Some(true) && other.tools == Some(true) && other.unavailable.is_none()
+            });
+            format!("No provider of {model} keeps nothing, and `zeroRetention` is on. {instead}")
+        })
     }
 
     /// Something in the request this server doesn't take, and that we can do without. Returns
@@ -744,6 +791,9 @@ impl Client {
             request.temperature.or_else(|| self.own(&request.model).and_then(|own| own.temperature));
         if !request.tools.is_empty() && self.model(&request.model).tools == Some(false) {
             return Err(self.needs_tools(&request.model).into());
+        }
+        if let Some(message) = self.retention_problem(&request.model) {
+            return Err(ModelError::BadRequest { message }.into());
         }
         // Waiting here counts for no time limit: nothing was sent yet.
         let seat = match &self.0.places {

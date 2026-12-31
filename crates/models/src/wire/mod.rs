@@ -38,6 +38,8 @@ pub(crate) struct Call<'a> {
     pub reasoning_from: usize,
     /// Keep prompts cached for an hour instead of five minutes, where that can be chosen.
     pub cache_for_an_hour: bool,
+    /// Only providers that keep nothing may answer.
+    pub zero_retention: bool,
 }
 
 impl Call<'_> {
@@ -51,6 +53,14 @@ impl Call<'_> {
         body.retain(|name, _| self.may_send(name));
         if let Some(own) = self.own {
             own.add_to(&mut body);
+        }
+        // Last, so that no field of anybody takes it away.
+        if self.zero_retention {
+            let provider = body.entry("provider").or_insert_with(|| json!({}));
+            if !provider.is_object() {
+                *provider = json!({});
+            }
+            provider["zdr"] = json!(true);
         }
         body
     }

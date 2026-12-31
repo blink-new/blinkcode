@@ -31,6 +31,9 @@ pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
         (held, _) => format!("{held} off, see /trust"),
     };
     out.push(("Trust".to_owned(), trust));
+    if config.settings().zero_retention {
+        out.push(("Your requests".to_owned(), "only to providers that keep nothing of them".to_owned()));
+    }
     let network = blinkcode_net::settings_in_words(&blinkcode_net::Settings::from_env());
     out.extend(network.into_iter().map(|(name, said)| (name.to_owned(), said)));
     for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {

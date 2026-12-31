@@ -9,6 +9,7 @@
     "key_url": "https://core.blink.new/api/v1/ai/key",
     "generation_url": "https://core.blink.new/api/v1/ai/generation?id={id}",
     "dialect": {
+      "zero_retention": true,
       "reasoning": "object",
       "reasoning_field": "reasoning",
       "conversation_field": "session_id",
@@ -48,6 +49,7 @@
     "generation_url": "https://openrouter.ai/api/v1/generation?id={id}",
     "headers": { "X-Title": "Blink Code" },
     "dialect": {
+      "zero_retention": true,
       "reasoning": "object",
       "reasoning_field": "reasoning",
       "conversation_field": "session_id",

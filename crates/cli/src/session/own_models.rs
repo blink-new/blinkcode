@@ -34,6 +34,7 @@ pub fn options(cli: &RunArgs, config: &Config) -> ClientOptions {
         cache_folder: (!cli.no_session_persistence).then(|| config.paths().data.join("cache")),
         effort: settings.effort,
         max_effort: settings.max_effort,
+        zero_retention: settings.zero_retention,
         own: Arc::new(own),
         ..ClientOptions::default()
     }

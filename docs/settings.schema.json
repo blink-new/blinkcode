@@ -42,6 +42,10 @@
       ],
       "description": "The most a model may think, whoever asks for more. Ignored in a project's file."
     },
+    "zeroRetention": {
+      "type": "boolean",
+      "description": "Send requests to models only where nothing of them is kept. Blink and OpenRouter are asked for that with each request, a model on this computer needs nothing, and every other provider counts only with `keepsNothing`."
+    },
     "models": {
       "type": "object",
       "additionalProperties": {
@@ -165,6 +169,10 @@
               "type": "string"
             },
             "description": "The names of the models it has. Ignored in a project's file."
+          },
+          "keepsNothing": {
+            "type": "boolean",
+            "description": "This provider keeps nothing of your requests, because your contract with it says so. For `zeroRetention`. Ignored in a project's file."
           },
           "parallel": {
             "type": "integer",
