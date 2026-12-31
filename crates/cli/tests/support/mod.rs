@@ -17,8 +17,7 @@ use tokio::{io::AsyncWriteExt, process::Command};
 pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
 pub const MODEL: &str = "test/model";
 
-/// Only ends a broken test.
-pub const HANGS: Duration = Duration::from_secs(60);
+pub use blinkcode_testkit::HANGS;
 
 pub struct Stage {
     pub model: FakeModel,

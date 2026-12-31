@@ -805,8 +805,7 @@ pub fn prompt_of(text: &str) -> Command {
     Command::Prompt { parts: vec![Part::Text { text: text.into() }] }
 }
 
-/// Only ends a broken test. How fast something is, the speed tests say.
-pub const HANGS: Duration = Duration::from_secs(60);
+pub use blinkcode_testkit::HANGS;
 
 /// The next event that fits.
 pub async fn wait_for(session: &Session, what: &str, fits: impl Fn(&EventBody) -> bool) -> Event {
