@@ -583,7 +583,7 @@ async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
     plan(&stage, &[("Bash", json!({"command": "echo $$ > pid; exec sleep 600", "timeout": 1000}))]);
     let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await.expect("the run ends");
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
-    assert!(ended.stderr.contains("shell_1 took longer than its time"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("shell_1 still ran and ends with this run"), "{}", ended.stderr);
 }
 
 /// F-0526
