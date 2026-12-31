@@ -104,6 +104,8 @@ pub struct Questions {
     selected: usize,
     /// Always was chosen, and its scope is on screen.
     confirming: bool,
+    /// The person has just gone from one step of this question to the other.
+    is_next_step: bool,
     /// Rows scrolled in the middle of a long command.
     scroll: usize,
     /// The question in the last frame that was drawn.
@@ -272,6 +274,7 @@ impl Questions {
         let no = self.choices().iter().position(|choice| *choice == Choice::No).unwrap_or(0);
         let selected = if is_risky { no } else { 0 };
         (self.selected, self.confirming, self.scroll) = (selected, false, 0);
+        self.is_next_step = false;
         (self.words, self.is_writing) = (Composer::default(), false);
         self.arrive();
     }
@@ -413,6 +416,7 @@ impl Questions {
                 }
                 Choice::Always => {
                     (self.confirming, self.selected) = (true, 1);
+                    self.go_to_step();
                     return None;
                 }
                 Choice::No => Decision::Deny { feedback: None },
@@ -440,6 +444,19 @@ impl Questions {
     fn leave_confirming(&mut self) {
         self.confirming = false;
         self.selected = self.choices().iter().position(|choice| *choice == Choice::Always).unwrap_or(0);
+        self.go_to_step();
+    }
+
+    /// Other answers stand there now, so it is another question: it has to be on the terminal and be read before
+    /// a key counts.
+    fn go_to_step(&mut self) {
+        self.arrive();
+        self.is_next_step = true;
+    }
+
+    /// A number that is too early for this step was meant for it, and is no text for the prompt.
+    pub fn is_next_step(&self) -> bool {
+        self.is_next_step
     }
 
     pub fn answer(&mut self, decision: Decision) -> Option<Answered> {

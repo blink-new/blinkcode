@@ -4,8 +4,8 @@
 
 mod support;
 
-use blinkcode_protocol::Command;
-use blinkcode_tui::{Code, Key};
+use blinkcode_protocol::{Command, Decision};
+use blinkcode_tui::{Code, Input, Key};
 use serde_json::{Value, json};
 use support::*;
 
@@ -137,4 +137,35 @@ fn a_key_with_a_modifier_answers_nothing() {
     person.screen();
     person.press(Key { shift: true, ..Key::new(Code::Char('1')) });
     assert_eq!(answers(&mut person), allowed("r1"));
+}
+
+/// S4: what is allowed for ever is read before it is allowed. A key from before that says nothing about it.
+#[test]
+fn a_lasting_yes_is_read_first() {
+    let mut person = Person::new();
+    wants(&mut person, Some("Bash(make test:*)"));
+    has_read(&mut person);
+    let press = |person: &mut Person, code: Code| person.app.input(Input::Key(Key::new(code)));
+    press(&mut person, Code::Down);
+    press(&mut person, Code::Enter);
+    press(&mut person, Code::Char('1'));
+    assert_eq!(answers(&mut person), [], "nobody has seen what it allows");
+    let screen = person.screen();
+    assert!(screen.contains("Yes, always allow Bash(make test:*)"), "{screen}");
+    press(&mut person, Code::Char('1'));
+    assert_eq!(answers(&mut person), [], "nor read it");
+    has_read(&mut person);
+    // Back at the first question, that one is new again.
+    press(&mut person, Code::Escape);
+    press(&mut person, Code::Char('1'));
+    assert_eq!(answers(&mut person), [], "{}", person.screen());
+    has_read(&mut person);
+    press(&mut person, Code::Char('2'));
+    has_read(&mut person);
+    press(&mut person, Code::Char('1'));
+    let sent = answers(&mut person);
+    assert!(
+        matches!(sent.as_slice(), [Command::Permission { decision: Decision::AllowAlways { .. }, .. }]),
+        "{sent:?}"
+    );
 }
