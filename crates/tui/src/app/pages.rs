@@ -41,7 +41,7 @@ impl App {
         if let Some(before) = self.page.take().filter(|before| before.title == page.title) {
             (page.scroll, page.selected) = (before.scroll, before.selected);
         }
-        self.menu = None;
+        self.close_list();
         self.agent_list = None;
         self.page = Some(page);
     }

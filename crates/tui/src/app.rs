@@ -18,12 +18,14 @@ mod models;
 mod own_keys;
 mod pages;
 mod paying;
+mod prompts;
 mod reading;
 mod reading_page;
 mod selecting;
 mod waiting;
 
 pub use keys::{OWN_LEVEL, RESULTS};
+pub use prompts::Prompt;
 use reading::Reading;
 pub use reading_page::Call;
 
@@ -200,10 +202,11 @@ pub struct App {
     /// The list of agents is on screen.
     agent_list: Option<AgentList>,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
-    /// one waits in `parked`, together with its draft.
+    /// one waits in `parked`, together with its prompt.
     shown_agent: Option<String>,
-    parked: (Transcript, Composer),
-    /// Prompts for after this turn. They are here until then, so they can still be changed.
+    parked: (Transcript, Prompt),
+    /// Prompts for after this turn. They are here until then, so they can still be changed. This and the rest of
+    /// what is in [`Prompt`] belong to the conversation on the screen.
     queue: Vec<Composer>,
     draft: Composer,
     commands: Vec<Command>,
@@ -809,9 +812,10 @@ impl App {
                 }
             }
             EventBody::Rewound { to_event, files, conversation } => {
-                self.rewound(event.seq, to_event, files.len() as u64, conversation);
+                let files = files.len() as u64;
+                self.in_main_prompt(|app| app.rewound(event.seq, to_event, files, conversation));
             }
-            body if is_main => self.main_event(body),
+            body if is_main => self.in_main_prompt(|app| app.main_event(body)),
             body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
         }
     }
@@ -913,19 +917,14 @@ impl App {
                 self.transcript_of(None).message(&message, now);
             }
             EventBody::PromptsReturned { prompts } => {
-                // Words for the agent never become part of a command.
-                let command = self.draft.is_own().then(|| std::mem::take(&mut self.draft));
+                let mut back = Composer::default();
                 for prompt in prompts {
-                    if !self.draft.is_empty() {
-                        self.draft.put(&"\n".into());
+                    if !back.is_empty() {
+                        back.put(&"\n".into());
                     }
-                    self.draft.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
+                    back.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
                 }
-                if let Some(command) = command {
-                    let waited = std::mem::replace(&mut self.draft, command);
-                    self.keep_aside(waited);
-                    self.say("Saved the unsent message as a draft    ctrl+s restore from an empty prompt");
-                }
+                self.give_back(back);
             }
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
