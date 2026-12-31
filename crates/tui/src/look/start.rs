@@ -25,6 +25,8 @@ pub struct Start<'a> {
     pub model: &'a str,
     pub payer: &'a str,
     pub is_signed_out: bool,
+    /// Keys with Alt reach the program.
+    pub has_alt: bool,
     /// The page before the first session: nothing runs yet, so there is no model to name.
     pub is_before: bool,
     /// What came with the version that runs for the first time.
@@ -205,7 +207,7 @@ impl Start<'_> {
         let field_end = top + head.height + 1 + FIELD;
         let words = head.words(self).into_iter().map(|(row, words)| (top + row, head.beside, words));
         let mut out: Vec<_> = words.collect();
-        out.push((field_end + 1, *place, keys(place.width)));
+        out.push((field_end + 1, *place, keys(place.width, self.has_alt)));
         let known = known.into_iter().enumerate();
         out.extend(known.map(|(at, line)| (field_end + 3 + at, *place, line)));
         Arranged { rows: out, field_end, head, top }
@@ -273,17 +275,16 @@ impl Start<'_> {
 }
 
 /// How to begin. In a narrow window the last line is missed the least.
-fn keys(width: usize) -> Drawn {
+fn keys(width: usize, has_alt: bool) -> Drawn {
     let letter = |letter| Hit::Key(Key::new(Code::Char(letter)));
     let mut keys = vec![
         ("@", " files", letter('@')),
         ("/", " commands", letter('/')),
         ("?", " help", letter('?')),
-        // On a Mac most terminals write a letter for this key, unless somebody has set them otherwise.
-        if cfg!(target_os = "macos") {
-            ("/model", " to change it", Hit::List("/model "))
-        } else {
+        if has_alt {
             ("alt+p", " model", Hit::List("/model "))
+        } else {
+            ("/model", " to change it", Hit::List("/model "))
         },
         ("esc esc", " go back", Hit::Run("/undo")),
     ];

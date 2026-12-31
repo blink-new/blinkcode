@@ -46,6 +46,7 @@ impl App {
 
     fn key(&mut self, key: Key) {
         self.may_move = false;
+        self.has_alt |= key.alt && matches!(key.code, Code::Char(_));
         (self.pointer, self.clicked) = (None, None);
         if let Some(action) = self.rekeying.take() {
             return self.new_key(action, key);
@@ -371,7 +372,7 @@ impl App {
             }
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                let keys = keys_page(&self.shortcuts);
+                let keys = keys_page(&self.shortcuts, self.has_alt);
                 self.open_words("Keys", &keys);
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
@@ -775,7 +776,7 @@ impl App {
     }
 
     fn show_help(&mut self) {
-        let mut help = keys_page(&self.shortcuts);
+        let mut help = keys_page(&self.shortcuts, self.has_alt);
         help.push_str("\n**Commands**\n\n| | |\n|---|---|\n");
         for builtin in BUILTINS {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
@@ -1559,11 +1560,16 @@ impl App {
     }
 }
 
-fn keys_page(own: &Shortcuts) -> String {
+fn keys_page(own: &Shortcuts, has_alt: bool) -> String {
     let mine: String = own.own().map(|(keys, does)| format!("| {keys} | {does} |\n")).collect();
     let mine = if mine.is_empty() { mine } else { format!("**Your keys**\n\n| | |\n|---|---|\n{mine}\n") };
-    let rows = KEYS.iter().map(|(keys, what)| format!("| {keys} | {what} |\n"));
-    format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}", rows.collect::<String>())
+    let works = |(keys, _): &&(&str, &str)| has_alt || !keys.contains("alt+");
+    let rows = KEYS.iter().filter(works).map(|(keys, what)| format!("| {keys} | {what} |\n"));
+    let more = "\nMore keys work when your terminal sends Option as Alt (in its settings: Esc+ or Meta): alt+p for \
+                the model, alt+t for how long it thinks, alt+s for the steps, alt+o for the view, and alt+x twice \
+                to stop all agents.\n";
+    let more = if has_alt { "" } else { more };
+    format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}{more}", rows.collect::<String>())
 }
 
 /// It may be the beginning of a command's name, and is no path.

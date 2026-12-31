@@ -214,11 +214,15 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
     let mut models = catalog.list();
     // The newest are what people look for.
     models.sort_by_key(|model| std::cmp::Reverse(model.released));
-    let short = short_names().map(|(short, full)| {
-        let known = choice(&catalog.get(full));
-        Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known }
+    // A route such as `:batch` answers hours later, and nobody means it here.
+    models.retain(|model| model.tools != Some(false) && !model.id.ends_with(":batch"));
+    // A short name stands there only when its model does.
+    let short = short_names().filter_map(|(short, full)| {
+        let known = choice(models.iter().find(|model| model.id == full)?);
+        Some(Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known })
     });
-    short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
+    let short: Vec<Choice> = short.collect();
+    short.into_iter().chain(models.iter().map(|model| choice(model))).collect()
 }
 
 /// How long the first list of models may take, and how often to look for it. After that, those that

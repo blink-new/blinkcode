@@ -204,6 +204,9 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
+    /// unless somebody has set them otherwise.
+    has_alt: bool,
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
@@ -494,6 +497,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
+            has_alt: !cfg!(target_os = "macos"),
             payer: String::new(),
             is_signed_out: false,
             idea: None,
@@ -889,8 +893,10 @@ impl App {
                 // Whoever works in the background isn't part of the turn.
                 let go_on = match self.agents.running() {
                     0 => String::new(),
-                    1 => ". 1 agent goes on, alt+x twice stops it".to_owned(),
-                    count => format!(". {count} agents go on, alt+x twice stops them"),
+                    1 if self.has_alt => ". 1 agent goes on, alt+x twice stops it".to_owned(),
+                    1 => ". 1 agent goes on, ctrl+t shows it".to_owned(),
+                    count if self.has_alt => format!(". {count} agents go on, alt+x twice stops them"),
+                    count => format!(". {count} agents go on, ctrl+t shows them"),
                 };
                 self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
             }
