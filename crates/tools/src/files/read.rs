@@ -2,7 +2,6 @@
 
 use std::{
     io::{BufReader, Cursor, Read as _},
-    path::Path,
     sync::Arc,
 };
 
@@ -16,6 +15,7 @@ use super::{
     open::{self, Encoding, Kind, Opened},
     pdf,
 };
+use crate::place::{Folder, Place};
 use crate::{
     EditForm,
     args::parse,
@@ -101,7 +101,7 @@ impl Tool for Read {
     }
 }
 
-fn read(shared: &Shared, path: &Path, args: &Args, context: &ToolContext) -> Result<ToolOutput, ToolError> {
+fn read(shared: &Shared, path: &Place, args: &Args, context: &ToolContext) -> Result<ToolOutput, ToolError> {
     let name = shared.shown(path, context);
     if path.is_dir() {
         return folder(path, &name);
@@ -131,7 +131,7 @@ fn too_large(name: &str, size: u64) -> ToolError {
 
 fn text(
     shared: &Shared,
-    path: &Path,
+    path: &Place,
     name: &str,
     opened: Opened,
     encoding: Encoding,
@@ -156,7 +156,7 @@ fn text(
         return page.show(name, open, context);
     }
     // Through the journal, so that a later edit knows which version the agent has seen.
-    let bytes = context.files.read(path)?;
+    let bytes = context.files.read(path.real(), &opened.file)?;
     if path.extension().is_some_and(|extension| extension == "ipynb")
         && args.offset.is_none()
         && let Some(cells) = notebook::show(name, &bytes, shared.options.image_side)
@@ -279,14 +279,14 @@ fn lines(
     Ok(number)
 }
 
-fn folder(path: &Path, name: &str) -> Result<ToolOutput, ToolError> {
-    let entries = std::fs::read_dir(path).map_err(|error| ToolError::Failed(format!("{name}: {error}")))?;
+fn folder(path: &Place, name: &str) -> Result<ToolOutput, ToolError> {
+    let entries = Folder::open(path.real()).and_then(|folder| folder.names());
     let mut names: Vec<String> = entries
-        .flatten()
-        .map(|entry| {
-            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            let name = crate::paths::printable(&entry.file_name().to_string_lossy());
-            if is_folder { format!("{name}/") } else { name }
+        .map_err(|error| ToolError::Failed(format!("{name}: {error}")))?
+        .iter()
+        .map(|(entry, is_folder)| {
+            let name = crate::paths::printable(&entry.to_string_lossy());
+            if *is_folder { format!("{name}/") } else { name }
         })
         .collect();
     names.sort_unstable();

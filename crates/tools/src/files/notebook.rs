@@ -138,9 +138,9 @@ impl Tool for NotebookEdit {
         let shared = Arc::clone(&self.shared);
         crate::tool::blocking(move || {
             let name = shared.shown(&path, &context);
-            open::open(&path).map_err(|error| open::failed(&shared, &path, &context, &error))?;
+            let opened = open::open(&path).map_err(|error| open::failed(&shared, &path, &context, &error))?;
             open::writable(&path, &name)?;
-            let before = context.files.read(&path)?;
+            let before = context.files.read(path.real(), &opened.file)?;
             let mut notebook: Value = serde_json::from_slice(&before)
                 .map_err(|error| ToolError::Failed(format!("{name} is not a notebook: {error}")))?;
             let done = change(&mut notebook, &args)?;
@@ -160,7 +160,10 @@ impl Tool for NotebookEdit {
                 &String::from_utf8_lossy(&before),
                 &String::from_utf8_lossy(&after),
             );
-            context.files.apply(&context.call_id, vec![FileChange { path, content: Some(after) }])?;
+            context.files.apply(
+                &context.call_id,
+                vec![FileChange { path: path.real().to_owned(), content: Some(after) }],
+            )?;
             Ok(ToolOutput { display: Some(diff.display()), ..ToolOutput::text(done) })
         })
         .await

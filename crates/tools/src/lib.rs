@@ -11,6 +11,7 @@ pub mod args;
 mod files;
 mod options;
 mod paths;
+mod place;
 mod search;
 mod session_tools;
 mod shell;
