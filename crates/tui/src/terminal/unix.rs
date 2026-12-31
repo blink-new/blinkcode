@@ -331,7 +331,11 @@ pub fn restore() {
 }
 
 fn write_leave() {
-    let mut bytes = Kind::current().leave();
+    write_now(modes::leave_cursor());
+    write_now(Kind::current().leave());
+}
+
+fn write_now(mut bytes: &'static [u8]) {
     let deadline = Instant::now() + Duration::from_millis(200);
     // SAFETY: the bytes are constant, and `write` may be called anywhere.
     unsafe {

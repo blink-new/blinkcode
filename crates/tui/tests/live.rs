@@ -262,6 +262,16 @@ fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
     terminal.press(Key::Enter).unwrap();
     played.terminal.wait_for_exit().unwrap();
     assert!(!last(&played.terminal.raw_output()).1, "and so does the end");
+
+    // Whose shell has a cursor of its own color keeps that, when nobody touched it.
+    let mut played = play("first-start", &[], light());
+    played.terminal.wait_until("an empty prompt", is_idle).unwrap();
+    played.terminal.type_text("/exit").unwrap();
+    played.terminal.wait_for_marked("/exit").unwrap();
+    played.terminal.press(Key::Enter).unwrap();
+    played.terminal.wait_for_exit().unwrap();
+    let raw = String::from_utf8_lossy(&played.terminal.raw_output()).into_owned();
+    assert!(!raw.contains("\x1b]112") && !raw.contains("\x1b]12;"), "nothing about the cursor's color");
 }
 
 /// The servers stand on a page with their state. One that is chosen shows its tools and what can be
