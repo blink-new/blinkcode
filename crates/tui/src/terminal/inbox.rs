@@ -16,9 +16,10 @@ use crate::{
     app::{Look, PullRequest},
     attach::Dropped,
     changes::Since,
-    commands::{Choice, CustomCommand},
+    commands::{Choice, CustomCommand, SessionReply},
     connect::Page,
     history::Earlier,
+    hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
     servers::Server,
@@ -92,7 +93,7 @@ pub enum Message {
     Status(Vec<(String, String)>),
     /// For the page of `/usage`.
     Usage(News),
-    Hooks(Vec<(String, String)>),
+    Hooks(Vec<HookRow>),
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The kinds of agents, those of the person and ours.
@@ -114,6 +115,8 @@ pub enum Message {
     Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
+    /// What came of something about the session as a whole.
+    Session(Result<SessionReply, String>),
     Copied {
         what: String,
         how: Copied,

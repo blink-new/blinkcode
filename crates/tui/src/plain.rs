@@ -291,15 +291,13 @@ impl Plain {
 
     fn say_plans(&mut self, only_loops: bool) {
         let now = time_of_day();
-        let line = |schedule: &&Schedule| {
-            sentence(&format!("{}: {}", schedule.id, goals::facts(schedule, now).join(", ")))
-        };
+        let line = |schedule: &&Schedule| sentence(&goals::plan_in_words(schedule, now));
         let lines: Vec<_> = self.goals.plans(only_loops).iter().map(line).collect();
         if lines.is_empty() {
             return self.say(sentence(if only_loops { goals::NO_LOOP } else { goals::NOTHING_PLANNED }));
         }
         self.out.extend(lines);
-        self.say("/schedule stop and the name in front, such as s1, takes one away.");
+        self.say("/schedule stop and the number in front takes one away.");
     }
 
     /// Say the first question, when the one that was first is gone or there was none.
@@ -486,7 +484,8 @@ impl Plain {
                 | Asked::Steps
                 | Asked::View(_)
                 | Asked::Trust
-                | Asked::Switch(_)
+                | Asked::New
+                | Asked::Session(_)
                 | Asked::Config(_)
                 | Asked::Theme(_)
                 | Asked::Changelog
@@ -600,7 +599,10 @@ pub fn run_plain(
     loop {
         let rows = match plain.wants.take() {
             Some(Asked::Status) => host.status(),
-            Some(Asked::Hooks) => host.hooks(),
+            Some(Asked::Hooks) => {
+                host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
+                Vec::new()
+            }
             Some(Asked::Usage) => {
                 let usage = Mutex::new(Usage::default());
                 let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);

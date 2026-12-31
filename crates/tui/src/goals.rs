@@ -7,6 +7,7 @@ use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use crate::{
     format::{self, dollars, elapsed},
     look::frame::{fact, label},
+    page::Sheet,
     style::{GOOD, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
 };
@@ -19,8 +20,10 @@ pub const NO_LOOP: &str = "No loop runs. Begin one: /loop 5m check the build";
 const ON_TIME: &str = "its time has come";
 /// So much of the goal stays in its row, whatever else has to go.
 const LEAST: usize = 16;
-/// So much of a prompt is told where the whole of it isn't asked for.
+/// So much of a goal is told where the whole of it isn't asked for.
 const IN_SHORT: usize = 200;
+/// So much of a planned prompt is its name.
+const NAME: usize = 60;
 
 /// The goal, and the prompts that will come.
 #[derive(Debug, Default)]
@@ -69,10 +72,12 @@ impl Goals {
             }
             EventBody::Scheduled { schedule } => self.is_planned(schedule, event.at),
             EventBody::Unscheduled { id, reason, .. } => {
-                self.planned.retain(|known| known.id != *id);
+                let at = self.planned.iter().position(|known| known.id == *id);
+                let name = at.map(|at| named(&self.planned.remove(at).prompt));
+                let name = name.unwrap_or_else(|| "A planned prompt".to_owned());
                 Some(soft(match reason.as_str() {
-                    ON_TIME => format!("{id} comes now"),
-                    _ => format!("{id} comes no more: {}", text::prose(reason)),
+                    ON_TIME => format!("{name} comes now"),
+                    _ => format!("{name} comes no more: {}", text::prose(reason)),
                 }))
             }
             _ => None,
@@ -84,35 +89,33 @@ impl Goals {
         let was_at_work = before.as_ref().is_some_and(|before| before.rests.is_none());
         let since = before.filter(|_| was_at_work && goal.rounds > 0).map_or(at, |before| before.since);
         self.goal = Some(Current::new(goal, since, None));
-        let limits = format!("{} and {}", lasts(goal.until, at), dollars(goal.budget_usd));
+        let limits = limits(Some(lasts(goal.until, at)), goal.own_budget.then_some(goal.budget_usd));
         let text = in_short(&goal.text);
         match (goal.rounds, was_at_work) {
             (0, _) => Some(soft(join(&format!("The goal gets {limits}: {text}"), "/goal stop stops it"))),
-            (_, false) => Some(soft(format!("The work on the goal goes on, until {limits} are used up"))),
+            (_, false) => Some(soft(format!("The work on the goal goes on, for {limits} at most"))),
             // Another round: its row says so.
             (_, true) => None,
         }
     }
 
     fn is_planned(&mut self, schedule: &Schedule, at: u64) -> Option<Said> {
-        let Schedule { id, prompt, when, rounds, budget_usd, .. } = schedule;
+        let Schedule { id, prompt, when, rounds, .. } = schedule;
+        let name = named(prompt);
         if let Some(known) = self.planned.iter_mut().find(|known| known.id == *id) {
             let has_come = *rounds > known.rounds;
             known.clone_from(schedule);
             // The first round of a loop follows at once on the line that it was planned.
             let is_news = has_come && !(when.is_loop() && *rounds == 1);
-            return is_news.then(|| soft(format!("{id} comes now, round {rounds}")));
+            return is_news.then(|| soft(format!("{name} comes now, round {rounds}")));
         }
         self.planned.push(schedule.clone());
-        let time = schedule.until.map(|until| format!("{} and ", lasts(until, at))).unwrap_or_default();
-        let how = if when.is_loop() {
-            "/loop stop ends it".to_owned()
-        } else {
-            format!("/schedule stop {id} takes it away")
-        };
-        let what =
-            format!("{id} comes {}, for {time}{} at most", when_it_comes(schedule, at), dollars(*budget_usd));
-        (*rounds == 0).then(|| soft(join(&format!("{what}: {}", in_short(prompt)), &how)))
+        let time = schedule.until.map(|until| lasts(until, at));
+        let limits = limits(time, schedule.own_budget.then_some(schedule.budget_usd));
+        let limits = if limits.is_empty() { limits } else { format!(", for {limits} at most") };
+        let how = if when.is_loop() { "/loop stop ends it" } else { "/schedule shows it" };
+        let what = format!("{name} comes {}{limits}", when_it_comes(schedule, at));
+        (*rounds == 0).then(|| soft(join(&what, how)))
     }
 
     /// The turn that runs is a round of the goal, so when it ends it isn't the person's turn yet.
@@ -124,8 +127,8 @@ impl Goals {
         self.goal.is_some()
     }
 
-    /// All of it on a page of its own, what stands at the right of its title, and whether its time moves.
-    pub fn page(&self, now: u64, width: usize) -> (Vec<Line>, String, bool) {
+    /// All of it on a page of its own.
+    pub fn page(&self, now: u64, width: usize) -> Sheet {
         let mut out = Vec::new();
         let mut prose = |words: &str, style| {
             for words in text::prose(words.trim()).lines() {
@@ -135,26 +138,26 @@ impl Goals {
         };
         let Some(current) = &self.goal else {
             prose(NO_GOAL, SOFT);
-            return (out, String::new(), false);
+            return Sheet { rows: out, ..Sheet::default() };
         };
         prose(&current.goal.text, TEXT);
-        let Goal { rounds, spent_usd, budget_usd, until, .. } = &current.goal;
+        let Goal { rounds, until, .. } = &current.goal;
         let mut say = |name: &str, words: String| fact(name, SOFT, &Line::new(&words, TEXT), width, &mut out);
-        say("Budget", format!("{} of {}", dollars(spent_usd + current.spent), dollars(*budget_usd)));
-        let (aside, how) = match &current.rests {
+        if let Some(money) = current.money() {
+            say("Budget", money);
+        }
+        let (aside, key) = match &current.rests {
             Some(why) => {
                 say("Rests", text::prose(why).replace('\n', " "));
-                (format::plural(*rounds as usize, "round", "rounds"), "/goal go on continues it")
+                (format::plural(*rounds as usize, "round", "rounds"), ('g', "go on"))
             }
             None => {
                 let limit = lasts(*until, current.since);
                 say("Time", format!("{} of {limit}", elapsed(now.saturating_sub(current.since))));
-                (format!("round {}", rounds + 1), "/goal stop stops it, and so does Esc in the conversation")
+                (current.round(), ('s', "stop"))
             }
         };
-        out.push(Line::default());
-        wrap(&Line::new(how, SOFT), width, &Line::default(), &Line::default(), &mut out);
-        (out, aside, current.rests.is_none())
+        Sheet { rows: out, aside, keys: vec![key], moves: current.rests.is_none(), ..Sheet::default() }
     }
 
     /// The prompts that will come, the next one first.
@@ -212,17 +215,27 @@ impl Current {
 
     /// How far it is, what matters most first.
     fn facts(&self, now: u64) -> Vec<String> {
-        let Goal { rounds, spent_usd, budget_usd, until, .. } = &self.goal;
-        let money = format!("{} of {}", dollars(spent_usd + self.spent), dollars(*budget_usd));
-        if self.rests.is_some() {
-            return vec!["rests".to_owned(), "/goal go on continues it".to_owned(), money];
-        }
-        let round = match (rounds, self.is_round) {
-            (0, false) => "comes after this turn".to_owned(),
-            _ => format!("round {}", rounds + 1),
+        let first = if self.rests.is_some() {
+            ["rests".to_owned(), "/goal go on continues it".to_owned()]
+        } else {
+            let limit = lasts(self.goal.until, self.since);
+            [self.round(), format!("{} of {limit}", elapsed(now.saturating_sub(self.since)))]
         };
-        let time = format!("{} of {}", elapsed(now.saturating_sub(self.since)), lasts(*until, self.since));
-        vec![round, time, money]
+        first.into_iter().chain(self.money()).collect()
+    }
+
+    /// What it has cost, for somebody who set a budget. Ours is named when it is reached.
+    fn money(&self) -> Option<String> {
+        let Goal { spent_usd, budget_usd, own_budget, .. } = self.goal;
+        own_budget.then(|| format!("{} of {}", dollars(spent_usd + self.spent), dollars(budget_usd)))
+    }
+
+    /// Set while another turn runs, it waits for the end of that.
+    fn round(&self) -> String {
+        match (self.goal.rounds, self.is_round) {
+            (0, false) => "comes after this turn".to_owned(),
+            (rounds, _) => format!("round {}", rounds + 1),
+        }
     }
 }
 
@@ -245,20 +258,36 @@ fn ended(end: GoalEnd, reason: &str, proved: bool) -> Said {
     Said { text, style }
 }
 
-/// What a planned prompt is about, when it comes, and what it cost against its limit.
-pub fn facts(schedule: &Schedule, now: u64) -> [String; 3] {
+/// When a planned prompt comes, and what it cost if somebody set a budget for it.
+fn facts(schedule: &Schedule, now: u64) -> Vec<String> {
     let when = when_it_comes(schedule, now);
     let next = schedule.next.filter(|_| schedule.when.is_loop());
     let next = next.map(|next| format!(", next at {}", clock(next, now))).unwrap_or_default();
-    let money = format!("{} of {}", dollars(schedule.spent_usd), dollars(schedule.budget_usd));
-    [one_line(&schedule.prompt), format!("{when}{next}"), money]
+    let Schedule { spent_usd, budget_usd, own_budget, .. } = *schedule;
+    let money = own_budget.then(|| format!("{} of {}", dollars(spent_usd), dollars(budget_usd)));
+    [format!("{when}{next}")].into_iter().chain(money).collect()
 }
 
-/// The same as rows of a page, with the name that `/schedule stop` takes in front.
-pub fn plan_rows(schedule: &Schedule, now: u64, width: usize, out: &mut Vec<Line>) {
-    let [what, when, money] = facts(schedule, now);
-    fact(&schedule.id, SOFT, &Line::new(&what, TEXT), width, out);
-    fact("", SOFT, &Line::new(&format!("{when}   {money}"), SOFT), width, out);
+/// A plan in rows of a page: its prompt in one, or whole when it is open. True when one is too little.
+pub fn plan_rows(schedule: &Schedule, now: u64, width: usize, is_open: bool, out: &mut Vec<Line>) -> bool {
+    let mut say = |words: &str, style| {
+        wrap(&Line::new(words, style), width, &Line::default(), &Line::default(), out);
+    };
+    let short = one_line(&schedule.prompt);
+    let is_cut = text::width(&short) > width;
+    if is_open {
+        text::prose(schedule.prompt.trim()).lines().for_each(|line| say(line, TEXT));
+    } else {
+        say(&text::shorten(&short, width), TEXT);
+    }
+    say(&facts(schedule, now).join("   "), SOFT);
+    is_cut
+}
+
+/// The same in a line that is read aloud, with the number that `/schedule stop` takes.
+pub fn plan_in_words(schedule: &Schedule, now: u64) -> String {
+    let number = schedule.id.trim_start_matches('s');
+    format!("{number}: {}, {}", one_line(&schedule.prompt), facts(schedule, now).join(", "))
 }
 
 fn when_it_comes(schedule: &Schedule, now: u64) -> String {
@@ -274,6 +303,11 @@ fn when_it_comes(schedule: &Schedule, now: u64) -> String {
             format!("every day at {hour}:{minute:02}{zone}")
         }
     }
+}
+
+/// `2h and $3.00`. Dollars stand there only when the person wrote them.
+fn limits(time: Option<String>, usd: Option<f64>) -> String {
+    time.into_iter().chain(usd.map(dollars)).collect::<Vec<_>>().join(" and ")
 }
 
 /// How long a limit is, as a person would write it. It is worked out a moment after it was set.
@@ -317,6 +351,11 @@ fn one_line(words: &str) -> String {
     text::prose(words).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A prompt is called by its own words.
+fn named(prompt: &str) -> String {
+    format!("“{}”", text::shorten(&one_line(prompt), NAME))
+}
+
 fn in_short(words: &str) -> String {
     text::shorten(&one_line(words), IN_SHORT).into_owned()
 }
@@ -337,7 +376,7 @@ mod tests {
     }
 
     fn goal(rounds: u32, spent: f64, until: u64) -> Value {
-        json!({"type": "goal", "goal": {"text": "all tests\npass", "rounds": rounds, "spent_usd": spent, "budget_usd": 2.0, "until": until}})
+        json!({"type": "goal", "goal": {"text": "all tests\npass", "rounds": rounds, "spent_usd": spent, "budget_usd": 2.0, "own_budget": true, "until": until}})
     }
 
     fn ends(end: &str, reason: &str, proved: bool) -> Value {
@@ -376,6 +415,14 @@ mod tests {
         assert_eq!(row(&goals, 61_000, 40), "Goal all tests pass round 2");
         assert_eq!(row(&goals, 61_000, 26), "Goal all tests pass");
         assert!(row(&goals, 61_000, 20).starts_with("Goal all"));
+
+        // A budget that nobody wrote is ours, and named when it is reached.
+        let mut ours = goal(0, 0.0, 2 * HOUR);
+        ours["goal"]["own_budget"] = false.into();
+        let mut goals = Goals::default();
+        assert_eq!(hear(&mut goals, 0, ours), "The goal gets 2h: all tests pass. /goal stop stops it");
+        let page = goals.page(0, 100);
+        assert!(!row(&goals, 0, 100).contains('$') && !page.rows.iter().any(|row| row.text.contains('$')));
     }
 
     /// F-0269: after an end that is none the goal rests, and the line says how it goes on.
@@ -391,7 +438,7 @@ mod tests {
         assert_eq!(hear(&mut goals, 9, ends("stuck", stuck, false)), format!("The goal rests: {stuck}"));
 
         let said = hear(&mut goals, HOUR, goal(2, 0.5, 9 * HOUR));
-        assert_eq!(said, "The work on the goal goes on, until 8h and $2.00 are used up");
+        assert_eq!(said, "The work on the goal goes on, for 8h and $2.00 at most");
         hear(&mut goals, HOUR, json!({"type": "turn_started", "turn": 3}));
         assert!(goals.is_round());
         assert_eq!(row(&goals, HOUR + 5_000, 100), "Goal all tests pass round 3 5s of 8h $0.50 of $2.00");
@@ -416,32 +463,47 @@ mod tests {
         let mut goals = Goals::default();
         let every = json!({"kind": "every", "seconds": 90});
         let said = hear(&mut goals, 0, schedule("s1", 0, every.clone()));
-        assert_eq!(
-            said,
-            "s1 comes every 1m 30s, for 24h and $5.00 at most: check the build. /loop stop ends it"
-        );
+        assert_eq!(said, "“check the build” comes every 1m 30s, for 24h at most. /loop stop ends it");
         assert!(goals.has_loop());
         assert_eq!(hear(&mut goals, 0, schedule("s1", 1, every.clone())), "", "it follows at once");
-        assert_eq!(hear(&mut goals, 0, schedule("s1", 2, every.clone())), "s1 comes now, round 2");
+        assert_eq!(
+            hear(&mut goals, 0, schedule("s1", 2, every.clone())),
+            "“check the build” comes now, round 2"
+        );
         assert_eq!(hear(&mut goals, 0, schedule("s1", 2, every)), "", "only its time has changed");
         let gone = |reason: &str| json!({"type": "unscheduled", "id": "s1", "reason": reason});
-        assert_eq!(hear(&mut goals, 0, gone("you ended it")), "s1 comes no more: you ended it");
+        assert_eq!(
+            hear(&mut goals, 0, gone("you ended it")),
+            "“check the build” comes no more: you ended it"
+        );
         assert!(!goals.has_loop());
-        assert_eq!(hear(&mut goals, 0, gone(ON_TIME)), "s1 comes now");
+        assert_eq!(hear(&mut goals, 0, gone(ON_TIME)), "A planned prompt comes now");
     }
 
+    /// One row for its prompt, and all of it when it is open.
     #[test]
     fn a_plan_in_rows() {
         let daily = json!({"kind": "daily", "hour": 9, "minute": 5, "zone": "Moon/Base"});
-        let plan = serde_json::from_value(schedule("s1", 0, daily)["schedule"].clone()).unwrap();
-        for width in [100, 40, 20] {
+        let mut plan: Schedule =
+            serde_json::from_value(schedule("s1", 0, daily)["schedule"].clone()).unwrap();
+        plan.prompt = "check the build\nand tell me why it is red".to_owned();
+        for (width, is_open, is_cut, wanted) in [
+            (100, false, false, "checkthebuildandtellmewhyitisredeverydayat9:05(Moon/Base)"),
+            (20, false, true, "checkthebuildand…everydayat9:05(Moon/Base)"),
+            (20, true, true, "checkthebuildandtellmewhyitisredeverydayat9:05(Moon/Base)"),
+        ] {
             let mut rows = Vec::new();
-            plan_rows(&plan, 0, width, &mut rows);
+            assert_eq!(plan_rows(&plan, 0, width, is_open, &mut rows), is_cut, "{width}");
             assert!(rows.iter().all(|row| row.width() <= width), "{width}");
-            // Nothing is cut off, however narrow it is.
             let all: String = rows.iter().flat_map(|row| row.text.split_whitespace()).collect();
-            assert_eq!(all, "s1checkthebuildeverydayat9:05(Moon/Base)$0.10of$5.00");
+            assert_eq!(all, wanted, "{width}");
         }
+        plan.own_budget = true;
+        let words = plan_in_words(&plan, 0);
+        assert_eq!(
+            words,
+            "1: check the build and tell me why it is red, every day at 9:05 (Moon/Base), $0.10 of $5.00"
+        );
     }
 
     #[test]

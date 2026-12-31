@@ -234,8 +234,9 @@ pub trait Surroundings: Send + Sync {
     }
 
     /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
-    /// when they ask. False when nobody keeps it, and then it is told at once.
-    fn keeps_note(&self, _text: &str) -> bool {
+    /// when they ask. False when nobody keeps it, and then it is told at once. `is_named` when a line
+    /// in the conversation speaks of it already.
+    fn keeps_note(&self, _text: &str, _is_named: bool) -> bool {
         false
     }
 

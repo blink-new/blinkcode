@@ -119,6 +119,7 @@ async fn a_review_in_a_session_is_an_answer_like_any_other() {
     let stage = repository([Reply::text(FOUND), Reply::text("Repaired.")]).await;
     stage.write("AGENTS.md", "In a review, name every public function without a test.");
     stage.write("dates.py", BUG);
+    stage.has_models(&[(MODEL, 200_000), ("test/critic", 200_000)]);
     let settings = json!({"review": {"model": "test/critic"}}).to_string();
     let args = ["-p", "/review", "--output-format", "json", "--settings", &settings];
     let ended = stage.run(&args).await;

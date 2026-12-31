@@ -2,9 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use blinkcode_config::Paths;
 use blinkcode_engine::{EarlierAgent, EarlierCommand, Opening, Resume, Spent};
 use blinkcode_store::{
-    AgentLeft, CommandLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
+    AgentLeft, ChangeLimits, CommandLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store,
+    StoreError,
 };
 use tempfile::TempDir;
 
@@ -58,6 +60,15 @@ fn earlier(agent: AgentLeft) -> EarlierAgent {
 
 fn earlier_command(CommandLeft { id, title, goes_on }: CommandLeft) -> EarlierCommand {
     EarlierCommand { id, title, goes_on }
+}
+
+/// What undo looks at. Our own folders can lie in the project, and what we write there is nobody's change.
+pub fn undo_limits(paths: &Paths) -> ChangeLimits {
+    ChangeLimits {
+        own: vec![paths.data.clone(), blinkcode_sandbox::cache_folder()],
+        stands_in: blinkcode_sandbox::is_placeholder,
+        ..Default::default()
+    }
 }
 
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {

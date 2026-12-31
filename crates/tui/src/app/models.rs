@@ -1,15 +1,22 @@
 //! Choosing a model: the page for it, and the level it thinks at.
 
+use std::collections::HashSet;
+
 use blinkcode_protocol::Effort;
 
-use super::{App, draw::HIGH, keys::is};
+use super::{
+    App,
+    draw::HIGH,
+    keys::{RESULTS, is},
+};
 use crate::{
     commands::Model,
+    fuzzy,
     look::{
         frame::Place,
         models::{LEAST, Page, Row},
     },
-    menu::Kind,
+    menu::{Item, Kind},
     screen::Screen,
     text,
 };
@@ -18,6 +25,13 @@ impl App {
     /// The list behind `/model` is open.
     pub(super) fn is_choosing_model(&self) -> bool {
         self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("model", self.command_name())
+    }
+
+    /// The one in use has changed, and it stands first in the list.
+    pub(super) fn models_again(&mut self) {
+        if self.is_choosing_model() {
+            self.list_again();
+        }
     }
 
     /// By what is typed for it, which may be a short name.
@@ -34,6 +48,15 @@ impl App {
         text::exact(name).into_owned()
     }
 
+    /// How many there are, each counted once.
+    fn known_models(&self) -> usize {
+        let ids = self
+            .models
+            .iter()
+            .map(|choice| choice.model.as_ref().map_or(choice.value.as_str(), |model| model.id.as_str()));
+        ids.collect::<HashSet<_>>().len()
+    }
+
     fn marked_model(&self) -> Option<&Model> {
         self.model_known_as(&self.menu.as_ref()?.marked()?.label)
     }
@@ -43,18 +66,64 @@ impl App {
         [self.level, self.effort].into_iter().flatten().find(|level| model.efforts.contains(level))
     }
 
-    /// The next level of the marked model, up or down.
+    /// The next level of the marked model, up or down, round and round.
     pub(super) fn next_level(&mut self, is_up: bool) {
         let Some(model) = self.marked_model() else { return };
         let levels = &model.efforts;
         let at = self.level_of(model).and_then(|level| levels.iter().position(|known| *known == level));
         let next = match (at, is_up) {
-            (None, _) => levels.first(),
-            (Some(at), true) => levels.get(at + 1),
-            (Some(at), false) => at.checked_sub(1).and_then(|at| levels.get(at)),
+            (None, true) => levels.first(),
+            (None, false) => levels.last(),
+            (Some(at), true) => levels.get(at + 1).or(levels.first()),
+            (Some(at), false) => at.checked_sub(1).map_or(levels.last(), |at| levels.get(at)),
         };
         if let Some(next) = next.copied() {
             self.level = Some(next);
+        }
+    }
+
+    /// Those to show, by their place in `all`. Without words the ones used lately and the recommended ones;
+    /// with words every one that has them all, in the order of the whole list: the best known first, then the
+    /// newest.
+    pub(super) fn models_that_fit(&self, query: &str, all: &[Item]) -> Vec<usize> {
+        let model = |item: &Item| self.model_known_as(&item.label);
+        if query.trim().is_empty() {
+            let is_known = |item: &Item| {
+                self.is_in_use("model", &item.label) || model(item).is_some_and(|model| model.is_known)
+            };
+            let is_first =
+                |item: &Item| is_known(item) || model(item).is_some_and(|m| !m.good_for.is_empty());
+            let mut first: Vec<usize> = (0..all.len()).filter(|at| is_first(&all[*at])).collect();
+            first.sort_by_key(|at| !is_known(&all[*at]));
+            // Nobody knows which are good among those of a server of one's own.
+            let has_recommended = all.iter().any(|item| model(item).is_some_and(|m| !m.good_for.is_empty()));
+            return if has_recommended { first } else { (0..all.len()).collect() };
+        }
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let fits = |item: &Item| {
+            let name = model(item).map_or("", |model| &model.name);
+            let sought = format!("{} {name}", item.sought()).to_lowercase();
+            words.iter().all(|word| sought.contains(word.as_str()))
+        };
+        let found: Vec<usize> = (0..all.len()).filter(|at| fits(&all[*at])).collect();
+        if found.is_empty() {
+            // A letter may be missing.
+            return fuzzy::best(query, all.iter().map(Item::sought), RESULTS, || false).unwrap_or_default();
+        }
+        found
+    }
+
+    /// After a key that moved the cursor or cut something out of what is looked for.
+    pub(super) fn search_model(&mut self) {
+        let Some(from) = self.menu.as_ref().map(|menu| menu.from) else { return };
+        if !is("model", self.command_name()) || self.draft.text().len() < from {
+            self.menu = None;
+            return;
+        }
+        self.draft.hold_behind(from);
+        let query = self.draft.text()[from..].to_owned();
+        if self.menu.as_ref().is_some_and(|menu| menu.query != query) {
+            self.search(query);
         }
     }
 
@@ -85,6 +154,12 @@ impl App {
             rows: rows.collect(),
             selected: menu.selected,
             filter: &menu.query,
+            cursor: self.draft.cursor().saturating_sub(menu.from),
+            hidden: if menu.query.is_empty() {
+                self.known_models().saturating_sub(menu.items.len())
+            } else {
+                0
+            },
             tokens: self.meter.context,
             effort: self.marked_model().and_then(|model| self.level_of(model)),
             more_come: self.more_models_come,

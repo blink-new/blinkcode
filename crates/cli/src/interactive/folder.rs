@@ -7,11 +7,14 @@ use std::{
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
-use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
+use blinkcode_store::{
+    ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary, Store, StoreError,
+};
 use blinkcode_tui::{
-    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted,
+    Choice, HeldBack, Help, HookRow, Host, Model, Price, ServerOrder, SessionReply, SessionWish, SignedIn,
+    Since, ThemeFile, Trusted,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -120,8 +123,36 @@ impl Host for Folder {
             let hits = store.search(&query).ok()?;
             Some(hits.iter().map(|hit| earlier(&hit.session, Some(&hit.snippet))).collect())
         };
-        // A list that can't be read is an empty one, and the session goes on.
-        find().unwrap_or_default()
+        // A list that can't be read is an empty one, and the session goes on. The one on the screen is no way
+        // to anywhere.
+        let mut found: Vec<Choice> = find().unwrap_or_default();
+        let current = self.waiting.session_id();
+        found.retain(|session| Some(&session.value) != current.as_ref());
+        found
+    }
+
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        let store = || Store::open(Paths::from_env().map_err(|error| error.to_string())?.data).map_err(said);
+        let current = |store: &Store| {
+            let id = self.waiting.session_id().and_then(|id| id.parse::<SessionId>().ok());
+            id.filter(|id| store.read(id).is_ok()).ok_or("Nothing was saved yet. Say something first")
+        };
+        match wish {
+            SessionWish::Open(text) => session_named(text, &self.path)
+                .map(SessionReply::Go)
+                .map_err(|why| format!("{why}. /resume and a space lists them")),
+            SessionWish::Fork => {
+                let store = store()?;
+                let new = NewSession { cwd: self.path.clone(), ..NewSession::default() };
+                let copy = store.fork(&current(&store)?, ForkPoint::End, new).map_err(said)?;
+                Ok(SessionReply::Go(copy.id().to_string()))
+            }
+            SessionWish::Rename(name) => {
+                let store = store()?;
+                store.rename(&current(&store)?, name).map_err(said)?;
+                Ok(SessionReply::Said(format!("It is called “{name}” now")))
+            }
+        }
     }
 
     fn changes(&self, since: &Since) -> Result<String, String> {
@@ -164,7 +195,7 @@ impl Host for Folder {
         });
     }
 
-    fn hooks(&self) -> Vec<(String, String)> {
+    fn hooks(&self) -> Vec<HookRow> {
         self.waiting.hooks()
     }
 
@@ -255,7 +286,7 @@ impl Host for Folder {
         let mut catalog = read();
         if catalog.age().is_none() {
             // In the first session of all, the session fetches them while the person looks around.
-            show(choices(&catalog), true);
+            show(choices(&catalog, &[]), true);
             for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
                 std::thread::sleep(LOOK_AGAIN);
                 catalog = read();
@@ -264,23 +295,61 @@ impl Host for Folder {
                 }
             }
         }
-        show(choices(&catalog), false);
+        // Nobody waits for the sessions to be looked through.
+        show(choices(&catalog, &[]), false);
+        show(choices(&catalog, &used_lately()), false);
     }
 }
 
-fn choices(catalog: &Catalog) -> Vec<Choice> {
+/// The models of the last sessions, the newest first, each once. In every folder.
+fn used_lately() -> Vec<String> {
+    let find = || {
+        let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+        Some(store.list(&ListQuery { limit: SESSIONS_TO_LOOK_AT, ..ListQuery::default() }).ok()?.sessions)
+    };
+    let mut used: Vec<String> = Vec::new();
+    for model in find().unwrap_or_default().into_iter().filter_map(|session| session.model) {
+        if used.len() < MOST_USED && !used.contains(&model) {
+            used.push(model);
+        }
+    }
+    used
+}
+
+const SESSIONS_TO_LOOK_AT: usize = 20;
+const MOST_USED: usize = 3;
+
+/// First those used lately, then the recommended ones, then all others, the newest first in both.
+fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
     let mut models = catalog.list();
-    // The newest are what people look for.
-    models.sort_by_key(|model| std::cmp::Reverse(model.released));
-    // A route such as `:batch` answers hours later, and nobody means it here.
-    models.retain(|model| model.tools != Some(false) && !model.id.ends_with(":batch"));
+    let is_recommended = |id: &str| RECOMMENDED.iter().any(|(known, _)| *known == id);
+    // Dearer ones that answer faster, and names that move, such as `~zai/glm-latest`, stand behind the others.
+    let is_other_name = |id: &str| id.contains(':') || id.ends_with("-fast") || id.starts_with('~');
+    models.sort_by_key(|model| {
+        let lately = used.iter().position(|id| *id == model.id).unwrap_or(usize::MAX);
+        let is_other = is_other_name(&model.id);
+        (lately, !is_recommended(&model.id), is_other, std::cmp::Reverse(model.released))
+    });
+    // One such as `:batch` answers hours later, and nobody means it here.
+    let is_for_later = |id: &str| id.ends_with(":batch") || id.ends_with("-batch");
+    models.retain(|model| model.tools != Some(false) && !is_for_later(&model.id));
     // A short name stands there only when its model does.
     let short = short_names().filter_map(|(short, full)| {
         let known = choice(models.iter().find(|model| model.id == full)?);
         Some(Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known })
     });
     let short: Vec<Choice> = short.collect();
-    short.into_iter().chain(models.iter().map(|model| choice(model))).collect()
+    let named =
+        |model: &ModelInfo| short.iter().find(|short| short.model.as_ref().is_some_and(|m| m.id == model.id));
+    // The first of two with the same id is the one that is shown, so it is the short one.
+    let mut all: Vec<Choice> =
+        models.iter().flat_map(|model| named(model).cloned().into_iter().chain([choice(model)])).collect();
+    for model in all.iter_mut().filter_map(|choice| choice.model.as_mut()) {
+        model.is_known = used.contains(&model.id);
+        let good_for = RECOMMENDED.iter().find(|(id, _)| *id == model.id).map(|(_, what)| *what);
+        model.good_for = good_for.unwrap_or_default().into();
+    }
+    all
 }
 
 /// How long the first list of models may take, and how often to look for it. After that, those that
@@ -289,13 +358,47 @@ const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
+fn said(error: StoreError) -> String {
+    format!("It didn't work: {error}")
+}
+
+/// The id of the session that a person means.
+pub fn session_named(text: &str, here: &Path) -> Result<String, String> {
+    let data = Paths::from_env().map_err(|error| error.to_string())?.data;
+    let found = Store::open(data).and_then(|store| {
+        let project = store.project(here)?.id;
+        store.find(text, Some(&project))
+    });
+    found.map(|id| id.to_string()).map_err(|error| match error {
+        StoreError::NoSuchSession(_) | StoreError::BadSessionId(_) => {
+            format!("No session is called “{text}”")
+        }
+        StoreError::AmbiguousName(_) => format!("More than one session is called “{text}”"),
+        error => format!("It can't be opened: {error}"),
+    })
+}
+
+/// Whether there is a session to go on with in this folder.
+pub fn has_sessions(here: &Path) -> bool {
+    let latest = || {
+        let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+        store.latest(&store.project(here).ok()?.id).ok()
+    };
+    // What can't be read is told by whoever opens it.
+    latest().is_none_or(|latest| latest.is_some())
+}
+
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
     let mut detail = ago(now.saturating_sub(session.used_at));
-    match said.filter(|said| !said.trim().is_empty()) {
-        Some(said) => detail.push_str(&format!("   {said}")),
-        None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
-        None => {}
+    if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
+        detail.push_str(&format!("   {said}"));
+    } else if session.prompts > 0 {
+        detail.push_str(&format!(
+            "   {} prompt{}",
+            session.prompts,
+            if session.prompts == 1 { "" } else { "s" }
+        ));
     }
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, ..Choice::default() }
 }
@@ -324,12 +427,12 @@ fn choice(model: &ModelInfo) -> Choice {
         label: None,
         detail: detail.join("   "),
         is_blind: model.images == Some(false),
-        model: Some(facts(model, &Endpoint::blink())),
+        model: Some(facts(model)),
     }
 }
 
 /// What the page to choose a model on says about it.
-fn facts(model: &ModelInfo, endpoint: &Endpoint) -> Model {
+fn facts(model: &ModelInfo) -> Model {
     let word = |word: &String| match word.as_str() {
         "none" => Some(Effort::Off),
         word => serde_json::from_value(word.into()).ok(),
@@ -347,7 +450,6 @@ fn facts(model: &ModelInfo, endpoint: &Endpoint) -> Model {
         (Some(false), _) => "sees no pictures",
         (None, _) => "",
     };
-    let host = endpoint.base_url.split("://").last().and_then(|rest| rest.split('/').next());
     Model {
         name: if model.name.is_empty() { model.id.clone() } else { model.name.clone() },
         id: model.id.clone(),
@@ -355,8 +457,8 @@ fn facts(model: &ModelInfo, endpoint: &Endpoint) -> Model {
         price,
         efforts,
         about: about.into(),
-        host: host.unwrap_or_default().into(),
         unavailable: model.unavailable.clone(),
+        ..Model::default()
     }
 }
 

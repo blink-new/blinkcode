@@ -24,7 +24,11 @@ pub enum About {
     /// The goal, and how far it is.
     Goal,
     /// The prompts that will come by themselves.
-    Planned { only_loops: bool },
+    Planned {
+        only_loops: bool,
+        /// The one whose whole prompt is shown.
+        open: Option<String>,
+    },
     /// How much is left, and what it cost.
     Usage(Box<Usage>),
     /// What the session runs on.
@@ -48,7 +52,7 @@ pub struct Sheet {
     /// The first row of each thing that can be chosen. The arrows go from one to the next, and without any they
     /// scroll.
     pub choices: Vec<usize>,
-    /// What Enter does to the chosen one.
+    /// What Enter does to the chosen one. Empty when it does nothing.
     pub enter: &'static str,
     /// What the arrows to the left and the right lead to, when there is anything.
     pub beside: &'static str,
@@ -63,7 +67,8 @@ pub struct Sheet {
 pub enum Did {
     /// Enter, or a click, on the choice with this number. Only after it could be read.
     Choice(usize),
-    /// One of the keys of the sheet, and the choice that is marked.
+    /// One of the keys of the sheet, and the choice that is marked. It can take something away, so it counts only
+    /// after the page could be read, too.
     Key(char, usize),
     /// The arrow to the left goes up in the conversation, and the one to the right down.
     Beside(Direction),

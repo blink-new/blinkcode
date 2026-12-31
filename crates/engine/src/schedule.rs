@@ -126,9 +126,14 @@ impl Schedules {
                            /schedule daily 9:00 …";
         let (first, rest) = words.trim().split_once(char::is_whitespace).ok_or(HOW)?;
         if first == "stop" {
-            let id = rest.trim();
+            // The number alone is enough.
+            let id = format!("s{}", rest.trim().trim_start_matches('s'));
             let known = self.list.iter().any(|planned| planned.schedule.id == id);
-            return if known { Ok(self.end(id, STOPPED)) } else { Err(format!("There is no {id} here.")) };
+            return if known {
+                Ok(self.end(&id, STOPPED))
+            } else {
+                Err(format!("There is no {} here.", rest.trim()))
+            };
         }
         let (second, prompt) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
         let (when, at, prompt) = match first {
@@ -180,6 +185,7 @@ impl Schedules {
             rounds: 0,
             spent_usd: 0.0,
             budget_usd: ends.usd.unwrap_or(BUDGET_USD),
+            own_budget: ends.usd.is_some(),
             until: lasts.map(|seconds| now() + seconds * 1_000),
         };
         self.list.push(Planned::new(schedule.clone()));
@@ -450,7 +456,8 @@ mod tests {
         {
             assert!(read(wrong).is_err(), "{wrong}");
         }
-        assert_eq!(read("stop s1").unwrap().len(), 1);
+        assert_eq!((read("stop s1").unwrap().len(), read("stop 2").unwrap().len()), (1, 1));
+        assert!(read("stop 2").is_err(), "it is gone");
         assert!(
             Schedules::default().read_loop("0m x").is_err() && Schedules::default().read_loop("5m").is_err()
         );
@@ -483,6 +490,7 @@ mod tests {
             rounds: 1,
             spent_usd: 0.0,
             budget_usd: 1.0,
+            own_budget: false,
             until: None,
         }
     }
@@ -511,6 +519,7 @@ mod tests {
         let mut schedules = Schedules::default();
         let made = one(schedules.read_loop("5m for 2h max $3 check for errors").unwrap());
         assert_eq!((made.prompt.as_str(), made.budget_usd), ("check for errors", 3.0));
+        assert!(made.own_budget && !one(Schedules::default().read_loop("5m look").unwrap()).own_budget);
         assert!((7_199_000..=7_200_000).contains(&(made.until.unwrap() - now())));
         let (due, _) = schedules.take_due();
         assert!(

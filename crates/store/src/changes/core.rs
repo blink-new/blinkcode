@@ -140,6 +140,12 @@ impl Core {
         self.roots.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// The folders of the program itself, which may have been made only now.
+    fn own(&self) -> Own {
+        let real = |folder: &PathBuf| project::real(folder).unwrap_or_else(|_| folder.clone());
+        Own { folders: self.limits.own.iter().map(real).collect(), roots: self.roots() }
+    }
+
     pub fn allow(&self, agent: Option<&str>, call: &str, paths: Vec<PathBuf>) {
         let call = (agent.map(str::to_owned), call.to_owned());
         let mut allowed = locked(&self.allowed);
@@ -290,8 +296,13 @@ impl Core {
         let mut gone = Vec::new();
         let mut dropped = Vec::new();
         let links = Links::below(self.roots());
+        let own = self.own();
         for name in catalog.files.keys().filter(|name| !seen.contains(*name)) {
             let path = self.path(name);
+            if own.has(&path) {
+                dropped.push(name.clone());
+                continue;
+            }
             // On a disk that ignores case, `README` is found under the name `Readme`. The list
             // of its folder is what counts.
             let folder = path.parent().map(|parent| self.name(parent)).unwrap_or_default();
@@ -401,7 +412,7 @@ impl Core {
             catalog.left_out.iter().filter(|(name, _)| !now_left_out.contains_key(*name))
         {
             let path = self.path(name);
-            if fs::symlink_metadata(&path).is_err() || links.lead_away(&path) {
+            if !own.has(&path) && (fs::symlink_metadata(&path).is_err() || links.lead_away(&path)) {
                 uncovered.push(Uncovered { path, reason: *reason, changed: true });
             }
         }
@@ -481,7 +492,8 @@ impl Core {
     /// Walk the project. A command may have closed folders of ours even to us; they are
     /// opened for the look and closed again.
     fn walk_all(&self, known_large: &HashSet<PathBuf>, opened: &mut Opened) -> walk::Walked {
-        let mut walked = walk::walk(&self.roots(), &self.limits, known_large);
+        let limits = ChangeLimits { own: self.own().folders, ..self.limits.clone() };
+        let mut walked = walk::walk(&self.roots(), &limits, known_large);
         loop {
             let closed: Vec<PathBuf> = walked
                 .left_out
@@ -491,7 +503,7 @@ impl Core {
             if closed.is_empty() {
                 return walked;
             }
-            let inside = walk::walk(&closed, &self.limits, known_large);
+            let inside = walk::walk(&closed, &limits, known_large);
             // The folders themselves were found before, with the mode they have when closed.
             walked.found.extend(inside.found.into_iter().filter(|found| !closed.contains(&found.path)));
             walked.left_out.extend(inside.left_out);
@@ -1048,7 +1060,8 @@ impl Core {
         };
         let contents = self.contents()?;
         let mut by_path: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
-        for row in rows.iter().filter(|row| row.ours) {
+        let own = self.own();
+        for row in rows.iter().filter(|row| row.ours && !self.is_own_work(row, &own)) {
             by_path.entry(&row.path).or_default().push(row);
         }
         let paths: Vec<(&str, &Vec<&Row>)> = by_path.iter().map(|(path, rows)| (*path, rows)).collect();
@@ -1497,11 +1510,17 @@ impl Core {
 
     // ---- Answers ----
 
+    /// Recorded for a command, and it was the program itself, which wrote its own files meanwhile.
+    fn is_own_work(&self, row: &Row, own: &Own) -> bool {
+        row.source == ChangeSource::Command && own.has(&self.path(&row.path))
+    }
+
     pub fn changed_since(&self, event: u64) -> Result<Vec<ChangedFile>> {
         let rows = locked(&self.db).rows_since(self.session.id().as_str(), event)?;
         let contents = self.contents()?;
         let mut all: BTreeMap<String, (Kept, Kept, ChangeSource)> = BTreeMap::new();
-        for row in rows.into_iter().filter(|row| row.ours) {
+        let own = self.own();
+        for row in rows.into_iter().filter(|row| row.ours && !self.is_own_work(row, &own)) {
             let after = row.after.clone();
             let entry = all.entry(row.path).or_insert((row.before, row.after, row.source));
             (entry.1, entry.2) = (after, row.source);
@@ -1586,6 +1605,22 @@ struct Step {
     /// The file as it was checked.
     stat: Option<Stat>,
     saved: Vec<Saved>,
+}
+
+struct Own {
+    folders: Vec<PathBuf>,
+    roots: Vec<PathBuf>,
+}
+
+impl Own {
+    /// A copy of a project may lie in such a folder, and what is in the copy is the project's.
+    fn has(&self, path: &Path) -> bool {
+        let is_in = |folder: &PathBuf| {
+            path.starts_with(folder)
+                && !self.roots.iter().any(|root| root.starts_with(folder) && path.starts_with(root))
+        };
+        self.folders.iter().any(is_in)
+    }
 }
 
 fn real_roots(roots: Vec<PathBuf>) -> Result<Vec<PathBuf>> {

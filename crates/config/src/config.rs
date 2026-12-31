@@ -215,6 +215,13 @@ impl Config {
         &self.options.paths
     }
 
+    /// The script that a hook starts with, when nothing is there. For somebody who asks; nothing is run.
+    pub fn missing_script(&self, hook: &Hook) -> Option<PathBuf> {
+        let line = crate::runs::lines_of_hook(&hook.handler).pop()?;
+        let plugin = hook.plugin.as_ref().map(|(_, folder)| folder.as_path());
+        crate::runs::missing(&line, &self.project, plugin, self.paths().home.as_deref())
+    }
+
     pub fn project(&self) -> &Project {
         &self.project
     }

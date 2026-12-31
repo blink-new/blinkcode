@@ -27,7 +27,8 @@ pub fn rows(
     // What stays and what is lost is always shown; the files that go back share the rest.
     let exceptions = exceptions(plan, width);
     let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
-    let asked = 4 + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len() + keys;
+    let ignored = usize::from(plan.ignored > 0);
+    let asked = 4 + ignored + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len() + keys;
     // Air is the first thing to go in a low window: one row is for the files.
     let has_air = asked < height;
     let air = |out: &mut Vec<Line>| {
@@ -43,19 +44,23 @@ pub fn rows(
     }
     air(&mut out);
 
-    let fixed = if has_air { asked } else { out.len() + exceptions.len() + choices.len() + keys };
+    let fixed = if has_air { asked } else { out.len() + ignored + exceptions.len() + choices.len() + keys };
     let room = height.saturating_sub(fixed).max(1);
     let rows = group(plan);
-    let all_listed = rows.len() <= room && plan.files.len() as u64 == plan.file_count;
+    let all: usize = rows.iter().map(|row| row.count).sum();
+    let all_listed = rows.len() <= room && all as u64 == known(plan);
     let shown = if all_listed { room } else { room.saturating_sub(1) };
     for row in rows.iter().take(shown) {
         out.push(row.line(width));
     }
     let listed: u64 = rows.iter().take(shown).map(|row| row.count as u64).sum();
-    let hidden = plan.file_count.saturating_sub(listed);
+    let hidden = known(plan).saturating_sub(listed);
     if hidden > 0 {
         let more = format!("and {hidden} more {}", if hidden == 1 { "file" } else { "files" });
         out.push(ledger("", SOFT, &more, SOFT, &Line::default(), width));
+    }
+    if plan.ignored > 0 {
+        out.push(ledger("", SOFT, "and ignored files", SOFT, &Line::default(), width));
     }
     if !exceptions.is_empty() {
         air(&mut out);
@@ -81,7 +86,7 @@ const FOLD_FROM: usize = 3;
 /// Files as rows: single files first, then whole folders, the ones Git doesn't have on top.
 fn group(plan: &RewindPlan) -> Vec<Row<'_>> {
     let mut folders: BTreeMap<(&str, u8, bool), Vec<&FileRewind>> = BTreeMap::new();
-    for file in &plan.files {
+    for file in plan.files.iter().filter(|file| !file.is_ignored) {
         let folder = file.path.rfind(['/', '\\']).map_or("", |at| &file.path[..=at]);
         folders.entry((folder, file.action as u8, file.not_in_git)).or_default().push(file);
     }
@@ -120,11 +125,19 @@ impl Row<'_> {
     }
 }
 
+/// Files that go back and that a person knows of. Ignored ones go back too, and are not counted.
+pub fn known(plan: &RewindPlan) -> u64 {
+    plan.file_count.saturating_sub(plan.ignored)
+}
+
 fn title(plan: &RewindPlan) -> String {
     if plan.file_count == 0 && plan.conflicts.is_empty() && plan.uncovered.is_empty() {
         return "No file changed since then".to_owned();
     }
-    let files = format::plural(plan.file_count as usize, "file goes back", "files go back");
+    let files = match known(plan) {
+        0 if plan.ignored > 0 => "Ignored files go back".to_owned(),
+        files => format::plural(files as usize, "file goes back", "files go back"),
+    };
     match (plan.conflicts.len(), plan.uncovered.len()) {
         (0, 0) => format!("{files}, nothing is lost"),
         (kept, 0) => format!("{files}, {kept} {} yours", if kept == 1 { "stays" } else { "stay" }),
@@ -207,12 +220,30 @@ mod tests {
             action: RewindAction::Restore,
             lines: None,
             not_in_git: false,
+            is_ignored: false,
         };
         RewindPlan {
             files: (0..count).map(file).collect(),
             file_count: count as u64,
             ..RewindPlan::default()
         }
+    }
+
+    /// They go back as well, but nobody has to read their names.
+    #[test]
+    fn ignored_files_are_one_row() {
+        let mut plan = plan(5);
+        for file in &mut plan.files[2..] {
+            (file.is_ignored, file.path) = (true, "__pycache__/a.pyc".into());
+        }
+        plan.ignored = 3;
+        let (rows, _) = rows(&plan, 0, true, 70, 20);
+        let text: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
+        assert!(text.starts_with("2 files go back, nothing is lost\n"), "{text}");
+        assert!(text.contains("folder1/1.ts") && text.contains("and ignored files"), "{text}");
+        assert!(!text.contains("pyc"), "{text}");
+        (plan.files, plan.file_count, plan.ignored) = (Vec::new(), 1, 1);
+        assert_eq!(title(&plan), "Ignored files go back, nothing is lost");
     }
 
     #[test]
