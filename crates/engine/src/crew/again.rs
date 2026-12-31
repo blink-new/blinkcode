@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use super::Order;
 use crate::{
     EarlierAgent,
+    hooks::OF_HOOK,
     host::{AgentHost, Input},
 };
 
@@ -53,6 +54,7 @@ impl AgentHost {
             tools: Vec::new(),
             heard: None,
             counted: true,
+            never_asks: false,
             stop,
         };
         self.enlist_as(order, Some((id.clone(), messages)))
@@ -61,11 +63,13 @@ impl AgentHost {
     /// Agents that were at work when the last program ended. Nothing of them runs any more, and
     /// both the person and the model have to know.
     pub(crate) fn tell_cut_off(&self, crew: &[EarlierAgent]) {
-        let cut_off: Vec<&EarlierAgent> = crew.iter().filter(|agent| !agent.is_done).collect();
+        let mut cut_off: Vec<&EarlierAgent> = crew.iter().filter(|agent| !agent.is_done).collect();
         for agent in &cut_off {
             let summary = "It was cut off when the program ended.".to_owned();
             self.emit(EventBody::AgentFinished { id: agent.id.clone(), ok: false, summary, cut_off: false });
         }
+        // The model never heard of one that judged for a hook, and nobody can go on with it.
+        cut_off.retain(|agent| agent.kind.as_deref() != Some(OF_HOOK));
         if !cut_off.is_empty() {
             let names = |are_apart: bool| {
                 let some = cut_off.iter().filter(|agent| agent.folder.is_some() == are_apart);

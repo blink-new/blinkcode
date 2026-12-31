@@ -266,7 +266,7 @@ impl Agent {
         let fields = json!({"trigger": trigger, "compact_summary": self.room.last_summary});
         self.host.hooks_aside("PostCompact", trigger.into(), fields);
         if self.host.shared.hooks.has("SessionStart") {
-            self.start_hooks = Some(Self::session_start(&self.host, "compact"));
+            self.start_hooks = Some(Self::session_start(&self.host, "compact", None));
         }
         self.check_that_it_helped()
     }
@@ -461,6 +461,7 @@ impl Agent {
         }
         let background = lock(&self.host.background).clone();
         self.renew_opening().await;
+        self.host.hear_news();
         let plan = lock(&self.host.shared.plan).clone().filter(|_| self.host.id.is_none());
         let start = StartText {
             opening: self.opening.as_deref().unwrap_or_default(),
@@ -518,7 +519,10 @@ impl Agent {
         request.messages.push(Arc::new(Message::user(text)));
         let host = Arc::clone(&self.host);
         let (info, input) = (info.clone(), self.context_tokens().min(info.context_window));
-        let task = tokio::spawn(async move { ask_beside(&host, &info, request, input).await });
+        let task = tokio::spawn(async move {
+            // It ends when the job is dropped.
+            ask_beside(&host, &info, request, input, &CancellationToken::new()).await
+        });
         Job { upto: self.upto(why), task }
     }
 }
@@ -527,24 +531,24 @@ fn too_long(message: String) -> Stop {
     Stop::Failed { kind: ErrorKind::ContextTooLong, message, url: None }
 }
 
-/// One answer in words, for something that is not part of the conversation.
+/// One answer in words, for something that is not part of the conversation. One that is stopped with
+/// `cancel` counts what it has cost so far; one that is dropped doesn't.
 pub(crate) async fn ask_beside(
     host: &AgentHost,
     info: &ModelInfo,
     mut request: ModelRequest,
     input: u64,
+    cancel: &CancellationToken,
 ) -> Result<String, String> {
     let attempts = host.shared.retry.attempts.min(SUMMARY_TRIES);
     // The work goes on without a summary, so nobody waits long for one.
     let policy = RetryPolicy { attempts, at_least: Duration::ZERO, ..host.shared.retry };
-    // It ends when the job is dropped.
-    let never = CancellationToken::new();
     let mut failures = Failures::default();
     let mut without_text = 0;
     loop {
         let reservation = host.purses.reserve(info, input, input * 9 / 10).await?;
         let call = Call { host, info, input, live: false };
-        let error = match call.make(request.clone(), reservation, &never).await {
+        let error = match call.make(request.clone(), reservation, cancel).await {
             Heard::Finished { draft, reason, .. } => {
                 let answer = draft.finish(reason);
                 // A call in it is never run, also one written as text, and half a summary would lose
@@ -567,8 +571,10 @@ pub(crate) async fn ask_beside(
             Heard::Failed { error, lasted, lost_usd, .. } => {
                 match failures.next(&policy, &error, lasted, lost_usd) {
                     Next::Wait(delay) => {
-                        tokio::time::sleep(delay).await;
-                        continue;
+                        tokio::select! {
+                            () = cancel.cancelled() => return Err("it was interrupted".into()),
+                            () = tokio::time::sleep(delay) => continue,
+                        }
                     }
                     Next::GiveUp(_) => error,
                 }

@@ -55,7 +55,8 @@ enum Waiting {
 pub struct Plain {
     waiting: Vec<Waiting>,
     asked_at: u64,
-    titles: Vec<(String, String)>,
+    /// What runs: the agent, the id of the call, and what it is. Two agents can have the same id.
+    titles: Vec<(Option<String>, String, String)>,
     out: Vec<String>,
     commands: Vec<Command>,
     spent: Spent,
@@ -81,11 +82,11 @@ impl Plain {
             EventBody::ToolStarted { call, title, .. } => {
                 let (verb, object) = describe(call, title);
                 self.say(format!("{who}{verb}: {object}"));
-                self.titles.push((call.id.clone(), format!("{verb} {object}")));
+                self.titles.push((event.agent_id.clone(), call.id.clone(), format!("{verb} {object}")));
             }
             EventBody::ToolFinished { call_id, result, duration_ms, .. } => {
-                let at = self.titles.iter().position(|(id, _)| id == call_id);
-                let title = at.map(|at| self.titles.remove(at).1).unwrap_or_default();
+                let at = self.titles.iter().position(|(of, id, _)| *of == event.agent_id && id == call_id);
+                let title = at.map(|at| self.titles.remove(at).2).unwrap_or_default();
                 if result.is_error {
                     self.say(format!("{who}Failed: {title}"));
                 } else if *duration_ms > 5_000 {
@@ -94,10 +95,10 @@ impl Plain {
             }
             EventBody::OwnStarted { id, command } => {
                 self.say(format!("You run: {}. /stop stops it.", one_line(command)));
-                self.titles.push((id.clone(), one_line(command)));
+                self.titles.push((None, id.clone(), one_line(command)));
             }
             EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
-                self.titles.retain(|(other, _)| other != id);
+                self.titles.retain(|(_, other, _)| other != id);
                 self.say(text::prose(output.trim_end()));
                 let took = format::took(*duration_ms);
                 self.say(match (how, exit_code) {
@@ -362,8 +363,8 @@ impl Plain {
             return;
         }
         if line == "/stop" {
-            return match self.titles.iter().rev().find(|(id, _)| id.starts_with("own")) {
-                Some((id, _)) => self.commands.push(Command::Stop { id: id.clone() }),
+            return match self.titles.iter().rev().find(|(of, id, _)| of.is_none() && id.starts_with("own")) {
+                Some((_, id, _)) => self.commands.push(Command::Stop { id: id.clone(), agent_id: None }),
                 None => self.commands.push(Command::Interrupt),
             };
         }
@@ -555,6 +556,30 @@ mod tests {
             plain.event(&serde_json::from_str(line).unwrap(), 1_000);
         }
         plain.out.drain(..).map(|line| format!("{line}\n")).collect()
+    }
+
+    #[test]
+    fn a_failure_is_told_of_the_right_agent() {
+        let mut plain = Plain::default();
+        let mut tell = |agent: &str, body: serde_json::Value| {
+            let mut event = serde_json::json!({"seq": 1, "at": 1, "agent_id": agent});
+            event.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+            plain.event(&serde_json::from_value(event).unwrap(), 1_000);
+        };
+        for (agent, command) in [("a1", "make"), ("a2", "ls")] {
+            let call = serde_json::json!({"id": "0", "name": "Bash", "arguments": format!("{{\"command\":\"{command}\"}}")});
+            tell(
+                agent,
+                serde_json::json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": command}),
+            );
+        }
+        let result = serde_json::json!({"call_id": "0", "content": [], "is_error": true});
+        tell(
+            "a2",
+            serde_json::json!({"type": "tool_finished", "call_id": "0", "result": result, "duration_ms": 1}),
+        );
+        let last = plain.out.last().unwrap();
+        assert!(last.contains("a2: Failed") && last.contains("ls"), "{last}");
     }
 
     /// TUI-170, TUI-172, TUI-173, TUI-176

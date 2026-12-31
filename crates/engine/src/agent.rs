@@ -28,7 +28,7 @@ use crate::{
     filling::estimate_spec,
     fit::{fit_message, fit_specs},
     history::{History, Withheld},
-    hooks::{Moment, Said},
+    hooks::{Moment, Said, given, moments::Expansion},
     host::{AgentHost, Input, Wanted},
     listen::{Call, Heard},
     lock,
@@ -254,6 +254,9 @@ impl Agent {
     pub async fn turn(&mut self, cancel: CancellationToken) -> TurnOutcome {
         let started = Instant::now();
         self.turn += 1;
+        if self.host.id.is_none() {
+            *lock(&self.host.shared.prompt_id) = Some(given::new_id());
+        }
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
@@ -266,7 +269,11 @@ impl Agent {
             }
             Err(Stop::Interrupted) => {
                 if self.host.id.is_none() {
-                    self.host.hooks_aside("Interrupt", "user".into(), json!({"source": "user"}));
+                    self.host.hooks_aside(
+                        "Interrupt",
+                        "user".into(),
+                        json!({"source": "user", "reason": "stop"}),
+                    );
                 }
                 self.notes.push("The person interrupted your last answer or the calls in it.".into());
                 TurnOutcome::Interrupted
@@ -277,9 +284,10 @@ impl Agent {
             }
             Err(Stop::Failed { kind, message, url }) => {
                 let message = self.host.shared.masker.mask(&message).into_owned();
-                let name = json!(kind).as_str().unwrap_or_default().to_owned();
-                let fields = json!({"error": name, "error_details": message});
-                self.host.hooks_aside("StopFailure", name, fields);
+                let name = given::error_name(kind);
+                let fields =
+                    json!({"error": name, "error_details": message, "last_assistant_message": message});
+                self.host.hooks_aside("StopFailure", name.into(), fields);
                 self.last_error = Some(message.clone());
                 self.host.emit(EventBody::Error { kind, message, url });
                 TurnOutcome::Failed
@@ -378,10 +386,19 @@ impl Agent {
     }
 
     /// Starts the hooks of a new, resumed or compacted conversation.
-    pub fn session_start(host: &Arc<AgentHost>, source: &'static str) -> JoinHandle<Said> {
+    /// `setup` says that those which prepare a project run first, and why.
+    pub fn session_start(
+        host: &Arc<AgentHost>,
+        source: &'static str,
+        setup: Option<&'static str>,
+    ) -> JoinHandle<Said> {
         let host = Arc::clone(host);
         // The session waits for them at its end, also when no prompt comes any more.
         host.shared.hooks.aside.clone().spawn(async move {
+            if let Some(trigger) = setup {
+                let moment = Moment::new("Setup", trigger, json!({"trigger": trigger}));
+                host.hooks(moment, &CancellationToken::new()).await;
+            }
             let moment = Moment::new("SessionStart", source, json!({"source": source}));
             host.hooks(moment, &CancellationToken::new()).await
         })
@@ -465,7 +482,12 @@ impl Agent {
                 continue;
             };
             let text = Message { role: Role::User, parts: parts.clone() }.plain_text();
-            let moment = Moment::new("UserPromptSubmit", "", json!({"prompt": text}));
+            let mut fields = json!({"prompt": text});
+            let attachments = given::attachments(&parts);
+            if !attachments.is_empty() {
+                fields["attachments"] = json!(attachments);
+            }
+            let moment = Moment::new("UserPromptSubmit", "", fields);
             let said = self.host.hooks(moment, cancel).await;
             if cancel.is_cancelled() {
                 // Nothing was sent, so all of it goes back, in the order it came.
@@ -474,9 +496,7 @@ impl Agent {
                 return Err(Stop::Interrupted);
             }
             if let Some(reason) = said.block.or(said.stop) {
-                self.host.emit(EventBody::PromptsReturned { prompts: vec![parts] });
-                self.host
-                    .emit(EventBody::Notice { text: format!("A hook did not let this through: {reason}") });
+                self.host.refuse_prompt(parts, &reason);
                 continue;
             }
             allowed.push(Input::Prompt(parts));
@@ -566,7 +586,19 @@ impl Agent {
                 && let Some((name, arguments)) = skill_call(text)
                 && let Some(skill) = self.host.shared.skill(name, arguments, true).await
             {
-                let skill = skill.map_err(cant_be_done)?;
+                let mut skill = skill.map_err(cant_be_done)?;
+                let command = (name, arguments, skill.source.as_str());
+                let more = match self.host.may_expand(command, text, cancel).await {
+                    _ if cancel.is_cancelled() => return Err(Stop::Interrupted),
+                    Expansion::Refused(reason) => {
+                        self.host.refuse_prompt(std::mem::take(parts), &reason);
+                        continue;
+                    }
+                    Expansion::With(more) => more,
+                };
+                for text in more {
+                    skill.text.push_str(&format!("\n\n{}", from_hook(text)));
+                }
                 if let Some(kind) = skill.fork {
                     let order =
                         self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
@@ -646,6 +678,7 @@ impl Agent {
         let id = self.host.id.clone();
         let news = tokio::task::spawn_blocking(move || around.changed(id.as_deref())).await;
         self.notes.extend(news.ok().flatten());
+        self.host.hear_news();
     }
 
     /// The session went back to an earlier state. The files may have too.
@@ -672,19 +705,28 @@ impl Agent {
         if !self.host.shared.hooks.has(event) {
             return Ok(false);
         }
-        let fields = json!({
+        let (tasks, plans) = self.host.still_to_come();
+        let mut fields = json!({
             "stop_hook_active": tries.held > 0,
             "last_assistant_message": self.history.last_answer(),
-            "background_tasks": lock(&self.host.background).keys().collect::<Vec<_>>(),
+            "background_tasks": tasks,
+            "session_crons": plans,
         });
-        let said = self.host.hooks(Moment::new(event, "", fields), cancel).await;
+        if self.host.id.is_some() {
+            // All agents write into the file of the session.
+            fields["agent_transcript_path"] = json!(null);
+        }
+        let kind = self.host.kind.clone().unwrap_or_default();
+        let said = self.host.hooks(Moment::new(event, &kind, fields), cancel).await;
         if cancel.is_cancelled() {
             return Err(Stop::Interrupted);
         }
         if let Some(text) = said.stop {
             return Err(Stop::Hook(text));
         }
-        let Some(reason) = said.block else { return Ok(false) };
+        let more = (!said.context.is_empty()).then(|| said.context.join("\n"));
+        let is_done = said.block.is_none();
+        let Some(reason) = said.block.or(more.clone()) else { return Ok(false) };
         tries.held += 1;
         if tries.held > HOLD_AGAIN {
             let text = format!(
@@ -693,7 +735,10 @@ impl Agent {
             self.host.emit(EventBody::Notice { text });
             return Ok(false);
         }
-        self.notes.push(format!("A hook of the person says that you are not done: {reason}"));
+        if !is_done {
+            self.notes.push(format!("A hook of the person says that you are not done: {reason}"));
+        }
+        self.notes.extend(more.map(from_hook));
         Ok(true)
     }
 
@@ -742,8 +787,14 @@ impl Agent {
             tokio::time::sleep(PATIENCE).await;
             clock.cancel();
         });
-        let is_ready = self.get_ready(&enough).await.is_ok();
+        let is_ready = self.get_ready(&enough).await;
         clock.abort();
+        // A hook of the start that wants to stop the work stops the first turn, and not only this look.
+        if let Err(Stop::Hook(text)) = &is_ready {
+            let said = Said { stop: Some(text.clone()), ..Said::default() };
+            self.start_hooks = Some(tokio::spawn(async move { said }));
+        }
+        let is_ready = is_ready.is_ok();
         if !is_ready {
             return None;
         }
@@ -1051,6 +1102,7 @@ impl Agent {
         }
         // A plan that was approved is told of in its own result.
         self.hear_of_plan_mode();
+        self.notes.extend(done.notes);
         self.add_results(done.results);
         if cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);

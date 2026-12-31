@@ -1,0 +1,1 @@
+{"hooks":{"Stop":[{"hooks":[{"type":"agent","prompt":"Check whether the task is complete.","model":"sonnet"}]}]}}

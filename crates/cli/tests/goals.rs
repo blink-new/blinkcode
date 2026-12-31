@@ -43,7 +43,7 @@ async fn a_goal_never_passes_its_budget_and_can_go_on_later() {
     assert!(last_text(&stage.asked()[1]).contains("all tests pass"));
 }
 
-/// F-0269: with one test that fails it goes on, whatever the agent says, and it is reached when a
+/// F-0269, AGENT-274: with one test that fails it goes on, whatever the agent says, and it is reached when a
 /// command shows it.
 #[cfg(unix)]
 #[tokio::test]
@@ -230,4 +230,69 @@ async fn words_of_other_agents_set_no_goal() {
         assert!(ended.stderr.contains("There is no goal."), "{words}: {}", ended.stderr);
     }
     assert!(stage.asked().is_empty());
+}
+
+/// AGENT-271: a goal is no yes. What needs one is asked about as always, and nobody there means no.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_goal_gives_no_rights() {
+    let stage = Stage::new([]).await;
+    let push = json!({"command": "touch pushed; git push --force", "unconfined_reason": "The goal says so."});
+    let risky = Reply::tool_calls(&[("p", "Bash", push)]);
+    let end = Reply::text("It needs a yes.\nGOAL: impossible");
+    [risky.clone(), end.clone(), risky, end].into_iter().for_each(|reply| stage.model.push(reply));
+    let args = ["-p", "/goal ship the fix", "--permission-mode", "acceptEdits"];
+    stage.run(&args).await;
+    let told = last_text(&stage.asked()[1]);
+    assert!(told.contains("nobody is here to give it"), "{told}");
+
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("/goal ship the fix")).await;
+    let question = talk.until("permission_requested").await;
+    assert!(question["call"]["arguments"].as_str().unwrap().contains("git push --force"), "{question}");
+    let no =
+        json!({"type": "permission", "request_id": question["request_id"], "decision": {"decision": "deny"}});
+    talk.say(&no.to_string()).await;
+    talk.until("result").await;
+    talk.finish().await;
+    ended(child).await;
+    assert!(!stage.project.path().join("pushed").exists());
+}
+
+/// AGENT-275: what the person says in the middle of a round is read before the next call of the model,
+/// and an interrupt ends the goal and not only the round.
+#[tokio::test]
+async fn the_person_is_heard_in_the_middle_of_a_goal() {
+    let stage = Stage::new([]).await;
+    let file = stage.write("a.txt", "one");
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let read = Reply::tool_calls(&[("r", "Read", json!({"file_path": file}))]);
+    stage.model.push(read.waits_at(&gate));
+    stage.model.push(Reply::text("Only this file, then.\nGOAL: open"));
+    stage.model.push(Reply::text("never whole ").with_pause(std::time::Duration::from_secs(600)));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("/goal tidy all files")).await;
+    stage.until_asked(1).await;
+    let words = json!({"type": "prompt", "parts": [{"type": "text", "text": "Stop after this file."}]});
+    talk.say(&words.to_string()).await;
+    // Whoever asks for something afterwards has it answered afterwards.
+    talk.say(r#"{"type":"usage"}"#).await;
+    talk.until("usage").await;
+    gate.wait().await;
+    stage.until_asked(3).await;
+    talk.say(r#"{"type":"interrupt"}"#).await;
+    talk.until("goal_ended").await;
+    talk.finish().await;
+    ended(child).await;
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 3, "no round after the interrupt");
+    assert!(last_text(&asked[1]).contains("Stop after this file."), "{}", asked[1]["messages"]);
+    let first: String = asked[0]["messages"].as_array().unwrap().iter().map(text_of).collect();
+    assert!(first.contains("what the person says meanwhile comes before it"), "{first}");
+    let round = asked[2]["messages"].to_string();
+    assert!(round.contains("Stop after this file.") && round.contains("Round 2 of the goal."), "{round}");
 }

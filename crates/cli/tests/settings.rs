@@ -382,6 +382,47 @@ async fn a_company_chooses_what_is_used() {
     }
 }
 
+/// F-0194: a hook that names a model asks none the company refuses, by itself or through a small
+/// agent, and the person reads why.
+#[tokio::test]
+async fn a_hook_asks_no_model_the_company_refuses() {
+    let office = Office::new([Reply::text("Finished."), Reply::text(r#"{"ok": true}"#)]).await;
+    office.put("company/managed.json", r#"{"policy": {"deniedModels": ["a/old"]}}"#);
+    let asks = |kind: &str, model: &str| json!({"type": kind, "prompt": "Is it done?", "model": model});
+    let all = [asks("prompt", "a/old"), asks("agent", "a/old"), asks("prompt", "a/small")];
+    office.put("blinkcode/settings.json", json!({"hooks": {"Stop": [{"hooks": all}]}}).to_string());
+    let ended = office.run(&["-p", "go", "--model", "a/new"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = office.stage.asked();
+    let models: Vec<&str> = asked.iter().map(|request| request["model"].as_str().unwrap()).collect();
+    assert_eq!(models, ["a/new", "a/small"], "{}", ended.stderr);
+    assert_eq!(ended.stderr.matches("refused by your company").count(), 2, "{}", ended.stderr);
+}
+
+/// F-0194: nobody is asked anything for the small agent of a hook. Where the company forbids the mode for
+/// that, it isn't started, and the hook has failed.
+#[tokio::test]
+async fn a_hook_sends_no_agent_in_a_mode_the_company_forbids() {
+    for (on_failure, is_read) in [("allow", true), ("block", false)] {
+        let look = Reply::tool_calls(&[("c1", "Read", json!({"file_path": "notes.txt"}))]);
+        let office = Office::new([look, Reply::text("Done.")]).await;
+        office.stage.write("notes.txt", "apples");
+        office.put("company/managed.json", r#"{"policy": {"deniedModes": ["dont-ask"]}}"#);
+        let hook = json!({"type": "agent", "prompt": "May this be read?", "onFailure": on_failure});
+        let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [hook]}]}});
+        office.put("blinkcode/settings.json", hooks.to_string());
+        let ended = office.run(&["-p", "go", "--model", "a/new"]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let asked = office.stage.asked();
+        assert_eq!(asked.len(), 2, "the agent of the hook asks no model: {}", ended.stderr);
+        let answer = last_text(&asked[1]);
+        assert_eq!(answer.contains("apples"), is_read, "{answer}");
+        // The person reads why, or the model does when the call is refused for it.
+        let why = if is_read { &ended.stderr } else { &answer };
+        assert!(why.contains("refused by your company"), "{why}");
+    }
+}
+
 /// F-0193: which rules of the company count, where they come from, and what they take away.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_rules_of_the_company_are_named() {

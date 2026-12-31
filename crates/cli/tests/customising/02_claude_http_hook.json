@@ -1,0 +1,1 @@
+{"hooks":{"Notification":[{"hooks":[{"type":"http","url":"https://hooks.example.test/event","headers":{"Authorization":"Bearer $TOKEN"},"allowedEnvVars":["TOKEN"]}]}]}}

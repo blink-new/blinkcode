@@ -324,11 +324,12 @@ impl Bash {
         let id = &running.id;
         let alone = alone(&context.confinement);
         let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
-        Ok(output(join(&said, &note), None, running))
+        Ok(output(&said, &note, None, running))
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
         let mut notes = self.moved(running, folder, context);
+        let moved_to = (!notes.is_empty()).then(|| self.shared.folder(context));
         if matches!(running.phase(), Phase::LeftRunning(_))
             && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
@@ -341,7 +342,11 @@ impl Bash {
                 alone(&context.confinement)
             ));
         }
-        finished(running, code, &notes, &context.confinement)
+        let mut output = finished(running, code, &notes, &context.confinement);
+        if let (Some(display), Some(folder)) = (&mut output.display, moved_to) {
+            display["moved_to"] = json!(folder);
+        }
+        output
     }
 
     fn goes_on(
@@ -363,7 +368,7 @@ impl Bash {
              stops it."
         };
         let note = format!("[{why} as {id}. {then}]", id = running.id);
-        output(join(&running.text(), &note), None, running)
+        output(&running.text(), &note, None, running)
     }
 
     /// Follow the shell to where it ended, and say so.
@@ -414,8 +419,8 @@ async fn interrupted(running: &Running) -> ToolError {
 fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement) -> ToolOutput {
     let said = running.text();
     if code == 0 {
-        let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return output(join(said, notes), Some(code), running);
+        let notes = if said.is_empty() && notes.is_empty() { "(no output)" } else { notes };
+        return output(&said, notes, Some(code), running);
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
     if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
@@ -431,23 +436,26 @@ fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement
         ));
     }
     let is_no = code == 1 && says_no_with_one(&running.command);
-    ToolOutput { is_error: !is_no, ..output(join(&said, &notes), Some(code), running) }
+    ToolOutput { is_error: !is_no, ..output(&said, &notes, Some(code), running) }
 }
 
-/// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
-fn output(mut text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+/// `notes` is what we say below what the command printed. `code` is how the command ended by itself,
+/// and absent while it runs or when it was stopped.
+fn output(said: &str, notes: &str, code: Option<i32>, running: &Running) -> ToolOutput {
+    let mut notes = notes.to_owned();
     if !running.lost.is_empty() {
         let names = running.lost.join(", ");
         let note = format!("[not set outside the sandbox, because a file of the project sets it: {names}]");
-        text = join(&text, &note);
+        notes = join(&notes, &note);
     }
     let display = json!({
         "kind": "command",
         "shell_id": running.id,
         "exit_code": code,
         "file": running.file(),
+        "notes": &notes,
     });
-    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
+    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(join(said, &notes)) }
 }
 
 /// A server is of no use to anybody there, and models don't know it.
@@ -670,7 +678,7 @@ impl Tool for BashOutput {
             Phase::Ended(code) if !running.was_stopped() => Some(code),
             _ => None,
         };
-        Ok(output(join(&text, &state), code, &running))
+        Ok(output(&text, &state, code, &running))
     }
 }
 

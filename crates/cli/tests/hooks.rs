@@ -263,7 +263,7 @@ async fn a_hook_hears_of_a_failure() {
     let settings = json!({"hooks": {"StopFailure": saving("StopFailure", "true")}}).to_string();
     let ended = stage.run(&["-p", "go", "--settings", &settings]).await;
     assert_eq!(ended.code, Some(4), "{}", ended.stderr);
-    assert_eq!(seen(&stage, "StopFailure")[0]["error"], "payment");
+    assert_eq!(seen(&stage, "StopFailure")[0]["error"], "billing_error");
 }
 
 /// F-0286: a script written for Claude Code stops a command, and the same hook in two files runs

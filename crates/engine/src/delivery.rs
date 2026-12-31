@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     PermissionCheck, Verdict,
-    host::{AgentHost, PermissionQuestion},
+    host::{AgentHost, Answered, PermissionQuestion},
 };
 
 /// More of a file than this is no help in a question, so its size is said instead.
@@ -22,6 +22,13 @@ impl AgentHost {
     /// the result, so what they would only be asked about in general needs no second yes. One question
     /// for all files that need one, and where nobody can be asked it is a no.
     pub(crate) async fn may_deliver(self: &Arc<Self>, files: &[Delivered]) -> Result<(), Kept> {
+        while !self.is_agreed(files).await? {}
+        Ok(())
+    }
+
+    /// False when a new rule or mode ended the question, which is nobody's yes: then the files have to be
+    /// looked at anew.
+    async fn is_agreed(self: &Arc<Self>, files: &[Delivered]) -> Result<bool, Kept> {
         let (mut closed, mut asked) = (Vec::new(), Vec::new());
         let mut destructive = false;
         for file in files {
@@ -38,7 +45,7 @@ impl AgentHost {
             return Err(kept("Your rules close files that the result changes.", &closed));
         }
         if asked.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         if self.mode() == PermissionMode::DontAsk || !self.shared.is_attended() {
             return Err(kept(
@@ -55,12 +62,17 @@ impl AgentHost {
             reason: format!("The result of the swarm changes this. {}", reasons(&asked)),
             suggested_rule: None,
             destructive,
+            of_hook: false,
         };
         // It has no turn that could be interrupted. A no ends it.
-        let answered = self.shared.ask_permission(self, question, &CancellationToken::new()).await;
-        match answered.map(|answered| answered.decision) {
-            Some(Decision::Allow | Decision::AllowAlways { .. }) => Ok(()),
-            Some(Decision::Deny { .. }) | None => Err(kept("You said no to these files.", &asked[..])),
+        match self.shared.ask_permission(self, question, &CancellationToken::new()).await {
+            Some(Answered::Settled { .. }) => Ok(false),
+            Some(Answered::Person { decision: Decision::Allow | Decision::AllowAlways { .. }, .. }) => {
+                Ok(true)
+            }
+            Some(Answered::Person { decision: Decision::Deny { .. }, .. }) | None => {
+                Err(kept("You said no to these files.", &asked[..]))
+            }
         }
     }
 

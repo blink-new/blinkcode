@@ -790,6 +790,7 @@ impl Stage {
                 opening: self.opening.clone(),
                 opening_rest: None,
                 second_look: None,
+                setup: None,
                 limits: self.limits,
                 max_time: self.max_time,
                 compaction: self.compaction.clone(),
@@ -955,6 +956,10 @@ impl Servers for FakeServers {
 
     fn for_agent(&self, _: u64) -> Arc<dyn ToolSource> {
         Arc::new(FakeSource::default())
+    }
+
+    async fn tool(&self, _: &str, _: &str) -> Result<Arc<dyn Tool>, String> {
+        Ok(Arc::new(FakeTool::new("mcp__git__log", |_, _| Ok(ToolOutput::text("{}")))))
     }
 
     async fn end(&self) {

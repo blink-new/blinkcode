@@ -530,6 +530,10 @@
                     "type": "string",
                     "description": "The model for a prompt or agent hook. In a project's file it counts once you trust it."
                   },
+                  "continueOnBlock": {
+                    "type": "boolean",
+                    "description": "After a no from a prompt hook the work goes on, and the model hears why. Otherwise the turn ends there. In a project's file it counts once you trust it."
+                  },
                   "server": {
                     "type": "string",
                     "description": "The MCP server of an mcp_tool hook. In a project's file it counts once you trust it."

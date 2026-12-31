@@ -19,7 +19,7 @@ use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
-use super::{Draft, Failure, Ground, Notes, draft::measures, facts::Beginning, usage};
+use super::{Draft, Failure, Ground, Notes, draft::measures, facts::Beginning, other_provider, usage};
 
 /// More agents at once than this need a yes, when the settings say nothing.
 const MANY_AGENTS: usize = 8;
@@ -31,11 +31,17 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
-    let mut hooks =
-        hooks(config, found, &ground.cwd, net, ground.cli.bare, &draft.tools.variables.own, notes);
+    let with = With {
+        folder: &ground.cwd,
+        bare: ground.cli.bare,
+        provider: &ground.provider.name,
+        own: &draft.tools.variables.own,
+    };
+    let mut hooks = hooks(config, found, net, &with, notes);
     hooks.transcript = Some(ground.saved.writer.path());
     hooks.scratch.clone_from(&ground.outputs);
     draft.options.hooks = hooks;
+    draft.options.setup = ground.cli.setup();
 
     let mut agents = agents(config, found, ground.cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(Beginning::of(ground).opening.text());
@@ -52,7 +58,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
 type Variables = Vec<(String, String)>;
 
 /// The moments hooks can run at in this version.
-const EVENTS: [&str; 16] = [
+const EVENTS: [&str; 27] = [
     "SessionStart",
     "SessionEnd",
     "UserPromptSubmit",
@@ -69,22 +75,51 @@ const EVENTS: [&str; 16] = [
     "SubagentStop",
     "PreCompact",
     "PostCompact",
+    "Interrupt",
+    "UserPromptExpansion",
+    "PreModelSwitch",
+    "PostModelSwitch",
+    "TaskCreated",
+    "TaskCompleted",
+    "InstructionsLoaded",
+    "ConfigChange",
+    "CwdChanged",
+    "FileChanged",
+    "Setup",
 ];
 
+/// The moments at which the answer of a model changes something. At any other it would only cost.
+const JUDGED: [&str; 13] = [
+    "UserPromptSubmit",
+    "UserPromptExpansion",
+    "PreToolUse",
+    "PermissionRequest",
+    "PermissionDenied",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PostToolBatch",
+    "Stop",
+    "SubagentStop",
+    "TaskCreated",
+    "TaskCompleted",
+    "TeammateIdle",
+];
+
+/// What the hooks of a session have in common.
+pub struct With<'a> {
+    pub folder: &'a Path,
+    /// Only those of the company run.
+    pub bare: bool,
+    /// The provider that answers this session.
+    pub provider: &'a str,
+    /// The variables of the person and the company. A hook runs outside the sandbox, so what a file
+    /// of the project sets reaches none, not even the project's own.
+    pub own: &'a Variables,
+}
+
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
-/// With `bare` only those of the company run.
-///
-/// `own` are the variables of the person and the company. A hook runs outside the sandbox, so what
-/// a file of the project sets reaches none, not even the project's own.
-pub fn hooks(
-    config: &Config,
-    extensions: &Extensions,
-    folder: &Path,
-    net: Net,
-    bare: bool,
-    own: &Variables,
-    notes: &Notes,
-) -> Hooks {
+pub fn hooks(config: &Config, extensions: &Extensions, net: Net, with: &With<'_>, notes: &Notes) -> Hooks {
+    let With { folder, bare, provider, own } = *with;
     let everything = environment();
     let mut env = without_keys(config, &everything);
     env.retain(|(name, _)| value_of(own, name).is_none());
@@ -96,6 +131,17 @@ pub fn hooks(
     }
     let mut list = Vec::new();
     let (current, folder) = (Arc::new(config.clone()), folder.to_owned());
+    let small = config.settings().small_model.as_deref();
+    let of_session = |name: String| match name.split_once(':') {
+        Some((own, model)) if own == provider => Some(model.to_owned()),
+        Some((other, _)) if other_provider(config, other).is_some() => {
+            notes.add(format!(
+                "Hooks that ask {name} ask the model of the session, which is at another provider."
+            ));
+            None
+        }
+        _ => Some(name),
+    };
     for found in config.hooks(extensions) {
         if bare && found.origin.level != Level::Company {
             continue;
@@ -105,13 +151,16 @@ pub fn hooks(
             continue;
         }
         let mut own = Variables::new();
+        let named = |name: &str, folder: &Path| {
+            ["CLAUDE", "BLINKCODE"].map(|prefix| (format!("{prefix}_{name}"), folder.display().to_string()))
+        };
         if let Some((id, folder)) = &found.plugin {
-            own.push(("CLAUDE_PLUGIN_ROOT".into(), folder.display().to_string()));
-            let data = extensions.plugins().iter().find(|plugin| plugin.id == *id).map(|plugin| &plugin.data);
-            own.extend(data.map(|data| ("CLAUDE_PLUGIN_DATA".into(), data.display().to_string())));
+            own.extend(named("PLUGIN_ROOT", folder));
+            let plugin = extensions.plugins().iter().find(|plugin| plugin.id == *id);
+            own.extend(plugin.into_iter().flat_map(|plugin| named("PLUGIN_DATA", &plugin.data)));
         }
-        let places: Variables =
-            own.iter().cloned().chain([("CLAUDE_PROJECT_DIR".into(), project.clone())]).collect();
+        let mut places = own.clone();
+        places.extend(named("PROJECT_DIR", &config.project().root));
         let handler = found.handler();
         let action = match handler.kind {
             HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
@@ -121,7 +170,8 @@ pub fn hooks(
                 places,
                 folder: folder.clone(),
             }))),
-            _ => action(&handler, &everything),
+            _ => action(&found.event, &handler, &everything, small)
+                .map(|action| at_provider(action, &of_session)),
         };
         match action {
             Ok(action) => {
@@ -203,8 +253,39 @@ impl HookCommand for Checked {
     }
 }
 
-fn action(from: &HookHandler, environment: &Variables) -> Result<HookAction, String> {
+fn action(
+    event: &str,
+    from: &HookHandler,
+    environment: &Variables,
+    small: Option<&str>,
+) -> Result<HookAction, String> {
+    let asks = || {
+        let prompt = from.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
+        Ok::<_, String>((prompt.ok_or("it has no prompt.")?, judge_model(from.model.as_deref(), small)))
+    };
     match from.kind {
+        // An agent can't answer in time for a person who waits at a question.
+        HookKind::Prompt | HookKind::Agent
+            if !JUDGED.contains(&event) || from.kind == HookKind::Agent && event == "PermissionRequest" =>
+        {
+            Err("the answer of a model changes nothing at this moment. Use a command.".into())
+        }
+        HookKind::Prompt => {
+            let (prompt, model) = asks()?;
+            Ok(HookAction::Question { prompt, model, goes_on: from.continue_on_block })
+        }
+        HookKind::Agent => {
+            let (prompt, model) = asks()?;
+            Ok(HookAction::Judge { prompt, model })
+        }
+        HookKind::McpTool => {
+            let named = |name: &Option<String>| name.clone().filter(|name| !name.trim().is_empty());
+            Ok(HookAction::Tool {
+                server: named(&from.server).ok_or("it names no server.")?,
+                tool: named(&from.tool).ok_or("it names no tool.")?,
+                input: from.input.clone().unwrap_or_default(),
+            })
+        }
         HookKind::Http => {
             let url = from.url.clone().ok_or("it has no url.")?;
             let named = |name: &String| Some((name.clone(), value_of(environment, name)?.to_owned()));
@@ -213,9 +294,27 @@ fn action(from: &HookHandler, environment: &Variables) -> Result<HookAction, Str
             Ok(HookAction::Http { url, headers: headers.collect() })
         }
         HookKind::Command => Err("it has no command.".into()),
-        HookKind::Prompt => Err("hooks of the type prompt are not part of this version yet.".into()),
-        HookKind::Agent => Err("hooks of the type agent are not part of this version yet.".into()),
-        HookKind::McpTool => Err("hooks of the type mcp_tool are not part of this version yet.".into()),
+    }
+}
+
+/// The model by the name it has at the provider of the session.
+fn at_provider(action: HookAction, name: &dyn Fn(String) -> Option<String>) -> HookAction {
+    match action {
+        HookAction::Question { prompt, model, goes_on } => {
+            HookAction::Question { prompt, model: model.and_then(name), goes_on }
+        }
+        HookAction::Judge { prompt, model } => HookAction::Judge { prompt, model: model.and_then(name) },
+        other => other,
+    }
+}
+
+/// The model of a hook that asks one. Without a name it is the person's small model, and so it is
+/// for `haiku`, the small one of Claude Code. The other short names of Claude Code mean a model
+/// that does the work, as they do for agents.
+fn judge_model(named: Option<&str>, small: Option<&str>) -> Option<String> {
+    match named.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) if !name.eq_ignore_ascii_case("haiku") => own_model(name.to_owned()),
+        _ => small.map(str::to_owned),
     }
 }
 
@@ -458,6 +557,7 @@ fn read_agents(given: &str) -> Result<Vec<AgentDefinition>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     /// CC-609, CC-611
     #[test]
@@ -470,7 +570,8 @@ mod tests {
             allowed_env_vars: vec!["TOKEN".into()],
             ..HookHandler::default()
         };
-        let HookAction::Http { url, headers } = action(&from, &environment).unwrap() else { panic!() };
+        let action = action("PreToolUse", &from, &environment, None).unwrap();
+        let HookAction::Http { url, headers } = action else { panic!() };
         assert_eq!(url, "https://example.com/$TOKEN", "an address never carries one");
         assert_eq!(headers, [("authorization".to_owned(), "Bearer abc costs $".to_owned())]);
     }
@@ -479,6 +580,34 @@ mod tests {
     fn names_that_mean_nothing_stay_as_they_are() {
         let places = vec![("CLAUDE_PLUGIN_ROOT".to_owned(), "/p q".to_owned())];
         assert_eq!(fill("${CLAUDE_PLUGIN_ROOT}/run $HOME $", &places), "/p q/run $HOME $");
+    }
+
+    /// CC-615, CC-616, CC-617
+    #[test]
+    fn a_hook_that_asks_is_read_or_named() {
+        let read = |event: &str, from: Value| {
+            let from: HookHandler = serde_json::from_value(from).unwrap();
+            action(event, &from, &Variables::new(), Some("small/one"))
+        };
+        let model = |named: Value| {
+            let hook = json!({"type": "prompt", "prompt": "Fine?", "model": named});
+            match read("Stop", hook).unwrap() {
+                HookAction::Question { model, goes_on: false, .. } => model,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(model(json!("haiku")).as_deref(), Some("small/one"));
+        assert_eq!(model(json!("")).as_deref(), Some("small/one"));
+        assert_eq!(model(json!("opus")), None, "the one that does the work");
+        assert_eq!(model(json!("deepseek/x")).as_deref(), Some("deepseek/x"));
+        for (event, hook) in [
+            ("Notification", json!({"type": "prompt", "prompt": "Fine?"})),
+            ("PermissionRequest", json!({"type": "agent", "prompt": "Fine?"})),
+            ("Stop", json!({"type": "agent"})),
+            ("Stop", json!({"type": "mcp_tool", "server": "audit"})),
+        ] {
+            assert!(read(event, hook).is_err(), "{event}");
+        }
     }
 
     /// A key is found under any spelling on Windows, so it has to be left out under any too. Elsewhere two

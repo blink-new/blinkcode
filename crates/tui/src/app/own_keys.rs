@@ -120,7 +120,7 @@ impl App {
     pub(super) fn stop_own(&mut self) {
         if let Some(own) = self.own.iter_mut().rev().find(|own| !own.is_stopping) {
             own.is_stopping = true;
-            self.commands.push(Command::Stop { id: own.id.clone() });
+            self.commands.push(Command::Stop { id: own.id.clone(), agent_id: None });
         }
     }
 
@@ -131,7 +131,7 @@ impl App {
         let found = own.or_else(|| self.transcript_of(None).can_go_on().filter(|(_, runs)| *runs || works));
         let Some((id, has_started)) = found else { return false };
         if has_started {
-            self.commands.push(Command::ToBackground { id });
+            self.commands.push(Command::ToBackground { id, agent_id: None });
         } else {
             self.say("It goes to the background as soon as it has started");
             self.goes_behind = Some(id);
@@ -142,7 +142,7 @@ impl App {
     /// Somebody may have wanted it out of the way before it began.
     pub(super) fn has_started(&mut self, id: &str) {
         if let Some(id) = self.goes_behind.take_if(|wanted| wanted == id) {
-            self.commands.push(Command::ToBackground { id });
+            self.commands.push(Command::ToBackground { id, agent_id: None });
         }
     }
 

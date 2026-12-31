@@ -70,7 +70,7 @@ async fn an_agent_sets_the_pace_of_its_own_loop() {
     assert!(last_text(&stage.asked()[0]).contains("NEXT: 20m"), "the agent is told how");
 }
 
-/// F-0271: a single one comes once and is gone; after a resume the others are still there.
+/// F-0271, AGENT-236: a single one comes once and is gone; after a resume the others are still there.
 #[tokio::test]
 async fn a_planned_prompt_comes_once_and_a_daily_one_stays() {
     let stage = Stage::new([Reply::text("Called.")]).await;

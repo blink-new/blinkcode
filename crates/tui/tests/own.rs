@@ -194,12 +194,16 @@ fn esc_stops_what_the_screen_says() {
     assert!(person.screen().contains("Running sleep 10"));
     person.app.take_commands();
     person.press(Code::Escape);
-    assert!(matches!(&person.app.take_commands()[..], [Command::Stop { id }] if id == "own2"));
+    assert!(
+        matches!(&person.app.take_commands()[..], [Command::Stop { id, agent_id: None }] if id == "own2")
+    );
     assert!(person.screen().contains("Stopping sleep 10"));
     ends(&mut person, "own2", "stopped", None, "");
     assert!(person.screen().contains("Running sleep 9"));
     person.press(ctrl('c'));
-    assert!(matches!(&person.app.take_commands()[..], [Command::Stop { id }] if id == "own1"));
+    assert!(
+        matches!(&person.app.take_commands()[..], [Command::Stop { id, agent_id: None }] if id == "own1")
+    );
     ends(&mut person, "own1", "stopped", None, "");
     person.press(Code::Escape);
     assert!(matches!(&person.app.take_commands()[..], [Command::Interrupt]));
@@ -232,10 +236,14 @@ fn ctrl_b_leaves_the_newest_thing_to_itself_and_is_a_cursor_key_otherwise() {
     );
     person.app.take_commands();
     person.press(ctrl('b'));
-    assert!(matches!(&person.app.take_commands()[..], [Command::ToBackground { id }] if id == "c1"));
+    assert!(
+        matches!(&person.app.take_commands()[..], [Command::ToBackground { id, agent_id: None }] if id == "c1")
+    );
     runs(&mut person, "own1", "sleep 9");
     person.press(ctrl('b'));
-    assert!(matches!(&person.app.take_commands()[..], [Command::ToBackground { id }] if id == "own1"));
+    assert!(
+        matches!(&person.app.take_commands()[..], [Command::ToBackground { id, agent_id: None }] if id == "own1")
+    );
     ends(&mut person, "own1", "in_background", None, "It goes on.");
     assert!(person.screen().contains("in the background"));
 }
@@ -253,7 +261,9 @@ fn ctrl_b_before_a_command_has_started_is_not_lost() {
     assert!(person.screen().contains("as soon as it has started"), "{}", person.screen());
     let access = json!({"kind": "execute", "command": "sleep 5", "cwd": "/"});
     person.sees(None, json!({"type": "tool_started", "title": "sleep 5", "access": access, "call": call}));
-    assert!(matches!(&person.app.take_commands()[..], [Command::ToBackground { id }] if id == "c1"));
+    assert!(
+        matches!(&person.app.take_commands()[..], [Command::ToBackground { id, agent_id: None }] if id == "c1")
+    );
 }
 
 /// Tab asks for files, shows what was run before first, and never runs anything.

@@ -362,12 +362,12 @@ impl History {
 
     /// What takes the most room, for the person.
     pub fn largest(&self) -> Option<String> {
-        let entry = self.entries.iter().max_by_key(|entry| entry.tokens)?;
+        let (at, entry) = self.entries.iter().enumerate().max_by_key(|(_, entry)| entry.tokens)?;
         let size = self.scaled(entry.tokens);
         let what = match entry.message.role {
             Role::User | Role::System => "a message of yours".to_owned(),
             Role::Assistant => "an answer of the model".to_owned(),
-            Role::Tool => match self.call_behind(&entry.message) {
+            Role::Tool => match self.call_behind(at) {
                 Some(call) => {
                     let arguments: String = call.arguments.chars().take(120).collect();
                     format!("the result of {} {arguments}", call.name)
@@ -378,9 +378,10 @@ impl History {
         Some(format!("{what}, about {size} tokens"))
     }
 
-    /// The call whose result is the longest one in a message.
-    fn call_behind(&self, results: &Message) -> Option<ToolCall> {
-        let longest = results
+    /// The call whose result is the longest one in the message at this place.
+    fn call_behind(&self, at: usize) -> Option<&ToolCall> {
+        let longest = self.entries[at]
+            .message
             .parts
             .iter()
             .filter_map(|part| match part {
@@ -394,11 +395,9 @@ impl History {
                     .map(|c| if let ToolContent::Text { text } = c { text.len() } else { 0 })
                     .sum::<usize>()
             })?;
-        self.entries
-            .iter()
-            .flat_map(|e| e.message.tool_calls())
-            .find(|call| call.id == longest.call_id)
-            .cloned()
+        // The calls stand in the message before. An id is unique only within one answer.
+        let calls = &self.entries.get(at.checked_sub(1)?)?.message;
+        calls.tool_calls().find(|call| call.id == longest.call_id)
     }
 
     /// The messages for a request, shared with this history.
@@ -456,5 +455,19 @@ mod tests {
         assert_eq!(history.context_tokens(500), 100_050);
         history.push(Message::user("more"), None);
         assert!(history.context_tokens(500) > 100_050);
+    }
+
+    #[test]
+    fn the_largest_result_belongs_to_the_call_right_before_it() {
+        let mut history = History::default();
+        for (command, room) in [("ls", 10), ("cat big", 10_000)] {
+            let arguments = format!("{{\"command\":\"{command}\"}}");
+            // Some models count their calls from the start again.
+            let call = ToolCall { id: "0".into(), name: "Bash".into(), arguments };
+            history.push(Message { role: Role::Assistant, parts: vec![Part::ToolCall(call)] }, None);
+            let result = blinkcode_protocol::ToolResult::ok("0", "x".repeat(room));
+            history.push(Message { role: Role::Tool, parts: vec![Part::ToolResult(result)] }, None);
+        }
+        assert!(history.largest().is_some_and(|what| what.contains("cat big")));
     }
 }

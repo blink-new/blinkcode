@@ -1,0 +1,5 @@
+---
+description: Run the audit checks.
+argument-hint: [target]
+---
+Run checks for $ARGUMENTS and report the result.

@@ -30,6 +30,7 @@ use crate::{
 pub mod args;
 mod context;
 mod lines;
+mod prepare_only;
 mod receipt;
 mod schema;
 pub mod stdin;
@@ -71,6 +72,10 @@ fn start(args: RunArgs, is_review: bool) -> Exit {
         Err(error) => return fail(format, Exit::Failed, &format!("Could not start: {error}")),
     };
     let exit = runtime.block_on(async {
+        if args.init_only {
+            let done = prepare_only::run(&args).await;
+            return done.unwrap_or_else(|Failure { exit, message }| fail(format, exit, &message));
+        }
         match prepare(args, is_review).await {
             Ok((session, input, options)) => run(session, input, options).await,
             Err(Failure { exit, message }) => fail(format, exit, &message),

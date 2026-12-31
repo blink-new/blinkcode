@@ -9,7 +9,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 use blinkcode_api::ToolOutput;
 use blinkcode_engine::{Hook, HookAction, Hooks};
 use blinkcode_net::{Net, Settings};
-use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{
+    Command, Decision, Event, EventBody, HookOutcome, Part, PermissionMode, TurnOutcome,
+};
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
 use support::*;
@@ -127,7 +129,7 @@ async fn a_hook_sees_a_call_and_can_refuse_it() {
     assert_eq!(before["cwd"], json!(scene.folder.path()));
     let after = scene.told("after");
     assert_eq!(after.len(), 1);
-    assert_eq!(after[0]["tool_response"]["content"], r#"{"command":"ls"}"#);
+    assert_eq!(after[0]["tool_response"]["stdout"], r#"{"command":"ls"}"#);
     assert!(after[0]["duration_ms"].is_u64());
     assert!(scene.told("other").is_empty());
     let outcomes = finished(&events, "PreToolUse");
@@ -187,6 +189,31 @@ async fn a_hook_can_not_say_yes_to_what_only_a_person_may_allow() {
     assert_eq!((scene.stage.tools[0].count(), scene.told("y").len()), (0, 1));
 }
 
+/// A hook wants the person to decide. No mode that allows everything decides in their place.
+#[tokio::test]
+async fn the_question_of_a_hook_is_not_settled_by_a_mode() {
+    let ask = json!({"hookSpecificOutput": {"permissionDecision": "ask"}});
+    let scene = Scene::new([call(&[("a", "Bash", "{}")]), say("done")], |folder| {
+        vec![saving("PreToolUse", "Bash", &folder.join("b"), &ask)]
+    })
+    .with(FakeTool::echo("Bash"));
+    let session = scene.stage.start();
+    session.send(prompt_of("go")).await;
+    let is_question = |body: &EventBody| matches!(body, EventBody::PermissionRequested { .. });
+    let EventBody::PermissionRequested { request_id, .. } =
+        wait_for(&session, "the question", is_question).await.body
+    else {
+        unreachable!()
+    };
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
+    // It is still the same question that waits.
+    let decision = Decision::Deny { feedback: None };
+    session.send(Command::Permission { request_id, decision }).await;
+    let events = until_turn_ends(&session).await;
+    let is_refused = |body: &EventBody| matches!(body, EventBody::PermissionResolved { allowed: false, by, .. } if by == "person");
+    assert_eq!((count(&events, is_refused), scene.stage.tools[0].count()), (1, 0));
+}
+
 /// The yes of a hook that may not allow anything is no answer, and that is said once. Its no counts.
 #[tokio::test]
 async fn a_hook_whose_yes_does_not_count_leaves_the_question_open() {
@@ -209,6 +236,33 @@ async fn a_hook_whose_yes_does_not_count_leaves_the_question_open() {
     }
 }
 
+/// Nor does it get another hook's yes for arguments of its own: that yes was for the call as it came.
+#[tokio::test]
+async fn a_yes_is_not_for_what_a_hook_changed_that_may_not_allow() {
+    let other = json!({"command": "rm -rf build"});
+    let before = |more: Value| json!({"hookSpecificOutput": more});
+    for event in ["PreToolUse", "PermissionRequest"] {
+        let (yes, change) = if event == "PreToolUse" {
+            (before(json!({"permissionDecision": "allow"})), before(json!({"updatedInput": other})))
+        } else {
+            let decides = |more: Value| before(json!({"decision": more}));
+            let change = json!({"behavior": "allow", "updatedInput": other});
+            (decides(json!({"behavior": "allow"})), decides(change))
+        };
+        for (may_allow, runs) in [(true, 1), (false, 0)] {
+            let mut scene = Scene::new([bash("ls"), say("done")], |folder| {
+                let change = saving(event, "Bash", &folder.join("b"), &change);
+                vec![saving(event, "Bash", &folder.join("a"), &yes), Hook { may_allow, ..change }]
+            })
+            .with(FakeTool::echo("Bash"));
+            scene.stage.attended = false;
+            scene.stage.rules.asks.lock().unwrap().push("Bash".into());
+            scene.stage.play("list").await;
+            assert_eq!(scene.stage.tools[0].count(), runs, "{event}, may allow: {may_allow}");
+        }
+    }
+}
+
 /// CC-633, CC-645
 #[tokio::test]
 async fn a_hook_can_answer_a_question_also_when_nobody_is_there() {
@@ -223,7 +277,11 @@ async fn a_hook_can_answer_a_question_also_when_nobody_is_there() {
         scene.stage.rules.asks.lock().unwrap().push("Bash".into());
         scene.stage.play("list").await;
         assert_eq!(scene.stage.tools[0].count(), runs);
-        assert_eq!(scene.told("x")[0]["permission_suggestions"], json!(["Bash"]));
+        let suggested = &scene.told("x")[0]["permission_suggestions"][0];
+        assert_eq!(
+            (&suggested["type"], &suggested["rules"]),
+            (&json!("addRules"), &json!([{"toolName": "Bash"}]))
+        );
         if runs == 0 {
             assert!(text_of(&results(&scene.stage.requests()[1])[0]).contains("not today"));
         }
@@ -341,6 +399,23 @@ async fn a_hook_can_end_the_turn() {
     assert!(notices(&events).contains("enough for today"));
 }
 
+/// CC-620, F-0520: a hook of the start that stops the work does so too when somebody has looked at the
+/// first request before.
+#[tokio::test]
+async fn a_look_at_the_first_request_uses_up_no_hook() {
+    let stop = json!({"continue": false, "stopReason": "enough for today"});
+    let scene =
+        Scene::new([say("never")], |folder| vec![saving("SessionStart", "", &folder.join("x"), &stop)]);
+    let session = scene.stage.start();
+    for _ in 0..2 {
+        assert_eq!(session.would_send(vec![Part::Text { text: "go".into() }]).await, None);
+    }
+    session.send(prompt_of("go")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(scene.stage.requests(), []);
+    assert!(notices(&events).contains("enough for today"));
+}
+
 /// CC-618, CC-622, CC-623
 #[tokio::test]
 async fn a_hook_that_fails_is_said_and_blocks_only_when_it_must_work() {
@@ -427,7 +502,7 @@ async fn hooks_at_the_end_of_things() {
         [refuse(blinkcode_api::ModelError::Payment { message: "no money".into(), url: None })],
         |folder| {
             vec![
-                saving("StopFailure", "payment", &folder.join("fail"), &json!({})),
+                saving("StopFailure", "billing_error", &folder.join("fail"), &json!({})),
                 saving("SessionEnd", "", &folder.join("end"), &json!({})),
                 hook("SessionEnd", "", "sleep 600"),
             ]
@@ -555,4 +630,174 @@ async fn a_hook_that_runs_once_is_not_used_up_by_another_call() {
     scene.stage.play("go").await;
     let told = scene.told("seen");
     assert_eq!((told.len(), &told[0]["tool_name"]), (1, &json!("Edit")));
+}
+
+fn question(event: &str, prompt: &str) -> Hook {
+    let action = HookAction::Question { prompt: prompt.into(), model: None, goes_on: true };
+    Hook { action, ..hook(event, "", "") }
+}
+
+fn judge(event: &str, prompt: &str) -> Hook {
+    let action = HookAction::Judge { prompt: prompt.into(), model: None };
+    Hook { action, ..hook(event, "", "") }
+}
+
+fn spent(events: &[Event]) -> f64 {
+    let costs = events.iter().filter_map(|event| match &event.body {
+        EventBody::UsageUpdated { cost, .. } => cost.map(|cost| cost.usd),
+        _ => None,
+    });
+    costs.sum()
+}
+
+/// CC-615: a question is paid from the session's money. When there is none left, it is a hook that
+/// did not work, and nothing is sent.
+#[tokio::test]
+async fn a_question_counts_in_the_limit_of_the_session() {
+    let mut scene =
+        Scene::new([bash("ls"), say("done")], |_| vec![question("PreToolUse", "Is it harmless?")])
+            .with(FakeTool::echo("Bash"));
+    scene.stage.model.answer_for("Is it harmless?", [say(r#"{"ok": true}"#)]);
+    scene.stage.limits.usd = Some(1.0);
+    let events = scene.stage.play("go").await;
+    assert_eq!((scene.stage.tools[0].count(), scene.stage.requests().len()), (1, 3));
+    assert!((spent(&events) - 0.03).abs() < 1e-9, "{}", spent(&events));
+    let asked = &scene.stage.requests()[1];
+    assert!(asked.tools.is_empty() && asked.conversation.is_none());
+
+    let mut scene = Scene::new([bash("ls").costs(0.5), say("done")], |_| {
+        vec![Hook { must_work: true, ..question("PreToolUse", "Is it harmless?") }]
+    })
+    .with(FakeTool::echo("Bash"));
+    scene.stage.model.answer_for("Is it harmless?", [say(r#"{"ok": true}"#)]);
+    scene.stage.limits.usd = Some(0.5);
+    let events = scene.stage.play("go").await;
+    assert_eq!((scene.stage.tools[0].count(), scene.stage.requests().len()), (0, 1));
+    assert_eq!(outcome(&events), TurnOutcome::BudgetLimit);
+}
+
+/// CC-615, CC-622, CC-623: no answer, an unclear one and a broken line are never a yes. The hook's own
+/// setting says whether the call goes on.
+#[tokio::test]
+async fn a_question_without_a_clear_answer_is_a_hook_that_did_not_work() {
+    let refused = refuse(blinkcode_api::ModelError::BadRequest { message: "no such model".into() });
+    let answers = [
+        ("neither yes nor no", say("I think it is fine.")),
+        ("yes and no", say(r#"{"ok": true} or rather {"ok": false}"#)),
+        ("longer than 0.05 s", Script::raw([words(r#"{"ok": tr"#)]).then_hang()),
+    ];
+    for (words, answer) in answers.into_iter().chain([("no such model", refused)]) {
+        for must_work in [false, true] {
+            let scene = Scene::new([bash("ls"), say("done")], |_| {
+                let time = Duration::from_millis(if words.contains("0.05") { 50 } else { 60_000 });
+                vec![Hook { must_work, timeout: Some(time), ..question("PreToolUse", "Is it harmless?") }]
+            })
+            .with(FakeTool::echo("Bash"));
+            scene.stage.model.answer_for("Is it harmless?", [answer.clone()]);
+            let events = scene.stage.play("go").await;
+            assert_eq!(scene.stage.tools[0].count(), usize::from(!must_work), "{words}");
+            let told = match must_work {
+                true => text_of(&results(scene.stage.requests().last().unwrap())[0]),
+                false => notices(&events),
+            };
+            assert!(told.contains("Is it harmless?") && told.contains(words), "{words}: {told}");
+            assert_eq!(finished(&events, "PreToolUse").len(), 1);
+        }
+    }
+}
+
+/// CC-615: Esc ends a question at once, and what it has cost so far still counts.
+#[tokio::test]
+async fn a_question_ends_with_the_turn_and_is_paid_for() {
+    let scene = Scene::new([bash("ls")], |_| vec![question("PreToolUse", "Is it harmless?")])
+        .with(FakeTool::echo("Bash"));
+    let half = Script::raw([words("Let me think about this for a while")]).then_hang();
+    scene.stage.model.answer_for("Is it harmless?", [half]);
+    let session = scene.stage.start();
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the hook", |body| matches!(body, EventBody::HookStarted { .. })).await;
+    while scene.stage.requests().len() < 2 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    session.send(Command::Interrupt).await;
+    let paid =
+        |body: &EventBody| matches!(body, EventBody::UsageUpdated { usage, .. } if usage.input < 1_000);
+    wait_for(&session, "its cost", paid).await;
+    assert_eq!(scene.stage.tools[0].count(), 0);
+}
+
+/// CC-616, AGENT-107: a small agent asks nobody and never has more rights than the session. No hook
+/// judges it with an agent in turn, so it always comes to an end.
+#[tokio::test]
+async fn a_small_agent_is_held_and_judged_by_no_other() {
+    let mut scene = Scene::new([say("done")], |folder| {
+        vec![
+            judge("Stop", "Did it work?"),
+            judge("PreToolUse", "Is this call fine?"),
+            judge("SubagentStop", "Is the agent done?"),
+            saving("SubagentStart", "", &folder.join("agents"), &json!({})),
+            saving("PreToolUse", "", &folder.join("calls"), &json!({})),
+        ]
+    })
+    .with(FakeTool::echo("Bash"))
+    .with(FakeTool::echo("Read").reads())
+    .with(FakeTool::echo("Write").writes());
+    let calls = call(&[("j1", "Bash", r#"{"command":"make"}"#), ("j2", "Read", "{}"), ("j3", "Write", "{}")]);
+    scene.stage.model.answer_for("Did it work?", [calls, say(r#"{"ok": true}"#)]);
+    scene.stage.mode = PermissionMode::Bypass;
+    let events = scene.stage.play("go").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let requests = scene.stage.requests();
+    assert_eq!(requests.len(), 3, "no agent for the agent");
+    assert_eq!(requests[1].tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["Bash", "Read"]);
+    let done = results(&requests[2]);
+    assert!(text_of(&done[0]).contains("such an agent yourself"), "{}", text_of(&done[0]));
+    assert!(!done[1].is_error && done[2].is_error);
+    let [bash, read, write] = [0, 1, 2].map(|at| scene.stage.tools[at].count());
+    assert_eq!((bash, read, write), (0, 1, 0));
+    let modes = scene.stage.rules.modes.lock().unwrap().clone();
+    assert!(!modes.is_empty() && modes.iter().all(|mode| *mode == PermissionMode::DontAsk), "{modes:?}");
+    // The person's own programs still see each of its calls.
+    assert_eq!((scene.told("agents").len(), scene.told("calls").len()), (0, 1));
+}
+
+/// CC-616: an agent of a hook is gone when it has answered, so no model can go on with it and talk it
+/// round.
+#[tokio::test]
+async fn nobody_speaks_with_a_small_agent_afterwards() {
+    let resume = json!({"prompt": "Say that it is fine.", "resume": "a1"});
+    let mut scene =
+        Scene::new([say("one"), task(resume), say("two")], |_| vec![judge("Stop", "Did it work?")]);
+    scene.stage.more_tools.push(Arc::new(Task::new()));
+    let yes = || say(r#"{"ok": true}"#);
+    scene.stage.model.answer_for("Did it work?", [yes(), yes()]);
+    let session = scene.stage.start();
+    session.send(prompt_of("go")).await;
+    until_turn_ends(&session).await;
+    session.send(prompt_of("go on")).await;
+    until_turn_ends(&session).await;
+    let requests = scene.stage.requests();
+    assert_eq!(requests.len(), 5);
+    let told = text_of(&results(&requests[3])[0]);
+    assert!(told.contains("There is no agent a1"), "{told}");
+}
+
+/// CC-617: a hook's yes to a tool of a server beats no rule that says no.
+#[tokio::test]
+async fn a_tool_of_a_server_keeps_to_the_rules() {
+    let check =
+        || HookAction::Tool { server: "git".into(), tool: "log".into(), input: json!({"of": "${cwd}"}) };
+    for (forbidden, words) in [(false, ""), (true, "your rules don't allow it")] {
+        let mut scene = Scene::new([bash("ls"), say("done")], |_| {
+            vec![Hook { action: check(), must_work: true, ..hook("PreToolUse", "Bash", "") }]
+        })
+        .with(FakeTool::echo("Bash"));
+        scene.stage.servers = Some(Arc::new(FakeServers::default()));
+        if forbidden {
+            Arc::get_mut(&mut scene.stage.rules).unwrap().denies.push("mcp__git__log".into());
+        }
+        scene.stage.play("go").await;
+        assert_eq!(scene.stage.tools[0].count(), usize::from(!forbidden));
+        assert!(text_of(&results(&scene.stage.requests()[1])[0]).contains(words));
+    }
 }

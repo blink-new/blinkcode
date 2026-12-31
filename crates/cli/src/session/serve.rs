@@ -7,7 +7,9 @@ use blinkcode_api::{
     CommandError, CommandRequest, CommandRunner, ModelClient, ModelError, ModelStream, RunningCommand,
 };
 use blinkcode_config::Paths;
-use blinkcode_engine::{Compaction, ModelCatalog, ModelInfo, Parts, Session, SessionOptions, Unrecorded};
+use blinkcode_engine::{
+    Compaction, HookAction, ModelCatalog, ModelInfo, Parts, Session, SessionOptions, Unrecorded,
+};
 use blinkcode_mcp::{Offered, Toolbox};
 use blinkcode_net::Net;
 use blinkcode_protocol::{EventBody, ModelRequest, PermissionMode, ToolCall, ToolResult};
@@ -80,7 +82,8 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     let live = Live::new(config.clone());
     let net = Net::new(blinkcode_net::Settings::from_env());
     let own = extensions::variables(&config, &notes).own;
-    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, &notes);
+    let with = extensions::With { folder: &cwd, bare: false, provider: "", own: &own };
+    let mut hooks = extensions::hooks(&config, &found, net, &with, &notes);
     let (permissions, passes_over) = rules::for_others(&live, found, &outputs, build);
     let mut options = ToolOptions::new(&outputs);
     options.passes_over = passes_over;
@@ -96,6 +99,9 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     for hook in &mut hooks.list {
         // There is no model to wake.
         hook.in_background |= std::mem::take(&mut hook.wakes);
+        // Nor is there one to ask, or a server. A guard that can't be asked lets nothing through.
+        let can_answer = matches!(hook.action, HookAction::Command(_) | HookAction::Http { .. });
+        hook.must_work |= hook.event == "PreToolUse" && !can_answer;
     }
     hooks.scratch.clone_from(&outputs);
     let root = config.project().root.clone();

@@ -218,6 +218,19 @@ impl Talk {
         while self.lines.next_line().await.unwrap().is_some() {}
     }
 
+    /// Reads until each of these came, in any order and from any agent.
+    pub async fn until_all(&mut self, kinds: &[&str]) {
+        let mut missing = kinds.to_vec();
+        let read = async {
+            while !missing.is_empty() {
+                let line = self.lines.next_line().await.unwrap();
+                let event: Value = serde_json::from_str(&line.expect("the program goes on")).unwrap();
+                missing.retain(|kind| event["type"] != *kind);
+            }
+        };
+        tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("{kinds:?} did not all come"));
+    }
+
     /// Reads until one of these events comes, whatever else is said.
     pub async fn either(&mut self, kinds: &[&str]) -> Value {
         let read = async {
@@ -234,11 +247,20 @@ impl Talk {
 
     /// Reads until the main agent has an event of this kind.
     pub async fn until(&mut self, kind: &str) -> Value {
+        // The turns of an agent are its own business.
+        self.until_one(kind, |event| event["agent_id"].is_null() || kind.starts_with("agent_")).await
+    }
+
+    /// The same for an event of anybody.
+    pub async fn until_anybody(&mut self, kind: &str) -> Value {
+        self.until_one(kind, |_| true).await
+    }
+
+    async fn until_one(&mut self, kind: &str, fits: impl Fn(&Value) -> bool) -> Value {
         let read = async {
             while let Some(line) = self.lines.next_line().await.unwrap() {
                 let event: Value = serde_json::from_str(&line).unwrap();
-                // The turns of an agent are its own business.
-                if event["type"] == kind && (event["agent_id"].is_null() || kind.starts_with("agent_")) {
+                if event["type"] == kind && fits(&event) {
                     return event;
                 }
                 assert_ne!(event["type"], "notice", "{event}");

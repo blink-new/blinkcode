@@ -118,6 +118,18 @@ pub struct RunArgs {
     #[arg(long, visible_alias = "safe")]
     pub bare: bool,
 
+    /// Run the hooks that prepare a project (`Setup`) first
+    #[arg(long, conflicts_with = "maintenance")]
+    pub init: bool,
+
+    /// Run the hooks that prepare a project and those of a session's start, and nothing else
+    #[arg(long, conflicts_with_all = ["maintenance", "init"])]
+    pub init_only: bool,
+
+    /// Run the hooks that clean up a project (`Setup`) first
+    #[arg(long)]
+    pub maintenance: bool,
+
     /// More folders to read and change
     #[arg(long, num_args = 1.., value_name = "FOLDER")]
     pub add_dir: Vec<PathBuf>,
@@ -272,6 +284,15 @@ fn duration(text: &str) -> Result<Duration, String> {
 impl RunArgs {
     pub fn mode(&self) -> Option<PermissionMode> {
         if self.dangerously_skip_permissions { Some(PermissionMode::Bypass) } else { self.permission_mode }
+    }
+
+    /// Why the hooks for `Setup` run before those of the start, if they do.
+    pub fn setup(&self) -> Option<&'static str> {
+        match () {
+            () if self.init || self.init_only => Some("init"),
+            () if self.maintenance => Some("maintenance"),
+            () => None,
+        }
     }
 }
 

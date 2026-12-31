@@ -184,6 +184,23 @@ impl Config {
             .then_some(new))
     }
 
+    /// The files whose text is another one than `before`, new and deleted ones too.
+    pub fn changed_files(&self, before: &Self) -> Vec<(Level, PathBuf)> {
+        let differs = |source: &&Source, others: &[Source]| {
+            let is_same = |other: &Source| other.file == source.file && other.text == source.text;
+            source.file.is_absolute() && !others.iter().any(is_same)
+        };
+        let new = self.sources.iter().filter(|source| differs(source, &before.sources));
+        let old = before.sources.iter().filter(|source| differs(source, &self.sources));
+        let mut files: Vec<(Level, PathBuf)> = Vec::new();
+        for source in new.chain(old) {
+            if !files.iter().any(|(_, file)| *file == source.file) {
+                files.push((source.level, source.file.clone()));
+            }
+        }
+        files
+    }
+
     /// The same options in another folder, for `/cd`.
     pub fn move_to(&self, cwd: impl Into<PathBuf>) -> Result<Self, PolicyError> {
         let mut options = self.options.clone();

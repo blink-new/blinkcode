@@ -83,6 +83,7 @@ impl AgentHost {
             tools: Vec::new(),
             heard: None,
             counted: true,
+            never_asks: false,
             stop: lock(&self.turn).clone(),
         });
         let (_, work) = started.map_err(NoReview::Failed)?;

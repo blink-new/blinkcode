@@ -189,6 +189,8 @@ pub(crate) struct Order {
     pub heard: Option<Arc<Notify>>,
     /// Whether it takes one of the places and counts towards the limit of a session.
     pub counted: bool,
+    /// Nobody is asked anything for it. Where nobody may use its mode it isn't started at all.
+    pub never_asks: bool,
     pub stop: CancellationToken,
 }
 
@@ -336,6 +338,15 @@ impl Crew {
     pub fn let_go(&self) {
         self.stop("*");
         lock(&self.members).clear();
+    }
+
+    pub fn host_of(&self, id: &str) -> Option<Arc<AgentHost>> {
+        lock(&self.members).get(id).map(|member| Arc::clone(&member.host))
+    }
+
+    /// Lets go of an agent that is done, when nobody will go on with it.
+    pub fn forget(&self, id: &str) {
+        lock(&self.members).remove(id);
     }
 
     pub fn send_behind(&self, id: &str) -> bool {
@@ -500,6 +511,7 @@ impl AgentHost {
             tools: Vec::new(),
             heard: None,
             counted: true,
+            never_asks: false,
             stop: lock(&self.turn).clone(),
         })
     }
@@ -538,6 +550,7 @@ impl AgentHost {
             tools: Vec::new(),
             heard: None,
             counted: true,
+            never_asks: false,
             stop: CancellationToken::new(),
         };
         if let Some(id) = self.same_task(&order.task()) {
@@ -559,7 +572,19 @@ impl AgentHost {
     ) -> Result<String, String> {
         let crew = &self.shared.crew;
         let task = order.task();
-        let Order { kind, prompt: words, title, model, place, opening, tools, heard, counted, stop } = order;
+        let Order {
+            kind,
+            prompt: words,
+            title,
+            model,
+            place,
+            opening,
+            tools,
+            heard,
+            counted,
+            never_asks,
+            stop,
+        } = order;
         let using = lock(&self.wanted).clone();
         let model = match model {
             Some(name) => self.shared.parts.catalog.find(&name)?,
@@ -588,7 +613,10 @@ impl AgentHost {
             None => (format!("a{}", crew.last.fetch_add(1, Ordering::Relaxed) + 1), None),
         };
         let effort = kind.effort.or(using.effort);
-        let own_mode = kind.permission_mode.map(|mode| self.allowed_mode(mode, &kind.name));
+        let own_mode = match kind.permission_mode {
+            Some(mode) if never_asks => self.shared.parts.permissions.may_use(mode).map(|()| Some(mode))?,
+            mode => mode.map(|mode| self.allowed_mode(mode, &kind.name)),
+        };
         let mut place = place.unwrap_or_else(|| self.place_for(&id));
         if place.cwd == self.shared.cwd {
             // What this one has read, another has not seen.
@@ -598,6 +626,7 @@ impl AgentHost {
         let purses = self.purses_for(&place);
         let host = AgentHost::make(Arc::clone(&self.shared), |host| {
             host.id = Some(id.clone());
+            host.kind = Some(kind.name.clone());
             host.tools =
                 if copy.is_some() { self.tools.copy() } else { self.tools_for(&kind, &model) }.with(tools);
             host.place = place;
@@ -904,7 +933,12 @@ impl AgentHost {
 
     async fn tell_start(self: &Arc<Self>, host: &Arc<Self>, cancel: &CancellationToken) {
         if self.shared.hooks.has("SubagentStart") {
-            let said = host.hooks(Moment::new("SubagentStart", "", json!({})), cancel).await;
+            let said = host
+                .hooks(
+                    Moment::new("SubagentStart", host.kind.as_deref().unwrap_or_default(), json!({})),
+                    cancel,
+                )
+                .await;
             for text in said.context {
                 host.deliver(Input::Aside(format!("From a hook of the person: {text}")));
             }

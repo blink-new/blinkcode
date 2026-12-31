@@ -136,7 +136,7 @@ fn main() -> Exit {
         company_rules::keep_fresh();
     }
     match arguments.command {
-        None if arguments.run.print => headless::main(arguments.run),
+        None if arguments.run.print || arguments.run.init_only => headless::main(arguments.run),
         None => interactive::run(arguments.run, &arguments.screen),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),

@@ -63,7 +63,6 @@ async fn a_plan_is_read_sent_back_and_approved() {
 
 /// A plan that is longer than the window isn't approved by somebody who only presses Enter.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(target_os = "macos", ignore = "an Esc is lost there now and then, and that is being repaired")]
 async fn a_long_plan_needs_to_be_read_and_esc_approves_nothing() {
     let plan: String = (1..=80).map(|n| format!("{n}. Step number {n}.\n")).collect();
     let stage = Stage::new([propose("p1", &plan), Reply::text("What else?")]).await;
@@ -220,4 +219,43 @@ async fn a_plan_in_plain_lines() {
     std::thread::sleep(std::time::Duration::from_millis(1_100));
     line("1");
     terminal.wait_for("Done it.").unwrap();
+}
+
+/// AGENT-248, AGENT-246: the plan and what is done of it outlive a summary and a restart. The yes gives
+/// the mode it names, and no more.
+#[tokio::test]
+async fn a_plan_outlives_a_summary_and_a_restart() {
+    let stage = Stage::new([]).await;
+    let steps: Vec<String> = (1..=12).map(|n| format!("{n}. Do part {n} of the move.")).collect();
+    let part = |n: u32, status: &str| json!({"text": format!("Part {n}"), "status": status});
+    let todos = json!({"todos": [part(1, "completed"), part(2, "in_progress"), part(3, "pending")]});
+    stage.model.push(propose("p", &steps.join("\n")));
+    stage.model.push(Reply::tool_calls(&[("t", "TodoWrite", todos)]));
+    stage.model.push(Reply::text("The first part is done."));
+    // The list has open items, and the model hears of them once.
+    stage.model.push(Reply::text("The rest comes later."));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
+    let args = [&args[..], &["--permission-mode", "plan"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("Move the shop.")).await;
+    let id = talk.until("init").await["session_id"].as_str().unwrap().to_owned();
+    let plan = talk.until("plan_proposed").await;
+    let yes = json!({"type": "answer_plan", "request_id": plan["request_id"], "answer": {"kind": "approve", "mode": "default"}});
+    talk.say(&yes.to_string()).await;
+    assert_eq!(talk.until("permission_mode_changed").await["mode"], "default");
+    talk.until("result").await;
+    talk.finish().await;
+    ended(child).await;
+
+    stage.model.push(Reply::text("The person wants the shop moved. Part 1 is done."));
+    stage.run(&["-p", "/compact", "--resume", &id]).await;
+    stage.model.push(Reply::text("On with part 2."));
+    stage.model.push(Reply::text("The rest waits for you."));
+    let ended = stage.run(&["-p", "Go on.", "--resume", &id]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let last = stage.asked().pop().unwrap()["messages"].to_string();
+    assert!(!last.contains("The first part is done."), "that is in the summary now: {last}");
+    assert!(steps.iter().all(|step| last.contains(step)), "{last}");
+    assert!(last.contains("Part 1") && last.contains("Part 2") && last.contains("Part 3"), "{last}");
 }

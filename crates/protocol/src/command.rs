@@ -106,11 +106,18 @@ pub enum Command {
     /// runs, or an agent.
     Stop {
         id: String,
+        /// Whose call it is, as the events of the call say. Nobody is the main agent: many models
+        /// count these ids from the start in every conversation, so agents have the same ones.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
     },
     /// Let it go on without anybody waiting for it: a command of the person, a command or agent
     /// of a call, or an agent by its own id.
     ToBackground {
         id: String,
+        /// As in [`Command::Stop`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
     },
     /// Message, or stop, one agent of a swarm or a subagent.
     AgentMessage {

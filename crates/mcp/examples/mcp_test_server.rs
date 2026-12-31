@@ -259,6 +259,7 @@ impl Server {
             "broken_text",
             "job",
             "confused",
+            "check",
         ] {
             tools.push(json!({"name": name, "inputSchema": none}));
         }
@@ -283,6 +284,8 @@ impl Server {
             "env" => {
                 said(&std::env::vars().map(|(name, value)| format!("{name}={value}\n")).collect::<String>())
             }
+            // Says what the test wants, for hooks.
+            "check" => said(&std::env::var("ANSWER").unwrap_or_default()),
             "fail" => json!({"content": [{"type": "text", "text": "the disk is full"}], "isError": true}),
             "slow" => {
                 for at in 1..=3 {

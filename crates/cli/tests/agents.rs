@@ -237,6 +237,56 @@ async fn one_agent_is_told_something_and_another_is_stopped() {
     assert_eq!(ended(child).await.code, Some(0));
 }
 
+/// Many models count their calls from the start in every conversation, so agents side by side have the
+/// same ids. A stop ends the command of the agent it names, and the other's goes on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_ends_only_the_command_of_the_agent_it_names() {
+    let stage = Stage::new([]).await;
+    stage.model.push(start(&[task("0", json!({"prompt": "Dig."})), task("1", json!({"prompt": "Plant."}))]));
+    for (prompt, word) in [("Dig.", "dug"), ("Plant.", "planted")] {
+        let waits = format!("echo x > {word}; until [ -e go ]; do sleep 0.05; done; echo {word} at last");
+        stage.model.answer_to(prompt, Reply::tool_calls(&[("0", "Bash", json!({"command": waits}))]));
+    }
+    stage.model.answer_to("dug at last", Reply::text("The hole is there."));
+    stage.model.answer_to("Interrupted by the user", Reply::text("I was stopped."));
+    stage.model.push(Reply::text("Done."));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage
+        .command(&args)
+        .args(["--permission-mode", "bypass"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    let mut ids = BTreeMap::new();
+    for _ in 0..2 {
+        let event = talk.until("agent_started").await;
+        ids.insert(event["task"].as_str().unwrap().to_owned(), event["id"].as_str().unwrap().to_owned());
+    }
+    let both_run = async {
+        while !["dug", "planted"].iter().all(|word| stage.project.path().join(word).exists()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(HANGS, both_run).await.expect("both commands run");
+    talk.say(&json!({"type": "stop", "id": "0", "agent_id": ids["Plant."]}).to_string()).await;
+    // It goes on without its command, while the other one still waits for its own.
+    let first = talk.until("agent_finished").await;
+    assert_eq!(first["id"].as_str(), Some(ids["Plant."].as_str()));
+    stage.write("go", "");
+    talk.until("result").await;
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+    let asked = stage.asked();
+    let last: Vec<String> = asked.iter().map(last_text).collect();
+    let has = |words: &str| last.iter().any(|text| text.contains(words));
+    assert!(has("dug at last") && has("Interrupted by the user") && !has("planted at last"), "{last:?}");
+    let reports = asked.last().unwrap().to_string();
+    assert!(reports.contains("The hole is there.") && reports.contains("I was stopped."), "{reports}");
+}
+
 /// F-0056, F-0216, F-0218: one meter and one limit for all.
 #[tokio::test]
 async fn agents_spend_from_the_same_budget() {

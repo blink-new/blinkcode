@@ -8,11 +8,12 @@ use std::{
 };
 
 use blinkcode_config::{
-    Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Skill, State,
-    render_instructions,
+    Config, Extensions, FillContext, FilledPart, InstructionChange, InstructionFile, InstructionState,
+    Instructions, Level, Skill, State, render_instructions,
 };
-use blinkcode_engine::{HooksNow, SkillText, Surroundings};
+use blinkcode_engine::{HooksNow, News, SkillText, Surroundings};
 use blinkcode_net::Net;
+use serde_json::{Value, json};
 
 use super::{
     Draft, Ground, Live, Notes, changes,
@@ -44,11 +45,15 @@ struct Around {
     found: Arc<Extensions>,
     session_id: String,
     cwd: PathBuf,
+    /// The name of the provider that answers.
+    provider: String,
     /// A session that leaves nothing behind doesn't say which skills it used either.
     remembers: bool,
     beginning: Beginning,
     /// The day the model knows of.
     day: Mutex<String>,
+    /// What hooks may want to hear about, and have not yet.
+    news: Mutex<Vec<News>>,
     /// What each agent was told. The main agent has no name.
     told: Mutex<HashMap<Option<String>, Instructions>>,
 }
@@ -63,11 +68,17 @@ impl Around {
             found: Arc::clone(&ground.found),
             session_id: ground.session_id(),
             cwd: ground.cwd.clone(),
+            provider: ground.provider.name.clone(),
             remembers: !ground.cli.no_session_persistence,
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
+            news: Mutex::new(read(ground.instructions.files(), "session_start", None)),
             told: Mutex::new([(None, ground.instructions.clone())].into()),
         }
+    }
+
+    fn tell(&self, news: Vec<News>) {
+        self.news.lock().unwrap_or_else(PoisonError::into_inner).extend(news);
     }
 
     fn config(&self) -> Arc<Config> {
@@ -94,7 +105,7 @@ impl Around {
         let find = changes::to_review(&self.cwd, asked, self.config().trust().trusted);
         // The engine asks on a thread that may wait.
         let text = tokio::runtime::Handle::current().block_on(find)?;
-        Ok(SkillText { text, fork: Some(Some(REVIEW.into())) })
+        Ok(SkillText { text, fork: Some(Some(REVIEW.into())), source: String::new() })
     }
 
     /// For a name that no skill has, which may be words about the task.
@@ -133,7 +144,52 @@ impl Around {
         if !filled.files.is_empty() {
             text.push_str(&format!("\nIt names these files. Read them first: {}", filled.files.join(", ")));
         }
-        Ok(SkillText { text, fork: skill.fork.then(|| skill.agent.clone()) })
+        let source = source_name(skill.entry.origin.level).to_owned();
+        Ok(SkillText { text, fork: skill.fork.then(|| skill.agent.clone()), source })
+    }
+}
+
+/// For `InstructionsLoaded`: the files among these that count now.
+fn read(files: &[InstructionFile], reason: &str, touched: Option<&PathBuf>) -> Vec<News> {
+    let loaded = files.iter().filter(|file| file.state == InstructionState::Loaded);
+    let news = loaded.map(|file| {
+        let reason = match (&file.imported_by, touched) {
+            (Some(_), _) => "include",
+            (None, Some(_)) if !file.paths.is_empty() => "path_glob_match",
+            (None, Some(_)) => "nested_traversal",
+            (None, None) => reason,
+        };
+        let kind = match file.origin.level {
+            Level::Company => "Managed",
+            Level::Project => "Project",
+            Level::ProjectLocal => "Local",
+            _ => "User",
+        };
+        let mut fields = json!({"file_path": file.origin.file, "memory_type": kind, "load_reason": reason});
+        let more: [(&str, Option<Value>); 3] = [
+            ("parent_file_path", file.imported_by.as_ref().map(|by| json!(by))),
+            ("trigger_file_path", touched.map(|path| json!(path))),
+            ("globs", (reason == "path_glob_match").then(|| json!(file.paths))),
+        ];
+        for (name, value) in more {
+            if let Some(value) = value {
+                fields[name] = value;
+            }
+        }
+        News { event: "InstructionsLoaded", subject: reason.into(), fields }
+    });
+    news.collect()
+}
+
+/// Where a skill or a command comes from, in the words of Claude Code.
+fn source_name(level: Level) -> &'static str {
+    match level {
+        Level::BuiltIn => "builtin",
+        Level::Plugin => "plugin",
+        Level::Project => "projectSettings",
+        Level::ProjectLocal => "localSettings",
+        Level::Company => "policySettings",
+        Level::User | Level::Environment | Level::CommandLine => "userSettings",
     }
 }
 
@@ -166,6 +222,7 @@ impl Surroundings for Around {
             .entry(agent_id.map(str::to_owned))
             .or_insert_with(|| Instructions::load(&self.config(), &*self.refuses));
         let new = own.touch(paths, &*self.refuses);
+        self.tell(read(&new, "nested_traversal", paths.first()));
         Some(render_instructions(&new)).filter(|text| !text.is_empty())
     }
 
@@ -199,6 +256,17 @@ impl Surroundings for Around {
             }
             std::mem::replace(&mut *seen, Arc::clone(&now))
         };
+        let changed = now.changed_files(&before).into_iter().map(|(level, file)| {
+            let source = match level {
+                Level::Company => "policy_settings",
+                Level::Project => "project_settings",
+                Level::ProjectLocal => "local_settings",
+                _ => "user_settings",
+            };
+            let fields = json!({"source": source, "file_path": file});
+            News { event: "ConfigChange", subject: source.into(), fields }
+        });
+        self.tell(changed.collect());
         let notes = Notes::new(true);
         for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
             notes.add(format!(
@@ -208,14 +276,23 @@ impl Surroundings for Around {
         }
         let net = Net::new(blinkcode_net::Settings::from_env());
         // Only the list counts from now on. The variables stay those of the start.
-        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &Vec::new(), &notes);
+        let with =
+            extensions::With { folder: &self.cwd, bare: false, provider: &self.provider, own: &Vec::new() };
+        let hooks = extensions::hooks(&now, &self.found, net, &with, &notes);
         Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
+    }
+
+    fn news(&self) -> Vec<News> {
+        std::mem::take(&mut *self.news.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn opening(&self, window: u64) -> Option<String> {
         let mut text = {
             let told = self.told();
-            self.beginning.text(told.get(&None)?, &self.config(), window).0
+            let own = told.get(&None)?;
+            // It is asked for when a summary takes the place of the conversation.
+            self.tell(read(own.files(), "compact", None));
+            self.beginning.text(own, &self.config(), window).0
         };
         // The engine asks on a thread that may wait.
         let config = self.config();

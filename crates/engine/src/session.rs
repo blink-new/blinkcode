@@ -17,6 +17,7 @@ use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, ModelRequest, Part, PermissionMode,
     Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
 };
+use serde_json::Value;
 use tokio::{
     sync::{Notify, RwLock, mpsc, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
@@ -50,6 +51,8 @@ const ENDING: Duration = Duration::from_secs(3);
 const SHUTDOWN: Duration = Duration::from_secs(5);
 
 pub struct SessionOptions {
+    /// Run the hooks that prepare a project first: `init` or `maintenance`.
+    pub setup: Option<&'static str>,
     pub session_id: String,
     /// One random value for the conversation, also after a resume. It keeps a provider's
     /// cache warm.
@@ -105,6 +108,7 @@ impl SessionOptions {
             effort: None,
             permission_mode: PermissionMode::Default,
             second_look: None,
+            setup: None,
             system_prompt: String::new(),
             opening: None,
             opening_rest: None,
@@ -232,6 +236,9 @@ impl Session {
             hooks,
             evidence: Evidence::default(),
             plan: Mutex::default(),
+            prompt_id: Mutex::default(),
+            schedules: Mutex::default(),
+            folder: Mutex::new(options.cwd.clone()),
             review: options.review,
             crew,
             opening: for_agents,
@@ -282,7 +289,8 @@ impl Session {
         });
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
-        agent.start_hooks = Some(Agent::session_start(&host, source));
+        agent.start_hooks = Some(Agent::session_start(&host, source, options.setup));
+        host.watch_files();
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
         let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
@@ -329,6 +337,7 @@ impl Session {
             goal,
             goal_rests: true,
             beside: JoinSet::new(),
+            switches: JoinSet::new(),
             own: JoinSet::new(),
         };
         desk.tell(Ok(changes));
@@ -355,6 +364,14 @@ impl Session {
         if self.orders.send(Order::TellWhenIdle(tell)).await.is_ok() {
             told.await.ok();
         }
+    }
+
+    /// Returns when the hooks of its start are done, however long they take.
+    pub async fn prepared(&self) {
+        let aside = &self.shared.hooks.aside;
+        aside.close();
+        aside.wait().await;
+        aside.reopen();
     }
 
     /// The next event, or `None` after the session has ended. Can be dropped and called again
@@ -436,6 +453,9 @@ struct Desk {
     goal_rests: bool,
     /// Questions beside the work that are being answered.
     beside: JoinSet<()>,
+    /// Models the person chose, while hooks look at them. No turn starts meanwhile, so that none
+    /// begins with the old one. `Err` is why a model doesn't count.
+    switches: JoinSet<Result<Value, String>>,
     /// Commands the person runs.
     own: JoinSet<()>,
 }
@@ -453,7 +473,8 @@ impl Drop for Running {
 impl Desk {
     async fn run(mut self) {
         loop {
-            if self.running.is_none() && self.beside.is_empty() && (self.held || !self.host.has_work()) {
+            let is_quiet = self.beside.is_empty() && self.switches.is_empty();
+            if self.running.is_none() && is_quiet && (self.held || !self.host.has_work()) {
                 for waiting in self.idle.drain(..) {
                     // Whoever asked may have stopped waiting.
                     waiting.send(()).ok();
@@ -478,6 +499,7 @@ impl Desk {
                 },
                 done = finished(&mut self.running) => self.rest(done),
                 Some(_) = self.beside.join_next() => {}
+                Some(switched) = self.switches.join_next() => self.hear_of_switch(switched),
                 () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
                 Some(_) = self.own.join_next() => {}
                 () = self.host.woken.notified(), if self.running.is_none() => {
@@ -529,15 +551,19 @@ impl Desk {
             Command::RunOwn(command) => {
                 self.own.spawn(Arc::clone(&self.host).run_own(command));
             }
-            Command::Stop { id } => {
-                let found =
-                    shared.switches.stop(&id) || shared.crew.stop(&id) || self.host.kill_background(&id);
+            Command::Stop { id, agent_id } => {
+                let of = agent_id.as_deref();
+                let found = shared.switches.stop(of, &id)
+                    || of.is_none() && (shared.crew.stop(&id) || self.host.kill_background(&id));
                 if !found {
                     self.say(&format!("Nothing with the id {id} runs."));
                 }
             }
-            Command::ToBackground { id } => {
-                if !shared.switches.send_behind(&id) && !shared.crew.send_behind(&id) {
+            Command::ToBackground { id, agent_id } => {
+                let of = agent_id.as_deref();
+                let found =
+                    shared.switches.send_behind(of, &id) || of.is_none() && shared.crew.send_behind(&id);
+                if !found {
                     self.say(&format!("Nothing with the id {id} runs that anybody waits for."));
                 }
             }
@@ -557,12 +583,7 @@ impl Desk {
                 shared.set_mode(mode);
             }
             Command::SetModel { model } => match shared.parts.catalog.find(&model) {
-                Ok(model) => {
-                    lock(&self.host.wanted).model = model;
-                    self.take_over_settings();
-                    // A call that waits to be sent again goes to the new model now.
-                    self.host.shared.try_now();
-                }
+                Ok(model) => self.switch_model(model),
                 Err(reason) => {
                     let text = format!("The model stays as it was. {reason}");
                     self.host.emit(EventBody::Notice { text });
@@ -656,6 +677,42 @@ impl Desk {
         }
     }
 
+    /// Hooks may have something against another model.
+    fn switch_model(&mut self, model: String) {
+        let tokens = self.resting.as_ref().map(Agent::context_tokens);
+        let tokens =
+            tokens.unwrap_or_else(|| lock(&self.host.last_request).as_ref().map_or(0, estimate_request));
+        let fields = self.host.of_switch(&model, "command", tokens);
+        if !self.host.shared.hooks.has("PreModelSwitch") {
+            return self.hear_of_switch(Ok(Ok(fields)));
+        }
+        // The last choice counts.
+        self.switches.abort_all();
+        let host = Arc::clone(&self.host);
+        self.switches.spawn(async move { host.may_switch(&model, tokens).await.map(|()| fields) });
+    }
+
+    fn hear_of_switch(&mut self, switched: Result<Result<Value, String>, tokio::task::JoinError>) {
+        match switched {
+            Ok(Ok(fields)) => {
+                lock(&self.host.wanted).model = fields["to_model"].as_str().unwrap_or_default().to_owned();
+                self.take_over_settings();
+                // A call that waits to be sent again goes to the new model now.
+                self.host.shared.try_now();
+                if self.host.shared.hooks.has("PostModelSwitch") {
+                    let host = Arc::clone(&self.host);
+                    self.beside.spawn(async move { host.switched(fields).await });
+                }
+            }
+            Ok(Err(reason)) => self.say(&format!("A hook did not let the model change: {reason}")),
+            Err(error) if error.is_cancelled() => {}
+            Err(_) => self.say("The model did not change: a hook ended with an error inside Blink Code."),
+        }
+        if self.running.is_none() && !self.held {
+            self.start_if_needed();
+        }
+    }
+
     /// Between turns a change counts at once; in a turn it waits for the next model call.
     fn take_over_settings(&mut self) {
         if let Some(agent) = &mut self.resting {
@@ -674,7 +731,7 @@ impl Desk {
     }
 
     fn start_if_needed(&mut self) {
-        if self.host.has_work() {
+        if self.host.has_work() && self.switches.is_empty() {
             self.start();
         }
     }
@@ -754,7 +811,7 @@ impl Desk {
                     request.messages.push(Arc::new(Message { role: Role::User, parts: parts.into() }));
                     let info = host.shared.parts.catalog.info(&request.model);
                     let size = estimate_request(&request);
-                    ask_beside(&host, &info, request, size).await
+                    ask_beside(&host, &info, request, size, &CancellationToken::new()).await
                 }
                 None => Err("there is no conversation yet".into()),
             };
@@ -882,6 +939,7 @@ impl Desk {
     }
 
     fn tell(&self, changes: Result<Vec<Change>, String>) {
+        *lock(&self.host.shared.schedules) = self.schedules.list();
         let changes = match changes {
             Ok(changes) => changes,
             Err(text) => {

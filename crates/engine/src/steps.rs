@@ -1,7 +1,7 @@
 //! What was done, put down by the program and not by a model: for when a conversation has to
 //! make room and no summary can be had.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{Message, Part, Role, ToolContent, ToolResult};
@@ -50,19 +50,19 @@ pub(crate) fn written_down(messages: &[Arc<Message>], earlier: Option<&str>, roo
 }
 
 fn steps(messages: &[Arc<Message>]) -> Vec<String> {
-    let results: HashMap<&str, &ToolResult> = messages
-        .iter()
-        .flat_map(|message| &message.parts)
-        .filter_map(|part| match part {
-            Part::ToolResult(result) => Some((result.call_id.as_str(), result)),
-            _ => None,
-        })
-        .collect();
     let last = messages
         .iter()
         .rposition(|message| message.role == Role::Assistant && !message.plain_text().trim().is_empty());
     let mut steps = Vec::new();
     for (at, message) in messages.iter().enumerate().filter(|(_, message)| message.role == Role::Assistant) {
+        // An id is unique only within one answer, and the results stand right behind it.
+        let results = messages.get(at + 1).map_or(&[][..], |next| &next.parts);
+        let result_of = |id: &str| {
+            results.iter().find_map(|part| match part {
+                Part::ToolResult(result) if result.call_id == id => Some(result),
+                _ => None,
+            })
+        };
         for part in &message.parts {
             match part {
                 Part::Text { text } if !text.trim().is_empty() => {
@@ -70,7 +70,7 @@ fn steps(messages: &[Arc<Message>]) -> Vec<String> {
                     steps.push(format!("- you said: {}", start_of(text.trim(), most)));
                 }
                 Part::ToolCall(call) => {
-                    let end = results.get(call.id.as_str()).map_or(String::new(), |result| came_of(result));
+                    let end = result_of(&call.id).map(came_of).unwrap_or_default();
                     steps.push(format!("- {}{end}", about(call)));
                 }
                 _ => {}
@@ -116,6 +116,9 @@ mod tests {
         }
         messages.push(call(900, "Bash", "{\"command\":\"cargo test\"}"));
         messages.push(result(ToolResult::error("900", "error[E0308]\nmismatched types")));
+        // The same id once more, for a call that went well.
+        messages.push(call(900, "Bash", "{\"command\":\"cargo fmt\"}"));
+        messages.push(result(ToolResult::ok("900", "")));
         messages.push(Arc::new(Message::assistant("The parser is wrong in line 7.")));
         let text = written_down(&messages, Some("Port 8080 is taken."), 1_000);
         assert!(estimate_tokens(&text) <= 1_100, "{}", estimate_tokens(&text));
@@ -123,6 +126,7 @@ mod tests {
             "Port 8080 is taken.",
             "- Read src/199.rs\n",
             "- Bash cargo test (failed: error[E0308] mismatched types)",
+            "- Bash cargo fmt\n",
             "- you said: The parser is wrong in line 7.",
             "steps before these are left out",
         ] {

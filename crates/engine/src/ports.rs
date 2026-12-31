@@ -228,6 +228,12 @@ pub trait Surroundings: Send + Sync {
         None
     }
 
+    /// What happened since the last look and hooks may want to hear. Asked often, so it never reads
+    /// a file.
+    fn news(&self) -> Vec<News> {
+        Vec::new()
+    }
+
     /// Whether the person should hear that their own set-up adds so much to every request. It
     /// remembers the answer: once is enough, until it has grown.
     fn tells_setup(&self, _tokens: u64) -> bool {
@@ -237,6 +243,16 @@ pub trait Surroundings: Send + Sync {
     /// The conversation of this agent was summarised: it no longer knows what it was told on
     /// the way.
     fn forgotten(&self, agent_id: Option<&str>);
+}
+
+/// A moment for hooks that somebody else than the engine knows of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct News {
+    /// Such as `ConfigChange`.
+    pub event: &'static str,
+    /// What the matcher of a hook is compared with.
+    pub subject: String,
+    pub fields: Value,
 }
 
 /// What a change of the settings means for hooks.
@@ -256,6 +272,12 @@ pub trait Servers: Send + Sync {
 
     /// The tools for one agent, whose model reads this many tokens at once.
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
+
+    /// The tool with these two names, for a hook of the person. Waits for a server that still
+    /// starts. `Err` says why there is none.
+    async fn tool(&self, server: &str, tool: &str) -> Result<Arc<dyn Tool>, String> {
+        Err(format!("there is no tool {tool} of an MCP server {server}"))
+    }
 
     /// Reads what a prompt named with `@server:address`. `None` when no server has that name.
     async fn read(&self, _mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
@@ -285,6 +307,9 @@ pub struct SkillText {
     pub text: String,
     /// It wants an agent of its own, of this kind.
     pub fork: Option<Option<String>>,
+    /// Where it comes from, in the words hooks know, such as `projectSettings`. Empty when it is
+    /// ours.
+    pub source: String,
 }
 
 /// No skills and no files.

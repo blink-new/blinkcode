@@ -326,3 +326,39 @@ async fn a_marketplace_can_be_anywhere() {
         assert_eq!(ended.code, Some(2), "{wrong}: {}", ended.stderr);
     }
 }
+
+/// F-0299: a hook of a plugin knows the folder of its plugin, the one for its data, and the project. A
+/// variable it writes is there in the next command.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_knows_its_folders_and_sets_a_variable() {
+    let shop = Shop::new().await;
+    let folders = "printf '%s\\n' \"$CLAUDE_PLUGIN_ROOT\" \"$CLAUDE_PLUGIN_DATA\" \"$CLAUDE_PROJECT_DIR\" > $HOME/folders";
+    let export = "echo 'export FROM_HOOK=\"two words\"' >> \"$CLAUDE_ENV_FILE\"";
+    // As the documentation of plugins shows it: the folder for its data is there to go to.
+    let keeps = "cd \"${CLAUDE_PLUGIN_DATA}\" && echo x > kept && echo y > \"$BLINKCODE_PLUGIN_DATA/ours\"";
+    shop.version("1.0.0", &format!("{folders}; {export}; {keeps}"));
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    shop.ok(&["install", "greet@shop", "--yes"]).await;
+    // The text of a plugin comes from outside, so what it sets counts within the walls and not beyond.
+    let show = "echo \"got: <$FROM_HOOK>\"";
+    let beyond = json!({"command": show, "unconfined_reason": "the test wants it"});
+    for call in [json!({"command": show}), beyond] {
+        shop.stage.model.push(Reply::tool_calls(&[("c1", "Bash", call)]));
+    }
+    shop.stage.model.push(Reply::text("Done."));
+    let ended = shop.stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let told = std::fs::read_to_string(shop.stage.home.path().join("folders")).unwrap();
+    let [root, data, project] = told.lines().collect::<Vec<_>>()[..] else { panic!("{told}") };
+    assert!(Path::new(root).join("hooks/hooks.json").is_file(), "{root}");
+    for file in ["kept", "ours"] {
+        assert!(Path::new(data).join(file).is_file(), "{file} in {data}");
+    }
+    assert_eq!(Path::new(project), shop.stage.project.path().canonicalize().unwrap());
+    let asked = shop.stage.asked();
+    let [.., inside, outside] = &asked[..] else { panic!("{} requests", asked.len()) };
+    assert!(last_text(inside).contains("got: <two words>"), "{}", last_text(inside));
+    let beyond = last_text(outside);
+    assert!(beyond.contains("got: <>") && beyond.contains("FROM_HOOK"), "{beyond}");
+}

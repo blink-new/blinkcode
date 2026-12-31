@@ -146,6 +146,29 @@ async fn a_hook_holds_for_another_program_too() {
     }
 }
 
+/// F-0357: no model and no server is here to ask. A guard that would need one lets nothing through, and
+/// what it isn't there for goes on.
+#[tokio::test]
+async fn a_guard_that_can_ask_nobody_refuses() {
+    let asks = |kind: &str| json!({"type": kind, "prompt": "May this be read?"});
+    let tool = json!({"type": "mcp_tool", "server": "guard", "tool": "check"});
+    for guard in [asks("prompt"), asks("agent"), tool] {
+        let stage = Stage::apart().await;
+        settings(&stage, &json!({"hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [guard]}]}}));
+        let file = stage.write("a.txt", "inside a.txt");
+        let search = json!({"pattern": "inside", "output_mode": "content"});
+        let (_, results) =
+            client(&stage, &[], &[("Read", json!({"file_path": file})), ("Grep", search)]).await;
+        let refused = said(&results[0]);
+        assert!(results[0]["isError"] == true && refused.contains("must work for this"), "{refused}");
+        assert!(
+            !refused.contains("inside a.txt") && said(&results[1]).contains("inside a.txt"),
+            "{results:?}"
+        );
+        assert!(stage.asked().is_empty());
+    }
+}
+
 #[cfg(unix)]
 async fn done_in_session(stage: &Stage) {
     let ended = stage.run(&["-p", "read them"]).await;

@@ -229,6 +229,7 @@ impl Crew for Team {
             tools: order.tools,
             heard: order.heard,
             counted: false,
+            never_asks: false,
             stop: order.stop,
         })?;
         Ok((id, Self::working(work)))

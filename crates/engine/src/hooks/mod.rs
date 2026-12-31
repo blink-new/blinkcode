@@ -5,27 +5,40 @@
 //! The caller hands in only hooks that may run: none of a project the person doesn't trust.
 
 mod answer;
+pub(crate) mod given;
+mod judge;
+pub(crate) mod moments;
 mod run;
+mod tool;
+mod watch;
 
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use blinkcode_net::Net;
-use blinkcode_protocol::{EventBody, HookOutcome, PermissionMode};
+use blinkcode_protocol::{EventBody, HookOutcome};
 use regex::Regex;
-use serde_json::{Map, Value, json};
-use tokio::task::{JoinSet, spawn_blocking};
+use serde_json::{Value, json};
+use tokio::{
+    sync::Semaphore,
+    task::{JoinSet, spawn_blocking},
+};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use answer::read;
 pub(crate) use answer::{Permission, Said};
+use answer::{judged, read};
+pub(crate) use judge::OF_HOOK;
 pub use run::Started;
 
 use crate::{
+    News,
     host::{AgentHost, Input},
     lock,
 };
@@ -34,6 +47,14 @@ use crate::{
 const NORMAL_TIME: Duration = Duration::from_secs(600);
 /// While one of these runs the person waits, so it gets less.
 const SHORT_TIME: Duration = Duration::from_secs(30);
+/// For one question to a model, and for a small agent.
+const QUESTION_TIME: Duration = Duration::from_secs(30);
+const JUDGE_TIME: Duration = Duration::from_secs(60);
+/// So many of these work at the same time, and the others wait for a place.
+const ASKED_AT_ONCE: usize = 12;
+/// Two judges that wait for each other would never end.
+const NO_JUDGE_FOR_A_JUDGE: &str = "A hook wants an agent to look at this call first, and you are such an \
+                                    agent yourself. Find out what you need with Read, Glob and Grep.";
 /// All hooks at the end of a session together. Nobody waits longer for a program to close.
 const END_TIME: Duration = Duration::from_millis(1_500);
 /// Longer text for the model goes to a file, and the model gets the path.
@@ -86,6 +107,27 @@ pub enum HookAction {
         url: String,
         headers: Vec<(String, String)>,
     },
+    /// One question to a model.
+    Question {
+        /// What the person wants to know. `$ARGUMENTS` stands for what happens, as JSON.
+        prompt: String,
+        /// `None` is the model that does the work.
+        model: Option<String>,
+        /// After a no the work goes on and the model hears why. Otherwise the turn ends there.
+        goes_on: bool,
+    },
+    /// A small agent that looks for itself before it answers.
+    Judge {
+        prompt: String,
+        model: Option<String>,
+    },
+    /// A tool of an MCP server. Its answer is read like standard output.
+    Tool {
+        server: String,
+        tool: String,
+        /// `${tool_input.file_path}` stands for a value of what happens.
+        input: Value,
+    },
 }
 
 /// The command of a hook. It may run a file of the project, which can change between two starts,
@@ -119,18 +161,42 @@ impl HookAction {
         match self {
             Self::Command(command) => command.shown(),
             Self::Http { url, .. } => url.clone(),
+            Self::Question { prompt, .. } | Self::Judge { prompt, .. } => in_one_line(prompt),
+            Self::Tool { server, tool, .. } => format!("{server} › {tool}"),
         }
+    }
+
+    /// The same for two hooks that do the same.
+    fn key(&self) -> String {
+        match self {
+            Self::Question { prompt, model, goes_on } => format!("question {model:?} {goes_on} {prompt}"),
+            Self::Judge { prompt, model } => format!("judge {model:?} {prompt}"),
+            Self::Tool { input, .. } => format!("{} {input}", self.name()),
+            Self::Command(_) | Self::Http { .. } => self.name(),
+        }
+    }
+
+    fn asks_a_model(&self) -> bool {
+        matches!(self, Self::Question { .. } | Self::Judge { .. })
+    }
+}
+
+fn in_one_line(prompt: &str) -> String {
+    const MOST: usize = 80;
+    let words = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    match words.char_indices().nth(MOST) {
+        Some((at, _)) => format!("{}…", words[..at].trim_end()),
+        None => words,
     }
 }
 
 impl PartialEq for HookAction {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Command(one), Self::Command(other)) => one.shown() == other.shown(),
             (Self::Http { url, headers }, Self::Http { url: other, headers: others }) => {
                 url == other && headers == others
             }
-            _ => false,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other) && self.key() == other.key(),
         }
     }
 }
@@ -164,6 +230,11 @@ pub(crate) struct HookSet {
     /// Hooks nobody waits for, except the end of the session, for a moment.
     pub aside: TaskTracker,
     pub exported: Arc<Mutex<Exports>>,
+    /// Places for hooks that ask a model.
+    asking: Semaphore,
+    /// Files a hook wants to hear about, besides those a matcher names.
+    watched: Mutex<Vec<PathBuf>>,
+    is_watching: AtomicBool,
 }
 
 /// One moment at which hooks may run.
@@ -193,6 +264,9 @@ impl HookSet {
             done_once: Mutex::default(),
             aside: TaskTracker::new(),
             exported: Arc::default(),
+            asking: Semaphore::new(ASKED_AT_ONCE),
+            watched: Mutex::default(),
+            is_watching: AtomicBool::new(false),
         }
     }
 
@@ -215,12 +289,18 @@ impl HookSet {
         let hooks = Arc::clone(&lock(&self.hooks));
         let mut found: Vec<Hook> = Vec::new();
         for hook in hooks.iter().filter(|hook| hook.event == moment.event) {
-            let fits = matches(hook.matcher.as_deref(), moment.subject)
+            let names = given::names_of(moment.event, moment.subject);
+            let matcher = hook.matcher.as_deref();
+            let is_for = |name: &&str| match moment.event {
+                "FileChanged" => watch::names_file(matcher, name),
+                _ => matches(matcher, name),
+            };
+            let fits = names.iter().any(is_for)
                 && hook.condition.as_deref().is_none_or(moment.fits)
                 && !found.iter().any(|other| other.action == hook.action);
             // Only one that fits is used up.
             let is_first = || {
-                !hook.once || lock(&self.done_once).insert(format!("{}\n{}", hook.event, hook.action.name()))
+                !hook.once || lock(&self.done_once).insert(format!("{}\n{}", hook.event, hook.action.key()))
             };
             if fits && is_first() {
                 found.push(hook.clone());
@@ -231,6 +311,8 @@ impl HookSet {
 
     fn time_for(&self, hook: &Hook) -> Duration {
         hook.timeout.unwrap_or(match hook.event.as_str() {
+            _ if matches!(hook.action, HookAction::Question { .. }) => QUESTION_TIME,
+            _ if matches!(hook.action, HookAction::Judge { .. }) => JUDGE_TIME,
             "UserPromptSubmit"
             | "UserPromptExpansion"
             | "Interrupt"
@@ -255,24 +337,22 @@ fn matches(matcher: Option<&str>, subject: &str) -> bool {
     Regex::new(matcher).map_or(true, |pattern| pattern.is_match(subject))
 }
 
-/// The names scripts for Claude Code know.
-fn mode_name(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Default => "default",
-        PermissionMode::AcceptEdits => "acceptEdits",
-        PermissionMode::Plan => "plan",
-        PermissionMode::Auto => "auto",
-        PermissionMode::DontAsk => "dontAsk",
-        PermissionMode::Bypass => "bypassPermissions",
-    }
-}
-
 impl AgentHost {
     /// Runs the hooks for a moment side by side and puts together what they said. Hooks in
     /// the background are started and not waited for.
     pub async fn hooks(self: &Arc<Self>, moment: Moment<'_>, cancel: &CancellationToken) -> Said {
         let set = Arc::clone(&self.shared.hooks);
-        let hooks = set.matching(&moment);
+        let is_judge = self.is_judge.load(Ordering::Relaxed);
+        if is_judge && matches!(moment.event, "SubagentStart" | "SubagentStop") {
+            return Said::default();
+        }
+        let mut hooks = set.matching(&moment);
+        if is_judge && hooks.iter().any(|hook| matches!(hook.action, HookAction::Judge { .. })) {
+            if moment.event == "PreToolUse" && !judge::ONLY_LOOKS.contains(&moment.subject) {
+                return Said { block: Some(NO_JUDGE_FOR_A_JUDGE.into()), ..Said::default() };
+            }
+            hooks.retain(|hook| !matches!(hook.action, HookAction::Judge { .. }));
+        }
         if hooks.is_empty() {
             return Said::default();
         }
@@ -308,20 +388,32 @@ impl AgentHost {
             self.emit(EventBody::Notice { text });
         }
         self.limit_context(&mut said);
+        if let Some(paths) = said.watch.take() {
+            self.watch_these(paths);
+        }
         said
     }
 
-    /// For moments nobody waits for, such as a notification.
+    /// What happened outside the engine, such as a file of instructions that was read.
+    pub fn hear_news(self: &Arc<Self>) {
+        for News { event, subject, fields } in self.shared.parts.surroundings.news() {
+            self.hooks_aside(event, subject, fields);
+        }
+    }
+
     /// Takes over hooks of changed settings.
-    pub async fn hear_of_hooks(&self) {
+    pub async fn hear_of_hooks(self: &Arc<Self>) {
         let around = Arc::clone(&self.shared.parts.surroundings);
         let Ok(Some(now)) = spawn_blocking(move || around.hooks()).await else { return };
         self.shared.hooks.replace(now.list);
         for text in now.notes {
             self.shared.outbox.emit(None, EventBody::Notice { text });
         }
+        self.hear_news();
+        self.watch_files();
     }
 
+    /// For moments nobody waits for, such as a notification.
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
@@ -360,26 +452,47 @@ impl AgentHost {
 
     async fn run_hook(self: &Arc<Self>, hook: &Hook, input: &str) -> Said {
         let set = &self.shared.hooks;
+        // One that a judge waits for must not wait for the place of that judge.
+        let needs_place = hook.action.asks_a_model() && !self.is_judge.load(Ordering::Relaxed);
+        let _place = if needs_place { set.asking.acquire().await.ok() } else { None };
         let name = self.shared.masker.mask(&hook.action.name()).into_owned();
         let status = hook.status.clone();
         self.emit(EventBody::HookStarted { event: hook.event.clone(), name: name.clone(), status });
         let began = Instant::now();
         let time = set.time_for(hook);
-        let done = match &hook.action {
+        let mut exit_code = None;
+        let mut said = match &hook.action {
             HookAction::Command(command) => {
                 let (cwd, env) = (&self.place.cwd, self.hook_env(hook));
                 let (done, exports) = run::command(&**command, cwd, env, input, time, set.scratch()).await;
-                let mut exported = lock(&set.exported);
-                if hook.is_own { &mut exported.own } else { &mut exported.inside }.extend(exports);
-                done
+                {
+                    let mut exported = lock(&set.exported);
+                    if hook.is_own { &mut exported.own } else { &mut exported.inside }.extend(exports);
+                }
+                exit_code = done.exit_code;
+                read(done, hook)
             }
-            HookAction::Http { url, headers } => match &set.setup.net {
-                Some(net) => run::http(net, url, headers, input, time).await,
-                None => run::Done::failed("there is no network for hooks here"),
-            },
+            HookAction::Http { url, headers } => {
+                let done = match &set.setup.net {
+                    Some(net) => run::http(net, url, headers, input, time).await,
+                    None => run::Done::failed("there is no network for hooks here"),
+                };
+                exit_code = done.exit_code;
+                read(done, hook)
+            }
+            HookAction::Question { prompt, model, goes_on } => {
+                let answer = self.ask_question(prompt, model.as_deref(), input, time).await;
+                judged(answer, hook, *goes_on)
+            }
+            HookAction::Judge { prompt, model } => {
+                let answer = self.ask_judge(&hook.event, prompt, model.as_deref(), input, time).await;
+                judged(answer, hook, true)
+            }
+            HookAction::Tool { server, tool, input: arguments } => {
+                read(self.call_hook_tool((server, tool), arguments, input, time).await, hook)
+            }
         };
-        let exit_code = done.exit_code;
-        let mut said = read(done, hook);
+        said.voids_yes = !hook.may_allow && said.updated_input.is_some();
         if !hook.may_allow && said.permission == Some(Permission::Allow) {
             said.permission = None;
             // Once is enough. No event is called that.
@@ -391,6 +504,7 @@ impl AgentHost {
             }
         }
         said.mask(&self.shared.masker);
+        said.allowed_by = said.permission.filter(|word| *word == Permission::Allow).map(|_| name.clone());
         let outcome = match (&said.block, &said.trouble) {
             (Some(_), _) => HookOutcome::Blocked,
             (None, Some(_)) => HookOutcome::Failed,
@@ -415,31 +529,12 @@ impl AgentHost {
                 env.push((name.into(), cwd.clone()));
             }
         }
+        let effort = self.effort_now().and_then(given::level);
+        if let Some(level) = effort.as_ref().and_then(Value::as_str) {
+            env.push(("CLAUDE_EFFORT".into(), level.to_owned()));
+        }
         env.extend(hook.env.iter().cloned());
         env
-    }
-
-    fn hook_input(&self, moment: &Moment<'_>) -> Value {
-        let set = &self.shared.hooks;
-        let using = lock(&self.wanted).clone();
-        let effort = self.shared.parts.catalog.effort(&using.model, using.effort);
-        let mut input = Map::new();
-        input.insert("session_id".into(), json!(set.session_id));
-        input.insert("transcript_path".into(), json!(set.setup.transcript));
-        input.insert("cwd".into(), json!(self.place.cwd));
-        input.insert("hook_event_name".into(), json!(moment.event));
-        input.insert("permission_mode".into(), json!(mode_name(self.mode())));
-        input.insert("model".into(), json!(using.model));
-        if let Some(effort) = effort {
-            input.insert("effort".into(), json!(effort));
-        }
-        if let Some(id) = &self.id {
-            input.insert("agent_id".into(), json!(id));
-        }
-        if let Value::Object(fields) = &moment.fields {
-            input.extend(fields.clone());
-        }
-        Value::Object(input)
     }
 
     /// Puts very long texts into files, so that a hook can't fill the context.

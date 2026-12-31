@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_api::Tool;
 use blinkcode_net::Net;
 use blinkcode_protocol::{Message, Part, Role, ToolContent};
 use serde_json::{Map, Value};
@@ -22,6 +23,7 @@ use crate::{
     offer::{PromptDef, ToolDef},
     server::{Server, Shared},
     tokens::{NoVault, TokenPlace},
+    tool::McpTool,
     variables::Variables,
 };
 
@@ -200,6 +202,21 @@ impl Mcp {
     /// descriptions that would fill more than a tenth of it are loaded on demand.
     pub fn toolset(&self, context_window: u64) -> Toolset {
         Toolset::new(Arc::downgrade(&self.inner), self.inner.tool_search, context_window)
+    }
+
+    /// One tool by its server and its name there, for the program itself. Starts the server or
+    /// waits for it if need be. A call of it never goes on in the background.
+    pub async fn tool(&self, server: &str, tool: &str) -> Result<Arc<dyn Tool>, Error> {
+        let found = self.inner.known(server)?;
+        found.connected().await?;
+        let mut tools = self.inner.tools().into_iter().filter(|def| def.server == found.part);
+        let def = tools.find(|def| def.original == tool || def.full_name() == tool).ok_or_else(|| {
+            Error::Invalid(format!(
+                "the MCP server {:?} has no tool {tool:?} that may be used",
+                found.entry.name
+            ))
+        })?;
+        Ok(Arc::new(McpTool::new(def, Arc::downgrade(&self.inner)).awaited()))
     }
 
     /// Read the settings again: start what is new or allowed now, end what is gone or switched

@@ -185,6 +185,29 @@ async fn a_new_mode_settles_an_open_question() {
     assert_eq!(stage.tools[0].count(), 1);
 }
 
+/// The person goes through the modes while a question is open. That one of them would have allowed the
+/// call is no yes for the mode they stop at.
+#[tokio::test]
+async fn a_mode_passed_on_the_way_is_no_yes() {
+    let mut stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+        .with(FakeTool::echo("Bash"))
+        .asks_about("Bash");
+    // Only a session that was started without limits can go back to that.
+    stage.mode = PermissionMode::Bypass;
+    let session = stage.start();
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the question", is_question).await;
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
+    let again = wait_for(&session, "the question once more", is_question).await;
+    assert_eq!(stage.tools[0].count(), 0);
+    let EventBody::PermissionRequested { request_id, .. } = again.body else { unreachable!() };
+    answer(&session, request_id, Decision::Deny { feedback: None }).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    assert_eq!(stage.tools[0].count(), 0);
+}
+
 /// MODEL-312
 #[tokio::test]
 async fn without_a_person_a_question_is_a_no_at_once() {

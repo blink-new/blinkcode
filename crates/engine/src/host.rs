@@ -13,7 +13,7 @@ use std::{
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
-    RuleScope, Todo, ToolCall, ToolSpec,
+    RuleScope, Schedule, Todo, ToolCall, ToolSpec,
     report::{ContextKind, UsageReport},
 };
 use serde_json::Value;
@@ -87,6 +87,12 @@ pub(crate) struct Shared {
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
     pub last_request: AtomicU64,
+    /// Which prompt of the person is worked on, for hooks. Absent before the first one.
+    pub prompt_id: Mutex<Option<String>>,
+    /// Where the last command of the main conversation left off.
+    pub folder: Mutex<PathBuf>,
+    /// What will come by itself, as it stands now.
+    pub schedules: Mutex<Vec<Schedule>>,
 }
 
 /// A question on the screen that nobody has answered yet.
@@ -97,6 +103,7 @@ pub(crate) enum OpenRequest {
         access: Access,
         /// Whose call it is: its mode can be stricter than the session's.
         host: Arc<AgentHost>,
+        of_hook: bool,
         answer: oneshot::Sender<Answered>,
     },
     Question {
@@ -107,10 +114,17 @@ pub(crate) enum OpenRequest {
     },
 }
 
-/// The answer to a permission question and who gave it.
-pub(crate) struct Answered {
-    pub decision: Decision,
-    pub by: String,
+/// How a permission question ended.
+pub(crate) enum Answered {
+    Person {
+        decision: Decision,
+        by: String,
+    },
+    /// A new rule or mode has something to say about the call. It is no yes: the call is checked anew.
+    Settled {
+        allowed: bool,
+        by: String,
+    },
 }
 
 impl Shared {
@@ -156,6 +170,7 @@ impl Shared {
             input: question.input.clone(),
             access: question.access.clone(),
             host: Arc::clone(host),
+            of_hook: question.of_hook,
             answer,
         });
         let agent_id = host.id.as_deref();
@@ -177,7 +192,10 @@ impl Shared {
         };
         lock(&self.open).remove(&id);
         let (allowed, by) = match &answered {
-            Some(Answered { decision, by }) => (!matches!(decision, Decision::Deny { .. }), by.clone()),
+            Some(Answered::Person { decision, by }) => {
+                (!matches!(decision, Decision::Deny { .. }), by.clone())
+            }
+            Some(Answered::Settled { allowed, by }) => (*allowed, by.clone()),
             None => (false, "interrupt".into()),
         };
         self.outbox.emit(agent_id, EventBody::PermissionResolved { request_id: id.to_string(), allowed, by });
@@ -196,7 +214,7 @@ impl Shared {
             Decision::AllowAlways { rule, scope } => Some((rule.clone(), *scope)),
             _ => None,
         };
-        answer.send(Answered { decision, by: "person".into() }).ok();
+        answer.send(Answered::Person { decision, by: "person".into() }).ok();
         if let Some((rule, scope)) = rule {
             self.remember(&rule, scope);
         }
@@ -279,17 +297,22 @@ impl Shared {
         self.outbox.emit(None, EventBody::PermissionModeChanged { mode: PermissionMode::Default });
     }
 
-    /// Answers the questions a new rule or mode has settled, so nobody is asked twice.
+    /// Ends the questions a new rule or mode has settled, so nobody is asked twice, and nobody says yes
+    /// to what is forbidden by now.
     fn check_open_requests(&self) {
         let mut open = lock(&self.open);
         let settled: Vec<(u64, Answered)> = open
             .iter()
             .filter_map(|(id, request)| {
-                let OpenRequest::Permission { tool, input, access, host, .. } = request else { return None };
-                match host.verdict(&host.check(tool, input, access)) {
-                    Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
-                    Verdict::Ask { .. } | Verdict::Deny { .. } => None,
-                }
+                let OpenRequest::Permission { tool, input, access, host, of_hook, .. } = request else {
+                    return None;
+                };
+                let (allowed, by) = match host.verdict(&host.check(tool, input, access)) {
+                    Verdict::Allow { by, .. } if !of_hook => (true, by),
+                    Verdict::Deny { .. } => (false, "a rule or mode that is new".into()),
+                    Verdict::Allow { .. } | Verdict::Ask { .. } => return None,
+                };
+                Some((*id, Answered::Settled { allowed, by }))
             })
             .collect();
         for (id, answered) in settled {
@@ -307,6 +330,8 @@ pub(crate) struct PermissionQuestion<'a> {
     pub reason: String,
     pub suggested_rule: Option<String>,
     pub destructive: bool,
+    /// A hook wants the person to decide, whatever the rules say.
+    pub of_hook: bool,
 }
 
 /// Something that waits for an agent's next look at its inbox.
@@ -337,6 +362,8 @@ impl Input {
 pub(crate) struct AgentHost {
     /// `None` for the main agent.
     pub id: Option<String>,
+    /// The name of its kind, such as `explore`. `None` for the main agent.
+    pub kind: Option<String>,
     pub shared: Arc<Shared>,
     pub tools: Toolbox,
     pub place: Place,
@@ -368,6 +395,8 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// A hook started it to judge something. No other hook judges it in turn.
+    pub is_judge: AtomicBool,
     /// What became of its changes to files, since its last report.
     pub touched: Mutex<Touched>,
     me: Weak<AgentHost>,
@@ -391,6 +420,7 @@ impl AgentHost {
             };
             let mut host = Self {
                 id: None,
+                kind: None,
                 tools: Toolbox::default(),
                 place,
                 purses: Purses::of_session(&shared.meter, shared.parts.till.clone()),
@@ -411,6 +441,7 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                is_judge: AtomicBool::new(false),
                 touched: Mutex::default(),
                 me: me.clone(),
             };

@@ -44,22 +44,17 @@ impl Switches {
         lock(&self.0).get(&(agent.map(str::to_owned), id.to_owned())).cloned()
     }
 
-    /// What the person means by an id: a call of the main agent, else one of any other.
-    fn get(&self, id: &str) -> Option<Switch> {
-        lock(&self.0).iter().find(|((_, call), _)| call == id).map(|(_, switch)| switch.clone())
-    }
-
-    /// False when nothing with this id runs.
-    pub fn stop(&self, id: &str) -> bool {
-        self.get(id).map(|switch| switch.stop.cancel()).is_some()
+    /// False when this agent has no call with this id that runs. Another's is never taken for it.
+    pub fn stop(&self, agent: Option<&str>, id: &str) -> bool {
+        self.of(agent, id).map(|switch| switch.stop.cancel()).is_some()
     }
 
     pub fn stop_all(&self) {
         lock(&self.0).values().for_each(|switch| switch.stop.cancel());
     }
 
-    pub fn send_behind(&self, id: &str) -> bool {
-        self.get(id).map(|switch| switch.behind.cancel()).is_some()
+    pub fn send_behind(&self, agent: Option<&str>, id: &str) -> bool {
+        self.of(agent, id).map(|switch| switch.behind.cancel()).is_some()
     }
 
     /// Until the call is stopped alone. Never for one that isn't there.
@@ -88,19 +83,19 @@ impl Drop for Held {
 mod tests {
     use super::*;
 
-    #[test]
-    fn calls_with_the_same_id_have_switches_of_their_own() {
+    #[tokio::test]
+    async fn calls_with_the_same_id_have_switches_of_their_own() {
         let all = Arc::new(Switches::default());
-        let first = all.hold(Some("a1"), "0", CancellationToken::new());
-        let second = all.hold(Some("a2"), "0", CancellationToken::new());
-        // One that is over takes only its own away.
+        let [first, second, main] =
+            [Some("a1"), Some("a2"), None].map(|agent| all.hold(agent, "0", CancellationToken::new()));
+        // One that is over takes only its own away, and nobody else's is taken for it.
         drop(first);
-        assert!(all.stop("0") && second.stop.is_cancelled());
-        // The person means what they see: the call of the main agent.
-        let agent = all.hold(Some("a3"), "1", CancellationToken::new());
-        let main = all.hold(None, "1", CancellationToken::new());
-        assert!(all.stop("1") && main.stop.is_cancelled() && !agent.stop.is_cancelled());
-        drop((second, agent, main));
-        assert!(!all.stop("0") && !all.stop("1"));
+        assert!(!all.stop(Some("a1"), "0") && !all.send_behind(Some("a1"), "0"));
+        assert!(all.stop(Some("a2"), "0") && second.stop.is_cancelled() && !main.stop.is_cancelled());
+        assert!(all.send_behind(None, "0"));
+        all.sent_behind(None, "0").await;
+        assert!(all.of(Some("a2"), "0").is_some_and(|switch| !switch.behind.is_cancelled()));
+        drop(main);
+        assert!(!all.stop(None, "0"), "the main agent has none any more");
     }
 }

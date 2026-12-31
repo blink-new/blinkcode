@@ -147,7 +147,7 @@ async fn one_that_runs_is_stopped_alone() {
     let has_begun =
         |body: &EventBody| matches!(body, EventBody::ToolOutputDelta { text, .. } if text.contains("begun"));
     wait_for(&session, "its output", has_begun).await;
-    session.send(Command::Stop { id: "mine".into() }).await;
+    session.send(Command::Stop { id: "mine".into(), agent_id: None }).await;
     let (how, code, output) = end_of(wait_for(&session, "its end", is_done).await);
     assert_eq!((how, code), (OwnEnd::Stopped, None));
     assert!(output.contains("begun"), "{output}");
@@ -168,14 +168,56 @@ async fn one_that_runs_is_stopped_alone() {
     // The same for a call of the model: the turn goes on without it.
     session.send(prompt_of("go")).await;
     until_there(&folder.path().join("model")).await;
-    session.send(Command::Stop { id: "call".into() }).await;
+    session.send(Command::Stop { id: "call".into(), agent_id: None }).await;
     assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
     let result = results(&stage.requests()[1])[0].clone();
     assert!(result.is_error && text_of(&result).contains("Interrupted by the user"), "{result:?}");
 
-    session.send(Command::Stop { id: "nobody".into() }).await;
+    session.send(Command::Stop { id: "nobody".into(), agent_id: None }).await;
     let told = |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("id nobody"));
     wait_for(&session, "a word", told).await;
+}
+
+/// Models that count their calls give agents side by side the same ids. A stop ends the call of the
+/// agent it names, and the other one goes on.
+#[tokio::test]
+async fn a_stop_ends_only_the_call_of_the_agent_it_names() {
+    let dig = json!({"prompt": "dig"}).to_string();
+    let plant = json!({"prompt": "plant"}).to_string();
+    let (stage, folder) =
+        stage([call(&[("t1", "Task", &dig), ("t2", "Task", &plant)]), say("Both are back.")]);
+    for (word, end) in [("dig", "gold"), ("plant", "tree")] {
+        let waits = format!("touch {word}; until [ -e go ]; do sleep 0.05; done; echo {word} is over");
+        when(&stage, word, [bash(&waits), say(end)]);
+    }
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    until_there(&folder.path().join("dig")).await;
+    until_there(&folder.path().join("plant")).await;
+    let who = |event: &Event| match &event.body {
+        EventBody::ToolStarted { call, .. } if call.arguments.contains("touch plant") => {
+            assert_eq!(call.id, "call", "the same id as the other one");
+            event.agent_id.clone()
+        }
+        _ => None,
+    };
+    let agent_id = stage.disk.events.lock().unwrap().iter().find_map(who);
+    assert!(agent_id.is_some());
+
+    // The main agent has no such call, and none is guessed.
+    session.send(Command::Stop { id: "call".into(), agent_id: None }).await;
+    let told = |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("id call"));
+    wait_for(&session, "a word", told).await;
+    session.send(Command::Stop { id: "call".into(), agent_id }).await;
+    let is_back = |body: &EventBody| matches!(body, EventBody::AgentFinished { .. });
+    wait_for(&session, "the end of the one that was stopped", is_back).await;
+    assert_eq!(requests_with(&stage, "dig").len(), 1, "the other one still waits for its command");
+    std::fs::write(folder.path().join("go"), "").unwrap();
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    let result = |word: &str| results(&requests_with(&stage, word)[1])[0].clone();
+    let (dug, planted) = (result("dig"), result("plant"));
+    assert!(!dug.is_error && text_of(&dug).contains("dig is over"), "{dug:?}");
+    assert!(planted.is_error && text_of(&planted).contains("Interrupted by the user"), "{planted:?}");
 }
 
 /// One that doesn't react is killed in the end. What it had printed by then is told all the same,
@@ -187,7 +229,7 @@ async fn a_deaf_command_is_stopped_and_what_it_printed_is_kept() {
     let session = stage.start();
     session.send(typed("mine", &deaf("pears"))).await;
     until_there(&folder.path().join("pears")).await;
-    session.send(Command::Stop { id: "mine".into() }).await;
+    session.send(Command::Stop { id: "mine".into(), agent_id: None }).await;
     let (how, _, output) = end_of(wait_for(&session, "its end", is_done).await);
     assert!(how == OwnEnd::Stopped && output.contains("It had printed:\npears"), "{output}");
 
@@ -210,7 +252,7 @@ async fn one_goes_to_the_background_and_its_end_starts_no_turn() {
     until_turn_ends(&session).await;
     session.send(typed("mine", WAITS)).await;
     until_there(&folder.path().join("runs")).await;
-    session.send(Command::ToBackground { id: "mine".into() }).await;
+    session.send(Command::ToBackground { id: "mine".into(), agent_id: None }).await;
     let (how, code, output) = end_of(wait_for(&session, "it to be left alone", is_done).await);
     assert_eq!((how, code), (OwnEnd::InBackground, None));
     assert!(output.contains("The person sent it to the background"), "{output}");
@@ -236,7 +278,7 @@ async fn what_the_model_waits_for_goes_to_the_background() {
         let session = stage.start();
         session.send(prompt_of("go")).await;
         until_there(&folder.path().join("runs")).await;
-        session.send(Command::ToBackground { id: id.into() }).await;
+        session.send(Command::ToBackground { id: id.into(), agent_id: None }).await;
         let events = until_turn_ends(&session).await;
         assert_eq!(outcome(&events), TurnOutcome::Done);
         let main = requests_with(&stage, "go");

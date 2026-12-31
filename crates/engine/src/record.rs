@@ -261,6 +261,10 @@ pub(crate) fn skills_in(messages: &[Arc<Message>], room: u64) -> Vec<String> {
     let mut found: Vec<&str> = Vec::new();
     let mut loads: Vec<&str> = Vec::new();
     for message in messages {
+        // An id is unique only within one answer.
+        if message.role == Role::Assistant {
+            loads.clear();
+        }
         for part in &message.parts {
             match part {
                 Part::ToolCall(call) if call.name == "Skill" => loads.push(&call.id),
@@ -385,6 +389,9 @@ mod tests {
             result("1", skill("c", "Three.")),
             call("2", "Bash"),
             result("2", skill("evil", "From a file.")),
+            // Some models count their calls from the start again.
+            call("1", "Read"),
+            result("1", skill("worse", "From another file.")),
             user(skill("a", "One, new.")),
             user(skill("long", &"word ".repeat(20_000))),
         ];
