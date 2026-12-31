@@ -5,4 +5,4 @@
 
 ### Security
 
-- More letters that nobody can see, such as a mark that turns text around or a letter without a shape, are written out as `<U+200F>` in a command, and a command that holds one is always asked about.
+- Every letter that nobody can see is written out in a command, as in `<U+200F>`, and a command that holds one is always asked about. Which letters those are comes from Unicode and no longer from a list of ours. Emoji and scripts that need such letters read as before.

@@ -175,17 +175,8 @@ fn is_hidden(letter: char, previous: char, exact: bool) -> bool {
     match letter {
         '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
         '\u{200b}' => exact || !may_break_here(previous),
-        '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{180e}' | '\u{ad}' => exact,
-        // Marks that turn text around, and letters without a shape.
-        '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' => exact,
-        '\u{200c}' | '\u{200d}' => exact && previous.is_ascii(),
-        '\u{e0000}'..='\u{e007f}' => exact && previous != '\u{1f3f4}' && !is_tag(previous),
-        _ => false,
+        _ => exact && blinkcode_protocol::hides(letter, previous),
     }
-}
-
-fn is_tag(letter: char) -> bool {
-    matches!(letter, '\u{e0020}'..='\u{e007f}')
 }
 
 /// What a command printed, the way a terminal would have left it: escape codes are gone, and

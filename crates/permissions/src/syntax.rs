@@ -4,6 +4,7 @@
 //! it accepts what all of them read in one way, and refuses the rest with a reason. A refusal
 //! is a question to the person, never a guess. `tests/shells.rs` compares it with real shells.
 
+use blinkcode_protocol::hides;
 use thiserror::Error;
 
 /// Longer lines are asked about: nobody can check them at a glance.
@@ -189,16 +190,18 @@ pub(crate) fn parse(source: &str) -> Read<Tree> {
     if text.ends_with(&['\\', '\n']) {
         return refuse("it ends with a joined line and nothing behind it");
     }
+    let mut previous = ' ';
     for &c in &text {
         if c.is_control() && c != '\n' && c != '\t' {
             return refuse(format!("it holds the control character U+{:04X}", c as u32));
         }
-        if turns_text_around(c) {
+        if hides(c, previous) {
             return refuse(format!(
                 "it holds the invisible character U+{:04X}, which makes it look different from what runs",
                 c as u32
             ));
         }
+        previous = c;
     }
     let mut parser = Parser {
         text,
@@ -217,10 +220,6 @@ pub(crate) fn parse(source: &str) -> Read<Tree> {
         return refuse("the text after `<<` is missing");
     }
     Ok(Tree { root, texts: parser.texts, functions: parser.functions })
-}
-
-fn turns_text_around(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{ffa0}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 struct Waiting {
@@ -1045,7 +1044,7 @@ impl Parser {
                         _ => Piece::Close,
                     });
                 }
-                c if c.is_whitespace() || c == '\u{200c}' || c == '\u{200d}' || c == '\u{ad}' => {
+                c if c.is_whitespace() || c == '\u{200c}' || c == '\u{200d}' => {
                     return refuse(format!(
                         "it holds the character U+{:04X}, which looks like a space or like nothing",
                         c as u32

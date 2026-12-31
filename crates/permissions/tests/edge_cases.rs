@@ -38,11 +38,18 @@ fn a_line_nobody_can_read_as_it_runs() {
             ("echo a\u{200b}b", "invisible character U+200B"),
             ("echo a\u{61c}b", "invisible character U+061C"),
             ("rm \u{3164}", "invisible character U+3164"),
+            ("echo a\u{200d}b", "invisible character U+200D"),
             ("echo a\u{a0}b", "looks like a space"),
             ("echo \"$(cat secret)", "is not closed"),
             ("echo 'a", "a quote is not closed"),
         ],
     );
+    // What emoji and other scripts are made of hides nothing in a text.
+    for fine in ["echo '👩\u{200d}💻 ❤\u{fe0f} 1\u{fe0f}\u{20e3}'", "echo 'می\u{200c}خواهم שלום 葛\u{e0100}'"]
+    {
+        let (action, why) = with(&["Bash(echo:*)"], fine);
+        assert_eq!(action, Allow, "{fine}: {why}");
+    }
 }
 
 /// SAFE-019 SAFE-061 SAFE-097 SAFE-098: a rule for one command says nothing about the next one.
