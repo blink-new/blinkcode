@@ -59,6 +59,11 @@ impl App {
         behind.into_iter().flatten().find(|behind| !behind.is_empty()).unwrap_or(draft)
     }
 
+    /// Something waits for the end of the turn, also when another conversation is on the screen.
+    pub(super) fn has_queue(&self) -> bool {
+        !self.queue.is_empty() || !self.parked.1.queue.is_empty()
+    }
+
     /// Words of the person come back, because nobody has read them. They go into the empty prompt. What is being
     /// written stays as it is, and then they are put aside.
     pub(super) fn give_back(&mut self, words: Composer) {
