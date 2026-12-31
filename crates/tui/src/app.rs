@@ -1621,7 +1621,7 @@ impl App {
     pub fn show_rules(&mut self, rows: &[RuleRow]) {
         let has_none = matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_)));
         let does = commands::about_mode(self.mode, !has_none);
-        self.open_words("Permissions", &rules_page::page(foot::mode_name(self.mode), does, rows));
+        self.open_words("Permissions", &rules_page::page(foot::mode_name(self.mode), &does, rows));
     }
 
     /// The hooks that count, and all that the model was told beside the words of the person.

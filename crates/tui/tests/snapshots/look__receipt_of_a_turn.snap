@@ -34,4 +34,4 @@ expression: "screen(\"receipt\", 80, 34)"
       ›    Ask a follow-up                 @ files    / commands    ? help
 
 
-          deepseek-v4.1-flash  high    ▸▸ Ask first on            5% context
+          deepseek-v4.1-flash  high    ?  Ask first on            5% context

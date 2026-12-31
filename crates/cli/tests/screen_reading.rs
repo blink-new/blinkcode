@@ -277,7 +277,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("other  high    ▸▸ Ask first on").unwrap();
+    terminal.wait_for("other  high    ?  Ask first on").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();
@@ -403,7 +403,7 @@ async fn a_status_line_of_ones_own() {
     let screen = terminal.wait_for("second row").unwrap();
     assert!(screen.find("Ask first") < screen.find("mine") && !screen.contains("key!"), "{screen}");
     let edge = |words: &str| screen.lines().find_map(|row| Some(row[..row.find(words)?].chars().count()));
-    assert_eq!(edge("mine"), edge("▸▸"), "on one edge with the line above: {screen}");
+    assert_eq!(edge("mine"), edge("?  Ask first"), "on one edge with the line above: {screen}");
     let raw = raw(&terminal);
     assert!(raw.contains("38;5;2") && raw.contains("https://example.com/7"), "its color and its link");
     say(&terminal, "go");
