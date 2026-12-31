@@ -161,3 +161,16 @@ async fn a_run_that_keeps_nothing_names_no_file() {
     until("it to go on", || beats() > before + 20).await;
     end(left);
 }
+
+/// What isn't left running on purpose is gone when we are, and not only told to go: nobody would end it any more.
+#[tokio::test]
+async fn a_command_that_took_too_long_ends_with_the_run() {
+    let stage = Stage::apart().await;
+    let beat = "while true; do echo x >> beats; sleep 0.05; done";
+    let (result, said) = play(&stage, &[("Bash", json!({"command": beat, "timeout": 1000}))]).await;
+    let last = stage.read("beats");
+    assert_eq!(result["left_running"], json!([]));
+    assert!(said.contains("shell_1 still ran and ends with this run"), "{said}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(stage.read("beats"), last, "it goes on without us");
+}
