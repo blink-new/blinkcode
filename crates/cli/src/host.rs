@@ -142,9 +142,9 @@ async fn run(
                     news.extend(live.news().into_iter().map(|text| {
                         let body = EventBody::Notice { text };
                         let event = Event { seq: event.seq, at: event.at, agent_id: None, body };
-                        HostEvent::Event { session: name.clone(), event }
+                        HostEvent::Event { session: name.clone(), event: Box::new(event) }
                     }));
-                    next = Some(HostEvent::Event { session: name.clone(), event });
+                    next = Some(HostEvent::Event { session: name.clone(), event: Box::new(event) });
                 }
                 None => break,
             },

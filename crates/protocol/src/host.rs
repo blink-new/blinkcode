@@ -105,7 +105,7 @@ pub enum HostEvent {
     Opened(Opened),
     Event {
         session: String,
-        event: Event,
+        event: Box<Event>,
     },
     /// The last message about this session. Its name is free again.
     Closed {
