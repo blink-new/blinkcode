@@ -1,8 +1,8 @@
 # Choices we made by measuring
 
-Some settings of Blink Code are a bet: a review costs time, more thinking costs money. This page says what we measured before we chose, and how little or how much that is. Every run is in [`bench/results/choices/`](../bench/results/choices/).
+Some settings of Blink Code are a bet: a review costs time, more thinking costs money. This page says what we measured before we chose, and how little or how much that is. Every run of ours is in [`bench/results/choices/`](../bench/results/choices/).
 
-**Read the numbers as a direction, not as a rate.** They come from a few small jobs. A different kind of job can turn them around.
+**Read the numbers as a direction, not as a rate.** Our own come from a few small jobs. A different kind of job can turn them around.
 
 ## The review stays on, and ends after 10 steps
 
@@ -26,7 +26,25 @@ After a change, a fresh agent compares it with the task. Is that worth its time?
 
 We had wanted to skip changes of 30 lines or fewer whose tests passed. All three planted mistakes are of that kind, so the rule would have missed every one of them.
 
+## DeepSeek V4.1 Flash works with effort `low`
+
+The public [Harness Leaderboard](https://huggingface.co/buckets/harness-hub/harness-leaderboard) ran our 70 development tasks with `low` and with `high`, in 29 programs. That is about 12,000 trials, far more than we could pay for.
+
+| | `high` | `low` |
+|---|---:|---:|
+| Solved | 63.3% | 62.1% |
+| Dollars, `high` = 1 | 1 | 0.74 |
+| Seconds, `high` = 1 | 1 | 0.78 |
+
+The difference in solved tasks is −1.2 points. Drawing the tasks again and again, 95% of the draws lie between −2.8 and +0.4 points.
+
+*Limits: most of these trials are older than the model's version of December 14, 2026, and Blink Code isn't among the 29 programs.* `/effort high` is there for hard work, and the scores we publish are measured with `high`.
+
+DeepSeek has no `medium`. Blink Code sends `high` in its place and says so.
+
 ## How it was measured
+
+This is about the reviews; the numbers on effort are the leaderboard's.
 
 - **The jobs:** a wrong discount in 11 lines of Python, and a real bug of [tomlkit](https://github.com/python-poetry/tomlkit/pull/759), whose fix was three days old and so unknown to every model.
 - **Solved** means that hidden tests pass. They ran under another user, in a folder the agent couldn't read.
