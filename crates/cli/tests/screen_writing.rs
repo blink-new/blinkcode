@@ -294,9 +294,9 @@ async fn a_key_changes_things_and_the_draft_waits() {
     alt(&terminal, 't');
     terminal.wait_for_marked("high").unwrap();
     terminal.press(Key::Up).unwrap();
-    terminal.wait_for_marked("medium").unwrap();
+    // This one knows low and high only, so nothing else is there.
+    terminal.wait_for_marked("low").unwrap();
     terminal.press(Key::Enter).unwrap();
-    // This one knows low and high only, and the screen has what is really used.
     terminal.wait_for("model  low").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
 

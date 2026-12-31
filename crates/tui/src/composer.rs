@@ -304,6 +304,11 @@ impl Composer {
         }
     }
 
+    /// The cursor stays behind this place, or at the end when the text ends before it.
+    pub fn hold_behind(&mut self, from: usize) {
+        self.now.cursor = self.now.cursor.max(from).min(self.now.text().len());
+    }
+
     /// Take the text for sending. The next prompt starts with a clean slate.
     pub fn take(&mut self) -> Vec<Part> {
         let parts = self.parts();
