@@ -428,7 +428,7 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
 pub fn status(
     status: &Status,
     own: &[(&str, &str)],
-    servers: &str,
+    servers: &[String],
     meter: &Meter,
     width: usize,
 ) -> Vec<Line> {
@@ -469,8 +469,8 @@ pub fn status(
         "Session" => rows_of(name, &text::shorten(value, width.saturating_sub(page.names))),
         _ => rows_of(name, value),
     }));
-    if !servers.is_empty() {
-        out.extend(rows_of("Servers", servers));
+    for (at, line) in servers.iter().enumerate() {
+        out.extend(rows_of(if at == 0 { "Servers" } else { "" }, line));
     }
     out.push(Line::default());
     out.extend(page.context());

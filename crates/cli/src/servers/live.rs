@@ -80,6 +80,21 @@ impl Servers {
         self.mcp.sign_out(name).await
     }
 
+    /// Out of the person's own settings, with its key and its sign-in. It ends at once.
+    pub async fn remove(&self, name: &str) -> Result<(), Error> {
+        self.known(name)?;
+        let scope =
+            self.mcp.servers().into_iter().find(|server| server.name == name).map(|server| server.scope);
+        let keys = super::keys::keys(&self.files.read().config);
+        let done = blinkcode_mcp::remove(&*self.files, &keys, scope, name).await;
+        if done.is_ok() {
+            // It still knows the address, until the settings are read again. No sign-in is no problem.
+            self.mcp.sign_out(name).await.ok();
+        }
+        self.mcp.reload();
+        done.map(|_| ())
+    }
+
     /// Takes over what a person picked. They start at once.
     pub async fn import(&self, picked: &[Found]) -> Vec<Imported> {
         let keys = super::keys::keys(&self.files.read().config);

@@ -92,9 +92,18 @@ pub async fn one(files: &Arc<ServerFiles>, name: &str, as_json: bool) -> Result<
     })
 }
 
+/// For `doctor`, which tells how each is after as long as a person waits.
+pub async fn tried_for_a_person(files: &Arc<ServerFiles>) -> Vec<ServerStatus> {
+    tried_within(&start(files), FOR_A_PERSON).await
+}
+
 /// The servers after each of them started or failed to. They are ended then.
 async fn tried(servers: &Servers) -> Vec<ServerStatus> {
-    tokio::time::timeout(PATIENCE, begin_all(&servers.mcp)).await.ok();
+    tried_within(servers, PATIENCE).await
+}
+
+async fn tried_within(servers: &Servers, limit: Duration) -> Vec<ServerStatus> {
+    tokio::time::timeout(limit, begin_all(&servers.mcp)).await.ok();
     let list = servers.list();
     servers.mcp.shutdown().await;
     list

@@ -84,7 +84,9 @@ pub use own_theme::ThemeFile;
 pub use payer::{Answer, Help, SignedIn};
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
-pub use servers::{MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool};
+pub use servers::{
+    MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool, in_words as servers_in_words,
+};
 pub use terminal::{Door, Ended, Entrance, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use transcript::View;

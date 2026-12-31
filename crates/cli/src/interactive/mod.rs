@@ -17,7 +17,7 @@ mod own_line;
 mod paying;
 mod preview;
 mod pull_request;
-mod servers;
+pub mod servers;
 mod settings;
 mod status;
 mod takeover;

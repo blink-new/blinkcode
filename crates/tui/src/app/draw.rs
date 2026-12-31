@@ -87,7 +87,9 @@ impl App {
                 && !matches!(panel.what, What::Takeover(_, Some(_)));
         }
         let floor = self.own_lines_top(screen);
-        let is_page = self.draw_page(screen, &place, floor) || self.draw_models(screen, &place, floor);
+        let is_page = self.draw_page(screen, &place, floor)
+            || self.draw_server(screen, &place, floor)
+            || self.draw_models(screen, &place, floor);
         if !is_page && self.draw_start(screen, floor) {
             self.draw_own_lines(screen, &self.start_place(screen), floor);
         } else {
@@ -98,6 +100,25 @@ impl App {
         }
         self.places.areas.clone_from(&screen.areas);
         self.draw_pointer(screen);
+    }
+
+    /// One server, in place of the page it was chosen on. False when none is open.
+    fn draw_server(&mut self, screen: &mut Screen, place: &Place, floor: usize) -> bool {
+        let is_open = matches!(self.panel, Some(Panel { what: What::Server(..), .. }));
+        if !is_open || !self.questions.is_empty() {
+            return false;
+        }
+        let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= LOW));
+        let head = if self.is_inline || screen.rows() < HIGH { 0 } else { self.draw_header(screen, place) };
+        let armed = self.panel_is_armed();
+        if let Some(Panel { what: What::Server(server, scroll), selected, .. }) = &self.panel {
+            let height = bottom.saturating_sub(head);
+            let count = server.choices().0.len();
+            // In the terminal's own scrollback it takes no more rows than it needs.
+            let rows = server.rows(*selected, *scroll, armed, place.width, height, !self.is_inline);
+            frame::card(screen, place, bottom, rows, (*selected, count));
+        }
+        true
     }
 
     /// The conversation, below it whatever has the keyboard, and the last line at the foot.
@@ -131,10 +152,6 @@ impl App {
                 let (mut rows, mark) = question.rows(*selected, armed, place.width);
                 choices::end(&mut rows, choices::keys("choose", "leave it", armed, place.width), height);
                 asks(screen, (rows, mark), *selected)
-            }
-            Some(Panel { what: What::Server(server, scroll), selected, .. }) => {
-                let rows = server.rows(*selected, *scroll, armed, place.width, height);
-                frame::card(screen, place, bottom, rows, (*selected, count))
             }
             _ if self.agent_list.is_some() => {
                 let first = if self.is_inline || screen.rows() < HIGH { 0 } else { 4 };

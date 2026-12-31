@@ -791,7 +791,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     assert!(knows(0), "{}", stage.asked()[0]);
 
     look(&terminal);
-    terminal.wait_for("mcp__team__echo").unwrap();
+    terminal.wait_for("mcp__team__add_tool").unwrap();
     terminal.type_text("2").unwrap();
     terminal.wait_for("Disabled team").unwrap();
     terminal.press(Key::Escape).unwrap();
@@ -808,6 +808,58 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     assert!(!knows(2), "{}", stage.asked()[2]);
     look(&terminal);
     assert!(is_chosen(&terminal.screen(), "1   Enable server across sessions"), "{}", terminal.screen());
+}
+
+/// Of the person's own servers one isn't installed. Everywhere it stands with its reason, and on its page it
+/// can be taken out for good.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_does_not_connect_has_its_reason_and_can_be_removed() {
+    use blinkcode_testkit::{
+        Key, Terminal,
+        look::{has_begun, is_chosen, is_idle},
+    };
+    use support::person::{ASKS, leave, open, say};
+
+    let stage = Stage::new([]).await;
+    done(&stage, &["mcp", "add", "--scope", "user", "notes", "--", &test_server(), "good"]).await;
+    let maps =
+        ["mcp", "add", "--scope", "user", "maps", "--env", "MAPS_KEY=hunter2env", "--", "no-such-program"];
+    done(&stage, &maps).await;
+    let holds = || files_with(&[stage.home.path()], &KEYS).len();
+    assert_eq!(holds(), 1);
+
+    let doctor = stage.run(&["doctor"]).await.stdout;
+    assert!(doctor.contains("1 of 2 connected"), "{doctor}");
+    assert!(doctor.contains("maps: no-such-program isn't installed"), "{doctor}");
+    let doctor = stage.run(&["doctor", "--json"]).await.stdout;
+    assert!(doctor.contains(r#""part":"servers""#), "{doctor}");
+
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "/status");
+    terminal.wait_for("maps: no-such-program isn't installed").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/mcp maps");
+    let marked = |terminal: &Terminal, row: &str| {
+        terminal.wait_until(row, |screen| is_chosen(screen, row)).unwrap();
+    };
+    marked(&terminal, "1 Restart server");
+    assert!(!terminal.screen().contains("/status"), "nothing of the conversation: {}", terminal.screen());
+    terminal.type_text("3").unwrap();
+    // A careless Enter keeps it.
+    marked(&terminal, "1 Keep server");
+    terminal.press(Key::Enter).unwrap();
+    marked(&terminal, "1 Restart server");
+    assert_eq!(holds(), 1);
+    terminal.type_text("3").unwrap();
+    marked(&terminal, "1 Keep server");
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("Removed maps").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let left: Vec<_> = servers(&stage).await.iter().map(|server| server["name"].to_string()).collect();
+    assert_eq!((left, holds()), (vec!["\"notes\"".to_owned()], 0), "and its key is gone");
 }
 
 /// Somebody with servers elsewhere and none here hears once that they can come over.

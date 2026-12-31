@@ -1421,9 +1421,9 @@ impl App {
         let Some(panel) = &mut self.panel else { return };
         let What::Server(shown, _) = &mut panel.what else { return };
         match self.servers.iter().find(|server| server.name == shown.name) {
-            Some(server) if **shown == *server => {}
+            Some(server) if **shown == (Server { is_leaving: shown.is_leaving, ..server.clone() }) => {}
             Some(server) => {
-                **shown = server.clone();
+                **shown = Server { is_leaving: shown.is_leaving, ..server.clone() };
                 panel.selected = panel.selected.min(panel.what.count() - 1);
                 // Other choices may stand there now, so it has to be seen again before a key counts.
                 self.panels += 1;
