@@ -33,6 +33,9 @@ const START: usize = 14;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
 
+/// Cells for what the model thinks right now.
+const LEAST_THOUGHT: usize = 16;
+
 /// A blank row at the edge of the window, where there is room for one.
 fn air_below(screen: &Screen) -> usize {
     usize::from(screen.rows() >= HIGH)
@@ -835,6 +838,12 @@ impl App {
             let after = screen.put(from, row, place.right, name, ACCENT.bold());
             end = screen.put(after, row, place.right, does, SOFT);
             screen.areas.push(Area::new(row, from..end, Hit::Key(key)));
+        }
+        // Behind the clock and the keys, so that those never move while it writes. Less than this says nothing.
+        let from = end + GAP.len() + 1;
+        let room = place.right.saturating_sub(from);
+        if let Some(thought) = self.transcript.thought().filter(|_| own.is_none() && room >= LEAST_THOUGHT) {
+            screen.put(from, row, place.right, &text::shorten_words(&thought, room), SOFT.italic());
         }
         row
     }

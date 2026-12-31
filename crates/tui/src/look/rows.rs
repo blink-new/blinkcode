@@ -80,7 +80,16 @@ impl Body {
                 if let Some(ms) = took.filter(|ms| *ms > 0) {
                     result.push(&format::took(ms), SOFT);
                 }
-                out.push(ledger(verb, SOFT, if is_open { "" } else { &gist }, SOFT.italic(), &result, width));
+                if took.is_some() || !is_open {
+                    out.push(ledger(
+                        verb,
+                        SOFT,
+                        if is_open { "" } else { &gist },
+                        SOFT.italic(),
+                        &result,
+                        width,
+                    ));
+                }
                 if is_open {
                     let indent = frame::indent();
                     for line in text::prose(text.trim()).split('\n') {
