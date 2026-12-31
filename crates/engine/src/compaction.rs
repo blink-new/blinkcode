@@ -414,7 +414,7 @@ impl Agent {
         let most = most(&self.info());
         let opening = self.opening.as_deref().map_or(0, estimate_tokens);
         let free = most.saturating_sub(self.fixed_tokens + opening).max(most / 4);
-        let used = self.context_tokens() + if self.history.is_empty() { opening } else { 0 };
+        let used = self.context_tokens() + if self.opening_due { opening } else { 0 };
         self.room_beside(used, free)
     }
 

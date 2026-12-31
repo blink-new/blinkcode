@@ -20,10 +20,18 @@ use crate::{Result, StoreError};
 
 const DATABASE: &str = "opencode.db";
 
-pub(super) fn sessions(home: &Path, project: Option<&Path>, limit: usize) -> Vec<ForeignSession> {
+pub(super) fn sessions(
+    home: &Path,
+    project: Option<&Path>,
+    limit: usize,
+    scratch: Option<&Path>,
+) -> Vec<ForeignSession> {
     let path = home.join(DATABASE);
-    let mut found =
-        if path.is_file() { in_database(&path, project, limit).unwrap_or_default() } else { Vec::new() };
+    let mut found = if path.is_file() {
+        in_database(&path, project, limit, scratch).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     // After the move into the database the old files are still there, and say less.
     let known: Vec<String> = found.iter().map(|session| session.id.clone()).collect();
     let files = in_files(home, project, limit).into_iter().filter(|session| !known.contains(&session.id));
@@ -42,6 +50,19 @@ struct Borrowed {
 
 struct Copy(PathBuf);
 
+/// What a killed program left there. Nobody reads for an hour.
+fn remove_left(scratch: &Path) {
+    for entry in fs::read_dir(scratch).into_iter().flatten().flatten() {
+        let is_copy = entry.file_name().to_string_lossy().starts_with("blinkcode-");
+        let time = entry.metadata().and_then(|meta| meta.modified()).ok();
+        let age = time.and_then(|time| time.elapsed().ok());
+        if is_copy && age.is_some_and(|age| age > std::time::Duration::from_secs(60 * 60)) {
+            // It is tried again the next time.
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 impl Drop for Copy {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -49,7 +70,7 @@ impl Drop for Copy {
 }
 
 impl Borrowed {
-    fn open(path: &Path) -> Result<Self> {
+    fn open(path: &Path, scratch: Option<&Path>) -> Result<Self> {
         let beside = |ending: &str| {
             let mut name = path.as_os_str().to_owned();
             name.push(ending);
@@ -65,7 +86,12 @@ impl Borrowed {
         } else {
             // It was left in the middle. Putting it in order is for its owner, so a copy it is.
             let name = crate::fsio::random::<8>().map_err(StoreError::io(path))?;
-            let folder = std::env::temp_dir().join(format!("blinkcode-{}", crate::fsio::hex(&name)));
+            if let Some(scratch) = scratch {
+                remove_left(scratch);
+            }
+            let folder = scratch
+                .map_or_else(std::env::temp_dir, Path::to_owned)
+                .join(format!("blinkcode-{}", crate::fsio::hex(&name)));
             crate::fsio::private_dir(&folder).map_err(StoreError::io(&folder))?;
             let copy = Copy(folder.clone());
             let to = folder.join(DATABASE);
@@ -111,8 +137,13 @@ fn failed(path: &Path) -> impl Fn(rusqlite::Error) -> StoreError {
     move |e| StoreError::Foreign { path: path.into(), reason: e.to_string() }
 }
 
-fn in_database(path: &Path, project: Option<&Path>, limit: usize) -> Result<Vec<ForeignSession>> {
-    let borrowed = Borrowed::open(path)?;
+fn in_database(
+    path: &Path,
+    project: Option<&Path>,
+    limit: usize,
+    scratch: Option<&Path>,
+) -> Result<Vec<ForeignSession>> {
+    let borrowed = Borrowed::open(path, scratch)?;
     let mut found: Vec<ForeignSession> = Vec::new();
     for table in ["session_v2", "session"].into_iter().filter(|table| borrowed.has(table)) {
         let mut query = borrowed
@@ -166,11 +197,11 @@ fn in_files(home: &Path, project: Option<&Path>, limit: usize) -> Vec<ForeignSes
     read.filter(|session| belongs(session.cwd.as_deref(), project)).take(limit).collect()
 }
 
-pub(super) fn read(path: &Path, id: &str) -> Result<Story> {
+pub(super) fn read(path: &Path, id: &str, scratch: Option<&Path>) -> Result<Story> {
     if path.extension().is_some_and(|e| e == "json") {
         return Ok(read_files(path, id));
     }
-    let borrowed = Borrowed::open(path)?;
+    let borrowed = Borrowed::open(path, scratch)?;
     let table = borrowed.table_of(id).ok_or_else(|| StoreError::NoSuchSession(id.into()))?;
     let mut story = Story::default();
     let about = format!("SELECT directory, revert FROM {table} WHERE id = ?1");
@@ -444,7 +475,8 @@ fn add_new_answer(story: &mut Story, at: u64, message: &Value) {
                 if let Some(error) = state.pointer("/error/message").and_then(Value::as_str) {
                     content.insert(0, ToolContent::Text { text: error.into() });
                 }
-                let is_error = status == Some("error");
+                let code = state.pointer("/metadata/exit").and_then(Value::as_i64);
+                let is_error = status == Some("error") || code.is_some_and(|code| code != 0);
                 results.push(Part::ToolResult(ToolResult { call_id: id.into(), content, is_error }));
             }
             _ => story.unknown(at, "OpenCode", part),
