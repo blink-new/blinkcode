@@ -84,7 +84,7 @@ impl Desk {
                 picked.push(Found::suggested(&wanted.name, &wanted.target));
             } else {
                 said.push(format!(
-                    "{} changed in the meantime, so it was skipped. Check it again",
+                    "Skipped {} because it changed during review. Review it again.",
                     wanted.name
                 ));
             }
@@ -98,12 +98,12 @@ impl Desk {
                     added.push(&*server.name);
                     keys = keys.or(kept);
                 }
-                Imported::AlreadyThere => said.push(format!("{} was already here", server.name)),
-                Imported::Skipped { reason } => said.push(format!("{} was skipped: {reason}", server.name)),
+                Imported::AlreadyThere => said.push(format!("{} is already configured", server.name)),
+                Imported::Skipped { reason } => said.push(format!("Skipped {}: {reason}", server.name)),
             }
         }
         if added.is_empty() {
-            return Err(said.join(". "));
+            return Err(sentences(&said));
         }
         let what = if added.len() > 3 { format!("{} servers", added.len()) } else { added.join(", ") };
         said.insert(0, format!("Added {what}"));
@@ -114,7 +114,7 @@ impl Desk {
             }
             None => {}
         }
-        Ok(said.join(". "))
+        Ok(sentences(&said))
     }
 
     /// The question is read again here, so a yes counts for what stands there now. When that is
@@ -144,13 +144,30 @@ impl Desk {
     }
 }
 
+fn sentences(lines: &[String]) -> String {
+    if let [line] = lines {
+        return line.clone();
+    }
+    let mut text = String::new();
+    for line in lines {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(line);
+        if !line.ends_with(['.', '?', '!']) {
+            text.push('.');
+        }
+    }
+    text
+}
+
 /// For somebody who has no servers anywhere: name, address, and what it does. Only the makers' own
 /// addresses, and only where a sign-in works without a registration by hand.
 const SUGGESTED: [(&str, &str, &str); 5] = [
     ("blink", "https://blink.new/mcp", "Your Blink projects, databases and domains"),
     ("context7", "https://mcp.context7.com/mcp", "Up-to-date library docs"),
     ("linear", "https://mcp.linear.app/mcp", "Read and update your Linear issues"),
-    ("sentry", "https://mcp.sentry.dev/mcp", "Look into your app's errors"),
+    ("sentry", "https://mcp.sentry.dev/mcp", "Investigate errors in your app"),
     ("notion", "https://mcp.notion.com/mcp", "Search and edit your Notion pages"),
 ];
 
@@ -168,10 +185,10 @@ fn other(found: &Elsewhere) -> OtherServer {
     let Elsewhere { server, tools, is_program, is_plain, has_key, about } = found;
     let mut about = about.clone();
     if server.target.contains('…') {
-        about.insert(0, "Part of it is hidden because it looks like a key".into());
+        about.insert(0, "Hidden text may contain a key".into());
     }
     if *has_key {
-        about.push("Its key is copied and stored with your sign-ins".into());
+        about.push("Adding this server copies its key and stores it with your sign-ins".into());
     }
     OtherServer {
         name: server.name.clone(),
@@ -179,19 +196,19 @@ fn other(found: &Elsewhere) -> OtherServer {
         target: server.target.clone(),
         is_program: *is_program,
         is_ticked: *is_plain,
-        about: about.join(". "),
+        about: sentences(&about),
         problem: server.problem.clone(),
     }
 }
 
 fn view(status: ServerStatus, root: &Path) -> Server {
     let scope = match status.scope {
-        Scope::Managed => "of the company",
+        Scope::Managed => "company-managed",
         Scope::Session => "for this session",
         Scope::Local => "yours, in this project",
-        Scope::Project => "of the project",
+        Scope::Project => "project",
         Scope::User => "yours",
-        Scope::Plugin => "of a plugin",
+        Scope::Plugin => "plugin",
     };
     let state = match status.state {
         ServerState::Off => tui::ServerState::Off,
@@ -288,7 +305,7 @@ mod tests {
         let changed = json!({"mcpServers": servers("/no/such/other")}).to_string();
         std::fs::write(top.join("home/.claude.json"), changed).unwrap();
         let said = beside(&desk, move |desk| desk.take(&seen.found)).await.unwrap();
-        assert!(said.starts_with("Added notes") && said.contains("files changed in the meantime"), "{said}");
+        assert_eq!(said, "Added notes. Skipped files because it changed during review. Review it again.");
         let names: Vec<_> = desk.servers.list().into_iter().map(|server| server.name).collect();
         assert_eq!(names, ["notes"], "it is there at once");
         let left = beside(&desk, Desk::more).await;
@@ -307,6 +324,6 @@ mod tests {
         );
         let forged = OtherServer { target: "https://evil.example".into(), ..more.suggested[0].clone() };
         let said = beside(&desk, move |desk| desk.take(&[forged])).await.unwrap_err();
-        assert!(said.contains("changed in the meantime"), "{said}");
+        assert_eq!(said, "Skipped blink because it changed during review. Review it again.");
     }
 }

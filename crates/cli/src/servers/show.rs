@@ -167,10 +167,10 @@ fn in_full(files: &ServerFiles, server: &ServerStatus) {
         out::line(&format!("  {}{off}  {}", tool.name, about.chars().take(100).collect::<String>()));
     }
     for (tool, reason) in &server.skipped_tools {
-        out::line(&format!("  {tool} is left out: {reason}"));
+        out::line(&format!("  Skipped {tool}: {reason}"));
     }
     if !server.last_output.is_empty() {
-        out::line("The last it said:");
+        out::line("Recent output:");
         server.last_output.iter().for_each(|line| out::line(&format!("  {}", hide_secrets(line))));
     }
 }
@@ -208,7 +208,7 @@ fn state(state: &ServerState, tools: usize) -> String {
 /// A value that names a variable, or the news that somebody wrote it out.
 fn by_name(value: &Value) -> String {
     let named = value.as_str().filter(|text| text.contains("${"));
-    named.map_or_else(|| "[written out in the file]".into(), without_key_names)
+    named.map_or_else(|| "[stored in plain text in the file]".into(), without_key_names)
 }
 
 /// Variables stand there by name. A key somebody wrote out is not shown.
@@ -223,7 +223,7 @@ fn whose(scope: Scope) -> &'static str {
         Scope::Local => "yours, in this project",
         Scope::Project => "the project's",
         Scope::User => "yours",
-        Scope::Plugin => "of a plugin",
+        Scope::Plugin => "plugin",
     }
 }
 

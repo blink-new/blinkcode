@@ -14,13 +14,13 @@ pub async fn run(files: &ServerFiles, keys: &Keys, names: &[String], yes: bool) 
         let words = if is_here {
             format!("{name} is already configured")
         } else {
-            format!("No other program has a server named {name:?}.")
+            format!("No server named {name:?} found in other apps")
         };
         return Err(Failure::new(words, Exit::Usage));
     }
     found.retain(|found| names.is_empty() || names.contains(&found.server.name));
     if found.is_empty() {
-        out::line("Nothing to add: other programs have no MCP servers that aren't here already.");
+        out::line("Nothing to add. No new MCP servers found in other apps.");
         return Ok(Exit::Done);
     }
     let (good, bad): (Vec<_>, Vec<_>) = found.into_iter().partition(|found| found.server.problem.is_none());
@@ -32,7 +32,7 @@ pub async fn run(files: &ServerFiles, keys: &Keys, names: &[String], yes: bool) 
         out::line(&format!("{} ({}) can't be added: {why}", server.name, server.tool));
     }
     if good.is_empty() || !(yes || agreed(good.len())?) {
-        out::line("Nothing was changed.");
+        out::line("No changes made");
         return Ok(Exit::Done);
     }
     let picked: Vec<_> = good.iter().map(|found| found.server.clone()).collect();
@@ -54,14 +54,14 @@ pub async fn run(files: &ServerFiles, keys: &Keys, names: &[String], yes: bool) 
         }
     }
     for (tool, names) in added {
-        out::line(&format!("Added {} from {tool}: {}.", names.len(), names.join(", ")));
+        out::line(&format!("Added {} from {tool}: {}", names.len(), names.join(", ")));
     }
     match kept {
-        Some(Kept::Keychain) => out::line("Their keys are in the system keychain."),
+        Some(Kept::Keychain) => out::line("Keys are in the system keychain"),
         Some(Kept::File(file)) => {
             let folder = file.parent().unwrap_or(&file).display();
             out::line(&format!(
-                "This computer has no keychain, so their keys are in {folder}, which only you can read."
+                "This computer has no keychain, so keys are in {folder}, which only you can read"
             ));
         }
         None => {}

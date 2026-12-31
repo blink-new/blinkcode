@@ -15,10 +15,10 @@ pub fn keys(config: &Config) -> Keys {
 pub fn place(kept: &Kept) -> String {
     match kept {
         Kept::Keychain => {
-            "The key is in the system keychain. The settings hold only a reference to it.".into()
+            "The key is in the system keychain. Settings contain only a reference to it.".into()
         }
         Kept::File(file) => format!(
-            "This computer has no keychain, so the key is in {}, which only you can read. The settings hold only a \
+            "This computer has no keychain, so the key is in {}, which only you can read. Settings contain only a \
              reference to it.",
             file.display()
         ),
@@ -84,7 +84,7 @@ pub async fn put_away(mut config: Config, say: impl Fn(String)) -> Config {
             Ok(Some(done)) => done,
             Ok(None) => continue,
             Err(error) => {
-                say(format!("The key of the MCP server {server} lies open in {file}. {error}"));
+                say(format!("The key for MCP server {server} is still in plain text in {file}: {error}"));
                 continue;
             }
         };
@@ -93,12 +93,12 @@ pub async fn put_away(mut config: Config, say: impl Fn(String)) -> Config {
         match config.write(level, &edits) {
             Ok(changed) => {
                 config = changed;
-                say(format!("The key of the MCP server {server} was moved out of {file}. {}", place(&kept)));
+                say(format!("Moved the key for MCP server {server} out of {file}. {}", place(&kept)));
             }
             Err(error) => {
                 keys.forget(super::scope(level), &entry).await.ok();
                 say(format!(
-                    "The key of the MCP server {server} lies open in {file}, which could not be changed: {error}"
+                    "The key for MCP server {server} is still in plain text in {file}. Couldn't update the file: {error}."
                 ));
             }
         }
