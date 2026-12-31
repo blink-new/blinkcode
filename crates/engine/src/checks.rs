@@ -416,7 +416,13 @@ fn tests_in(line: &str) -> Vec<TestRun> {
 /// `tests/test_a.py` and `tests.test_a` are the same.
 fn as_module(word: &str) -> String {
     let word = word.strip_prefix("./").unwrap_or(word);
-    word.strip_suffix(".py").unwrap_or(word).replace('/', ".")
+    let word = word.strip_suffix(".py").or_else(|| word.strip_suffix('/')).unwrap_or(word);
+    word.replace('/', ".")
+}
+
+/// Whether a run of `whole` has `part` in it by its name: the same, or a folder or module around it.
+fn is_within(part: &str, whole: &str) -> bool {
+    part.strip_prefix(whole).is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', ':']))
 }
 
 /// Words that leave nothing out: how much is printed, and when to stop.
@@ -439,6 +445,7 @@ const HARMLESS: [&str; 12] = [
 /// result is the one that counts. When in doubt it did not, and the failure stays. `has_counts`:
 /// the failed run came as far as its tests.
 pub(crate) fn runs_again(later: &str, failed: &str, has_counts: bool) -> bool {
+    let is_harmless = |word: &&String| HARMLESS.contains(&word.split('=').next().unwrap_or_default());
     // Anything else in the line may be what failed.
     let others = |line: &str| {
         let parts = split(line).unwrap_or_default().into_iter().map(|(part, _)| part.trim().to_owned());
@@ -461,11 +468,26 @@ pub(crate) fn runs_again(later: &str, failed: &str, has_counts: bool) -> bool {
                 && names(old)
                 && old.words.iter().all(|word| new.words[0].contains(word.as_str()));
         }
-        let is_harmless = |word: &&String| HARMLESS.contains(&word.split('=').next().unwrap_or_default());
-        let adds_nothing =
-            new.words.iter().filter(|word| !old.words.contains(word)).all(|word| is_harmless(&word));
-        let mut left_out = old.words.iter().filter(|word| !new.words.contains(word) && !is_harmless(word));
-        adds_nothing && (!names(new) || left_out.next().is_none())
+        // Without a name nobody knows which tests ran: the project's settings can leave some out. That is
+        // enough only for a run that came to none of its own.
+        if names(old) && !names(new) {
+            return !has_counts
+                && new.words.iter().all(|word| is_harmless(&word) || old.words.contains(word));
+        }
+        let is_name = |word: &&String| !word.starts_with('-');
+        let within =
+            |word: &String, wholes: &TestRun| wholes.words.iter().any(|whole| is_within(word, whole));
+        let options = |some: &TestRun, others: &TestRun| {
+            let mut options = some.words.iter().filter(|word| word.starts_with('-'));
+            options.all(|word| is_harmless(&word) || others.words.contains(word))
+        };
+        let keeps_all = old.words.iter().filter(is_name).all(|word| within(word, new));
+        // A name more could be one that leaves others out.
+        let adds_none = new.words.iter().filter(is_name).all(|whole| {
+            let mut parts = old.words.iter().filter(is_name);
+            parts.any(|part| is_within(part, whole))
+        });
+        keeps_all && adds_none && options(new, old) && options(old, new)
     };
     !failed.is_empty() && failed.iter().all(covers)
 }
@@ -942,7 +964,11 @@ mod tests {
             ("PYTHONPATH=src pytest tests/test_a.py", "pytest tests/test_a.py", true),
             ("python3 -m pytest -q tests/test_a.py", ".venv/bin/pytest tests/test_a.py --tb=short", true),
             ("python3 -m unittest tests.test_a", "python -m unittest tests/test_a.py", true),
-            ("pytest", "pytest tests/test_a.py", true),
+            ("pytest", "pytest tests/test_a.py", false),
+            ("pytest -q", "pytest", true),
+            ("pytest tests/", "pytest tests/test_a.py", true),
+            ("pytest tests/test_a.py", "pytest tests/test_a.py::test_sum", true),
+            ("cargo test parser", "cargo test parser::nested", true),
             ("cd web && npx vitest run", "cd web && vitest run", true),
             ("cargo test --locked", "cargo test", true),
             (". env/bin/activate && X=1 pytest a.py", ". env/bin/activate && pytest a.py", true),
@@ -954,6 +980,12 @@ mod tests {
             (own.as_str(), "python3 -m doctest a/other.py", false),
             (&script("print(m)"), doctests, false),
             ("pytest tests/test_b.py", "pytest tests/test_a.py", false),
+            // The project's settings may leave it out.
+            ("pytest", "pytest integration/test_x.py", true),
+            ("pytest -q", "pytest tests/test_a.py", true),
+            ("pytest test", "pytest tests/test_a.py", true),
+            ("cargo test parser", "cargo test", true),
+            ("pytest tests/test_a.py", "pytest", true),
             ("pytest -k easy tests/test_a.py", "pytest tests/test_a.py", true),
             ("pytest tests/test_a.py", "pytest tests/test_a.py tests/test_b.py", true),
             ("pytest", "./scripts/run_tests.sh", false),
