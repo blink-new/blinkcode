@@ -148,37 +148,6 @@ async fn a_conversation_is_saved_for_people_or_without_its_contents() {
     assert!(!shape.contains("hunter2") && !shape.contains("keys") && !shape.contains("welcome"), "{shape}");
 }
 
-/// F-0505: with 30 days set, a session of 31 days is gone after a start. Without it none goes.
-#[tokio::test(flavor = "multi_thread")]
-async fn old_sessions_go_only_when_a_time_is_set() {
-    let stage = Stage::new([]).await;
-    let old = say_once(&stage, "long ago", "Yes.", &[]).await;
-    let path = file_of(&stage, &old);
-    let then = std::time::SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
-    fs::File::options().append(true).open(&path).unwrap().set_modified(then).unwrap();
-    let is_deleted = || async { list(&stage, &["--deleted"]).await.len() == 1 };
-    let start = |more: Vec<String>| {
-        let stage = &stage;
-        async move {
-            let more: Vec<&str> = more.iter().map(String::as_str).collect();
-            let terminal = open(stage, &more, &[]);
-            terminal.wait_for("Ask for anything").unwrap();
-            terminal
-        }
-    };
-    let terminal = start(vec![]).await;
-    assert_eq!(leave(terminal), 0);
-    assert!(!is_deleted().await, "nothing was set");
-    let terminal = start(vec!["--settings".into(), r#"{"sessions": {"keepDays": 30}}"#.into()]).await;
-    for _ in 0..100 {
-        if is_deleted().await {
-            break;
-        }
-    }
-    assert!(is_deleted().await);
-    assert_eq!(leave(terminal), 0);
-}
-
 /// F-0501, F-0502, F-0503, F-0506: a name, a copy, a file and a new start, from inside a session.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_is_named_copied_saved_and_left_from_inside() {
@@ -348,6 +317,60 @@ async fn a_second_window_reads_and_goes_on_in_a_copy() {
     first.wait_for("Still here.").unwrap();
     assert!(!all_of(stage.asked().last().unwrap()).contains("and now?"));
     assert_eq!(leave(first), 0);
+}
+
+/// F-0510, F-0270, F-0271: what comes by itself comes in the session it was planned in. A second
+/// window on it asks the model nothing, and after a word of the person only what they said.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_comes_by_itself_does_not_come_twice() {
+    let stage = Stage::new([]).await;
+    stage.model.answer_to("<goal>", Reply::text("I look at it.").hangs_after(1));
+    for (prompt, answer) in
+        [("say hi", "Hi."), ("call them", "Called."), ("and now?", "Answered in the copy.")]
+    {
+        stage.model.answer_to(prompt, Reply::text(answer).with_usage(20_000, 0, 10));
+    }
+    let asked = |words: &str| stage.asked().iter().filter(|one| last_text(one).contains(words)).count();
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut first = stage.command(&args).stdin(Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut first);
+    let id = talk.until("init").await["session_id"].as_str().unwrap().to_owned();
+    // A goal that was interrupted rests, and is still there.
+    talk.say(&said("/goal the text is friendly")).await;
+    talk.until("turn_started").await;
+    while asked("<goal>") == 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    talk.say(r#"{"type":"interrupt"}"#).await;
+    talk.until("goal_ended").await;
+    talk.say(r#"{"type":"schedule","words":"in 8s call them"}"#).await;
+    talk.until("scheduled").await;
+    talk.say(&said("/loop 1s say hi")).await;
+    talk.until("scheduled").await;
+
+    let second = open(&stage, &["--resume", &id], &[]);
+    second.wait_for("What you say here goes on in a copy").unwrap();
+    while talk.until("result").await["result"] != "Called." {}
+    for _ in 0..3 {
+        assert_eq!(talk.until("result").await["result"], "Hi.");
+    }
+    say(&second, "and now?");
+    second.wait_for("Answered in the copy.").unwrap();
+    for _ in 0..3 {
+        assert_eq!(talk.until("result").await["result"], "Hi.");
+    }
+    talk.say(r#"{"type":"interrupt"}"#).await;
+    talk.until("unscheduled").await;
+    talk.finish().await;
+    assert_eq!(ended(first).await.code, Some(0));
+    assert_eq!(leave(second), 0);
+
+    let own = fs::read_to_string(file_of(&stage, &id)).unwrap();
+    let own = own.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let own = own.filter(|line| line["type"] == "message_added" && line["message"]["role"] == "user");
+    let loops = own.filter(|line| line.to_string().contains("say hi")).count();
+    assert_eq!(asked("say hi"), loops, "each round is one of the first window");
+    assert_eq!((asked("call them"), asked("<goal>"), asked("and now?")), (1, 1, 1));
 }
 
 /// F-0511: cut at any byte, a session opens with all its whole lines.

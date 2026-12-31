@@ -1150,7 +1150,7 @@ fn a_folder_without_files_is_named_and_goes() {
     });
     let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
     let shown = work.journal.describe(&plan, String::new(), 9);
-    let mut names: Vec<&str> = shown.files.iter().map(|file| file.path.as_str()).collect();
+    let mut names: Vec<String> = shown.files.iter().map(|file| file.path.replace('\\', "/")).collect();
     names.sort_unstable();
     assert_eq!(names, ["empty", "empty/inside", "full/a.txt"]);
     work.back(prompt);

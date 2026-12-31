@@ -382,9 +382,10 @@ fn add(builder: &mut Builder, mut event: Value, last: &mut u64) -> Result<()> {
         return Err(StoreError::Export(format!("event {seq} comes after event {last}")));
     }
     *last = seq;
-    // Somebody else may have made this file. What may happen without a question isn't theirs to say.
+    // Somebody else may have made this file. What may happen without a question, or by itself, isn't
+    // theirs to say.
     match event["type"].as_str() {
-        Some("permission_mode_changed") => return Ok(()),
+        Some("permission_mode_changed" | "scheduled" | "swarm") => return Ok(()),
         Some("session_started") => {
             event["permission_mode"] = "default".into();
             event["mode_was_chosen"] = false.into();

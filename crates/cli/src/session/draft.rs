@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{
     Failure, Ground, around, before, cash_desk, extensions, facts, failed,
-    files::{ProjectFiles, change_limits, clean_in_background},
+    files::{ProjectFiles, change_limits},
     own_models,
     parts::{Log, Models},
     prompt, rules, servers, stand_ins, start, swarm, tools,
@@ -84,7 +84,6 @@ impl Draft {
             .journal(&saved.writer, ground.roots.clone(), change_limits(&settings.sessions))
             .map_err(failed)?;
         journal.leave_out_held(Arc::new(blinkcode_sandbox::is_placeholder));
-        clean_in_background(&saved.store, &settings.sessions);
         let parts = Parts::new(
             Arc::new(client.clone()),
             Arc::new(Models {

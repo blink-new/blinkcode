@@ -14,8 +14,8 @@ use blinkcode_protocol::{
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    ChangeJournal, ChangeLimits, CleanRules, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter,
-    Store, StoreError,
+    ChangeJournal, ChangeLimits, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, Store,
+    StoreError,
 };
 use similar::TextDiff;
 
@@ -33,19 +33,6 @@ pub fn change_limits(sessions: &Sessions) -> ChangeLimits {
     let usual = ChangeLimits::default();
     let disk = sessions.undo_megabytes.map_or(usual.disk, |megabytes| megabytes.saturating_mul(1 << 20));
     ChangeLimits { disk, ..usual }
-}
-
-/// Removes what is past its time, away from everybody who waits. Sessions go only when the person
-/// set a time for them.
-pub fn clean_in_background(store: &Store, sessions: &Sessions) {
-    let keep_days = |days: u64| Duration::from_secs(days.saturating_mul(24 * 60 * 60));
-    let rules =
-        CleanRules { delete_unused_after: sessions.keep_days.map(keep_days), ..CleanRules::default() };
-    let store = store.clone();
-    tokio::task::spawn_blocking(move || {
-        // It is tried again at the next start.
-        let _ = store.clean(&rules);
-    });
 }
 
 /// How many files a plan lists.
