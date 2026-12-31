@@ -21,6 +21,7 @@ mod checks;
 mod compaction;
 mod copies;
 mod crew;
+mod delivery;
 mod filling;
 mod goal;
 mod history;

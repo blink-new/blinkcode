@@ -52,8 +52,20 @@ pub trait Crew: Send + Sync + 'static {
     /// What the swarm has cost, over all of its agents.
     fn spent(&self) -> f64;
 
+    /// What the person's rules say about these files in their folder. A worker's command can change
+    /// more than its own tools may, so nothing goes there that this hasn't let through.
+    async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept>;
+
     /// Writes files into the person's folder as one step that undo takes back: all, or none.
     async fn deliver(&self, files: Vec<Delivered>) -> Result<(), String>;
+}
+
+/// Why the result stays where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub reason: String,
+    /// Those that stand in the way.
+    pub files: Vec<String>,
 }
 
 /// The work of an agent, until it rests.

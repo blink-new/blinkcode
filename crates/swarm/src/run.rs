@@ -1032,8 +1032,11 @@ impl Run {
             return self.crew.say(format!("The result can't be read: {why}"));
         }
         let Some(home) = self.home.clone() else { return };
-        let base = state.base.clone();
-        let delivery = match on_disk(&home, move |home| home.delivery(&base)).await {
+        let look = || {
+            let base = state.base.clone();
+            on_disk(&home, move |home| home.delivery(&base))
+        };
+        let delivery = match look().await {
             Ok(delivery) => delivery,
             Err(why) => return self.crew.say(format!("The result can't be read: {why}")),
         };
@@ -1049,6 +1052,15 @@ impl Run {
                 "The result makes or changes links, which can't be undone, so nothing was written. It is in {place}."
             );
             return self.record(SwarmStep::NotApplied { reason, files: delivery.links });
+        }
+        if let Err(kept) = self.crew.may_deliver(&delivery.files).await {
+            let reason = format!("{} Nothing was written. The result is in {place}.", kept.reason);
+            return self.record(SwarmStep::NotApplied { reason, files: kept.files });
+        }
+        // Somebody may have thought about that for a while, with the folder open in an editor.
+        if look().await.as_ref() != Ok(&delivery) {
+            let reason = "Your folder changed meanwhile, so nothing was written. Try again.".into();
+            return self.record(SwarmStep::NotApplied { reason, files: Vec::new() });
         }
         let files: Vec<String> = delivery.files.iter().map(|file| file.name.clone()).collect();
         self.record(SwarmStep::Applying);
