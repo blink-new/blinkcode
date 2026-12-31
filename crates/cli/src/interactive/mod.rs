@@ -97,7 +97,8 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             branch: folder::branch(&here),
             look: config.as_ref().map(look::of).unwrap_or_default(),
             setup,
-            plain: screen.plain,
+            // Who asks for the scrollback by hand looks at a screen this time.
+            plain: screen.plain || !screen.inline && config.as_ref().is_some_and(look::is_plain),
         },
         forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
     };
@@ -197,7 +198,7 @@ fn one_session(
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     // Without words, the prompt that waits in the session goes out again.
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
-    let plain = screen.plain || setup.term == "dumb";
+    let plain = wanted.entrance.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
     show(app, &setup, &inbox, plain, first, args.clone(), (waiting, paying))
 }

@@ -304,6 +304,7 @@ pub fn without_effect(config: &Config) -> Vec<Note> {
     let network = &config.settings().sandbox.network;
     let mut told = Vec::new();
     let mut tell = |text: String, speaks_up| told.push(Note { text, speaks_up });
+    config.idle_settings().into_iter().for_each(|idle| tell(idle.says(), idle.is_relied_on));
     let closes =
         [("deniedDomains", !network.denied_domains.is_empty()), ("local", network.local == Some(false))];
     for (name, _) in closes.into_iter().filter(|(_, is_set)| *is_set) {

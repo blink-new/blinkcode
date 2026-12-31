@@ -22,6 +22,7 @@
 mod check;
 mod company;
 mod config;
+mod effect;
 mod extension;
 mod fetched_rules;
 mod files;
@@ -56,6 +57,7 @@ mod trust;
 pub use check::clean;
 pub use company::CompanyRules;
 pub use config::{Config, GUARDING_EVENTS, Options, WriteError, is_event};
+pub use effect::{IDLE, Idle};
 pub use extension::*;
 pub use fetched_rules::{FRESH, LARGEST_RULES, RulesAnswer, RulesToFetch, keep_rules, rules_to_fetch};
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};

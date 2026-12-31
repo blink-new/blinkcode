@@ -366,6 +366,14 @@ impl Config {
         }
     }
 
+    /// What our own files set. Somebody who set up another program didn't ask us for anything.
+    pub(crate) fn set_for_us(&self) -> Vec<Value> {
+        let ours = self.sources.iter().filter(|source| {
+            source.file.parent().and_then(Path::file_name).is_none_or(|folder| folder != ".claude")
+        });
+        ours.map(|source| source.node.to_value()).collect()
+    }
+
     /// The keys a level sets, by file. Rules and the policy have words of their own.
     pub(crate) fn keys_set_at(&self, level: Level) -> Vec<(PathBuf, Vec<String>)> {
         let sources = self.sources.iter().filter(|source| source.level == level);

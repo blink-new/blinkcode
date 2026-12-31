@@ -50,6 +50,10 @@ fn live_in(home: &Path) {
     let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
     let settings = json!({
         "$schema": "https://example.com/settings.json",
+        "plansDirectory": "plans",
+        "spinnerTipsEnabled": false,
+        "companyAnnouncements": ["Hello"],
+        "worktree": {"symlinkDirectories": ["node_modules"]},
         "hooks": {
             "SessionStart": hook("echo '<shared-memory> Read this first. </shared-memory>'"),
             "UserPromptSubmit": hook("echo 'It is a quiet day.'"),

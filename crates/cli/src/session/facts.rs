@@ -5,8 +5,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::holds_a_home;
-use blinkcode_config::{Attribution, Config, Instructions, git};
+use blinkcode_config::{Config, Instructions, git};
 use blinkcode_engine::Opening;
 use blinkcode_protocol::cut::cut;
 use tokio::task::spawn_blocking;
@@ -42,8 +41,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         ));
     }
     draft.options.opening = Some(opening);
-    let (folder, attribution) = (ground.cwd.clone(), ground.config.settings().attribution.clone());
-    draft.options.opening_rest = Some(Box::pin(async move { repository(&folder, &attribution).await }));
+    let (folder, config) = (ground.cwd.clone(), ground.config.clone());
+    draft.options.opening_rest = Some(Box::pin(async move { repository(&folder, &config).await }));
 }
 
 fn opening(cwd: &Path, attended: bool) -> Opening {
@@ -123,8 +122,13 @@ pub fn today() -> String {
 }
 
 /// What the model knows of the repository: its state, how its commits are written, and the line
-/// about us, unless the person took it away. `None` outside a repository.
-pub async fn repository(cwd: &Path, attribution: &Attribution) -> Option<String> {
+/// about us, unless the person took it away. `None` outside a repository. With `gitInstructions` off
+/// only the state.
+pub async fn repository(cwd: &Path, config: &Config) -> Option<String> {
+    if config.settings().git_instructions == Some(false) {
+        return Some(format!("Git: {}", git(cwd).await?));
+    }
+    let attribution = &config.settings().attribution;
     let (state, commits) = tokio::join!(git(cwd), latest_commits(cwd));
     let mut text = format!("Git: {}", state?);
     if let Some(commits) = commits {
@@ -158,8 +162,8 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    if holds_a_home(cwd) || needs_trust(cwd, git_time()).await {
-        // `git status` would go through a whole home, run what came with the folder, or name files that didn't.
+    if needs_trust(cwd, git_time()).await {
+        // `git status` would run what came with the folder, or name files that didn't.
         let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }
