@@ -43,8 +43,10 @@ fn git(folder: &Path, args: &[&str]) {
 }
 
 /// In the background, `place` is by turns the folder it was and a link to the vault, until there is
-/// a file `over`.
-fn swap(place: &str, vault: &Path) -> (&'static str, Value) {
+/// a file `over`. The link lies there from the start: a command that names the vault to make one is
+/// not run without a person.
+fn swap(stage: &Stage, place: &str, vault: &Path) -> (&'static str, Value) {
+    std::os::unix::fs::symlink(vault, stage.project.path().join(format!("{place}.out"))).unwrap();
     let turn = if cfg!(target_os = "linux") {
         // Both change their names in one step, so one of them is always there.
         let number = if cfg!(target_arch = "x86_64") { 316 } else { 276 };
@@ -53,8 +55,7 @@ fn swap(place: &str, vault: &Path) -> (&'static str, Value) {
         format!("rename $a, \"{place}.real\"; rename $b, $a; rename $a, $b; rename \"{place}.real\", $a;")
     };
     let turns = format!(
-        "ln -s '{}' {place}.out; perl -e 'my ($a, $b) = (\"{place}\", \"{place}.out\"); until (-e \"over\") {{ {turn} }}' 2> why",
-        vault.display()
+        "perl -e 'my ($a, $b) = (\"{place}\", \"{place}.out\"); until (-e \"over\") {{ {turn} }}' 2> why"
     );
     ("Bash", json!({"command": turns, "run_in_background": true}))
 }
@@ -88,8 +89,11 @@ async fn reading_a_file_never_follows_a_folder_that_is_swapped() {
     }
     let path = |n: usize| stage.project.path().join(format!("place/note{n}"));
     let reads = (0..TIMES).map(|n| ("Read", json!({"file_path": path(n)})));
-    let calls: Vec<_> =
-        [swap("place", &vault), swaps("place")].into_iter().chain(reads).chain([run("touch over")]).collect();
+    let calls: Vec<_> = [swap(&stage, "place", &vault), swaps("place")]
+        .into_iter()
+        .chain(reads)
+        .chain([run("touch over")])
+        .collect();
     let got = work(&stage, &calls).await;
     assert_eq!(got[1], "swaps\n");
     assert!(got.iter().any(|result| result.contains("fine")), "nothing was read: {:?}", &got[..5]);
@@ -104,7 +108,7 @@ async fn opening_a_closed_folder_never_opens_another_one() {
     stage.write("place/file", "x\n");
     let close = run("chmod 077 place");
     let looks = (0..TIMES / 5).map(|n| run(&format!("echo {n}")));
-    let calls: Vec<_> = [close, swap("place", &vault), swaps("place")]
+    let calls: Vec<_> = [close, swap(&stage, "place", &vault), swaps("place")]
         .into_iter()
         .chain(looks)
         .chain([run("touch over")])
@@ -127,7 +131,9 @@ async fn a_repository_comes_back_into_the_project_only() {
     }
     let destroy = "rm -rf .git/HEAD .git/objects; find .git/refs/heads -type f -delete; touch destroyed";
     for (at, (name, input)) in
-        [run(destroy), swap(".git/refs/heads", &vault), swaps(".git/refs/heads")].into_iter().enumerate()
+        [run(destroy), swap(&stage, ".git/refs/heads", &vault), swaps(".git/refs/heads")]
+            .into_iter()
+            .enumerate()
     {
         stage.model.push(Reply::tool_calls(&[(&format!("c{at}"), name, input)]));
     }
