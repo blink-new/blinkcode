@@ -1,5 +1,7 @@
 //! Everything that happens in a session, in order. The session file is these, one per line.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -135,6 +137,9 @@ pub enum EventBody {
         /// Without one, the command is asked about when it comes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// The folder it runs in. The yes counts there and nowhere else.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
         /// What that command can reach.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reach: Option<Reach>,

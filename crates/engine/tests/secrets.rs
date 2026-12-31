@@ -199,7 +199,8 @@ impl Scene {
                 answers.next().unwrap_or_else(|| panic!("nobody expected a question: {seen:#?}"))
             };
             match &event.body {
-                EventBody::SecretRequested { request_id, command, reach, keep, name, label, .. } => {
+                EventBody::SecretRequested { request_id, command, cwd, reach, keep, name, label, .. } => {
+                    assert_eq!(cwd.is_some(), command.is_some(), "the yes counts for one folder");
                     assert_eq!((name.as_str(), label.as_str()), ("KEY", "Stripe key"));
                     let card =
                         Seen::Card { command: command.clone(), reach: reach.clone(), keep: keep.clone() };

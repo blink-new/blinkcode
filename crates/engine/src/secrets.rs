@@ -428,6 +428,7 @@ impl Secrets {
             why: wish.why,
             page: wish.page,
             command: card.as_ref().map(|(allowed, ..)| allowed.command.clone()),
+            cwd: card.as_ref().map(|(allowed, ..)| allowed.cwd.clone()),
             reach: card.as_ref().map(|(.., reach)| reach.clone()),
             reason,
             destructive,
