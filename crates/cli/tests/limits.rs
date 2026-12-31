@@ -156,7 +156,8 @@ async fn nobody_gets_the_model_the_company_forbids() {
     }
     assert!(stage.asked().iter().all(|request| request["model"] == MODEL));
 
-    // The other one is allowed.
+    // The other one is allowed. Its list of models is asked for first, at the same server.
+    stage.model.route("/v1/models", Reply::json(json!({"data": [{"id": "big"}]})));
     stage.model.push(Reply::text("Now me."));
     let lines = told(&stage, &company, &[], json!({"type": "set_model", "model": "other:big"})).await;
     assert_eq!(stage.asked().last().unwrap()["model"], "big", "{lines:?}");

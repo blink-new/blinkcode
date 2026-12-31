@@ -228,6 +228,8 @@ async fn a_client_gets_nothing_the_company_forbids() {
     // One it allows is ready before the next prompt goes out.
     client.command("a", json!({"type": "interrupt"})).await;
     client.until("turn_finished").await;
+    // Its list of models is asked for first, at the same server.
+    stage.model.route("/v1/models", Reply::json(json!({"data": [{"id": "big"}]})));
     client.command("a", json!({"type": "set_model", "model": "other:big"})).await;
     stage.model.push(Reply::text("Now me."));
     client.prompt("a", "go on").await;
