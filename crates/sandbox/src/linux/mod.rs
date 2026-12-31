@@ -4,6 +4,7 @@
 mod mounts;
 mod net;
 mod placeholders;
+mod ports;
 mod seccomp;
 mod sockets;
 mod space;
@@ -42,6 +43,11 @@ fn installed(places: &[&'static str]) -> Option<&'static str> {
     places.iter().copied().find(|place| Path::new(place).is_file())
 }
 
+/// Whether a program outside listens on it.
+pub fn is_taken(port: u16) -> bool {
+    ports::is_taken(Path::new("/proc/self"), port)
+}
+
 /// Our ends of the pipes to bubblewrap.
 pub struct Setup {
     status: pipe::Receiver,
@@ -49,6 +55,8 @@ pub struct Setup {
     hold: Option<OwnedFd>,
     placeholders: Option<Placeholders>,
     net: Arc<net::Net>,
+    /// Of programs outside, for this command.
+    ports: Vec<Arc<ports::Port>>,
 }
 
 /// What stands around a command that runs.
@@ -56,8 +64,9 @@ pub struct Walls {
     space: Space,
     /// They are needed until the space is empty.
     placeholders: Option<Placeholders>,
-    /// The proxy of a command that has one for itself ends with it.
-    _net: Arc<net::Net>,
+    /// The network of a command that shares it with nobody ends with it.
+    _net: net::Present,
+    _ports: Vec<ports::Admitted>,
 }
 
 impl Drop for Walls {
@@ -99,11 +108,11 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         "the package `bubblewrap` is not installed (`sudo apt install bubblewrap` or the like does it)",
     )?;
     let system = |error: io::Error| error.to_string();
-    let apart = confined.alone || confined.network && confined.hosts.has_own();
-    let net = confined.session.net(bwrap, confined.network, apart).await?;
+    let net = confined.session.net(bwrap, confined.network, confined.view.as_ref()).await?;
     if let Some(proxy) = net.proxy() {
         confined.reach_through(proxy.admit(confined.hosts.clone()).map_err(system)?);
     }
+    let ports = confined.local_ports.iter().map(|port| net.open_port(*port)).collect::<Result<_, _>>()?;
     let lookup = Lookup::default();
     let shared = crate::folders::shared().map_err(|error| error.to_string())?;
     let locks = shared.join("locks");
@@ -190,7 +199,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     let (program, folder) = (PathBuf::from(bwrap), PathBuf::from("/"));
     let launch = Launch { program, args, folder, keep, namespaces, ..Launch::default() };
     let status = pipe::Receiver::from_owned_fd(status).map_err(system)?;
-    Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders), net }))
+    Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders), net, ports }))
 }
 
 impl Setup {
@@ -202,8 +211,10 @@ impl Setup {
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
             space => space?,
         };
+        // Before it goes on.
+        let (net, ports) = (self.net.enter(pid), self.ports.iter().map(|port| port.admit(pid)).collect());
         drop(self.hold.take());
-        Ok(Some(Walls { space, placeholders: self.placeholders.take(), _net: Arc::clone(&self.net) }))
+        Ok(Some(Walls { space, placeholders: self.placeholders.take(), _net: net, _ports: ports }))
     }
 }
 

@@ -304,7 +304,7 @@ impl AgentHost {
         secrets: Option<&SecretWant>,
         cancel: &CancellationToken,
     ) -> Result<(Access, Confinement), String> {
-        let told = format!("[It asked for {}, which it may not reach.", refused.join(", "));
+        let told = format!("[The sandbox, not the server, kept it from reaching {}.", refused.join(", "));
         let mut wider = access.clone();
         if let Access::Execute { hosts, .. } = &mut wider {
             hosts.extend_from_slice(refused);

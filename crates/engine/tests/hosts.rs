@@ -155,7 +155,11 @@ async fn nothing_but_that_yes_starts_a_command_again() {
         assert_eq!(seen.questions.len(), answers.len(), "{case}");
         assert_eq!(seen.runs, names(&[&[]]), "{case}");
         assert!(seen.told.starts_with("failed"), "{case}: {}", seen.told);
-        assert!(seen.told.contains("asked for a.test") && seen.told.contains(said), "{case}: {}", seen.told);
+        assert!(
+            seen.told.contains("kept it from reaching a.test.") && seen.told.contains(said),
+            "{case}: {}",
+            seen.told
+        );
     }
 }
 

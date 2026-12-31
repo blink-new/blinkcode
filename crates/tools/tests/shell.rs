@@ -595,7 +595,7 @@ async fn a_refused_host_is_told_or_handed_on() {
     assert_eq!((failed.is_error, failed.refused_hosts), (true, vec!["a.test".into(), "b.test".into()]));
     let went_on = bench.call("Bash", json!({"command": "pwd"})).await.unwrap();
     assert!(!text(&went_on).contains("sub") && went_on.refused_hosts.is_empty(), "{}", text(&went_on));
-    let told = "It asked for a.test, b.test, which it may not reach.";
+    let told = "The sandbox, not the server, kept it from reaching a.test, b.test.";
     assert!(text(&went_on).contains(told), "{}", text(&went_on));
     let behind = json!({"command": "exit 7", "run_in_background": true});
     let behind = bench.call("Bash", behind).await.unwrap();

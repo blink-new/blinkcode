@@ -62,4 +62,4 @@ pub use network::NetworkPolicy;
 pub use private::private_places;
 #[cfg(unix)]
 pub use repository::repository_of;
-pub use runner::{SandboxOptions, SandboxRunner};
+pub use runner::{Listener, SandboxOptions, SandboxRunner};

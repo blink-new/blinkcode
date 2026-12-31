@@ -222,7 +222,7 @@ impl Refused {
     /// `None` when nothing was refused.
     pub fn told(&self) -> Option<String> {
         (!self.all.is_empty())
-            .then(|| format!("It asked for {}, which it may not reach.", self.all.join(", ")))
+            .then(|| format!("The sandbox, not the server, kept it from reaching {}.", self.all.join(", ")))
     }
 }
 

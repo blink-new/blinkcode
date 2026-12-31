@@ -19,7 +19,7 @@ use crate::{
     doors::{self, Note},
     plan::{Lookup, Plan, Rule, Wanted},
     proxy::{Pass, Policy as Hosts, Proxy},
-    runner::Confined,
+    runner::{Confined, View},
     spawn::{Launch, STATUS, entrance},
 };
 
@@ -30,7 +30,8 @@ const POLICY: &str = include_str!("policy.sbpl");
 /// What the commands of a session share.
 #[derive(Debug, Default)]
 pub struct Session {
-    groups: Groups,
+    /// Of the commands with one view of the files.
+    groups: Mutex<Vec<(View, Groups)>>,
     /// For commands that may use the network, and for those that may not. A command can read the variables
     /// of another one here, so nobody without a network may even connect to the first.
     open: tokio::sync::Mutex<Option<Door>>,
@@ -68,7 +69,7 @@ fn notes() -> io::Result<PathBuf> {
     Ok(crate::folders::shared()?.join("doors"))
 }
 
-/// The process groups of the commands that run. They may talk to each other's servers.
+/// The process groups of commands that run. They may talk to each other's servers.
 #[derive(Debug, Default, Clone)]
 struct Groups(Arc<Mutex<BTreeSet<i32>>>);
 
@@ -79,6 +80,27 @@ impl Groups {
 }
 
 impl Session {
+    /// Those that a command may talk to. Without a view that is nobody.
+    fn groups(&self, view: Option<&View>) -> Groups {
+        let Some(view) = view else { return Groups::default() };
+        let mut all = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        // Somebody runs there, or is about to.
+        all.retain(|(_, groups)| Arc::strong_count(&groups.0) > 1);
+        if let Some((_, groups)) = all.iter().find(|(own, _)| own == view) {
+            return groups.clone();
+        }
+        let groups = Groups::default();
+        all.push((view.clone(), groups.clone()));
+        groups
+    }
+
+    /// Whether a command with this view would reach a server of this session on that port.
+    pub fn serves(&self, view: &View, port: u16) -> bool {
+        let all = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        let groups = all.iter().find(|(own, _)| own == view).map(|(_, groups)| groups.get().clone());
+        groups.is_some_and(|groups| servers::groups_on(port).iter().any(|group| groups.contains(group)))
+    }
+
     /// The way to the proxy, which listens from now on.
     async fn open_door(&self, is_open: bool, hosts: &Hosts) -> io::Result<(u16, Pass)> {
         let mut door = if is_open { &self.open } else { &self.closed }.lock().await;
@@ -87,6 +109,11 @@ impl Session {
         }
         door.insert(Door::open()?).way(hosts)
     }
+}
+
+/// Whether anybody listens on it.
+pub fn is_taken(port: u16) -> bool {
+    !servers::groups_on(port).is_empty()
 }
 
 const CALLERS_WAITING: u32 = 128;
@@ -163,15 +190,20 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         );
     }
     let (mut door, mut known) = (None, None);
-    let apart = confined.alone || confined.network && confined.hosts.has_own();
-    if apart {
+    let groups = confined.session.groups(confined.view.as_ref());
+    if confined.view.is_none() {
         // Another command's server could send on what it is told.
         policy.rules.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
     } else {
-        policy.servers(&confined.session.groups)?;
+        policy.servers(&groups)?;
     }
     policy.doors();
-    let way = if apart {
+    // The last rule that fits counts, and these ports are named. Never one of ours.
+    for port in confined.local_ports.iter().filter(|port| !DOORS.contains(port)) {
+        let _ = writeln!(policy.rules, "(allow network-outbound (remote tcp \"localhost:{port}\"))");
+    }
+    // One with hosts of its own has a port of its own: others could read its password.
+    let way = if confined.view.is_none() || confined.network && confined.hosts.has_own() {
         Door::open().and_then(|own| door.insert(own).way(&confined.hosts))
     } else {
         confined.session.open_door(confined.network, &confined.hosts).await
@@ -201,7 +233,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         keep: vec![],
         terminal: confined.terminal.map(|_| STATUS + 1),
     };
-    Ok((launch, Setup { groups: confined.session.groups.clone(), door, port: known }))
+    Ok((launch, Setup { groups, door, port: known }))
 }
 
 #[derive(Default)]

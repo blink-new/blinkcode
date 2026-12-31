@@ -33,6 +33,17 @@ struct Session {
     network: crate::proxy::Policy,
 }
 
+/// Who answers on a port of this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// A server that this session started, and that the command may talk to. It goes before a program
+    /// outside.
+    Inside,
+    /// A program that isn't of this session. Only `local_ports` opens the way to it.
+    Outside,
+    Nobody,
+}
+
 impl SandboxRunner {
     pub fn new() -> Self {
         Self::default()
@@ -52,6 +63,24 @@ impl SandboxRunner {
     pub fn set_network_policy(&self, policy: NetworkPolicy) {
         #[cfg(unix)]
         self.session.network.set(policy);
+    }
+
+    /// Who answers a command with these walls on that port of this computer. It only reads lists of the
+    /// system, so it can be asked before each decision.
+    pub fn listener(&self, port: u16, confinement: &blinkcode_api::Confinement) -> Listener {
+        #[cfg(unix)]
+        {
+            let view = unix::View::of(confinement);
+            if view.is_some_and(|view| self.session.here.serves(&view, port)) {
+                return Listener::Inside;
+            }
+            if crate::system::is_taken(port) {
+                return Listener::Outside;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (port, confinement);
+        Listener::Nobody
     }
 
     #[cfg(all(test, unix))]
@@ -120,7 +149,7 @@ impl CommandRunner for SandboxRunner {
 }
 
 #[cfg(unix)]
-pub(crate) use unix::Confined;
+pub(crate) use unix::{Confined, View};
 
 #[cfg(unix)]
 mod unix {
@@ -156,6 +185,31 @@ mod unix {
     /// A socket or a folder that a wall was to cover can go away while the walls are built.
     const TRIES: usize = 5;
 
+    /// Everything about files in the walls of a command. Who shares a `localhost` can hand on what it
+    /// sees and do what it is asked to, so only commands with the same view share one.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct View([std::collections::BTreeSet<PathBuf>; 5]);
+
+    impl View {
+        /// `None` for a command that shares its `localhost` with nobody, or has no walls.
+        pub fn of(confinement: &Confinement) -> Option<Self> {
+            let Confinement::Sandbox {
+                writable,
+                read_only,
+                unreadable,
+                readable,
+                unix_sockets,
+                alone: false,
+                ..
+            } = confinement
+            else {
+                return None;
+            };
+            let places = [writable, read_only, unreadable, readable, unix_sockets];
+            Some(Self(places.map(|places| places.iter().cloned().collect())))
+        }
+    }
+
     /// All that a system needs to know to build the walls around one command.
     pub struct Confined<'a> {
         pub command: Vec<OsString>,
@@ -180,8 +234,10 @@ mod unix {
         pub network: bool,
         /// The hosts it may reach. Without a network there are none, and the names are only noted.
         pub hosts: Policy,
-        /// It shares its network with nobody.
-        pub alone: bool,
+        /// Whoever has the same shares its `localhost`. `None` shares it with nobody.
+        pub view: Option<View>,
+        /// Of programs outside.
+        pub local_ports: &'a [u16],
         /// Its way through the proxy, once there is one.
         pub pass: Option<Pass>,
     }
@@ -292,7 +348,7 @@ mod unix {
                 network,
                 only_hosts,
                 alone,
-                local_ports: _,
+                local_ports,
             } = &request.confinement
             else {
                 return Err("it was to run without a sandbox".into());
@@ -309,6 +365,7 @@ mod unix {
             }
             // Zsh puts here-documents beside this name, which is in `/tmp` otherwise.
             variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
+            let view = View::of(&request.confinement);
             // Whoever listens at a socket outside can send things on, and Docker anything.
             let none = std::collections::BTreeSet::new();
             let grants = if *alone { &none } else { &self.session.options.grants };
@@ -371,7 +428,8 @@ mod unix {
                     session: &self.session.here,
                     network: *network,
                     hosts: own.clone(),
-                    alone: *alone,
+                    view: view.clone(),
+                    local_ports,
                     pass: None,
                 };
                 let (launch, setup) = system::launch(&mut confined).await?;
