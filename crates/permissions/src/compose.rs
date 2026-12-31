@@ -39,7 +39,7 @@ pub(crate) fn files(
     can_write: &dyn Fn(&Path) -> bool,
 ) -> Result<Vec<Unchanged>, Option<String>> {
     let found = named_by(all, index).ok_or(None)?;
-    if let Some((name, to)) = found.through_a_link(can_write) {
+    if let Some((name, to)) = found.through_a_link(places.home.as_deref(), can_write) {
         return Err(Some(format!("`{}` is a link that leads to {}", shown(&name, places), to.display())));
     }
     let one = |path: &PathBuf| {
@@ -170,7 +170,9 @@ impl Found {
                     let line = line.trim().trim_start_matches("export ");
                     line.split(['=', ':']).next().unwrap_or_default().trim().to_owned()
                 };
-                if text.lines().map(name).any(|name| VARIABLES.contains(&name.as_str())) {
+                if text.lines().map(name).any(|name| VARIABLES.contains(&name.as_str()))
+                    || text.lines().any(|line| is_in_parts(line, true))
+                {
                     return None;
                 }
                 self.texts.push((text, [folder.to_owned(), file.parent()?.to_owned()]));
@@ -182,11 +184,18 @@ impl Found {
 
     /// A path in them that commands in the sandbox have made a link, or can have, and where it leads. Docker
     /// follows it, and the files are the same.
-    fn through_a_link(&self, can_write: &dyn Fn(&Path) -> bool) -> Option<(PathBuf, PathBuf)> {
+    fn through_a_link(
+        &self,
+        home: Option<&Path>,
+        can_write: &dyn Fn(&Path) -> bool,
+    ) -> Option<(PathBuf, PathBuf)> {
         self.texts.iter().find_map(|(text, folders)| {
             let lines = text.lines().map(str::trim).filter(|line| !line.starts_with('#'));
-            let mut paths = lines.flat_map(paths_in);
-            paths.find_map(|path| folders.iter().find_map(|folder| link_on_the_way(folder, path, can_write)))
+            let of_the_person = variables_in(text).filter_map(|name| std::env::var(name).ok());
+            let mut paths = lines.flat_map(paths_in).chain(of_the_person);
+            paths.find_map(|path| {
+                folders.iter().find_map(|folder| link_on_the_way(folder, &path, home, can_write))
+            })
         })
     }
 
@@ -196,7 +205,7 @@ impl Found {
         if !self.files.insert(paths::real(file)) {
             return Some(());
         }
-        if self.files.len() > MOST || text.lines().any(goes_on_after_a_variable) {
+        if self.files.len() > MOST || text.lines().any(|line| is_in_parts(line, false)) {
             return None;
         }
         let named = named_in(&text)?;
@@ -222,40 +231,118 @@ impl Found {
     }
 }
 
-/// `${DATA}/x`: where that leads can't be seen from here. The name of an image is no path.
-fn goes_on_after_a_variable(line: &str) -> bool {
-    let line = line.trim().trim_start_matches("- ");
-    let is_path = !line.starts_with(['#']) && !line.starts_with("image:") && !line.contains("://");
-    is_path
-        && line.match_indices('$').any(|(at, _)| {
-            let rest = &line[at + 1..];
-            let after = match rest.strip_prefix('{') {
-                Some(rest) => rest.split_once('}').map_or("", |(_, after)| after),
-                None => rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_'),
-            };
-            after.starts_with('/')
-        })
+/// Keys whose value is a file or a folder.
+const OF_FILES: [&str; 8] = ["context", "device", "dockerfile", "env_file", "file", "path", "source", "src"];
+
+/// `./data/${STAGE}`, `${DATA}/x`: where a path leads can't be seen from here when a part of it stands somewhere
+/// else. The name of an image is no path, and neither is an address. `sets`: each line sets a variable, which can
+/// stand anywhere in a compose file.
+fn is_in_parts(line: &str, sets: bool) -> bool {
+    let line = line.trim();
+    let content = line.trim_start_matches("- ").trim_start();
+    if content.starts_with('#') || content.starts_with("image:") || content.contains("://") {
+        return false;
+    }
+    // Letters can be written in other ways between quotes, and a line can end in the middle of a word.
+    let is_quoted = content.contains('"');
+    let goes_on = content.ends_with('\\') && content.matches('"').count() % 2 == 1;
+    if goes_on || is_quoted && ["\\x", "\\u", "\\U", "\\/"].iter().any(|letter| content.contains(letter)) {
+        return true;
+    }
+    let (marked, others) = without_variables(content);
+    let key = marked.split_once(':').filter(|(_, rest)| rest.is_empty() || rest.starts_with(' '));
+    let key = key.map(|(key, _)| key.trim_matches(['"', '\'']));
+    let is_file = sets
+        || marked.contains(['[', '{'])
+        || !marked.contains('=') && key.is_none_or(|key| OF_FILES.contains(&key));
+    let ends = |c: char| ":,;=\"'[]{}()`".contains(c) || c.is_whitespace();
+    let is_only_partly_here =
+        |word: &str| word.contains(VARIABLE) && word.chars().count() > 1 && (is_file || word.contains('/'));
+    marked.split(ends).any(is_only_partly_here) || others.iter().any(|other| is_in_parts(other, true))
 }
 
-/// Everything in a line that can be a path: with its spaces, and without.
-fn paths_in(line: &str) -> impl Iterator<Item = &str> {
-    let ends = |c: char| ":,;=\"'[]{}$".contains(c);
-    let whole = line.split(ends).map(str::trim);
-    let words = line.split(move |c: char| ends(c) || c.is_whitespace());
-    // `${DATA:-./data}`
-    let all = whole
-        .chain(words)
-        .map(|text| text.strip_prefix("- ").unwrap_or(text).trim_start_matches(['-', '?', '+']));
-    all.filter(|text| !text.is_empty() && !text.starts_with('~'))
+/// Stands in the place of a variable.
+const VARIABLE: char = '\0';
+
+/// The line with [`VARIABLE`] for each, and what counts where one is empty: `./data` of `${DATA:-./data}`.
+fn without_variables(line: &str) -> (String, Vec<&str>) {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (mut marked, mut others, mut rest) = (String::new(), Vec::new(), line);
+    while let Some(at) = rest.find('$') {
+        marked.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('$') {
+            // `$$` is the sign itself.
+            marked.push('$');
+            rest = after;
+            continue;
+        }
+        marked.push(VARIABLE);
+        let Some(inside) = rest.strip_prefix('{') else {
+            rest = rest.trim_start_matches(is_name);
+            continue;
+        };
+        let mut depth = 1;
+        let end = inside.char_indices().find(|(_, c)| {
+            depth += i32::from(*c == '{') - i32::from(*c == '}');
+            depth == 0
+        });
+        let (inside, after) = end.map_or((inside, ""), |(at, _)| (&inside[..at], &inside[at + 1..]));
+        others.push(inside.trim_start_matches(is_name).trim_start_matches([':', '-', '?', '+']));
+        rest = after;
+    }
+    marked.push_str(rest);
+    (marked, others)
+}
+
+/// The names of the variables in a text.
+fn variables_in(text: &str) -> impl Iterator<Item = &str> {
+    let is_other = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    text.split('$').skip(1).filter_map(move |rest| {
+        let rest = rest.strip_prefix('{').unwrap_or(rest);
+        rest.split(is_other).next().filter(|name| !name.is_empty())
+    })
+}
+
+/// Everything in a line that can be a path: with its spaces and signs, and without.
+fn paths_in(line: &str) -> impl Iterator<Item = String> {
+    let (marked, others) = without_variables(line);
+    let is_end = |c: char| ":\"'".contains(c) || c == VARIABLE;
+    let is_sign = move |c: char| is_end(c) || ",;=[]{}".contains(c);
+    let value = value_of(&marked);
+    let whole = marked.split(is_end).chain(value.split(is_end)).chain(value.split(is_sign));
+    let words = value.split(move |c: char| is_sign(c) || c.is_whitespace());
+    let clean = |text: &str| {
+        let text = text.trim();
+        text.strip_prefix("- ").unwrap_or(text).trim().to_owned()
+    };
+    let mut all: Vec<String> = whole.chain(words).map(clean).filter(|text| !text.is_empty()).collect();
+    all.extend(others.into_iter().flat_map(paths_in));
+    all.into_iter()
+}
+
+/// `./logs` of `LOGS=./logs`. The name of a variable is no path.
+fn value_of(line: &str) -> &str {
+    let is_name = |name: &str| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let start = line.trim_start().trim_start_matches("- ").trim_start_matches(['"', '\'']);
+    let (name, value) = start.split_once('=').unwrap_or_default();
+    let name = name.trim_start_matches("export ").trim();
+    if !name.is_empty() && is_name(name) { value } else { line }
 }
 
 /// The first link on the way to `path`, in a place that commands in the sandbox can change.
 fn link_on_the_way(
     folder: &Path,
     path: &str,
+    home: Option<&Path>,
     can_write: &dyn Fn(&Path) -> bool,
 ) -> Option<(PathBuf, PathBuf)> {
-    let mut at = if path.starts_with('/') { PathBuf::from("/") } else { folder.to_owned() };
+    let of_home = path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    let (mut at, path) = match of_home {
+        Some(rest) => (home?.to_owned(), rest.trim_start_matches('/')),
+        None if path.starts_with('/') => (PathBuf::from("/"), path),
+        None => (folder.to_owned(), path),
+    };
     for part in Path::new(path).components() {
         match part {
             Component::ParentDir => {
@@ -486,6 +573,58 @@ mod tests {
             "services:\n\tx:\n",
         ] {
             assert_eq!(named_in(text), None, "{text}");
+        }
+    }
+
+    /// The name of a variable is none, though a disk that doesn't tell `LOGS` from `logs` would find one.
+    #[test]
+    fn paths_are_found_in_every_form() {
+        for (line, wanted) in [
+            ("source: ${LOGS}", &[][..]),
+            ("- $DATA:/x", &["/x"]),
+            ("- DATA=/x", &["/x"]),
+            ("- \"${DATA:-./data}:/x\"", &["./data", "/x"]),
+            ("LOGS=./logs/db", &["./logs/db"]),
+            ("- ./my data=b:/x", &["./my data", "./my data=b", "./my", "data", "b", "/x"]),
+        ] {
+            let found: Vec<String> = paths_in(line).collect();
+            assert!(wanted.iter().all(|path| found.iter().any(|one| one == path)), "{line}: {found:?}");
+            assert!(!found.iter().any(|one| one == "LOGS" || one == "DATA"), "{line}: {found:?}");
+        }
+    }
+
+    /// Where one leads can't be seen from here when a part of it stands somewhere else.
+    #[test]
+    fn a_path_in_parts_is_not_known() {
+        for line in [
+            "- ./data/${STAGE}:/x",
+            "- ${DATA}/x:/x",
+            "- $DATA/x:/x",
+            "- ./data-$STAGE:/x",
+            "source: data-${STAGE}",
+            "- ${WHERE:-./data/$STAGE}:/x",
+            "- {type: bind, source: \"data-${STAGE}\"}",
+            "env_file: [\"${STAGE}.env\"]",
+            "- ${STAGE}.env",
+            "- ${A}${B}:/x",
+            "- \"./d\\x61ta:/x\"",
+        ] {
+            assert!(is_in_parts(line, false), "{line}");
+        }
+        assert!(is_in_parts("DATA=data-${STAGE}", true));
+        for line in [
+            "image: ${WHERE}/db:${TAG}",
+            "# ./data/${STAGE}",
+            "- ${DATA}:/x",
+            "- \"${PORT:-5432}:5432\"",
+            "container_name: db-${STAGE}",
+            "POSTGRES_DB: app_${STAGE}",
+            "- POSTGRES_DB=app_${STAGE}",
+            "- URL=postgres://me:${WORD}@db/${NAME}",
+            "- \"traefik.http.routers.${NAME}.rule=Host(`app.${DOMAIN}`)\"",
+            "test: [\"CMD-SHELL\", \"pg_isready -U ${NAME}\"]",
+        ] {
+            assert!(!is_in_parts(line, false), "{line}");
         }
     }
 

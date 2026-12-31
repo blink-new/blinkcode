@@ -344,19 +344,23 @@ fn a_yes_to_compose_ends_where_a_path_leads_elsewhere() {
     write(
         "compose.yaml",
         "services:\n  db:\n    image: postgres:18\n    env_file: db.env\n    volumes:\n      - \"./data:/data\"\n      \
-         - type: bind\n        source: ${LOGS}\n        target: /logs\n      - later:/later\nsecrets:\n  key:\n    \
-         file: ./key.txt\n",
+         - type: bind\n        source: ${LOGS}\n        target: /logs\n      - later:/later\n      - ./a=b:/ab\n      \
+         - ~/../app/own:/own\nsecrets:\n  key:\n    file: ./key.txt\n",
     );
     write(".env", "LOGS=./logs/db\n");
     write("db.env", "A=1\n");
     write("key.txt", "x\n");
     fs::create_dir_all(world.root.join("data")).unwrap();
     fs::create_dir_all(world.root.join("logs/db")).unwrap();
+    fs::create_dir_all(world.root.join("a=b")).unwrap();
+    fs::create_dir_all(world.root.join("own")).unwrap();
+    // The name of a variable is no path, whatever else has it.
+    symlink(world.home.join(".ssh"), world.root.join("LOGS")).ok();
     let line = "docker compose up -d";
     let offer = world.run(&world.engine(RuleSet::new(), true), Default, line).offer.unwrap();
     let engine = world.engine(allow(&[&offer.rule]), true);
     assert_eq!(world.run(&engine, Default, line).action, Allow, "nothing is a link, and one isn't there yet");
-    for name in ["data", "logs", "logs/db", "db.env", "key.txt"] {
+    for name in ["data", "logs", "logs/db", "a=b", "own", "db.env", "key.txt"] {
         let (place, aside) = (world.root.join(name), world.root.join("aside"));
         fs::rename(&place, &aside).unwrap();
         symlink(world.home.join(".ssh"), &place).unwrap();
