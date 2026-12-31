@@ -5,16 +5,21 @@
 //! - The next question waits its turn and says that it waits.
 //! - All of what will run can be read, and its last lines are always in view.
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
+    areas::{Area, Hit},
     ask::Ask,
     choices,
     code::{self, Language, Open},
     diff::{Change, Diff, Hunk},
+    input::{Code, Key},
     plan::Plan,
     quiet::Quiet,
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
@@ -98,9 +103,22 @@ pub struct Questions {
     in_frame: Option<String>,
     /// Changes of questions that haven't come yet.
     previews: Vec<(String, Diff)>,
+    /// The page of a form with all its answers is in the last frame that was drawn. Each time it comes
+    /// it has another number, because the answers on it may be others.
+    last_page_in_frame: Option<u64>,
+    /// Since when that page is on the terminal. Nobody can have read it before.
+    last_page: Option<Quiet>,
     quiet: Quiet,
     /// Another one for everything that has to be read anew.
     number: u64,
+}
+
+/// What can be read in a frame. The same as before only when nothing about it has changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InFrame {
+    number: u64,
+    is_end_of_plan: bool,
+    last_page: Option<u64>,
 }
 
 impl Questions {
@@ -125,6 +143,11 @@ impl Questions {
             Some(Pending::Plan(plan)) => Some(plan),
             _ => None,
         }
+    }
+
+    /// The question on screen, as the engine calls it.
+    pub fn id(&self) -> Option<&str> {
+        self.waiting.front().map(Pending::request_id)
     }
 
     /// The model's question is answered, or put aside.
@@ -167,13 +190,8 @@ impl Questions {
         if is_first {
             // It looks different now, so it has to be read again, and a frame that is still on its
             // way to the terminal shows the old one.
-            self.begin();
+            self.arrive();
         }
-    }
-
-    fn begin(&mut self) {
-        (self.quiet, self.in_frame) = (Quiet::default(), None);
-        self.number += 1;
     }
 
     pub fn ask(&mut self, mut question: Permission) {
@@ -214,7 +232,7 @@ impl Questions {
         let is_risky = self.permission().is_some_and(Permission::is_risky);
         let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
         (self.selected, self.confirming, self.scroll) = (selected, false, 0);
-        self.begin();
+        self.arrive();
     }
 
     /// `y` says yes to a risky question, where Enter alone says no.
@@ -227,43 +245,56 @@ impl Questions {
         self.in_frame = self.waiting.front().map(|question| question.request_id().to_owned());
     }
 
-    /// What can be read in the last frame: which question, and whether the end of a plan is there. The
-    /// same as before only when nothing about it has changed.
-    pub fn sight(&self) -> Option<(u64, bool)> {
+    /// What can be read of the question in the last frame.
+    pub fn sight(&self) -> Option<InFrame> {
         let front = self.waiting.front()?;
         let is_there = Some(front.request_id()) == self.in_frame.as_deref();
-        let is_end = matches!(front, Pending::Plan(plan) if plan.end_is_in_frame());
-        is_there.then_some((self.number, is_end))
+        let is_end_of_plan = matches!(front, Pending::Plan(plan) if plan.end_is_in_frame());
+        let last_page = self.last_page_in_frame;
+        is_there.then_some(InFrame { number: self.number, is_end_of_plan, last_page })
     }
 
     /// Something in that frame has not been on the terminal before, as far as we know.
     pub fn is_sight_new(&self) -> bool {
-        let is_end_new = matches!(self.waiting.front(), Some(Pending::Plan(plan)) if plan.end_is_in_frame() && !plan.was_read());
-        self.sight().is_some() && (!self.quiet.was_shown() || is_end_new)
+        let is_end_new = matches!(self.waiting.front(), Some(Pending::Plan(plan)) if plan.is_end_new());
+        let is_page_new = self.last_page_in_frame.is_some() && self.last_page.is_none();
+        self.sight().is_some() && (!self.quiet.was_shown() || is_end_new || is_page_new)
     }
 
-    /// The last frame is on the terminal. A question that came after it wasn't in it. What decides
-    /// whether a key counts changes here, and never while a frame is drawn.
+    /// The last frame is on the terminal. A question that came after it wasn't in it. What makes a key
+    /// count changes here, and never while a frame is drawn.
     pub fn drawn(&mut self, now: u64) {
         if self.sight().is_none() {
             return;
         }
         self.quiet.shown(now);
-        // The end of a plan is in view for the first time, so a key that was meant to read on is no
-        // yes.
-        if self.planned().is_some_and(Plan::shown) {
+        if self.last_page_in_frame.is_some() {
+            self.last_page.get_or_insert_default().shown(now);
+        }
+        // The end of a plan is in view for the first time, so a key that was meant to read on is no yes.
+        let is_end_new = self.planned().is_some_and(Plan::shown);
+        if is_end_new {
             self.quiet.begin_again(now);
         }
+    }
+
+    /// Somebody comes back to this session, and has to read the question again.
+    pub fn arrive(&mut self) {
+        (self.quiet, self.last_page, self.in_frame) = (Quiet::default(), None, None);
+        self.last_page_in_frame = None;
+        self.number += 1;
     }
 
     /// No key is on its way to us.
     pub fn settle(&mut self, now: u64) {
         self.quiet.settle(now);
+        self.last_page.iter_mut().for_each(|page| page.settle(now));
     }
 
     /// When a key will count, if none is pressed before.
     pub fn arms_at(&self) -> Option<u64> {
-        self.quiet.arms_at()
+        let page = self.last_page.and_then(|page| page.arms_at());
+        [self.quiet.arms_at(), page].into_iter().flatten().min()
     }
 
     /// Whoever looks at the terminal has seen it, for however short a time.
@@ -283,6 +314,13 @@ impl Questions {
     /// Any key: the person may still be typing.
     pub fn key_pressed(&mut self, now: u64) {
         self.quiet.begin_again(now);
+    }
+
+    /// Nobody can have read all the answers yet, so a key that was meant for the page before must
+    /// not send them.
+    pub fn is_last_page_new(&self) -> bool {
+        let is_there = matches!(self.waiting.front(), Some(Pending::Ask(ask)) if ask.is_last_page());
+        is_there && !self.last_page.is_some_and(|page| page.is_armed())
     }
 
     /// Will a key count as an answer?
@@ -309,11 +347,11 @@ impl Questions {
         self.selected = self.selected.saturating_add_signed(by).min(count.saturating_sub(1));
     }
 
-    pub fn scroll(&mut self, by: isize) {
-        if let Some(plan) = self.planned() {
-            return plan.scroll(by);
+    pub fn scroll(&mut self, forward: bool) {
+        match self.planned() {
+            Some(plan) => plan.scroll_page(forward),
+            None => self.scroll = self.scroll.saturating_add_signed(if forward { 5 } else { -5 }),
         }
-        self.scroll = self.scroll.saturating_add_signed(by);
     }
 
     /// Take the marked choice. `None` when it opened a second step instead of answering.
@@ -366,14 +404,24 @@ impl Questions {
     /// The question, at most `height` rows. Marks in the margin are returned with their row.
     pub fn rows(&mut self, width: usize, height: usize) -> Panel {
         let armed = self.is_armed();
+        let may_send = self.last_page.is_some_and(|page| page.is_armed());
         if let Some(ask) = self.asked() {
-            return ask.rows(width, height, armed);
+            ask.may_send = may_send;
+            let (panel, is_last_page) = (ask.rows(width, height, armed), ask.is_last_page());
+            if !is_last_page {
+                (self.last_page_in_frame, self.last_page) = (None, None);
+            } else if self.last_page_in_frame.is_none() {
+                self.number += 1;
+                self.last_page_in_frame = Some(self.number);
+            }
+            return panel;
         }
         if let Some(plan) = self.planned() {
             return plan.rows(width, height, armed);
         }
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(width, self.len() - 1)];
+        question.places(width, &mut head);
         let mut facts = Vec::new();
         question.facts(width, &mut facts);
         let choices = self.choice_rows(question, width, armed);
@@ -397,9 +445,14 @@ impl Questions {
             head.push(Line::default());
         }
         let first_choice = head.len();
+        let mut areas: Vec<_> =
+            (0..choices.len()).map(|at| Area::new(first_choice + at, 0..width, Hit::Choice(at))).collect();
+        if self.len() > 1 {
+            areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
+        }
         head.extend(choices);
         let mark = armed.then_some(first_choice + self.selected);
-        Panel { rows: head, mark, cursor: None }
+        Panel { rows: head, mark, cursor: None, areas }
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
@@ -496,6 +549,8 @@ pub struct Panel {
     pub mark: Option<usize>,
     /// Column and row of the cursor, when words are typed into it.
     pub cursor: Option<(usize, usize)>,
+    /// What a click on it means.
+    pub areas: Vec<Area>,
 }
 
 /// Fit rows into `room`, keeping the start and the end, and saying what isn't shown.
@@ -534,11 +589,32 @@ impl Permission {
         self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
     }
 
+    /// The files the call names, and the places that some of them lead to, because they are links or lie
+    /// behind one. Only a patch names several. When we can't tell how many, all of them are places, so that
+    /// none goes unsaid.
+    fn named<'a>(&self, paths: &'a [PathBuf]) -> (&'a [PathBuf], Vec<&'a Path>) {
+        let count = if self.call.name == "apply_patch" { files_of_patch(&self.call.arguments) } else { 1 };
+        let (named, places) = paths.split_at(count.min(paths.len()));
+        let is_news = |place: &&Path| !named.iter().any(|name| is_the_same_on_a_mac(name, place));
+        (named, places.iter().map(PathBuf::as_path).filter(is_news).collect())
+    }
+
+    /// Where the files really are, when a link leads there. In full, because this is what a yes is for.
+    pub fn places(&self, width: usize, out: &mut Vec<Line>) {
+        let (Access::Read { paths } | Access::Write { paths }) = &self.access else { return };
+        let (named, places) = self.named(paths);
+        let start = if named.len() == 1 { "It leads to" } else { "One leads to" };
+        for place in places {
+            let line = Line::new(&format!("{start} {}", text::exact(&place.to_string_lossy())), WARN);
+            wrap(&line, width, &Line::default(), &Line::new("  ", WARN), out);
+        }
+    }
+
     pub fn title(&self, width: usize, more: usize) -> Line {
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
-            Access::Read { paths } => format!("Read {}?", name_files(paths)),
-            Access::Write { paths } => format!("Change {}?", name_files(paths)),
+            Access::Read { paths } => format!("Read {}?", name_files(self.named(paths).0)),
+            Access::Write { paths } => format!("Change {}?", name_files(self.named(paths).0)),
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
@@ -575,7 +651,8 @@ impl Permission {
             Access::Execute { command, .. } => quoted(command, Language::named("sh"), out),
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
-                let paths: Vec<_> = paths.iter().map(|path| path.display().to_string()).collect();
+                let paths: Vec<_> =
+                    self.named(paths).0.iter().map(|path| path.display().to_string()).collect();
                 quoted(&paths.join("\n"), None, out);
             }
             Access::Write { .. } => match self.change() {
@@ -641,7 +718,26 @@ impl Permission {
     }
 }
 
-fn name_files(paths: &[std::path::PathBuf]) -> String {
+/// How many files a patch names, read as the tool reads it. What it writes into them starts with another sign.
+fn files_of_patch(arguments: &str) -> usize {
+    let Ok(Value::Object(arguments)) = serde_json::from_str(arguments) else { return 0 };
+    let mut patches = arguments.values().filter_map(Value::as_str).filter(|text| text.contains("*** "));
+    // With a second one nobody here knows which of them counts.
+    let (Some(patch), None) = (patches.next(), patches.next()) else { return 0 };
+    let commands = patch.lines().filter_map(|line| line.strip_prefix("*** "));
+    let names = ["Add File:", "Update File:", "Delete File:", "Move to:"];
+    commands
+        .take_while(|command| command.trim_end() != "End Patch")
+        .filter(|command| names.iter().any(|name| command.starts_with(name)))
+        .count()
+}
+
+/// `/tmp`, `/var` and `/etc` are links into `/private` on every Mac. Saying so helps nobody.
+fn is_the_same_on_a_mac(name: &Path, place: &Path) -> bool {
+    place.strip_prefix("/private").is_ok_and(|rest| name.strip_prefix("/").is_ok_and(|name| name == rest))
+}
+
+fn name_files(paths: &[PathBuf]) -> String {
     match paths {
         [only] => {
             let name = only.file_name().unwrap_or(only.as_os_str()).to_string_lossy();
@@ -655,6 +751,8 @@ pub const MARK: (&str, Style) = ("›", ACCENT);
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::quiet::QUIET_MS;
 
@@ -670,6 +768,59 @@ mod tests {
             may_free_edits: false,
             preview: None,
         }
+    }
+
+    /// On a Mac `/tmp` itself is a link. A file there is still one file.
+    #[test]
+    fn a_file_behind_a_link_is_one_file() {
+        let paths = vec!["/tmp/a.rs".into(), "/private/tmp/a.rs".into()];
+        let title = |name: &str, access: &Access| {
+            let mut question = run("r", "");
+            (question.call.name, question.access) = (name.into(), access.clone());
+            question.title(80, 0).text
+        };
+        assert_eq!(title("Read", &Access::Read { paths: paths.clone() }), "Read a.rs?");
+        assert_eq!(title("Write", &Access::Write { paths: paths.clone() }), "Change a.rs?");
+    }
+
+    /// The person reads where a yes really leads, for reading and for changing, and nothing that helps nobody.
+    #[test]
+    fn a_question_says_where_a_link_leads() {
+        let place = format!("/home/me/{}/.zshrc", "a-long-name/".repeat(12));
+        let patch = json!({"patch": "*** Begin Patch\n*** Update File: notes.txt\n@@\n-a\n+b\n+*** Add File: no\n\
+                           *** Add File: b.txt\n+x\n*** End Patch\n*** Add File: after\n"});
+        let shown = |name: &str, arguments: &Value, access: Access, height: usize| {
+            let mut question = run("r", "");
+            question.call = ToolCall { id: "c".into(), name: name.into(), arguments: arguments.to_string() };
+            question.access = access;
+            let mut questions = Questions::default();
+            questions.ask(question);
+            let rows = questions.rows(60, height).rows;
+            rows.iter().map(|row| row.text.trim().to_owned()).collect::<String>()
+        };
+        let link = || vec!["/work/notes.txt".into(), place.clone().into()];
+        let edit = json!({"file_path": "notes.txt", "old_string": "a", "new_string": "b"});
+        let write = json!({"file_path": "notes.txt", "content": "long\n".repeat(200)});
+        for (name, arguments, access) in [
+            ("Read", json!({"file_path": "notes.txt"}), Access::Read { paths: link() }),
+            ("Edit", edit, Access::Write { paths: link() }),
+            ("Write", write, Access::Write { paths: link() }),
+        ] {
+            for height in [14, 40] {
+                let text = shown(name, &arguments, access.clone(), height);
+                assert!(text.contains(&format!("It leads to {place}")), "{name} {height}: {text}");
+            }
+        }
+        let paths = vec!["/work/notes.txt".into(), "/work/b.txt".into(), place.clone().into()];
+        let text = shown("apply_patch", &patch, Access::Write { paths: paths.clone() }, 40);
+        assert!(
+            text.contains("Change 2 files?") && text.contains(&format!("One leads to {place}")),
+            "{text}"
+        );
+        let unclear = shown("apply_patch", &json!({"patch": 1}), Access::Write { paths }, 40);
+        assert!(unclear.contains("/work/notes.txt") && unclear.contains(&place), "{unclear}");
+        let temporary = Access::Write { paths: vec!["/tmp/a.rs".into(), "/private/tmp/a.rs".into()] };
+        assert!(!shown("Write", &json!({}), temporary, 40).contains("private"));
     }
 
     fn answered(id: &str, decision: Decision) -> Option<Answered> {
@@ -714,7 +865,7 @@ mod tests {
         questions.add(Pending::Plan(Plan::new("p".into(), &long, &[])));
         questions.rows(60, 20);
         shown_until(&mut questions, 1_000);
-        questions.planned().unwrap().scroll(1_000);
+        (0..50).for_each(|_| questions.planned().unwrap().scroll_page(true));
         // A slow computer draws the key only now. Before that frame is on the terminal the end was not
         // seen, and after it the time begins again.
         let is_ready = |panel: &Panel| text(panel).lines().any(|row| row.contains("enter"));

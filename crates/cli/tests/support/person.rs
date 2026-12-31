@@ -58,6 +58,14 @@ pub fn say(terminal: &Terminal, text: &str) {
     terminal.press(Key::Enter).unwrap();
 }
 
+/// The program asks for the account beside its first frames. Whoever changes the answers has to wait
+/// until all of its questions are there, or some of them get the new answers.
+pub fn until_looked(stage: &Stage, terminal: &Terminal) {
+    let is_asked = |path: &str| stage.model.requests().iter().any(|one| one.path.starts_with(path));
+    let paths = ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/usage/summary"];
+    terminal.wait_until("the account to be asked", |_| paths.iter().all(|path| is_asked(path))).unwrap();
+}
+
 /// The last message of a request holds these words of the person and nothing else, apart from
 /// what the program puts in front of the first ones: the state of the computer and what is at hand.
 #[track_caller]
@@ -66,6 +74,11 @@ pub fn assert_said(request: &serde_json::Value, words: &str) {
     let before = text.strip_suffix(words).unwrap_or_else(|| panic!("{words:?} doesn't end {text:?}"));
     let is_ours = before.starts_with("<environment>\n") && before.ends_with("\n\n");
     assert!(before.is_empty() || is_ours, "{before:?} stands before {words:?}");
+}
+
+/// As the model reads a paste, or anything else that the person did not write.
+pub fn pasted(text: &str) -> String {
+    format!("<pasted>\n{text}\n</pasted>")
 }
 
 pub fn leave(mut terminal: Terminal) -> u32 {
@@ -93,4 +106,63 @@ pub fn wait_for_bottom(terminal: &Terminal, words: &str) {
         screen.lines().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| line.contains(words))
     };
     terminal.wait_until(&format!("{words:?} at the bottom"), is_there).unwrap();
+}
+
+/// Press the button of the mouse on these words, where they stand first, and let it go.
+#[track_caller]
+pub fn click(terminal: &Terminal, words: &str) {
+    let screen = terminal.screen();
+    let place = screen.lines().enumerate().find_map(|(row, line)| Some((row, line.find(words)?, line)));
+    let (row, at, line) = place.unwrap_or_else(|| panic!("{words:?} is not on the screen:\n{screen}"));
+    let col = line[..at].chars().count();
+    for end in ["M", "m"] {
+        terminal.send(format!("\x1b[<0;{};{}{end}", col + 1, row + 1).as_bytes()).unwrap();
+    }
+}
+
+/// What the program put into the clipboard last, through the terminal, as it does over SSH.
+pub fn copied(terminal: &Terminal) -> String {
+    let raw = || String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    let last = |raw: &str| {
+        let (_, code) = raw.rsplit_once("\x1b]52;c;")?;
+        Some(code[..code.find(['\x07', '\x1b'])?].to_owned())
+    };
+    terminal.wait_until("the clipboard", |_| last(&raw()).is_some()).unwrap();
+    decoded(&last(&raw()).unwrap())
+}
+
+/// Text from Base64.
+pub fn decoded(base64: &str) -> String {
+    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let values = base64.chars().filter_map(|letter| LETTERS.find(letter));
+    let bits: String = values.map(|value| format!("{value:06b}")).collect();
+    let bytes = (0..bits.len() / 8).map(|at| u8::from_str_radix(&bits[at * 8..at * 8 + 8], 2).unwrap());
+    String::from_utf8(bytes.collect()).unwrap()
+}
+
+/// Mark with the mouse, from the first letter of `from` to the last one of `to`.
+#[track_caller]
+pub fn mark(terminal: &Terminal, from: &str, to: &str) {
+    let screen = terminal.screen();
+    let place = |words: &str, is_end: bool| {
+        let found = screen.lines().enumerate().find_map(|(row, line)| Some((row, line.find(words)?, line)));
+        let (row, at, line) = found.unwrap_or_else(|| panic!("{words:?} is not on the screen:\n{screen}"));
+        let behind = if is_end { words.chars().count() - 1 } else { 0 };
+        (line[..at].chars().count() + behind + 1, row + 1)
+    };
+    let ((left, top), (right, bottom)) = (place(from, false), place(to, true));
+    let events = format!("\x1b[<0;{left};{top}M\x1b[<32;{right};{bottom}M\x1b[<0;{right};{bottom}m");
+    terminal.send(events.as_bytes()).unwrap();
+}
+
+/// While somebody reads: up, one block for each key, until the mark stands on this one.
+#[track_caller]
+pub fn go_up_to(terminal: &Terminal, block: &str) {
+    let marked = |screen: &str| screen.lines().find(|row| row.contains('▸')).map(str::to_owned);
+    let mut screen = terminal.wait_for("▸").unwrap();
+    while !screen.contains(&format!("▸ {block}")) {
+        let before = marked(&screen);
+        terminal.press(Key::Up).unwrap();
+        screen = terminal.wait_until("the mark to move", |screen| marked(screen) != before).unwrap();
+    }
 }

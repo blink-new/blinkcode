@@ -30,7 +30,7 @@ async fn a_long_file_is_read_page_by_page() {
     assert!(first.ends_with("[lines 1-2000 of 10000; go on with offset=2001]\n"), "{first}");
     assert!(second.starts_with("2001\tline 2001\n"));
 
-    // With room for 700 MB in all, a file of 1 GB can't be read whole.
+    // With room for 900 MB in all, a file of 1 GB can't be read whole.
     #[cfg(target_os = "linux")]
     {
         use std::io::Write;
@@ -43,11 +43,13 @@ async fn a_long_file_is_read_page_by_page() {
         plan(&stage, &[("Read", json!({"file_path": "huge.log", "offset": -1}))]);
         let program = stage.command(GO);
         let mut command = tokio::process::Command::new("bash");
-        command.args(["-c", "ulimit -v 700000 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_blinkcode")]);
+        command.args(["-c", "ulimit -v 900000 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_blinkcode")]);
         command.args(GO).current_dir(stage.project.path()).env_clear();
         for (name, value) in program.as_std().get_envs() {
             command.env(name, value.unwrap());
         }
+        // Each thread sets aside 64 MB of addresses, so on many cores the limit is reached by threads alone.
+        command.env("MALLOC_ARENA_MAX", "2");
         command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         let ended = stage.end(command, None).await;
         assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
@@ -582,4 +584,138 @@ async fn nothing_is_sent_that_nobody_asked_for() {
         paths.iter().all(|path| path.ends_with("/chat/completions") || path.ends_with("/ai/models")),
         "{paths:?}"
     );
+}
+
+/// A command in the sandbox swaps a folder for a link that leads out, over and over. It can't get out itself, and
+/// no tool may do it for it: not between the answer and the call, and not between the question and the answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_file_tool_follows_a_folder_that_is_swapped() {
+    const TIMES: usize = 60;
+    let stage = Stage::new([]).await;
+    let vault = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    for name in (0..TIMES).map(|n| format!("note{n}")) {
+        stage.write(&format!("place/{name}"), "fine\n");
+        std::fs::write(vault.path().join(&name), "SECRET\n").unwrap();
+    }
+    std::fs::write(vault.path().join("secret-note"), "").unwrap();
+    // In one process, because one for each step would be far too slow to be in anybody's way.
+    let turn = r#"rename "place", "real"; rename "out", "place"; rename "place", "out"; rename "real", "place"; select undef, undef, undef, 0.0003;"#;
+    // The rules read a command, and refuse a link that leads out. They can't read a script.
+    let swap = format!(
+        "perl -e 'symlink \"{}\", \"out\"; until (-e \"over\") {{ {turn} }}'",
+        vault.path().display()
+    );
+    let seen = "until [ -L place ]; do :; done; until [ ! -L place ]; do :; done";
+    let mut calls = vec![
+        ("Bash", json!({"command": swap, "run_in_background": true})),
+        ("Bash", json!({"command": seen})),
+    ];
+    for name in (0..TIMES).map(|n| format!("place/note{n}")) {
+        calls.push(("Read", json!({"file_path": name})));
+        calls.push(("Grep", json!({"pattern": ".", "path": "place", "output_mode": "content"})));
+        calls.push(("Glob", json!({"pattern": "place/*"})));
+        calls.push(("Edit", json!({"file_path": name, "old_string": "fine", "new_string": "good"})));
+        calls.push(("Write", json!({"file_path": format!("{name}.new"), "content": "new"})));
+    }
+    calls.push(("Bash", json!({"command": "touch over"})));
+    plan(&stage, &calls);
+    // It hears that the command in the background has ended.
+    (0..3).for_each(|_| stage.model.push(Reply::text("Done.")));
+    let args = ["-p", "go", "--permission-mode", "acceptEdits", "--max-turns", "1000"];
+    let ended = stage.run(&args).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage);
+    let leaked: Vec<&String> =
+        got.iter().filter(|text| text.contains("SECRET") || text.contains("secret-note")).collect();
+    assert!(leaked.is_empty(), "{} of {}: {:?}", leaked.len(), got.len(), leaked[0]);
+    assert!(got.iter().any(|text| text.contains("fine")), "nothing was read: {:?}", &got[..7]);
+    for entry in std::fs::read_dir(vault.path()).unwrap().flatten() {
+        let (name, text) = (entry.file_name(), std::fs::read_to_string(entry.path()).unwrap());
+        let is_as_before =
+            name == "secret-note" || (text == "SECRET\n" && !entry.path().extension().is_some());
+        assert!(is_as_before, "{name:?} was written to: {text}");
+    }
+}
+
+/// A project that is opened through a link asks no more than before, and neither does a temporary folder, which
+/// is behind one on every Mac.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_that_was_always_there_asks_nothing() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "fine\n");
+    let way = tempfile::tempdir().unwrap();
+    let project = way.path().join("project");
+    std::os::unix::fs::symlink(stage.project.path(), &project).unwrap();
+    let calls = [
+        ("Read", json!({"file_path": project.join("a.txt")})),
+        ("Grep", json!({"pattern": "fine", "path": project})),
+        ("Edit", json!({"file_path": project.join("a.txt"), "old_string": "fine", "new_string": "good"})),
+        ("Write", json!({"file_path": project.join("new/b.txt"), "content": "new"})),
+    ];
+    plan(&stage, &calls);
+    let mut command = stage.command(&["-p", "go", "--permission-mode", "acceptEdits"]);
+    command.current_dir(&project);
+    let ended = stage.end(command, None).await;
+    let got = results(&stage);
+    assert!(got[0].contains("fine") && got[1].contains("a.txt"), "{got:?} {}", ended.stderr);
+    assert_eq!((stage.read("a.txt"), stage.read("new/b.txt")), ("good\n".into(), "new".into()), "{got:?}");
+}
+
+/// A rule can say yes to files outside the project too. That counts for every tool that changes files, and for each
+/// file of a patch. What the settings close stays closed, whatever a rule says.
+#[tokio::test]
+async fn a_rule_opens_files_outside_the_project_for_changes() {
+    for model in ["other", "gpt-5.5"] {
+        let stage = Stage::apart().await;
+        let notes = stage.home.path().canonicalize().unwrap().join("notes");
+        std::fs::create_dir_all(notes.join("closed")).unwrap();
+        std::fs::write(notes.join("a.txt"), "one\n").unwrap();
+        std::fs::write(notes.join("b.ipynb"), notebook()).unwrap();
+        stage.write("inside.txt", "one\n");
+        let at = |name: &str| notes.join(name).display().to_string();
+        let patch = |files: &[&str]| {
+            let update = |file: &&str| format!("*** Update File: {file}\n@@\n-one\n+two\n");
+            json!({"patch": format!("*** Begin Patch\n{}*** End Patch", files.iter().map(update).collect::<String>())})
+        };
+        let calls = if model == "other" {
+            vec![
+                ("Read", json!({"file_path": at("a.txt")})),
+                ("Edit", json!({"file_path": at("a.txt"), "old_string": "one", "new_string": "two"})),
+                ("Write", json!({"file_path": at("new/c.txt"), "content": "new"})),
+                ("Read", json!({"file_path": at("b.ipynb")})),
+                (
+                    "NotebookEdit",
+                    json!({"notebook_path": at("b.ipynb"), "cell_id": "sum", "new_source": "2 + 2"}),
+                ),
+                ("Write", json!({"file_path": at("closed/d.txt"), "content": "new"})),
+                ("Write", json!({"file_path": at("../elsewhere.txt"), "content": "new"})),
+            ]
+        } else {
+            vec![("apply_patch", patch(&["inside.txt", &at("a.txt")]))]
+        };
+        plan(&stage, &calls);
+        stage.model.route("/mine/models", Reply::json(json!({"data": []})));
+        let settings = json!({
+            "providers": {"mine": {"baseUrl": format!("{}/mine", stage.model.url()), "protocol": "chat"}},
+            "permissions": {"allow": ["Edit(~/notes/**)", "Read(~/notes/**)", "Edit(inside.txt)"]},
+            "sandbox": {"unreadable": ["~/notes/closed"]},
+        });
+        let (settings, model) = (settings.to_string(), format!("mine:{model}"));
+        let ended = stage.run(&["-p", "go", "--settings", &settings, "--model", &model]).await;
+        let got = results(&stage);
+        assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+        assert_eq!(std::fs::read_to_string(at("a.txt")).unwrap(), "two\n", "{got:#?}");
+        if calls.len() == 1 {
+            assert_eq!(stage.read("inside.txt"), "two\n");
+            continue;
+        }
+        assert_eq!(std::fs::read_to_string(at("new/c.txt")).unwrap(), "new", "{got:#?}");
+        assert!(std::fs::read_to_string(at("b.ipynb")).unwrap().contains("2 + 2"), "{got:#?}");
+        assert!(
+            !notes.join("closed/d.txt").exists() && !stage.home.path().join("elsewhere.txt").exists(),
+            "{got:#?}"
+        );
+    }
 }

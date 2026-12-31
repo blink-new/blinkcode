@@ -39,6 +39,47 @@ async fn a_person_asks_and_a_file_is_changed() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// A yes counts for the place a link leads to, so that is on the screen, whichever tool wants to change it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_says_which_file_a_link_really_is() {
+    for tool in ["Edit", "Write", "apply_patch"] {
+        let stage = Stage::apart().await;
+        let real = stage.home.path().canonicalize().unwrap().join("start-up.txt");
+        std::fs::write(&real, "one\n").unwrap();
+        std::os::unix::fs::symlink(&real, stage.project.path().join("notes.txt")).unwrap();
+        let input = match tool {
+            "Edit" => json!({"file_path": "notes.txt", "old_string": "one", "new_string": "two"}),
+            "Write" => json!({"file_path": "notes.txt", "content": "two\n"}),
+            _ => {
+                json!({"patch": "*** Begin Patch\n*** Update File: notes.txt\n@@\n-one\n+two\n*** End Patch"})
+            }
+        };
+        if tool != "apply_patch" {
+            stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": "notes.txt"}))]));
+        }
+        stage.model.push(Reply::tool_calls(&[("c2", tool, input)]));
+        stage.model.route("/mine/models", Reply::json(json!({"data": []})));
+        let address = format!("{}/mine", stage.model.url());
+        let settings = json!({"providers": {"mine": {"baseUrl": address, "protocol": "chat"}}}).to_string();
+        let model = if tool == "apply_patch" { "mine:gpt-5.5" } else { "mine:other" };
+        let args = ["--permission-mode", "default", "--settings", &settings, "--model", model];
+        let terminal = open(&stage, &args, &[]);
+        say(&terminal, "change the notes");
+        if tool != "apply_patch" {
+            terminal.wait_for("Read notes.txt?").unwrap();
+            terminal.wait_for("enter").unwrap();
+            terminal.press(Key::Enter).unwrap();
+        }
+        let screen = terminal.wait_for("Change notes.txt?").unwrap();
+        // It can need more than one row.
+        let text: String = screen.lines().map(|line| line.trim()).collect();
+        let place = format!("It leads to {}", real.display());
+        assert!(text.contains(&place), "{tool}: {screen}");
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "one\n");
+    }
+}
+
 /// TUI-259: somebody presses Enter the moment a question appears, and the computer stands still just
 /// then. However long that lasts, the Enter was pressed before anybody could read.
 #[tokio::test(flavor = "multi_thread")]
@@ -85,6 +126,61 @@ async fn an_early_esc_is_never_lost() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("As you like.").unwrap();
     assert!(!stage.project.path().join("made").exists());
+}
+
+/// A yes to a file outside the project changes that file, and only for the call it was given to. A no changes
+/// nothing. Undo and the list of changes know it, by its whole name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_to_a_file_outside_the_project_counts_once() {
+    let stage = Stage::apart().await;
+    let file = stage.home.path().canonicalize().unwrap().join("notes.txt");
+    std::fs::write(&file, "one\n").unwrap();
+    let text = || std::fs::read_to_string(&file).unwrap();
+    let edit = |old: &str, new: &str| json!({"file_path": file, "old_string": old, "new_string": new});
+    for (id, name, input) in [
+        ("c1", "Read", json!({"file_path": file})),
+        ("c2", "Edit", edit("one", "two")),
+        ("c3", "Edit", edit("two", "three")),
+        ("c4", "Write", json!({"file_path": file.with_file_name("new.txt"), "content": "new\n"})),
+    ] {
+        stage.model.push(Reply::tool_calls(&[(id, name, input)]));
+    }
+    stage.model.push(Reply::text("All tried."));
+    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
+    say(&terminal, "change my notes");
+    let yes = |question: &str| {
+        terminal.wait_for(question).unwrap();
+        terminal.wait_for("enter").unwrap();
+        terminal.press(Key::Enter).unwrap();
+    };
+    yes("Read notes.txt?");
+    yes("+ two");
+    // The second one asks again, and gets a no.
+    terminal.wait_for("+ three").unwrap();
+    assert_eq!(text(), "two\n", "the yes counted: {}", terminal.screen());
+    terminal.press(Key::Escape).unwrap();
+    yes("Change new.txt?");
+    terminal.wait_for("All tried.").unwrap();
+    assert_eq!(text(), "two\n", "a no changes nothing");
+    assert_eq!(std::fs::read_to_string(file.with_file_name("new.txt")).unwrap(), "new\n");
+
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, "/diff turn");
+    let is_named = |screen: &str| {
+        let shown: String = screen.split_whitespace().collect();
+        shown.contains(&file.display().to_string()) && screen.contains("two")
+    };
+    terminal.wait_until("the change with the whole name of its file", is_named).unwrap();
+    terminal.press(Key::Escape).unwrap();
+
+    say(&terminal, "/undo");
+    terminal.wait_for("2 files go back, nothing is lost").unwrap();
+    let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    terminal.wait_until("the plan to take keys", takes_keys).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the prompt to be back", |screen| !screen.contains("All tried.")).unwrap();
+    assert_eq!(text(), "one\n");
+    assert!(!file.with_file_name("new.txt").exists());
 }
 
 /// STATE-003, TUI-235: the plan first, then the file and the prompt are back, and a redo returns
@@ -191,7 +287,7 @@ async fn a_session_goes_on_after_a_restart() {
 async fn without_a_sign_in_nothing_opens() {
     let stage = Stage::new([]).await;
     let mut terminal = open(&stage, &[], &[("BLINK_API_KEY", ""), ("BROWSER", "none")]);
-    terminal.wait_for("Welcome to Blink Code. Sign in to begin.").unwrap();
+    terminal.wait_for("Where should the models come from?").unwrap();
     terminal.wait_for("paste a key").unwrap();
     terminal.press(Key::Escape).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 3);
@@ -378,4 +474,65 @@ async fn effort_and_thinking_change_with_the_next_request() {
         stage.asked().iter().map(|request| request["reasoning"]["effort"].clone()).collect();
     assert_eq!(efforts, ["low", "none", "max"]);
     assert_eq!(leave(terminal), 0);
+}
+
+/// Back to any prompt, with what each would change, and for the files, the conversation or both.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_goes_back_as_far_as_somebody_wants() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("count.txt", "one\n");
+    stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": path}))]));
+    for (id, old, new) in [("a", "one", "two"), ("b", "two", "three"), ("c", "three", "four")] {
+        let edit = json!({"file_path": path, "old_string": old, "new_string": new});
+        stage.model.push(Reply::tool_calls(&[(id, "Edit", edit)]));
+        stage.model.push(Reply::text(&format!("It is {new}.")));
+    }
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    for (prompt, new) in [("first", "two"), ("second", "three"), ("third", "four")] {
+        say(&terminal, prompt);
+        terminal.wait_for(&format!("It is {new}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    }
+    let take = |label: &str| {
+        let row = |screen: &str| screen.lines().find(|row| row.contains(label)).map(str::to_owned);
+        terminal.wait_until(label, |screen| row(screen).is_some()).unwrap();
+        let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        terminal.wait_until("the plan to take an answer", is_ready).unwrap();
+        let row = row(&terminal.screen()).unwrap();
+        let number = row.trim_start_matches(['›', ' ']).split_whitespace().next().unwrap().to_owned();
+        terminal.type_text(&number).unwrap();
+    };
+
+    say(&terminal, "/undo");
+    take("Go back further");
+    // Each prompt says what changed after it.
+    let marked = |prompt: &str| {
+        let is_marked = |row: &str| row.contains(&format!("› {prompt}")) && row.contains("1 changed");
+        terminal.wait_until(prompt, |screen| screen.lines().any(is_marked)).unwrap();
+    };
+    marked("third");
+    let screen = terminal.screen();
+    for prompt in ["third", "second", "first"] {
+        let says_it = |row: &str| row.contains(prompt) && row.contains("1 changed  +1  −1");
+        assert!(screen.lines().any(says_it), "{prompt}\n{screen}");
+    }
+    terminal.type_text("seco").unwrap();
+    marked("second");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Back to before “second”").unwrap();
+    take("Undo only the files");
+    terminal.wait_for("1 file is back").unwrap();
+    assert_eq!(stage.read("count.txt"), "two\n");
+    assert!(terminal.screen().contains("It is four."), "the conversation stays: {}", terminal.screen());
+
+    say(&terminal, "/undo");
+    take("Go back further");
+    marked("third");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Back to before “third”").unwrap();
+    take("Undo only the conversation");
+    terminal.wait_until("the last turn to go", |screen| !screen.contains("It is four.")).unwrap();
+    assert!(terminal.screen().contains("It is three."), "{}", terminal.screen());
+    assert_eq!(stage.read("count.txt"), "two\n");
 }

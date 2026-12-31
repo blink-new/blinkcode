@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeSet,
+    mem::take,
     path::{Path, PathBuf},
 };
 
@@ -42,6 +43,19 @@ impl Touched {
         self.last = Some((short(command), exit_code));
     }
 
+    /// Keeps one name for each file. A call names a file twice when it has another name than the one that was
+    /// given: behind a link, or where Windows knows a folder by a short name too. This looks at the disk.
+    pub fn each_once(mut self, folder: &Path) -> Self {
+        let mut seen = BTreeSet::new();
+        for files in [&mut self.changed, &mut self.not_changed] {
+            // The names inside the folder come first, because these are shown without it.
+            let (inside, others): (Vec<_>, Vec<_>) =
+                take(files).into_iter().partition(|file| file.starts_with(folder));
+            *files = inside.into_iter().chain(others).filter(|file| seen.insert(real(file))).collect();
+        }
+        self
+    }
+
     /// For the one who started it. Empty when it only looked at things.
     pub fn in_words(&self, folder: &Path) -> String {
         let count = |n: usize| if n == 1 { "1 file".to_owned() } else { format!("{n} files") };
@@ -67,6 +81,13 @@ impl Touched {
     }
 }
 
+/// Where a file is, also when it or its folder doesn't exist.
+fn real(file: &Path) -> PathBuf {
+    let found =
+        file.ancestors().find_map(|at| Some(at.canonicalize().ok()?.join(file.strip_prefix(at).ok()?)));
+    found.unwrap_or_else(|| file.to_owned())
+}
+
 fn names(files: &BTreeSet<PathBuf>, folder: &Path) -> String {
     let shown = files.iter().take(NAMES).map(|file| file.strip_prefix(folder).unwrap_or(file));
     let shown = shown.map(|file| file.display().to_string()).collect::<Vec<_>>().join(", ");
@@ -79,6 +100,25 @@ fn names(files: &BTreeSet<PathBuf>, folder: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_two_names_is_one_file() {
+        let place = tempfile::tempdir().unwrap();
+        let (folder, other) = (place.path().join("work"), place.path().join("other"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, folder.join("link")).unwrap();
+        std::fs::write(other.join("a"), "").unwrap();
+        let mut touched = Touched::default();
+        touched.wrote(&[folder.join("link/a"), other.join("a")], true);
+        // Refused, so there is no such folder.
+        touched.wrote(&[folder.join("link/new/b"), other.join("new/b")], false);
+        assert_eq!(
+            touched.each_once(&folder).in_words(&folder),
+            " It changed 1 file: link/a. It tried to change 1 file and could not: link/new/b."
+        );
+    }
 
     #[test]
     fn what_was_refused_and_done_later_counts_as_done() {

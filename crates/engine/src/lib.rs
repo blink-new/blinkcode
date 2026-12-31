@@ -21,7 +21,10 @@ mod calls;
 mod change;
 mod checks;
 mod compaction;
+mod copies;
 mod crew;
+mod delivery;
+mod direct;
 mod filling;
 mod fit;
 mod goal;
@@ -46,6 +49,7 @@ mod rules;
 mod schedule;
 mod session;
 mod steps;
+mod swarm;
 mod switch;
 mod toolbox;
 mod unseen;
@@ -59,14 +63,15 @@ pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, St
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{
-    Files, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price,
-    RewindWish, Servers, SessionLog, SkillText, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
-    WentBack,
+    Files, FromTill, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price,
+    RewindWish, Room, Servers, SessionLog, SkillText, Surroundings, Till, ToolSource, Unrecorded, Verdict,
+    Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use review::{ReviewOptions, ReviewWhen};
 pub use session::{Agents, EarlierAgent, Resume, Session, SessionOptions};
+pub use swarm::SwarmSetup;
 
 /// Locks without caring whether another thread panicked: the data is still whole, because
 /// nothing here panics between two related changes.

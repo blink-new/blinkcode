@@ -65,7 +65,6 @@ pub(crate) struct Shared {
     /// What we add to every beginning: kinds of agents, and tools that are only named.
     pub lists: Vec<String>,
     /// The instruction files alone.
-    #[expect(dead_code, reason = "the swarm is its first user")]
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
@@ -81,7 +80,10 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// Changed only by [`set_mode`](Self::set_mode).
     pub mode: Mutex<PermissionMode>,
+    /// The session was started without limits. Only then can it go back to that.
+    pub may_bypass: bool,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
     pub last_request: AtomicU64,
@@ -242,12 +244,26 @@ impl Shared {
         self.check_open_requests();
     }
 
-    pub fn set_mode(&self, mode: PermissionMode) {
+    /// The one way into another mode while the session runs, whoever asks. False when it isn't
+    /// allowed: the mode stays as it was, and a notice says who forbids it.
+    pub fn set_mode(&self, mode: PermissionMode) -> bool {
+        let allowed = match self.parts.permissions.may_use(mode) {
+            Ok(()) if mode == PermissionMode::Bypass && !self.may_bypass => {
+                Err("Only a session that was started without limits can go back to that.".to_owned())
+            }
+            allowed => allowed,
+        };
+        if let Err(reason) = allowed {
+            let text = format!("The permission mode stays as it was. {reason}");
+            self.outbox.emit(None, EventBody::Notice { text });
+            return false;
+        }
         if std::mem::replace(&mut *lock(&self.mode), mode) == mode {
-            return;
+            return true;
         }
         self.outbox.emit(None, EventBody::PermissionModeChanged { mode });
         self.check_open_requests();
+        true
     }
 
     /// Asks first from now on, if `from` is still the mode.
@@ -377,7 +393,7 @@ impl AgentHost {
                 id: None,
                 tools: Toolbox::default(),
                 place,
-                purses: Purses::of_session(&shared.meter),
+                purses: Purses::of_session(&shared.meter, shared.parts.till.clone()),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
@@ -632,11 +648,11 @@ impl SessionHost for AgentHost {
                 };
                 *lock(&self.shared.plan) = Some(changed.unwrap_or(plan));
                 // A yes to a plan that left us planning would mean nothing.
-                self.shared.set_mode(if mode == PermissionMode::Plan {
-                    PermissionMode::Default
-                } else {
-                    mode
-                });
+                let mode = if mode == PermissionMode::Plan { PermissionMode::Default } else { mode };
+                if !self.shared.set_mode(mode) {
+                    // The yes holds. In a mode nobody may use, each change is asked about instead.
+                    self.shared.set_mode(PermissionMode::Default);
+                }
                 Ok(ToolOutput::text(said))
             }
             Some(PlanAnswer::Revise { feedback }) => {

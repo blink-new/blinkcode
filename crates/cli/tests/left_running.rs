@@ -13,8 +13,9 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
-use support::{calls::*, *};
+use support::{calls::*, person::*, *};
 
 const JSON: &[&str] = &["-p", "go", "--permission-mode", "bypass", "--output-format", "json"];
 
@@ -72,7 +73,7 @@ async fn until(what: &str, is_so: impl Fn() -> bool) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), wait).await.unwrap_or_else(|_| panic!("{what}"));
+    tokio::time::timeout(HANGS, wait).await.unwrap_or_else(|_| panic!("{what}"));
 }
 
 /// A server that the task asks for has to be there when the agent is done: whoever checks the work
@@ -122,6 +123,25 @@ async fn a_daemon_goes_on_too() {
     assert!(Command::new("kill").arg(stage.read("pid").trim()).status().unwrap().success());
 }
 
+/// Nobody is there any more who could end them, and nobody let them go. They would use the processor for
+/// good.
+#[tokio::test]
+async fn a_killed_run_takes_its_commands_along() {
+    let stage = Stage::apart().await;
+    let beat = |name: &str| format!("while true; do echo x >> {name}; sleep 0.05; done");
+    let held = format!("({}) & echo started", beat("held"));
+    plan(&stage, &[("Bash", json!({"command": held})), outside(&beat("plain"))]);
+    let mut run = stage.command(JSON).spawn().unwrap();
+    let count =
+        || ["held", "plain"].map(|name| stage.project.path().join(name).metadata().map_or(0, |a| a.len()));
+    until("both to run", || count().iter().all(|count| *count > 6)).await;
+    run.kill().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let after = count();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(count(), after);
+}
+
 /// In the sandbox it goes on behind the same walls, and nothing opens because we are gone.
 #[tokio::test]
 async fn what_goes_on_in_the_sandbox_stays_there() {
@@ -160,4 +180,35 @@ async fn a_run_that_keeps_nothing_names_no_file() {
     let before = beats();
     until("it to go on", || beats() > before + 20).await;
     end(left);
+}
+
+/// What isn't left running on purpose is gone when we are, and not only told to go: nobody would end it any more.
+#[tokio::test]
+async fn a_command_that_took_too_long_ends_with_the_run() {
+    let stage = Stage::apart().await;
+    let beat = "while true; do echo x >> beats; sleep 0.05; done";
+    let (result, said) = play(&stage, &[("Bash", json!({"command": beat, "timeout": 1000}))]).await;
+    let last = stage.read("beats");
+    assert_eq!(result["left_running"], json!([]));
+    assert!(said.contains("shell_1 still ran and ends with this run"), "{said}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(stage.read("beats"), last, "it goes on without us");
+}
+
+/// The same when a person leaves the screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_in_the_background_ends_with_the_screen() {
+    let stage = Stage::apart().await;
+    let beat = "echo $$ > pid; while true; do echo x >> beats; sleep 0.05; done";
+    let call = json!({"command": beat, "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", call)]));
+    stage.model.push(Reply::text("It runs."));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    say(&terminal, "start it");
+    terminal.wait_for("It runs.").unwrap();
+    until("it to run", || stage.project.path().join("beats").exists()).await;
+    assert_eq!(leave(terminal), 0);
+    let last = stage.read("beats");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(stage.read("beats"), last, "it goes on without us");
 }

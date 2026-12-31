@@ -12,7 +12,7 @@ mod writer;
 
 use std::{ops::Range, path::PathBuf};
 
-use blinkcode_protocol::{EventBody, Message, Part};
+use blinkcode_protocol::{EventBody, Message, Part, message::as_brought};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,6 +24,7 @@ pub(crate) use reader::Paths;
 pub use reader::SessionReader;
 pub(crate) use replay::visible;
 pub use replay::{AgentLeft, Replay, Spent};
+pub(crate) use writer::remove;
 pub use writer::{Appended, OutputFile, SaveProblem, SessionWriter};
 
 /// What a new session starts from. The caller appends `SessionStarted` itself.
@@ -98,14 +99,27 @@ pub enum EventKind {
     Usage,
     /// The start of a session or turn, a permission, the to-do list, the model, effort or mode.
     State,
+    /// A step of a swarm.
+    Swarm,
 }
 
 impl EventKind {
     fn from_byte(byte: u8) -> Option<Self> {
         use EventKind::*;
-        [Other, Prompt, Message, ToolStarted, ToolFinished, TurnFinished, Compacted, Rewound, Usage, State]
-            .get(usize::from(byte))
-            .copied()
+        let all = [
+            Other,
+            Prompt,
+            Message,
+            ToolStarted,
+            ToolFinished,
+            TurnFinished,
+            Compacted,
+            Rewound,
+            Usage,
+            State,
+            Swarm,
+        ];
+        all.get(usize::from(byte)).copied()
     }
 }
 
@@ -130,7 +144,8 @@ pub struct BrokenLine {
 
 /// What the person said in a message, or `[picture]`. `None` when the program wrote all of it.
 pub(crate) fn said_by_person(message: &Message) -> Option<String> {
-    let words = message.words_of_person().collect::<Vec<_>>().join("\n");
+    let words = message.words_of_person().map(|words| as_brought(words).unwrap_or(words));
+    let words = words.collect::<Vec<_>>().join("\n");
     if !words.trim().is_empty() {
         return Some(words);
     }

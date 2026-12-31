@@ -1,9 +1,10 @@
 //! Knowing the project before a command runs, and taking back what was done to it.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
-    fs,
+    fs::{self, File},
     io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
     sync::{
@@ -21,7 +22,9 @@ use super::{
     BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
     OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
     db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
+    hand,
     place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
+    repository::Repository,
     text::keep_format,
     walk::{self, Found, threads},
 };
@@ -36,6 +39,9 @@ const BATCH: usize = 2000;
 /// Paths named in a `Rewound` event.
 const MOST_NAMES: usize = 1000;
 
+/// The agent, when it isn't the main one, and its id for the call.
+type CallOfAgent = (Option<String>, String);
+
 pub(crate) struct Core {
     dir: PathBuf,
     pub session: SessionWriter,
@@ -43,7 +49,8 @@ pub(crate) struct Core {
     /// Real paths. The first is the project.
     roots: RwLock<Vec<PathBuf>>,
     project: PathBuf,
-    allowed: Mutex<HashMap<String, Vec<PathBuf>>>,
+    /// What somebody allowed outside the project, by agent and call, for as long as the call runs.
+    allowed: Mutex<HashMap<CallOfAgent, Vec<PathBuf>>>,
     db: Mutex<Db>,
     /// The project as it was when we last looked. Locked for as long as a look takes.
     catalog: Mutex<Option<Catalog>>,
@@ -52,6 +59,7 @@ pub(crate) struct Core {
     /// One change of files at a time in this program. Between programs, a file lock.
     changing: Mutex<()>,
     no_clones: AtomicBool,
+    repository: Mutex<Repository>,
     /// Forces the files of the last undo to the disk.
     syncing: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -99,6 +107,10 @@ impl Core {
         let project =
             roots.first().cloned().ok_or_else(|| StoreError::Changes("no project folder".into()))?;
         let db = Db::open(&dir)?;
+        if !limits.lasts {
+            db.never_wait_for_the_disk()?;
+        }
+        let repository = Repository::new(&project, dir.join("git"));
         let core = Self {
             ready: AtomicBool::new(db.fact("ready")? == 1),
             dir,
@@ -112,6 +124,7 @@ impl Core {
             looked_at: AtomicUsize::new(0),
             changing: Mutex::new(()),
             no_clones: AtomicBool::new(false),
+            repository: Mutex::new(repository),
             syncing: Mutex::new(None),
         };
         core.recover()?;
@@ -127,8 +140,10 @@ impl Core {
         self.roots.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    pub fn allow(&self, call: &str, paths: Vec<PathBuf>) {
-        locked(&self.allowed).insert(call.to_owned(), paths);
+    pub fn allow(&self, agent: Option<&str>, call: &str, paths: Vec<PathBuf>) {
+        let call = (agent.map(str::to_owned), call.to_owned());
+        let mut allowed = locked(&self.allowed);
+        if paths.is_empty() { drop(allowed.remove(&call)) } else { drop(allowed.insert(call, paths)) }
     }
 
     pub fn contents(&self) -> Result<Contents> {
@@ -173,6 +188,14 @@ impl Core {
     }
 
     // ---- Looking at the project ----
+
+    /// Git's folder as it is now, before a command that could destroy it. Without the copy a
+    /// loss of it is one of the things that undo names as lost.
+    pub fn save_repository(&self) {
+        if let Ok(_alone) = Lock::wait(&self.dir.join("git.lock")) {
+            let _ = locked(&self.repository).save();
+        }
+    }
 
     /// Bring the catalog up to date and save what is new. What changed belongs to `origin`,
     /// or else to a command that is still running, or else to nobody here.
@@ -266,12 +289,15 @@ impl Core {
         // Known before and not met now: gone, or in a folder that is left out from now on.
         let mut gone = Vec::new();
         let mut dropped = Vec::new();
+        let links = Links::below(self.roots());
         for name in catalog.files.keys().filter(|name| !seen.contains(*name)) {
             let path = self.path(name);
             // On a disk that ignores case, `README` is found under the name `Readme`. The list
             // of its folder is what counts.
             let folder = path.parent().map(|parent| self.name(parent)).unwrap_or_default();
-            if seen.contains(&folder) && !left_out.contains_key(&folder) && !left_out.contains_key(name) {
+            let was_looked_for =
+                seen.contains(&folder) && !left_out.contains_key(&folder) && !left_out.contains_key(name);
+            if was_looked_for || links.lead_away(&path) {
                 gone.push(name.clone());
                 continue;
             }
@@ -353,22 +379,29 @@ impl Core {
             }
             dropped.push(name);
         }
+        let repository = {
+            let repository = locked(&self.repository);
+            repository.can_come_back().then(|| repository.folder().to_owned())
+        };
         let told: HashSet<PathBuf> = uncovered.iter().map(|u| u.path.clone()).collect();
         for (name, (reason, at)) in &now_left_out {
             if told.contains(&self.path(name)) {
                 continue;
             }
+            let path = self.path(name);
             // Git changes its own folder all the time. Only losing it matters here.
-            let changed = !first
-                && *reason != UncoveredReason::VersionControl
-                && catalog.left_out.get(name).is_none_or(|(_, before)| before != at);
-            uncovered.push(Uncovered { path: self.path(name), reason: *reason, changed });
+            let changed = if *reason == UncoveredReason::VersionControl {
+                repository.as_ref() == Some(&path)
+            } else {
+                catalog.left_out.get(name).is_none_or(|(_, before)| before != at)
+            };
+            uncovered.push(Uncovered { path, reason: *reason, changed: changed && !first });
         }
         for (name, (reason, _)) in
             catalog.left_out.iter().filter(|(name, _)| !now_left_out.contains_key(*name))
         {
             let path = self.path(name);
-            if fs::symlink_metadata(&path).is_err() {
+            if fs::symlink_metadata(&path).is_err() || links.lead_away(&path) {
                 uncovered.push(Uncovered { path, reason: *reason, changed: true });
             }
         }
@@ -386,6 +419,10 @@ impl Core {
                 && (!differences.is_empty() || uncovered.iter().any(|u| u.changed))
             {
                 absorbed = db::put_change(db, origin, ChangeSource::Command, &differences, true)?;
+                for name in self.maybe_theirs(db, watch, &differences)? {
+                    db.prepare_cached("UPDATE files SET maybe_theirs = 1 WHERE change = ?1 AND path = ?2")?
+                        .execute(params![absorbed, name])?;
+                }
                 db::put_uncovered(db, absorbed, &uncovered, |path| self.name(path))?;
             }
             for name in &dropped {
@@ -434,6 +471,10 @@ impl Core {
                 source: ChangeSource::Command,
             })
             .collect();
+        // It is written down as lost, and comes back all the same.
+        for one in uncovered.iter_mut().filter(|one| repository.as_ref() == Some(&one.path)) {
+            one.changed = false;
+        }
         Ok(CommandChanges { files, uncovered })
     }
 
@@ -455,6 +496,35 @@ impl Core {
             walked.found.extend(inside.found.into_iter().filter(|found| !closed.contains(&found.path)));
             walked.left_out.extend(inside.left_out);
         }
+    }
+
+    /// Which of these files the person may have written while the command ran.
+    fn maybe_theirs<'a>(
+        &self,
+        db: &rusqlite::Connection,
+        watch: Option<i64>,
+        differences: &'a [Difference],
+    ) -> Result<Vec<&'a str>> {
+        use rusqlite::OptionalExtension;
+        let query = "SELECT command, began FROM watches WHERE id = ?1 OR ?1 IS NULL ORDER BY id DESC LIMIT 1";
+        let found = db
+            .query_row(query, [watch], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .optional()?;
+        // Without a time nobody else can have written anything.
+        let Some((text, began)) = found.filter(|(_, began)| *began > 0) else { return Ok(Vec::new()) };
+        let began = std::time::UNIX_EPOCH + std::time::Duration::from_millis(began as u64);
+        let written: Vec<(&str, PathBuf, bool)> = differences
+            .iter()
+            .filter(|(_, before, after)| {
+                matches!(after.state, FileState::File { .. })
+                    && db::content_of(&before.state) != db::content_of(&after.state)
+            })
+            .map(|(name, before, _)| (name.as_str(), self.path(name), before.state == FileState::Absent))
+            .collect();
+        let files: Vec<hand::Written> =
+            written.iter().map(|(_, path, is_new)| hand::Written { path, is_new: *is_new }).collect();
+        let theirs = hand::may_be_theirs(&hand::Command { text, began }, &self.project, &files);
+        Ok(written.iter().zip(theirs).filter(|(_, theirs)| *theirs).map(|((name, ..), _)| *name).collect())
     }
 
     /// The command that runs now, for changes that show up while it does.
@@ -577,7 +647,7 @@ impl Core {
         if found.stat.size > self.limits.command_file {
             // It is recognised later, but only when there is something to compare it with.
             let file = before.and_then(|_| {
-                let (file, meta) = place::open_file(&found.path).ok()?;
+                let (file, meta) = place::open_inside(&found.path).ok()?;
                 let hash = db::hash_file(&file).ok()?;
                 file_of(Saved::only_hash(&hash), place::stat_of(&meta), place::extra_of(&file, &meta))
             });
@@ -618,9 +688,9 @@ impl Core {
     ) -> io::Result<Option<(Saved, Stat, Extra)>> {
         let mode = fs::symlink_metadata(path).map(|meta| place::stat_of(&meta).mode)?;
         for _ in 0..3 {
-            let (file, meta) = match place::open_file(path) {
+            let (file, meta) = match place::open_inside(path) {
                 Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(path) => {
-                    place::open_file(path)?
+                    place::open_inside(path)?
                 }
                 other => other?,
             };
@@ -647,7 +717,7 @@ impl Core {
     // ---- Changing files ----
 
     /// The real path behind what a tool names, if it may be changed.
-    fn target(&self, path: &Path, call: &str) -> Result<PathBuf, ToolError> {
+    fn target(&self, path: &Path, allowed: &[PathBuf]) -> Result<PathBuf, ToolError> {
         let shown = path.display();
         let failed = |why: String| ToolError::Failed(format!("{shown}: {why}"));
         if path.as_os_str().as_encoded_bytes().contains(&0) {
@@ -679,24 +749,21 @@ impl Core {
             }
         };
         let inside = self.roots().iter().any(|root| real.starts_with(root) && real != *root);
-        let allowed = locked(&self.allowed).get(call).is_some_and(|paths| paths.contains(&real));
-        if inside || allowed {
+        if inside || allowed.contains(&real) {
             return Ok(real);
         }
         let leads = if real == full { String::new() } else { format!(" It leads to {}.", real.display()) };
         Err(ToolError::Failed(format!("{shown} is outside the folders this session may change.{leads}")))
     }
 
-    pub fn read(&self, seen: &Mutex<HashMap<PathBuf, String>>, path: &Path) -> Result<Vec<u8>, ToolError> {
-        let failed = |why: String| ToolError::Failed(format!("{}: {why}", path.display()));
-        if path.as_os_str().as_encoded_bytes().contains(&0) {
-            return Err(failed("a path can't contain a zero byte".into()));
-        }
-        let real = project::real(&self.project.join(path)).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => failed("no such file".into()),
-            _ => failed(e.to_string()),
-        })?;
-        let read = place::read_steady(&real, MOST_READ).map_err(|e| match e.kind() {
+    pub fn read(
+        &self,
+        seen: &Mutex<HashMap<PathBuf, String>>,
+        real: &Path,
+        file: &File,
+    ) -> Result<Vec<u8>, ToolError> {
+        let failed = |why: String| ToolError::Failed(format!("{}: {why}", real.display()));
+        let read = place::read_open(file, MOST_READ).map_err(|e| match e.kind() {
             ErrorKind::FileTooLarge => {
                 failed("it is too large to read as a whole; read or search a part of it".into())
             }
@@ -705,7 +772,7 @@ impl Core {
         })?;
         let (bytes, ..) =
             read.ok_or_else(|| failed("it keeps changing while it is read; try again later".into()))?;
-        locked(seen).insert(real, db::hash(&bytes));
+        locked(seen).insert(real.to_owned(), db::hash(&bytes));
         Ok(bytes)
     }
 
@@ -718,7 +785,9 @@ impl Core {
     ) -> Result<(), ToolError> {
         let fail = |e: StoreError| ToolError::Failed(format!("{e}. Nothing was changed."));
         let _alone = self.alone().map_err(fail)?;
-        let steps = self.prepare(seen, call, changes)?;
+        let key = (agent.map(str::to_owned), call.to_owned());
+        let allowed = locked(&self.allowed).get(&key).cloned().unwrap_or_default();
+        let steps = self.prepare(seen, &allowed, changes)?;
         if steps.is_empty() {
             return Ok(());
         }
@@ -765,7 +834,7 @@ impl Core {
     fn prepare(
         &self,
         seen: &Mutex<HashMap<PathBuf, String>>,
-        call: &str,
+        allowed: &[PathBuf],
         changes: Vec<FileChange>,
     ) -> Result<Vec<Step>, ToolError> {
         let mut steps: Vec<Step> = Vec::new();
@@ -773,7 +842,7 @@ impl Core {
         for change in changes {
             let shown = change.path.display().to_string();
             let failed = |why: &str| ToolError::Failed(format!("{shown}: {why}. Nothing was changed."));
-            let path = self.target(&change.path, call)?;
+            let path = self.target(&change.path, allowed)?;
             if steps.iter().any(|step| step.path == path) {
                 return Err(failed("it is named twice in one change; put its changes together"));
             }
@@ -958,7 +1027,7 @@ impl Core {
             return Err(StoreError::NoSuchEvent { event: to_event, last: self.session.last_seq() });
         }
         if scope == RewindScope::Conversation {
-            return Ok(RewindPlan { to_event, scope, files: vec![], conflicts: vec![], uncovered: vec![] });
+            return Ok(RewindPlan { to_event, scope, ..RewindPlan::default() });
         }
         if self.ready.load(Relaxed) {
             // A command that still runs has changed more by now.
@@ -985,11 +1054,11 @@ impl Core {
         let paths: Vec<(&str, &Vec<&Row>)> = by_path.iter().map(|(path, rows)| (*path, rows)).collect();
         // One by one this would take seconds for a folder of 50,000 files.
         let plans = in_parallel(&paths, |chunk| {
-            let contents = self.contents()?;
-            chunk.iter().map(|(name, rows)| self.plan_one(name, rows, &contents)).collect::<Result<Vec<_>>>()
+            let (contents, links) = (self.contents()?, Links::below(self.roots()));
+            let plan = |(name, rows): &(&str, &Vec<&Row>)| self.plan_one(name, rows, &contents, &links);
+            chunk.iter().map(plan).collect::<Result<Vec<_>>>()
         })?;
-        let mut plan =
-            RewindPlan { to_event, scope, files: Vec::new(), conflicts: Vec::new(), uncovered: Vec::new() };
+        let mut plan = RewindPlan { to_event, scope, ..RewindPlan::default() };
         let mut restores = Vec::new();
         for (restore, conflict) in plans.into_iter().flatten() {
             plan.files.push(ChangedFile {
@@ -1001,6 +1070,22 @@ impl Core {
             plan.conflicts.extend(conflict);
             restores.push(restore);
         }
+        // Where something that isn't a folder stays, nothing can come back below it.
+        let stays: HashSet<&Path> = {
+            let conflicts: HashSet<&PathBuf> = plan.conflicts.iter().map(|one| &one.path).collect();
+            let is_no_folder =
+                |state: &FileState| !matches!(state, FileState::Folder { .. } | FileState::Absent);
+            let stays = restores.iter().filter(|r| is_no_folder(&r.now.state) && conflicts.contains(&r.path));
+            stays.map(|r| r.path.as_path()).collect()
+        };
+        let below = |path: &Path| path.ancestors().skip(1).any(|above| stays.contains(above));
+        let behind = restores.iter().filter(|r| !stays.is_empty() && below(&r.path));
+        plan.conflicts.extend(behind.map(|r| Conflict {
+            path: r.path.clone(),
+            expected: r.now.state.clone(),
+            found: r.now.state.clone(),
+            during_command: false,
+        }));
         for restore in &restores {
             // Better to know now than in the middle of it.
             if let FileState::File { content, .. } = &restore.to.state
@@ -1020,6 +1105,13 @@ impl Core {
             reason,
             changed: true,
         }));
+        let repository = locked(&self.repository);
+        let is_repository = |one: &Uncovered| one.path == repository.folder();
+        if plan.uncovered.iter().any(is_repository) && repository.can_come_back() {
+            plan.uncovered.retain(|one| !is_repository(one));
+            plan.repository = Some(repository.folder().to_owned());
+        }
+        drop(repository);
         if forgotten >= to_event {
             let path = self.project.clone();
             plan.uncovered.push(Uncovered { path, reason: UncoveredReason::Forgotten, changed: true });
@@ -1033,11 +1125,12 @@ impl Core {
         name: &str,
         rows: &[&Row],
         contents: &Contents,
+        links: &Links,
     ) -> Result<Option<(Restore, Option<Conflict>)>> {
         let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return Ok(None) };
         let path = self.path(name);
         let to = first.before.clone();
-        let now = self.now(&path, &last.after, contents)?;
+        let now = self.now(&path, &last.after, contents, links)?;
         if same_state(&now, &to, contents)? {
             return Ok(None);
         }
@@ -1051,12 +1144,25 @@ impl Core {
         if now.state != last.after.state {
             conflict = Some((last.after.state.clone(), now.state.clone()));
         }
-        let conflict = conflict.map(|(expected, found)| Conflict { path: path.clone(), expected, found });
+        let during_command = conflict.is_none().then(|| rows.iter().find(|row| row.maybe_theirs)).flatten();
+        if let Some(row) = during_command {
+            conflict = Some((row.before.state.clone(), row.after.state.clone()));
+        }
+        let during_command = during_command.is_some();
+        let conflict = conflict.map(|(expected, found)| Conflict {
+            path: path.clone(),
+            expected,
+            found,
+            during_command,
+        });
         Ok(Some((Restore { path, now, to }, conflict)))
     }
 
     /// What is at a path. It is `expected` itself when it is the same.
-    fn now(&self, path: &Path, expected: &Kept, contents: &Contents) -> Result<Kept> {
+    fn now(&self, path: &Path, expected: &Kept, contents: &Contents, links: &Links) -> Result<Kept> {
+        if links.lead_away(path) {
+            return Ok(Kept::ABSENT);
+        }
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -1077,8 +1183,10 @@ impl Core {
             return Err(StoreError::io(path)(io::Error::other(place::not_a_file(&meta))));
         }
         let mut opened = Opened::default();
-        let (file, meta) = match place::open_file(path) {
-            Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(path) => place::open_file(path),
+        let (file, meta) = match place::open_inside(path) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(path) => {
+                place::open_inside(path)
+            }
             other => other,
         }
         .map_err(StoreError::io(path))?;
@@ -1111,7 +1219,10 @@ impl Core {
         let (now, restores) = self.plan_files(plan.to_event, plan.scope)?;
         let conflicts: HashSet<&PathBuf> = now.conflicts.iter().map(|c| &c.path).collect();
         let keep = |path: &PathBuf| match &on_conflict {
-            OnConflict::Overwrite(paths) => conflicts.contains(path) && !paths.contains(path),
+            // Whoever gives up a link gets the folder with all that was in it.
+            OnConflict::Overwrite(paths) => {
+                conflicts.contains(path) && !path.ancestors().any(|above| paths.iter().any(|p| p == above))
+            }
             _ => conflicts.contains(path),
         };
         if on_conflict == OnConflict::Stop && !conflicts.is_empty() {
@@ -1146,13 +1257,23 @@ impl Core {
             })?
         };
         let targets: Vec<(PathBuf, Kept)> = restores.iter().map(|r| (r.path.clone(), r.to.clone())).collect();
+        let repository = now.repository.clone();
+        if repository.is_some() {
+            // It only adds what is missing, so nothing has to be taken back when it fails.
+            locked(&self.repository).bring_back().map_err(|e| {
+                let _ = self.forget(change);
+                StoreError::Changes(format!(
+                    "Git's own folder can't be put back: {e}. Nothing else was changed"
+                ))
+            })?;
+        }
         if let Err(e) = self.restore(&targets) {
             let back: Vec<(PathBuf, Kept)> = restores.into_iter().map(|r| (r.path, r.now)).collect();
             self.restore(&back)?;
             self.forget(change)?;
             return Err(StoreError::Changes(format!("{e}. Everything is as it was before")));
         }
-        let run = fsio::this_run().unwrap_or_default();
+        let run = self.limits.lasts.then(|| fsio::this_run().unwrap_or_default());
         let done = "UPDATE changes SET done = 1, owed = ?1 WHERE id = ?2";
         locked(&self.db).db.execute(done, params![run, change])?;
         let event = self.append_rewound(change, body)?;
@@ -1166,9 +1287,12 @@ impl Core {
                 let _ = db.db.execute("UPDATE changes SET owed = NULL WHERE id = ?1", [change]);
             }
         };
-        let thread = std::thread::Builder::new().name("undo-sync".into()).spawn(sync);
-        *locked(&self.syncing) = thread.ok();
-        Ok(RewindReport { restored: targets.into_iter().map(|t| t.0).collect(), kept, event: Some(event) })
+        if self.limits.lasts {
+            let thread = std::thread::Builder::new().name("undo-sync".into()).spawn(sync);
+            *locked(&self.syncing) = thread.ok();
+        }
+        let restored = repository.into_iter().chain(targets.into_iter().map(|t| t.0)).collect();
+        Ok(RewindReport { restored, kept, event: Some(event) })
     }
 
     fn append_rewound(&self, change: i64, body: EventBody) -> Result<u64> {
@@ -1211,10 +1335,12 @@ impl Core {
         let is_folder = |kept: &Kept| matches!(kept.state, FileState::Folder { .. });
         let mut folders: Vec<&(PathBuf, Kept)> = targets.iter().filter(|(_, to)| is_folder(to)).collect();
         folders.sort_by_key(|(path, _)| path.components().count());
+        // What lies behind a link isn't ours. The link itself goes when a folder was there.
+        let links = Links::below(self.roots());
         // A folder that is closed to us is opened first, and gets its own mode at the end.
         for (path, to) in &folders {
             if let (FileState::Folder { mode }, true) =
-                (&to.state, path.symlink_metadata().is_ok_and(|m| m.is_dir()))
+                (&to.state, path.symlink_metadata().is_ok_and(|m| m.is_dir()) && !links.lead_away(path))
             {
                 let (parent, name) = open_parent(path).map_err(|e| failed(path, e))?;
                 parent.set_mode(&name, mode | 0o700).map_err(|e| failed(path, e))?;
@@ -1223,6 +1349,7 @@ impl Core {
         // What has to go, from the inside out.
         let mut going: Vec<&(PathBuf, Kept)> = targets
             .iter()
+            .filter(|(path, _)| !links.lead_away(path))
             .filter(|(path, to)| match (&to.state, fs::symlink_metadata(path)) {
                 (_, Err(_)) => false,
                 (FileState::Absent, Ok(_)) => true,
@@ -1291,15 +1418,18 @@ impl Core {
         for (change, source) in unfinished {
             let rows = locked(&self.db).rows_of(change)?;
             let contents = self.contents()?;
+            let links = Links::below(self.roots());
             let mut targets = Vec::new();
             for row in &rows {
                 let path = self.path(&row.path);
-                remove_temporaries(&path);
+                if !links.lead_away(&path) {
+                    remove_temporaries(&path);
+                }
                 let (from, to) = match source {
                     ChangeSource::Rewind => (&row.before, &row.after),
                     _ => (&row.after, &row.before),
                 };
-                let now = self.now(&path, from, &contents)?;
+                let now = self.now(&path, from, &contents, &links)?;
                 // Anything else there was made by somebody else since, or is a file we were
                 // writing over when it happened.
                 if row.written_over
@@ -1320,7 +1450,7 @@ impl Core {
         }
         let owed = locked(&self.db).owed()?;
         for (change, run) in owed {
-            let contents = self.contents()?;
+            let (contents, links) = (self.contents()?, Links::below(self.roots()));
             let mut lost = Vec::new();
             // As long as the machine runs, what was written is there, on the disk or not. A
             // file that is missing then was deleted by somebody.
@@ -1337,7 +1467,9 @@ impl Core {
                     Ok(meta) => meta.is_file() && meta.len() == 0,
                     Err(_) => true,
                 };
-                if nothing && !same_state(&self.now(&path, &row.after, &contents)?, &row.after, &contents)? {
+                if nothing
+                    && !same_state(&self.now(&path, &row.after, &contents, &links)?, &row.after, &contents)?
+                {
                     lost.push((path, row.after));
                 }
             }
@@ -1388,13 +1520,20 @@ impl Core {
         Ok(out)
     }
 
-    pub fn start_watch(&self, origin: &Origin) -> Result<i64> {
+    pub fn start_watch(&self, origin: &Origin, command: &str) -> Result<i64> {
         let db = locked(&self.db);
+        let began = fsio::now_ms() as i64;
         db.db.execute(
-            "INSERT INTO watches(session, event, call, agent) VALUES (?1, ?2, ?3, ?4)",
-            params![origin.session, origin.event as i64, origin.call, origin.agent],
+            "INSERT INTO watches(session, event, call, agent, command, began) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![origin.session, origin.event as i64, origin.call, origin.agent, command, began],
         )?;
         Ok(db.db.last_insert_rowid())
+    }
+
+    /// The person was looking on all the time, so whatever changes is the work of the command.
+    pub fn nobody_else(&self, watch: i64) -> Result<()> {
+        locked(&self.db).db.execute("UPDATE watches SET began = 0 WHERE id = ?1", [watch])?;
+        Ok(())
     }
 
     /// The commands of a program that is gone. Its session is ours now, so none can run.
@@ -1421,7 +1560,13 @@ impl Core {
         let mut db = locked(&self.db);
         db.drop_stray_clones()?;
         let before = fsio::now_ms().saturating_sub(self.limits.age.as_millis() as u64);
-        db.clean(self.limits.disk, before, session_exists)
+        let freed = db.clean(self.limits.disk, before, session_exists)?;
+        let left: i64 = db.db.query_row("SELECT COUNT(*) FROM changes", [], |row| row.get(0))?;
+        if left == 0 {
+            let _alone = Lock::wait(&self.dir.join("git.lock"))?;
+            locked(&self.repository).forget(self.limits.age);
+        }
+        Ok(freed)
     }
 }
 
@@ -1482,6 +1627,34 @@ fn put_in(folder: &Folder, name: &OsStr, to: &Kept, contents: &Contents, sync: b
     }
 }
 
+/// Which folders are links now. A command can put one where a folder was, and what is seen through
+/// it is somewhere else, even when it looks the same.
+struct Links {
+    roots: Vec<PathBuf>,
+    known: RefCell<HashMap<PathBuf, bool>>,
+}
+
+impl Links {
+    fn below(roots: Vec<PathBuf>) -> Self {
+        Self { roots, known: RefCell::default() }
+    }
+
+    /// Whether a folder above this path, inside the project, is a link.
+    fn lead_away(&self, path: &Path) -> bool {
+        let Some(folder) = path.parent().filter(|folder| !self.roots.iter().any(|root| root == folder))
+        else {
+            return false;
+        };
+        if let Some(known) = self.known.borrow().get(folder) {
+            return *known;
+        }
+        let is_link = fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_symlink());
+        let leads_away = is_link || self.lead_away(folder);
+        self.known.borrow_mut().insert(folder.to_owned(), leads_away);
+        leads_away
+    }
+}
+
 /// Whether two states are the same to the person. A clone is only read when all else agrees.
 fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
     let (
@@ -1510,8 +1683,11 @@ fn is_beginning(path: &Path, row: &Row, contents: &Contents) -> bool {
     else {
         return false;
     };
-    let small = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= *bytes);
-    small && fs::read(path).is_ok_and(|now| contents.bytes(content).is_ok_and(|all| all.starts_with(&now)))
+    let Ok((file, meta)) = place::open_inside(path) else { return false };
+    let mut now = Vec::new();
+    meta.len() <= *bytes
+        && io::Read::read_to_end(&mut io::Read::take(file, *bytes), &mut now).is_ok()
+        && contents.bytes(content).is_ok_and(|all| all.starts_with(&now))
 }
 
 fn modified(path: &Path) -> i64 {
@@ -1519,9 +1695,11 @@ fn modified(path: &Path) -> i64 {
 }
 
 fn remove_temporaries(path: &Path) {
-    for entry in path.parent().and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
+    let Some(parent) = path.parent() else { return };
+    let Ok(folder) = Folder::open(parent) else { return };
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
         if place::is_temporary(&entry.file_name().to_string_lossy()) {
-            let _ = fs::remove_file(entry.path());
+            let _ = folder.remove(&entry.file_name());
         }
     }
 }
@@ -1556,8 +1734,9 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&[T]) -> Result<Vec<R
 /// Files and folders that were closed even to their owner, opened for a moment.
 #[derive(Default)]
 struct Opened {
+    /// With the mode each had.
     #[cfg(unix)]
-    paths: Vec<(PathBuf, fs::Permissions)>,
+    paths: Vec<(PathBuf, u32)>,
 }
 
 impl Opened {
@@ -1572,19 +1751,14 @@ impl Opened {
     fn open(&mut self, path: &Path) -> bool {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let Ok(meta) = fs::symlink_metadata(path) else { return false };
-            let closed = meta.permissions();
-            let need = if meta.is_dir() { 0o700 } else { 0o400 };
-            if meta.is_symlink() || closed.mode() & need == need {
-                return false;
-            }
-            let open = fs::Permissions::from_mode(closed.mode() | need);
-            let done = fs::set_permissions(path, open).is_ok();
-            if done {
-                self.paths.push((path.into(), closed));
-            }
-            done
+            let need = |is_folder| if is_folder { 0o700 } else { 0o400 };
+            let open = |is_folder, mode| {
+                (mode & need(is_folder) != need(is_folder)).then_some(mode | need(is_folder))
+            };
+            let had = open_parent(path).and_then(|(folder, name)| folder.change_mode(&name, open));
+            let Ok(Some(had)) = had else { return false };
+            self.paths.push((path.into(), had));
+            true
         }
         #[cfg(not(unix))]
         {
@@ -1598,8 +1772,8 @@ impl Opened {
 impl Drop for Opened {
     fn drop(&mut self) {
         // From the inside out, or the outer one closes the way.
-        for (path, closed) in self.paths.drain(..).rev() {
-            let _ = fs::set_permissions(path, closed);
+        for (path, had) in self.paths.drain(..).rev() {
+            let _ = open_parent(&path).and_then(|(folder, name)| folder.change_mode(&name, |_, _| Some(had)));
         }
     }
 }
@@ -1751,11 +1925,38 @@ mod tests {
         let limits = ChangeLimits { disk: 10, ..ChangeLimits::default() };
         let core = Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
         let seen = Mutex::default();
-        core.read(&seen, &root.join("a")).unwrap();
+        core.read(&seen, &root.join("a"), &File::open(root.join("a")).unwrap()).unwrap();
         let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
         let error = core.apply(&seen, None, "c", vec![change]).unwrap_err().to_string();
         assert!(error.contains("too large to be kept for undo"), "{error}");
         assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "old");
+    }
+
+    /// What goes away in the next moment is never forced to the disk. That takes many seconds while
+    /// others write a lot, and the end of the program waits for it.
+    #[test]
+    fn only_what_lasts_waits_for_the_disk() {
+        for lasts in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, session, root) = start(dir.path());
+            let limits = ChangeLimits { lasts, ..ChangeLimits::default() };
+            let core =
+                Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
+            let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
+            core.apply(&Mutex::default(), None, "c", vec![change]).unwrap();
+            let plan = core.plan(1, RewindScope::Files).unwrap();
+            core.rewind(&plan, OnConflict::Stop).unwrap();
+            assert!(!root.join("a").exists());
+            assert_eq!(locked(&core.syncing).is_some(), lasts);
+            let waits = |db: &Db| db.db.query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0));
+            assert_eq!(waits(&locked(&core.db)).unwrap() > 0, lasts);
+            if !lasts {
+                assert!(
+                    locked(&core.db).owed().unwrap().is_empty(),
+                    "the next start has nothing to make good"
+                );
+            }
+        }
     }
 
     /// While the first look runs, a command that doesn't wait is told that it isn't covered.

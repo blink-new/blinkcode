@@ -17,8 +17,7 @@ use tokio::{io::AsyncWriteExt, process::Command};
 pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
 pub const MODEL: &str = "test/model";
 
-/// Only ends a broken test.
-pub const HANGS: Duration = Duration::from_secs(60);
+pub use blinkcode_testkit::HANGS;
 
 pub struct Stage {
     pub model: FakeModel,
@@ -37,6 +36,12 @@ impl Stage {
         let model = FakeModel::start(replies).await.unwrap();
         let stage = Self { model, home: tempfile::tempdir().unwrap(), project: tempfile::tempdir().unwrap() };
         stage.has_models(&[(MODEL, 200_000)]);
+        // The account behind the key. The program looks at it by itself, and that must not take an
+        // answer of the model.
+        let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
+        route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
+        route("/api/v1/ai/credits", json!({"data": {"remaining": 20.0, "plan_credits": 0}}));
+        route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
         stage
     }
 
@@ -211,6 +216,20 @@ impl Talk {
     pub async fn finish(mut self) {
         drop(self.stdin);
         while self.lines.next_line().await.unwrap().is_some() {}
+    }
+
+    /// Reads until one of these events comes, whatever else is said.
+    pub async fn either(&mut self, kinds: &[&str]) -> Value {
+        let read = async {
+            while let Some(line) = self.lines.next_line().await.unwrap() {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                if kinds.iter().any(|kind| event["type"] == *kind) {
+                    return event;
+                }
+            }
+            panic!("the program ended before {kinds:?}");
+        };
+        tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("none of {kinds:?} came"))
     }
 
     /// Reads until the main agent has an event of this kind.

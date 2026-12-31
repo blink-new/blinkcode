@@ -5,20 +5,20 @@ use std::path::{Path, PathBuf};
 use blinkcode_api::Confinement;
 use ignore::WalkBuilder;
 
-use crate::{options::Skips, paths::real};
+use crate::{options::Skips, paths::real, place::Place};
 
 /// Folders that hold a tool's own data and never an answer.
 const NEVER: &[&str] = &[".git", ".hg", ".svn", ".jj"];
 
 /// Hidden files are part of a project (`.github`, `.env.example`). Ignore files count, also
 /// outside a Git repository. What the person keeps unreadable is left out in silence.
-pub fn files(root: &Path, confinement: &Confinement, skips: Skips) -> WalkBuilder {
+pub fn files(root: &Place, confinement: &Confinement, skips: Skips) -> WalkBuilder {
     let hidden: Vec<PathBuf> = match confinement {
         Confinement::Sandbox { unreadable, .. } => unreadable.iter().map(|path| real(path)).collect(),
         Confinement::None => Vec::new(),
     };
-    let (given_root, real_root) = (root.to_owned(), real(root));
-    let mut walk = WalkBuilder::new(root);
+    let (given_root, real_root) = (root.to_path_buf(), root.real().to_owned());
+    let mut walk = WalkBuilder::new(&given_root);
     walk.hidden(false).require_git(false).filter_entry(move |entry| {
         if entry.depth() == 0 {
             return true;

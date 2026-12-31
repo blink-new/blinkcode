@@ -69,7 +69,12 @@ impl Case {
     fn new() -> Self {
         let place = Place::new();
         let home = |name: &str| Some(place.dir.path().join(name));
-        let homes = Homes { claude_code: home("claude"), codex: home("codex"), opencode: home("opencode") };
+        let homes = Homes {
+            claude_code: home("claude"),
+            codex: home("codex"),
+            opencode: home("opencode"),
+            scratch: None,
+        };
         for home in [&homes.claude_code, &homes.codex, &homes.opencode].into_iter().flatten() {
             fs::create_dir(home).unwrap();
         }
@@ -99,7 +104,8 @@ impl Case {
                 })
                 .as_path(),
         );
-        let (ours, report) = self.place.store.import(session, new_in(&self.place.project)).unwrap();
+        let (ours, report) =
+            self.place.store.import(session, new_in(&self.place.project), &|text| text.to_owned()).unwrap();
         let folder = session.path.ancestors().find(|p| p.parent() == Some(self.place.dir.path())).unwrap();
         assert!(picture(folder) == before, "the original was touched");
         let reader = ours.reader().unwrap();
@@ -135,6 +141,38 @@ fn claude_says(id: &str, block: Value) -> Value {
 fn claude_result(id: &str, text: &str, failed: bool) -> Value {
     json!({"type": "user", "toolUseResult": {"x": 1}, "message": {"role": "user", "content": [
         {"type": "tool_result", "tool_use_id": id, "content": [{"type": "text", "text": text}], "is_error": failed}]}})
+}
+
+/// Some models count the ids of their calls from the start in every answer. Each result belongs to the call right
+/// before it.
+#[test]
+fn calls_with_the_same_id_keep_their_own_results() {
+    let case = Case::new();
+    let cwd = case.cwd();
+    let line = |uuid, parent, minute, rest| claude_line(&cwd, uuid, parent, minute, rest);
+    let folder: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let path = case.homes.claude_code.clone().unwrap().join("projects").join(folder).join("c-1.jsonl");
+    let edit = |file: &str| {
+        let input = json!({"file_path": file, "old_string": "a", "new_string": "b"});
+        json!({"type": "tool_use", "id": "call_0", "name": "Edit", "input": input})
+    };
+    let test = json!({"type": "tool_use", "id": "call_0", "name": "Bash", "input": {"command": "make test"}});
+    let go = json!({"type": "user", "message": {"role": "user", "content": "fix it"}});
+    let lines = [
+        line("u1", None, 0, go),
+        line("a1", Some("u1"), 1, claude_says("m1", edit("/p/fails.rs"))),
+        line("r1", Some("a1"), 1, claude_result("call_0", "not found", true)),
+        line("a2", Some("r1"), 2, claude_says("m2", edit("/p/works.rs"))),
+        line("r2", Some("a2"), 2, claude_result("call_0", "done", false)),
+        line("a3", Some("r2"), 3, claude_says("m3", test)),
+        line("r3", Some("a3"), 3, claude_result("call_0", "2 tests failed", true)),
+        line("a4", Some("r3"), 4, claude_says("m4", edit("/p/last.rs"))),
+        line("r4", Some("a4"), 4, claude_result("call_0", "done", false)),
+    ];
+    write(&path, &lines);
+    let summary = case.homes.summary(&case.only()).unwrap();
+    assert_eq!(summary.edited, [PathBuf::from("/p/works.rs"), PathBuf::from("/p/last.rs")]);
+    assert_eq!(summary.last_failure.as_deref(), Some("make test: 2 tests failed"));
 }
 
 /// CX-115: calls side by side, a rewound branch, a subagent, notes of the program, a limit.
@@ -239,7 +277,7 @@ fn a_claude_code_session_goes_on_here() {
     assert!((30..200).contains(&summary.tokens), "{}", summary.tokens);
     let offer = summary.takeover(&session, "deepseek".into(), "core.blink.new".into(), None);
     assert_eq!((offer.agent.as_str(), offer.steps, offer.files_changed), ("Claude Code", Some((1, 3)), 1));
-    assert_eq!(offer.stopped_because.as_deref(), Some("usage limit"));
+    assert_eq!(offer.stopped_because.as_deref(), Some("at its usage limit"));
 
     let (messages, report) = case.import(&session);
     assert_eq!(
@@ -262,7 +300,8 @@ fn a_claude_code_session_goes_on_here() {
     // The same again is the same session; one that has grown is a new one.
     case.place.store.refresh_index().unwrap();
     let count = || case.place.store.list(&ListQuery::default()).unwrap().sessions.len();
-    let (again, report) = case.place.store.import(&session, new_in(&case.place.project)).unwrap();
+    let (again, report) =
+        case.place.store.import(&session, new_in(&case.place.project), &|text| text.to_owned()).unwrap();
     assert!(report.known_already);
     drop(again);
     assert_eq!(count(), 1);
@@ -287,7 +326,8 @@ fn a_claude_code_session_goes_on_here() {
     write(&path, &lines);
     let session = case.only();
     assert_eq!(case.homes.summary(&session).unwrap().stopped, Stopped::Interrupted);
-    let (ours, _) = case.place.store.import(&session, new_in(&case.place.project)).unwrap();
+    let (ours, _) =
+        case.place.store.import(&session, new_in(&case.place.project), &|text| text.to_owned()).unwrap();
     let reader = ours.reader().unwrap();
     let end = reader.records(0..reader.len()).unwrap().into_iter().rev().find_map(|r| match r.known() {
         Some(EventBody::TurnFinished { outcome, .. }) => Some(*outcome),
@@ -530,6 +570,60 @@ fn a_codex_history_is_what_the_model_last_saw() {
     assert_eq!(case.import(&session).0, ["Summary: the gist", "User: third"]);
 }
 
+/// F-0519: recorded from Codex with a GPT-6 model, which runs its tools from a script. What the script
+/// says about itself is in the first block, and what went wrong in the second.
+#[test]
+fn a_patch_that_did_not_fit_in_codex_is_named_until_it_is_mended() {
+    let case = Case::new();
+    let path = case.homes.codex.clone().unwrap().join("sessions/2026/12/30/rollout-1-p-1.jsonl");
+    let item = |payload| codex(2, "response_item", payload);
+    let exec = |id: &str, script: &str| {
+        item(json!({"type": "custom_tool_call", "name": "exec", "call_id": id, "input": script}))
+    };
+    let output = |id: &str, about: &str, said: &str| {
+        let about = format!("{about}\nWall time 0.1 seconds\nOutput:\n");
+        let blocks = json!([{"type": "input_text", "text": about}, {"type": "input_text", "text": said}]);
+        item(json!({"type": "custom_tool_call_output", "call_id": id, "output": blocks}))
+    };
+    let file = format!("{}/f.txt", case.cwd());
+    let changed = |path: &str, status: &str| {
+        let item = json!({"type": "FileChange", "status": status, "changes": {path: {"type": "update"}}});
+        codex(2, "event_msg", json!({"type": "item_completed", "item": item}))
+    };
+    let missed = format!(
+        "Script error:\napply_patch verification failed: Failed to find expected lines in {file}:\nhelo"
+    );
+    let patch = "text(await tools.apply_patch(`*** Begin Patch\n*** Update File: f.txt\n-helo\n+hello\n*** End Patch`))";
+    let prompt = json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "mend the greeting in f.txt"}]});
+    let mut lines = vec![
+        codex(0, "session_meta", json!({"id": "p-1", "cwd": case.cwd()})),
+        item(prompt),
+        exec("c1", patch),
+        changed(&file, "failed"),
+        output("c1", "Script failed", &missed),
+    ];
+    let mut now = |more: Vec<Value>| {
+        lines.extend(more);
+        write(&path, &lines);
+        let summary = case.homes.summary(&case.only()).unwrap();
+        (summary.last_failure, summary.edited)
+    };
+    let named = Some("f.txt: these lines are not there: helo".to_owned());
+    assert_eq!(now(vec![]), (named.clone(), vec![]));
+    // It works, and only prints what a failed one says.
+    let prints = "Script failed\nWall time 0.1 seconds\nOutput:\n";
+    assert_eq!(
+        now(vec![exec("c2", "text(`…`)"), output("c2", "Script completed", prints)]),
+        (named.clone(), vec![])
+    );
+    let other = format!("{}/other.txt", case.cwd());
+    let elsewhere =
+        vec![exec("c3", patch), changed(&other, "completed"), output("c3", "Script completed", "{}")];
+    assert_eq!(now(elsewhere), (named, vec![other.clone().into()]));
+    let mended = vec![exec("c4", patch), changed(&file, "completed"), output("c4", "Script completed", "{}")];
+    assert_eq!(now(mended), (None, vec![other.into(), file.into()]));
+}
+
 fn database(path: &Path, version_2: bool, cwd: &str) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(path).unwrap();
     let _: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).unwrap();
@@ -569,6 +663,42 @@ fn new_messages() -> Vec<(&'static str, Value)> {
             json!({"model": {"id": "kimi-test"}, "content": [], "error": {"type": "provider", "message": "slow down", "status": 429}}),
         ),
     ]
+}
+
+/// F-0519, F-0669: recorded from OpenCode with a GPT model, which edits by patches. One that failed changed
+/// nothing, and a file has one name, whichever tool it was that changed it.
+#[test]
+fn patches_of_opencode_count_as_edits() {
+    let case = Case::new();
+    let path = case.homes.opencode.clone().unwrap().join("opencode.db");
+    let db = database(&path, true, &case.cwd());
+    let add = |at: i64, id: &str, kind: &str, data: Value| {
+        let insert = "INSERT INTO session_message VALUES (?1, 'ses_1', ?2, ?3, ?3, ?4)";
+        db.execute(insert, rusqlite::params![id, kind, at, data.to_string()]).unwrap();
+    };
+    add(1, "msg_1", "user", json!({"text": "rename the greeting everywhere"}));
+    add(2, "msg_2", "assistant", json!({"model": {"id": "gpt-test"}}));
+    let good = "*** Begin Patch\n*** Update File: b.txt\n@@\n-one\n+two\n*** Update File: old.txt\n*** Move to: new.txt\n@@\n-one\n+two\n*** End Patch";
+    let bad = "*** Begin Patch\n*** Update File: a.txt\n@@\n-helo\n+hello\n*** End Patch";
+    let missed = "patch verification failed: Failed to find expected lines in a.txt:\nhelo";
+    let whole = format!("{}/b.txt", case.cwd());
+    let parts = [
+        json!({"type": "tool", "id": "o1", "name": "patch", "state": {"status": "error", "input": {"patchText": bad}, "error": {"type": "tool.execution", "message": missed}}}),
+        json!({"type": "tool", "id": "o2", "name": "patch", "state": {"status": "completed", "input": {"patchText": good}, "content": [{"type": "text", "text": "Applied"}], "metadata": {"files": [{"file": "b.txt"}, {"file": "new.txt"}]}}}),
+        json!({"type": "tool", "id": "o3", "name": "edit", "state": {"status": "completed", "input": {"filePath": whole, "oldString": "two", "newString": "three"}, "content": [{"type": "text", "text": "edited"}]}}),
+    ];
+    for (at, data) in parts.iter().enumerate() {
+        let insert = "INSERT INTO session_part VALUES ('msg_2', 'ses_1', ?1, 'tool', ?2)";
+        db.execute(insert, rusqlite::params![at as i64, data.to_string()]).unwrap();
+    }
+    let session = case.only();
+    let summary = case.homes.summary(&session).unwrap();
+    assert_eq!(summary.edited, ["b.txt", "old.txt", "new.txt"].map(PathBuf::from));
+    assert_eq!(summary.last_failure.as_deref(), Some("a.txt: these lines are not there: helo"));
+    let (messages, report) = case.import(&session);
+    assert_eq!(report.edited, summary.edited);
+    let kept = json!({ "patchText": good }).to_string();
+    assert!(messages.contains(&format!("Assistant: o2 apply_patch {kept}")), "{messages:?}");
 }
 
 /// OC-052, OC-121, CX-115: version 2, open in another program, left in the middle, and closed.
@@ -624,11 +754,17 @@ fn an_opencode_database_is_read_and_never_touched() {
         )
         .unwrap();
     }
-    let homes = Homes { opencode: Some(killed.clone()), ..Homes::default() };
+    // The copy that this takes is made where we say, and is gone afterwards.
+    let scratch = case.place.dir.path().join("scratch");
+    let homes = Homes { opencode: Some(killed.clone()), scratch: Some(scratch.clone()), ..Homes::default() };
     let before = picture(&killed);
     let found = homes.sessions(None, 5);
     assert_eq!(homes.summary(&found[0]).unwrap().prompts.len(), 1);
     assert!(picture(&killed) == before);
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+    fs::remove_dir(&scratch).unwrap();
+    fs::write(&scratch, "in the way").unwrap();
+    assert!(homes.summary(&found[0]).is_err(), "it was copied somewhere else");
 
     // Undone messages are not part of it, and closed it is one file.
     db.execute(
@@ -739,7 +875,7 @@ fn damaged_files_of_other_agents_hide_nothing_and_break_nothing() {
         assert!(all.iter().any(|s| s.path == path), "round {round}");
         for session in all.iter().filter(|s| s.path == other) {
             let _ = case.homes.summary(session);
-            let _ = case.place.store.import(session, new_in(&case.place.project));
+            let _ = case.place.store.import(session, new_in(&case.place.project), &|text| text.to_owned());
         }
     }
     for home in [&case.homes.claude_code, &case.homes.opencode].into_iter().flatten() {

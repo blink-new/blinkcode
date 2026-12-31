@@ -27,7 +27,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::{folders::Temporary, spawn, system};
+use crate::{folders::Temporary, guard::Ticket, spawn, system};
 
 const CHUNK: usize = 64 * 1024;
 const CHUNKS_WAITING: usize = 16;
@@ -176,23 +176,35 @@ pub struct Running {
     walls: Option<system::Walls>,
     /// The temporary folder is there as long as a command may use it.
     temporary: Option<Arc<Temporary>>,
+    /// It ends with us as long as this is there.
+    ticket: Option<Ticket>,
 }
 
 impl Running {
-    pub fn new(shell: Child, ends: Ends, walls: Option<(system::Walls, Arc<Temporary>)>) -> Self {
+    pub fn new(
+        shell: Child,
+        ends: Ends,
+        walls: Option<(system::Walls, Arc<Temporary>)>,
+        ticket: Option<Ticket>,
+    ) -> Self {
         let first = shell.id().and_then(|id| i32::try_from(id).ok()).unwrap_or_default();
         let (walls, temporary) = walls.unzip();
         let group = walls.as_ref().and_then(system::Walls::group).unwrap_or(first);
-        Self { shell, ends, group, gone: first == 0, walls, temporary }
+        Self { shell, ends, group, gone: first == 0, walls, temporary, ticket }
     }
 
-    fn signal(&self, signal: i32) -> bool {
+    /// The process groups that are ours.
+    fn groups(&self) -> impl Iterator<Item = i32> + use<> {
         let front = match &self.ends.input {
             Input::Terminal(terminal) => terminal.in_front().filter(|front| *front != self.group),
             Input::Pipe(_) => None,
         };
+        std::iter::once(self.group).chain(front)
+    }
+
+    fn signal(&self, signal: i32) -> bool {
         let mut reached = false;
-        for group in std::iter::once(self.group).chain(front) {
+        for group in self.groups() {
             // SAFETY: a signal to groups that are ours. One of them that is owned by another user,
             // such as `sudo`, is there all the same.
             let result = unsafe { libc::kill(-group, signal) };
@@ -201,8 +213,26 @@ impl Running {
         reached
     }
 
+    /// Whether something in our groups still runs. A process that has ended can be reached until its
+    /// parent takes note, and for an orphan that is the first process of the system. In a container
+    /// that is often a program that never does.
+    fn has_living(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let has_living = || {
+                let living = living_groups()?;
+                Some(self.groups().any(|group| living.contains(&group)))
+            };
+            // One that starts another and ends could slip through a single look.
+            has_living().unwrap_or(true) || has_living().unwrap_or(true)
+        }
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
     /// From now on dropping it ends nothing.
-    fn stay(&self) {
+    fn stay(&mut self) {
+        self.ticket = None;
         self.ends.detached.store(true, Ordering::Release);
         if let Some(temporary) = &self.temporary {
             temporary.keep.store(true, Ordering::Release);
@@ -274,12 +304,19 @@ impl RunningCommand for Running {
         // Asking also clears away a shell that has ended, which would count as alive otherwise.
         let shell_runs = matches!(self.shell.try_wait(), Ok(None));
         let alive = shell_runs
-            || self.walls.as_ref().and_then(system::Walls::is_alive).unwrap_or_else(|| self.signal(0));
+            || self
+                .walls
+                .as_ref()
+                .and_then(system::Walls::is_alive)
+                .unwrap_or_else(|| self.signal(0) && self.has_living());
         self.gone = !alive;
+        if self.gone {
+            self.ticket = None;
+        }
         alive
     }
 
-    fn detach(self: Box<Self>) {
+    fn detach(mut self: Box<Self>) {
         self.stay();
     }
 
@@ -333,6 +370,30 @@ impl Drop for Running {
             }
         }
     }
+}
+
+/// The groups of all processes that haven't ended. `None` where the system doesn't show them all.
+#[cfg(target_os = "linux")]
+fn living_groups() -> Option<std::collections::HashSet<i32>> {
+    let mut groups = std::collections::HashSet::new();
+    // Hidden ones of other people, such as `sudo`, would seem to have ended.
+    std::fs::read_to_string("/proc/1/stat").ok()?;
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        if !entry.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        // It ended while we looked.
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        // The name in brackets can hold anything, brackets and spaces too.
+        let mut fields = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace();
+        let (state, group, threads) = (fields.next(), fields.nth(1), fields.nth(14));
+        // One whose first thread has ended looks the same, while the others go on.
+        let has_threads = threads.and_then(|threads| threads.parse::<u32>().ok()).is_none_or(|n| n > 1);
+        if !matches!(state, Some("Z" | "X")) || has_threads {
+            groups.extend(group.and_then(|group| group.parse::<i32>().ok()));
+        }
+    }
+    Some(groups)
 }
 
 fn code(status: ExitStatus) -> i32 {

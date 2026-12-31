@@ -42,6 +42,11 @@ pub fn run(arguments: Arguments) -> Exit {
     account::run(|here| login(here, arguments))
 }
 
+/// The same from inside a session, to renew the sign-in that it runs on.
+pub async fn again(profile: Option<String>, ai_only: bool) -> Result<Exit, Failure> {
+    login(Here::find()?, Arguments { profile, ai_only, ..Arguments::default() }).await
+}
+
 async fn login(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
     if let Some(provider) = &arguments.provider {
         return provider_key::save(&here, provider, arguments.with_key, arguments.in_file).await;
@@ -64,6 +69,20 @@ async fn login(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
     };
     save(&here, &arguments, &done)?;
     Ok(Exit::Done)
+}
+
+/// In the browser, at the first start. `None` when the person cancelled.
+pub async fn at_the_start(here: &Here) -> Result<Option<SignedIn>, Failure> {
+    let done = in_browser(here, &Arguments::default()).await?;
+    done.map(|done| keep(here, &done).map(|()| done)).transpose()
+}
+
+/// Saves it as the usual sign-in, and says nothing.
+pub fn keep(here: &Here, done: &SignedIn) -> Result<(), Failure> {
+    may_pay(here, done)?;
+    here.profiles.save(&done.profile(None))?;
+    here.active.set(None)?;
+    Ok(())
 }
 
 /// A new key that runs AI and nothing else, saved nowhere. `None` when the person cancelled.
@@ -158,7 +177,7 @@ fn save(here: &Here, arguments: &Arguments, done: &SignedIn) -> Result<(), Failu
 
     let to = done.workspace_name.as_deref().unwrap_or("your workspace");
     let who = done.email.as_deref().map(|email| format!(" as {email}")).unwrap_or_default();
-    out::line(&format!("Signed in to {to}{who}."));
+    out::line(&format!("Signed in to {to}{who}.{}", what_pays(done)));
     if profile.name != Profiles::DEFAULT {
         out::line(&format!("Blink Code uses this sign-in, \"{}\", from now on.", profile.name));
     }
@@ -169,11 +188,18 @@ fn save(here: &Here, arguments: &Arguments, done: &SignedIn) -> Result<(), Failu
         Ok(standing) => {
             if let Some(step) = standing.next_step(here.account.hosts()) {
                 out::note(&step.to_string());
-            } else if let Some(advice) = standing.advice(here.account.hosts()) {
-                out::note(&advice);
             }
         }
         Err(error) => out::note(&format!("Your plan could not be checked: {error}")),
     }
     Ok(())
+}
+
+/// The numbers are in `blinkcode usage`.
+fn what_pays(done: &SignedIn) -> &'static str {
+    match done.standing.as_ref().ok().and_then(|standing| standing.credits) {
+        Some(credits) if credits.balance.0 > 0.0 => " Your AI balance pays.",
+        Some(credits) if credits.can_pay() => " Your plan credits pay.",
+        _ => "",
+    }
 }

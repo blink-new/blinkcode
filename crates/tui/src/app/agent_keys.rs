@@ -1,6 +1,7 @@
 //! The list of agents, and the way into one of them and back.
 
 use super::{draw::Place, *};
+use crate::areas::Hit;
 
 impl App {
     pub(super) fn open_agents(&mut self) {
@@ -8,7 +9,7 @@ impl App {
             return self.say("No other agents have worked here");
         }
         let mut list = AgentList { marked: self.shown_agent.clone(), ..AgentList::default() };
-        self.agents.step(&mut list, &self.questions.agents(), 0);
+        self.agents.step(&mut list, &self.questions.agents(), 0, self.now);
         self.agent_list = Some(list);
     }
 
@@ -20,13 +21,13 @@ impl App {
             // First the filter goes, then the list.
             Code::Escape if !list.filter.is_empty() => {
                 list.filter.clear();
-                self.agents.step(list, &waiting, 0);
+                self.agents.step(list, &waiting, 0, self.now);
             }
             Code::Escape => self.agent_list = None,
-            Code::Up => self.agents.step(list, &waiting, -1),
-            Code::Down => self.agents.step(list, &waiting, 1),
-            Code::PageUp => self.agents.step(list, &waiting, -10),
-            Code::PageDown => self.agents.step(list, &waiting, 10),
+            Code::Up => self.agents.step(list, &waiting, -1, self.now),
+            Code::Down => self.agents.step(list, &waiting, 1, self.now),
+            Code::PageUp => self.agents.step(list, &waiting, -10, self.now),
+            Code::PageDown => self.agents.step(list, &waiting, 10, self.now),
             Code::Enter => {
                 if let Some(id) = list.marked.clone() {
                     self.agent_list = None;
@@ -48,8 +49,25 @@ impl App {
             }
             _ => {
                 list.filter.key(key);
-                self.agents.step(list, &waiting, 0);
+                self.agents.step(list, &waiting, 0, self.now);
             }
+        }
+    }
+
+    /// All of them at once. The second press does it, and the work of the main agent goes on.
+    pub(super) fn stop_all_agents(&mut self) {
+        let at_work: Vec<String> = self.agents.at_work().map(str::to_owned).collect();
+        let is_second = self.now < self.stopping_all_until;
+        self.stopping_all_until = 0;
+        let count = format::plural(at_work.len(), "agent", "agents");
+        if at_work.is_empty() {
+            self.say("No agents are at work");
+        } else if is_second {
+            self.say(&format!("Stopping {count}. What they did stays"));
+            self.commands.extend(at_work.into_iter().map(|agent_id| Command::AgentStop { agent_id }));
+        } else {
+            self.stopping_all_until = self.now + LEAVE_MS;
+            self.say(&format!("alt+x again stops {count}. The session goes on"));
         }
     }
 
@@ -58,6 +76,7 @@ impl App {
         if id == self.shown_agent {
             return;
         }
+        self.selecting.clear();
         // The one on screen goes back to where it is kept.
         let (transcript, draft) = (std::mem::take(&mut self.transcript), std::mem::take(&mut self.draft));
         match self.shown_agent.take().and_then(|id| self.agents.get(&id)) {
@@ -72,6 +91,7 @@ impl App {
             None => std::mem::take(&mut self.parked),
         };
         (self.transcript, self.draft) = next;
+        self.transcript.set_view(self.look.view);
         (self.menu, self.reading, self.is_command) = (None, None, false);
     }
 
@@ -84,6 +104,9 @@ impl App {
         }
         for (at, (mark, style)) in rows.marks {
             screen.put(place.mark, 1 + at, place.left, mark, style);
+        }
+        for (at, id) in rows.agents {
+            screen.areas.push(Area::new(1 + at, place.mark..place.right, Hit::Agent(id)));
         }
         if let Some(at) = rows.marked {
             screen.highlight(place.mark, 1 + at, place.right, Paper::Selected);

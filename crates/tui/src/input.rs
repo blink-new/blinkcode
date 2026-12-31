@@ -28,6 +28,8 @@ pub enum MouseKind {
     Middle,
     WheelUp,
     WheelDown,
+    /// Without a button.
+    Move,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

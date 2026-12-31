@@ -3,6 +3,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
+    areas::{Area, Hit},
+    input::Key,
     style::{Ink, Paper, Style},
     text::{self, Line},
     theme::Theme,
@@ -112,6 +114,8 @@ pub struct Screen {
     table: Table,
     /// Where the next letter will appear, or `None` to hide the cursor.
     pub cursor: Option<(usize, usize)>,
+    /// What can be clicked in the frame that is being drawn. The last one lies on top.
+    pub areas: Vec<Area>,
     shown_cursor: Option<(usize, usize)>,
     stale: bool,
     /// Where row 0 stands in the terminal. Above 0 only rows that are in the terminal are used.
@@ -129,6 +133,7 @@ impl Screen {
             next: cells,
             table: Table::default(),
             cursor: None,
+            areas: Vec::new(),
             shown_cursor: None,
             stale: true,
             top: 0,
@@ -168,6 +173,13 @@ impl Screen {
         }
         self.next.fill(BLANK);
         self.cursor = None;
+        self.areas.clear();
+    }
+
+    /// Write a hint that names a key, at a place where a click does what the key does.
+    pub fn put_hint(&mut self, col: usize, row: usize, right: usize, text: &str, key: Key) {
+        let end = self.put(col, row, right, text, crate::style::SOFT);
+        self.areas.push(Area::new(row, col..end, Hit::Key(key)));
     }
 
     /// Write `text` at a cell. Returns the column after it. Nothing is written past `right`.
@@ -249,6 +261,12 @@ impl Screen {
         }
     }
 
+    /// The rows above `first` are not ours: whatever was drawn there, the terminal keeps what it has.
+    pub fn keep_above(&mut self, first: usize) {
+        let cells = first * self.cols;
+        self.next[..cells].copy_from_slice(&self.shown[..cells]);
+    }
+
     /// Write the bytes that turn what is shown into the frame that was drawn. Writes nothing
     /// when they are the same.
     pub fn flush(&mut self, theme: &Theme, abilities: Abilities, out: &mut Vec<u8>) {
@@ -306,6 +324,10 @@ impl Screen {
             self.shown[row(&self.shown, shown)] == self.next[row(&self.next, next)]
         };
         let Some(first) = (0..self.rows).find(|at| !same(*at, *at)) else { return };
+        // From the first row of the terminal they would go into its scrollback.
+        if self.top < 0 && self.at(first) == 0 {
+            return;
+        }
         let last = (first..self.rows).rfind(|at| !same(*at, *at)).unwrap_or(first);
         let is_blank = |at: usize| self.next[row(&self.next, at)].iter().all(|cell| *cell == BLANK);
         let kept = |by: usize| (first..=last - by).filter(|at| same(at + by, *at) && !is_blank(*at)).count();

@@ -19,13 +19,15 @@ use super::{
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
-    setup,
+    setup, used_skills,
 };
 
 const REVIEW: &str = "review";
 
 /// A wrong name is no reason to fill the context.
 const MOST_NAMES: usize = 100;
+/// So many skills are described to a model that looks for one by words.
+const MOST_FOUND: usize = 5;
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if !ground.cli.bare {
@@ -42,6 +44,8 @@ struct Around {
     found: Arc<Extensions>,
     session_id: String,
     cwd: PathBuf,
+    /// A session that leaves nothing behind doesn't say which skills it used either.
+    remembers: bool,
     beginning: Beginning,
     /// The day the model knows of.
     day: Mutex<String>,
@@ -59,6 +63,7 @@ impl Around {
             found: Arc::clone(&ground.found),
             session_id: ground.session_id(),
             cwd: ground.cwd.clone(),
+            remembers: !ground.cli.no_session_persistence,
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
             told: Mutex::new([(None, ground.instructions.clone())].into()),
@@ -92,7 +97,15 @@ impl Around {
         Ok(SkillText { text, fork: Some(Some(REVIEW.into())) })
     }
 
+    /// For a name that no skill has, which may be words about the task.
     fn no_skill(&self, name: &str) -> String {
+        let found = self.found.find_skills(name, MOST_FOUND);
+        if !found.is_empty() {
+            return format!(
+                "No skill has the name {name}. Load one of these by its name if it fits:\n- {}",
+                found.join("\n- ")
+            );
+        }
         let skills = self.found.skills().iter();
         let usable = skills.filter(|skill| skill.for_model && skill.entry.state != State::PersonOnly);
         let names: Vec<&str> = usable.map(|skill| skill.entry.name.as_str()).take(MOST_NAMES).collect();
@@ -140,7 +153,11 @@ impl Surroundings for Around {
         if !by_person && (!skill.for_model || skill.entry.state == State::PersonOnly) {
             return Some(Err(format!("Only the person can start {name}.")));
         }
-        Some(self.fill(skill, arguments))
+        let filled = self.fill(skill, arguments);
+        if filled.is_ok() && self.remembers {
+            used_skills::add(&self.config().paths().data, name);
+        }
+        Some(filled)
     }
 
     fn touched(&self, agent_id: Option<&str>, paths: &[PathBuf]) -> Option<String> {

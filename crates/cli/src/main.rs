@@ -2,18 +2,25 @@
 //! in a file or folder of its own, and starts what it needs itself.
 
 mod account;
+mod app_server;
 mod auth;
+mod company_rules;
 mod completion;
+mod dare;
 mod debug_log;
 mod doctor;
 mod exit;
+mod first;
 mod headless;
+mod host;
 mod interactive;
 mod login;
 mod logout;
 mod models;
 mod out;
+mod plan_credits;
 mod plugin;
+mod presence;
 mod provider_key;
 mod purge;
 mod report;
@@ -21,10 +28,12 @@ mod review;
 mod secret_field;
 mod servers;
 mod session;
+mod streams;
 mod typos;
 mod uninstall;
 mod update;
 mod usage;
+mod whose_key;
 
 use std::path::PathBuf;
 
@@ -73,10 +82,14 @@ enum Command {
     Models(models::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
+    /// Drive sessions from another program, with JSON messages over stdin and stdout
+    AppServer,
     /// Let a fresh agent look at a change: what isn't committed, a branch, a commit or a pull request
     Review(Box<review::Arguments>),
     /// Print a script with which your shell completes our commands and options
     Completion(completion::Arguments),
+    /// Destroy a copy of your project, and see undo bring it back
+    Dare(dare::Arguments),
     /// Install, switch, update and remove plugins, and add places to get them from
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
@@ -119,6 +132,9 @@ fn main() -> Exit {
         out::error(&format!("--debug: {problem}"));
         return Exit::Usage;
     }
+    if !matches!(arguments.command, Some(Command::Completion(_) | Command::Uninstall(_))) {
+        company_rules::keep_fresh();
+    }
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
         None => interactive::run(arguments.run, &arguments.screen),
@@ -129,8 +145,10 @@ fn main() -> Exit {
         Some(Command::Doctor(arguments)) => doctor::run(&arguments),
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
+        Some(Command::AppServer) => app_server::run(),
         Some(Command::Review(arguments)) => review::run(*arguments),
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
+        Some(Command::Dare(arguments)) => dare::run(&arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Purge(arguments)) => purge::run(&arguments),

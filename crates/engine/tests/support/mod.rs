@@ -5,11 +5,11 @@
 
 use std::{
     collections::VecDeque,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::{Duration, Instant},
@@ -22,13 +22,13 @@ use blinkcode_api::{
 use blinkcode_engine::{
     Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo, Nothing,
     Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions, Servers,
-    Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict,
-    Watch,
+    Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, SwarmSetup, ToolSource,
+    Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
-    ModelRequest, Part, PermissionMode, RuleScope, Secret, ToolContent, ToolResult, ToolSpec, TurnOutcome,
-    Usage, report::FileCount,
+    ModelRequest, Part, PermissionMode, RuleScope, Secret, SwarmStep, ToolContent, ToolResult, ToolSpec,
+    TurnOutcome, Usage, report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -189,9 +189,13 @@ impl ModelClient for FakeModel {
 }
 
 impl FakeModel {
-    /// Requests whose first message holds `words` get these answers.
+    /// Requests whose first message holds `words` get these answers, after those they have.
     pub fn answer_for(&self, words: &str, scripts: impl IntoIterator<Item = Script>) {
-        self.for_words.lock().unwrap().push((words.into(), scripts.into_iter().collect()));
+        let mut for_words = self.for_words.lock().unwrap();
+        match for_words.iter_mut().find(|(known, _)| known == words) {
+            Some((_, own)) => own.extend(scripts),
+            None => for_words.push((words.into(), scripts.into_iter().collect())),
+        }
     }
 
     /// Everything that has no script of its own gets this answer.
@@ -236,6 +240,7 @@ impl Drop for Playing {
     }
 }
 
+type Look = dyn Fn(&ToolContext) + Send + Sync;
 type Run = dyn Fn(Value, ToolContext) -> Result<ToolOutput, ToolError> + Send + Sync;
 
 /// A tool that does what a closure says.
@@ -244,6 +249,8 @@ pub struct FakeTool {
     reads: bool,
     access: Access,
     run: Box<Run>,
+    /// Sees what a call may touch before the rules have spoken.
+    before: Option<Box<Look>>,
     /// Hold every call until this is notified.
     gate: Option<Arc<Notify>>,
     pub started: AtomicUsize,
@@ -268,6 +275,7 @@ impl FakeTool {
             reads: false,
             access: Access::Execute { command: name.into(), cwd: "/p".into(), unconfined_reason: None },
             run: Box::new(run),
+            before: None,
             gate: None,
             started: AtomicUsize::new(0),
             together: AtomicUsize::new(0),
@@ -275,6 +283,11 @@ impl FakeTool {
             gather: 0,
             delay: Duration::ZERO,
         }
+    }
+
+    pub fn tells(mut self, before: impl Fn(&ToolContext) + Send + Sync + 'static) -> Self {
+        self.before = Some(Box::new(before));
+        self
     }
 
     /// Answers with its own arguments.
@@ -343,7 +356,10 @@ impl Tool for FakeTool {
         Ok(input)
     }
 
-    fn access(&self, input: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+    fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
+        if let Some(before) = &self.before {
+            before(context);
+        }
         let mut access = self.access.clone();
         if let (Access::Execute { command, .. }, Some(line)) = (&mut access, input["command"].as_str()) {
             *command = line.into();
@@ -388,11 +404,19 @@ impl Tool for FakeTool {
 pub struct Rules {
     pub asks: Mutex<Vec<String>>,
     pub denies: Vec<String>,
+    /// Modes the company doesn't allow.
+    pub forbidden: Vec<PermissionMode>,
+    /// A file nobody may read or name in a command.
+    pub closed: Option<PathBuf>,
+    /// Files that every change is asked about, in each mode that asks.
+    pub asked_about: Vec<PathBuf>,
     /// What a yes opens at this moment.
-    pub opens: Mutex<Option<std::path::PathBuf>>,
+    pub opens: Mutex<Option<PathBuf>>,
     /// The mode of each check, in order.
     pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
+    /// What a command is held to that needs no question.
+    pub confinement: Option<Confinement>,
 }
 
 impl Permissions for Rules {
@@ -402,7 +426,24 @@ impl Permissions for Rules {
         if self.denies.contains(&tool) {
             return Verdict::Deny { reason: format!("A rule forbids {tool}.") };
         }
-        if self.asks.lock().unwrap().contains(&tool) && request.mode != PermissionMode::Bypass {
+        let names_closed = |closed: &PathBuf| match request.access {
+            Access::Read { paths } | Access::Write { paths } => paths.contains(closed),
+            Access::Execute { command, cwd, .. } => command.split(' ').any(|word| cwd.join(word) == *closed),
+            _ => false,
+        };
+        if self.closed.as_ref().is_some_and(names_closed) {
+            return Verdict::Deny { reason: "A rule keeps this file closed.".into() };
+        }
+        let is_asked = matches!(request.access, Access::Write { paths } if paths.iter().any(|path| self.asked_about.contains(path)));
+        let goes_through = match request.mode {
+            PermissionMode::Bypass => true,
+            PermissionMode::AcceptEdits => matches!(request.access, Access::Write { .. }) && !is_asked,
+            _ => false,
+        };
+        if (is_asked || self.asks.lock().unwrap().contains(&tool)) && !goes_through {
+            if request.mode == PermissionMode::DontAsk {
+                return Verdict::Deny { reason: format!("No rule allows {tool}.") };
+            }
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
@@ -423,7 +464,12 @@ impl Permissions for Rules {
                 },
             };
         }
-        Verdict::Allow { by: "test".into(), confinement: Confinement::None }
+        let confinement = self.confinement.clone().unwrap_or(Confinement::None);
+        Verdict::Allow { by: "test".into(), confinement }
+    }
+
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        if self.forbidden.contains(&mode) { Err("Your company forbids it.".into()) } else { Ok(()) }
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
@@ -465,12 +511,18 @@ pub struct Disk {
     numbers: Unrecorded,
     pub events: Mutex<Vec<Event>>,
     pub full: Mutex<bool>,
+    /// That a part has landed can be read some time before whoever saved it goes on.
+    pub is_slow: AtomicBool,
 }
 
 impl SessionLog for Disk {
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event {
         let event = self.numbers.append(agent_id, body);
         self.events.lock().unwrap().push(event.clone());
+        let has_landed = matches!(event.body, EventBody::Swarm(SwarmStep::TaskLanded { .. }));
+        if has_landed && self.is_slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         event
     }
 
@@ -507,6 +559,9 @@ impl CommandRunner for NoCommands {
     }
 }
 
+/// The agent, its id for the call, and the places.
+pub type Opened = (Option<String>, String, Vec<std::path::PathBuf>);
+
 /// Holds no file. It remembers who asked, and says about commands what a test wants.
 #[derive(Default)]
 pub struct FakeFiles {
@@ -516,10 +571,14 @@ pub struct FakeFiles {
     /// How long the diff is.
     pub lines: AtomicUsize,
     pub agents: Mutex<Vec<Option<String>>>,
+    /// The places that were opened for a call, and none when they were closed again.
+    pub allowed: Mutex<Vec<Opened>>,
     /// The events from which changes were counted.
     pub counted_from: Mutex<Vec<u64>>,
     /// Counting them ends only when somebody says so.
     pub slow_count: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Files are really read and written.
+    pub on_disk: AtomicBool,
 }
 
 struct FakeWatch {
@@ -535,10 +594,15 @@ impl Watch for FakeWatch {
 impl Files for FakeFiles {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
         self.agents.lock().unwrap().push(agent_id.map(str::to_owned));
-        Arc::new(NoFiles)
+        if self.on_disk.load(Ordering::SeqCst) { Arc::new(OnDisk) } else { Arc::new(NoFiles) }
     }
 
-    fn watch(&self, _: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
+    fn allow(&self, agent_id: Option<&str>, call_id: &str, places: &[std::path::PathBuf]) {
+        let call = (agent_id.map(str::to_owned), call_id.to_owned(), places.to_vec());
+        self.allowed.lock().unwrap().push(call);
+    }
+
+    fn watch(&self, _: Option<&str>, call_id: &str, _: &str) -> Option<Box<dyn Watch>> {
         let changes =
             self.changing.lock().unwrap().as_ref().is_some_and(|mark| call_id.contains(mark.as_str()));
         self.changed.fetch_add(changes.into(), Ordering::SeqCst);
@@ -560,10 +624,29 @@ impl Files for FakeFiles {
     }
 }
 
+struct OnDisk;
+
+impl FileJournal for OnDisk {
+    fn read(&self, path: &Path, _: &std::fs::File) -> Result<Vec<u8>, ToolError> {
+        std::fs::read(path).map_err(|error| ToolError::Failed(error.to_string()))
+    }
+
+    fn apply(&self, _: &str, changes: Vec<FileChange>) -> Result<(), ToolError> {
+        for change in changes {
+            let done = match change.content {
+                Some(content) => std::fs::write(&change.path, content),
+                None => std::fs::remove_file(&change.path),
+            };
+            done.map_err(|error| ToolError::Failed(error.to_string()))?;
+        }
+        Ok(())
+    }
+}
+
 struct NoFiles;
 
 impl FileJournal for NoFiles {
-    fn read(&self, _: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, _: &Path, _: &std::fs::File) -> Result<Vec<u8>, ToolError> {
         Err(ToolError::Failed("no files in this test".into()))
     }
 
@@ -589,7 +672,7 @@ pub struct Stage {
     pub resume: Option<Resume>,
     pub compaction: Compaction,
     pub hooks: Hooks,
-    pub cwd: std::path::PathBuf,
+    pub cwd: PathBuf,
     pub agents: Agents,
     pub review: Option<ReviewOptions>,
     pub surroundings: Arc<dyn Surroundings>,
@@ -602,6 +685,7 @@ pub struct Stage {
     pub prices: std::collections::BTreeMap<String, Price>,
     /// The same for windows that are smaller.
     pub windows: std::collections::BTreeMap<String, u64>,
+    pub swarm: Option<SwarmSetup>,
 }
 
 pub const PRICE: Price = Price { input: 1.0, cached_input: 0.1, output: 5.0 };
@@ -650,6 +734,7 @@ impl Stage {
             later_tools: Vec::new(),
             prices: Default::default(),
             windows: std::collections::BTreeMap::new(),
+            swarm: None,
         }
     }
 
@@ -690,6 +775,7 @@ impl Stage {
             log: self.disk.clone(),
             surroundings: Arc::clone(&self.surroundings),
             servers: self.servers.clone(),
+            till: None,
         };
         Session::start(
             parts,
@@ -714,6 +800,7 @@ impl Stage {
                 resume: self.resume.clone(),
                 hooks: self.hooks.clone(),
                 agents: self.agents.clone(),
+                swarm: self.swarm.clone(),
                 review: self.review.clone(),
                 reviewer: None,
             },
@@ -736,8 +823,7 @@ pub fn prompt_of(text: &str) -> Command {
     Command::Prompt { parts: vec![Part::Text { text: text.into() }] }
 }
 
-/// Only ends a broken test. How fast something is, the speed tests say.
-pub const HANGS: Duration = Duration::from_secs(60);
+pub use blinkcode_testkit::HANGS;
 
 /// The next event that fits.
 pub async fn wait_for(session: &Session, what: &str, fits: impl Fn(&EventBody) -> bool) -> Event {
@@ -878,7 +964,7 @@ impl Servers for FakeServers {
 
 #[derive(Default)]
 struct FakeSource {
-    told: std::sync::atomic::AtomicBool,
+    told: AtomicBool,
 }
 
 impl ToolSource for FakeSource {
