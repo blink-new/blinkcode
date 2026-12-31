@@ -15,11 +15,22 @@ pub fn plan(stage: &Stage, calls: &[(&str, Value)]) {
 
 pub const GO: &[&str] = &["-p", "go", "--permission-mode", "bypass"];
 
-/// What the model got back, in the order of the calls.
+/// What the model got back, in the order of the calls. The reminder to check a change stands behind the
+/// result of whichever command made one, and has tests of its own.
 pub fn results(stage: &Stage) -> Vec<String> {
     let asked = stage.asked();
     let messages = asked.last().unwrap()["messages"].as_array().unwrap();
-    messages.iter().filter(|message| message["role"] == "tool").map(text_of).collect()
+    let tools = messages.iter().filter(|message| message["role"] == "tool");
+    tools.map(|message| without_reminder(text_of(message))).collect()
+}
+
+fn without_reminder(mut text: String) -> String {
+    const END: &str = "</program-note>";
+    if let Some(start) = text.find("\n\n<program-note>\nThis change is not checked yet.") {
+        let end = start + text[start..].find(END).unwrap() + END.len();
+        text.replace_range(start..end, "");
+    }
+    text
 }
 
 /// Which tools the first request had.

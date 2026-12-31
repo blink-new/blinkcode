@@ -31,7 +31,7 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 22] = [
+const DATA: [&str; 23] = [
     "sessions",
     "changes",
     "outputs",
@@ -39,6 +39,7 @@ const DATA: [&str; 22] = [
     "logs",
     "history.jsonl",
     "seen-settings.json",
+    "skills-used.json",
     "spending.json",
     "company-rules.json",
     "memory",

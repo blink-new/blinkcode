@@ -44,7 +44,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if config.settings().memory.enabled != Some(false) {
         tools.push(Arc::new(notes::Notes::new(Arc::clone(&ground.live))));
     }
-    let has_skills = !ground.found.skill_list(0).0.is_empty();
+    let has_skills = !ground.found.skill_list(0, &[]).0.is_empty();
     let has_servers = draft.parts.servers.is_some();
     (draft.parts.tools, draft.parts.later_tools) =
         choose_tools(ground.cli, config, tools, ground.attended, has_skills, has_servers, &ground.notes);

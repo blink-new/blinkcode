@@ -23,7 +23,11 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as system;
 #[cfg(unix)]
+mod guard;
+#[cfg(unix)]
 mod hello;
+#[cfg(unix)]
+mod java;
 #[cfg(unix)]
 mod neighbours;
 #[cfg(unix)]
