@@ -114,9 +114,13 @@ impl Ask {
                 self.marked[self.at] = self.mark().saturating_sub(1);
             }
             Code::Down if self.mark() < last => self.marked[self.at] += 1,
-            Code::Enter if is_plain => return self.enter(),
-            Code::Char(' ') if self.is_multi() && !self.is_writing() => self.toggle(self.mark()),
-            Code::Char(digit @ '1'..='9') if is_plain && !self.is_writing() => {
+            Code::Enter if key.is_alone() => return self.enter(),
+            Code::Char(' ') if key.is_alone() && self.is_multi() && !self.is_writing() => {
+                self.toggle(self.mark());
+            }
+            // Held down, it was meant for the question before.
+            Code::Char('1'..='9') if key.repeat && !self.is_writing() => {}
+            Code::Char(digit @ '1'..='9') if key.is_alone() && !self.is_writing() => {
                 let row = digit as usize - '1' as usize;
                 if row < last || self.is_last_page() && row == last {
                     return self.choose(row);

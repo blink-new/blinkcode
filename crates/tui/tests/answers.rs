@@ -169,3 +169,34 @@ fn a_lasting_yes_is_read_first() {
         "{sent:?}"
     );
 }
+
+/// Letters that come in one piece, as a terminal sends a paste that it doesn't mark.
+fn in_one_piece(person: &mut Person, text: &str) {
+    person.waits(100);
+    for letter in text.chars() {
+        let code = if letter == '\r' { Code::Enter } else { Code::Char(letter) };
+        person.app.input(Input::Key(Key { burst: true, ..Key::new(code) }));
+    }
+    person.screen();
+}
+
+/// S2: a number in a paste is text, for a plan, a question of the model and one of permission.
+#[test]
+fn a_number_in_a_paste_answers_nothing() {
+    for pasted in ["2abc", "1\r", "1", "2 1 2 1"] {
+        for ask in [plan, question, |person: &mut Person| {
+            wants(person, Some("Bash(make test:*)"));
+            has_read(person);
+        }] {
+            let mut person = Person::new();
+            ask(&mut person);
+            in_one_piece(&mut person, pasted);
+            assert_eq!(answers(&mut person), [], "{pasted:?}\n{}", person.screen());
+        }
+    }
+    // It isn't lost: it stands where one writes an answer in one's own words.
+    let mut person = Person::new();
+    question(&mut person);
+    in_one_piece(&mut person, "2abc");
+    assert!(person.screen().contains("2abc"), "{}", person.screen());
+}
