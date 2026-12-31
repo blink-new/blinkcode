@@ -105,6 +105,15 @@ fn read_once(path: &Path, limit: u64) -> io::Result<Option<Content>> {
 /// Replaces a file in one move, so that a reader sees the old or the new text and never half.
 /// A link stays a link: the file it leads to is replaced.
 pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, true)
+}
+
+/// The same without waiting until the disk has it, for what changes with every call of a model.
+pub(crate) fn write_quickly(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, false)
+}
+
+fn replace(path: &Path, bytes: &[u8], is_lasting: bool) -> io::Result<()> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let target = follow(path)?;
     let folder = target.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -118,7 +127,9 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         if let Ok(meta) = fs::metadata(&target) {
             file.set_permissions(meta.permissions())?;
         }
-        file.sync_all()?;
+        if is_lasting {
+            file.sync_all()?;
+        }
         drop(file);
         rename(&draft, &target)
     })();

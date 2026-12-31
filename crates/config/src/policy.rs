@@ -58,7 +58,9 @@ settings! {
         instructions "instructions": Option<String> = Replace, Company;
         /// Refuse settings, agents, plugins and MCP servers given on the command line.
         no_command_line_extensions "noCommandLineExtensions": bool = Replace, Company;
-        /// Hours a policy from the network may be used without being fetched again.
+        /// An https address with more rules, in the form of `managed.json`. They are fetched again every hour.
+        rules_from "rulesFrom": Option<String> = Replace, Company;
+        /// Hours the rules from there hold when they can't be fetched, 72 unless you say so. Then nothing starts.
         offline_hours "offlineHours": Option<u64> = Replace, Company;
     }
 
