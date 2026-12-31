@@ -65,6 +65,10 @@ def compare(baseline: Path, variant: Path) -> dict[str, Any]:
     if variant_cache is None:
         variant_cache = mean(variant_rows, "cached_tokens")
 
+    def metric_delta(name: str) -> tuple[float | None, float | None, float | None]:
+        before, after = mean(base_rows, name), mean(variant_rows, name)
+        return before, after, None if before is None or after is None else after - before
+
     def count(rows: list[dict[str, Any]], name: str) -> int:
         return sum(bool(row.get(name)) for row in rows)
 
@@ -96,6 +100,11 @@ def compare(baseline: Path, variant: Path) -> dict[str, Any]:
         "baseline_cache_read_input_tokens": base_cache,
         "variant_cache_read_input_tokens": variant_cache,
     }
+    for name in ("calls", "edits_per_answer", "read_calls", "sed_n_calls"):
+        before, after, delta = metric_delta(name)
+        result[f"baseline_{name}"] = before
+        result[f"variant_{name}"] = after
+        result[f"{name}_delta_variant_minus_baseline"] = delta
     return result
 
 

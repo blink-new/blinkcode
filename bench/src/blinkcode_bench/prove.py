@@ -189,10 +189,10 @@ def normalize_measure(value: str | None) -> str | None:
     if not value:
         return None
     switches = [part.strip() for part in value.split(",") if part.strip()]
-    allowed = {"own-look", "own-addresses"}
+    allowed = {"own-look", "own-addresses", "many-edits", "edit-list", "larger-reads"}
     unknown = sorted(set(switches) - allowed)
     if unknown or len(switches) != len(set(switches)):
-        raise SystemExit("--measure accepts each of own-look and own-addresses at most once")
+        raise SystemExit("--measure accepts each registered switch at most once")
     return ",".join(switches)
 
 

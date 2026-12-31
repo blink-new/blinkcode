@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 from blinkcode_bench.blinkcode_agent import merge_settings
 from blinkcode_bench.compare import parse
 from blinkcode_bench.harbor_job import Arm
 from blinkcode_bench.source import with_program
+from blinkcode_bench.trials import _trajectory_metrics
 
 
 def test_settings_overlay_keeps_provider_and_model_profile():
@@ -51,6 +53,8 @@ def test_compare_parse_registers_each_switch():
     both = parse([*common, "--measure", "own-look,own-addresses", "--review-when", "always"])
     assert both.blinkcode_settings == {"review": {"when": "always"}}
     assert both.blinkcode_measure == "own-look,own-addresses"
+    all_three = parse([*common, "--measure", "many-edits,edit-list,larger-reads"])
+    assert all_three.blinkcode_measure == "many-edits,edit-list,larger-reads"
 
 
 def test_source_records_ablation_in_blinkcode_arm(tmp_path):
@@ -99,6 +103,10 @@ def test_ablation_report_pairs_solve_time_cost_review_and_cache(tmp_path):
         "receipt_reviewed": True,
         "receipt_not_reviewed": None,
         "cache_read_input_tokens": 9,
+        "calls": 4,
+        "edits_per_answer": 0.5,
+        "read_calls": 2,
+        "sed_n_calls": 1,
     }
     (base / "trials.jsonl").write_text(json.dumps(common) + "\n")
     (variant / "trials.jsonl").write_text(
@@ -111,6 +119,10 @@ def test_ablation_report_pairs_solve_time_cost_review_and_cache(tmp_path):
                 "receipt_reviewed": False,
                 "receipt_not_reviewed": "disabled",
                 "cache_read_input_tokens": 2,
+                "calls": 3,
+                "edits_per_answer": 0.25,
+                "read_calls": 1,
+                "sed_n_calls": 2,
             }
         )
         + "\n"
@@ -121,3 +133,33 @@ def test_ablation_report_pairs_solve_time_cost_review_and_cache(tmp_path):
     assert result["dollars_delta_variant_minus_baseline"] == -1
     assert (result["baseline_reviewed"], result["variant_not_reviewed"]) == (1, 1)
     assert (result["baseline_cache_read_input_tokens"], result["variant_cache_read_input_tokens"]) == (9, 2)
+    assert result["calls_delta_variant_minus_baseline"] == -1
+    assert result["edits_per_answer_delta_variant_minus_baseline"] == -0.25
+
+
+def test_trajectory_metrics_count_edits_and_read_choices(tmp_path):
+    trajectory = tmp_path / "trajectory.json"
+    trajectory.write_text(
+        json.dumps(
+            {
+                "steps": [
+                    {
+                        "source": "agent",
+                        "tool_calls": [
+                            {"function_name": "Read", "arguments": {"file_path": "a.py"}},
+                            {"function_name": "Edit", "arguments": {"edits": [{}, {}]}},
+                        ],
+                    },
+                    {
+                        "source": "agent",
+                        "tool_calls": [
+                            {"function_name": "Bash", "arguments": {"command": "sed -n '1,20p' a.py"}}
+                        ],
+                    },
+                ],
+                "subagent_trajectories": [],
+            }
+        )
+    )
+    got = _trajectory_metrics(SimpleNamespace(trajectory=trajectory))
+    assert got == {"answers": 2, "edits": 2, "edits_per_answer": 1, "read_calls": 1, "sed_n_calls": 1}

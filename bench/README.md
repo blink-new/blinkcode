@@ -48,8 +48,13 @@ $base --ablation review-off --out results/runs/abl-review-off --limit DOLLARS --
 $base --ablation reminder-off --out results/runs/abl-reminder-off --limit DOLLARS --hours HOURS --spend
 $base --ablation own-addresses --out results/runs/abl-own-addresses --limit DOLLARS --hours HOURS --spend
 $base --ablation own-look --out results/runs/abl-own-look --limit DOLLARS --hours HOURS --spend
+$base --ablation many-edits --out results/runs/abl-many-edits --limit DOLLARS --hours HOURS --spend
+$base --ablation edit-list --out results/runs/abl-edit-list --limit DOLLARS --hours HOURS --spend
+$base --ablation larger-reads --out results/runs/abl-larger-reads --limit DOLLARS --hours HOURS --spend
 $base --measure own-look,own-addresses --review-when always \
   --out results/runs/abl-own-look-own-addresses --limit DOLLARS --hours HOURS --spend
+$base --measure many-edits,edit-list,larger-reads --review-when always \
+  --out results/runs/abl-fewer-calls --limit DOLLARS --hours HOURS --spend
 uv run python -m blinkcode_bench.ablations \
   --baseline results/runs/abl-baseline --variant results/runs/abl-own-look
 ```
@@ -61,3 +66,5 @@ A run without `--spend` only prints the estimate and never starts a harness.
 `--review-when always` makes the fresh-review and own-look runs use the same
 review policy. `--measure own-look,own-addresses` enables both engine
 measurement switches, and the order is recorded in `run.json`.
+The ablation report also shows model calls, edits per answer, `Read` calls and
+`sed -n` calls.

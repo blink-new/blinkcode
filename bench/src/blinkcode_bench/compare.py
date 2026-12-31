@@ -122,7 +122,16 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--ablation",
-        choices=("baseline", "review-off", "reminder-off", "own-addresses", "own-look"),
+        choices=(
+            "baseline",
+            "review-off",
+            "reminder-off",
+            "own-addresses",
+            "own-look",
+            "many-edits",
+            "edit-list",
+            "larger-reads",
+        ),
         default="baseline",
         help="one Blink Code switch to remove for a paired run; use a new --out folder for each value",
     )
@@ -164,11 +173,17 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     elif options.ablation == "own-look":
         settings["review"] = {"when": "always"}
     measures = [part.strip() for part in (options.measure or "").split(",") if part.strip()]
-    if options.ablation in {"own-addresses", "own-look"}:
+    if options.ablation in {
+        "own-addresses",
+        "own-look",
+        "many-edits",
+        "edit-list",
+        "larger-reads",
+    }:
         measures.append(options.ablation)
-    unknown = sorted(set(measures) - {"own-look", "own-addresses"})
+    unknown = sorted(set(measures) - {"own-look", "own-addresses", "many-edits", "edit-list", "larger-reads"})
     if unknown or len(measures) != len(set(measures)):
-        parser.error("--measure accepts each of own-look and own-addresses at most once")
+        parser.error("--measure accepts each registered switch at most once")
     options.blinkcode_settings = settings or None
     options.blinkcode_measure = ",".join(measures) or None
     options.out = options.out.resolve()

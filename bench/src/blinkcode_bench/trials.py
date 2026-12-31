@@ -175,6 +175,56 @@ def _receipt(finished: Finished | None) -> dict[str, Any]:
     return receipt if isinstance(receipt, dict) else {}
 
 
+def _trajectory_metrics(finished: Finished | None) -> dict[str, float | int | None]:
+    """Count edit and read choices from the public ATIF trajectory, when one exists."""
+    empty = {
+        "answers": None,
+        "edits": None,
+        "edits_per_answer": None,
+        "read_calls": None,
+        "sed_n_calls": None,
+    }
+    if not finished or not finished.trajectory or not finished.trajectory.exists():
+        return empty
+    try:
+        payload = json.loads(finished.trajectory.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return empty
+
+    answers = edits = read_calls = sed_n_calls = 0
+    stack = [payload]
+    while stack:
+        trajectory = stack.pop()
+        for step in trajectory.get("steps", []):
+            if step.get("source") != "agent":
+                continue
+            answers += 1
+            for call in step.get("tool_calls") or []:
+                name = str(call.get("function_name", "")).lower()
+                arguments = call.get("arguments")
+                if name == "edit":
+                    edits += len(arguments.get("edits", [])) if isinstance(arguments, dict) else 1
+                if name == "read":
+                    read_calls += 1
+                if name in {"bash", "shell", "exec", "exec_command", "shell_command", "local_shell"}:
+                    text = (
+                        json.dumps(arguments, ensure_ascii=False)
+                        if isinstance(arguments, dict)
+                        else str(arguments)
+                    )
+                    sed_n_calls += int("sed -n" in text)
+        stack.extend(
+            item for item in (trajectory.get("subagent_trajectories") or []) if isinstance(item, dict)
+        )
+    return {
+        "answers": answers,
+        "edits": edits,
+        "edits_per_answer": edits / answers if answers else None,
+        "read_calls": read_calls,
+        "sed_n_calls": sed_n_calls,
+    }
+
+
 @dataclass
 class Bench:
     folder: Path
@@ -293,6 +343,7 @@ class Bench:
         elif self._provider_failures >= OUTAGE:
             self.halted = f"the provider failed {OUTAGE} trials in a row, last with: {why}"
         receipt = _receipt(finished)
+        trajectory_metrics = _trajectory_metrics(finished)
         found = dataclasses.asdict(finished) if finished else {}
         found.pop("trajectory", None)
         self.ledger.write(
@@ -322,6 +373,7 @@ class Bench:
                 for kind in ("input", "cached", "output")
             },
             cache_read_input_tokens=sum(call["cached_tokens"] for call in calls),
+            **trajectory_metrics,
             **found,
         )
 
