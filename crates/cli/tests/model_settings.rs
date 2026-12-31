@@ -117,7 +117,7 @@ async fn the_screen_has_the_effort_that_is_really_used() {
     terminal.wait_for("glm-5.4  low").unwrap();
     say(&terminal, "one");
     terminal.wait_for("The first.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     // Its maker says that medium means high there.
     say(&terminal, "/model deepseek");
     terminal.wait_for("deepseek-v4.1-flash-1214  high").unwrap();
@@ -534,7 +534,7 @@ async fn a_model_of_this_morning_works_at_once() {
     assert_eq!(asked(&stage).last().unwrap().body["model"], "ours/of-today");
 
     stage.model.route("/api/v1/ai/models", Reply::error(503, json!({})));
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     say(&terminal, "/model ours/of-tomorrow");
     wait_for_words(&terminal, "There is no model ours/of-tomorrow. Did you mean ours/of-today?");
     assert_eq!(leave(terminal), 0);

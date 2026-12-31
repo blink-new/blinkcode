@@ -85,7 +85,7 @@ fn a_mode_says_what_it_does_with_commands() {
     for words in [
         "Asks before edits, commands run sandboxed",
         "Edits the project, commands run sandboxed",
-        "Changes nothing, and ends with a plan",
+        "Proposes a plan without making changes",
         "Works in the sandbox, asks to leave it",
         "Commands run sandboxed, edits need a rule",
         "Doesn't ask, even to leave the sandbox",

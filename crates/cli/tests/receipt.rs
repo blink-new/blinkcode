@@ -273,7 +273,7 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     terminal.type_text("half a thought").unwrap();
     terminal.wait_for("half a thought").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 
     let id = stage.read("child");
     let lives =

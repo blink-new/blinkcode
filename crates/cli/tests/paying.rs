@@ -165,18 +165,18 @@ async fn when_the_money_is_there_the_turn_goes_on() {
     assert!(terminal.screen().contains("/ai/balance"), "the address is text: {}", terminal.screen());
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Waiting for what you do on the page").unwrap();
+    terminal.wait_for("Waiting for you to finish in the browser").unwrap();
     terminal.wait_for("/ai/balance").unwrap();
 
     // Esc ends the wait and nothing else.
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Nobody waits any more").unwrap();
+    terminal.wait_for("Stopped waiting for funds").unwrap();
     stage.model.push(refusal(402, "insufficient_quota"));
     say(&terminal, "go on");
     terminal.wait_for(USED_UP).unwrap();
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Waiting for what you do on the page").unwrap();
+    terminal.wait_for("Waiting for you to finish in the browser").unwrap();
     stage.model.push(Reply::text("Counted."));
     account(&stage, 20.0, "wsp_1");
     terminal.wait_for("Counted.").unwrap();
@@ -226,7 +226,7 @@ async fn the_free_plan_is_said_at_the_start_and_a_new_plan_ends_it() {
     assert!(screen.contains("/pricing") && !screen.contains("/ai/balance"), "{screen}");
     assert!(screen.contains("Use my own API key") && screen.contains("on this computer"), "{screen}");
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Waiting for what you do on the page").unwrap();
+    terminal.wait_for("Waiting for you to finish in the browser").unwrap();
     account(&stage, 5.0, "wsp_1");
     terminal.wait_for("It is done").unwrap();
     stage.model.push(Reply::text("Hello."));

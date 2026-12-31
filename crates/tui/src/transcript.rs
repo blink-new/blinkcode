@@ -467,7 +467,14 @@ impl Transcript {
         }
         // Its `ToolFinished` still comes, and says no more than this.
         if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(&call.id) {
-            tool.refused = Some(reason.to_owned());
+            // Keep the tool result and the model's context verbatim. Only the label on screen changes.
+            let reason = reason
+                .strip_prefix("It needs a person's permission, and nobody is here to give it. ")
+                .map_or_else(
+                    || reason.to_owned(),
+                    |why| format!("This needs approval, and this run can't ask for it. {why}"),
+                );
+            tool.refused = Some(reason);
             *rows = None;
         }
         self.live_from = self.items.len();
@@ -568,7 +575,7 @@ impl Transcript {
             Role::Assistant => {
                 self.settle(message, now);
                 if message.plain_text().trim().is_empty() && message.tool_calls().next().is_none() {
-                    self.push(Body::Note { text: "The model answered with nothing".to_owned(), style: SOFT });
+                    self.push(Body::Note { text: "The model returned no answer".to_owned(), style: SOFT });
                 }
             }
             Role::System | Role::Tool => return,
@@ -1646,7 +1653,11 @@ fn told(parts: &[Part]) -> Vec<String> {
 fn without_marks(text: &str) -> String {
     let text = text.trim_start_matches(PROGRAM_NOTE).trim();
     let text = text.trim_end_matches("</program-note>").trim();
-    text.lines().filter(|line| !is_mark(line)).collect::<Vec<_>>().join("\n")
+    let note = text.lines().filter(|line| !is_mark(line)).collect::<Vec<_>>().join("\n");
+    match note.strip_prefix("From a hook of the person: ") {
+        Some(body) => format!("From a hook: {body}"),
+        None => note,
+    }
 }
 
 const REPORT: (&str, &str) = ("<agent-report", "</agent-report>");
@@ -1930,7 +1941,7 @@ mod tests {
             let mut transcript = Transcript::default();
             transcript.text_delta(answer, 0);
             transcript.message(&Message::assistant(answer), 1);
-            assert_eq!(text(&mut transcript), "The model answered with nothing\n");
+            assert_eq!(text(&mut transcript), "The model returned no answer\n");
         }
     }
 
@@ -2012,7 +2023,7 @@ mod tests {
         transcript.message(&Message { role: Role::User, parts: vec![note(), part("go on")] }, 0);
         transcript.message(&Message { role: Role::User, parts: vec![note()] }, 0);
         let shown = text(&mut transcript);
-        assert!(!shown.contains("Told the model") && !shown.contains("The hook said no"), "{shown}");
+        assert!(!shown.contains("Sent to the model") && !shown.contains("The hook said no"), "{shown}");
         assert_eq!(transcript.told().collect::<Vec<_>>(), ["The hook said no\nand more"; 2]);
         let last = transcript.items.len() - 1;
         assert!(!transcript.holds(last, "hook said") && !transcript.toggle(last), "nothing to open");
@@ -2020,7 +2031,7 @@ mod tests {
         assert!(transcript.holds(last, "hook said") && transcript.toggle(last));
         let opened = text(&mut transcript);
         assert_eq!(
-            opened.matches("Told the model:\n  The hook said no\n  and more\n").count(),
+            opened.matches("Sent to the model\n  The hook said no\n  and more\n").count(),
             2,
             "{opened}"
         );
@@ -2031,12 +2042,12 @@ mod tests {
         transcript.tool_started(&call, &Access::None, "", 0);
         transcript.toggle(last);
         transcript.set_view(View::Focus);
-        assert!(!text(&mut transcript).contains("Told the model"));
+        assert!(!text(&mut transcript).contains("Sent to the model"));
         for is_open in [true, false] {
             assert!(transcript.toggle(last));
             let shown = text(&mut transcript);
             assert_eq!(shown.contains("c.rs"), is_open, "{shown}");
-            assert!(!shown.contains("Told the model"), "{shown}");
+            assert!(!shown.contains("Sent to the model"), "{shown}");
         }
         transcript.set_view(View::Normal);
         assert!(!shown.contains("Be careful"), "{shown}");

@@ -280,7 +280,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for_marked("half a tho").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
     terminal.wait_for_marked("/help").unwrap();
-    let waits = "Your draft waits, esc brings it back";
+    let waits = "Draft saved    esc restore";
     terminal.wait_for(waits).unwrap();
     // The last line ends where the field does, and the words keep off that edge.
     let screen = terminal.screen();
@@ -332,12 +332,12 @@ async fn the_first_list_of_models_grows() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
-    let screen = terminal.wait_for("The models of your account are still coming").unwrap();
+    let screen = terminal.wait_for("Loading models for your account").unwrap();
     assert!(screen.contains("DeepSeek V4.1 Flash") && !screen.contains("ours/new-one"), "{screen}");
     gate.wait().await;
     terminal.type_text("new-one").unwrap();
     let screen = terminal.wait_for_marked("ours/new-one").unwrap();
-    assert!(!screen.contains("still coming"), "{screen}");
+    assert!(!screen.contains("Loading models"), "{screen}");
 }
 
 /// CC-178: on a slow line nobody is told to wait for ever, and the account's models still come.
@@ -351,8 +351,8 @@ async fn the_models_of_the_account_may_come_late() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
-    terminal.wait_for("The models of your account are still coming").unwrap();
-    terminal.wait_until("the end of the waiting", |screen| !screen.contains("still coming")).unwrap();
+    terminal.wait_for("Loading models for your account").unwrap();
+    terminal.wait_until("the end of the waiting", |screen| !screen.contains("Loading models")).unwrap();
     terminal.type_text("new-one").unwrap();
     terminal.wait_for("No model fits").unwrap();
     gate.wait().await;
@@ -398,21 +398,21 @@ async fn escape_twice_empties_and_then_goes_back() {
     for (prompt, answer) in [("the first task", "One."), ("the second task", "Two.")] {
         say(&terminal, prompt);
         terminal.wait_for(answer).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     }
     terminal.type_text("never mind").unwrap();
     terminal.wait_for_marked("never mind").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("esc again empties the prompt").unwrap();
+    terminal.wait_for("esc again clear prompt").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Emptied").unwrap();
+    terminal.wait_for("Cleared").unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.wait_for_marked("never mind").unwrap();
     terminal.press(Key::Down).unwrap();
     terminal.wait_until("an empty prompt", |screen| !screen.contains("never mind")).unwrap();
 
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("esc again goes back").unwrap();
+    terminal.wait_for("esc again return").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal
         .wait_until("both prompts in a list", |screen| {
@@ -432,7 +432,7 @@ async fn a_draft_is_put_aside_and_comes_back() {
     terminal.paste(&lines).unwrap();
     terminal.wait_for("explain [pasted 30 lines]").unwrap();
     terminal.press(Key::Ctrl('s')).unwrap();
-    terminal.wait_for("Put aside").unwrap();
+    terminal.wait_for("Draft saved").unwrap();
     say(&terminal, "something else first");
     assert_asked(&stage, &terminal, "One.", "something else first");
     terminal.press(Key::Ctrl('s')).unwrap();
@@ -616,7 +616,7 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     terminal.wait_until("the session to begin", has_begun).unwrap();
 
     terminal.type_text("/").unwrap();
-    terminal.wait_for("Take back the last turn, files and conversation").unwrap();
+    terminal.wait_for("Undo the last turn, including file changes").unwrap();
     terminal.type_text("adddir").unwrap();
     let is_marked = |row: &str| {
         row.marks("/add-dir") && row.contains("[folder]") && row.contains("Look at one more folder.")
@@ -636,12 +636,12 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     terminal.wait_for("Added.").unwrap();
     assert!(stage.asked()[0].to_string().contains("Read ../shop too."), "{}", stage.asked()[0]);
 
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     say(&terminal, "/nosuchthing");
-    terminal.wait_for("There is no command /nosuchthing").unwrap();
+    terminal.wait_for("Unknown command /nosuchthing").unwrap();
     // The next slash begins a new line. A name from another agent says what to use.
     say(&terminal, "/vim");
-    let answer = "There are no vim keys yet. ctrl+g opens";
+    let answer = "Vim shortcuts aren't available    ctrl+g open editor";
     // It stands in the list, beside the name, before there is an answer.
     let has_answered = |screen: &str| screen.lines().any(|row| row.contains(answer) && !row.contains("/vim"));
     terminal.wait_until("the answer", has_answered).unwrap();
@@ -651,7 +651,7 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     let is_near = |screen: &str| {
         let row =
             |words: &str| screen.lines().collect::<Vec<_>>().iter().rposition(|line| line.contains(words));
-        let (list, prompt) = (row("Take back the last turn"), row("/undo"));
+        let (list, prompt) = (row("Undo the last turn"), row("/undo"));
         list.zip(prompt).is_some_and(|(list, prompt)| prompt > list && prompt - list <= 3)
     };
     terminal.wait_until("the list right above the prompt", is_near).unwrap();
@@ -696,7 +696,7 @@ async fn enter_in_the_list_completes_and_the_next_one_sends() {
     terminal.type_text("about cats").unwrap();
     terminal.wait_for_marked("/make-page-new about cats").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("esc to stop").unwrap();
+    terminal.wait_for("esc stop").unwrap();
 
     // While it works the same, with a click.
     terminal.type_text("/make-page-n").unwrap();
@@ -704,7 +704,7 @@ async fn enter_in_the_list_completes_and_the_next_one_sends() {
     click(&terminal, "About make-page-new.");
     terminal.wait_until("the whole name", is_there("/make-page-new")).unwrap();
     terminal.wait_for("Made.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     assert_eq!(stage.asked().len(), 1);
     assert!(stage.asked()[0].to_string().contains("about cats"), "{}", stage.asked()[0]);
     terminal.press(Key::Ctrl('u')).unwrap();
@@ -718,13 +718,13 @@ async fn enter_in_the_list_completes_and_the_next_one_sends() {
     stage.model.push(Reply::text("Alone."));
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Alone.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 
     // The whole name typed by hand is sent, and it is that one and not the longer one.
     stage.model.push(Reply::text("The short one."));
     say(&terminal, "/make-page");
     terminal.wait_for("The short one.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     let last = stage.asked().last().unwrap()["messages"].as_array().unwrap().last().unwrap().to_string();
     assert!(!last.contains("make-page-new"), "{last}");
 
@@ -762,7 +762,7 @@ async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
     let drop_it = || terminal.paste(&format!("'{}'", picture.display())).unwrap();
     drop_it();
     terminal.wait_for("[image a point.png]").unwrap();
-    terminal.wait_for("model can't see pictures. /model has others").unwrap();
+    terminal.wait_for("model can't read images    /model switch models").unwrap();
     for _ in 0..2 {
         terminal.press(Key::Backspace).unwrap();
     }
@@ -773,13 +773,13 @@ async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
     terminal.type_text("what is this?").unwrap();
     terminal.wait_for("what is this?").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Enter again sends the words without them").unwrap();
+    terminal.wait_for("enter send text only").unwrap();
     assert!(stage.asked().is_empty(), "nothing was sent");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Words are fine.").unwrap();
     let request = stage.asked()[0].to_string();
     assert!(request.contains("what is this?") && !request.contains("data:image"), "{request}");
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 
     // The list of models is there in the first session too.
     terminal.type_text("/model ").unwrap();
@@ -872,7 +872,7 @@ async fn what_was_pasted_is_known_as_that() {
     terminal.wait_for_marked("what is this? Hi,").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Two.", &format!("what is this? \n\n{marked}"));
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 
     terminal.send(mail.replace('\n', "\r").as_bytes()).unwrap();
     terminal.wait_until("the lines in the prompt", |screen| screen.marks("Hi,")).unwrap();
@@ -969,7 +969,7 @@ async fn attached_pictures_are_seen_and_taken_away() {
     terminal.wait_for("One point.").unwrap();
     assert_eq!(stage.asked()[0].to_string().matches("data:image/png").count(), 1);
     // Before that, the key would be about the turn.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();

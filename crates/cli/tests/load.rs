@@ -253,7 +253,7 @@ mod typing {
         say(&terminal, "tell me all of it");
         terminal.wait_for("word500").unwrap();
         keys(&terminal, "there, while an answer streams", WORD);
-        assert!(terminal.screen().contains("esc to stop"), "it streamed all the time");
+        assert!(terminal.screen().contains("esc stop"), "it streamed all the time");
     }
 
     /// F-0586: `@` in a repository of a million files, from the first moment on.
@@ -318,7 +318,7 @@ mod typing {
         let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
         terminal.wait_until("an empty prompt", is_idle).unwrap();
         say(&terminal, "change it");
-        terminal.wait_for("esc to stop").unwrap();
+        terminal.wait_for("esc stop").unwrap();
         keys(&terminal, "while they are read and changed", WORD);
         terminal.wait_for("word500").unwrap();
         keys(&terminal, "with a line of 10 MB and a file of 1 GB open", WORD);

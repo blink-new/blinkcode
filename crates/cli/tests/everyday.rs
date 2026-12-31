@@ -28,7 +28,7 @@ async fn marked_text_is_copied_as_it_was_written() {
     terminal.wait_for("Ask first").unwrap();
     say(&terminal, "go");
     terminal.wait_for("Done.").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     assert!(!terminal.screen().lines().any(|row| row.contains("Begin") && row.contains("end.")));
     mark(&terminal, "Begin", "end.");
     assert_eq!(copied(&terminal), long);
@@ -53,7 +53,7 @@ async fn thoughts_go_until_somebody_wants_them() {
     say(&terminal, "which way?");
     let screen = terminal.wait_for("Take the bridge.").unwrap();
     assert!(!screen.contains("Thought") && !screen.contains("older than"), "{screen}");
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     say(&terminal, "/view verbose");
     terminal.wait_for("The bridge is older than the road.").unwrap();
     say(&terminal, "/view normal");
@@ -70,7 +70,7 @@ async fn the_plain_screen_only_adds_lines_of_words() {
     let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
     terminal.wait_for("/help lists the commands").unwrap();
     terminal.type_text("make it\r").unwrap();
-    terminal.wait_for("Type yes to allow it once").unwrap();
+    terminal.wait_for("Type yes to approve once").unwrap();
     // Nobody can have read it before that.
     std::thread::sleep(std::time::Duration::from_millis(600));
     terminal.type_text("yes\r").unwrap();
@@ -125,7 +125,7 @@ async fn all_agents_are_stopped_with_one_key_pressed_twice() {
     terminal
         .wait_until("nobody to be at work", |screen| foot(screen).is_some_and(|row| !row.contains("agent")))
         .unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     stage.model.push(Reply::text("I am still here."));
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("I am still here.").unwrap();
@@ -143,7 +143,7 @@ async fn an_agent_without_an_answer_ends_with_the_keys_and_when_it_is_not_needed
     let review = r#"{"review": {"when": "always"}}"#;
     let terminal = open(&stage, &["--permission-mode", "acceptEdits", "--settings", review], &[]);
     terminal.wait_for("Accept edits").unwrap();
-    let is_alone = |screen: &str| !screen.contains("1 agent") && !screen.contains("esc to stop");
+    let is_alone = |screen: &str| !screen.contains("1 agent") && !screen.contains("esc stop");
     say(&terminal, "go");
     terminal.wait_for("1 agent").unwrap();
     stage.until_asked(2).await;
@@ -203,7 +203,7 @@ async fn the_steps_are_shown_and_hidden_with_a_key() {
     terminal.wait_for("Ask first").unwrap();
     say(&terminal, "go");
     terminal.wait_for("line 60").unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     assert!(!terminal.screen().contains("Write it"));
     alt(&terminal, 's');
     let screen = terminal.wait_for("○ Test it").unwrap();
@@ -298,7 +298,7 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     terminal.type_text("the first one").unwrap();
     terminal.wait_for_marked("the first one").unwrap();
     terminal.press(Key::Ctrl('s')).unwrap();
-    terminal.wait_for("Put aside").unwrap();
+    terminal.wait_for("Draft saved").unwrap();
 
     terminal.type_text("look at ").unwrap();
     terminal.paste(&picture.display().to_string()).unwrap();
@@ -323,7 +323,7 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     drop(terminal);
 
     let terminal = open(&stage, ASKS, &[]);
-    terminal.wait_for("A prompt is put aside from before").unwrap();
+    terminal.wait_for("You have a saved draft").unwrap();
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_for("[image point.png]").unwrap();
     terminal.type_text(" the").unwrap();
@@ -341,7 +341,7 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Ask first").unwrap();
     terminal.press(Key::Ctrl('s')).unwrap();
-    terminal.wait_for("Nothing was put aside").unwrap();
+    terminal.wait_for("No saved draft").unwrap();
 }
 
 /// The model was asked exactly this last, once it answered with `answer`.

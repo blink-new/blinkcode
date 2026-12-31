@@ -107,7 +107,7 @@ impl Foot<'_> {
                 1,
                 self.mode
                     .filter(|_| self.is_start && self.can_change)
-                    .and_then(|_| words("(shift+tab to change)", SOFT)),
+                    .and_then(|_| words("(shift+tab change)", SOFT)),
                 Some(Hit::Key(next_mode)),
             ),
             (4, wide, words("No sandbox", SOFT).filter(|_| self.has_no_walls), None),
