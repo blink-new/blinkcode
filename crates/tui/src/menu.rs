@@ -128,8 +128,20 @@ impl Menu {
         self.has_moved
     }
 
+    /// The one that would be taken. None while what the list shows was found for other words than those that stand
+    /// there now.
     pub fn marked(&self) -> Option<&Item> {
-        self.items.get(self.selected)
+        self.items.get(self.selected).filter(|_| !self.is_searching)
+    }
+
+    /// Other words are looked for now, and what fits them comes later. What was marked was marked for the old ones.
+    pub fn searches(&mut self) {
+        (self.is_searching, self.has_moved) = (true, false);
+    }
+
+    /// The person marks this one.
+    pub fn mark(&mut self, at: usize) {
+        (self.selected, self.has_moved) = (at, true);
     }
 
     pub fn go(&mut self, down: bool) {
@@ -153,11 +165,12 @@ impl Menu {
 
     /// New results. A mark that was moved stays on its item, wherever that is now.
     pub fn show(&mut self, items: Vec<Item>, is_new_query: bool) {
-        let marked = self.marked().filter(|_| self.has_moved && !is_new_query).map(|item| item.label.clone());
+        let keeps = self.has_moved && !is_new_query;
+        let marked = self.items.get(self.selected).filter(|_| keeps).map(|item| item.label.clone());
         self.items = items;
         self.selected =
             marked.and_then(|label| self.items.iter().position(|item| item.label == label)).unwrap_or(0);
-        self.has_moved &= !is_new_query;
+        self.has_moved = keeps;
         self.is_searching = false;
     }
 

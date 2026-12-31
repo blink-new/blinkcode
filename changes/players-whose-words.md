@@ -4,4 +4,5 @@
 - Messages queued for the main agent are only shown and taken back in its conversation. In the conversation of another agent, Tab no longer queues your message for the main one.
 - After you stop the work, a queued message is never sent by itself later. It goes back into the empty prompt, or is saved as a draft for Ctrl+S when you are writing something else.
 - A click on `/diff` or another command on the screen leaves what you are writing alone, with its pictures.
+- Enter right after typing in the list of sessions or files takes what fits those words, and never what the list showed before.
 - Ctrl+C in the search of your earlier prompts brings back what you were writing.
