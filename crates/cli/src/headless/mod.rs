@@ -28,6 +28,7 @@ use crate::{
 pub mod args;
 mod context;
 mod lines;
+mod receipt;
 mod schema;
 pub mod stdin;
 
@@ -611,6 +612,9 @@ async fn finish(
         printer.line(result(session, run, report, exit, took, &answer).to_string()).await;
     } else if exit.is_done() {
         printer.line(answer).await;
+    }
+    if run.format == OutputFormat::Text {
+        report.receipt.iter().flat_map(receipt::lines).for_each(|line| note(&line));
     }
     if !exit.is_done() && run.format == OutputFormat::Text {
         error(&reason(report, exit));

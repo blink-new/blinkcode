@@ -46,6 +46,8 @@ pub enum Answer {
     /// The system changed between light and dark.
     SchemeChanged,
     Name(String),
+    /// The row of the cursor, counted from 0.
+    Cursor(usize),
     /// Every terminal answers this one, so nothing asked before it is still to come.
     Attributes,
 }
@@ -108,6 +110,11 @@ impl Parser {
         self.bytes.extend_from_slice(bytes);
         self.run(&mut out);
         out
+    }
+
+    /// Something came in that isn't handed over yet.
+    pub fn is_waiting(&self) -> bool {
+        self.held_enter || self.paste.is_some() || !self.bytes.is_empty()
     }
 
     /// When to call [`Self::tick`], if nothing arrives before.
@@ -492,6 +499,10 @@ fn csi_report(parameters: &str, last: u8) -> Vec<Report> {
         .map(|field| field.split(':').map(|number| number.parse().unwrap_or(0)).collect())
         .collect();
     let field = |at: usize| fields.get(at).and_then(|field| field.first()).copied().unwrap_or(0);
+    // F3 with Shift, Alt or Ctrl looks the same, but always names row 1 and never column 1.
+    if last == b'R' && fields.len() == 2 && (field(0) > 1 || field(1) == 1) {
+        return vec![Report::Answer(Answer::Cursor(field(0).saturating_sub(1) as usize))];
+    }
     let input = match last {
         b'I' if parameters.is_empty() => Some(Input::Focus(true)),
         b'O' if parameters.is_empty() => Some(Input::Focus(false)),

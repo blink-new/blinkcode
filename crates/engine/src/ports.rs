@@ -87,11 +87,19 @@ pub struct ModelInfo {
     pub price: Option<Price>,
     /// Make the conversation smaller at this size, though the window is larger.
     pub compact_at: Option<u64>,
+    /// Tell it after a change that nothing has checked it yet.
+    pub remind_to_check: bool,
 }
 
 impl Default for ModelInfo {
     fn default() -> Self {
-        Self { context_window: 128_000, max_output_tokens: None, price: None, compact_at: None }
+        Self {
+            context_window: 128_000,
+            max_output_tokens: None,
+            price: None,
+            compact_at: None,
+            remind_to_check: false,
+        }
     }
 }
 

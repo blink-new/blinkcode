@@ -4,8 +4,8 @@
 use std::{path::Path, sync::Arc};
 
 use blinkcode_engine::{
-    Compaction, Limits, Parts, PermissionCheck, Permissions, RetryPolicy, ReviewOptions, SessionOptions,
-    Verdict,
+    Compaction, Limits, Parts, PermissionCheck, Permissions, RetryPolicy, ReviewOptions, ReviewWhen,
+    SessionOptions, Verdict,
 };
 use blinkcode_models::Client;
 use blinkcode_protocol::{Effort, Masker, PermissionMode, RuleScope};
@@ -83,7 +83,11 @@ impl Draft {
                 provider: provider.name.clone(),
             }),
             Arc::new(ground.trial.runner()),
-            Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
+            Arc::new(ProjectFiles {
+                journal,
+                session: saved.writer.clone(),
+                root: ground.config.project().root.clone(),
+            }),
             Arc::new(NothingYet),
             Arc::new(Log(saved.writer.clone())),
         );
@@ -98,6 +102,7 @@ impl Draft {
             usd: settings.budget.session_usd,
             tokens: ground.cli.max_tokens,
         };
+        options.max_time = ground.cli.max_time;
         options.compaction = Compaction {
             auto: settings.compaction.auto.unwrap_or(true),
             at_percent: settings.compaction.at_percent,
@@ -107,8 +112,7 @@ impl Draft {
         options.masker = Masker::new(provider.key.clone());
         options.version = env!("CARGO_PKG_VERSION").into();
         options.resume = saved.resume.clone();
-        let review = settings.review.auto.unwrap_or(ground.profile().review);
-        options.review = review.then(|| ReviewOptions { model: settings.review.model.clone() });
+        options.review = review(ground);
         options.reviewer = settings.review.model.clone();
         Ok(Self {
             parts,
@@ -119,6 +123,25 @@ impl Draft {
             handles: Handles { client, effort, servers: None, held_by: None },
         })
     }
+}
+
+/// Whether the benchmark asks for another way of working. It is no setting: nobody should have to
+/// think about it.
+pub fn measures(what: &str) -> bool {
+    std::env::var("BLINKCODE_MEASURE").is_ok_and(|asked| asked.split(',').any(|asked| asked == what))
+}
+
+/// The person's choice, else what a measurement says about the model.
+fn review(ground: &Ground<'_>) -> Option<ReviewOptions> {
+    use blinkcode_config::ReviewWhen as Chosen;
+    let settings = &ground.config.settings().review;
+    let by_profile = if ground.profile().review { Chosen::Always } else { Chosen::Never };
+    let when = match settings.when.unwrap_or(by_profile) {
+        Chosen::Always => ReviewWhen::Always,
+        Chosen::Large => ReviewWhen::Large,
+        Chosen::Never => return None,
+    };
+    Some(ReviewOptions { when, model: settings.model.clone(), by_itself: measures("own-look") })
 }
 
 /// Holds until the rules are in. A session that somehow starts without them may do nothing.

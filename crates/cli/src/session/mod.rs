@@ -37,7 +37,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use blinkcode_config::{Config, HeldBack};
+use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
 use blinkcode_store::StoreError;
 use serde_json::Value;
@@ -45,6 +45,7 @@ use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
 use draft::{Draft, Handles};
+pub use facts::{brings_filters, run_git};
 use ground::Ground;
 pub use live::Live;
 use provider::{connect, other_provider};
@@ -117,6 +118,8 @@ pub struct Assembled {
     pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
+    /// Skills and the person's own commands.
+    pub skills: Vec<Skill>,
     pub handles: Handles,
 }
 
@@ -128,7 +131,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { notes, saved, config, live, waits, .. } = ground;
+    let Ground { notes, saved, config, live, waits, found, .. } = ground;
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
@@ -138,6 +141,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         config,
         live,
         held: waits,
+        skills: found.skills().to_vec(),
         handles,
     })
 }

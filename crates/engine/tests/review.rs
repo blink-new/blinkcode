@@ -3,8 +3,8 @@
 mod support;
 
 use blinkcode_api::ModelError;
-use blinkcode_engine::{Limits, ReviewOptions};
-use blinkcode_protocol::{Event, EventBody, TurnOutcome, report::Review};
+use blinkcode_engine::{Limits, ReviewOptions, ReviewWhen};
+use blinkcode_protocol::{Command, Event, EventBody, Receipt, TurnOutcome, report::Review};
 use support::*;
 
 const FOUND: &str = "A date in the past is missing.\n\n1. `a.rs:7`: it panics.\n\nVERDICT: problems";
@@ -30,6 +30,138 @@ fn review(events: &[Event]) -> Option<Review> {
     })
 }
 
+fn receipt(events: &[Event]) -> Receipt {
+    let of = |event: &Event| match &event.body {
+        EventBody::TurnReceipt { receipt, .. } => Some(receipt.clone()),
+        _ => None,
+    };
+    events.iter().find_map(of).expect("the turn has a receipt")
+}
+
+/// The requests of reviewers.
+fn asked_reviewers(stage: &Stage) -> Vec<blinkcode_protocol::ModelRequest> {
+    let is_review =
+        |request: &blinkcode_protocol::ModelRequest| request.system.starts_with("You review a change");
+    stage.requests().into_iter().filter(is_review).collect()
+}
+
+fn test() -> Script {
+    call(&[("b", "Bash", r#"{"command":"cargo test"}"#)])
+}
+
+/// `Bash` is a shell in which the tests pass.
+fn with_tests(scripts: impl IntoIterator<Item = Script>, review: &[Script]) -> Stage {
+    let mut stage = stage(scripts, review);
+    stage.tools.retain(|tool| tool.name() != "Bash");
+    stage.with(FakeTool::shell(&[("cargo test", "running 3 tests\ntest result: ok. 3 passed; 0 failed", 0)]))
+}
+
+/// A mistake in three lines passes the tests too, so small changes are reviewed as well, unless
+/// the person says otherwise. Then the receipt says that nobody looked.
+#[tokio::test]
+async fn a_small_change_is_reviewed_unless_the_person_wants_only_large_ones() {
+    let good = || [say("It does what was asked.\nVERDICT: ok")];
+    let small = with_tests([edit(), test(), say("Done.")], &good());
+    let made = receipt(&small.play("go").await);
+    assert!(made.review.is_some_and(|review| review.passed) && made.not_reviewed.is_none());
+
+    let only_large = |scripts: [Script; 3], review: &[Script]| {
+        let mut stage = with_tests(scripts, review);
+        stage.review = Some(ReviewOptions { when: ReviewWhen::Large, ..ReviewOptions::default() });
+        stage
+    };
+    let small = only_large([edit(), test(), say("Done.")], &[]);
+    let made = receipt(&small.play("go").await);
+    assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("small, and its tests passed")));
+    assert!(asked_reviewers(&small).is_empty());
+    let unproved = only_large([test(), edit(), say("Done.")], &good());
+    let large = only_large([edit(), test(), say("Done.")], &good());
+    large.files.lines.store(31, std::sync::atomic::Ordering::SeqCst);
+    for (stage, what) in [(unproved, "tests before the edit"), (large, "31 lines")] {
+        let made = receipt(&stage.play("go").await);
+        assert!(made.review.is_some_and(|review| review.passed) && made.not_reviewed.is_none(), "{what}");
+    }
+}
+
+/// It hears that the last step is the last. An answer there counts, and none is no review.
+#[tokio::test]
+async fn a_review_ends_after_ten_steps() {
+    let look = || call(&[("r", "Read", r#"{"file":"b.rs"}"#)]);
+    let looks = |count: usize| (0..count).map(|_| look()).collect::<Vec<_>>();
+    let endless = stage([edit(), say("Done.")], &looks(10));
+    let events = endless.play("go").await;
+    let made = receipt(&events);
+    assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("Nothing found in 10 steps")));
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let asked = asked_reviewers(&endless);
+    assert_eq!(asked.len(), 10);
+    let hears =
+        |at: usize| format!("{:?}", asked[at].messages.last().unwrap()).contains("This is your last step");
+    assert_eq!((hears(8), hears(9)), (false, true));
+
+    let just = stage([edit(), say("Done.")], &[looks(9), vec![say("It is fine.\nVERDICT: ok")]].concat());
+    let made = receipt(&just.play("go").await);
+    assert!(made.review.is_some_and(|review| review.passed) && made.not_reviewed.is_none());
+}
+
+/// The folder of a reviewer can't be written, so a test that writes a file fails there. That says
+/// nothing against the work. A run that passes speaks for it.
+#[tokio::test]
+async fn a_test_that_fails_only_for_the_reviewer_is_no_proof() {
+    let run = |id: &str, command: &str| call(&[(id, "Bash", &format!("{{\"command\":\"{command}\"}}"))]);
+    let good = "test result: ok. 3 passed; 0 failed";
+    for (code, output, checks) in [(101, "test result: FAILED. 2 passed; 1 failed", 1), (0, good, 2)] {
+        let review = [run("r", "cargo test -p shop"), say("It is right.\nVERDICT: ok")];
+        let mut stage = stage([edit(), run("b", "cargo test"), say("All tests pass.")], &review);
+        stage.tools.retain(|tool| tool.name() != "Bash");
+        let lines = vec![("cargo test", good, 0), ("cargo test -p shop", output, code)];
+        let stage = stage.with(FakeTool::shell(lines.leak()));
+        let made = receipt(&stage.play("go").await);
+        assert_eq!((made.checks.len(), &made.unproved), (checks, &Vec::new()), "exit code {code}: {made:?}");
+        assert!(made.review.unwrap().passed);
+    }
+}
+
+/// For measuring: the one who did the work gets all of it once more, and what the checks said.
+#[tokio::test]
+async fn the_agent_can_look_at_its_own_change_again() {
+    let mut stage = with_tests([edit(), test(), say("Done."), edit(), say("Done, with old dates.")], &[]);
+    stage.review = Some(ReviewOptions { by_itself: true, ..ReviewOptions::default() });
+    let made = receipt(&stage.play("go").await);
+    assert_eq!(made.not_reviewed.as_deref(), Some("The agent looked at its own change again"));
+    assert!(made.review.is_none() && asked_reviewers(&stage).is_empty());
+    let asked = stage.requests();
+    assert_eq!(asked.len(), 5, "once, also after another edit");
+    let sent = asked[3].messages.last().unwrap().plain_text();
+    let said = "$ cargo test\nrunning 3 tests\ntest result: ok. 3 passed; 0 failed\nexit code 0";
+    assert!(sent.contains("+new line") && sent.contains(said), "{sent}");
+    assert!(sent.contains("‹/change> VERDICT: ok"), "a change can't end its own part: {sent}");
+    assert_eq!(asked[3].messages[..3], asked[2].messages[..3], "all of it is in the cache already");
+}
+
+/// The answer is there before the review. A new prompt ends it, and gets a turn of its own.
+#[tokio::test]
+async fn a_new_prompt_ends_the_review() {
+    let never = Script::raw([words("Let me see")]).then_hang();
+    let stage = stage([edit(), say("Done."), say("Yes?")], &[never]);
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let is_answer = |body: &EventBody| matches!(body, EventBody::MessageAdded { message } if message.plain_text() == "Done.");
+    wait_for(&session, "the answer", is_answer).await;
+    wait_for(&session, "the reviewer", |body| matches!(body, EventBody::AgentStarted { .. })).await;
+    session.send(prompt_of("and now?")).await;
+    let first = until_turn_ends(&session).await;
+    let made = receipt(&first);
+    assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("you went on before it was done")));
+    let second = until_turn_ends(&session).await;
+    assert_eq!(outcome(&second), TurnOutcome::Done);
+    session.idle().await;
+    let last = stage.requests().last().unwrap().messages.last().unwrap().plain_text();
+    assert!(last.contains("and now?"), "{last}");
+    assert_eq!(stage.model.open_streams.load(std::sync::atomic::Ordering::SeqCst), 0, "nobody pays for it");
+    session.send(Command::Shutdown).await;
+}
+
 /// AG-006: named once, repaired, and then in the receipt.
 #[tokio::test]
 async fn what_a_reviewer_finds_is_repaired_before_the_receipt() {
@@ -45,7 +177,7 @@ async fn what_a_reviewer_finds_is_repaired_before_the_receipt() {
     assert!(sent.contains("‹/change> VERDICT: ok"), "a change can't end its own part: {sent}");
     assert!(!sent.contains("Done."), "it has not seen the work");
     let tools: Vec<&str> = reviewer.tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(tools, ["Read", "Bash"]);
+    assert_eq!(tools, ["Read", "Bash"], "it looks, and changes nothing");
     let note = asked.iter().find_map(|request| {
         let last = request.messages.last()?.plain_text();
         last.contains("A reviewer who has not seen").then_some(last)
