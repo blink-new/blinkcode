@@ -614,7 +614,7 @@ async fn a_stop_ends_everything_a_command_started() {
     let beat = |name: &str| format!("while true; do date +%s%N > {name}; sleep 0.1; done");
     // Nobody waits for the two in the background, and one of them has a parent that is gone.
     let script = format!(
-        "({} & {}) & (({}) &) ; {}",
+        "({} & {}) & ( ({}) &) ; {}",
         beat("child"),
         beat("grandchild"),
         beat("orphan"),
