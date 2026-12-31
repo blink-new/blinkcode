@@ -335,7 +335,15 @@ impl App {
         // A blank row at the edge of the window, where there is room for one.
         let air = usize::from(screen.rows() >= HIGH);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
-        Foot { has_model, ..self.foot() }.draw(screen, place, row);
+        // Nothing may move under a pointer that is about to click an answer a second time. So what is said
+        // under a question takes this row, and none of its own.
+        match self.said.as_ref().filter(|(_, until)| *until > self.now && !self.questions.is_empty()) {
+            Some((said, _)) => {
+                let said = text::prose(said).replace('\n', " ");
+                screen.put(place.left, row, place.right, &text::shorten(&said, place.width), SOFT);
+            }
+            None => Foot { has_model, ..self.foot() }.draw(screen, place, row),
+        }
         row
     }
 
@@ -696,10 +704,6 @@ impl App {
             line.push(sign, WARN);
             line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS + sign.len())), TEXT);
             below.extend([Line::default(), line]);
-        }
-        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
-            let said = text::prose(said).replace('\n', " ");
-            below.extend([Line::default(), Line::new(&text::shorten(&said, place.width), SOFT)]);
         }
         let mut panel = self.questions.rows(place.width, height.saturating_sub(below.len()));
         panel.rows.extend(below);

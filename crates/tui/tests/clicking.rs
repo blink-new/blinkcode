@@ -67,6 +67,25 @@ fn a_yes_needs_a_second_thought() {
     assert_eq!(person.sent(), allowed("p"));
 }
 
+/// "Click it once more" is true only when the answer is still under the pointer, in every window.
+#[test]
+fn an_answer_stays_where_it_was_clicked() {
+    for size in [(90, 40), (90, 24), (60, 14), (40, 12)] {
+        let mut person = Person::with_agents(0);
+        person.size = size;
+        person.asks(None, "p", "make");
+        person.screen();
+        person.waits(2_000);
+        let at = place(&mut person, "Yes, run it once");
+        for _ in 0..2 {
+            event(&mut person, MouseKind::Press, at);
+            event(&mut person, MouseKind::Release, at);
+            person.waits(1_000);
+        }
+        assert_eq!(person.sent(), allowed("p"), "{size:?}");
+    }
+}
+
 /// What a click would act on is seen before it, and a key takes that away.
 #[test]
 fn what_can_be_clicked_is_seen_under_the_pointer() {
