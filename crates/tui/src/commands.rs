@@ -17,8 +17,8 @@ pub struct CustomCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Builtin {
     pub name: &'static str,
-    /// Other names people know it by. They work, and the list doesn't show them.
-    also: &'static [&'static str],
+    /// Other names people know it by. The list shows one of them to whoever types it.
+    pub also: &'static [&'static str],
     /// What may follow, as it is shown.
     pub argument: &'static str,
     pub description: &'static str,
@@ -67,12 +67,7 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
     builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
-    builtin(
-        "mcp",
-        &["servers"],
-        "server",
-        "The servers that bring more tools: their state, on and off, sign in",
-    ),
+    builtin("mcp", &["servers"], "", "The servers that bring more tools, and those of your other tools"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin(
         "statusline",

@@ -502,8 +502,17 @@ impl Window<'_> {
                     Effect::Server { name, order } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
-                            let said = host.server(&name, order).unwrap_or_else(|why| why);
-                            inbox.system(Message::Said(said));
+                            inbox.system(Message::ServersSaid(host.server(&name, order)));
+                        });
+                    }
+                    Effect::MoreServers => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::MoreServers(host.more_servers())));
+                    }
+                    Effect::AddServers(which) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::ServersSaid(host.take_servers(&which)));
                         });
                     }
                     Effect::Changelog => {
@@ -722,6 +731,14 @@ impl Window<'_> {
                 Message::Commands(commands) => app.set_commands(commands),
                 Message::Servers(servers) => {
                     app.set_servers(servers);
+                    self.is_dirty = true;
+                }
+                Message::MoreServers(more) => {
+                    app.set_more_servers(more);
+                    self.is_dirty = true;
+                }
+                Message::ServersSaid(said) => {
+                    app.servers_said(said);
                     self.is_dirty = true;
                 }
                 Message::StatusLine(text) => {

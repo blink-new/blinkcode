@@ -678,7 +678,7 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
 async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     use blinkcode_testkit::{
         Key, Reply, Terminal,
-        look::{has_begun, is_chosen},
+        look::{has_begun, is_chosen, is_idle},
     };
     use support::person::{ASKS, leave, open, say};
 
@@ -706,17 +706,18 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     terminal.type_text("2").unwrap();
     terminal.wait_for("team is trusted from now on").unwrap();
 
+    // The page behind it is there again, and changes while one looks at it.
     let fails = |screen: &str| screen.contains("doesn't work") && screen.contains("not ready yet");
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for("doesn't work").unwrap();
+    terminal.wait_for("exit code 1: not ready yet").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     look(&terminal);
     terminal.wait_until("why it doesn't work", fails).unwrap();
     stage.write("ready", "");
     assert!(is_chosen(&terminal.screen(), "1 Start it again"), "{}", terminal.screen());
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("team was started again").unwrap();
+    terminal.press(Key::Escape).unwrap();
     say(&terminal, "go");
     terminal.wait_for("With it.").unwrap();
     assert!(knows(0), "{}", stage.asked()[0]);
@@ -725,6 +726,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     terminal.wait_for("mcp__team__echo").unwrap();
     terminal.type_text("2").unwrap();
     terminal.wait_for("team is off from now on").unwrap();
+    terminal.press(Key::Escape).unwrap();
     say(&terminal, "go on");
     terminal.wait_for("Without it.").unwrap();
     let last = stage.asked()[1]["messages"].as_array().unwrap().last().unwrap().to_string();
@@ -743,7 +745,11 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
 /// Somebody with servers elsewhere and none here hears once that they can come over.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_start_says_once_that_servers_can_come_over() {
-    use support::person::{leave, open};
+    use blinkcode_testkit::{
+        Key,
+        look::{has_begun, is_idle},
+    };
+    use support::person::{leave, open, say};
 
     let stage = Stage::new([]).await;
     let entry = json!({"mcpServers": {"a": {"command": "/no/such/a"}, "b": {"type": "http", "url": "https://b.example"}}});
@@ -753,8 +759,24 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
     terminal.wait_for(line).unwrap();
     assert_eq!(leave(terminal), 0);
     let terminal = open(&stage, &[], &[]);
-    terminal.wait_for("% context").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     assert!(!terminal.screen().contains("Found 2 MCP servers"), "{}", terminal.screen());
-    assert_eq!(leave(terminal), 0);
     assert!(servers(&stage).await.is_empty(), "nothing comes over by itself");
+
+    // One key ticks them all, and Enter brings them. The program was never ticked by itself.
+    say(&terminal, "/mcp");
+    let screen = terminal.wait_for("enter add 1").unwrap();
+    assert!(screen.contains("In Claude Code, and not here yet") && screen.contains("/no/such/a"), "{screen}");
+    terminal.type_text("a").unwrap();
+    terminal.wait_for("enter add 2").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("Added ").unwrap();
+    assert!(!screen.contains("not here yet"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+    let mut names: Vec<_> =
+        servers(&stage).await.into_iter().map(|server| server["name"].to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["\"a\"", "\"b\""]);
 }

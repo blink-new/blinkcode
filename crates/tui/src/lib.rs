@@ -45,6 +45,7 @@ mod quiet;
 mod receipt;
 mod screen;
 mod search;
+mod server_page;
 mod servers;
 mod shortcuts;
 mod small;

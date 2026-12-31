@@ -108,7 +108,8 @@ pub enum ServerOrder {
 }
 
 impl Server {
-    fn state(&self) -> (String, Style) {
+    /// `works, 12 tools`, with its color.
+    pub fn state(&self) -> (String, Style) {
         match &self.state {
             _ if !self.changed_tools.is_empty() => {
                 (format!("{} changed", format::plural(self.changed_tools.len(), "tool", "tools")), WARN)
@@ -124,11 +125,6 @@ impl Server {
             ServerState::Failed(_) => ("doesn't work".to_owned(), BAD),
             ServerState::Held(_) => ("waits for your yes".to_owned(), WARN),
         }
-    }
-
-    /// For its row in a list: `works, 12 tools   project`.
-    pub fn summary(&self) -> String {
-        format!("{:<22} {}", self.state().0, self.scope)
     }
 
     /// What can be done now, the likeliest first. Nothing that runs something new comes first.

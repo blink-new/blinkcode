@@ -220,7 +220,9 @@ async fn the_first_page_in_words() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("It is dropped.").unwrap();
     let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
-    assert!(!raw.contains('\u{1b}') && !raw.contains("abc"), "{raw:?}");
+    // The console of Windows writes codes of its own.
+    let has_codes = raw.contains('\u{1b}') && !cfg!(windows);
+    assert!(!has_codes && !raw.contains("abc"), "{raw:?}");
     assert_eq!(raw.matches("How do you want to connect?").count(), 1, "{raw}");
     terminal.type_text("2").unwrap();
     other.push(Reply::text("Hello."));

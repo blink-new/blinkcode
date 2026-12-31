@@ -447,10 +447,11 @@ fn an_open_list_follows_what_it_lists() {
     };
     let mut person = Person::new();
     person.app.set_servers(servers(json!("starting")));
-    person.types("/mcp ");
+    person.types("/mcp");
+    person.press(Code::Enter);
     assert!(person.press(Code::Down).marks("second   starts"), "{}", person.screen());
     person.app.set_servers(servers(json!({"failed": "It ended"})));
-    assert!(person.screen().marks("second   doesn't work"), "{}", person.screen());
+    assert!(person.screen().marks("second   It ended"), "{}", person.screen());
 
     let mut person = Person::new();
     person.types("/theme ");

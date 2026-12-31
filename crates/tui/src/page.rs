@@ -4,7 +4,7 @@
 //! Whoever brings a new page adds what it is about to [`About`], its content to `App::sheet`, and, when there
 //! is something to do on it, that to `App::page_does`. The title, the keys, scrolling and choosing are here.
 
-use crate::{markdown::Document, quiet::Quiet, text::Line, transcript::Tool};
+use crate::{markdown::Document, quiet::Quiet, server_page::ServerPage, text::Line, transcript::Tool};
 
 #[derive(Debug)]
 pub enum About {
@@ -12,6 +12,8 @@ pub enum About {
     Words(Box<Document>),
     /// Changed files. One that is open shows its lines.
     Changes(Vec<Tool>),
+    /// The servers that bring more tools, and those that could be added.
+    Servers(ServerPage),
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.
@@ -23,8 +25,10 @@ pub struct Sheet {
     /// The first row of each thing that can be chosen. The arrows go from one to the next, and without any they
     /// scroll.
     pub choices: Vec<usize>,
-    /// What Enter does to the chosen one.
-    pub enter: &'static str,
+    /// Rows between the choices that belong to none of them, such as a title. A click there does nothing.
+    pub apart: Vec<usize>,
+    /// What Enter does to the marked one. Empty when it does nothing.
+    pub enter: String,
     /// More keys with what they do. Each is one letter.
     pub keys: Vec<(char, &'static str)>,
     /// A time or an amount on it moves, so it is drawn again every second.
@@ -36,7 +40,7 @@ pub struct Sheet {
 pub enum Did {
     /// Enter, or a click, on the choice with this number. Only after it could be read.
     Choice(usize),
-    /// One of the keys of the sheet, and the choice that is marked.
+    /// One of the keys of the sheet, and the choice that is marked. Space is one, too.
     Key(char, usize),
 }
 
