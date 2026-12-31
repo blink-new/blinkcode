@@ -1,6 +1,6 @@
 //! What answers when nobody is signed in to Blink: a model of another provider, with a key of one's own.
 
-use blinkcode_account::{Environment, usual_variable};
+use blinkcode_account::Environment;
 use blinkcode_config::Config;
 use blinkcode_models::Endpoint;
 use serde_json::{Value, json};
@@ -67,7 +67,7 @@ impl Other {
             let helps = match &*self.found.source {
                 _ if !problem.is_refused => return problem,
                 "keychain" | "file" => format!("Save another one: blinkcode login {id}"),
-                _ => format!("Set another one: {}", usual_variable(id)),
+                variable => format!("Set another one in {variable}"),
             };
             Problem { words: format!("{}\n{helps}", problem.words), ..problem }
         })

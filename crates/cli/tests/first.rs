@@ -221,6 +221,14 @@ async fn a_key_is_checked_when_it_is_saved_and_answers_at_the_next_start() {
     let status = alone(&stage, &["auth", "status"], None).await;
     assert_eq!(status.code, Some(3), "{}", status.stdout);
     assert!(status.stderr.contains("Save another one: blinkcode login openrouter"), "{}", status.stderr);
+    let mut status = stage.command(&["auth", "status"]);
+    status
+        .env_remove("BLINK_API_KEY")
+        .env_remove("BLINKCODE_MODEL")
+        .env("OPENROUTER_API_KEY", "sk-or-v1-set");
+    let status = stage.end(status, None).await;
+    assert!(status.stdout.contains("on your OpenRouter key, from OPENROUTER_API_KEY"), "{}", status.stdout);
+    assert!(status.stderr.contains("Set another one in OPENROUTER_API_KEY"), "{}", status.stderr);
     let doctor = alone(&stage, &["doctor"], None).await;
     assert!(
         doctor.stdout.contains("PROBLEM") && doctor.stdout.contains("refused this key"),
