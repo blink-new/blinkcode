@@ -63,6 +63,8 @@ pub struct AgentLeft {
     pub name: String,
     /// The name of its definition. Absent in sessions of older versions.
     pub kind: Option<String>,
+    /// Where it worked, when that was a copy and not the project.
+    pub folder: Option<PathBuf>,
     pub model: String,
     /// False for one that was at work when the session or the program ended.
     pub is_done: bool,
@@ -328,7 +330,7 @@ impl Replay {
                 self.model = Some(model.clone());
                 self.permission_mode = Some(*permission_mode);
             }
-            Some(EventBody::AgentStarted { id, name, model, kind, .. }) => {
+            Some(EventBody::AgentStarted { id, name, model, kind, folder, .. }) => {
                 self.agents += 1;
                 match self.crew.iter_mut().find(|agent| agent.id == *id) {
                     // It goes on, and stays what it was.
@@ -337,6 +339,7 @@ impl Replay {
                         id: id.clone(),
                         name: name.clone(),
                         kind: kind.clone(),
+                        folder: folder.as_ref().map(PathBuf::from),
                         model: model.clone(),
                         is_done: false,
                     }),

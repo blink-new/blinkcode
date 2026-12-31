@@ -587,6 +587,7 @@ impl AgentHost {
             // What this one has read, another has not seen.
             place.files = self.shared.parts.files.for_agent(Some(&id));
         }
+        let folder = (place.cwd != self.shared.cwd).then(|| place.cwd.display().to_string());
         let purses = self.purses_for(&place);
         let host = AgentHost::make(Arc::clone(&self.shared), |host| {
             host.id = Some(id.clone());
@@ -672,6 +673,7 @@ impl AgentHost {
             name,
             model,
             kind: Some(kind),
+            folder,
             task: self.shared.masker.mask(&words).into_owned(),
         });
         Ok(id)
@@ -776,6 +778,7 @@ impl AgentHost {
             model: lock(&member.host.wanted).model.clone(),
             task: words.to_owned(),
             kind: None,
+            folder: None,
         });
         Ok(id.to_owned())
     }
@@ -968,6 +971,7 @@ impl AgentHost {
                     model: lock(&host.wanted).model.clone(),
                     task: words,
                     kind: None,
+                    folder: None,
                 });
                 lock(&parent.background).insert(id.clone(), format!("agent {id}"));
                 tokio::spawn(async move {

@@ -22,6 +22,16 @@ impl AgentHost {
     ) -> Result<String, String> {
         let EarlierAgent { id, model, .. } = earlier;
         let new = "Start a new one and tell it what it needs.";
+        // It was started apart on purpose, so it never goes on in the project. Its copy had rules and
+        // an undo of its own, which are not here any more.
+        if let Some(folder) = &earlier.folder {
+            let folder_now =
+                if folder.is_dir() { "Its work is still there." } else { "That folder is gone." };
+            return Err(format!(
+                "Agent {id} worked in a copy of the project, {}, and can't go on. {folder_now} {new}",
+                folder.display()
+            ));
+        }
         let kind = earlier.kind.as_deref().ok_or_else(|| {
             format!("Agent {id} is from an older version, which didn't note what kind it was. {new}")
         })?;
@@ -57,13 +67,29 @@ impl AgentHost {
             self.emit(EventBody::AgentFinished { id: agent.id.clone(), ok: false, summary, cut_off: false });
         }
         if !cut_off.is_empty() {
-            let names: Vec<String> =
-                cut_off.iter().map(|agent| format!("{} ({})", agent.id, agent.name)).collect();
-            self.deliver(Input::Aside(format!(
-                "These agents were at work when the program ended, and were cut off: {}. What they had changed is \
-                 there. To go on with one, call Task with `resume` set to its id; it remembers its work.",
-                names.join(", ")
-            )));
+            let names = |are_apart: bool| {
+                let some = cut_off.iter().filter(|agent| agent.folder.is_some() == are_apart);
+                let names = some.map(|agent| match &agent.folder {
+                    Some(folder) => format!("{} ({}, in {})", agent.id, agent.name, folder.display()),
+                    None => format!("{} ({})", agent.id, agent.name),
+                });
+                names.collect::<Vec<_>>().join(", ")
+            };
+            let mut text = String::from("When the program ended, agents were at work and were cut off.");
+            let (here, apart) = (names(false), names(true));
+            if !here.is_empty() {
+                text.push_str(&format!(
+                    " In the project: {here}. What they had changed is there. To go on with one, call Task with \
+                     `resume` set to its id; it remembers its work."
+                ));
+            }
+            if !apart.is_empty() {
+                text.push_str(&format!(
+                    " In copies of the project: {apart}. What they had changed is only in those folders, and they \
+                     can't go on."
+                ));
+            }
+            self.deliver(Input::Aside(text));
         }
     }
 }

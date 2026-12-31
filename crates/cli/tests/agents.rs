@@ -434,7 +434,7 @@ async fn agents_of_a_killed_program_can_be_gone_on_with() {
         let title = format!("basket {basket}");
         told.contains(&format!("{} ({title})", names[&title]))
     };
-    assert!(!named(0) && (1..20).all(named) && told.contains("were cut off: "), "{told}");
+    assert!(!named(0) && (1..20).all(named) && told.contains("were cut off."), "{told}");
     let again = &asked[1];
     let remembers = again["messages"].to_string();
     assert!(remembers.contains("Count basket 1.") && remembers.contains("seven plums"), "{remembers}");

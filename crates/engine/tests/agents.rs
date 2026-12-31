@@ -5,7 +5,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::ModelError;
-use blinkcode_engine::{AgentDefinition, CrewLimits, Limits, Price, Resume, RetryPolicy};
+use blinkcode_engine::{AgentDefinition, CrewLimits, EarlierAgent, Limits, Price, Resume, RetryPolicy};
 use blinkcode_protocol::{
     Command, Decision, Event, EventBody, FinishReason, ModelRequest, PermissionMode, Role, TurnOutcome,
 };
@@ -496,6 +496,42 @@ async fn a_resumed_session_starts_no_old_agent_and_gives_new_names() {
     assert_eq!(started(&events), [(None, "a4".into(), "main".into())]);
     let first = text_of(&results(&stage.requests()[1])[0]);
     assert!(first.contains("There is no agent a3 to go on with"), "{first}");
+}
+
+/// An agent that worked in a copy of the project was kept apart on purpose. After a restart it never
+/// goes on in the project, whether its copy is still there or not, and the model hears where its
+/// work is.
+#[tokio::test]
+async fn an_agent_from_a_copy_never_goes_on_in_the_project() {
+    let copy = tempfile::tempdir().unwrap();
+    let gone = copy.path().join("gone");
+    let agent = |id: &str, folder: Option<&std::path::Path>| EarlierAgent {
+        id: id.into(),
+        name: "work".into(),
+        kind: Some("general".into()),
+        folder: folder.map(Into::into),
+        model: "main".into(),
+        is_done: false,
+    };
+    let again = |id: &str| (format!("t-{id}"), json!({"prompt": "go on", "resume": id}).to_string());
+    let calls = [again("a1"), again("a2")];
+    let calls: Vec<_> = calls.iter().map(|(id, input)| (id.as_str(), "Task", input.as_str())).collect();
+    let mut stage = stage([call(&calls), say("I start new ones.")]);
+    let crew = vec![agent("a1", Some(copy.path())), agent("a2", Some(&gone)), agent("a3", None)];
+    stage.resume = Some(Resume { agents: 3, crew, ..Resume::default() });
+    let events = stage.play("go").await;
+    assert_eq!(started(&events), []);
+    let requests = stage.requests();
+    let told = requests[0].messages.last().unwrap().plain_text();
+    let place = |folder: &std::path::Path| format!("(work, in {})", folder.display());
+    let apart = format!("In copies of the project: a1 {}, a2 {}.", place(copy.path()), place(&gone));
+    assert!(told.contains("In the project: a3 (work).") && told.contains(&apart), "{told}");
+    let refused: Vec<String> = results(&requests[1]).iter().map(text_of).collect();
+    assert!(
+        refused[0].contains("worked in a copy of the project") && refused[0].contains("still there"),
+        "{refused:?}"
+    );
+    assert!(refused[1].contains("That folder is gone."), "{refused:?}");
 }
 
 /// AGENT-058: an agent says that the tests pass. Whoever asked it reads beside that how its last

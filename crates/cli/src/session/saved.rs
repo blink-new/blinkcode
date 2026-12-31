@@ -52,8 +52,8 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
 }
 
 fn earlier(agent: AgentLeft) -> EarlierAgent {
-    let AgentLeft { id, name, kind, model, is_done } = agent;
-    EarlierAgent { id, name, kind, model, is_done }
+    let AgentLeft { id, name, kind, folder, model, is_done } = agent;
+    EarlierAgent { id, name, kind, folder, model, is_done }
 }
 
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {

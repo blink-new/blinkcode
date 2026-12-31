@@ -171,6 +171,8 @@ pub struct EarlierAgent {
     pub name: String,
     /// The name of its definition. Without it nobody knows what the agent may do.
     pub kind: Option<String>,
+    /// Where it worked, when that was a copy and not the project.
+    pub folder: Option<PathBuf>,
     pub model: String,
     /// False for one that was at work when the program ended.
     pub is_done: bool,

@@ -69,6 +69,7 @@ fn resuming_goes_on_where_it_stopped() {
         model: "model-c".into(),
         task: "help".into(),
         kind: Some("general".into()),
+        folder: None,
     };
     add(&session, helper("helper"));
     let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();

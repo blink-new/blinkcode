@@ -275,6 +275,9 @@ pub enum EventBody {
         /// The name of its definition, to make the same one again after a restart.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<String>,
+        /// Where it works, when that is a copy and not the project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
     AgentFinished {
         id: String,
