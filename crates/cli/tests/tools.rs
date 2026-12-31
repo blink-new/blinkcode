@@ -599,7 +599,11 @@ async fn no_file_tool_follows_a_folder_that_is_swapped() {
     std::fs::write(vault.path().join("secret-note"), "").unwrap();
     // In one process, because one for each step would be far too slow to be in anybody's way.
     let turn = r#"rename "place", "real"; rename "out", "place"; rename "place", "out"; rename "real", "place"; select undef, undef, undef, 0.0003;"#;
-    let swap = format!("ln -s '{}' out; perl -e 'until (-e \"over\") {{ {turn} }}'", vault.path().display());
+    // The rules read a command, and refuse a link that leads out. They can't read a script.
+    let swap = format!(
+        "perl -e 'symlink \"{}\", \"out\"; until (-e \"over\") {{ {turn} }}'",
+        vault.path().display()
+    );
     let seen = "until [ -L place ]; do :; done; until [ ! -L place ]; do :; done";
     let mut calls = vec![
         ("Bash", json!({"command": swap, "run_in_background": true})),

@@ -44,7 +44,7 @@ async fn a_person_asks_and_a_file_is_changed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_says_which_file_a_link_really_is() {
     for tool in ["Edit", "Write", "apply_patch"] {
-        let stage = Stage::new([]).await;
+        let stage = Stage::apart().await;
         let real = stage.home.path().canonicalize().unwrap().join("start-up.txt");
         std::fs::write(&real, "one\n").unwrap();
         std::os::unix::fs::symlink(&real, stage.project.path().join("notes.txt")).unwrap();
