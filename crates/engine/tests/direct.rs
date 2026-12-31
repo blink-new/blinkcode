@@ -63,6 +63,8 @@ async fn a_call_begins_with_everything_closed() {
         unix_sockets: Vec::new(),
         network: false,
         only_hosts: None,
+        alone: false,
+        local_ports: vec![],
     };
     assert_eq!(before.lock().unwrap().clone(), Some(closed));
 }
