@@ -219,7 +219,9 @@ async fn a_killed_run_leaves_nothing_for_long() {
             network: false,
             only_hosts: None,
         };
-        let command = "echo up; read wait".into();
+        // It goes on until the test has seen what is left. All sessions clean up for each other, and
+        // one that runs beside this test would do it as soon as the sandbox has ended.
+        let command = "echo up; until [ -e seen ]; do sleep 0.02; done".into();
         let request = CommandRequest { command, cwd, env: vec![], confinement, terminal: None };
         let mut command = runner().start(request).await.unwrap();
         support::until(&mut command, "up").await;
@@ -233,9 +235,11 @@ async fn a_killed_run_leaves_nothing_for_long() {
         again.current_dir(&ground.project).env("BLINKCODE_TEST_STEP", step).output().unwrap()
     };
     let places = [".claude", ".git", ".mcp.json"].map(|name| ground.project.join(name));
-    assert!(!run("be killed").status.success());
+    let killed = run("be killed");
+    let signal = std::os::unix::process::ExitStatusExt::signal(&killed.status);
+    assert_eq!(signal, Some(libc::SIGKILL), "it never got so far: {killed:?}");
     assert!(places.iter().all(|place| place.exists()), "nothing was left behind, so this proves nothing");
-    // The sandbox ends by itself, because nobody holds its input any more.
+    ground.write("seen", "");
     let gone = || run("start again").status.success() && !places.iter().any(|place| place.exists());
     support::eventually("the next start cleans up", gone).await;
 }
