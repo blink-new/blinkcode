@@ -55,7 +55,7 @@ mod undo;
 mod whole;
 mod words;
 
-pub use app::{App, Effect, Look, Options, Sight};
+pub use app::{App, Attention, Effect, Look, Options, Sight};
 pub use changes::Since;
 pub use commands::{Choice, CustomCommand};
 pub use format::{count, dollars, elapsed};

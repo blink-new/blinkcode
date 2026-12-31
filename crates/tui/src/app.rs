@@ -114,6 +114,21 @@ pub struct Look {
     pub text_width: Option<usize>,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
+    /// The window keeps the name it has.
+    pub leaves_title: bool,
+    pub attention: Attention,
+}
+
+/// How somebody who looks elsewhere is told that they are needed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Attention {
+    /// As well as this terminal can.
+    #[default]
+    Auto,
+    Bell,
+    /// A notice of the desktop, also where it isn't known whether the terminal shows one.
+    Desktop,
+    Off,
 }
 
 #[derive(Debug)]
@@ -280,7 +295,7 @@ pub enum Effect {
     },
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
     Edit(String),
-    /// Tell somebody who looks elsewhere.
+    /// Tell somebody who looks elsewhere, in the way of [`Look::attention`].
     Notify(String),
     /// Open a web address or a file of the project.
     Open(String),
@@ -840,8 +855,17 @@ impl App {
         }
     }
 
-    /// For the title of the window: what it is about, and whether somebody is needed.
-    pub fn title(&self) -> String {
+    /// How the person wants to be told while they look elsewhere.
+    pub fn attention(&self) -> Attention {
+        self.look.attention
+    }
+
+    /// For the title of the window: what it is about, and whether somebody is needed. `None` leaves the
+    /// one that is there.
+    pub fn title(&self) -> Option<String> {
+        if self.look.leaves_title {
+            return None;
+        }
         let folder = self.options.folder.rsplit(['/', '\\']).next().unwrap_or("");
         let state = if !self.questions.is_empty() {
             "needs you: "
@@ -850,7 +874,7 @@ impl App {
         } else {
             ""
         };
-        format!("{state}{}", if folder.is_empty() { "Blink Code" } else { folder })
+        Some(format!("{state}{}", if folder.is_empty() { "Blink Code" } else { folder }))
     }
 
     /// The text for the editor outside, and what came back from it.

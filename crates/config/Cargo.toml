@@ -28,6 +28,7 @@ windows-registry = "0.101"
 
 [dev-dependencies]
 plist = { version = "1.11", default-features = false }
+regex = "1"
 tempfile = "3"
 
 [lints]

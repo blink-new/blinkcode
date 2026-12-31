@@ -264,7 +264,7 @@ fn a_notice_says_who_still_works() {
             .collect()
     };
     assert_eq!(notices(&mut person), ["Done after 9.0s. 3 agents still work"]);
-    assert!(person.app.title().starts_with("working: "), "{}", person.app.title());
+    assert!(person.app.title().unwrap().starts_with("working: "), "{:?}", person.app.title());
     for n in 1..=3 {
         person
             .sees(None, json!({"type": "agent_finished", "id": format!("a{n}"), "ok": true, "summary": "x"}));
@@ -272,5 +272,5 @@ fn a_notice_says_who_still_works() {
     person.sees(None, json!({"type": "turn_started", "turn": 2}));
     person.turn_ends();
     assert_eq!(notices(&mut person), ["Done after 9.0s"]);
-    assert!(!person.app.title().contains("working"), "{}", person.app.title());
+    assert!(!person.app.title().unwrap().contains("working"), "{:?}", person.app.title());
 }

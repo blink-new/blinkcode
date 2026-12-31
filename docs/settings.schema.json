@@ -607,7 +607,7 @@
         },
         "shell": {
           "type": "string",
-          "description": "The shell for commands you type. Ignored in a project's file."
+          "description": "The shell for commands you type after `!`: `bash`, `zsh`, `sh`, or another that reads their language. Ignored in a project's file."
         }
       },
       "additionalProperties": false,
@@ -915,7 +915,7 @@
     },
     "gitInstructions": {
       "type": "boolean",
-      "description": "Tell the model how to write commits and pull requests."
+      "description": "Show the model your latest commits as an example, and the line to end one with. On unless you switch it off."
     },
     "budget": {
       "type": "object",
@@ -1067,10 +1067,6 @@
       "additionalProperties": false,
       "description": "How Git worktrees are made. In a project's file it counts once you trust it."
     },
-    "plansDirectory": {
-      "type": "string",
-      "description": "Where plans are saved, relative to the project. In a project's file it counts once you trust it."
-    },
     "screen": {
       "type": "object",
       "properties": {
@@ -1103,19 +1099,11 @@
         },
         "screenReader": {
           "type": "boolean",
-          "description": "Plain output for a screen reader. Ignored in a project's file."
+          "description": "Start with plain lines for a screen reader, as `--plain` does. Ignored in a project's file."
         },
         "reasoning": {
           "type": "boolean",
           "description": "Show the model's thinking. Ignored in a project's file."
-        },
-        "syntaxColors": {
-          "type": "boolean",
-          "description": "Color code. Ignored in a project's file."
-        },
-        "autoScroll": {
-          "type": "boolean",
-          "description": "Follow new text to the bottom. Ignored in a project's file."
         },
         "mouse": {
           "type": "boolean",
@@ -1139,40 +1127,13 @@
           ],
           "description": "Tell you when a turn ends or a question waits: auto, bell, desktop or off. Ignored in a project's file."
         },
-        "tips": {
-          "type": "boolean",
-          "description": "Show tips while the agent works. Ignored in a project's file."
-        },
-        "workingWords": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Your own words for working, such as `Baking`. Ignored in a project's file."
-        },
-        "turnTime": {
-          "type": "boolean",
-          "description": "Show how long a turn took. Ignored in a project's file."
-        },
         "terminalTitle": {
           "type": "boolean",
-          "description": "Name the terminal's window after the session. Ignored in a project's file."
-        },
-        "suggestions": {
-          "type": "boolean",
-          "description": "Suggest what to type next. Ignored in a project's file."
+          "description": "Name the terminal's window after the folder, and say there when you are needed. Ignored in a project's file."
         },
         "respectGitignore": {
           "type": "boolean",
-          "description": "Leave files that Git ignores out of the `@` list. Ignored in a project's file."
-        },
-        "timeFormat": {
-          "enum": [
-            "auto",
-            "12-hour",
-            "24-hour"
-          ],
-          "description": "The time in the program: auto, 12-hour or 24-hour. Ignored in a project's file."
+          "description": "Leave files that Git ignores out of the `@` list. On unless you switch it off. Ignored in a project's file."
         }
       },
       "additionalProperties": false,

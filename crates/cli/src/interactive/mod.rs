@@ -88,6 +88,8 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     }
     let wanted = Wanted {
         inline: screen.inline || config.as_ref().is_some_and(look::is_inline),
+        // Who asks for the scrollback by hand looks at a screen this time.
+        plain: !screen.inline && config.as_ref().is_some_and(look::is_plain),
         no_mouse: config.as_ref().is_some_and(look::is_without_mouse),
         look: config.as_ref().map(look::of).unwrap_or_default(),
         forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
@@ -134,6 +136,8 @@ enum Next {
 /// What the settings say about the screen, read once.
 struct Wanted {
     inline: bool,
+    /// Plain lines, for somebody who hears them.
+    plain: bool,
     no_mouse: bool,
     look: Look,
     /// Modes that are not allowed here.
@@ -177,7 +181,7 @@ fn one_session(
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     // Without words, the prompt that waits in the session goes out again.
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
-    let plain = screen.plain || setup.term == "dumb";
+    let plain = screen.plain || wanted.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
     show(app, &setup, &inbox, plain, first, args.clone(), (waiting, paying))
 }
