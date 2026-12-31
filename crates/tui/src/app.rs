@@ -178,6 +178,8 @@ pub struct App {
     asked_for_older: bool,
     /// How many panels there have been.
     panels: u64,
+    /// How many notices.
+    notices: u64,
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
@@ -409,6 +411,7 @@ impl App {
             custom: Vec::new(),
             asked_for_older: false,
             panels: 0,
+            notices: 0,
             models: Vec::new(),
             more_models_come: false,
             held: HeldBack::default(),
@@ -1040,6 +1043,19 @@ impl App {
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));
+        self.notices += 1;
+    }
+
+    /// How much has been said until now, for [`Self::say_unless_newer`].
+    pub fn notices(&self) -> u64 {
+        self.notices
+    }
+
+    /// Something has gone well, a while after somebody wanted it. What was said since then matters more.
+    pub fn say_unless_newer(&mut self, text: &str, notices: u64) {
+        if self.notices == notices || self.said.as_ref().is_none_or(|(_, until)| *until <= self.now) {
+            self.say(text);
+        }
     }
 
     /// When the screen changes although nothing arrives. `None` lets the program sleep.

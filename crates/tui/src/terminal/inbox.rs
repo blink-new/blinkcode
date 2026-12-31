@@ -89,6 +89,11 @@ pub enum Message {
     Codes(Vec<u8>),
     /// Something happened that the person should know.
     Said(String),
+    /// Something was kept that somebody wanted when so many notices had been there.
+    Saved {
+        said: String,
+        notices: u64,
+    },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
         text: String,

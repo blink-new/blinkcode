@@ -271,7 +271,7 @@ fn show(
     }
     runtime.shutdown_background();
     let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
-    if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left))) {
+    if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left | Ended::Signal(_)))) {
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
     Next::Leave(match ended {
