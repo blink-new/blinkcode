@@ -33,6 +33,7 @@ use crate::{
     listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
+    meter::Wish,
     receipt::Mark,
     record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
@@ -74,6 +75,15 @@ pub(crate) fn margin(window: u64) -> u64 {
     (window / 16).min(2_000)
 }
 
+/// How long providers keep at least what they have in their caches.
+const STAYS_CACHED: Duration = Duration::from_secs(5 * 60);
+
+/// As much as the model can write and the window has room for.
+pub(crate) fn longest_answer(info: &ModelInfo, input: u64) -> u32 {
+    let left = info.context_window.saturating_sub(input + margin(info.context_window));
+    info.max_output_tokens.unwrap_or(u32::MAX).min(left.clamp(1_000, u32::MAX.into()) as u32)
+}
+
 pub(crate) struct Agent {
     pub host: Arc<AgentHost>,
     pub history: History,
@@ -103,6 +113,8 @@ pub(crate) struct Agent {
     pub start_hooks: Option<JoinHandle<Said>>,
     guard: LoopGuard,
     answered_by: Option<String>,
+    /// What the provider read from its cache for the last answer, and when that was.
+    from_cache: Option<(u64, Instant)>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
     /// The end of the last turn, until it is told.
@@ -182,6 +194,7 @@ impl Agent {
             fixed_tokens: 0,
             guard: LoopGuard::default(),
             answered_by: None,
+            from_cache: None,
             last_error: None,
             end: None,
             notes: Vec::new(),
@@ -834,7 +847,6 @@ impl Agent {
                 self.host.emit(EventBody::Notice { text: text.into() });
             }
             let input = self.context_tokens();
-            let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
             if info.price.is_none() && self.host.purses.need_a_price() {
                 tokio::select! {
                     biased;
@@ -842,12 +854,20 @@ impl Agent {
                     () = shared.parts.catalog.look_for_prices() => info = self.info(),
                 }
             }
+            let wish = Wish {
+                price: shared.parts.catalog.dearest(&self.using.model, input),
+                input,
+                cached: self.surely_cached(input),
+                output: longest_answer(&info, input).into(),
+            };
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
+                reserved = self.host.purses.reserve(wish) => reserved.map_err(Stop::Budget)?,
             };
-            let request = self.request(&info, input);
+            let mut request = self.request(&info, input);
+            // Nobody may write more than what is left pays for.
+            request.max_output_tokens = reservation.most_output.or(request.max_output_tokens);
             let asked_for = input + request.max_output_tokens.map_or(0, u64::from);
             *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
@@ -856,6 +876,7 @@ impl Agent {
                     self.say_who_answered(model);
                     self.see_where_the_window_ends(reason, usage);
                     self.room.read_by = Some(self.using.clone());
+                    self.from_cache = usage.map(|usage| (usage.cache_read, Instant::now()));
                     if let Some(withheld) = withheld {
                         self.say_what_was_withheld(withheld);
                     }
@@ -940,8 +961,12 @@ impl Agent {
         self.host.emit(EventBody::Notice { text });
     }
 
-    fn history_was_sent(&self) -> bool {
-        self.turn > 1 || self.history.was_counted()
+    /// As much of the next request as the last answer showed to be in the provider's cache. A summary or
+    /// another model begins anew, and nothing stays there for long.
+    pub fn surely_cached(&self, input: u64) -> u64 {
+        let is_same = self.history.was_counted() && self.room.read_by.as_ref() == Some(&self.using);
+        let last = self.from_cache.filter(|(_, at)| is_same && at.elapsed() < STAYS_CACHED);
+        last.map_or(0, |(tokens, _)| tokens.min(input))
     }
 
     /// One provider refused one agent: the others would only be refused too.
@@ -988,8 +1013,6 @@ impl Agent {
             *extras.entry(part.clone()).or_default() += tokens;
         }
         *lock(&self.host.extras) = extras;
-        let left = info.context_window.saturating_sub(input + margin(info.context_window));
-        let left = left.clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
             model: using.model.clone(),
             conversation: self.conversation.clone(),
@@ -998,7 +1021,7 @@ impl Agent {
             tools: self.specs.clone(),
             effort: using.effort,
             temperature: None,
-            max_output_tokens: info.max_output_tokens.map(|most| most.min(left)),
+            max_output_tokens: info.max_output_tokens.map(|_| longest_answer(info, input)),
             output_schema: None,
         }
     }

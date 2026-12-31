@@ -776,7 +776,7 @@ impl Desk {
                     request.messages.push(Arc::new(Message { role: Role::User, parts: parts.into() }));
                     let info = host.shared.parts.catalog.info(&request.model);
                     let size = estimate_request(&request);
-                    ask_beside(&host, &info, request, size).await
+                    ask_beside(&host, &info, request, (size, 0)).await
                 }
                 None => Err("there is no conversation yet".into()),
             };

@@ -260,4 +260,9 @@ async fn a_run_never_costs_more_than_it_may() {
     assert_eq!((ended.code, result["reason"].as_str()), (Some(6), Some("budget_limit")), "{result}");
     assert!(reported <= 0.05 + 1e-9, "{reported} dollars were spent");
     assert!((result["total_cost_usd"].as_f64().unwrap() - reported).abs() < 1e-9, "{result}");
+    // Whatever the model does with it: no answer may be longer than the rest pays for, at $5 a million.
+    for (at, asked) in stage.asked().iter().enumerate() {
+        let most = asked["max_tokens"].as_u64().unwrap_or_else(|| panic!("no end is asked for: {asked}"));
+        assert!(0.02 * at as f64 + most as f64 * 5e-6 <= 0.05 + 1e-9, "call {at} may write {most} tokens");
+    }
 }

@@ -95,6 +95,12 @@ pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
 
+    /// The most that a request of this size can cost: a long one may be dearer, and so may be what the provider puts
+    /// into its cache.
+    fn dearest(&self, model: &str, _input: u64) -> Option<Price> {
+        self.info(model).price
+    }
+
     /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
     /// is in the next [`info`](Self::info).
     async fn look_for_prices(&self) {}
