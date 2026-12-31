@@ -352,7 +352,7 @@ mod several_agents {
         app.event(serde_json::from_str::<Event>(ask).unwrap());
         let shown = press(&mut app, Code::Char('t'), true);
         assert!(shown.contains("invoices: Run this command?"), "{shown}");
-        assert!(shown.contains("Needs you") && shown.contains("!    invoices"), "{shown}");
+        assert!(shown.contains("1 needs you") && shown.contains("!    invoices"), "{shown}");
     }
 
     #[test]
@@ -592,23 +592,25 @@ mod answering {
         assert_eq!(app.take_commands(), answer("a"));
     }
 
-    /// Tab says no, and what to do instead. Esc goes back to the choices, and the words stay.
+    /// The third way: a no, and what to do instead. Esc goes back to the choices, and the words stay.
     #[test]
     fn a_no_can_say_what_to_do_instead() {
+        const ASKS: &str = "What should it do instead?";
         let mut app = App::new(Options::default());
         asked(&mut app, "a", 1_000);
-        press(&mut app, Code::Tab, 1_010);
-        assert!(!draw(&mut app).contains("What should it do instead?"), "nobody has read the question yet");
-        press(&mut app, Code::Tab, 3_000);
-        assert!(draw(&mut app).contains("What should it do instead?"));
+        press(&mut app, Code::Char('4'), 1_010);
+        assert!(!draw(&mut app).contains(ASKS), "nobody has read the question yet");
+        press(&mut app, Code::Backspace, 1_020);
+        press(&mut app, Code::Char('4'), 3_000);
+        assert!(draw(&mut app).contains(ASKS), "{}", draw(&mut app));
         press(&mut app, Code::Enter, 4_000);
         assert_eq!(app.take_commands(), [], "an empty line is no answer");
         for (index, letter) in "use ninja 2".chars().enumerate() {
             press(&mut app, Code::Char(letter), 5_000 + index as u64 * 100);
         }
         press(&mut app, Code::Escape, 7_000);
-        assert!(draw(&mut app).contains("tab  No, and say") && app.take_commands().is_empty());
-        press(&mut app, Code::Tab, 8_000);
+        assert!(draw(&mut app).contains("No, and say what to do") && app.take_commands().is_empty());
+        press(&mut app, Code::Char('4'), 8_000);
         press(&mut app, Code::Enter, 9_000);
         let decision = Decision::Deny { feedback: Some("use ninja 2".into()) };
         assert_eq!(app.take_commands(), [Command::Permission { request_id: "a".into(), decision }]);
@@ -619,7 +621,7 @@ mod answering {
     fn words_to_a_question_that_is_gone_are_not_lost() {
         let mut app = App::new(Options::default());
         asked(&mut app, "a", 1_000);
-        press(&mut app, Code::Tab, 3_000);
+        press(&mut app, Code::Char('4'), 3_000);
         for (index, letter) in "ninja".chars().enumerate() {
             press(&mut app, Code::Char(letter), 5_000 + index as u64 * 100);
         }

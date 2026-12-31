@@ -5,24 +5,28 @@ use blinkcode_protocol::event::{Todo, TodoStatus};
 use super::*;
 use crate::{
     areas::Hit,
+    choices,
     look::{
         conversation::{self, Reader},
         foot::Foot,
         frame::{self, ledger, put_row, put_sign},
+        letters::{self, Face},
         rows::step_rows,
-        signs::{GAP, Sign, VERBS},
+        signs::{GAP, VERBS},
         start::{self, Start},
     },
     quiet::QUIET_MS,
     receipt,
     style::Ink,
-    transcript::{Direction, one_line},
+    transcript::one_line,
 };
 
 /// In a window with fewer rows no blank rows stand around the field.
 const LOW: usize = 20;
 /// From this height on there is a header, and air inside the field.
 pub const HIGH: usize = 24;
+/// From this height on nothing has to stand close together.
+const ROOMY: usize = 30;
 /// The first screen needs this many rows, and is never wider than this.
 const START: usize = 14;
 const START_TEXT: usize = 83;
@@ -50,14 +54,7 @@ impl App {
         let rows = transcript.take_settled(place.width, works, is_over);
         let screen = (!rows.is_empty()).then(|| {
             let mut screen = Screen::new(cols, rows.len());
-            let view = Reader {
-                now: self.now,
-                still: true,
-                marked: None,
-                wanted: "",
-                works_from: None,
-                selected: None,
-            };
+            let view = Reader { now: self.now, still: true, marked: None, wanted: "", selected: None };
             conversation::draw(&mut screen, &place, 0, &rows, &view);
             screen
         });
@@ -185,17 +182,22 @@ impl App {
             folder: &options.folder,
             branch: options.branch.as_deref(),
             pull_request: self.pull_request.as_ref(),
-            sign: self.sign(),
             model: (!self.foot().has_model(place.width)).then(|| self.model.rsplit('/').next()).flatten(),
             held: is_held.then(|| trust::notice(&self.held)),
             notes,
         }
     }
 
-    /// The B at the top looks as the work stands.
-    fn sign(&self) -> Sign {
-        let works = self.turn.is_some() || !self.own.is_empty() || self.agents.running() > 0;
-        if works && self.questions.is_empty() { signs::WORKING } else { signs::WAITING }
+    /// The face at the top looks as the work stands.
+    fn face(&self) -> Face {
+        let panel = self.panel.as_ref().map(|panel| &panel.what);
+        if !self.questions.is_empty() || panel.is_some_and(|what| !matches!(what, What::Server(..))) {
+            Face::Asking
+        } else if self.turn.is_some() || !self.own.is_empty() || self.agents.running() > 0 {
+            Face::Working
+        } else {
+            self.ended
+        }
     }
 
     /// What changed, at the right edge of the head, and how to take that back while it can be.
@@ -221,20 +223,24 @@ impl App {
         let changed = self.changed().filter(fits).unwrap_or_default();
         let room = place.width.saturating_sub(changed.width() + 3);
         let (folder, branch) = (&self.options.folder, self.options.branch.as_deref());
-        let mut line = Line::new("Blink Code", TEXT.bold());
-        line.push("    ", TEXT);
-        line.push_line(&start::folder(folder, branch, usize::MAX));
+        let mut line = Line::new("Blink Code    ", TEXT);
+        line.push_line(&start::folder(folder, branch, usize::MAX, TEXT));
         if line.width() > room {
             // Which program this is, one knows sooner than where it works.
-            line = start::folder(folder.rsplit(['/', '\\']).next().unwrap_or(folder), branch, room);
+            line =
+                start::folder(folder.rsplit(['/', '\\']).next().unwrap_or(folder), branch, room, TEXT.bold());
         }
-        put_row(screen, place, 1, &line.with_sign(self.sign()));
+        put_row(screen, place, 1, &line);
+        for (at, row) in letters::small(self.face()).iter().enumerate() {
+            screen.put_line(place.mark, 1 + at, place.left, row);
+        }
         let from = place.right.saturating_sub(changed.width());
         screen.put_line(from, 1, place.right, &changed);
         if changed.text.ends_with(receipt::UNDO) {
             screen.areas.push(Area::new(1, place.right - receipt::UNDO.len()..place.right, Hit::Undo));
         }
-        3
+        // A blank row below the face, where there is room for one.
+        if screen.rows() < ROOMY { 3 } else { 4 }
     }
 
     /// The person's own lines stand at the very bottom, when there is room for them.
@@ -268,7 +274,8 @@ impl App {
             mode: self.mode_is_known.then_some(self.mode),
             model: model.rsplit('/').next().unwrap_or(model),
             effort: self.effort.filter(|_| agent.is_none()),
-            has_no_sandbox: self.has_no_sandbox,
+            // Without any question a command may leave it, so nothing is promised.
+            sandbox: self.sandbox.filter(|holds| !holds || self.mode != PermissionMode::Bypass),
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
             meter,
@@ -513,7 +520,7 @@ impl App {
     /// The question in `height` rows: at least a little of the conversation stays above it.
     fn question_panel(&mut self, place: &Place, height: usize) -> question::Panel {
         self.questions.draw();
-        let mut panel = self.questions.rows(place.width, height);
+        let mut below = Vec::new();
         if !self.draft.is_empty() {
             // What was typed meanwhile isn't lost, and isn't an answer.
             let draft = text::prose(&self.draft.full_text()).replace('\n', " ");
@@ -521,8 +528,14 @@ impl App {
             let sign = if self.draft.is_own() { "! " } else { "" };
             line.push(sign, WARN);
             line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS + sign.len())), TEXT);
-            panel.rows.extend([Line::default(), line]);
+            below.extend([Line::default(), line]);
         }
+        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+            let said = text::prose(said).replace('\n', " ");
+            below.extend([Line::default(), Line::new(&text::shorten(&said, place.width), SOFT)]);
+        }
+        let mut panel = self.questions.rows(place.width, height.saturating_sub(below.len()));
+        panel.rows.extend(below);
         panel
     }
 
@@ -645,7 +658,8 @@ impl App {
             return frame::put_rows(screen, place, first, &shown.rows(place.width, height));
         }
         if let Some(Panel { what: What::Takeover(offer, None), selected, .. }) = &self.panel {
-            let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
+            let (mut rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
+            choices::end(&mut rows, choices::keys("choose", "start fresh", armed, place.width), height);
             let top = frame::card(screen, place, first + height, (rows, mark), (*selected, 3));
             return put_sign(screen, place, top, signs::QUESTION);
         }
@@ -662,14 +676,11 @@ impl App {
         }
         self.places.transcript.1 = height;
         let is_scrolled = self.transcript.is_scrolled();
-        let works = self.agent_in_view().map_or(self.turn.is_some(), |agent| agent.ended.is_none());
-        let works_from = works.then(|| self.transcript.prompt(usize::MAX, Direction::Up).unwrap_or(0));
         let mut view = Reader {
             now: self.now,
             still: self.options.still,
             marked: self.reading.as_ref().map(|reading| reading.item),
             wanted: self.reading.as_ref().map_or("", |reading| reading.wanted.as_str()),
-            works_from,
             selected: None,
         };
         let rows = self.transcript.view(place.width, height);

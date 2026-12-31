@@ -1,7 +1,7 @@
 //! The pieces that all views are put together from: the columns, a row that says what was done, a row of
 //! facts, and a line across.
 
-use super::signs::{Cell, HANG, LINE, NARROW, Sign, TINY, VERBS, WIDE_HANG};
+use super::signs::{HANG, LINE, NARROW, SMALL_HANG, Sign, TINY, VERBS};
 use crate::{
     areas::{Area, Hit},
     screen::Screen,
@@ -25,8 +25,8 @@ impl Place {
         // In a window for a few letters the text needs all of them.
         let hang = match cols {
             ..10 => 0,
-            10..NARROW => HANG,
-            _ => WIDE_HANG,
+            10..TINY => SMALL_HANG,
+            _ => HANG,
         };
         Self::with_hang(cols, widest, hang)
     }
@@ -51,17 +51,8 @@ impl Place {
 }
 
 /// Put a sign at the left edge of a row.
-pub fn put_sign(screen: &mut Screen, place: &Place, row: usize, sign: Sign) {
-    put_cells(screen, place, row, sign.cells);
-}
-
-/// What the sign has in the row below its own.
-pub fn put_below(screen: &mut Screen, place: &Place, row: usize, sign: Sign) {
-    put_cells(screen, place, row, sign.below);
-}
-
-fn put_cells(screen: &mut Screen, place: &Place, row: usize, cells: [Cell; 4]) {
-    for (at, (cell, style)) in cells.into_iter().enumerate().filter(|(_, (cell, _))| !cell.is_empty()) {
+pub fn put_sign(screen: &mut Screen, place: &Place, row: usize, Sign(cells): Sign) {
+    for (at, (cell, style)) in cells.into_iter().enumerate() {
         screen.put(place.mark + at, row, place.left, cell, style);
     }
 }
@@ -69,7 +60,8 @@ fn put_cells(screen: &mut Screen, place: &Place, row: usize, cells: [Cell; 4]) {
 /// Put a row with its sign. A band goes from one edge to the other.
 pub fn put_row(screen: &mut Screen, place: &Place, row: usize, line: &Line) {
     let is_band = matches!(line.fill.paper, Paper::Field | Paper::Chosen);
-    let start = if is_band { place.mark } else { place.left };
+    // Any other ground begins a little before its words.
+    let start = if is_band { place.mark } else { place.left.saturating_sub(1).max(place.mark) };
     if line.fill != Style::default() {
         screen.paint(start, row, place.right, line.fill);
     }

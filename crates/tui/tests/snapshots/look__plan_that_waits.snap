@@ -3,7 +3,8 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"plan\", 100, 40)"
 ---
 
-    ▐■▙   Blink Code    ~/code/orders  /  main
+    █▄█▄▛ Blink Code    ~/code/orders  /  main
+    █▆▄▆▙
 
      ›    Orders that time out are charged twice. Fix it.
 
@@ -29,12 +30,11 @@ expression: "screen(\"plan\", 100, 40)"
 
           npm test -- payments, and the new test fails without the change.
 
-     1    Yes, and ask before each change                                                enter
+     1    Yes, and ask before each change
      2    Yes, and change files without asking
-     3    No, go on planning                                                               esc
+     3    No, go on planning
 
-
-
+          ↑↓ move    enter choose    esc go on planning
 
 
 

@@ -32,7 +32,12 @@ use crate::{
     diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
-    look::{foot, frame::Place, letters, signs},
+    look::{
+        foot,
+        frame::Place,
+        letters::{self, Face},
+        signs,
+    },
     menu::Menu,
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
@@ -197,7 +202,8 @@ pub struct App {
     more_models_come: bool,
     /// What the project would run, and may not yet.
     held: HeldBack,
-    has_no_sandbox: bool,
+    /// Unknown until somebody has looked.
+    sandbox: Option<bool>,
     look: Look,
     /// Themes from files, and what was read in each.
     themes: Vec<(ThemeFile, Result<Arc<OwnTheme>, String>)>,
@@ -254,6 +260,8 @@ pub struct App {
     command_folder: Option<PathBuf>,
     /// When the large sign was first on the screen. It blinks once.
     arrived: Option<u64>,
+    /// How the face looks when nothing goes on: as the last turn ended.
+    ended: Face,
 }
 
 /// What only the terminal can do.
@@ -442,7 +450,7 @@ impl App {
             models: Vec::new(),
             more_models_come: false,
             held: HeldBack::default(),
-            has_no_sandbox: false,
+            sandbox: None,
             look: Look::default(),
             themes: Vec::new(),
             servers: Vec::new(),
@@ -478,6 +486,7 @@ impl App {
             folder: String::new(),
             command_folder: None,
             arrived: None,
+            ended: Face::Waiting,
         }
     }
 
@@ -801,6 +810,12 @@ impl App {
                 self.transcript_of(None).receipt(receipt, ms, now)
             };
         }
+        self.transcript_of(None).fold_changes();
+        self.ended = match outcome {
+            TurnOutcome::Done => Face::Content,
+            TurnOutcome::Failed => Face::Sorry,
+            _ => Face::Waiting,
+        };
         match outcome {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => self.transcript_of(None).note(&format!("Stopped after {took}"), WARN),
@@ -948,9 +963,9 @@ impl App {
         }
     }
 
-    /// Commands run without walls. The status line says so for as long as the session lasts.
-    pub fn without_sandbox(&mut self) {
-        self.has_no_sandbox = true;
+    /// Whether commands run inside walls. The last line says so for as long as the session lasts.
+    pub fn set_sandbox(&mut self, holds: bool) {
+        self.sandbox = Some(holds);
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.

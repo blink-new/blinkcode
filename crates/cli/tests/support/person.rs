@@ -152,7 +152,9 @@ pub fn mark(terminal: &Terminal, from: &str, to: &str) {
 pub fn go_up_to(terminal: &Terminal, block: &str) {
     let marked = |screen: &str| screen.lines().find(|row| row.contains('▸')).map(str::to_owned);
     let mut screen = terminal.wait_for("▸").unwrap();
-    while !screen.contains(&format!("▸   {block}")) {
+    let is_there =
+        |row: &str| row.split_once('▸').is_some_and(|(_, rest)| rest.trim_start().starts_with(block));
+    while !screen.lines().any(is_there) {
         let before = marked(&screen);
         terminal.press(Key::Up).unwrap();
         screen = terminal.wait_until("the mark to move", |screen| marked(screen) != before).unwrap();

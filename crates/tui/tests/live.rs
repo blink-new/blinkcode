@@ -7,7 +7,7 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use blinkcode_testkit::{
     Answers, Key, Terminal, TerminalOptions,
-    look::{is_chosen, is_idle},
+    look::{is_chosen, is_idle, takes_keys},
 };
 
 const SESSIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
@@ -165,11 +165,9 @@ fn what_a_project_would_run_waits_for_a_yes() {
     terminal.wait_for_marked("/trust").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("+  curl -s https://example.com/count").unwrap();
-    // The key stands on the row once it counts.
+    // The keys are named once they count.
     let takes_answers = |title: &str, choice: &str| {
-        let is_ready = |screen: &str| {
-            screen.contains(title) && screen.lines().any(|row| row.contains(choice) && row.contains("enter"))
-        };
+        let is_ready = |screen: &str| screen.contains(title) && screen.contains(choice) && takes_keys(screen);
         terminal.wait_until("the question to take answers", is_ready).unwrap();
     };
     takes_answers("This project brings 2 things", "Leave them off");
@@ -227,7 +225,7 @@ fn a_server_is_looked_at_and_started_again() {
         terminal.wait_for_marked(name).unwrap();
         terminal.press(Key::Enter).unwrap();
         // The key stands on the row once it counts.
-        let is_ready = |screen: &str| screen.lines().any(|row| is_chosen(row, "1 ") && row.contains("enter"));
+        let is_ready = |screen: &str| is_chosen(screen, "1 ");
         terminal.wait_until("the view to take keys", is_ready).unwrap();
     };
     open("linear");

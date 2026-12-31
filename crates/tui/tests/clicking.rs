@@ -130,10 +130,10 @@ fn hints_can_be_clicked() {
     person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": plan}));
     person.screen();
     person.waits(1_000);
-    assert!(!person.screen().contains("Step 20"));
+    assert!(!person.screen().contains("Step 15"));
     click(&mut person, "enter reads on");
     click(&mut person, "enter reads on");
-    assert!(person.screen().contains("Step 20"), "{}", person.screen());
+    assert!(person.screen().contains("Step 15"), "{}", person.screen());
     click(&mut person, "ctrl+g opens it");
     assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Edit(_))));
 }

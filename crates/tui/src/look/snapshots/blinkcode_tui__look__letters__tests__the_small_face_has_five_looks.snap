@@ -1,0 +1,18 @@
+---
+source: crates/tui/src/look/letters.rs
+expression: "looks.join(\"\\n\\n\")"
+---
+█▗█▖▛
+█▆▄▆▙
+
+█▂█▂▛
+█▆▄▆▙
+
+█▄█▄▛
+█▆▄▆▙
+
+█▗█▂▛
+█▆▄▆▙
+
+█▗█▖▛
+██▆█▙

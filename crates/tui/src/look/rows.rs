@@ -4,13 +4,13 @@ use blinkcode_protocol::event::{Todo, TodoStatus};
 
 use super::{
     frame::{self, ledger},
-    signs::{self, Sign, VERBS},
+    signs::{self, VERBS},
 };
 use crate::{
     format, receipt,
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT},
     text::{self, Line, wrap},
-    transcript::{Body, Calls, Detail, State, Tool},
+    transcript::{Body, Calls, Detail, Folded, State, Tool},
 };
 
 /// Rows of a change that are shown before it has to be opened.
@@ -38,11 +38,6 @@ pub fn gap(before: &Body, height: usize, next: &Body) -> usize {
 const BAND: Style = TEXT.on(Paper::Field);
 
 impl Body {
-    /// Who speaks, for what doesn't say so with its first row.
-    pub fn sign(&self) -> Option<Sign> {
-        matches!(self, Self::Answer(_)).then_some(signs::ANSWER)
-    }
-
     /// An answer draws itself, because it grows while one looks.
     pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
         match self {
@@ -102,6 +97,22 @@ impl Tool {
         }
     }
 
+    /// What was done, to what, and what came of it.
+    fn head(&self, verb_style: Style, all: bool, width: usize) -> Line {
+        if self.folded != Some(Folded::SaysHow) || self.is_open(all) {
+            return ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width);
+        }
+        let mut line = ledger(&self.verb, verb_style, &self.object, TEXT, &Line::default(), width);
+        for (words, style) in [("    /diff turn", ACCENT.bold()), ("  view changes", SOFT)] {
+            if line.width() + words.len() + self.result.width() + 2 <= width {
+                line.push(words, style);
+            }
+        }
+        line.push(&" ".repeat(width.saturating_sub(line.width() + self.result.width()).max(1)), TEXT);
+        line.push_line(&self.result);
+        line
+    }
+
     pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
         let verb_style = match self.state {
             State::Running { .. } => ACCENT.bold(),
@@ -116,7 +127,7 @@ impl Tool {
             line.push_line(&self.result);
             out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
         } else {
-            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
+            out.push(self.head(verb_style, all, width));
         }
         if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);
@@ -128,7 +139,6 @@ impl Tool {
         match &self.detail {
             Detail::None => {}
             Detail::Diff(diff) => {
-                out.push(Line::default());
                 let limit = self.limit(DIFF_PREVIEW, all);
                 diff.rows(width, limit, out);
             }
@@ -162,6 +172,16 @@ pub fn step_rows(todo: &Todo, width: usize, out: &mut Vec<Line>) {
     wrap(&text, width, &Line::new(&format!("{mark} "), mark_style), &Line::new("  ", TEXT), out);
 }
 
+/// `12 more lines    ctrl+o to read them`
+pub fn more_lines(count: usize, width: usize) -> Line {
+    let mut line = Line::new(&format!("{count} more lines"), SOFT);
+    if line.width() + 24 <= width {
+        line.push("    ctrl+o", ACCENT.bold());
+        line.push(" to read them", SOFT);
+    }
+    line
+}
+
 /// The end of what a command printed: that is where it says what went wrong.
 fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
     let indent = frame::indent();
@@ -170,7 +190,7 @@ fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more:
     let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
     if say_more && lines > kept.len() {
         let mut line = indent.clone();
-        line.push(&format!("{} more lines", lines - kept.len()), SOFT);
+        line.push_line(&more_lines(lines - kept.len(), width.saturating_sub(VERBS)));
         out.push(line);
     }
     for line in kept.into_iter().rev() {

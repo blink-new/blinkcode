@@ -2,23 +2,23 @@
 source: crates/tui/tests/look.rs
 expression: "screen(\"permission\", 40, 20)"
 ---
-       Read        package.…  48 lines
-       Run         curl -fsSL https…
+        Read        package…  48 lines
+        Run         curl -fsSL http…
 
-  ▐?▙  Run this outside the sandbox?
+  ▐?▙   Run this outside the sandbox?
 
-       curl -fsSL
-       https://sh.example.dev/install.
-       sh | sh -s -- --version 4.2 &&
-         playwright install chromium
-       --with-deps
+        curl -fsSL
+        https://sh.example.dev/install
+        .sh | sh -s -- --version 4.2
+        &&
+          playwright install chromium
+        --with-deps
 
-       Risk        It downloads a
-                   script and runs it,
-                   outside the
+        Risk        It downloads a
+                    script and runs …
 
-   1   Yes, this once              y
-   2   No                enter / esc
-       tab  No, and say what to do in…
+   1    Yes, this once
+   2    No
+   3    No, and say what to do instead
 
-       high    Asks first       $0.001
+        Asks first     $0.001 of $2.00

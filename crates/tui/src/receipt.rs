@@ -63,10 +63,10 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
         say("Review", if review.passed { SOFT } else { WARN.bold() }, &review.summary);
     }
     for claim in &receipt.unproved {
-        say("Unchecked", WARN.bold(), claim);
+        say("Unchecked", WARN, claim);
     }
     if has_work && receipt.checks.is_empty() && receipt.unproved.is_empty() {
-        say("Unchecked", WARN.bold(), "Nothing was run to check this");
+        say("Unchecked", WARN, "Nothing was run to check this");
     }
     let has_failed = receipt.checks.iter().any(|check| check.exit_code != 0);
     out[first].sign = Some(match receipt.checks.is_empty() {
@@ -101,11 +101,13 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
 
 /// `5 passed   pytest -q`
 fn proof(word: &str, style: Style, command: &str, end: &Line, width: usize) -> Line {
-    let mut line = frame::label(word, style.bold());
+    let mut line = frame::label(word, if style == BAD { style.bold() } else { style });
     let room = width.saturating_sub(line.width() + end.width() + GAP.len());
     line.push(&text::shorten(command, room), TEXT);
-    line.push(GAP, TEXT);
-    line.push_line(end);
+    if !end.is_empty() {
+        line.push(GAP, TEXT);
+        line.push_line(end);
+    }
     line
 }
 

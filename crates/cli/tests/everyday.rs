@@ -151,7 +151,7 @@ async fn the_steps_are_shown_and_hidden_with_a_key() {
     alt(&terminal, 's');
     let screen = terminal.wait_for("○ Test it").unwrap();
     assert!(screen.contains("✓ Read the code") && screen.contains("▸ Write it"), "{screen}");
-    terminal.resize(12, 60).unwrap();
+    terminal.resize(10, 60).unwrap();
     let screen = terminal.wait_for("1 of 3 done   Write it").unwrap();
     assert!(!screen.contains("Test it"), "{screen}");
     terminal.resize(40, 100).unwrap();
@@ -184,7 +184,7 @@ async fn one_chooses_how_much_one_sees() {
     terminal.wait_for("focus, from now on").unwrap();
     say(&terminal, "go");
     terminal.wait_for("All are read.").unwrap();
-    let screen = terminal.wait_for("Worked   30 calls").unwrap();
+    let screen = terminal.wait_for("Worked      30 calls").unwrap();
     let from = screen
         .lines()
         .position(|row| row.marks("go") && row.trim_end().ends_with(" go"))
@@ -217,7 +217,7 @@ async fn one_chooses_how_much_one_sees() {
 
     drop(terminal);
     let terminal = open(&stage, &[args, &["--continue"][..]].concat(), &[]);
-    let screen = terminal.wait_for("Worked   30 calls").unwrap();
+    let screen = terminal.wait_for("Worked      30 calls").unwrap();
     assert!(!screen.contains("file28"), "{screen}");
 }
 

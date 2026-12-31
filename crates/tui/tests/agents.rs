@@ -4,7 +4,7 @@ mod support;
 
 use blinkcode_protocol::Command;
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Code, Effect, Input, Key};
+use blinkcode_tui::{Code, Effect, Input};
 use serde_json::json;
 use support::*;
 
@@ -77,7 +77,7 @@ fn a_question_says_who_asks_and_where() {
         for part in [&format!("agent {n}"), "rm -rf dist", "/work/shop"] {
             assert!(screen.contains(part), "{part}:\n{screen}");
         }
-        person.press(Key { shift: true, ..Key::new(Code::Tab) });
+        person.press(Code::Tab);
     }
 }
 

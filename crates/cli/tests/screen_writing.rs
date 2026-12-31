@@ -253,7 +253,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.type_text("high").unwrap();
     terminal.wait_for_marked("high").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model high").unwrap();
+    terminal.wait_for("model  high").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
 
     alt(&terminal, 't');
@@ -494,7 +494,7 @@ async fn a_picture_from_the_clipboard() {
     assert_eq!(stage.asked()[1].to_string().matches("data:image/png").count(), 1, "only the first one");
 
     std::fs::remove_file(stage.home.path().join("picture")).unwrap();
-    paste("›   copied text");
+    paste("copied text");
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Three.", "copied text");
 }
@@ -712,12 +712,12 @@ async fn the_receipt_is_short_and_opens() {
     let terminal = open(&stage, &args, &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
-    terminal.wait_for("3 changed, 1 deleted").unwrap();
+    terminal.wait_for("4 files changed").unwrap();
     let row = |screen: &str, words: &str| {
         screen.lines().rev().find(|row| row.contains(words)).unwrap_or_default().to_owned()
     };
     let screen = terminal.screen();
-    assert!(row(&screen, "3 changed, 1 deleted").contains("u undo"), "{screen}");
+    assert!(row(&screen, "4 files changed").contains("/undo"), "{screen}");
     let proved = row(&screen, "Proved");
     assert!(proved.contains("./pytest -q") && proved.contains("and 2 more"), "{screen}");
     assert_eq!(screen.matches("Proved").count(), 1, "{screen}");

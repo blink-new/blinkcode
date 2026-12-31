@@ -223,7 +223,9 @@ impl App {
 
     /// Paging through the conversation never touches the prompt.
     fn scroll_key(&mut self, key: Key) -> bool {
-        let page = self.places.transcript.1.saturating_sub(2).max(1) as isize;
+        // A row or two of the page before stay, to go on from.
+        let shown = self.places.transcript.1;
+        let page = shown.saturating_sub(if shown > 6 { 2 } else { 1 }).max(1) as isize;
         let scroll = self.panel.as_mut().and_then(|panel| match &mut panel.what {
             What::Trust(question) => Some(&mut question.scroll),
             What::Server(_, scroll) => Some(scroll),
@@ -1274,10 +1276,7 @@ impl App {
             return;
         }
         // It answers nothing, so it needs no quiet moment.
-        if key.code == Code::Tab && key.shift && !key.burst && self.questions.put_off() {
-            return;
-        }
-        if key.code == Code::Tab && !key.shift && counts && self.questions.say_instead() {
+        if key.code == Code::Tab && !key.shift && !key.burst && self.questions.put_off() {
             return;
         }
         let is_first = self.draft.is_empty();
@@ -1285,7 +1284,9 @@ impl App {
             _ if !matches!(key.code, Code::Enter | Code::Escape) && self.questions.words().is_some() => {
                 if let Some(words) = self.questions.words() {
                     match key.code {
-                        Code::Up | Code::Down => drop(words.go_row(key.code == Code::Down)),
+                        Code::Up if !words.go_row(false) => self.questions.leave_words(),
+                        Code::Up => {}
+                        Code::Down => drop(words.go_row(true)),
                         _ => drop(words.key(key)),
                     }
                 }

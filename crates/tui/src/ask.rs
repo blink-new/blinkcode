@@ -265,7 +265,8 @@ impl Ask {
         }
 
         // The marked row stays in view, whole.
-        let room = height.saturating_sub(head.len()).max(1);
+        let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
+        let room = height.saturating_sub(head.len() + keys).max(1);
         let marked = body.starts[self.mark()];
         let end = body.starts.get(self.mark() + 1).copied().unwrap_or(body.rows.len());
         let skipped = end.saturating_sub(room).min(marked);
@@ -293,6 +294,9 @@ impl Ask {
         }
         // The row that sends looks ready only once a key does it.
         let waits = self.is_last_page() && self.mark() == self.questions.len() && !self.may_send;
+        let enter =
+            if self.is_last_page() && self.mark() == self.questions.len() { "send" } else { "choose" };
+        choices::end(&mut rows, choices::keys(enter, "no answer", armed && !waits, width), height);
         let place = |row: usize| row.checked_sub(skipped).map(|row| row + above);
         Panel {
             rows,
@@ -432,7 +436,7 @@ impl Ask {
         let style = if self.may_send { style(count) } else { SOFT };
         let is_marked = armed && self.may_send && self.mark() == count;
         let line = Line::new(&text::shorten(&label, width.saturating_sub(8)), style);
-        body.rows.push(if is_marked { choices::with_enter(line, width) } else { line });
+        body.rows.push(line);
         choices::number(&mut body.rows[start..], count, is_marked);
     }
 }

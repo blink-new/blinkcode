@@ -78,7 +78,8 @@ pub enum Message {
     Status(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
-    WithoutSandbox,
+    /// Do walls hold the commands of the agent?
+    Sandbox(bool),
     PullRequest(Option<PullRequest>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
@@ -194,9 +195,9 @@ impl Inbox {
         self.system(Message::PullRequest(pull));
     }
 
-    /// Commands run without walls in this session.
-    pub fn without_sandbox(&self) {
-        self.system(Message::WithoutSandbox);
+    /// Whether commands run inside a sandbox in this session.
+    pub fn sandbox(&self, holds: bool) {
+        self.system(Message::Sandbox(holds));
     }
 
     pub fn lines(&self, together: Vec<String>) {

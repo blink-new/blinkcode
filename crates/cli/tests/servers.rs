@@ -375,7 +375,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     let look = |terminal: &Terminal| {
         say(terminal, "/mcp team");
         // The key stands on the row once it counts.
-        let is_ready = |screen: &str| screen.lines().any(|row| is_chosen(row, "1 ") && row.contains("enter"));
+        let is_ready = |screen: &str| is_chosen(screen, "1 ");
         terminal.wait_until("the view to take keys", is_ready).unwrap();
     };
     let knows = |request: usize| stage.asked()[request].to_string().contains("mcp__team__echo");

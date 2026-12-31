@@ -3,7 +3,7 @@ source: crates/tui/src/transcript.rs
 expression: text(&mut transcript)
 ---
 Run         make …                                    failed
-            14 more lines
+            14 more lines    ctrl+o to read them
             line 15
             line 16
             line 17

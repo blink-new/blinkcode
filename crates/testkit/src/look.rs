@@ -12,14 +12,22 @@ pub fn has_begun(screen: &str) -> bool {
     screen.lines().any(names_it)
 }
 
-/// Enter takes the choice with these words, such as `1 Yes`.
+/// There is a choice with these words, such as `1 Yes`, and a key takes one now.
 pub fn is_chosen(screen: &str, words: &str) -> bool {
-    has_choice(&screen.lines().filter(|row| row.contains("  enter")).collect::<Vec<_>>().join("\n"), words)
+    has_choice(screen, words) && takes_keys(screen)
 }
 
-/// There is a choice with these words, such as `1 Yes`.
+/// An open question or card takes answers: the row with its keys is there only then.
+pub fn takes_keys(screen: &str) -> bool {
+    screen.contains("enter choose") || screen.contains("enter send")
+}
+
+/// There is a choice that begins with these words, such as `1 Yes`, or `1 ` for any with that number.
 pub fn has_choice(screen: &str, words: &str) -> bool {
-    screen.lines().any(|row| row.split_whitespace().collect::<Vec<_>>().join(" ").contains(words))
+    let close = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ") + " ";
+    let wanted = close(words);
+    let wanted = if words.ends_with(' ') { &wanted } else { wanted.trim_end() };
+    screen.lines().any(|row| close(row).starts_with(wanted))
 }
 
 /// Rows as somebody reads them, whatever room the signs at the left edge take.

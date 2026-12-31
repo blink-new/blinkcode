@@ -3,8 +3,8 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"takeover\", 80, 24)"
 ---
 
-    ▐■▙   Blink Code    ~/code/orders  /  main
-
+    █▄█▄▛ Blink Code    ~/code/orders  /  main
+    █▆▄▆▙
 
     ▐?▙   Claude Code stopped here 6 minutes ago, at its usage limit
 
@@ -16,9 +16,9 @@ expression: "screen(\"takeover\", 80, 24)"
           Reads       142k tokens, about $0.04, to core.blink.new only after
                       your yes
 
-     1    Go on with deepseek-v4.1-flash                             enter
-     2    See what would be sent                                         v
-     3    Start fresh                                                  esc
+     1    Go on with deepseek-v4.1-flash
+     2    See what would be sent
+     3    Start fresh
 
 
      ›     Or ask for something else       @ files    / commands    ? help

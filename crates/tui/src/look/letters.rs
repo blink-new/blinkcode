@@ -40,6 +40,36 @@ pub fn next_look(ms: u64) -> Option<u64> {
     BLINK.iter().map(|(until, _)| *until).find(|until| ms < *until)
 }
 
+/// How the small face looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Waiting,
+    /// Its eyes narrow.
+    Working,
+    /// They are wide open.
+    Asking,
+    /// It winks: the work is done.
+    Content,
+    Sorry,
+}
+
+/// The face at the top of the window, in two rows.
+pub fn small(face: Face) -> [Line; 2] {
+    let (left, right) = match face {
+        Face::Waiting | Face::Sorry => ("▗", "▖"),
+        Face::Working => ("▂", "▂"),
+        Face::Asking => ("▄", "▄"),
+        Face::Content => ("▗", "▂"),
+    };
+    let mouth = if face == Face::Sorry { "██▆█▙" } else { "█▆▄▆▙" };
+    let (blue, eye) = (Style::ink(Ink::Brand), TEXT.on(Paper::Brand));
+    let mut top = Line::default();
+    for (cell, style) in [("█", blue), (left, eye), ("█", blue), (right, eye), ("▛", blue)] {
+        top.push(cell, style);
+    }
+    [top, Line::new(mouth, blue)]
+}
+
 /// The B as it looks `ms` after the start, or without a time as it stays.
 pub fn mark(ms: Option<u64>) -> Vec<Line> {
     let now = ms.and_then(|ms| BLINK.iter().find(|(until, _)| ms < *until)).map_or(&OPEN, |(_, look)| look);
@@ -65,6 +95,15 @@ fn draw(look: &Drawing, row: usize, cells: &str) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each can be told from the others when nothing moves, and without colors.
+    #[test]
+    fn the_small_face_has_five_looks() {
+        let looks = [Face::Waiting, Face::Working, Face::Asking, Face::Content, Face::Sorry]
+            .map(|face| small(face).map(|row| row.text).join("\n"));
+        insta::assert_snapshot!(looks.join("\n\n"));
+        assert!((0..looks.len()).all(|at| !looks[..at].contains(&looks[at])));
+    }
 
     #[test]
     fn the_eye_closes_once_and_is_open_again() {

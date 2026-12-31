@@ -22,7 +22,7 @@ pub struct Foot<'a> {
     pub mode: Option<PermissionMode>,
     pub model: &'a str,
     pub effort: Option<Effort>,
-    pub has_no_sandbox: bool,
+    pub sandbox: Option<bool>,
     /// How many agents are at work.
     pub agents: usize,
     pub pull_request: Option<&'a PullRequest>,
@@ -61,7 +61,12 @@ impl Foot<'_> {
             (1, 0, words(&text::exact(self.model), TEXT), list("/model ")),
             (2, 2, self.effort.and_then(|effort| words(effort_name(effort), SOFT)), list("/effort ")),
             (0, wide, self.mode.and_then(|mode| words(mode_name(mode), mode_style(mode))), list("/mode ")),
-            (3, wide, self.has_no_sandbox.then(|| ("no sandbox".to_owned(), SOFT)), None),
+            (
+                3,
+                wide,
+                self.sandbox.map(|holds| (if holds { "Sandbox" } else { "No sandbox" }.to_owned(), SOFT)),
+                None,
+            ),
             (4, wide, self.agents(), Some(Hit::Agents)),
             (5, wide, self.pull_request.map(in_short), address),
         ];
@@ -72,7 +77,8 @@ impl Foot<'_> {
         for matters in 0..parts.len() {
             for (at, (_, gap, part, _)) in parts.iter().enumerate().filter(|(_, part)| part.0 == matters) {
                 let needs = part.as_ref().map_or(usize::MAX, |(words, _)| text::width(words) + gap);
-                if needs <= room {
+                // How long it thinks says nothing without who does.
+                if needs <= room && (at != 1 || fits[0]) {
                     (fits[at], room) = (true, room - needs);
                 }
             }

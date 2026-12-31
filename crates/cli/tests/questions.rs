@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_chosen},
+    look::{has_begun, has_choice, is_chosen},
 };
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -49,7 +49,7 @@ async fn one_question_is_answered_with_a_number_with_several_or_in_words() {
             }
             _ => {
                 terminal.type_text("neither of them").unwrap();
-                terminal.wait_for("4   neither of them").unwrap();
+                terminal.wait_until("the choice", |screen| has_choice(screen, "4 neither of them")).unwrap();
                 terminal.press(Key::Enter).unwrap();
             }
         }

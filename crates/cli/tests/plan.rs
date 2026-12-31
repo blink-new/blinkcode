@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{is_chosen, is_idle},
+    look::{has_choice, is_chosen, is_idle},
 };
 use serde_json::json;
 use support::{person::*, *};
@@ -17,7 +17,7 @@ fn propose(id: &str, plan: &str) -> Reply {
 
 /// Its first yes is marked, and a key counts now.
 fn takes_a_yes(terminal: &Terminal) {
-    let is_marked = |screen: &str| screen.lines().any(|row| is_chosen(row, "1 ") && row.contains("enter"));
+    let is_marked = |screen: &str| is_chosen(screen, "1 ");
     terminal.wait_until("the plan to take a yes", is_marked).unwrap();
 }
 
@@ -43,7 +43,9 @@ async fn a_plan_is_read_sent_back_and_approved() {
     terminal.wait_for("1. Change a.txt.").unwrap();
     takes_a_yes(&terminal);
     terminal.type_text("looks good, but keep the old name").unwrap();
-    let screen = terminal.wait_for("3   looks good, but keep the old name").unwrap();
+    let screen = terminal
+        .wait_until("the choice", |screen| has_choice(screen, "3 looks good, but keep the old name"))
+        .unwrap();
     assert!(screen.contains("Plans only"), "words approve nothing: {screen}");
     terminal.press(Key::Enter).unwrap();
 

@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_testkit::{
     Answers, Key, Reply, Terminal, TerminalOptions,
-    look::{is_chosen, is_idle},
+    look::{has_choice, is_chosen, is_idle},
 };
 use serde_json::{Value, json};
 use support::*;
@@ -96,7 +96,7 @@ async fn a_question_takes_a_choice_several_or_own_words() {
     terminal.press(Key::Enter).unwrap();
     wait_for_question(&terminal, "Until when?");
     terminal.type_text("before the party").unwrap();
-    terminal.wait_for("3   before the party").unwrap();
+    terminal.wait_until("the choice", |screen| has_choice(screen, "3 before the party")).unwrap();
     terminal.press(Key::Enter).unwrap();
     // All answers are shown once more before they go out.
     terminal.wait_until("the mark", |screen| is_chosen(screen, "4   Send these answers")).unwrap();

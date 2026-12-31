@@ -4,7 +4,7 @@ use super::{
     foot::in_short,
     frame::{self, Place, put_row},
     letters,
-    signs::{GAP, HANG, NARROW, Sign},
+    signs::{self, GAP, SMALL_HANG},
 };
 use crate::{
     app::PullRequest,
@@ -19,7 +19,6 @@ pub struct Start<'a> {
     pub folder: &'a str,
     pub branch: Option<&'a str>,
     pub pull_request: Option<&'a PullRequest>,
-    pub sign: Sign,
     /// The model, when the last line has no room for it.
     pub model: Option<&'a str>,
     /// What the project brings and may not run yet.
@@ -58,12 +57,13 @@ impl Drawn {
 
 /// A smaller window has the sign in three cells beside the name.
 const ROWS_FOR_SIGN: usize = 20;
+const COLS_FOR_SIGN: usize = 48;
 const FIELD: usize = 3;
 
 impl Start<'_> {
     /// The columns of the first screen: one block in the middle, whose parts all begin at its left edge.
     pub fn place(cols: usize, widest: usize) -> Place {
-        if cols < NARROW { Place::new(cols, widest) } else { Place::with_hang(cols, widest, HANG) }
+        Place::with_hang(cols, widest, if cols < 10 { 0 } else { SMALL_HANG })
     }
 
     /// The parts in a window of `rows` rows, in its middle, with one blank row between them.
@@ -71,7 +71,7 @@ impl Start<'_> {
         let known = self.known(place.width);
         // The large sign is higher than the name and the folder beside it.
         let (head, beside) = if is_large {
-            (letters::mark(None).len(), place.indented(letters::WIDTH + 4 - HANG))
+            (letters::mark(None).len(), place.indented(letters::WIDTH + 4 - SMALL_HANG))
         } else {
             (3, *place)
         };
@@ -80,6 +80,11 @@ impl Start<'_> {
         let name = top + usize::from(is_large);
         let field_end = top + head + 1 + FIELD;
         let mut out = vec![(name, beside, self.name()), (name + 2, beside, self.folder(beside.width))];
+        if let Some(model) = self.model.filter(|_| is_large) {
+            let mut row = Drawn::default();
+            row.push(&text::shorten(&text::exact(model), beside.width), TEXT, Hit::List("/model "));
+            out.push((name + 3, beside, row));
+        }
         out.push((field_end + 1, *place, keys(place.width)));
         let known = known.into_iter().enumerate();
         out.extend(known.map(|(at, line)| (field_end + 3 + at, *place, line)));
@@ -88,7 +93,7 @@ impl Start<'_> {
 
     /// Is there room for the large sign?
     pub fn is_large(cols: usize, rows: usize) -> bool {
-        cols >= NARROW && rows >= ROWS_FOR_SIGN
+        cols >= COLS_FOR_SIGN && rows >= ROWS_FOR_SIGN
     }
 
     /// Only the name and the folder, in the terminal's own scrollback.
@@ -97,23 +102,14 @@ impl Start<'_> {
     }
 
     fn name(&self) -> Drawn {
-        let mut line = Line::new("Blink Code", TEXT.bold()).with_sign(self.sign);
+        let mut line = Line::new("Blink Code", TEXT.bold()).with_sign(signs::OURS);
         line.push(&format!("{GAP}v{}", env!("CARGO_PKG_VERSION")), SOFT);
         Drawn::new(line)
     }
 
     /// `~/code/orders  /  main   #12 passed`
     fn folder(&self, width: usize) -> Drawn {
-        let mut row = Drawn::new(folder(self.folder, self.branch, width));
-        if let Some(model) = self.model {
-            let model = text::exact(model);
-            let gap = width.saturating_sub(row.line.width() + text::width(&model));
-            if gap > GAP.len() {
-                row.line.push(&" ".repeat(gap), TEXT);
-                row.push(&model, SOFT, Hit::List("/model "));
-            }
-            return row;
-        }
+        let mut row = Drawn::new(folder(self.folder, self.branch, width, TEXT.bold()));
         if let Some(pull) = self.pull_request {
             let (words, style) = in_short(pull);
             if row.line.width() + words.len() + 3 <= width {
@@ -190,17 +186,23 @@ impl Arranged {
     }
 }
 
-/// `~/code/orders  /  main`: what one calls it stands out.
-pub fn folder(path: &str, branch: Option<&str>, width: usize) -> Line {
+/// `~/code/orders  /  main`: what one calls it stands out, in this style.
+pub fn folder(path: &str, branch: Option<&str>, width: usize, style: Style) -> Line {
     let path = text::exact(path);
     let branch = branch.map(|branch| text::exact(branch).into_owned()).unwrap_or_default();
-    let room = width.saturating_sub(if branch.is_empty() { 0 } else { text::width(&branch) + 5 });
+    let whole = text::width(&path) + text::width(&branch);
+    // The path of a deep folder is cut before anything else, and a branch keeps half of the room.
+    let gap = if whole + 5 <= width { "  /  " } else { " / " };
+    let room = match text::width(&branch) {
+        0 => width,
+        branch => width.saturating_sub((branch + gap.len()).min(width / 2)),
+    };
     let path = text::shorten_middle(&path, room.max(8));
     let name = path.rfind(['/', '\\'].as_slice()).map_or(0, |at| at + 1);
     let mut line = Line::new(&path[..name], SOFT);
-    line.push(&path[name..], TEXT.bold());
+    line.push(&path[name..], style);
     if !branch.is_empty() {
-        line.push("  /  ", SOFT);
+        line.push(gap, SOFT);
         line.push(&text::shorten(&branch, width.saturating_sub(line.width())), TEXT);
     }
     line

@@ -90,7 +90,7 @@ fn what_was_said_before_a_question_can_be_read() {
     person.asks(None, "p", "make");
     let mut seen = person.screen();
     assert!(seen.contains("finding 40"));
-    for _ in 0..12 {
+    for _ in 0..30 {
         let screen = person.press(shift(Code::PageUp));
         assert!(screen.contains("Run this command?"), "{screen}");
         seen += &screen;

@@ -3,10 +3,8 @@ source: crates/tui/tests/look.rs
 expression: of_any_version(&shown)
 ---
 
-    ▐■▙   Blink Code
-
-
-
+    █▄█▄▛ Blink Code
+    █▆▄▆▙
 
 
 
@@ -26,8 +24,10 @@ expression: of_any_version(&shown)
                       npx fetches it when it starts, so what it runs can't
                       be shown.
 
-     1    Leave them off                                       enter / esc
-     2    Trust both from now on                                         y
+     1    Leave them off
+     2    Trust both from now on
      3    Decide one by one
+
+          ↑↓ move    enter choose    esc leave off
 
           Asks first                                                   $0.00

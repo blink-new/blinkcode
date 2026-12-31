@@ -2,6 +2,7 @@
 
 use crate::{
     code::{self, Language, Open},
+    look::rows::{DIFF_PREVIEW, more_lines},
     style::{BAD, GOOD, Paper, SOFT, TEXT},
     text::{self, Line, wrap},
 };
@@ -99,8 +100,10 @@ impl Diff {
         line
     }
 
-    /// At most `limit` rows, then a line that says how many are left.
+    /// At most `limit` rows, then a line that says how many are left. A short look at it has one line around
+    /// each change.
     pub fn rows(&self, width: usize, limit: usize, out: &mut Vec<Line>) {
+        let around = if limit > DIFF_PREVIEW { usize::MAX } else { 1 };
         let last = self.hunks.iter().map(|hunk| hunk.old_start.max(hunk.new_start) + hunk.lines.len()).max();
         let digits = last.unwrap_or(0).to_string().len().max(2);
         let language = Language::of_file(&self.path);
@@ -114,10 +117,10 @@ impl Diff {
             if index > 0 {
                 out.push(Line::new(&format!("{:>digits$}", "⋯"), SOFT));
             }
-            hidden += hunk.rows(width, digits, language, begin.saturating_add(limit), out);
+            hidden += hunk.rows(width, (digits, around), language, begin.saturating_add(limit), out);
         }
         if hidden > 0 {
-            out.push(Line::new(&format!("{hidden} more lines"), SOFT));
+            out.push(more_lines(hidden, width));
         }
     }
 }
@@ -135,12 +138,17 @@ impl Hunk {
     fn rows(
         &self,
         width: usize,
-        digits: usize,
+        (digits, around): (usize, usize),
         language: Option<&'static Language>,
         end: usize,
         out: &mut Vec<Line>,
     ) -> usize {
         let changed = self.changed_words(end - out.len());
+        let is_shown = |index: usize| {
+            let near = index.saturating_sub(around)
+                ..index.saturating_add(around).saturating_add(1).min(self.lines.len());
+            around == usize::MAX || self.lines[near].iter().any(|(change, _)| *change != Change::Same)
+        };
         let (mut old, mut new) = (self.old_start, self.new_start);
         // The two versions are colored apart: a comment opened in one isn't open in the other.
         let (mut old_open, mut new_open) = (Open::default(), Open::default());
@@ -164,11 +172,18 @@ impl Hunk {
                 let word = if *change == Change::Added { Paper::AddedWord } else { Paper::RemovedWord };
                 line.restyle(from, to, |style| style.on(word));
             }
+            let number = if self.old_start == 0 { String::new() } else { number.to_string() };
             old += usize::from(*change != Change::Added);
             new += usize::from(*change != Change::Removed);
+            if !is_shown(index) {
+                // What is left out in the middle leaves a mark, and what is left out at an end doesn't.
+                if index > 0 && is_shown(index - 1) && (index..self.lines.len()).any(is_shown) {
+                    out.push(Line::new(&format!("{:>digits$}", "⋯"), SOFT));
+                }
+                continue;
+            }
 
             let number_style = SOFT.on(paper);
-            let number = if self.old_start == 0 { String::new() } else { number.to_string() };
             let mut first = Line::new(&format!("{number:>digits$}  "), number_style);
             first.push(sign, sign_style.on(paper));
             first.push("  ", number_style);

@@ -162,11 +162,13 @@ impl Server {
             ledger("Server", SOFT, &text::exact(&self.name), TEXT.bold(), &Line::new(&state, style), width);
         let mut out = vec![head, Line::default()];
         let (choices, _) = self.choices();
-        let room = height.saturating_sub(out.len() + 1 + choices.len()).max(1);
+        let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
+        let room = height.saturating_sub(out.len() + 1 + choices.len() + keys).max(1);
         out.extend(fold(self.body(width), room, scroll, width));
         out.push(Line::default());
         let mark = out.len() + selected;
         out.extend(choices::rows(&choices, selected, armed, width));
+        choices::end(&mut out, choices::keys("choose", "leave as it is", armed, width), height);
         (out, mark)
     }
 

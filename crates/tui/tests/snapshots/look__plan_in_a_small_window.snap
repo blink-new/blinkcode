@@ -3,25 +3,25 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"plan\", 60, 24)"
 ---
 
-  ▐■▙  Blink Code    ~/code/orders  /  main
+  █▄█▄▛ Blink Code    ~/code/orders  /  main
+  █▆▄▆▙
+        Search      idempotencyKey                 1 match
 
-       Search      idempotencyKey                  1 match
+  ▐?▙   Plan                ctrl+g opens it in your editor
 
-  ▐?▙  Plan                 ctrl+g opens it in your editor
+        Charge a timed-out order once
 
-       Charge a timed-out order once
+        The client makes a new key for every try, so the
+        bank sees two payments.
 
-       The client makes a new key for every try, so the
-       bank sees two payments.
+        1. Make the key once per order in
+           src/payments/retry.ts, and pass it to each try.
+        ⋯ 14 more rows below                enter reads on
 
-       1. Make the key once per order in
-          src/payments/retry.ts, and pass it to each try.
-       2. Refuse a call without a key in
-          src/payments/client.ts:41.
-       ⋯ 12 more rows below                 enter reads on
+   1    Yes, and ask before each change
+   2    Yes, and change files without asking
+   3    No, go on planning
 
-   1   Yes, and ask before each change
-   2   Yes, and change files without asking
-   3   No, go on planning                            esc
 
-       deepseek-v4.1-flash    Plans only    $0.00 of $2.00
+
+        deepseek-v4.1-flash    Plans only   $0.00 of $2.00

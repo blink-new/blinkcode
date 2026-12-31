@@ -3,28 +3,27 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"working-turn\", 110, 44)"
 ---
 
-    ▐━▙   Blink Code    ~/code/orders  /  main                                              1 file changed
+    █▂█▂▛ Blink Code    ~/code/orders  /  main                                              1 file changed
+    █▆▄▆▙
 
+     ›    The client ignores Retry-After when the server sends a date. Fix it and prove it with a test.
 
           Thought     Find where it is parsed first                                                   2.4s
           Search      RETRY_AFTER                                                                3 matches
           Read        src/http/retry.rs                                                          214 lines
 
-    ▐█■▌  header_secs only reads a number, so a date becomes no wait at all. I'll read both forms in one
-    ▐█˘█  place and keep the longest wait at self.longest, so a bad header can't stop the client for
+          header_secs only reads a number, so a date becomes no wait at all. I'll read both forms in one
+          place and keep the longest wait at self.longest, so a bad header can't stop the client for
           hours.
 
           Edit        src/http/retry.rs                                                              +9 −2
-
-          38         /// How long to wait before the next attempt.
           39         pub fn wait(&self, attempt: u32, headers: &HeaderMap) -> Duration {
           40  −          if let Some(secs) = header_secs(headers, RETRY_AFTER) {
           41  −              return Duration::from_secs(secs);
           40  +          if let Some(wait) = retry_after(headers, SystemTime::now()) {
           41  +              return wait.min(self.longest);
           42             }
-          43             self.backoff(attempt)
-          44         }
+           ⋯
           45     }
           46  +
           47  +  /// `Retry-After` is a number of seconds or a date.
@@ -37,6 +36,7 @@ expression: "screen(\"working-turn\", 110, 44)"
           Write       tests/retry.rs                                                                   +31
           Run         cargo test retry                                                                 12s
                       running 4 tests
+
 
     ▂▄▆   Working    18s    1.4k tokens written    esc to stop
 

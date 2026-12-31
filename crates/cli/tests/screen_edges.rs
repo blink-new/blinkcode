@@ -70,7 +70,7 @@ async fn colors_of_a_tool_stay_in_its_output() {
         assert!(!screen.contains(piece), "{piece} is visible in\n{screen}");
     }
     // One word each: between two the terminal moves its cursor.
-    for words in ["Both", "Ask", "Asks"] {
+    for words in ["Both", "failed", "Asks"] {
         assert!(!is_painted(&terminal, words), "{words} has a color of the tool behind it");
     }
 }

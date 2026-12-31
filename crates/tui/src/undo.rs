@@ -26,7 +26,8 @@ pub fn rows(
     let choices = choices(plan);
     // What stays and what is lost is always shown; the files that go back share the rest.
     let exceptions = exceptions(plan, width);
-    let asked = 4 + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len();
+    let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
+    let asked = 4 + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len() + keys;
     // Air is the first thing to go in a low window: one row is for the files.
     let has_air = asked < height;
     let air = |out: &mut Vec<Line>| {
@@ -42,7 +43,7 @@ pub fn rows(
     }
     air(&mut out);
 
-    let fixed = if has_air { asked } else { out.len() + exceptions.len() + choices.len() };
+    let fixed = if has_air { asked } else { out.len() + exceptions.len() + choices.len() + keys };
     let room = height.saturating_sub(fixed).max(1);
     let rows = group(plan);
     let all_listed = rows.len() <= room && plan.files.len() as u64 == plan.file_count;
@@ -63,6 +64,7 @@ pub fn rows(
     air(&mut out);
     let mark = out.len() + selected;
     out.extend(choices::rows(&choices, selected, armed, width));
+    choices::end(&mut out, choices::keys("choose", "leave as it is", armed, width), height);
     (out, mark)
 }
 

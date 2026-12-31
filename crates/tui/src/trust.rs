@@ -173,11 +173,13 @@ impl Question {
             thing.rows(width, &mut body);
         }
         let choices = self.choices();
-        let room = height.saturating_sub(out.len() + 1 + choices.len()).max(1);
+        let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
+        let room = height.saturating_sub(out.len() + 1 + choices.len() + keys).max(1);
         out.extend(fold(body, room, self.scroll, width));
         out.push(Line::default());
         let mark = out.len() + selected;
         out.extend(choices::rows(&choices, selected, armed, width));
+        choices::end(&mut out, choices::keys("choose", "leave off", armed, width), height);
         (out, mark)
     }
 }
@@ -273,7 +275,7 @@ mod tests {
                 seen += &text(&rows);
             }
             let (all, _) = Question::new(held(6)).rows(0, true, width, 10_000);
-            for row in all {
+            for row in all.iter().filter(|row| !row.text.contains("enter choose")) {
                 assert!(seen.contains(row.text.trim_end()), "{} at {width}x{height}", row.text);
             }
         }

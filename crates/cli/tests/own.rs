@@ -27,7 +27,7 @@ fn write(terminal: &Terminal, command: &str) {
     terminal.type_text(command).unwrap();
     // A long one goes over several rows.
     let start: String = command.chars().take(40).collect();
-    terminal.wait_for(&format!("! {start}")).unwrap();
+    terminal.wait_for(&start).unwrap();
 }
 
 fn run(terminal: &Terminal, command: &str) {
@@ -94,7 +94,7 @@ async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
 /// The prompt itself, below everything that was said.
 fn last_line(screen: &str, text: &str) -> bool {
     let is_prompt = |row: &&str| row.trim_start().starts_with(['!', '›']);
-    screen.lines().rev().find(is_prompt).is_some_and(|row| row.trim() == text)
+    screen.lines().rev().find(is_prompt).is_some_and(|row| row.split_whitespace().eq(text.split(' ')))
 }
 
 /// F-0587: Esc stops it with everything it started, also while the agent works, which goes on.
@@ -106,7 +106,7 @@ async fn esc_stops_the_command_and_not_the_turn() {
     say(&terminal, "go");
     terminal.wait_for("word word").unwrap();
     run(&terminal, "echo begun; sleep 1000");
-    terminal.wait_for("Running echo begun").unwrap();
+    terminal.wait_for("Running     echo begun").unwrap();
     terminal.wait_until("its output", |screen| screen.lines().any(|row| row.trim() == "begun")).unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("stopped after").unwrap();
@@ -136,7 +136,7 @@ async fn tab_completes_a_command_from_earlier_ones_and_paths() {
     terminal.press(Key::Tab).unwrap();
     terminal.wait_until("the folder", |screen| last_line(screen, "! cat deep/")).unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for(r"! cat deep/file\ with\ space.txt").unwrap();
+    terminal.wait_for(r"cat deep/file\ with\ space.txt").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("found").unwrap();
     assert!(stage.asked().is_empty());
@@ -160,7 +160,7 @@ async fn a_pasted_command_waits_for_enter() {
     let made = |name: &str| stage.project.path().join(name).exists();
     let terminal = begin(&stage);
     terminal.paste("!touch one\ntouch two\n").unwrap();
-    terminal.wait_for("!   touch one").unwrap();
+    terminal.wait_for("touch one").unwrap();
     terminal.wait_for("touch two").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert!(!made("one") && !made("two"), "{}", terminal.screen());
@@ -246,14 +246,14 @@ async fn ctrl_b_lets_the_turn_go_on_without_a_command() {
     let terminal = open(&stage, &["--permission-mode", "default", "--allowed-tools", "Bash"], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
-    terminal.wait_for("Run      until").unwrap();
+    terminal.wait_for("Run         until").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal.wait_for("I went on.").unwrap();
     assert!(!stage.project.path().join("go").exists(), "nobody waited for its end");
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
 
     run(&terminal, "until [ -e go ]; do sleep 0.02; done; echo mine");
-    terminal.wait_for("ctrl+b to the background").unwrap();
+    terminal.wait_for("ctrl+b to background").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal
         .wait_until("its row to say so", |screen| {

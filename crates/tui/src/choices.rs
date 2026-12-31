@@ -19,7 +19,8 @@ impl Choice {
     }
 }
 
-/// Draw the rows. While `armed` is false nothing can be chosen, and it shows.
+/// Draw the rows, with as many more between them as there is room for. While `armed` is false nothing can be
+/// chosen, and it shows.
 pub fn rows(choices: &[Choice], selected: usize, armed: bool, width: usize) -> Vec<Line> {
     let row = |(index, choice): (usize, &Choice)| {
         let is_marked = armed && index == selected;
@@ -28,23 +29,40 @@ pub fn rows(choices: &[Choice], selected: usize, armed: bool, width: usize) -> V
             (true, false) => TEXT,
             (false, _) => SOFT,
         };
-        // Inside the band, a little away from its end.
-        let (hint, key) = match (armed, is_marked) {
-            (false, _) => (String::new(), SOFT),
-            (true, true) if matches!(choice.key, "" | "enter") => ("enter  ".to_owned(), ACCENT.bold()),
-            (true, true) => (format!("enter / {}  ", choice.key), ACCENT.bold()),
-            (true, false) if choice.key.is_empty() => (String::new(), SOFT),
-            (true, false) => (format!("{}  ", choice.key), ACCENT.bold()),
-        };
-        let mut line = Line::new(&text::shorten(&choice.label, width.saturating_sub(hint.len() + 1)), style);
-        if !hint.is_empty() {
-            line.push(&" ".repeat(width.saturating_sub(line.width() + hint.len())), TEXT);
-            line.push(&hint, key);
-        }
-        let line = line.with_sign(signs::number(index, is_marked));
-        if is_marked { line.with_fill(TEXT.on(Paper::Chosen)) } else { line }
+        let mut row = [Line::new(&text::shorten(&choice.label, width), style)];
+        number(&mut row, index, is_marked);
+        let [row] = row;
+        row
     };
     choices.iter().enumerate().map(row).collect()
+}
+
+/// `↑↓ move    enter choose    esc no`: how to answer, as soon as an answer counts. Parts that don't fit
+/// are left out from the front, for the way out matters most.
+pub fn keys(enter: &str, esc: &str, armed: bool, width: usize) -> Line {
+    let mut line = Line::default();
+    if !armed {
+        return line;
+    }
+    let parts = [("↑↓", "move"), ("enter", enter), ("esc", esc)];
+    let wide = |(key, does): &(&str, &str)| text::width(key) + 1 + text::width(does) + 4;
+    let first = (0..parts.len()).find(|at| parts[*at..].iter().map(wide).sum::<usize>() <= width + 4);
+    for (key, does) in &parts[first.unwrap_or(parts.len())..] {
+        line.push(if line.is_empty() { "" } else { "    " }, TEXT);
+        line.push(key, ACCENT.bold());
+        line.push(&format!(" {does}"), SOFT);
+    }
+    line
+}
+
+/// From this height on a card has a row with its keys.
+pub const FOR_KEYS: usize = 14;
+
+/// That row at the foot of a card of `height` rows, when there is room for it.
+pub fn end(out: &mut Vec<Line>, keys: Line, height: usize) {
+    if height >= FOR_KEYS && out.len() + 2 <= height {
+        out.extend([Line::default(), keys]);
+    }
 }
 
 /// Give the rows of a choice its number at the left edge, and a band while Enter takes it.
@@ -55,12 +73,4 @@ pub fn number(rows: &mut [Line], at: usize, is_chosen: bool) {
             line.fill = TEXT.on(Paper::Chosen);
         }
     }
-}
-
-/// The key stands at the end of the row that it takes.
-pub fn with_enter(mut line: Line, width: usize) -> Line {
-    let hint = "enter  ";
-    line.push(&" ".repeat(width.saturating_sub(line.width() + hint.len())), TEXT);
-    line.push(hint, ACCENT.bold());
-    line
 }

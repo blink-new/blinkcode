@@ -7,10 +7,12 @@
 
 mod support;
 
-use blinkcode_testkit::look::Marks as _;
 use std::{process::Command, thread, time::Duration};
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal, look::is_idle};
+use blinkcode_testkit::{
+    Answers, Key, Reply, Terminal,
+    look::{is_idle, takes_keys},
+};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -147,7 +149,7 @@ fn nothing_answers<F: Future<Output = (bool, bool)> + 'static>(press: fn(Asks, &
 async fn keys_that_come_in_time_still_answer() {
     for (asks, key) in [(Asks::Edit, "\r"), (Asks::Outside, "y"), (Asks::Plan, "1")] {
         let (stage, terminal) = asks.open().await;
-        let is_marked = |screen: &str| screen.lines().any(|row| row.marks("") && row.contains("enter"));
+        let is_marked = |screen: &str| takes_keys(screen);
         terminal.wait_until("the question to take an answer", is_marked).unwrap();
         terminal.send(key.as_bytes()).unwrap();
         terminal.wait_for("Went on.").unwrap();
@@ -176,8 +178,7 @@ fn a_question_can_be_answered_in_every_terminal() {
                 terminal.wait_for(Asks::Edit.words()).unwrap();
                 // While the terminal is being asked, so that it is asked again in the new size.
                 terminal.resize(30, 90).unwrap();
-                let is_marked =
-                    |screen: &str| screen.lines().any(|row| row.marks("") && row.contains("enter"));
+                let is_marked = |screen: &str| takes_keys(screen);
                 terminal.wait_until(&format!("the terminal that {name} to be ready"), is_marked).unwrap();
                 terminal.press(Key::Enter).unwrap();
                 terminal.wait_for("Went on.").unwrap();

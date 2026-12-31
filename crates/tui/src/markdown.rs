@@ -761,7 +761,7 @@ impl Renderer<'_> {
                 }
                 if index == 0 {
                     let (from, to) = (line.skip, line.text.len());
-                    line.restyle(from, to, |style| style.bold());
+                    line.restyle(from, to, |style| if style == TEXT { SOFT } else { style });
                 }
                 self.out.push(line);
             }

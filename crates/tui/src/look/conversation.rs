@@ -1,7 +1,7 @@
 //! The conversation on the screen: its rows with the signs beside them, what is marked, and the moments.
 
 use super::{
-    frame::{Place, put_below, put_row, put_sign},
+    frame::{Place, put_row, put_sign},
     rows::counted,
     signs,
 };
@@ -22,8 +22,6 @@ pub struct Reader<'a> {
     /// The block that is marked, and the word that is searched for.
     pub marked: Option<usize>,
     pub wanted: &'a str,
-    /// The first item of the turn that goes on.
-    pub works_from: Option<usize>,
     /// Text marked with the mouse, both ends included.
     pub selected: Option<(Point, Point)>,
 }
@@ -33,16 +31,6 @@ pub fn draw(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], vi
     let mut has_mark = false;
     for (at, row) in rows.iter().enumerate() {
         put_row(screen, place, top + at, row.line);
-        if let Some(sign) = row.sign {
-            // What was said in this turn looks finished when the turn is.
-            let goes_on = view.works_from.is_some_and(|item| row.item >= item);
-            let sign = if goes_on && sign == signs::ANSWER { signs::ANSWERING } else { sign };
-            put_sign(screen, place, top + at, sign);
-            if rows.get(at + 1).is_none_or(|next| next.sign.is_none() && next.line.fill.paper == Paper::None)
-            {
-                put_below(screen, place, top + at + 1, sign);
-            }
-        }
         let start = place.left;
         if view.marked == Some(row.item) && row.line.width() > 0 {
             // Of a block that begins above the window, the first row that can be seen.

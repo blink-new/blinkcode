@@ -433,13 +433,9 @@ impl Current {
         inbox.hold(waiting.hold(config, held, start, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
         if let Some(held_by) = started.held_by.take() {
-            let unheld = inbox.clone();
-            tokio::task::spawn_blocking(move || {
-                // Whatever the mode is now: another one is one key away.
-                if held_by() != Held::Sandbox {
-                    unheld.without_sandbox();
-                }
-            });
+            let inbox = inbox.clone();
+            // Whatever the mode is now: another one is one key away.
+            tokio::task::spawn_blocking(move || inbox.sandbox(held_by() == Held::Sandbox));
         }
         let (tell, told) = watch::channel(started.facts.clone());
         let folder = started.facts.folder().to_owned();

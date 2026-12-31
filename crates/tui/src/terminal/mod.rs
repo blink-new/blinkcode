@@ -578,8 +578,8 @@ impl Window<'_> {
                     app.set_pull_request(pull);
                     self.is_dirty = true;
                 }
-                Message::WithoutSandbox => {
-                    app.without_sandbox();
+                Message::Sandbox(holds) => {
+                    app.set_sandbox(holds);
                     self.is_dirty = true;
                 }
                 Message::Preview { request_id, path, change } => {

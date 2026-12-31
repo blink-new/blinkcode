@@ -21,6 +21,13 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 - Skills can be completed in the middle of a prompt: `run the tests, then /com` and Tab.
 - The line under the prompt names the pull request of your branch and how its checks stand, when `gh` is installed.
 
+- A question about a call has a third answer: no, and what to do instead, in your own words.
+- When a turn is over, each change is one row. `/diff turn` shows them again.
+
+### Changed
+
+- A new look: the B of Blink with an eye that narrows while it works, one left edge for everything, and a field to write in. What was proved is a green row, and the top of the window says what changed, with `/undo` beside it. It works in dark and light terminals, with 16 colors and with none.
+
 ### Fixed
 
 - With `--plain`, pasted lines are one prompt. Before, each line was one, and a line with `/exit` or `yes` in it had an effect.

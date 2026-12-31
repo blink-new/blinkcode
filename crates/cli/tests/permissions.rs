@@ -642,10 +642,7 @@ fn say(terminal: &Terminal, text: &str) {
 
 /// A question takes no key before the person had a moment to see it.
 fn wait_for_a_question(terminal: &Terminal) {
-    let is_ready = |line: &str| {
-        has_choice(line, "1 Yes") && [" y", " enter"].iter().any(|key| line.trim_end().ends_with(key))
-    };
-    terminal.wait_until("a question that takes a key", |screen| screen.lines().any(is_ready)).unwrap();
+    terminal.wait_until("a question that takes a key", |screen| is_chosen(screen, "1 Yes")).unwrap();
 }
 
 /// F-0445: the reason of the model and the exact command are on the screen before anything runs.
