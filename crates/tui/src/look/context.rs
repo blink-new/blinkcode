@@ -246,7 +246,7 @@ impl Page<'_> {
 fn as_in_the_conversation(name: &str) -> String {
     let (tool, about) = name.split_once(' ').unwrap_or((name, ""));
     let call = ToolCall { id: String::new(), name: tool.to_owned(), arguments: "{}".to_owned() };
-    let (verb, object) = transcript::describe(&call, "");
+    let (verb, object) = transcript::describe(&call, "", "");
     match (&*verb, tool.starts_with("mcp__")) {
         // A command the person ran themselves has no tool before it.
         ("Use", false) => format!("Run {name}"),
