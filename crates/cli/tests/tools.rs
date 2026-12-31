@@ -45,6 +45,8 @@ async fn a_long_file_is_read_page_by_page() {
         let mut command = tokio::process::Command::new("bash");
         command.args(["-c", "ulimit -v 700000 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_blinkcode")]);
         command.args(GO).current_dir(stage.project.path()).env_clear();
+        // Else the system sets 64 MB of the room aside for each thread, used or not.
+        command.env("MALLOC_ARENA_MAX", "2");
         for (name, value) in program.as_std().get_envs() {
             command.env(name, value.unwrap());
         }
