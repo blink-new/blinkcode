@@ -8,6 +8,9 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+use crate::attach::is_picture;
+
 /// A large picture takes the other program a moment.
 const SLOWEST: Duration = Duration::from_secs(10);
 
@@ -122,27 +125,40 @@ pub enum Taken {
     Nothing(String),
 }
 
-/// Runs off the drawing thread. A picture goes first: a program that copies one often adds a
-/// text beside it, such as its address.
+/// Runs off the drawing thread.
 pub fn take() -> Taken {
     let variable = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let (picture, text) = sources(&variable, std::env::consts::OS);
-    for (program, arguments) in picture {
-        if let Some(bytes) = answer(program, arguments).and_then(|bytes| decoded(program, bytes)) {
-            return Taken::Picture(bytes);
-        }
-    }
-    for (program, arguments) in text {
-        let text = answer(program, arguments).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
-            return Taken::Text(text.trim_end_matches(['\r', '\n']).to_owned());
-        }
-    }
-    Taken::Nothing(if variable("SSH_CONNECTION") {
-        "The clipboard is on your own computer, out of reach from here. Drag the file in, or name it with @"
-            .into()
-    } else {
-        "There is nothing in the clipboard that can be put in here".into()
+    choose(&sources(&variable, std::env::consts::OS), answer).unwrap_or_else(|| {
+        Taken::Nothing(if variable("SSH_CONNECTION") {
+            "The clipboard is on your own computer, out of reach from here. Drag the file in, or name it with @"
+                .into()
+        } else {
+            "There is nothing in the clipboard that can be put in here".into()
+        })
+    })
+}
+
+/// `BM25` begins like a picture and is none, and not every program writes UTF-8.
+fn is_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0) && (std::str::from_utf8(bytes).is_ok() || !is_picture(bytes))
+}
+
+/// Text always wins over a picture. What comes back counts and not what was asked for: a clipboard that
+/// `xclip` holds answers every question with what is in it, also the one for a picture with a text.
+fn choose(
+    (picture, text): &(Vec<Program>, Vec<Program>),
+    ask: impl Fn(&str, &[&str]) -> Option<Vec<u8>>,
+) -> Option<Taken> {
+    let text = text.iter().find_map(|(program, arguments)| {
+        let bytes = ask(program, arguments).filter(|bytes| is_text(bytes))?;
+        let text = String::from_utf8_lossy(&bytes);
+        (!text.trim().is_empty()).then(|| Taken::Text(text.trim_end_matches(['\r', '\n']).to_owned()))
+    });
+    text.or_else(|| {
+        picture.iter().find_map(|(program, arguments)| {
+            let bytes = decoded(program, ask(program, arguments)?)?;
+            is_picture(&bytes).then_some(Taken::Picture(bytes))
+        })
     })
 }
 
@@ -286,6 +302,29 @@ mod tests {
             assert_eq!(decoded("osascript", nothing.into()), None);
         }
         assert_eq!(decoded("powershell.exe", b"\r\n".to_vec()), None);
+    }
+
+    /// TUI-202: text is put in as text, whoever holds it and whatever else is there.
+    #[test]
+    fn text_wins_over_a_picture_and_is_never_taken_for_one() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0".as_slice();
+        let linux = sources(&|name| name == "DISPLAY", "linux");
+        let take = |of_picture: Option<&[u8]>, of_text: Option<&[u8]>| {
+            choose(&linux, |_, arguments| {
+                let asks_for_picture = arguments.contains(&"image/png");
+                if asks_for_picture { of_picture } else { of_text }.map(<[u8]>::to_vec)
+            })
+        };
+        let text = |text: &str| Some(Taken::Text(text.into()));
+        let picture = || Some(Taken::Picture(png.to_vec()));
+        // `xclip` with a text in it, and with a picture in it.
+        assert_eq!(take(Some(b"one\ntwo\n"), Some(b"one\ntwo\n")), text("one\ntwo"));
+        assert_eq!(take(Some(png), Some(png)), picture());
+        assert_eq!(take(Some(b"BM25 ranks"), Some(b"BM25 ranks")), text("BM25 ranks"));
+        // Cells of a table are both. A picture alone comes without a text, or with an empty one.
+        assert_eq!(take(Some(png), Some(b"1\t2")), text("1\t2"));
+        assert_eq!((take(Some(png), None), take(Some(png), Some(b" \n"))), (picture(), picture()));
+        assert_eq!((take(None, None), take(Some(b"?"), None)), (None, None));
     }
 
     fn first(set: &[&str], system: &str) -> Way {

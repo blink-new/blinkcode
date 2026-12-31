@@ -219,6 +219,8 @@ pub struct App {
     /// Column and row of the pointer, until a key is pressed.
     pointer: Option<(usize, usize)>,
     confirmed_message: Option<String>,
+    /// A command that was just answered with words and still stands in the prompt.
+    answered: Option<String>,
     custom: Vec<CustomCommand>,
     /// Up was the last key, and there was no earlier prompt yet.
     asked_for_older: bool,
@@ -531,6 +533,7 @@ impl App {
             clicked: None,
             pointer: None,
             confirmed_message: None,
+            answered: None,
             custom: Vec::new(),
             asked_for_older: false,
             panels: 0,
