@@ -22,6 +22,7 @@ mod prompts;
 mod reading;
 mod reading_page;
 mod selecting;
+mod skills_page;
 mod waiting;
 
 pub use keys::{OWN_LEVEL, RESULTS};

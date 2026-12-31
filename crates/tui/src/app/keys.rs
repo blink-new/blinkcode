@@ -878,24 +878,6 @@ impl App {
         self.open_words("Help", &help);
     }
 
-    fn show_skills(&mut self) {
-        // One row for each, because people have hundreds. The text column of 80 columns has 66.
-        let width = if self.places.width > 0 { self.places.width } else { 66 };
-        let names = self.custom.iter().map(|custom| text::width(&custom.name) + 1).max().unwrap_or(0);
-        let room = width.saturating_sub(names + 3).max(20);
-        let mut page = String::from("| | |\n|---|---|\n");
-        for custom in &self.custom {
-            let what = text::shorten(&custom.description, room);
-            let [name, what] = [&*custom.name, &*what].map(crate::pages::cell);
-            page.push_str(&format!("| /{name} | {what} |\n"));
-        }
-        if self.custom.is_empty() {
-            page =
-                "None yet. A skill is a folder with a SKILL.md in ~/.claude/skills or .claude/skills.".into();
-        }
-        self.open_words("Skills", &page);
-    }
-
     /// The steps of the work stand above the prompt, or go again.
     fn show_steps(&mut self) {
         self.shows_steps = !self.shows_steps;

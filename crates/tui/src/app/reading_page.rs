@@ -214,14 +214,21 @@ impl App {
         true
     }
 
-    /// A paste while somebody writes what to look for: on the page of a call, in the conversation, or in the
-    /// earlier prompts. Says whether it went there.
+    /// A paste while somebody writes what to look for: on the page of a call or of the skills, in the
+    /// conversation, or in the earlier prompts. Says whether it went there.
     pub(super) fn paste_in_search(&mut self, text: &str) -> bool {
         let line = text.trim().lines().next().unwrap_or_default();
         let is_free = self.questions.is_empty() && self.page.is_none();
         if let Some(reading) = self.reading.as_mut().filter(|reading| is_free && reading.is_typing) {
             reading.query.type_text(line);
             self.look_for_query();
+            return true;
+        }
+        if let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty())
+            && let About::Skills(filter) = &mut page.about
+        {
+            filter.type_text(line);
+            page.begin();
             return true;
         }
         let looks_back = |menu: &Menu| matches!(menu.kind, Kind::History | Kind::Turn);

@@ -228,6 +228,7 @@ impl App {
             },
             About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Call(call) => self.call_sheet(call, width),
+            About::Skills(filter) => self.skills_sheet(filter, width),
         }
     }
 
@@ -300,6 +301,7 @@ impl App {
                 usage.has_address = page.is_some();
                 self.effects.extend(page.map(Effect::Open));
             }
+            (About::Skills(_), Did::Choice(at)) => self.take_skill(at),
             (About::Settings(settings), Did::Choice(at)) => {
                 let settings = settings.clone();
                 self.change_setting(at, &settings);
@@ -324,6 +326,7 @@ impl App {
                 | About::Planned { .. }
                 | About::Usage(_)
                 | About::Status(_)
+                | About::Skills(_)
                 | About::Settings(_)
                 | About::Keys
                 | About::Context(_)
@@ -543,7 +546,7 @@ impl App {
     /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
     /// nobody would see where it goes.
     pub(super) fn page_key(&mut self, key: Key) {
-        if self.call_key(key) {
+        if self.call_key(key) || self.skills_key(key) {
             return;
         }
         let Some(page) = &mut self.page else { return };
@@ -651,7 +654,12 @@ impl App {
             let title = Line::new(&text::shorten(&page.title, place.width), TEXT.bold());
             put_row(screen, place, top, &title);
             let aside = text::shorten(&sheet.aside, place.width.saturating_sub(title.width() + GAP.len()));
-            screen.put(place.right.saturating_sub(text::width(&aside)), top, place.right, &aside, SOFT);
+            let end = place.right.saturating_sub(text::width(&aside));
+            screen.put(end, top, place.right, &aside, SOFT);
+            if let About::Skills(filter) = &mut page.about {
+                let from = place.left + title.width() + GAP.len();
+                self.draw_skill_filter(screen, (from, end), top, filter);
+            }
             let foot = bottom.saturating_sub(1);
             match &mut page.about {
                 About::Call(call) if call.find.is_on() => self.draw_find(screen, place, foot, &mut call.find),
