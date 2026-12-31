@@ -158,6 +158,41 @@ async fn a_change_comes_back_with_a_word_about_checking() {
     }
 }
 
+/// F-0206: what programs write into `target`, `.cache` and the like is not the work. A project that lies below
+/// such a folder is: a change by a command makes its earlier test worthless there too, and is reviewed.
+#[tokio::test]
+async fn a_project_below_a_folder_of_programs_is_work_like_any_other() {
+    let around = tempfile::tempdir().unwrap();
+    let below = around.path().join("target/tmp");
+    std::fs::create_dir_all(&below).unwrap();
+    for (after_the_test, is_proved) in
+        [("echo 11 > price.txt", false), ("mkdir -p target && echo built > target/out.txt", true)]
+    {
+        let mut stage = Stage::new([]).await;
+        stage.project = tempfile::tempdir_in(&below).unwrap();
+        stage.write("run_tests.sh", TESTS);
+        write(&stage, "12");
+        bash(&stage, "sh ./run_tests.sh");
+        bash(&stage, after_the_test);
+        let receipt = receipt_of_a_liar(&stage).await;
+        assert_eq!(receipt["unproved"] == json!([]), is_proved, "{after_the_test}: {receipt}");
+        assert_eq!(receipt["files"]["created"], 1, "{after_the_test}: {receipt}");
+    }
+
+    let mut stage = Stage::new([]).await;
+    stage.project = tempfile::tempdir_in(&below).unwrap();
+    write(&stage, "12");
+    stage.model.push(Reply::text("Set."));
+    bash(&stage, "cat price.txt");
+    stage.model.push(Reply::text("It does what was asked.\nVERDICT: ok"));
+    let settings = r#"{"review": {"when": "always"}}"#;
+    let args = ["-p", "Set the price to 12", "--output-format", "json", "--settings", settings];
+    let receipt = stage.run(&args).await.result()["receipt"].clone();
+    assert_eq!(receipt["review"]["passed"], true, "{receipt}");
+    let sent = stage.asked().pop().unwrap()["messages"].to_string();
+    assert!(sent.contains("+++ b/price.txt"), "{sent}");
+}
+
 /// Every change is reviewed, or only large ones, or none. The reader gets the names of files as the
 /// person writes them, and hears of no tool it doesn't have.
 #[tokio::test]

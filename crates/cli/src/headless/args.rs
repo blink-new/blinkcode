@@ -190,7 +190,8 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub agents: Option<String>,
 
-    /// Let what this folder brings count for this run: its hooks, servers, rules and settings
+    /// Let what this folder brings count for this run: its hooks, servers, rules and settings. In the
+    /// build of a pull request that is what the base branch brings, never what its author changed
     #[arg(long)]
     pub trust: bool,
 
