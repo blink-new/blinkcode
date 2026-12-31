@@ -207,3 +207,109 @@ async fn one_chooses_how_much_one_sees() {
     let screen = terminal.wait_for("Worked   29 calls").unwrap();
     assert!(!screen.contains("file28"), "{screen}");
 }
+
+/// One black point, as any program would save it.
+const POINT: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc`\0\0\0\x02\0\x01H\xaf\xa4q\0\0\0\0IEND\xaeB`\x82";
+
+/// F-0595: two prompts are put aside, one with a picture and a long paste. After a restart they come back,
+/// the last one first, with the cursor where it was. What was taken back isn't kept any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_put_aside_is_there_after_a_restart() {
+    let stage = Stage::new([Reply::text("Seen.")]).await;
+    let picture = stage.project.path().join("point.png");
+    std::fs::write(&picture, POINT).unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Asks first").unwrap();
+    terminal.type_text("the first one").unwrap();
+    terminal.wait_for("› the first one").unwrap();
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("Put aside").unwrap();
+
+    terminal.type_text("look at ").unwrap();
+    terminal.paste(&picture.display().to_string()).unwrap();
+    terminal.wait_for("[image point.png]").unwrap();
+    let long: String = (1..=20).map(|line| format!("pasted line {line}\n")).collect();
+    terminal.paste(&long).unwrap();
+    terminal.wait_for("[pasted 20 lines]").unwrap();
+    terminal.type_text(" end").unwrap();
+    terminal.wait_for(" end").unwrap();
+    for _ in 0..4 {
+        terminal.press(Key::Left).unwrap();
+    }
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_until("it to go", |screen| !screen.contains("[image")).unwrap();
+    drop(terminal);
+
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("A prompt is put aside from before").unwrap();
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("[image point.png]").unwrap();
+    terminal.type_text(" the").unwrap();
+    terminal.wait_for("the end").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Seen.").unwrap();
+    let request = stage.asked().last().unwrap().to_string();
+    assert!(request.contains("data:image/png;base64,iVBOR"), "{request}");
+    assert!(request.contains("pasted line 20") && request.contains("the end"), "{request}");
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("› the first one").unwrap();
+    drop(terminal);
+
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Asks first").unwrap();
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("Nothing was put aside").unwrap();
+}
+
+/// F-0590, F-0591: Tab completes what comes after a command, and a skill in the middle of a sentence. A
+/// path in it opens no list, and Enter sends the sentence as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
+    let stage = Stage::new([Reply::text("One."), Reply::text("Two.")]).await;
+    let skill = |name: &str, what: &str| {
+        let file = format!(".claude/skills/{name}/SKILL.md");
+        let path = stage.home.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("---\nname: {name}\ndescription: {what}\n---\nDo it.")).unwrap();
+    };
+    skill("commit", "Writes a commit.");
+    skill("deploy", "Brings it out.");
+    let servers = json!({"mcpServers": {"tickets": {"command": "/no/such/program"}}});
+    std::fs::write(stage.home.path().join(".claude.json"), servers.to_string()).unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Asks first").unwrap();
+    // The list has them as soon as they were read.
+    terminal.type_text("/dep").unwrap();
+    terminal.wait_for("Brings it out.").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+
+    terminal.type_text("/effort h").unwrap();
+    terminal.wait_for("For hard problems").unwrap();
+    terminal.press(Key::Tab).unwrap();
+    terminal.wait_for("› /effort high").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+    terminal.type_text("/mcp tick").unwrap();
+    terminal.wait_for("› tickets").unwrap();
+    terminal.press(Key::Tab).unwrap();
+    terminal.wait_for("› /mcp tickets").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", |screen| screen.contains("Ask for anything")).unwrap();
+
+    terminal.type_text("run the tests, then /com").unwrap();
+    terminal.wait_for("Writes a commit.").unwrap();
+    terminal.press(Key::Tab).unwrap();
+    terminal.wait_for("› run the tests, then /commit").unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.contains("Writes a commit.")).unwrap();
+    terminal.type_text("and look at /tmp/zzz").unwrap();
+    let screen = terminal.wait_for("/tmp/zzz").unwrap();
+    assert!(!screen.contains("fits") && !screen.contains("Brings it out."), "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "One.", "run the tests, then /commit and look at /tmp/zzz");
+    // Enter sends what stands there, although a skill would fit.
+    terminal.type_text("what does /dep").unwrap();
+    terminal.wait_for("Brings it out.").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Two.", "what does /dep");
+}

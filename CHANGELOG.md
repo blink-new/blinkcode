@@ -17,6 +17,8 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 - The key files of Claude Code and OpenCode work as `keys.json`, copied or as a link.
 - `/view` and Alt+O: see every call as a row, the whole output of each, or only the prompts and what came of them.
 - Alt+S shows the steps of the work above the prompt, and Alt+X, pressed twice, stops all agents.
+- A prompt that you put aside with Ctrl+S is still there after a restart, with its pictures.
+- Skills can be completed in the middle of a prompt: `run the tests, then /com` and Tab.
 
 ### Fixed
 
