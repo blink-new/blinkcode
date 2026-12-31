@@ -189,9 +189,10 @@ fn other(found: &Elsewhere) -> OtherServer {
     }
 }
 
-/// What the first start says when others have servers.
+/// What the first start says when others have servers of the person's own.
 fn in_one_line(found: &[Elsewhere]) -> Option<String> {
-    let ready: Vec<&Elsewhere> = found.iter().filter(|found| found.server.problem.is_none()).collect();
+    let is_own = |found: &&Elsewhere| found.server.problem.is_none() && found.server.scope == Scope::User;
+    let ready: Vec<&Elsewhere> = found.iter().filter(is_own).collect();
     let mut tools: Vec<&str> = Vec::new();
     for tool in ready.iter().flat_map(|found| &found.tools) {
         if !tools.contains(tool) {
