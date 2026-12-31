@@ -6,7 +6,7 @@ use std::{
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, ZeroRetention, short_names};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{Choice, Host, Since, Trusted};
 use ignore::WalkBuilder;
@@ -15,7 +15,7 @@ use super::{changes, look, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
     models, presence,
-    session::{BLINK, offered::offered},
+    session::{BLINK, offered::offered, own_models},
 };
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -142,8 +142,14 @@ impl Host for Folder {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
         let known = Catalog::new(&Endpoint::blink().id, cache).list();
         let known: Vec<ModelInfo> = known.iter().map(|model| (**model).clone()).collect();
-        let known = of_blink(known.into_iter().filter(|model| model.tools != Some(false)).collect());
         let config = look::load(&self.path).ok();
+        let may_be_shown = |model: &ModelInfo| {
+            model.tools != Some(false)
+                && config.as_ref().is_none_or(|config| own_models::may_be_shown(config, model))
+        };
+        let asks =
+            config.as_ref().is_some_and(|config| own_models::zero_retention(config) != ZeroRetention::Off);
+        let known = of_blink(known.into_iter().filter(may_be_shown).collect(), asks);
         let wanted = config.as_ref().map_or(&[][..], |config| &config.settings().model_picker);
         show(chosen(wanted, known.clone()), true);
         let asked = || {
@@ -158,10 +164,13 @@ impl Host for Folder {
         let mut list = Vec::new();
         for one in all {
             if one.provider == BLINK {
-                list.extend(of_blink(one.models.into_iter().map(|(_, model)| model).collect()));
+                list.extend(of_blink(
+                    one.models.into_iter().map(|(_, model)| model).collect(),
+                    one.asks_behind,
+                ));
             } else {
-                let is_local = one.is_local;
-                list.extend(one.models.into_iter().map(|(name, model)| choice(name, &model, is_local)));
+                let place = (one.is_local, one.asks_behind);
+                list.extend(one.models.into_iter().map(|(name, model)| choice(name, &model, place)));
             }
         }
         show(chosen(wanted, list), false);
@@ -179,13 +188,14 @@ fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
 }
 
 /// The short names first, then the newest, which is what people look for.
-fn of_blink(mut models: Vec<ModelInfo>) -> Vec<Choice> {
+fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool) -> Vec<Choice> {
+    let place = (false, asks_behind);
     models.sort_by_key(|model| std::cmp::Reverse(model.released));
     let short = short_names().filter_map(|(short, full)| {
-        let known = choice(String::new(), models.iter().find(|m| m.id == full)?, false);
+        let known = choice(String::new(), models.iter().find(|m| m.id == full)?, place);
         Some(Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known })
     });
-    let all = models.iter().map(|model| choice(model.id.clone(), model, false));
+    let all = models.iter().map(|model| choice(model.id.clone(), model, place));
     short.chain(all).collect()
 }
 
@@ -213,13 +223,17 @@ fn ago(ms: u64) -> String {
 }
 
 /// `1M context   $0.25 in, $1.00 out`
-fn choice(value: String, model: &ModelInfo, is_local: bool) -> Choice {
+fn choice(value: String, model: &ModelInfo, (is_local, asks_behind): (bool, bool)) -> Choice {
     let mut detail = Vec::new();
     detail.extend(models::window(model).map(|window| format!("{window} context")));
     detail.extend(models::price_or_place(model, is_local));
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
+    // The end is cut off where there is no room, so what isn't covered comes first.
+    detail.extend(asks_behind.then(|| {
+        "the gateway itself isn't covered; asks the providers behind it to keep nothing".to_owned()
+    }));
     Choice { value, label: None, detail: detail.join("   "), is_blind: model.images == Some(false) }
 }
 

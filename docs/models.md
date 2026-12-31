@@ -82,13 +82,13 @@ The first of these decides:
 
 ## Only providers that keep nothing
 
-With `"zeroRetention": true` no request to a model goes to somebody who keeps anything of it. A company sets `policy.zeroDataRetentionOnly` in `managed.json` for the same, and nobody can switch that off.
+`"zeroRetention": true` sends requests to models only where nothing of them is kept, as far as that can be asked for. Everything else is refused before anything is sent, and `/model` leaves it out.
 
+- **Blink and OpenRouter:** each request asks the providers behind the gateway to keep nothing (`provider.zdr`); the gateway itself isn't covered. A model without such a provider is refused.
 - **A model on this computer** needs nothing. Ollama's `cloud` models run elsewhere and don't count as such. Whether another server on this computer hands requests on, the program can't see.
-- **A provider elsewhere** is refused before anything is sent, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings. Under a company's rule only the company can say so, in its own file.
-- **Blink** is refused too, whatever the provider of the model promises, and `keepsNothing` has no effect for it: a request passes through Blink's gateway, which doesn't promise to keep nothing. The same goes for every other gateway until you say `keepsNothing` for the gateway itself. OpenRouter is then also asked with each request to hand it only to providers that keep nothing (`provider.zdr`).
+- **Every other provider** can't be asked. It is refused, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings.
 
-`/model` leaves out what would be refused.
+**A company's rule is stricter.** With `policy.zeroDataRetentionOnly` in `managed.json` only two things count: a model on this computer, and a provider for which the company's own file sets `keepsNothing`. That goes for Blink and OpenRouter too, because asking the providers behind a gateway says nothing of the gateway itself. A company that has settled this writes the line, `{"providers": {"blink": {"keepsNothing": true}}}`, and each request still asks. Nobody can switch the rule off, and Blink at another address (`BLINK_APIS_URL`) isn't covered by that line.
 
 This is about models. What a tool sends, such as a web search or an MCP server, goes where that tool sends it. Under a company's rule there is no web search, because the services behind it may keep what is searched for.
 

@@ -18,7 +18,7 @@ mod live;
 mod notes;
 pub mod offered;
 mod outputs;
-mod own_models;
+pub mod own_models;
 mod own_providers;
 mod parts;
 mod plan_model;

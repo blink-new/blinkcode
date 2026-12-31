@@ -1,5 +1,6 @@
 //! The places a person gets models from besides Blink, as their settings describe them.
 
+use blinkcode_account::Hosts;
 use blinkcode_config::{Config, Level, Protocol, Provider};
 use blinkcode_models::{Dialect, Endpoint, Format, Key, ReasoningStyle};
 
@@ -21,17 +22,33 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     };
     if let Some(own) = own {
         adjust(&mut endpoint, own);
-        endpoint.keeps_nothing = own.keeps_nothing == Some(true) && may_say_so(config, name);
+        endpoint.keeps_nothing = keeps_nothing(config, name);
     }
     Some(endpoint)
 }
 
-/// Where the company allows only providers that keep nothing, it alone says of which one that is true.
-fn may_say_so(config: &Config, name: &str) -> bool {
-    !config.policy().zero_data_retention_only()
+/// Blink's gateway at the address it has here.
+pub fn blink(config: &Config, hosts: &Hosts) -> Endpoint {
+    let mut endpoint = Endpoint::blink();
+    let usual =
+        std::mem::replace(&mut endpoint.base_url, hosts.ai("").to_string().trim_end_matches('/').to_owned());
+    // Whoever answers at another address may read over the wish to keep nothing, and what is said of
+    // Blink isn't said of them.
+    let is_blink = endpoint.base_url == usual || endpoint.stays_here();
+    endpoint.dialect.zero_retention &= is_blink;
+    endpoint.keeps_nothing = is_blink && keeps_nothing(config, BLINK);
+    endpoint
+}
+
+/// Whether somebody who may say so says that this provider keeps nothing. Where the company allows no
+/// others, that is the company alone.
+fn keeps_nothing(config: &Config, name: &str) -> bool {
+    let said = config.settings().providers.get(name).and_then(|own| own.keeps_nothing);
+    let may_say_so = !config.policy().zero_data_retention_only()
         || config
             .origin_at(&["providers", name, "keepsNothing"])
-            .is_some_and(|origin| origin.level == Level::Company)
+            .is_some_and(|origin| origin.level == Level::Company);
+    said == Some(true) && may_say_so
 }
 
 fn adjust(endpoint: &mut Endpoint, own: &Provider) {
@@ -96,9 +113,6 @@ pub fn problems(config: &Config) -> Vec<String> {
     let mut found = Vec::new();
     for (name, own) in &config.settings().providers {
         found.extend(complaint(config, name));
-        if name == BLINK && own.keeps_nothing == Some(true) {
-            found.push("`keepsNothing` has no effect for Blink, which doesn't promise that.".to_owned());
-        }
         if own.api_key_helper.is_some() {
             found.push(format!("This version doesn't use `apiKeyHelper` of the provider `{name}` yet."));
         }

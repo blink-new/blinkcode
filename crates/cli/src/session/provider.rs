@@ -76,8 +76,7 @@ pub async fn connect(
         notes.add(chosen.explain());
     }
     config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
-    let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
-    endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
+    let mut endpoint = own_providers::blink(config, &hosts).with_key(chosen.key.clone());
     endpoint.account = chosen.workspace_id;
     let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));

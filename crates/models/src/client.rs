@@ -103,6 +103,47 @@ pub enum ZeroRetention {
     Required,
 }
 
+/// What a person may be told about a gateway while `zeroRetention` is on, and no more than that.
+pub const ASKS_BEHIND: &str =
+    "asks the providers behind the gateway to keep nothing; the gateway itself isn't covered";
+
+impl ZeroRetention {
+    /// Why nothing may be sent to this model, by the name the person gave it and the one it has there.
+    /// `behind` is whether a provider behind the gateway keeps nothing.
+    pub fn problem(
+        self,
+        endpoint: &Endpoint,
+        (model, there): (&str, &str),
+        behind: Option<bool>,
+    ) -> Option<String> {
+        let (reason, whose) = match self {
+            Self::Off => return None,
+            Self::Wanted => ("`zeroRetention` is on", "you set `keepsNothing`"),
+            Self::Required => {
+                ("your company allows only providers that keep nothing", "your company sets `keepsNothing`")
+            }
+        };
+        let is_gateway = endpoint.dialect.zero_retention;
+        if is_gateway && behind == Some(false) {
+            return Some(format!(
+                "No provider of {model} keeps nothing, and {reason}. /model shows what can be used."
+            ));
+        }
+        // A person may be content with a gateway that asks the providers behind it. For a company's rule
+        // that isn't enough, because it says nothing of the gateway itself, wherever its address leads.
+        let is_enough = endpoint.keeps_nothing
+            || (is_gateway && self == Self::Wanted)
+            || (!is_gateway && endpoint.stays_here() && !is_passed_on(there));
+        (!is_enough).then(|| {
+            format!(
+                "{} doesn't promise to keep nothing of a request, and {reason}. Use a model on this \
+                 computer, such as `--model ollama:NAME`, or a provider for which {whose}.",
+                endpoint.title()
+            )
+        })
+    }
+}
+
 /// Talks to the models of one [`Endpoint`]. Cheap to clone; clones share connections, the
 /// model list, and what was learned about the server.
 ///
@@ -752,33 +793,17 @@ impl Client {
         }
     }
 
-    /// Each request tells a gateway to hand it only to providers that keep nothing.
-    pub(crate) fn wants_zero_retention(&self) -> bool {
+    /// Each request asks for providers behind the gateway that keep nothing, see [`ASKS_BEHIND`].
+    pub fn wants_zero_retention(&self) -> bool {
         self.0.options.zero_retention != ZeroRetention::Off && self.0.endpoint.dialect.zero_retention
     }
 
     /// Why nothing may be sent for this model while only providers count that keep nothing.
     pub fn retention_problem(&self, model: &str) -> Option<String> {
-        let endpoint = &self.0.endpoint;
-        let (reason, whose) = match self.0.options.zero_retention {
-            ZeroRetention::Off => return None,
-            ZeroRetention::Wanted => ("`zeroRetention` is on", "you set `keepsNothing`"),
-            ZeroRetention::Required => {
-                ("your company allows only providers that keep nothing", "your company sets `keepsNothing`")
-            }
-        };
-        // What counts is the model that gets the request, whatever the person calls it. A gateway hands
-        // it on, wherever its address leads, and that it asks others to keep nothing says nothing of itself.
-        let is_here = endpoint.stays_here()
-            && !endpoint.dialect.zero_retention
-            && !is_passed_on(self.name_there(model));
-        (!is_here && !endpoint.keeps_nothing).then(|| {
-            format!(
-                "{} doesn't promise to keep nothing of a request, and {reason}. Use a model on this \
-                 computer, such as `--model ollama:NAME`, or a provider for which {whose}.",
-                endpoint.title()
-            )
-        })
+        // What counts is the model that gets the request, whatever the person calls it.
+        let there = self.name_there(model);
+        let behind = self.model(there).keeps_nothing;
+        self.0.options.zero_retention.problem(&self.0.endpoint, (model, there), behind)
     }
 
     /// Something in the request this server doesn't take, and that we can do without. Returns

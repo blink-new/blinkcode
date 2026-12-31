@@ -26,7 +26,7 @@ settings! {
         effort "effort": Option<Effort> = Replace, Trusted;
         /// The most a model may think, whoever asks for more.
         max_effort "maxEffort": Option<Effort> = Replace, Person;
-        /// Send requests to models only where nothing of them is kept. A model on this computer needs nothing. A provider counts only with `keepsNothing`, and Blink never does.
+        /// Send requests to models only where nothing of them is kept, as far as that can be asked for. Blink and OpenRouter count: each request asks the providers behind the gateway to keep nothing; the gateway itself isn't covered. A model on this computer needs nothing, and every other provider counts only with `keepsNothing`.
         zero_retention "zeroRetention": bool = TrueWins, Anyone;
         /// Settings for one model, by its name.
         models "models": BTreeMap<String, ModelSettings> = Join, Trusted;
@@ -176,7 +176,7 @@ settings! {
         models "models": IndexMap<String, ProviderModel> = Join, Person;
         /// Milliseconds to wait for the first sign of an answer. A slow computer needs more.
         start_timeout_ms "startTimeoutMs": Option<u64> = Replace, Person;
-        /// This provider keeps nothing of your requests, because your contract with it says so. For `zeroRetention`. It has no effect for Blink.
+        /// This provider keeps nothing of your requests, because your contract with it says so. For `zeroRetention`.
         keeps_nothing "keepsNothing": Option<bool> = Replace, Person;
         /// How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1.
         parallel "parallel": Option<u64> = Replace, Person;

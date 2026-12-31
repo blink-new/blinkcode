@@ -35,7 +35,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0375 | Use models on Amazon Bedrock with your AWS sign-in | A signed request reaches a scripted address, and an expired sign-in is renewed by your command | common | CC-241 CC-347 CC-348 CC-777 CC-988 CC-989 CC-990 CC-992 CC-993 CC-994 CC-995 CC-1020 CC-1026 CC-1062 CC-1084 CC-1262 CC-1264 CC-1265 CC-1269 CC-1270 CC-1295 CC-1297 CC-1299 |
 | F-0376 | Use models on Google Cloud | The address has the project and the region of that model | common | CC-415 CC-778 CC-984 CC-1014 CC-1015 CC-1016 CC-1021 CC-1022 CC-1180 CC-1263 CC-1272 CC-1296 CC-1301 |
 | F-0377 | Use models on Microsoft's cloud | The request goes to your resource, with a key or your sign-in | common | CC-779 CC-1009 CC-1010 CC-1011 CC-1012 CC-1268 CC-1298 |
-| F-0378 | Use only providers that keep nothing of what you send | With the setting on, only a model on this computer or a provider somebody vouches for is asked, and everything else, Blink included, is refused before anything is sent | common | ours |
+| F-0378 | Use only providers that keep nothing of what you send | With the setting on, Blink and OpenRouter ask the providers behind them with every request, and a model that no such provider offers is refused before anything is sent. Under a company's rule only its own word counts | common | ours |
 | F-0379 | Give a model another name at a provider | The request has the provider's name, and the screen ours | common | CC-431 CC-774 |
 | F-0380 | Use a subscription you already pay, where its provider allows that | Signing in with a scripted provider that offers it works without a key | common | OC-147 |
 

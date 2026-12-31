@@ -1,7 +1,7 @@
 //! `blinkcode models`: what `--model` takes here, with what fits and what it costs.
 
 use blinkcode_account::NoKey;
-use blinkcode_models::{ModelInfo, Rates};
+use blinkcode_models::{ASKS_BEHIND, ModelInfo, Rates};
 use serde_json::json;
 
 use crate::{account, exit::Exit, headless::args::RunArgs, out, session::offered::offered};
@@ -39,6 +39,9 @@ pub fn run(arguments: &Arguments, usual: &RunArgs) -> Exit {
                 let window = window(model).unwrap_or_else(|| "?".into());
                 let price = price_or_place(model, one.is_local).unwrap_or_else(|| "no price".into());
                 out::line(&format!("{id:<width$}  {window:>5}  {price}"));
+            }
+            for one in all.iter().filter(|one| one.asks_behind && !one.models.is_empty()) {
+                out::note(&format!("`zeroRetention` with {}: {ASKS_BEHIND}.", one.provider));
             }
             for problem in &problems {
                 out::note(problem);

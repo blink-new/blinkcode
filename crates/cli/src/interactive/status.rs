@@ -2,9 +2,10 @@
 //! waits for the network.
 
 use blinkcode_config::{Behavior, Config, Level, Severity};
+use blinkcode_models::{ASKS_BEHIND, ZeroRetention};
 use serde_json::Value;
 
-use crate::session::spent_in_words;
+use crate::session::{own_models, spent_in_words};
 
 /// Names and values, from the first line of the session and from the settings.
 pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
@@ -37,9 +38,16 @@ pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
         (held, _) => format!("{held} off, see /trust"),
     };
     out.push(("Trust".to_owned(), trust));
-    if config.settings().zero_retention || config.policy().zero_data_retention_only() {
-        out.push(("Your requests".to_owned(), "only to providers that keep nothing of them".to_owned()));
-    }
+    let kept = match own_models::zero_retention(config) {
+        ZeroRetention::Off => None,
+        ZeroRetention::Wanted => {
+            Some(format!("where nothing of them is kept; Blink or OpenRouter {ASKS_BEHIND}"))
+        }
+        ZeroRetention::Required => {
+            Some("only to this computer, or where your company says that nothing is kept".to_owned())
+        }
+    };
+    out.extend(kept.map(|kept| ("Your requests".to_owned(), kept)));
     let network = blinkcode_net::settings_in_words(&blinkcode_net::Settings::from_env());
     out.extend(network.into_iter().map(|(name, said)| (name.to_owned(), said)));
     for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {

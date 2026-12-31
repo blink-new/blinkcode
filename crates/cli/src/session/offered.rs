@@ -22,6 +22,8 @@ pub struct Offered {
     pub models: Vec<(String, ModelInfo)>,
     /// They run on this computer, where nothing has a price.
     pub is_local: bool,
+    /// While `zeroRetention` is on: a gateway that asks the providers behind it.
+    pub asks_behind: bool,
     /// Why the list is empty or may be old.
     pub problem: Option<String>,
 }
@@ -71,6 +73,7 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
                 provider,
                 models: Vec::new(),
                 is_local: false,
+                asks_behind: false,
                 problem: Some(failure.message),
             });
         }
@@ -120,5 +123,6 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         return None;
     }
     let models = known.into_iter().map(|model| (format!("{prefix}{}", model.id), model)).collect();
-    Some(Offered { provider, models, is_local, problem })
+    let asks_behind = client.wants_zero_retention();
+    Some(Offered { provider, models, is_local, asks_behind, problem })
 }

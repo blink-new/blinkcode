@@ -2,8 +2,9 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use blinkcode_account::{Environment, Hosts};
 use blinkcode_config::{Config, Level, ModelSettings, Price};
-use blinkcode_models::{ClientOptions, Own, Prices, Rates, ZeroRetention};
+use blinkcode_models::{ClientOptions, ModelInfo, Own, Prices, Rates, ZeroRetention};
 use blinkcode_protocol::Effort;
 use serde_json::Value;
 
@@ -106,14 +107,26 @@ pub fn options(cli: &RunArgs, config: &Config, provider: &str) -> ClientOptions 
         cache_folder: (!cli.no_session_persistence).then(|| config.paths().data.join("cache")),
         effort: settings.effort,
         max_effort: settings.max_effort,
-        zero_retention: match (config.policy().zero_data_retention_only(), settings.zero_retention) {
-            (true, _) => ZeroRetention::Required,
-            (false, true) => ZeroRetention::Wanted,
-            (false, false) => ZeroRetention::Off,
-        },
+        zero_retention: zero_retention(config),
         own: Arc::new(own),
         ..ClientOptions::default()
     }
+}
+
+pub fn zero_retention(config: &Config) -> ZeroRetention {
+    match (config.policy().zero_data_retention_only(), config.settings().zero_retention) {
+        (true, _) => ZeroRetention::Required,
+        (false, true) => ZeroRetention::Wanted,
+        (false, false) => ZeroRetention::Off,
+    }
+}
+
+/// Whether a model of Blink may be shown before anybody was asked.
+pub fn may_be_shown(config: &Config, model: &ModelInfo) -> bool {
+    Hosts::from_environment(&Environment::of_this_process()).is_ok_and(|hosts| {
+        let endpoint = own_providers::blink(config, &hosts);
+        zero_retention(config).problem(&endpoint, (&model.id, &model.id), model.keeps_nothing).is_none()
+    })
 }
 
 fn own(model: &ModelSettings) -> Own {

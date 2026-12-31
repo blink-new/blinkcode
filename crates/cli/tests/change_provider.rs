@@ -263,6 +263,38 @@ async fn the_list_has_what_the_person_picked() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// F-0378: while `zeroRetention` is on, the list says what a gateway does and what it doesn't, and has no
+/// model that would be refused. Under a company's rule that is every model of the gateway.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_says_that_a_gateway_itself_is_not_covered() {
+    let stage = Stage::new([]).await;
+    let row = |id: &str, kept: &str| json!({"id": id, "context_window": 1_000_000, "zdr": kept, "supported_parameters": ["tools"]});
+    let listed = json!({"data": [row("test/asked", "some"), row("test/keeps", "none")]});
+    stage.model.route("/api/v1/ai/models", Reply::json(listed));
+    settings(&stage, &json!({"zeroRetention": true}));
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model test").unwrap();
+    terminal.wait_for("1M context   the gateway itself isn't covered").unwrap();
+    assert!(!terminal.screen().contains("test/keeps"), "{}", terminal.screen());
+    drop(terminal);
+
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    std::fs::write(company.join("managed.json"), r#"{"policy": {"zeroDataRetentionOnly": true}}"#).unwrap();
+    let here = FakeModel::start([]).await.unwrap();
+    here.route("/v1/models", Reply::json(json!({"data": [{"id": "small", "context_length": 64_000}]})));
+    settings(&stage, &json!({"providers": {"here": {"baseUrl": format!("{}/v1", here.url())}}}));
+    let company = company.display().to_string();
+    let env = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.as_str())];
+    let terminal = open(&stage, &["--model", "here:small"], &env);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model ").unwrap();
+    terminal.wait_for("64k context").unwrap();
+    assert!(!terminal.screen().contains("test/asked"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0395: another model has read nothing yet, and one line says what that costs before anything is
 /// sent. A short talk is not worth one.
 #[tokio::test(flavor = "multi_thread")]

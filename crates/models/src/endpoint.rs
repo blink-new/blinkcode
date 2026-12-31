@@ -199,6 +199,13 @@ impl Dialect {
                     (known.map_or(name, |(_, ours)| *ours), value.clone())
                 }
             };
+            // Which gateways follow this wish is a fact. Said of a server that reads over it, everything
+            // would go there.
+            if in_snake_case(known) == "zero_retention" {
+                complaints
+                    .push(format!("`{name}` can't be set here. `keepsNothing` says that of a provider."));
+                continue;
+            }
             // One field at a time, so that a mistake in one doesn't cost the others.
             let mut all = serde_json::to_value(&*self).unwrap_or_default();
             all[in_snake_case(known)] = value;
