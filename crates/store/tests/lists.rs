@@ -137,6 +137,30 @@ fn wait_until_ready(store: &Store) {
     }
 }
 
+/// F-0495: "nothing" is never said before everything was read, whoever reads it.
+#[test]
+fn the_first_search_of_all_finds_what_is_there() {
+    let place = Place::new();
+    for _ in 0..300 {
+        talk(&place, &place.project, &["the marzipan question"]);
+    }
+    for ending in ["sqlite", "sqlite-wal", "sqlite-shm"] {
+        let _ = fs::remove_file(index_file(&place).with_extension(ending));
+    }
+    let at_once = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                // As four programs, which know nothing of each other.
+                let store = Store::open(place.store.data()).unwrap();
+                at_once.wait();
+                let query = SearchQuery { text: "marzipan".into(), project: None, limit: 1000 };
+                assert_eq!(store.search(&query).unwrap().len(), 300);
+            });
+        }
+    });
+}
+
 /// STATE-002, STATE-033, STATE-168, STATE-169: the files are the truth.
 #[test]
 fn an_index_that_is_behind_catches_up() {

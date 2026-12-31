@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use crate::{
@@ -20,6 +20,9 @@ use crate::{
     meta, project,
     session::{Builder, Header, Imported, Lock, Origin, Paths},
 };
+
+/// How long a search waits for another program that reads all sessions for the first time.
+const LONGEST_READING: Duration = Duration::from_secs(60);
 
 /// All sessions of this person. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -448,13 +451,23 @@ impl Store {
         self.index.list(query)
     }
 
-    /// Sessions with these words in a title, a prompt or an answer, newest match first.
+    /// Sessions with these words in a title, a prompt or an answer, newest match first. The first
+    /// search of all waits until every session was read: to find nothing before that would be a lie.
     pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
-        self.build_index_if_missing();
+        let start = Instant::now();
+        while matches!(self.index.state(), IndexState::Building { .. }) {
+            // It returns at once when another program does the reading.
+            if self.index.refresh().is_err() || start.elapsed() > LONGEST_READING {
+                break;
+            }
+            if matches!(self.index.state(), IndexState::Building { .. }) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         self.index.search(query)
     }
 
-    /// Lists and search work without waiting for it.
+    /// Lists work without waiting for it.
     fn build_index_if_missing(&self) {
         let missing = matches!(self.index.state(), IndexState::Building { .. });
         if !missing || self.building.swap(true, SeqCst) {
@@ -472,7 +485,7 @@ impl Store {
     }
 
     /// Bring the index up to date with the files, or make it again. Run it in the
-    /// background after the first frame; lists and search work meanwhile.
+    /// background after the first frame; lists work meanwhile.
     pub fn refresh_index(&self) -> Result<()> {
         self.index.refresh()
     }
