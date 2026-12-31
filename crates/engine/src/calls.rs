@@ -8,8 +8,8 @@ use std::{
 
 use blinkcode_api::{CallSecrets, Confinement, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, SecretUse, ToolCall, ToolContent,
-    ToolResult,
+    Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, ScriptSum, SecretUse, ToolCall,
+    ToolContent, ToolResult,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -54,6 +54,8 @@ struct Open<'a> {
     /// Whether that verdict needs no answer any more.
     may_run: bool,
     secret: Option<SecretUse>,
+    /// What the command runs, as it is while the person is asked.
+    scripts: Option<&'a [ScriptSum]>,
 }
 
 /// What a call that may run is held to.
@@ -646,9 +648,9 @@ impl AgentHost {
     ) -> Result<Permitted, ToolResult> {
         let mut by_a_person = false;
         let names = secrets.map(|want| &*want.names).unwrap_or_default();
-        // What was said yes to so far: the verdict, and the walls a secret was shown with.
+        // What was said yes to so far: the verdict, and the walls and scripts a secret was shown with.
         let mut agreed: Option<Verdict> = None;
-        let mut shown: Option<Confinement> = None;
+        let mut shown: Option<(Confinement, Option<Vec<ScriptSum>>)> = None;
         loop {
             let check = PermissionCheck {
                 mode: self.mode(),
@@ -662,13 +664,18 @@ impl AgentHost {
             };
             // Two questions, and neither answer is one to the other.
             let (mut secret, mut card) = (None, None);
+            // Anew each time: a question can be open for an hour, and other commands go on beside it.
+            let scripts = secrets.and_then(|_| self.scripts(&check));
             if let Some(want) = secrets {
                 let store = &self.shared.secrets;
-                match store.question(want, access, &confinement, self.shared.attended).await {
+                let held = (&confinement, scripts.as_deref());
+                match store.question(want, access, held, self.shared.attended).await {
                     Ok(Question::Named) => {}
                     Ok(Question::Settled(verdict)) => card = verdict.map(|verdict| *verdict),
                     Ok(Question::Ask(wanted)) => {
-                        let is_shown = shown.as_ref().is_some_and(|shown| opens_no_more(shown, &confinement));
+                        let is_shown = shown.as_ref().is_some_and(|(walls, seen)| {
+                            opens_no_more(walls, &confinement) && *seen == scripts
+                        });
                         secret = (!is_shown).then_some(wanted);
                     }
                     Err(problem) => return Err(ToolResult::error(&ready.call.id, problem)),
@@ -699,10 +706,10 @@ impl AgentHost {
                               command with this secret.";
                 return Err(self.deny(ready, access, reason.into()));
             }
-            let open = Open { verdict: &verdict, may_run, secret };
+            let open = Open { verdict: &verdict, may_run, secret, scripts: scripts.as_deref() };
             by_a_person = self.ask(ready, access, &open, cancel).await?;
             if open.secret.is_some() {
-                shown = Some(confinement);
+                shown = Some((confinement, scripts));
             }
             agreed = Some(verdict);
         }
@@ -722,7 +729,7 @@ impl AgentHost {
         let hosts = hosts_of(access);
         let same = format!("{} {} {}", ready.call.name, ready.call.arguments, hosts.join(" "));
         let was_refused = lock(&self.shared.refused).contains(&same);
-        let Open { verdict, may_run, secret } = open;
+        let Open { verdict, may_run, secret, scripts } = open;
         let (reason, mut suggested_rule, mut answered_by) = match (*verdict).clone() {
             Verdict::Ask { reason, suggested_rule, answered_by, .. } => (reason, suggested_rule, answered_by),
             _ => ("A hook wants you to decide.".into(), None, AnsweredBy::Hook),
@@ -782,8 +789,11 @@ impl AgentHost {
                         Some(secret),
                         Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. },
                     ) = (secret, verdict)
-                        && let Some(problem) =
-                            self.shared.secrets.allow(&secret.names, access, confinement, scope).await
+                        && let Some(problem) = self
+                            .shared
+                            .secrets
+                            .allow(&secret.names, access, (confinement, scripts), scope)
+                            .await
                     {
                         self.emit(EventBody::Notice { text: problem });
                     }

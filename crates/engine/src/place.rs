@@ -4,7 +4,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_api::FileJournal;
-use blinkcode_protocol::PermissionMode;
+use blinkcode_protocol::{PermissionMode, ScriptSum};
 
 use crate::{
     PermissionCheck, Permissions, Verdict,
@@ -62,6 +62,11 @@ impl AgentHost {
             return no;
         }
         self.place.permissions.check(check)
+    }
+
+    /// The code that a command would run, as it is now. Nothing when nobody can tell.
+    pub(crate) fn scripts(&self, check: &PermissionCheck<'_>) -> Option<Vec<ScriptSum>> {
+        self.place.permissions.scripts(check).ok()
     }
 
     /// Told to an agent that works in a folder of its own.

@@ -27,8 +27,8 @@ use blinkcode_engine::{
 };
 use blinkcode_protocol::{
     Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
-    ModelRequest, Part, PermissionMode, RuleScope, Secret, SwarmStep, ToolContent, ToolResult, ToolSpec,
-    TurnOutcome, Usage, report::FileCount,
+    ModelRequest, Part, PermissionMode, RuleScope, ScriptSum, Secret, SwarmStep, ToolContent, ToolResult,
+    ToolSpec, TurnOutcome, Usage, report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -422,6 +422,8 @@ pub struct Rules {
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
     /// What a command is held to that needs no question.
     pub confinement: Option<Confinement>,
+    /// What stands in `run.sh` at this moment.
+    pub code: Mutex<String>,
 }
 
 impl Permissions for Rules {
@@ -474,6 +476,18 @@ impl Permissions for Rules {
         }
         let confinement = self.confinement.clone().unwrap_or(Confinement::None);
         Verdict::Allow { by: "test".into(), confinement }
+    }
+
+    /// One command runs a script, and of one nobody can tell what it runs.
+    fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+        let Access::Execute { command, .. } = request.access else { return Ok(Vec::new()) };
+        match command.as_str() {
+            "cargo run" => Err("only Cargo knows".into()),
+            "./run.sh" => {
+                Ok(vec![ScriptSum { path: "/p/run.sh".into(), sha256: self.code.lock().unwrap().clone() }])
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     fn may_use(&self, mode: PermissionMode) -> Result<(), String> {

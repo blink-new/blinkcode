@@ -13,8 +13,8 @@ use std::{
 
 use blinkcode_api::{CallSecrets, Confinement, SecretWant, SecretWish, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, EventBody, Keep, Masker, Message, Part, PermissionMode, Reach, RuleScope, Secret, SecretUse,
-    ToolContent,
+    Access, EventBody, Keep, Masker, Message, Part, PermissionMode, Reach, RuleScope, ScriptSum, Secret,
+    SecretUse, ToolContent,
 };
 use tokio::sync::oneshot;
 
@@ -100,13 +100,17 @@ pub struct KeptSecret {
     pub allowed: Vec<Allowed>,
 }
 
-/// One command the person said yes to: these words, in this folder, behind these walls.
+/// One command the person said yes to: these words, in this folder, behind these walls, and with the scripts it runs
+/// as they were then.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Allowed {
     pub command: String,
     pub cwd: PathBuf,
     /// What it got, without our own folders, which are others in the next session.
     pub walls: Confinement,
+    /// The scripts it runs. Nothing when nobody can tell which, and then the yes can't last.
+    #[serde(default)]
+    pub scripts: Option<Vec<ScriptSum>>,
 }
 
 impl Allowed {
@@ -115,8 +119,14 @@ impl Allowed {
         reach_of(&self.walls)
     }
 
+    /// For a yes that lasts.
     fn covers(&self, wanted: &Self) -> bool {
-        self.is_for(wanted) && opens_no_more(&self.walls, &wanted.walls)
+        self.scripts.is_some() && self.covers_once(wanted)
+    }
+
+    /// For the command that comes right after the yes. A script that has changed since is another command.
+    fn covers_once(&self, wanted: &Self) -> bool {
+        self.is_for(wanted) && self.scripts == wanted.scripts && opens_no_more(&self.walls, &wanted.walls)
     }
 
     fn is_for(&self, wanted: &Self) -> bool {
@@ -244,7 +254,7 @@ impl Secrets {
         &self,
         want: &SecretWant,
         access: &Access,
-        confinement: &Confinement,
+        (confinement, scripts): (&Confinement, Option<&[ScriptSum]>),
         attended: bool,
     ) -> Result<Question, String> {
         let mut absent = Vec::new();
@@ -267,11 +277,11 @@ impl Secrets {
         }
         let held = lock(&self.held);
         let theirs = |name: &String| held.get(name);
-        if let Some(wanted) = self.allowed_of(access, confinement).filter(|_| !want.has_them) {
+        if let Some(wanted) = self.allowed_of(access, confinement, scripts).filter(|_| !want.has_them) {
             let is_settled = want.names.iter().all(|name| {
                 theirs(name).is_some_and(|held| {
-                    let card = held.card.iter().map(|(allowed, _)| allowed);
-                    held.allowed.iter().chain(card).any(|allowed| allowed.covers(&wanted))
+                    held.allowed.iter().any(|allowed| allowed.covers(&wanted))
+                        || held.card.iter().any(|(allowed, _)| allowed.covers_once(&wanted))
                 })
             });
             if is_settled {
@@ -287,7 +297,7 @@ impl Secrets {
                 Keep::Session => 1,
                 Keep::Project => 2,
             });
-        let keep = match least.filter(|_| !want.has_them) {
+        let keep = match least.filter(|_| !want.has_them && scripts.is_some()) {
             None | Some(Keep::Command) => vec![Keep::Command],
             Some(Keep::Session) => vec![Keep::Command, Keep::Session],
             Some(Keep::Project) => vec![Keep::Command, Keep::Session, Keep::Project],
@@ -300,10 +310,11 @@ impl Secrets {
         &self,
         names: &[String],
         access: &Access,
-        confinement: &Confinement,
+        (confinement, scripts): (&Confinement, Option<&[ScriptSum]>),
         scope: RuleScope,
     ) -> Option<String> {
-        let allowed = self.allowed_of(access, confinement)?;
+        // Those that were there when the person was asked, and not what has become of them since.
+        let allowed = self.allowed_of(access, confinement, scripts).filter(|new| new.scripts.is_some())?;
         let mut to_keep = Vec::new();
         {
             let mut held = lock(&self.held);
@@ -410,7 +421,10 @@ impl Secrets {
                 }
             };
             let reach = reach_of(confinement);
-            card = self.allowed_of(access, confinement).map(|allowed| (allowed, verdict, reach));
+            let scripts = host.scripts(&check);
+            card = self
+                .allowed_of(access, confinement, scripts.as_deref())
+                .map(|allowed| (allowed, verdict, reach));
         }
         let (reason, destructive) = match &card {
             Some((_, Verdict::Ask { reason, destructive, .. }, _)) => (Some(reason.clone()), *destructive),
@@ -498,7 +512,12 @@ impl Secrets {
         problem
     }
 
-    fn allowed_of(&self, access: &Access, confinement: &Confinement) -> Option<Allowed> {
+    fn allowed_of(
+        &self,
+        access: &Access,
+        confinement: &Confinement,
+        scripts: Option<&[ScriptSum]>,
+    ) -> Option<Allowed> {
         let Access::Execute { command, cwd, .. } = access else { return None };
         let mut walls = confinement.clone();
         if let (Confinement::Sandbox { writable, unreadable, .. }, Some(own)) =
@@ -508,7 +527,8 @@ impl Secrets {
             // Every session hides the one around it by itself.
             unreadable.retain(|place| !own.starts_with(place));
         }
-        Some(Allowed { command: command.clone(), cwd: cwd.clone(), walls })
+        let scripts = scripts.map(<[ScriptSum]>::to_vec);
+        Some(Allowed { command: command.clone(), cwd: cwd.clone(), walls, scripts })
     }
 }
 
@@ -590,7 +610,7 @@ mod tests {
         };
         let in_session = |own: &str, walls: &Confinement| {
             let options = SecretOptions { own_folder: Some(own.into()), ..SecretOptions::default() };
-            Secrets::new(options, Masker::default()).allowed_of(&command, walls).unwrap()
+            Secrets::new(options, Masker::default()).allowed_of(&command, walls, Some(&[])).unwrap()
         };
         let first = in_session("/data/1", &sandbox(&["/data/1/out", "/p", "/tmp"], false));
         let next = |writable: &[&str], network| in_session("/data/2", &sandbox(writable, network));
@@ -605,5 +625,10 @@ mod tests {
         assert!(!first.covers(&outside) && outside.covers(&first));
         assert!(!first.covers(&Allowed { cwd: "/other".into(), ..first.clone() }));
         assert!(!first.covers(&Allowed { command: "two".into(), ..first.clone() }));
+        let with = |scripts| Allowed { scripts, ..first.clone() };
+        let script = |sum: &str| Some(vec![ScriptSum { path: "/p/a.sh".into(), sha256: sum.into() }]);
+        assert!(with(script("1")).covers(&with(script("1"))));
+        assert!(!with(script("1")).covers(&with(script("2"))) && !with(script("1")).covers_once(&with(None)));
+        assert!(!with(None).covers(&with(None)) && with(None).covers_once(&with(None)), "nobody can tell");
     }
 }
