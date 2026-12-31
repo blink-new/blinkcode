@@ -50,7 +50,6 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (early preview)");
 #[command(
     name = "blinkcode",
     version = VERSION,
-    disable_help_subcommand = true,
     args_conflicts_with_subcommands = true,
     after_help = headless::args::EXIT_CODES
 )]
@@ -105,9 +104,12 @@ enum Command {
     Report(report::Arguments),
     /// Remove Blink Code; your sessions and settings stay unless you say so
     Uninstall(uninstall::Arguments),
+    /// The same as --version
+    #[command(hide = true)]
+    Version,
 }
 
-/// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
+/// `--version`, `--help` and `help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     let given: Vec<_> = std::env::args_os().skip(1).collect();
     let is_plain = given.first().is_some_and(|first| !first.to_string_lossy().starts_with('-'));
@@ -115,7 +117,11 @@ fn main() -> Exit {
         && let command = Arguments::command()
         && let Some((typed, meant)) = typos::meant(
             &given,
-            command.get_subcommands().flat_map(clap::Command::get_name_and_visible_aliases),
+            command
+                .get_subcommands()
+                .filter(|command| !command.is_hide_set())
+                .flat_map(clap::Command::get_name_and_visible_aliases)
+                .chain(["help"]),
         )
     {
         out::error(&format!(
@@ -124,7 +130,12 @@ fn main() -> Exit {
         ));
         return Exit::Usage;
     }
-    let arguments = Arguments::parse();
+    let mut arguments = Arguments::parse();
+    if matches!(arguments.command, Some(Command::Version)) {
+        out::line(&format!("blinkcode {VERSION}"));
+        return Exit::Done;
+    }
+    arguments.screen.word_waits = typos::is_one_word(&given);
     if let Some(folder) = &arguments.folder
         && let Err(error) = std::env::set_current_dir(folder)
     {
@@ -158,5 +169,7 @@ fn main() -> Exit {
         Some(Command::Purge(arguments)) => purge::run(&arguments),
         Some(Command::Report(arguments)) => report::run(&arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
+        // It has answered above, before anything was read.
+        Some(Command::Version) => Exit::Done,
     }
 }

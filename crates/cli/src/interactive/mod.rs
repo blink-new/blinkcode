@@ -73,6 +73,10 @@ pub struct ScreenArgs {
     /// Nothing on the screen moves by itself
     #[arg(long, conflicts_with = "print")]
     pub no_motion: bool,
+
+    /// The prompt is a single word, which can be a command that somebody expects. It waits for Enter.
+    #[arg(skip)]
+    pub word_waits: bool,
 }
 
 pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
@@ -105,6 +109,11 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty()).map(|text| Words::brought(&text));
+    // Lines without a screen have no prompt in which it could wait.
+    let has_prompt = !screen.plain && wanted.entrance.setup.term != "dumb";
+    if screen.word_waits && has_prompt && waits.is_none() {
+        waits = args.prompt.take().map(|word| Words::with(word, Vec::new()));
+    }
     let mut goes_on = false;
     loop {
         match one_session(&args, screen, &wanted, waits.take(), std::mem::take(&mut goes_on)) {
