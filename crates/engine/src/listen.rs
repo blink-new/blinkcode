@@ -176,13 +176,14 @@ impl Call<'_> {
         if usage.input == 0 {
             usage.input = self.input;
         }
-        let cost = reservation.settle(usage, bill.cost, self.info.price);
+        let (cost, news) = reservation.settle(usage, bill.cost, self.info.price);
         self.host.emit(EventBody::UsageUpdated {
             model: model.to_owned(),
             usage,
             cost,
             context_window: self.info.context_window,
         });
+        news.into_iter().for_each(|text| self.host.emit(EventBody::Notice { text }));
         let usd = cost.map_or(0.0, |cost| cost.usd);
         self.tell_carried(&usage, usd * share_of_reading(self.info.price, &usage));
         usd

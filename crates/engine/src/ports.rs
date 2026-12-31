@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Effort, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -34,7 +34,31 @@ pub struct Parts {
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
     pub servers: Option<Arc<dyn Servers>>,
+    /// Where money is counted beyond this session. Without one only the session has a limit.
+    pub till: Option<Arc<dyn Till>>,
     pub log: Arc<dyn SessionLog>,
+}
+
+/// The money of all sessions of this computer, with the limits on it. Every call may take as long
+/// as the disk does.
+pub trait Till: Send + Sync {
+    /// Sets aside the least a call will cost. `None` is a call whose price nobody knows.
+    fn set_aside(&self, least_usd: Option<f64>) -> Room;
+}
+
+/// Whether a call may be made.
+pub enum Room {
+    Yes(Box<dyn FromTill>),
+    /// Calls that still run stand in the way. It is asked again a little later.
+    Wait,
+    /// Why not, until when, and what helps, in words for the person.
+    No(String),
+}
+
+/// Money of the [`Till`] for one call. Dropping it gives it back.
+pub trait FromTill: Send + Sync {
+    /// Counts the finished call. Returns lines the person should read now.
+    fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String>;
 }
 
 impl Parts {
@@ -58,6 +82,7 @@ impl Parts {
             permissions,
             surroundings: Arc::new(Nothing),
             servers: None,
+            till: None,
             log,
         }
     }
@@ -297,6 +322,10 @@ pub enum Verdict {
         suggested_rule: Option<String>,
         /// It can destroy something, so a yes should take more than one careless key.
         destructive: bool,
+        /// Who may say yes, at the least.
+        answered_by: AnsweredBy,
+        /// What the call does, worked out by whoever asks, for a judge. Only in the mode `auto`.
+        facts: serde_json::Value,
         /// What applies when the person says yes.
         confinement: Confinement,
     },
@@ -304,6 +333,27 @@ pub enum Verdict {
         /// Told to the model, so it can find another way.
         reason: String,
     },
+}
+
+impl Verdict {
+    /// Whether a yes to this question is a yes to the other one too: the reason is the same, and
+    /// so are who may answer, what is known about the call, and the places it opens. What is hidden
+    /// may have changed, because that opens nothing.
+    pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
+        let question = |verdict: &Self| match verdict {
+            Self::Ask { reason, destructive, answered_by, facts, confinement, .. } => {
+                let opens = match confinement {
+                    Confinement::None => None,
+                    Confinement::Sandbox { writable, readable, unix_sockets, network, .. } => {
+                        Some((writable.clone(), readable.clone(), unix_sockets.clone(), *network))
+                    }
+                };
+                Some((reason.clone(), *destructive, *answered_by, facts.clone(), opens))
+            }
+            _ => None,
+        };
+        matches!(self, Self::Ask { .. }) && question(self) == question(other)
+    }
 }
 
 /// Where recorded events go. The order of the calls is the order of the file.

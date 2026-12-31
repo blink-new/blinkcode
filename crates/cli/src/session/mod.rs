@@ -6,8 +6,9 @@
 //! nothing in this file changes for it.
 
 mod around;
-mod careful;
+mod cash_desk;
 mod changes;
+pub mod company;
 mod draft;
 mod extensions;
 mod facts;
@@ -42,6 +43,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
+pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 use ground::Ground;
 pub use live::Live;

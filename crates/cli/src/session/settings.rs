@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths};
 use serde_json::{Value, json};
 
-use super::{Failure, Notes, live, own_models, usage};
+use super::{Failure, Notes, company, live, own_models, rules, usage};
 use crate::{
     headless::args::{Extra, RunArgs, split_rules},
     import,
@@ -76,6 +76,8 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     options.command_line.push(("<command line>".into(), own.to_string()));
     let config = Config::load(options).map_err(usage)?;
     live::said(&config).for_each(|text| notes.add(text));
+    company::may_start(&config).map_err(usage)?;
+    company::not_applied(&config).into_iter().for_each(|text| notes.add(text));
     own_models::check(cli, &config, notes);
     if !cli.bare
         && let Some(text) = import::found_new(&config, !cli.no_session_persistence)
@@ -100,15 +102,17 @@ pub fn load(config: Config, cli: &RunArgs, notes: &Notes) -> Result<Loaded, Fail
     }
     let read = |config: Config| {
         let found = config.find_extensions(&[]);
-        // Until rules can be asked, no file is refused here; imports of keys and logins are
-        // refused by the reader itself.
-        let instructions = Instructions::load(&config, &|_| false);
+        let instructions = Instructions::load(&config, &rules::refuses(&config));
         Loaded { config, found, instructions }
     };
     let loaded = read(config);
     let more = [loaded.found.held_back(), loaded.instructions.held_back()].concat();
     if cli.trust {
-        return Ok(read(loaded.config.trust_project_with(&more, false).map_err(usage)?));
+        let trusted = loaded.config.trust_project_with(&more, false).map_err(usage)?;
+        // What counts only now can have mistakes too.
+        let known: Vec<String> = live::said(&loaded.config).collect();
+        live::said(&trusted).filter(|text| !known.contains(text)).for_each(|text| notes.add(text));
+        return Ok(read(trusted));
     }
     // With a person there, the screen asks.
     let waiting: Vec<&HeldBack> = loaded.config.held_back().iter().chain(&more).collect();

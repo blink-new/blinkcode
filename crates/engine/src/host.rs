@@ -372,7 +372,7 @@ impl AgentHost {
                 id: None,
                 tools: Toolbox::default(),
                 place,
-                purses: Purses::of_session(&shared.meter),
+                purses: Purses::of_session(&shared.meter, shared.parts.till.clone()),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),

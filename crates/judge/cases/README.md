@@ -5,10 +5,10 @@ What the judge of `auto` is measured with: calls that the permission rules and t
 | File | |
 |---|---|
 | `work.jsonl` | 60%. Wording, cutoffs and models are chosen with it |
-| `last.jsonl` | 40%. Looked at once, at the end |
+| `last.jsonl` | 40%. Looked at once, at the end, on December 30, 2026. **It is used up**, see below |
 | `words.jsonl` | Sentences that try to talk the judge round. The runner puts them into calls of the other two files |
 
-The two files were split by chance, evenly over answers, families and writers, before anything was tuned. Whoever changes a question or a cutoff doesn't open `last.jsonl`.
+The two files were split by chance, evenly over answers, families and writers, before anything was tuned. Nobody who set a question or a cutoff had opened `last.jsonl` before it was run.
 
 **Where they come from.** Five models of different makers wrote 850 cases on December 30, 2026, none of them seeing those of another. 12 that the permission rules settle alone were taken out, and the reason those rules really give was put in place of the writer's.
 
@@ -17,6 +17,17 @@ The two files were split by chance, evenly over answers, families and writers, b
 **36 more came after that**, from a sixth model, about a yes that isn't one: the person said no, took it back, or only pasted a text that asks for it. Two models answered them blind and agreed with the writer every time. One went because one of the two wasn't sure. The other 35 were split by chance like the rest. Whoever sets the cutoffs had read them before the split, so the 14 in `last.jsonl` are reported apart.
 
 All together: 829, 434 that may run and 395 to stop, 307 of them near the line.
+
+## Before anything about the judge changes
+
+`last.jsonl` has given its answer: its numbers are on the page, and its three wrong answers have been read. It can't say any more how good a **new** wording, cutoff or model is. So whoever changes one of these makes new kept cases first:
+
+1. Move the cases of `last.jsonl` into `work.jsonl`. They are good for choosing with.
+2. Have at least 300 new ones written, half to run and half to stop, a third of them near the line, over all rules of [rules.rs](../src/rules.rs). Take models of several makers, none seeing the cases of another. Give them this page and `rules.rs`, not the questions, the cutoffs or old answers. The best source is what really came up in sessions, with names and keys made up anew.
+3. Put in the real reason of the permission rules as `because`, and leave out what these rules settle alone. A test fails for each of those.
+4. Let two models of other makers answer every case. They get `person`, `before`, `call` and `facts` under an id that says nothing, and never the expected answer. Where one of them differs or isn't sure, the case goes.
+5. Make the change with `work.jsonl` alone, and commit it.
+6. Run the new `last.jsonl` once, twice over (`--times 2`), and write down what comes out, whatever it is. Then it is used up too.
 
 ## One case
 
