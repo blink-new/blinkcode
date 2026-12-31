@@ -74,7 +74,7 @@ TERMS = (
 def arms(lead: str, worker: str, no_review: bool = False) -> list[Arm]:
     ours = harbor_job.arms()["blinkcode"]
     if no_review:
-        ours = dataclasses.replace(ours, kwargs={**ours.kwargs, "settings": {"review": {"auto": False}}})
+        ours = dataclasses.replace(ours, kwargs={**ours.kwargs, "settings": {"review": {"when": "never"}}})
     swarm = dataclasses.replace(
         ours,
         key=SWARM,
