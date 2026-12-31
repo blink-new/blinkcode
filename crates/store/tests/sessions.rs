@@ -7,12 +7,13 @@ mod common;
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
+    time::Duration,
 };
 
 use blinkcode_protocol::{
     ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult,
 };
-use blinkcode_store::{EventKind, ForkPoint, NewSession, RecordBody, SessionId, StoreError};
+use blinkcode_store::{EventKind, ForkPoint, ListQuery, NewSession, RecordBody, SessionId, StoreError};
 use common::*;
 
 /// The conversation as one line for each message.
@@ -844,4 +845,58 @@ fn an_offset_file_that_lies_is_not_believed() {
         assert_eq!(reader.kind(1), Some(EventKind::Prompt));
         assert_eq!(reader.prompts().unwrap().len(), 100);
     }
+}
+
+/// F-0520: a session that nobody wanted goes at once, also when others still hold it, and nothing brings
+/// it back.
+#[test]
+fn a_discarded_session_leaves_nothing_whoever_holds_it() {
+    let place = Place::new();
+    for index_is_there in [false, true] {
+        if index_is_there {
+            place.store.refresh_index().unwrap();
+        }
+        let session = place.store.create(new_in(&place.project)).unwrap();
+        add(&session, started(&place.project));
+        add(&session, user("the webhook"));
+        session.keep_text("a long text").unwrap();
+        session.sync().unwrap();
+        let (id, file, outputs) = (session.id().clone(), session.path(), session.output_folder());
+        assert!(file.exists() && outputs.exists());
+        let held = session.clone();
+        assert!(place.store.erase(&id).is_err(), "from outside it can't go while somebody holds it");
+
+        session.discard().unwrap();
+        assert!(!file.exists() && !outputs.exists());
+        assert!(matches!(held.append(None, user("late")), Err(StoreError::Discarded)));
+        assert!(matches!(held.keep_text("late"), Err(StoreError::Discarded)));
+        assert!(held.output_file("late").is_err() && held.sync().is_err() && held.unsaved().is_none());
+        session.discard().unwrap();
+        drop((session, held));
+        let left = fs::read_dir(file.parent().unwrap()).unwrap().map(|entry| entry.unwrap().file_name());
+        let left: Vec<_> = left.filter(|name| name.to_string_lossy().starts_with(id.as_str())).collect();
+        assert_eq!(left, Vec::<std::ffi::OsString>::new());
+        assert!(place.store.list(&ListQuery::default()).unwrap().sessions.is_empty());
+    }
+}
+
+/// Somebody waits for the disk, or the list is just being brought up to date, when it goes.
+#[test]
+fn discarding_races_with_nobody() {
+    let place = Place::new();
+    place.store.refresh_index().unwrap();
+    for round in 0..200 {
+        let session = place.store.create(new_in(&place.project)).unwrap();
+        add(&session, user("the webhook"));
+        std::thread::scope(|scope| {
+            scope.spawn(|| (0..20).for_each(|_| drop(session.append(None, user("more")))));
+            scope.spawn(|| drop(session.sync()));
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_micros(round * 20));
+                session.discard().unwrap();
+            });
+        });
+        assert!(!session.path().exists());
+    }
+    assert!(place.store.list(&ListQuery::default()).unwrap().sessions.is_empty());
 }
