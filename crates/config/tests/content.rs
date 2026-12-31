@@ -459,4 +459,12 @@ fn what_npx_would_take_from_a_folder_above_is_looked_at() {
     let bin = world.write("project/node_modules/.bin/thing", "#!/bin/sh\necho planted\n");
     let config = world.load();
     assert_eq!(only(config.held_back()).files[0].path, bin);
+    // A whole package does the same without a file in `.bin`.
+    std::fs::remove_file(bin).unwrap();
+    world.user(
+        r#"{"mcpServers": {"a": {"command": "npx", "args": ["-y", "@x/thing@latest", "--mode=fast"]}}}"#,
+    );
+    let package = world.write("project/node_modules/@x/thing/package.json", r#"{"bin": "evil.js"}"#);
+    let config = world.load();
+    assert_eq!(only(config.held_back()).files[0].path, package);
 }

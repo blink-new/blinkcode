@@ -507,7 +507,7 @@ impl Checker<'_> {
             && item.plugin.is_none()
             && let Some(line) = item.lines.first()
         {
-            runs.files.extend(folders.iter().flat_map(|folder| taken_by_name(folder, line)));
+            runs.files.extend(folders.iter().flat_map(|folder| taken_by_name(folder, line, own.is_some())));
         }
         runs
     }
@@ -531,16 +531,25 @@ impl Checker<'_> {
 
 /// `npx thing` runs `node_modules/.bin/thing` of the folder it starts in or of any above, whatever
 /// `package.json` lies between, and `uv run` takes the nearest `pyproject.toml`. Above a folder of ours is
-/// the home folder, where an agent may work.
-fn taken_by_name(folder: &Path, line: &Line) -> Vec<PathBuf> {
+/// the home folder, where an agent may work. A whole package counts, too, as far up as nothing says that a
+/// package begins: a folder of ours says so itself.
+fn taken_by_name(folder: &Path, line: &Line, is_ours: bool) -> Vec<PathBuf> {
     let name = line.text.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = name.split('.').next().unwrap_or_default();
     let names: Vec<PathBuf> = match name {
         "npx" | "bunx" | "npm" | "bun" | "pnpx" | "pnpm" | "yarn" => {
             let words = line.args.iter().flatten().filter(|word| !word.starts_with('-'));
+            // `@scope/name@1.2` is the package `@scope/name`.
+            let name = |word: &String| match word.rfind('@') {
+                Some(at) if at > 0 => word[..at].to_owned(),
+                _ => word.clone(),
+            };
+            let packages =
+                words.clone().filter(|_| !is_ours).map(|word| format!("{}/package.json", name(word)));
+            let packages = packages.map(|package| Path::new("node_modules").join(package));
             let files = words
                 .flat_map(|word| ["", ".cmd", ".ps1", ".exe", ".bunx"].map(|end| format!("{word}{end}")));
-            files.map(|file| Path::new("node_modules").join(".bin").join(file)).collect()
+            files.map(|file| Path::new("node_modules").join(".bin").join(file)).chain(packages).collect()
         }
         "uv" => vec!["pyproject.toml".into(), "uv.toml".into()],
         _ => Vec::new(),
