@@ -156,6 +156,9 @@ jobs:
       # Sessions that fill windows from 8,000 to 1,000,000 tokens, in every way we know. Also after a red limit.
       - if: ${{ !cancelled() }}
         run: cargo nextest run -p blinkcode --locked --no-fail-fast --cargo-profile limits --test window
+      # Something of ours breaks on purpose in one agent, in a build like the released one.
+      - if: ${{ !cancelled() }}
+        run: cargo nextest run --locked --no-fail-fast --cargo-profile limits -p blinkcode --features breaks-for-tests --test mistakes
 
   # Undo once more on a disk that can share space between files, as on many Linux machines.
   undo-on-clones:
@@ -182,7 +185,7 @@ jobs:
           TMPDIR: /mnt/clones
           BLINKCODE_TEST_CLONES: 1
 
-  # The release build aborts on a panic, so what happens then can only be tested in it.
+  # What a mistake of ours in the screen does to a terminal, in the build that people get.
   release:
     needs: where
     # Also when nobody could look: a check that is skipped would count as green.

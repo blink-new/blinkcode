@@ -8,7 +8,7 @@ use std::{
 use blinkcode_protocol::{Cost, Usage};
 use tokio::sync::Notify;
 
-use crate::{FromTill, Price, Room, Till, lock};
+use crate::{FromTill, Price, Room, Till, contained::whose_mistake, lock};
 
 /// An answer with less room than this is not worth its money: a model that thinks would hardly begin.
 const LEAST_ANSWER: u64 = 2_000;
@@ -197,13 +197,14 @@ impl Purses {
         let Some(till) = &self.till else { return Ok(None) };
         loop {
             let asked = Arc::clone(till);
-            let room = tokio::task::spawn_blocking(move || {
+            // When it breaks, nothing is spent.
+            let work = blinkcode_api::contained::like_me(move || {
                 let usd = |output| wish.nano(output) as f64 / 1e9;
                 let least = wish.least_answer();
                 let takes = |free_usd: f64| usd(wish.answer_for(nano(free_usd)).unwrap_or(least));
                 asked.set_aside(wish.price.map(|_| usd(least)), &takes)
             });
-            let room = room.await;
+            let room = tokio::task::spawn_blocking(work).await;
             match room.map_err(|error| error.to_string())? {
                 Room::Yes(money) => return Ok(Some(money)),
                 Room::Wait => tokio::time::sleep(ASK_AGAIN).await,
@@ -244,6 +245,13 @@ impl Meter {
             let settled = self.settled.notified();
             tokio::pin!(settled);
             settled.as_mut().enable();
+            // Whoever broke while counting may have left out a call.
+            if self.state.is_poisoned() {
+                return Err(format!(
+                    "Nobody knows any more what was spent, so nothing more is. {}",
+                    whose_mistake()
+                ));
+            }
             {
                 let mut state = lock(&self.state);
                 if let Some(output) = state.room_for(wish)? {
@@ -496,6 +504,21 @@ mod tests {
             error,
             "The limit of 20000 tokens is reached: 12000 were used, and the next call needs at least 9000."
         );
+    }
+
+    /// Whoever broke while counting may have left something out, so nothing more is spent.
+    #[tokio::test]
+    async fn nothing_is_spent_after_a_break_in_the_counting() {
+        let meter = Meter::new(dollars_limit(1.0), Spent::default());
+        let broken = Arc::clone(&meter);
+        std::thread::spawn(move || {
+            let _state = broken.state.lock().unwrap();
+            panic!("on purpose");
+        })
+        .join()
+        .unwrap_err();
+        let error = meter.reserve(&wish(3.0, 15.0, 100, 0)).await.err().unwrap();
+        assert!(error.starts_with("Nobody knows any more what was spent"), "{error}");
     }
 
     /// MODEL-258, AGENT-182

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{Message, Part, Role, Todo, TodoStatus, ToolContent, report::ContextKind};
 
-use crate::{agent::Agent, words::Carried};
+use crate::{agent::Agent, contained::blocking, words::Carried};
 
 /// Skills together, so that a few long ones don't fill the room that was just made.
 const SKILL_TOKENS: u64 = 12_000;
@@ -28,11 +28,11 @@ impl Agent {
         let around = Arc::clone(&self.host.shared.parts.surroundings);
         let id = self.host.id.clone();
         let window = self.info().context_window;
-        let now = tokio::task::spawn_blocking(move || {
+        let now = blocking(move || {
             around.forgotten(id.as_deref());
             id.is_none().then(|| around.opening(window)).flatten()
         });
-        if let Ok(Some(now)) = now.await {
+        if let Some(now) = now.await {
             let lists = self.host.shared.lists.iter().cloned();
             self.opening = Some([now].into_iter().chain(lists).collect::<Vec<_>>().join("\n\n"));
         }
@@ -43,7 +43,7 @@ impl Agent {
             return Vec::new();
         }
         let files = Arc::clone(&self.host.shared.parts.files);
-        tokio::task::spawn_blocking(move || files.changed_files()).await.unwrap_or_default()
+        blocking(move || files.changed_files()).await
     }
 }
 

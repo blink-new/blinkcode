@@ -13,7 +13,7 @@ use blinkcode_protocol::{
 use serde_json::{Value, json};
 use tokio::{
     sync::{Semaphore, mpsc},
-    task::{JoinSet, spawn_blocking},
+    task::JoinSet,
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
@@ -22,6 +22,7 @@ use crate::{
     Does, Files, PermissionCheck, Verdict, Watch,
     agent::from_program,
     arguments::parse_arguments,
+    contained::{self, blocking},
     crew::TASK,
     hooks::{Moment, Permission, Said},
     host::{AgentHost, PermissionQuestion},
@@ -152,15 +153,17 @@ impl AgentHost {
             let Plan::Run(ready) = plan else { continue };
             let (host, ready, cancel) = (Arc::clone(self), ready.clone(), cancel.clone());
             let places = Arc::clone(&places);
-            running.spawn(async move {
+            running.spawn(contained::task(async move {
                 // Agents have a limit of their own, for all of them together.
                 let _place = if ready.call.name == TASK { None } else { places.acquire().await.ok() };
                 (at, host.run_one(ready, cancel).await)
-            });
+            }));
         }
         while let Some(done) = running.join_next().await {
-            if let Ok((at, result)) = done {
-                results[at] = Some(result);
+            match done {
+                Ok((at, result)) => results[at] = Some(result),
+                // A mistake in one of them is one of the agent that made them all.
+                Err(error) => contained::gone(error).await,
             }
         }
     }
@@ -203,6 +206,7 @@ impl AgentHost {
             }
         }
         let written = if let Access::Write { paths } = &access { paths.clone() } else { Vec::new() };
+        contained::break_for_a_test("check", self.id.as_deref());
         match self.permit(&ready, &access, before.permission, &cancel).await {
             Ok(confinement) => context.confinement = confinement,
             Err(refusal) => {
@@ -269,7 +273,7 @@ impl AgentHost {
         }
         let around = Arc::clone(&self.shared.parts.surroundings);
         let (agent, touched) = (self.id.clone(), touched.to_vec());
-        spawn_blocking(move || around.touched(agent.as_deref(), &touched)).await.ok().flatten()
+        blocking(move || around.touched(agent.as_deref(), &touched)).await
     }
 
     /// For a tool that runs without a call of the model.
@@ -300,9 +304,9 @@ impl AgentHost {
         }
         let (files, agent) = (Arc::clone(&self.shared.parts.files), self.id.clone());
         let (call, command) = (id.to_owned(), command.clone());
-        let mut look = spawn_blocking(move || files.watch(agent.as_deref(), &call, &command, does));
+        let mut look = Box::pin(blocking(move || files.watch(agent.as_deref(), &call, &command, does)));
         tokio::select! {
-            looked = &mut look => return Ok(looked.ok().flatten()),
+            looked = &mut look => return Ok(looked),
             () = tokio::time::sleep(UNNOTICED) => {}
         }
         if does == Does::Destroys {
@@ -311,14 +315,14 @@ impl AgentHost {
             self.emit(EventBody::ToolOutputDelta { call_id: id.to_owned(), text });
         }
         tokio::select! {
-            looked = &mut look => Ok(looked.ok().flatten()),
+            looked = &mut look => Ok(looked),
             () = cancel.cancelled() => {
                 // It never runs, so nothing that changes from now on is its work.
-                tokio::spawn(async move {
-                    if let Ok(Some(watch)) = look.await {
-                        spawn_blocking(move || watch.finish()).await.ok();
+                tokio::spawn(contained::task(async move {
+                    if let Some(watch) = look.await {
+                        blocking(move || watch.finish()).await;
                     }
-                });
+                }));
                 Err(Interrupted)
             }
         }
@@ -344,7 +348,7 @@ impl AgentHost {
                 let changed = match watch {
                     Some(watch) => match goes_on {
                         Some(goes_on) => self.watch_behind(watch, goes_on).await,
-                        None => spawn_blocking(move || watch.finish()).await.ok().flatten(),
+                        None => blocking(move || watch.finish()).await,
                     },
                     None => Some(0),
                 };
@@ -373,12 +377,11 @@ impl AgentHost {
         mut watch: Box<dyn Watch>,
         GoesOn { id, began_there }: GoesOn,
     ) -> Option<usize> {
-        let (watch, changed) = spawn_blocking(move || {
+        let (watch, changed) = blocking(move || {
             let changed = watch.goes_on(began_there);
             (watch, changed)
         })
-        .await
-        .ok()?;
+        .await;
         lock(&self.behind).insert(id.clone(), watch);
         // It can have ended meanwhile, and then nobody else ends the watch.
         if !lock(&self.background).contains_key(&id) {
@@ -390,12 +393,12 @@ impl AgentHost {
     pub(crate) fn end_watch(&self, id: &str) {
         if let Some(watch) = lock(&self.behind).remove(id) {
             let shared = Arc::clone(&self.shared);
-            spawn_blocking(move || {
+            tokio::spawn(contained::task(blocking(move || {
                 // What was checked before may be worth nothing now.
                 if watch.finish().is_some_and(|changed| changed > 0) {
                     shared.evidence.changed();
                 }
-            });
+            })));
         }
     }
 
@@ -678,6 +681,7 @@ impl AgentHost {
 
     /// Every call ends here, once, whether it ran or not.
     fn finish(&self, id: &str, mut result: ToolResult, took: Duration, display: Option<Value>) -> ToolResult {
+        contained::break_for_a_test("mask", self.id.as_deref());
         // Esc came before it, and the screen says that in its own words.
         let is_stopped = display.is_none() && result == not_run(id);
         let display = display.or_else(|| is_stopped.then(|| json!({"stopped": true, "words": ""})));

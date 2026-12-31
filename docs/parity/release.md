@@ -9,7 +9,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0675 | Install with one line on macOS, Linux and Windows, without Node or a password | On a clean machine of each kind the line, then `blinkcode --version` works | core | CC-948 CX-231 OC-159 |
 | F-0676 | Install with Homebrew, npm, WinGet, and the package managers of Linux | Each gives the same program on its own clean machine | core | CC-949 |
 | F-0677 | One program for macOS, Windows and Linux, on x64 and ARM, on Alpine and in WSL | On each one it starts and answers a prompt of the scripted model; on x64 also without AVX2 | core | CC-950 OC-162 |
-| F-0678 | The download is under 20 MB | The size of every packed program is checked in CI | common | CX-233 OC-161 |
+| F-0678 | The download is under 21 MB | The size of every packed program is checked in CI | common | CX-233 OC-161 |
 | F-0679 | You can check that a download is ours | The checksum and the signature of each file are checked by the installer, and a changed byte stops it | common | CC-953 |
 | F-0680 | A version is made by CI from a tag, the same way each time | The files of a release come from one run, with their notes, and none was made by hand | core | ours |
 

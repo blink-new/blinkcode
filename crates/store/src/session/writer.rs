@@ -101,6 +101,8 @@ struct State {
 enum Ended {
     WrittenByOther,
     Discarded,
+    /// Somebody broke while an event was written.
+    Broken,
 }
 
 struct Files {
@@ -424,12 +426,14 @@ pub(crate) fn remove(paths: &Paths, index: Option<&Index>) -> Result<()> {
         _ => Ok(()),
     }
 }
+const BROKEN: &str = "a mistake in Blink Code broke it off";
 
 impl From<Ended> for StoreError {
     fn from(ended: Ended) -> Self {
         match ended {
             Ended::WrittenByOther => Self::WrittenByOther,
             Ended::Discarded => Self::Discarded,
+            Ended::Broken => Self::Changes(BROKEN.into()),
         }
     }
 }
@@ -485,6 +489,9 @@ impl State {
     }
 
     fn unsaved(&self) -> Option<SaveProblem> {
+        if matches!(self.ended, Some(Ended::Broken)) {
+            return Some(SaveProblem { events: self.held.len(), reason: BROKEN.into() });
+        }
         let (_, reason) = self.problem.as_ref()?;
         Some(SaveProblem { events: self.held.len(), reason: reason.clone() })
     }
@@ -662,7 +669,12 @@ fn write_all_offsets(paths: &Paths, reader: &SessionReader) -> Option<File> {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(|broken| {
+            let mut state = broken.into_inner();
+            // Half an event may be in there, so nothing is written behind it.
+            state.ended = state.ended.or(Some(Ended::Broken));
+            state
+        })
     }
 
     fn ask_for_sync(&self, state: &mut State, within: Duration) {
@@ -860,6 +872,29 @@ mod tests {
         let reader = SessionReader::open(paths.clone()).unwrap();
         assert!(reader.recovery().missing.is_empty(), "{:?}", reader.recovery());
         reader.records(0..reader.len()).unwrap().iter().map(|r| r.seq).collect()
+    }
+
+    /// Half an event may be there after a break, so nothing is written behind it, and the person
+    /// hears why. What was saved can be read, and the next program goes on.
+    #[test]
+    fn nothing_is_written_after_a_break_in_the_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let writer = SessionWriter::create(paths.clone(), Header::unknown(paths.id()), None).unwrap();
+        assert_eq!(writer.append(None, note("before")).unwrap().unsaved, None);
+        let shared = Arc::clone(&writer.inner.shared);
+        std::thread::spawn(move || {
+            let _state = shared.state.lock().unwrap();
+            panic!("on purpose");
+        })
+        .join()
+        .unwrap_err();
+        assert!(writer.append(None, note("after")).is_err());
+        assert!(writer.unsaved().unwrap().reason.contains("a mistake in Blink Code"));
+        drop(writer);
+        assert_eq!(numbers(&paths), [1]);
+        let next = SessionWriter::resume(paths.clone(), None).unwrap();
+        assert_eq!(next.append(None, note("later")).unwrap().event.seq, 2);
     }
 
     /// STATE-017, STATE-139, STATE-140, STATE-141, STATE-142, STATE-163, STATE-192, AGENT-278: full at any byte, then free again.

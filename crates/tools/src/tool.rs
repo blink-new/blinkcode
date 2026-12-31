@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{ToolContext, ToolError};
+use blinkcode_api::{ToolContext, ToolError, contained};
 use blinkcode_protocol::ToolSpec;
 use serde_json::{Value, json};
 
@@ -166,7 +166,8 @@ pub fn size(bytes: u64) -> String {
 pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, ToolError> + Send + 'static,
 ) -> Result<T, ToolError> {
-    match tokio::task::spawn_blocking(work).await {
+    // A tool that breaks is a call that failed, and nothing else ends.
+    match tokio::task::spawn_blocking(|| contained::here(work)).await {
         Ok(done) => done,
         Err(error) => Err(ToolError::Failed(format!("the tool stopped unexpectedly: {error}"))),
     }
@@ -180,6 +181,6 @@ pub fn guarded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> 
     let (done, wait) = mpsc::sync_channel(1);
     let thread = std::thread::Builder::new().name("document".into()).stack_size(ROOM);
     // When the time is up nobody listens any more.
-    thread.spawn(move || drop(done.send(work()))).ok()?;
+    thread.spawn(move || drop(done.send(contained::here(work)))).ok()?;
     wait.recv_timeout(LONGEST).ok()
 }

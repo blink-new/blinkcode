@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ModelInfo, RetryPolicy,
     agent::{Agent, NO_TOOLS, Stop, from_program, longest_answer, margin, writes_a_call},
+    contained,
     fit::within,
     hooks::Moment,
     host::{AgentHost, Wanted},
@@ -534,7 +535,10 @@ impl Agent {
         let host = Arc::clone(&self.host);
         let (info, input) = (info.clone(), self.context_tokens().min(info.context_window));
         let cached = if *using == self.using { self.surely_cached(input) } else { 0 };
-        let task = tokio::spawn(async move { ask_beside(&host, &info, request, (input, cached)).await });
+        let task =
+            tokio::spawn(contained::task(
+                async move { ask_beside(&host, &info, request, (input, cached)).await },
+            ));
         Job { upto: self.upto(why), task }
     }
 }

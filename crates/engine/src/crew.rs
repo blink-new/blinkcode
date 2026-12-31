@@ -18,15 +18,13 @@ use blinkcode_api::{AgentRequest, Isolation, Tool, ToolError, ToolOutput};
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{Effort, EventBody, Message, Part, PermissionMode, TurnOutcome};
 use serde_json::json;
-use tokio::{
-    sync::{Notify, Semaphore},
-    task::spawn_blocking,
-};
+use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     EarlierAgent, Limits, SystemPrompt,
     agent::{Agent, from_program},
+    contained::{self, blocking, whose_mistake},
     hooks::Moment,
     host::{AgentHost, Input, Wanted},
     lock,
@@ -840,12 +838,19 @@ impl AgentHost {
     /// can be gone on with.
     async fn run_member(self: &Arc<Self>, id: &str, turn: Option<CancellationToken>) -> Report {
         let (host, name) = (Arc::clone(self), id.to_owned());
-        let work = tokio::spawn(async move { host.work_of(&name, turn).await });
-        work.await.unwrap_or_else(|_| {
-            Report::failed(format!(
-                "Agent {id} ended with an error inside Blink Code. Its work so far stays."
-            ))
-        })
+        let work = tokio::spawn(contained::task(async move { host.work_of(&name, turn).await }));
+        match work.await {
+            Ok(report) => report,
+            Err(_) => {
+                let crew = &self.shared.crew;
+                // Nobody knows what is still right in it, so nobody goes on with it.
+                lock(&crew.members).remove(id);
+                crew.rested.notify_waiters();
+                let text = format!("Agent {id} broke off in the middle of its work. {}", whose_mistake());
+                self.shared.outbox.emit(None, EventBody::Notice { text: text.clone() });
+                Report::failed(format!("{text} What it had changed is there. Look at it before you go on."))
+            }
+        }
     }
 
     async fn work_of(self: &Arc<Self>, id: &str, turn: Option<CancellationToken>) -> Report {
@@ -878,8 +883,8 @@ impl AgentHost {
             lock(&crew.members).get_mut(id).is_some_and(|member| take(&mut member.stopped_by_person));
         let calls = host.tool_calls.load(Ordering::Relaxed) - calls_before;
         let (touched, folder) = (take(&mut *lock(&agent.host.touched)), agent.host.place.cwd.clone());
-        let changes = spawn_blocking(move || touched.each_once(&folder).in_words(&folder)).await;
-        let used = used(calls) + &changes.unwrap_or_default();
+        let changes = blocking(move || touched.each_once(&folder).in_words(&folder)).await;
+        let used = used(calls) + &changes;
         let report = self.report(id, &agent, outcome, &used, by_person);
         if let Some(member) = lock(&crew.members).get_mut(id) {
             member.resting = Some(agent);

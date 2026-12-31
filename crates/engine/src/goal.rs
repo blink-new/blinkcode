@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use blinkcode_protocol::{Goal, GoalEnd, TurnOutcome};
-use tokio::task::spawn_blocking;
 
 use crate::{
     Limits, Spent,
     asides::WITHIN,
+    contained::blocking,
     host::Shared,
     meter::{Meter, dollars},
     receipt::Standing,
@@ -187,7 +187,7 @@ pub(crate) fn how() -> String {
 /// Looks how files and checks stand, before and after a round. Only so can be told whether it got on.
 pub(crate) async fn look(shared: &Shared) {
     let files = Arc::clone(&shared.parts.files);
-    let now = spawn_blocking(move || files.state()).await.ok().flatten();
+    let now = blocking(move || files.state()).await;
     shared.evidence.look(now);
 }
 

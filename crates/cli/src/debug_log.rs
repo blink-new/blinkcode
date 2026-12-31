@@ -86,7 +86,8 @@ fn start(wanted: Wanted, file: Option<&Path>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn open(path: &Path) -> std::io::Result<File> {
+/// Opens it to write at its end. Nobody else may read it, because it can hold what somebody was working on.
+pub fn open(path: &Path) -> std::io::Result<File> {
     if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
         fs::create_dir_all(folder)?;
     }

@@ -1148,7 +1148,14 @@ impl Core {
 
     /// Nobody else changes files through a journal while this is held.
     fn alone(&self) -> Result<(MutexGuard<'_, ()>, Lock)> {
-        let here = locked(&self.changing);
+        // Somebody broke in the middle of a change. The next program puts that right when it opens
+        // the journal, and until then nothing is written on top of it.
+        let here = self.changing.lock().map_err(|_| {
+            StoreError::Changes(
+                "a mistake in Blink Code broke off a change of files, so no other is made until a new start"
+                    .into(),
+            )
+        })?;
         Ok((here, Lock::wait(&self.dir.join("change.lock"))?))
     }
 
@@ -2047,6 +2054,27 @@ mod tests {
         locked(&core.db).transaction(|db| saved.put(db)).unwrap();
         let state = FileState::File { content: saved.id, bytes: text.len() as u64, mode: 0o644 };
         Kept { state, extra: Extra::default() }
+    }
+
+    /// After a break in the middle of a change no other is made. The next program opens the journal
+    /// anew and goes on.
+    #[test]
+    fn no_file_is_changed_after_a_break_in_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, root) = start(dir.path());
+        fs::write(root.join("a"), "old").unwrap();
+        let core = journal(&store, &session, &root);
+        let broken = Arc::clone(&core);
+        std::thread::spawn(move || {
+            let _alone = broken.alone().unwrap();
+            panic!("on purpose");
+        })
+        .join()
+        .unwrap_err();
+        let error = core.alone().err().unwrap().to_string();
+        assert!(error.contains("a mistake in Blink Code broke off a change of files"), "{error}");
+        drop(core);
+        assert!(journal(&store, &session, &root).alone().is_ok());
     }
 
     /// STATE-011, STATE-059, STATE-113: stopped at any point, a change is whole or not there.

@@ -10,11 +10,11 @@ use std::{
 
 use blinkcode_protocol::{Access, EventBody, Part, ToolContent};
 use serde_json::{Value, json};
-use tokio::task::spawn_blocking;
 
 use crate::{
     Verdict,
     agent::from_program,
+    contained::blocking,
     crew::{TASK, defang},
     host::AgentHost,
 };
@@ -171,12 +171,12 @@ impl AgentHost {
     async fn attach(self: &Arc<Self>, mention: &Mention) -> Result<Vec<Part>, String> {
         let (cwd, home) = (self.place.cwd.clone(), std::env::home_dir());
         let wanted = mention.clone();
-        let place = spawn_blocking(move || {
+        let place = blocking(move || {
             let place = look(&cwd, home.as_deref(), &wanted);
             let is_missing = place.is_none() && is_probably_a_file(&cwd, &wanted.name);
             (place, is_missing)
         });
-        let (place, is_missing) = place.await.map_err(|error| error.to_string())?;
+        let (place, is_missing) = place.await;
         match place {
             Some((Place::File(path), lines)) => return self.attach_read("file", &path, lines).await,
             Some((Place::Folder(path), _)) => return self.attach_read("folder", &path, None).await,

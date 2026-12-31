@@ -18,7 +18,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::{EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tokio::task::{JoinHandle, JoinSet, spawn_blocking};
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use answer::read;
@@ -26,6 +26,7 @@ pub(crate) use answer::{Fault, Permission, Said};
 pub use run::Started;
 
 use crate::{
+    contained::{self, blocking},
     host::{AgentHost, Input},
     lock,
 };
@@ -216,7 +217,8 @@ impl HookSet {
         work: impl Future<Output = T> + Send + 'static,
     ) -> JoinHandle<T> {
         let over = self.over.clone();
-        self.aside.spawn(async move { over.run_until_cancelled(work).await.unwrap_or_default() })
+        self.aside
+            .spawn(contained::task(async move { over.run_until_cancelled(work).await.unwrap_or_default() }))
     }
 
     /// Settings changed. Hooks that run now go on to their end.
@@ -311,7 +313,10 @@ impl AgentHost {
             if hook.in_background || hook.wakes {
                 set.beside(async move { host.run_in_background(hook, &input).await });
             } else {
-                running.spawn(async move { (place, host.run_hook(&hook, &input).await) });
+                running.spawn(contained::task(async move {
+                    contained::break_for_a_test("hook", host.id.as_deref());
+                    (place, host.run_hook(&hook, &input).await)
+                }));
             }
         }
         let mut answers = Vec::new();
@@ -321,7 +326,8 @@ impl AgentHost {
                 () = cancel.cancelled() => break,
                 done = running.join_next() => match done {
                     Some(Ok(answer)) => answers.push(answer),
-                    Some(Err(_)) => {}
+                    // A hook that nobody heard may have said no.
+                    Some(Err(error)) => contained::gone(error).await,
                     None => break,
                 },
             }
@@ -366,7 +372,7 @@ impl AgentHost {
     /// Takes over hooks of changed settings.
     pub async fn hear_of_hooks(&self) {
         let around = Arc::clone(&self.shared.parts.surroundings);
-        let Ok(Some(now)) = spawn_blocking(move || around.hooks()).await else { return };
+        let Some(now) = blocking(move || around.hooks()).await else { return };
         self.shared.hooks.replace(now.list);
         for text in now.notes {
             self.shared.outbox.emit(None, EventBody::Notice { text });

@@ -9,13 +9,14 @@ use blinkcode_protocol::{
     EventBody, OwnCommand, OwnEnd, Question, Todo, ToolCall, ToolContent, ToolSpec, message::OWN_COMMAND,
 };
 use serde_json::json;
-use tokio::{sync::mpsc, task::spawn_blocking};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Does,
     calls::{Ready, masked},
     checks::only_tells_git,
+    contained::blocking,
     host::{AgentHost, Input},
 };
 
@@ -89,7 +90,7 @@ impl AgentHost {
 
     async fn state_of_files(&self) -> Option<u64> {
         let files = Arc::clone(&self.shared.parts.files);
-        spawn_blocking(move || files.state()).await.ok().flatten()
+        blocking(move || files.state()).await
     }
 
     /// The program that ran these is gone, and no prompt has taken them along.

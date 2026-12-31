@@ -4,6 +4,7 @@
 //! model client, a tool or a sandbox can be built, tested and replaced on its own.
 
 mod command;
+pub mod contained;
 mod files;
 mod homes;
 mod model;

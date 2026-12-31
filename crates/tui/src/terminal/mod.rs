@@ -261,7 +261,11 @@ fn restore_after_a_panic() {
     ONCE.call_once(|| {
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            // The release build aborts right after this, so no destructor will ever run.
+            // Only one agent ends, and the screen goes on.
+            if blinkcode_api::contained::is_contained() {
+                return before(info);
+            }
+            // The program ends right here, so no destructor will ever run.
             let was_active = system::is_active();
             system::restore();
             before(info);

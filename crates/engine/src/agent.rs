@@ -26,6 +26,7 @@ use crate::{
     asides::{Told, WITHIN},
     change::is_small,
     compaction::{Compaction, Room, Why},
+    contained::{self, blocking},
     crew::{Order, PLAN, nobody_watches},
     filling::estimate_spec,
     fit::{fit_message, fit_specs},
@@ -279,7 +280,7 @@ impl Agent {
         (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
         if self.host.id.is_none() && !shared.is_prepared.swap(true, Ordering::Relaxed) {
             let files = Arc::clone(&shared.parts.files);
-            tokio::task::spawn_blocking(move || files.prepare());
+            tokio::spawn(contained::task(blocking(move || files.prepare())));
         }
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
@@ -336,7 +337,7 @@ impl Agent {
             return;
         }
         let files = Arc::clone(&shared.parts.files);
-        let count = tokio::task::spawn_blocking(move || files.changed_since(from.event)).await;
+        let count = blocking(move || files.changed_since(from.event)).await;
         let answer = self.history.last_answer();
         let review = self.review.clone().map(|(mut review, at)| {
             // Whether the repair was right, nobody but the checks can tell.
@@ -345,7 +346,7 @@ impl Agent {
             }
             review
         });
-        let mut receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
+        let mut receipt = shared.evidence.receipt(from, &answer, count, review, reading);
         receipt.not_reviewed.clone_from(&self.not_reviewed);
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
@@ -458,7 +459,11 @@ impl Agent {
         let said = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(Stop::Interrupted),
-            said = hooks => said.unwrap_or_default(),
+            said = hooks => match said {
+                Ok(said) => said,
+                // One of them may have said that nothing should start.
+                Err(error) => contained::gone(error).await,
+            },
         };
         self.start_hooks = None;
         self.notes.extend(said.context.into_iter().map(from_hook));
@@ -538,8 +543,7 @@ impl Agent {
         }
         tries.reviewed = true;
         let files = Arc::clone(&shared.parts.files);
-        let change = tokio::task::spawn_blocking(move || files.diff_since(began.event)).await;
-        let change = change.unwrap_or_default();
+        let change = blocking(move || files.diff_since(began.event)).await;
         if change.is_empty() {
             return Ok(false);
         }
@@ -675,8 +679,7 @@ impl Agent {
     async fn hear_changes(&mut self) {
         let around = Arc::clone(&self.host.shared.parts.surroundings);
         let id = self.host.id.clone();
-        let news = tokio::task::spawn_blocking(move || around.changed(id.as_deref())).await;
-        self.notes.extend(news.ok().flatten());
+        self.notes.extend(blocking(move || around.changed(id.as_deref())).await);
     }
 
     /// The session went back to an earlier state. The files may have too.

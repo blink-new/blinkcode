@@ -1,7 +1,7 @@
 //! A running session: commands in, events out.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     pin::Pin,
     sync::{
@@ -14,8 +14,8 @@ use std::{
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, ModelRequest, Part, PermissionMode,
-    Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
+    Command, Effort, ErrorKind, Event, EventBody, Goal, GoalEnd, Masker, Message, ModelRequest, OwnEnd, Part,
+    PermissionMode, Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
     sync::{Notify, RwLock, mpsc, oneshot},
@@ -29,6 +29,7 @@ use crate::{
     agent::{Agent, from_program},
     asides::RunLimits,
     compaction::ask_beside,
+    contained::{self, whose_mistake},
     crew::{Crew, TASK, ended_with_the_program},
     goal::{self, After, Pursuit},
     hooks::{Exports, HookSet},
@@ -324,11 +325,17 @@ impl Session {
             agent.resume(resume.messages, resume.turn);
             agent.opening_due |= resume.needs_opening;
         }
-        agent.opening_rest = options.opening_rest.filter(|_| agent.opening_due).map(tokio::spawn);
+        agent.opening_rest = options
+            .opening_rest
+            .filter(|_| agent.opening_due)
+            .map(|rest| tokio::spawn(contained::task(rest)));
         if let Some(look) = options.second_look {
             let (shared, first) = (Arc::downgrade(&shared), options.permission_mode);
             tokio::spawn(async move {
-                if let Some(why) = look.await
+                let why = tokio::spawn(contained::task(look)).await.unwrap_or_else(|_| {
+                    Some(format!("Nobody could look whether this mode is safe here. {}", whose_mistake()))
+                });
+                if let Some(why) = why
                     && let Some(shared) = shared.upgrade()
                 {
                     shared.fall_back(first, why);
@@ -350,6 +357,8 @@ impl Session {
             goal_rests: true,
             beside: JoinSet::new(),
             own: JoinSet::new(),
+            own_ids: HashMap::new(),
+            is_broken: false,
         };
         desk.tell(Ok(changes));
         Self { orders, shared, host: main, turns: Arc::default(), task: tokio::spawn(desk.run()) }
@@ -468,10 +477,16 @@ struct Desk {
     beside: JoinSet<()>,
     /// Commands the person runs.
     own: JoinSet<()>,
+    /// Which command each of these tasks runs.
+    own_ids: HashMap<tokio::task::Id, String>,
+    /// The main agent is gone, and with it the session.
+    is_broken: bool,
 }
 
 struct Running {
     task: JoinHandle<(Agent, TurnOutcome)>,
+    /// Its number.
+    turn: u64,
 }
 
 impl Drop for Running {
@@ -494,6 +509,9 @@ impl Desk {
                     None | Some(Order::Command(Command::Shutdown)) => break,
                     Some(Order::Command(command @ (Command::PlanRewind { .. } | Command::Rewind { .. }))) => {
                         self.rewind(command).await;
+                        if self.is_broken {
+                            break;
+                        }
                     }
                     Some(Order::Command(command)) => self.handle(command),
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
@@ -506,10 +524,18 @@ impl Desk {
                         tell.send(request).ok();
                     }
                 },
-                done = finished(&mut self.running) => self.rest(done),
-                Some(_) = self.beside.join_next() => {}
+                done = finished(&mut self.running) => match done {
+                    Some(done) => self.rest(done),
+                    None => {
+                        self.break_off();
+                        break;
+                    }
+                },
+                Some(done) = self.beside.join_next() => if done.is_err() {
+                    self.say(&format!("Your question beside the work got no answer. {}", whose_mistake()));
+                },
                 () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
-                Some(_) = self.own.join_next() => {}
+                Some(done) = self.own.join_next_with_id() => self.own_is_done(done),
                 () = self.host.woken.notified(), if self.running.is_none() => {
                     self.take_in_own();
                     if !self.held {
@@ -557,7 +583,9 @@ impl Desk {
             Command::RetryNow => shared.try_now(),
             Command::Beside { question } => self.answer_beside(question),
             Command::RunOwn(command) => {
-                self.own.spawn(Arc::clone(&self.host).run_own(command));
+                let id = command.id().to_owned();
+                let work = contained::task(Arc::clone(&self.host).run_own(command));
+                self.own_ids.insert(self.own.spawn(work).id(), id);
             }
             Command::Stop { id } => {
                 let found =
@@ -646,8 +674,10 @@ impl Desk {
         if self.running.is_some() && self.host.is_ending.load(Ordering::Relaxed) {
             // The answer is there, so for the person the work is done.
             let end = tokio::time::timeout(ENDING, finished(&mut self.running)).await;
-            if let Ok(done) = end {
-                self.rest(done);
+            match end {
+                Ok(Some(done)) => self.rest(done),
+                Ok(None) => return self.break_off(),
+                Err(_) => {}
             }
         }
         if self.running.is_some() || shared.crew.is_busy() {
@@ -727,9 +757,10 @@ impl Desk {
                     matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Own(_) | Input::Look)
                 })
         };
+        let turn = agent.turn + 1;
         let is_round = self.goal.as_ref().is_some_and(|goal| goal.is_running);
         let shared = is_round.then(|| Arc::clone(&self.host.shared));
-        let task = tokio::spawn(async move {
+        let task = tokio::spawn(contained::task(async move {
             if let Some(shared) = &shared {
                 goal::look(shared).await;
             }
@@ -738,8 +769,37 @@ impl Desk {
                 goal::look(shared).await;
             }
             (agent, outcome)
-        });
-        self.running = Some(Running { task });
+        }));
+        self.running = Some(Running { task, turn });
+    }
+
+    /// The main agent broke. Without it there is no session, but what was done is saved, and it
+    /// ends as any other.
+    fn break_off(&mut self) {
+        self.is_broken = true;
+        let turn = self.running.take().map_or(0, |running| running.turn);
+        let message = format!(
+            "This session broke off. {} What was done until then is saved, so it can go on after a new start.",
+            whose_mistake()
+        );
+        self.host.emit(EventBody::Error { kind: ErrorKind::Internal, message, url: None });
+        self.host.emit(EventBody::TurnFinished { turn, outcome: TurnOutcome::Failed, duration_ms: 0 });
+    }
+
+    fn own_is_done(&mut self, done: Result<(tokio::task::Id, ()), tokio::task::JoinError>) {
+        let task = done.as_ref().map_or_else(|error| error.id(), |(task, ())| *task);
+        let id = self.own_ids.remove(&task);
+        if let (Err(_), Some(id)) = (done, id) {
+            let output = whose_mistake();
+            self.host.emit(EventBody::OwnFinished {
+                id,
+                how: OwnEnd::Ended,
+                exit_code: None,
+                output,
+                duration_ms: 0,
+                display: None,
+            });
+        }
     }
 
     fn rest(&mut self, (mut agent, outcome): (Agent, TurnOutcome)) {
@@ -781,7 +841,7 @@ impl Desk {
             Some(agent) => Some(agent.request(&agent.info(), agent.context_tokens())),
             None => lock(&host.last_request).clone(),
         };
-        self.beside.spawn(async move {
+        self.beside.spawn(contained::task(async move {
             let answer = match request {
                 Some(mut request) => {
                     let note = "The person asks something beside the work. Answer in a few sentences from what you \
@@ -799,7 +859,7 @@ impl Desk {
                 Err(why) => (format!("There is no answer: {why}."), true),
             };
             host.emit(EventBody::Beside { question, answer, is_error });
-        });
+        }));
     }
 
     /// A prompt whose time has come starts a turn, like one the person types.
@@ -967,13 +1027,10 @@ impl Desk {
     }
 }
 
-async fn finished(running: &mut Option<Running>) -> (Agent, TurnOutcome) {
+/// `None` when the turn broke.
+async fn finished(running: &mut Option<Running>) -> Option<(Agent, TurnOutcome)> {
     match running {
-        Some(running) => match (&mut running.task).await {
-            Ok(done) => done,
-            // The turn panicked, which only a debug build survives. Say so instead of hanging.
-            Err(error) => std::panic::resume_unwind(error.into_panic()),
-        },
+        Some(running) => (&mut running.task).await.ok(),
         None => std::future::pending().await,
     }
 }
