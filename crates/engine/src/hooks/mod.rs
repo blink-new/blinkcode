@@ -373,6 +373,9 @@ impl AgentHost {
             HookAction::Command(command) => {
                 let (cwd, env) = (&self.place.cwd, self.hook_env(hook));
                 let (done, exports) = run::command(&**command, cwd, env, input, time, set.scratch()).await;
+                if hook.is_own && !exports.is_empty() {
+                    self.shared.parts.permissions.exported(&exports);
+                }
                 let mut exported = lock(&set.exported);
                 if hook.is_own { &mut exported.own } else { &mut exported.inside }.extend(exports);
                 done

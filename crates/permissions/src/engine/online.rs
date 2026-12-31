@@ -104,6 +104,26 @@ impl fmt::Debug for Busy {
     }
 }
 
+/// What a variable of this name is for a command outside the sandbox: from the settings of the person, from a
+/// hook of theirs, or from where they started us.
+#[derive(Clone)]
+pub struct Variables(pub Arc<ValueOf>);
+
+/// The value of a variable with this name, if it is set.
+type ValueOf = dyn Fn(&str) -> Option<String> + Send + Sync;
+
+impl Default for Variables {
+    fn default() -> Self {
+        Self(Arc::new(|name| Some(std::env::var_os(name)?.to_string_lossy().into_owned())))
+    }
+}
+
+impl fmt::Debug for Variables {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Variables")
+    }
+}
+
 impl<'e> View<'e> {
     /// What the settings and the rules open for every command.
     fn for_all(self) -> Opens {

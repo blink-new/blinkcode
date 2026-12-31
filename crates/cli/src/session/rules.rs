@@ -11,15 +11,16 @@ use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
-    Action, Busy, Call, Evaluation, Hold, Listeners, Made, PermissionEngine, Places, RuleSet,
+    Action, Busy, Call, Evaluation, Hold, Listeners, Made, PermissionEngine, Places, RuleSet, Variables,
 };
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver, PathOutside};
 use serde_json::json;
 
 use super::{
-    Draft, Failure, Ground, Live,
+    Draft, Failure, Ground, Live, Notes,
     draft::Refuses,
+    extensions::variables,
     live, usage,
     walls::{self, Closed, Held, Refused, Walls},
 };
@@ -84,6 +85,8 @@ struct Now {
     given: Vec<String>,
     /// What its commands made for a while.
     made: Arc<Made>,
+    /// What hooks of the person have set for commands, the last one last.
+    exported: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Rules {
@@ -155,10 +158,25 @@ impl Rules {
         let engine = engine.with_listeners(Listeners(Arc::new(move |mode, port| {
             theirs.listener(mode, port, &closed(&before))
         })));
+        let engine = engine.with_variables(self.variables(&config, &now.exported));
         let engine = Arc::new(engine);
         now.made_from = Some((config, is_broken, is_careful));
         now.engine = Some(Arc::clone(&engine));
         (engine, walls)
+    }
+
+    /// What a command outside gets: the settings go before a hook, and that before what we were started with.
+    fn variables(&self, config: &Config, exported: &Arc<Mutex<Vec<(String, String)>>>) -> Variables {
+        // What is wrong with them was told at the start.
+        let own = variables(config, &Notes::new(true)).own;
+        let (exported, usual) = (Arc::clone(exported), Variables::default());
+        Variables(Arc::new(move |name| {
+            let of = |all: &[(String, String)]| {
+                all.iter().rev().find(|(known, _)| known == name).map(|(_, value)| value.clone())
+            };
+            let of_a_hook = || of(&exported.lock().unwrap_or_else(PoisonError::into_inner));
+            of(&own).or_else(of_a_hook).or_else(|| (usual.0)(name))
+        }))
     }
 
     /// The mode that counts: the company can take one away while a session runs, and a screen can
@@ -245,6 +263,11 @@ impl Permissions for Rules {
             Access::Execute { command, cwd, .. } => self.engine().scripts(command, cwd),
             _ => Ok(Vec::new()),
         }
+    }
+
+    fn exported(&self, variables: &[(String, String)]) {
+        let known = Arc::clone(&self.now().exported);
+        known.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(variables);
     }
 
     /// Counts at once, and in later sessions when it was kept in a file.
