@@ -347,7 +347,9 @@ impl Plain {
                 | Asked::New
                 | Asked::Session(_)
                 | Asked::Theme(_)
-                | Asked::Status => {
+                | Asked::Status
+                | Asked::Changes(_)
+                | Asked::Keys(_) => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}

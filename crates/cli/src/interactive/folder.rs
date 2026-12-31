@@ -9,10 +9,10 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, SessionReply, SessionWish, Trusted};
+use blinkcode_tui::{Choice, Host, SessionReply, SessionWish, Since, Trusted};
 use ignore::WalkBuilder;
 
-use super::{look, trust::Waiting};
+use super::{changes, look, trust::Waiting};
 use crate::{models, presence, sessions};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -116,6 +116,19 @@ impl Host for Folder {
         sessions::fulfil(wish, self.waiting.session_id().as_deref(), &self.path)
     }
 
+    fn changes(&self, since: &Since) -> Result<String, String> {
+        changes::of(&self.path, since)
+    }
+
+    fn shortcuts(&self) -> String {
+        look::shortcuts().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
+    }
+
+    fn save_shortcuts(&self, text: &str) -> Result<(), String> {
+        let file = look::shortcuts().ok_or("your home folder isn't known")?;
+        look::replace(&file, text).map_err(|error| error.to_string())
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
     }
@@ -154,7 +167,8 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
     models.sort_by_key(|model| std::cmp::Reverse(model.released));
     let short = short_names().map(|(short, full)| {
         let Choice { detail, .. } = choice(&catalog.get(full));
-        Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") }
+        let detail = format!("{full}   {detail}");
+        Choice { value: short.to_owned(), label: None, detail, is_blind: false }
     });
     short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
 }
@@ -173,7 +187,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
         None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
         None => {}
     }
-    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail }
+    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
 }
 
 pub fn ago(ms: u64) -> String {
@@ -195,7 +209,12 @@ fn choice(model: &ModelInfo) -> Choice {
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
-    Choice { value: model.id.clone(), label: None, detail: detail.join("   ") }
+    Choice {
+        value: model.id.clone(),
+        label: None,
+        detail: detail.join("   "),
+        is_blind: model.images == Some(false),
+    }
 }
 
 #[cfg(test)]

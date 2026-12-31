@@ -1,0 +1,173 @@
+//! What a run without a person leaves running: the same as a shell would.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+mod support;
+
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::Path,
+    process::Command,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use support::{calls::*, *};
+
+const JSON: &[&str] = &["-p", "go", "--permission-mode", "bypass", "--output-format", "json"];
+
+/// Not below `/tmp`, where every command may write, and with a repository of its own: without one, the
+/// project would be the checkout around it, with the home folder of the test in it.
+async fn stage() -> Stage {
+    let place = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let stage = Stage { home: place(), project: place(), ..Stage::new([]).await };
+    let git = Command::new("git").args(["init", "-q"]).current_dir(stage.project.path()).status();
+    assert!(git.unwrap().success());
+    stage
+}
+
+fn outside(command: &str) -> (&'static str, Value) {
+    ("Bash", json!({"command": command, "unconfined_reason": "others connect to it"}))
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// Waits inside a command until somebody answers.
+fn until_up(port: u16) -> String {
+    let ask = format!("import socket; socket.create_connection((\"127.0.0.1\", {port}))");
+    format!("until python3 -c '{ask}' 2>/dev/null; do sleep 0.1; done")
+}
+
+/// Plays the calls, and gives the result line and what was said beside it. Waiting for a server fails here.
+async fn play(stage: &Stage, calls: &[(&str, Value)]) -> (Value, String) {
+    plan(stage, calls);
+    let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(JSON)).await;
+    let ended = ended.expect("the run ends although something goes on");
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    (ended.result(), ended.stderr)
+}
+
+/// Does what the result says to end what is left, and nothing else.
+fn end(left: &Value) {
+    let command = left["end_with"].as_str().unwrap();
+    assert!(Command::new("sh").args(["-c", command]).status().unwrap().success(), "{command}");
+}
+
+/// It says a word for each request. Python's own `http.server` asks for the name of the computer before it
+/// listens, and on some Macs that answer takes half a minute.
+const SERVER: &str = r#"
+import socketserver, sys
+class Answer(socketserver.StreamRequestHandler):
+    def handle(self):
+        print("asked for", self.rfile.readline().decode().strip(), flush=True)
+        self.wfile.write(b"here")
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[1])), Answer).serve_forever()
+"#;
+
+fn ask(port: u16) -> Option<String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.write_all(b"GET /answer\n").ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    Some(answer)
+}
+
+async fn until(what: &str, is_so: impl Fn() -> bool) {
+    let wait = async {
+        while !is_so() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait).await.unwrap_or_else(|_| panic!("{what}"));
+}
+
+/// A server that the task asks for has to be there when the agent is done: whoever checks the work
+/// connects to it then. Terminal-Bench has three such tasks, and programs that wait for the server or
+/// end it solve none of them. Whether it prints into a file or to us makes no difference.
+#[tokio::test]
+async fn a_server_started_on_purpose_goes_on_when_the_run_is_over() {
+    for (start, to_us) in [("nohup python3", false), ("python3", true)] {
+        let stage = Stage::new([]).await;
+        stage.write("server.py", SERVER);
+        let port = free_port();
+        let log = if to_us { "" } else { "> server.log 2>&1" };
+        let serve = format!("{start} server.py {port} {log} &");
+        // Without walls, as in a container that allows none. In the sandbox nobody outside could connect.
+        let (result, said) = play(&stage, &[outside(&serve), outside(&until_up(port))]).await;
+        let left = &result["left_running"][0];
+        let answers = [ask(port), ask(port)];
+        let file = left["output"].as_str().unwrap_or_default().to_owned();
+        if to_us {
+            // It says something for each request, and would end if nobody read that any more.
+            let heard =
+                || std::fs::read_to_string(&file).is_ok_and(|text| text.matches("/answer").count() == 2);
+            until("its words to be in the file", heard).await;
+        }
+        end(left);
+        assert!(
+            answers.iter().all(|answer| answer.as_ref().is_some_and(|text| text == "here")),
+            "{answers:?}"
+        );
+        assert_eq!((left["id"].as_str(), left["command"].as_str()), (Some("shell_1"), Some(&*serve)));
+        let end_with = left["end_with"].as_str().unwrap();
+        assert!(said.contains("shell_1 goes on after this run") && said.contains(end_with), "{said}");
+        until("it to end", || TcpStream::connect(("127.0.0.1", port)).is_err()).await;
+    }
+}
+
+/// A daemon leaves the process group of its command. It goes on as well, also when it prints to us.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_daemon_goes_on_too() {
+    let stage = stage().await;
+    let daemon = "setsid sh -c 'echo $$ > pid; while true; do echo beat; echo x >> beats; sleep 0.1; done' &";
+    play(&stage, &[outside(daemon)]).await;
+    let beats = || stage.read("beats").len();
+    let before = beats();
+    until("it to go on", || beats() > before + 6).await;
+    assert!(Command::new("kill").arg(stage.read("pid").trim()).status().unwrap().success());
+}
+
+/// In the sandbox it goes on behind the same walls, and nothing opens because we are gone.
+#[tokio::test]
+async fn what_goes_on_in_the_sandbox_stays_there() {
+    let stage = stage().await;
+    let beat = "(while true; do echo beat; echo x >> beats; touch ~/out 2>/dev/null; sleep 0.1; done) &";
+    let (result, _) = play(&stage, &[("Bash", json!({"command": beat}))]).await;
+    let told = &results(&stage)[0];
+    assert!(told.contains("also when you are done"), "{told}");
+    assert!(told.contains("nobody outside can connect"), "{told}");
+    let beats = || stage.read("beats").len();
+    let before = beats();
+    until("it to go on", || beats() > before + 6).await;
+    let left = &result["left_running"][0];
+    let file = Path::new(left["output"].as_str().unwrap()).to_owned();
+    let size = || file.metadata().unwrap().len();
+    let printed = size();
+    until("it to print into its file", || size() > printed).await;
+    end(left);
+    let last = beats();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(beats() <= last + 2, "it has ended");
+    assert!(!stage.home.path().join("out").exists(), "it is held as before");
+}
+
+/// The files of such a session go with it, so nothing points there, and what it leaves running can print on.
+#[tokio::test]
+async fn a_run_that_keeps_nothing_names_no_file() {
+    let stage = stage().await;
+    let beat = "(while true; do echo beat; echo beat >> beats; sleep 0.1; done) & echo started";
+    plan(&stage, &[("Bash", json!({"command": beat}))]);
+    let ended = stage.run(&[JSON, &["--no-session-persistence"]].concat()).await;
+    let left = &ended.result()["left_running"][0];
+    assert!(left["output"].is_null(), "{left}");
+    assert!(ended.stderr.contains("Its output is lost from here on."), "{}", ended.stderr);
+    let beats = || stage.read("beats").len();
+    let before = beats();
+    until("it to go on", || beats() > before + 20).await;
+    end(left);
+}

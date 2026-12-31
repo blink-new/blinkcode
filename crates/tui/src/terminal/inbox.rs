@@ -15,7 +15,8 @@ use super::clipboard::Copied;
 use crate::{
     app::Look,
     attach::Dropped,
-    commands::{Choice, SessionReply},
+    changes::Since,
+    commands::{Choice, CustomCommand, SessionReply},
     trust::{HeldBack, Trusted},
 };
 
@@ -48,6 +49,15 @@ pub enum Message {
     Models(Vec<Choice>, bool),
     Look(Look),
     StatusLine(String),
+    Commands(Vec<CustomCommand>),
+    /// Text from the clipboard, as if the terminal had pasted it.
+    Pasted(String),
+    /// The person's own keys, and what to say about it.
+    Shortcuts(String, Option<String>),
+    Changes {
+        since: Since,
+        found: Result<String, String>,
+    },
     /// The change that a question asks about.
     Preview {
         request_id: String,
@@ -144,6 +154,11 @@ impl Inbox {
         self.system(Message::Preview { request_id, path, change });
     }
 
+    /// The person's own commands and skills, for the list after `/`.
+    pub fn commands(&self, commands: Vec<CustomCommand>) {
+        self.system(Message::Commands(commands));
+    }
+
     /// What the person's own status command printed, colors and links included.
     pub fn status_line(&self, text: String) {
         self.system(Message::StatusLine(text));
@@ -177,6 +192,10 @@ impl Inbox {
     pub(super) fn bytes(&self, bytes: &[u8]) {
         self.lock().bytes.push(bytes.to_vec());
         self.0.changed.notify_one();
+    }
+
+    pub(super) fn has_bytes(&self) -> bool {
+        !self.lock().bytes.is_empty()
     }
 
     pub(super) fn system(&self, message: Message) {

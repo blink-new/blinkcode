@@ -12,6 +12,7 @@ use std::{
 use super::inbox::{Inbox, Message};
 use crate::{
     app::RESULTS,
+    changes::Since,
     commands::{Choice, SessionReply, SessionWish},
     fuzzy,
     trust::Trusted,
@@ -49,6 +50,21 @@ pub trait Host: Send + Sync {
 
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
+
+    /// What changed in the folder, as Git writes it. Never asked about a turn.
+    fn changes(&self, _since: &Since) -> Result<String, String> {
+        Err("There is no repository here".into())
+    }
+
+    /// The file with the person's own keys. Empty when there is none.
+    fn shortcuts(&self) -> String {
+        String::new()
+    }
+
+    /// Keep that file.
+    fn save_shortcuts(&self, _text: &str) -> Result<(), String> {
+        Err("there is no place for them here".into())
+    }
 
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {

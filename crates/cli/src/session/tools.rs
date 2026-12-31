@@ -26,6 +26,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     }
     draft.tools.room = outputs::room(&config.paths().data);
     draft.tools.variables = extensions::variables(config, &ground.notes);
+    draft.handles.background = draft.tools.background.clone();
     let mut options = draft.tools.clone();
     options.edit_form = match ground.profile().edit {
         blinkcode_models::EditForm::Replace => EditForm::Replace,
@@ -69,7 +70,7 @@ fn choose_tools(
         let name = tool.spec().name.as_str();
         (attended || name != "AskUserQuestion")
             && (has_skills || name != "Skill")
-            && !denied.iter().any(|rule| rule == name)
+            && !denied.iter().any(|rule| blinkcode_config::with_our_name(rule) == name)
     });
     let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {
         let (later, now): (Vec<_>, Vec<_>) =

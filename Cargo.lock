@@ -501,7 +501,9 @@ dependencies = [
  "blinkcode-protocol",
  "memchr",
  "proptest",
+ "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.27",
  "unicode-normalization",
@@ -520,8 +522,10 @@ name = "blinkcode-sandbox"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "blinkcode-api",
  "blinkcode-config",
+ "blinkcode-net",
  "blinkcode-protocol",
  "libc",
  "tempfile",
@@ -585,6 +589,7 @@ dependencies = [
  "blinkcode-net",
  "blinkcode-protocol",
  "blinkcode-sandbox",
+ "blinkcode-testkit",
  "encoding_rs",
  "globset",
  "grep-matcher",
@@ -620,6 +625,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "vt100",
  "windows-sys 0.61.2",
 ]
 

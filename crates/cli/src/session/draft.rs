@@ -1,7 +1,7 @@
 //! A session while it is put together. It starts as one that has nothing and may do nothing, and
 //! every part of the program adds its own from a file of its own.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use blinkcode_engine::{
     Compaction, Limits, Parts, PermissionCheck, Permissions, RetryPolicy, ReviewOptions, SessionOptions,
@@ -9,7 +9,7 @@ use blinkcode_engine::{
 };
 use blinkcode_models::Client;
 use blinkcode_protocol::{Effort, Masker, RuleScope};
-use blinkcode_tools::ToolOptions;
+use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
@@ -20,6 +20,8 @@ use super::{
     walls::Held,
 };
 
+pub type Refuses = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
 /// What the parts add to.
 pub struct Draft {
     pub parts: Parts,
@@ -28,6 +30,8 @@ pub struct Draft {
     pub tools: ToolOptions,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
+    /// Whether the rules keep a file from being read, for instructions.
+    pub refuses: Refuses,
     pub handles: Handles,
 }
 
@@ -42,6 +46,8 @@ pub struct Handles {
     pub servers: Option<crate::servers::Servers>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
+    /// What still runs when the session is over.
+    pub background: Background,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -49,7 +55,7 @@ pub struct Handles {
 pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     stand_ins::add(ground, draft).await;
     servers::add(ground, draft);
-    rules::add(ground, draft);
+    rules::add(ground, draft)?;
     tools::add(ground, draft);
     facts::add(ground, draft);
     extensions::add(ground, draft)?;
@@ -111,12 +117,15 @@ impl Draft {
         let review = settings.review.auto.unwrap_or(ground.profile().review);
         options.review = review.then(|| ReviewOptions { model: settings.review.model.clone() });
         options.reviewer = settings.review.model.clone();
+        let tools = ToolOptions::new(&ground.outputs);
+        let background = tools.background.clone();
         Ok(Self {
             parts,
             options,
-            tools: ToolOptions::new(&ground.outputs),
+            tools,
             start: json!({}),
-            handles: Handles { client, effort, servers: None, held_by: None },
+            refuses: Arc::new(|_| true),
+            handles: Handles { client, effort, servers: None, held_by: None, background },
         })
     }
 }

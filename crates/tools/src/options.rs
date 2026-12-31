@@ -9,7 +9,7 @@ use blinkcode_lsp::Servers;
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::PermissionMode;
 
-use crate::files::Formatters;
+use crate::{files::Formatters, shell::Background};
 
 /// What differs between models, front ends and tests.
 #[derive(Clone)]
@@ -32,6 +32,8 @@ pub struct ToolOptions {
     /// Let background commands live on when the session ends, for "start the server and leave
     /// it running". Otherwise nothing is left behind.
     pub keep_running: bool,
+    /// What still runs when the session is over.
+    pub background: Background,
     /// The longer side of a picture sent to the model, in pixels.
     pub image_side: u32,
     /// Report the errors an edit makes, as the language servers on this machine see them. They
@@ -41,6 +43,8 @@ pub struct ToolOptions {
     pub formatters: Option<Arc<Formatters>>,
     /// What holds for programs that run by themselves after an edit.
     pub helpers: HoldHelpers,
+    /// What `Grep` and `Glob` leave out besides.
+    pub passes_over: PassesOver,
     pub net: Net,
     /// Let `WebFetch` open addresses of this machine and of the network around it.
     pub local_pages: bool,
@@ -59,10 +63,12 @@ impl ToolOptions {
             command_time: Duration::from_secs(300),
             background_limit: None,
             keep_running: false,
+            background: Background::default(),
             image_side: 1568,
             language_servers: None,
             formatters: None,
             helpers: Arc::new(|_, _| None),
+            passes_over: Arc::new(|_, _| Box::new(|_| false)),
             net: Net::new(Settings::from_env()),
             local_pages: false,
             search: Vec::new(),
@@ -115,6 +121,13 @@ pub enum Helper {
     /// Found in the project or on this computer.
     Found,
 }
+
+/// Made for each search, from the folder it goes through and whether it shows what is in files.
+pub type PassesOver = Arc<dyn Fn(&Path, bool) -> Skips + Send + Sync>;
+
+/// Whether a search leaves this file or folder out. It is asked about every one it meets, by the
+/// real path, because a rule can refuse a single file deep in a folder that may be searched.
+pub type Skips = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// How a model names the place it wants to change. A setting of the model's profile.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

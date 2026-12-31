@@ -2,7 +2,7 @@
 
 use std::{
     cell::OnceCell,
-    collections::VecDeque,
+    collections::HashMap,
     ffi::OsStr,
     fs, io,
     path::{Component, Path, PathBuf},
@@ -25,62 +25,140 @@ pub struct Places {
     pub(crate) home: Option<PathBuf>,
     /// Keys and logins. Nothing reads them, unless a rule names the file.
     pub(crate) private: Vec<PathBuf>,
+    /// Folders inside those that hold no keys.
+    open: Vec<PathBuf>,
     temp: Vec<PathBuf>,
+    /// Where each folder led when it was first named. A command can put a link in the place of one
+    /// later, so none is resolved a second time.
+    led: HashMap<PathBuf, PathBuf>,
+    /// Where commands could write before this was made. Empty at the start of a session.
+    changeable: Vec<PathBuf>,
+    /// Folders that don't count, because a command may have made the link that leads to them.
+    left_out: Vec<PathBuf>,
 }
 
 impl Places {
     pub fn new(project: impl Into<PathBuf>, home: Option<PathBuf>) -> Self {
+        Self::default().of(project.into(), home)
+    }
+
+    fn of(mut self, project: PathBuf, home: Option<PathBuf>) -> Self {
         let mut temp = vec![std::env::temp_dir()];
         if cfg!(unix) {
             temp.push("/tmp".into());
         }
-        let mut temp: Vec<PathBuf> = temp.iter().map(|folder| real(folder)).collect();
-        temp.dedup();
-        Self {
-            roots: vec![real(&project.into())],
-            home: home.map(|home| real(&home)),
-            temp,
-            ..Self::default()
-        }
+        self.temp = temp.into_iter().map(|folder| self.lead(folder)).collect();
+        self.temp.dedup();
+        let project = self.lead(project);
+        self.roots.push(project);
+        self.home = home.map(|home| self.lead(home));
+        self
     }
 
     /// The project, the folders the person added to it, and our own.
     pub fn from_config(config: &Config) -> Self {
+        Self::default().of_config(config)
+    }
+
+    /// The same for settings that changed while a session runs. What was there before leads where it
+    /// led then. A new folder counts unless a command may have made it lead elsewhere.
+    pub fn from_config_after(config: &Config, earlier: &Self) -> Self {
+        let mut changeable = [&*earlier.roots, &*earlier.temp].concat();
+        changeable.extend(writable(config).map(|folder| earlier.led(&folder)));
+        Self { led: earlier.led.clone(), changeable, ..Self::default() }.of_config(config)
+    }
+
+    fn of_config(self, config: &Config) -> Self {
         let (paths, project) = (config.paths(), config.project());
-        let places = Self::new(&project.root, paths.home.clone())
-            .with_folder(&project.cwd)
-            .with_own(&paths.config)
-            .with_own(&paths.data);
+        let mut places = self.of(project.root.clone(), paths.home.clone());
+        for folder in writable(config) {
+            places.lead(folder);
+        }
+        let places = places.with_folder(&project.cwd).with_own(&paths.config).with_own(&paths.data);
         let added = &config.settings().permissions.additional_directories;
         added.iter().fold(places, |places, folder| places.with_folder(paths.resolve(&project.cwd, folder)))
+    }
+
+    /// Where a folder leads, or led when it was first named.
+    pub(crate) fn led(&self, folder: &Path) -> PathBuf {
+        self.led.get(folder).cloned().unwrap_or_else(|| real(folder))
+    }
+
+    fn lead(&mut self, folder: PathBuf) -> PathBuf {
+        let real = self.led(&folder);
+        self.led.insert(folder, real.clone());
+        real
+    }
+
+    /// For a folder that opens something.
+    fn lead_safely(&mut self, folder: PathBuf) -> Option<PathBuf> {
+        if self.led.contains_key(&folder) || self.changeable.is_empty() {
+            return Some(self.lead(folder));
+        }
+        let is_changeable = |link: &Path| self.changeable.iter().any(|place| link.starts_with(place));
+        let Some(real) = firm(&folder, is_changeable) else {
+            self.left_out.push(folder);
+            return None;
+        };
+        self.led.insert(folder, real.clone());
+        Some(real)
+    }
+
+    /// New folders that don't count until the next session.
+    pub fn left_out(&self) -> &[PathBuf] {
+        &self.left_out
     }
 
     /// A folder outside the project that may be used like it.
     #[must_use]
     pub fn with_folder(mut self, folder: impl Into<PathBuf>) -> Self {
-        self.roots.push(real(&folder.into()));
+        let real = self.lead_safely(folder.into());
+        self.roots.extend(real);
         self
     }
 
     /// A folder that may be read without a question.
     #[must_use]
     pub fn with_readable(mut self, folder: impl Into<PathBuf>) -> Self {
-        self.readable.push(real(&folder.into()));
+        let real = self.lead_safely(folder.into());
+        self.readable.extend(real.clone());
+        self.open.extend(real);
+        self
+    }
+
+    /// A folder that holds no keys, though it is in a place that is private otherwise: our own
+    /// data has our sign-in and the notes of the agent.
+    #[must_use]
+    pub fn with_open(mut self, folder: impl Into<PathBuf>) -> Self {
+        let real = self.lead_safely(folder.into());
+        self.open.extend(real);
         self
     }
 
     /// A folder of our own settings or data, where writing is always a question.
     #[must_use]
     pub fn with_own(mut self, folder: impl Into<PathBuf>) -> Self {
-        self.own.push(real(&folder.into()));
+        let real = self.lead(folder.into());
+        self.own.push(real);
         self
     }
 
     /// Keys, logins and what else no tool may read: the list that the sandbox hides.
     #[must_use]
     pub fn with_private(mut self, places: impl IntoIterator<Item = PathBuf>) -> Self {
-        self.private.extend(places.into_iter().map(|place| real(&place)));
+        for place in places {
+            let real = self.lead(place);
+            self.private.push(real);
+        }
         self
+    }
+
+    /// Whether keys and logins are kept there.
+    pub(crate) fn is_private(&self, path: &Path) -> bool {
+        let deepest = |places: &[PathBuf]| {
+            places.iter().filter(|place| path.starts_with(place)).map(|place| place.as_os_str().len()).max()
+        };
+        deepest(&self.private) > deepest(&self.open)
     }
 
     pub(crate) fn temp(&self) -> &Path {
@@ -174,6 +252,12 @@ impl Places {
     }
 }
 
+/// Folders that the settings let commands write to, as they are written there.
+fn writable(config: &Config) -> impl Iterator<Item = PathBuf> {
+    let folders = config.settings().sandbox.writable.iter();
+    folders.map(|text| config.paths().resolve(&config.project().root, text))
+}
+
 /// Where a file is: as it was written, and where that leads.
 #[derive(Debug, Clone)]
 pub(crate) struct Spot {
@@ -206,7 +290,7 @@ impl Spot {
     }
 
     pub(crate) fn from_both(written: PathBuf, real: PathBuf) -> Self {
-        Self { written, real, names: OnceCell::new() }
+        Self { written: plain(written), real: plain(real), names: OnceCell::new() }
     }
 
     /// The names as written, and those of where it leads.
@@ -219,31 +303,102 @@ impl Spot {
     }
 }
 
-/// A path from a command, seen from a folder.
-pub(crate) fn join(folder: &Path, text: &str) -> PathBuf {
-    if cfg!(windows) {
-        // Git Bash writes `C:\x` as `/c/x`.
-        let bytes = text.as_bytes();
-        if bytes.len() >= 2
-            && bytes[0] == b'/'
-            && bytes[1].is_ascii_alphabetic()
-            && bytes.get(2).is_none_or(|c| *c == b'/')
-        {
-            return PathBuf::from(format!("{}:/{}", bytes[1] as char, text.get(3..).unwrap_or_default()));
+/// A path from a command, seen from a folder. `None`: the name is known, and nobody but the command
+/// can say which file that is.
+pub(crate) fn join(folder: &Path, text: &str) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return through_proc(&folder.join(text));
+    }
+    if text.starts_with('/') && !(text.starts_with("//") && !text.starts_with("///")) {
+        return in_git_bash(text, &std::env::temp_dir());
+    }
+    Some(folder.join(text))
+}
+
+/// Follows the names of a path. `/proc/self/cwd` and the open files beside it lead somewhere else
+/// for each process, so nobody can follow them for another one. `/proc/self/root` is the root.
+fn names_through_proc<'a>(names: impl Iterator<Item = &'a str>) -> Option<(Vec<&'a str>, bool)> {
+    let (mut at, mut is_changed): (Vec<&str>, bool) = (Vec::new(), false);
+    for name in names {
+        match name {
+            "" | "." => continue,
+            ".." => {
+                at.pop();
+                continue;
+            }
+            name => at.push(name),
+        }
+        match at.as_slice() {
+            ["proc", "self" | "thread-self", "root"] => (at, is_changed) = (Vec::new(), true),
+            ["proc", _, "root" | "cwd" | "exe" | "fd" | "task" | "map_files"] => return None,
+            _ => {}
         }
     }
-    folder.join(text)
+    Some((at, is_changed))
+}
+
+fn through_proc(path: &Path) -> Option<PathBuf> {
+    let Some(text) = path.to_str().filter(|text| text.contains("proc")) else {
+        return Some(path.to_path_buf());
+    };
+    let (names, is_changed) = names_through_proc(text.split('/'))?;
+    Some(if is_changed { Path::new("/").join(names.join("/")) } else { path.to_path_buf() })
+}
+
+/// What the Bash of Git for Windows means by a path from its root: `C:\x` is `/c/x` there, and
+/// `/tmp` the folder of the person for temporary files. The rest lies where Git is installed, and
+/// nobody here knows where that is.
+fn in_git_bash(text: &str, temp: &Path) -> Option<PathBuf> {
+    let small = text.to_lowercase();
+    // Only the names of folders of this shell are compared, and those are the same in small letters.
+    let (names, _) = names_through_proc(small.split('/'))?;
+    let count = match names.as_slice() {
+        ["dev", name, ..] if *name != "fs" => return Some(PathBuf::from(text)),
+        ["tmp", ..] => 1,
+        ["proc", "cygdrive", ..] | ["dev", "fs", ..] => 2,
+        ["cygdrive", ..] => 1,
+        _ => 0,
+    };
+    let (rest, is_temp) = (&names[count..], names.first() == Some(&"tmp"));
+    if is_temp {
+        return Some(temp.join(rest.join("/")));
+    }
+    let [drive, rest @ ..] = rest else { return None };
+    let is_drive = drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic();
+    is_drive.then(|| PathBuf::from(format!("{drive}:/{}", rest.join("/"))))
+}
+
+/// Whether a link on the way leads through such a place.
+pub(crate) fn has_a_link_through_proc(path: &Path) -> bool {
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        path.components().rev().map(|part| PathBuf::from(part.as_os_str())).collect()
+    };
+    let (mut at, mut rest) = (PathBuf::new(), parts(path));
+    for _ in 0..400 {
+        let Some(part) = rest.pop() else { return false };
+        let next = straight(&at.join(part));
+        match fs::read_link(&next) {
+            Ok(target) => {
+                if through_proc(&at.join(&target)).is_none() {
+                    return true;
+                }
+                rest.extend(parts(&target));
+            }
+            Err(_) => at = next,
+        }
+    }
+    true
 }
 
 /// The folders `cd` may lead to: shells take `link/..` as written, the system follows the link.
-pub(crate) fn cd(folder: &Path, text: &str) -> Vec<PathBuf> {
-    let path = join(folder, text);
+pub(crate) fn cd(folder: &Path, text: &str) -> Option<Vec<PathBuf>> {
+    let path = join(folder, text)?;
     let mut folders = vec![straight(&path)];
     let real = real(&path);
     if self::real(&folders[0]) != real {
         folders.push(real);
     }
-    folders
+    Some(folders)
 }
 
 /// Without `.` and `..`, by the text alone.
@@ -263,7 +418,11 @@ pub(crate) fn straight(path: &Path) -> PathBuf {
 
 /// Where a path leads in the end, whether the file is there yet or not.
 pub(crate) fn real(path: &Path) -> PathBuf {
-    let mut path = path.to_path_buf();
+    let mut path = plain(path.to_path_buf());
+    // Looking there sends the person's sign-in to that computer, before anybody was asked.
+    if cfg!(windows) && is_elsewhere(&path) {
+        return straight(&path);
+    }
     'links: for _ in 0..40 {
         if let Ok(real) = fs::canonicalize(&path) {
             return plain(real);
@@ -283,21 +442,55 @@ pub(crate) fn real(path: &Path) -> PathBuf {
             real.extend(&parts[length..]);
             return straight(&real);
         }
-        return straight(&path);
+        return plain(straight(&path));
     }
-    straight(&path)
+    plain(straight(&path))
 }
 
-/// Windows writes a resolved path as `\\?\C:\x`.
+/// Where a path leads, unless it goes through a link in a place where something can change it.
+fn firm(path: &Path, is_changeable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        path.components().rev().map(|part| PathBuf::from(part.as_os_str())).collect()
+    };
+    let (mut at, mut rest, mut links) = (PathBuf::new(), parts(path), 0);
+    while let Some(part) = rest.pop() {
+        if part == Path::new("..") {
+            at.pop();
+            continue;
+        }
+        let next = at.join(part);
+        let Ok(target) = fs::read_link(&next) else {
+            at = next;
+            continue;
+        };
+        links += 1;
+        if links > 40 || is_changeable(&next) {
+            return None;
+        }
+        rest.extend(parts(&target));
+    }
+    // Only the spelling can differ, as on a Mac. Else it has just changed.
+    let real = real(&at);
+    (Names::of(&real).small == Names::of(&at).small).then_some(real)
+}
+
+/// One name for one file: Windows also writes `C:\x` as `\\?\C:\x`.
 fn plain(path: PathBuf) -> PathBuf {
     if !cfg!(windows) {
         return path;
     }
-    let text = path.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        _ => path,
-    }
+    let short = path.to_str().and_then(|text| Some(PathBuf::from(without_long_form(text)?)));
+    short.unwrap_or(path)
+}
+
+/// `C:\x` for `\\?\C:\x`, with slashes of either kind. `None` for everything else: `\\?\UNC\host\x`
+/// is on another computer, and `\\?\C:` is a disk.
+pub(crate) fn without_long_form(text: &str) -> Option<&str> {
+    let is_slash = |byte: Option<&u8>| matches!(byte, Some(b'/' | b'\\'));
+    let bytes = text.as_bytes();
+    let is_long = is_slash(bytes.first()) && is_slash(bytes.get(1)) && bytes.get(2) == Some(&b'?');
+    let has_drive = bytes.get(4).is_some_and(u8::is_ascii_alphabetic) && bytes.get(5) == Some(&b':');
+    (is_long && is_slash(bytes.get(3)) && has_drive && is_slash(bytes.get(6))).then(|| &text[4..])
 }
 
 /// The names of a path, for comparing with a pattern. The drive of Windows is a name too.
@@ -548,6 +741,7 @@ pub(crate) fn is_elsewhere(path: &Path) -> bool {
             && path.components().count() > 2
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Device {
     Harmless,
     /// `/dev/tcp/host/80` opens a connection in Bash.
@@ -560,6 +754,11 @@ pub(crate) fn device(path: &Path) -> Option<Device> {
     let text = path.to_string_lossy();
     if cfg!(windows) && matches!(careless_names(path).last().map(String::as_str), Some("nul")) {
         return Some(Device::Harmless);
+    }
+    if cfg!(windows)
+        && let Some(device) = device_of_windows(&text)
+    {
+        return Some(device);
     }
     let name = text.strip_prefix("/dev/")?;
     let disks = [
@@ -575,6 +774,22 @@ pub(crate) fn device(path: &Path) -> Option<Device> {
         _ if name.starts_with("shm/") => return None,
         _ if disks.iter().any(|disk| name.starts_with(disk)) => Device::Disk,
         _ => Device::Other,
+    })
+}
+
+/// `\\.\PhysicalDrive0`, `\\?\GLOBALROOT\Device\x`: what Windows reaches past its files and folders.
+fn device_of_windows(text: &str) -> Option<Device> {
+    let text = text.replace('/', "\\").to_lowercase();
+    let name = text.strip_prefix(r"\\.\").or_else(|| text.strip_prefix(r"\\?\"))?;
+    if name.starts_with(r"unc\") {
+        return None;
+    }
+    let disks = ["physicaldrive", "harddisk", "disk", "cdrom", "volume", "globalroot"];
+    let is_drive = name.len() == 2 && name.ends_with(':');
+    Some(if is_drive || disks.iter().any(|disk| name.starts_with(disk)) {
+        Device::Disk
+    } else {
+        Device::Other
     })
 }
 
@@ -623,7 +838,7 @@ pub(crate) fn git_folder(folder: &Path) -> Repository {
             let named = small_text(&git).known().and_then(|text| {
                 text.strip_prefix("gitdir: ").map(|named| named.trim_end_matches(['\n', '\r']).to_owned())
             });
-            named.map_or(Repository::Unclear, |named| is_one(join(folder, &named)))
+            named.and_then(|named| join(folder, &named)).map_or(Repository::Unclear, is_one)
         }
         _ => Repository::Unclear,
     }
@@ -664,7 +879,7 @@ pub(crate) fn common_folder(git: &Path) -> Option<PathBuf> {
     match small_text(&git.join("commondir")) {
         Text::Missing => Some(git.to_path_buf()),
         Text::Unreadable => None,
-        Text::Is(text) => Some(join(git, text.trim_end_matches(['\n', '\r']))),
+        Text::Is(text) => join(git, text.trim_end_matches(['\n', '\r'])),
     }
 }
 
@@ -701,41 +916,6 @@ pub(crate) fn small_text(file: &Path) -> Text {
         }
         _ => Text::Unreadable,
     }
-}
-
-/// Goes through folders, the nearest first, and returns what `is_wanted`, without going into
-/// it. The second value is the first folder that wasn't looked through, when there are too many.
-pub(crate) fn walk(
-    tops: &[PathBuf],
-    most: usize,
-    is_wanted: impl Fn(&Path) -> bool,
-) -> (Vec<PathBuf>, Option<PathBuf>) {
-    /// What builds make comes last: there is a lot of it, and little that a person wrote.
-    const MADE: [&str; 9] =
-        ["target", "dist", "build", "out", "vendor", "venv", ".venv", ".next", "__pycache__"];
-    let mut next: VecDeque<PathBuf> = tops.iter().cloned().collect();
-    let mut made = VecDeque::new();
-    let mut found = Vec::new();
-    let mut seen = 0;
-    while let Some(folder) = next.pop_front().or_else(|| made.pop_front()) {
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            seen += 1;
-            if seen > most {
-                return (found, Some(folder));
-            }
-            let path = entry.path();
-            if is_wanted(&path) {
-                found.push(path);
-            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                match entry.file_name().to_str() {
-                    Some(".git" | "node_modules") => {}
-                    Some(name) if MADE.contains(&name) => made.push_back(path),
-                    _ => next.push_back(path),
-                }
-            }
-        }
-    }
-    (found, None)
 }
 
 /// The names in the file system that a pattern of the shell stands for, or `None` when there
@@ -916,23 +1096,148 @@ mod tests {
         }
     }
 
+    /// The names Windows has for a file, a share and a disk. Only a file on a drive has two.
     #[test]
-    fn a_walk_finds_the_nearest_first_and_says_where_it_stopped() {
-        let folder = tempfile::tempdir().unwrap();
-        let top = folder.path().to_path_buf();
-        for file in
-            ["a/.env", "a/b/c/.env", "target/.env", "node_modules/x/.env", ".git/.env", "a/n1", "a/n2"]
-        {
-            let path = top.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "x").unwrap();
+    fn the_long_names_of_windows() {
+        for (long, short) in [
+            (r"\\?\C:\Users\me", r"C:\Users\me"),
+            (r"\\?\c:\users", r"c:\users"),
+            ("//?/C:/Users/me", "C:/Users/me"),
+            (r"\\?\D:\", r"D:\"),
+        ] {
+            assert_eq!(without_long_form(long), Some(short));
+            assert_eq!(device_of_windows(short), None);
         }
-        let walked = |most: usize| walk(std::slice::from_ref(&top), most, |path| path.ends_with(".env"));
-        let all = ["a/.env", "a/b/c/.env", "target/.env"].map(|file| top.join(file));
-        assert_eq!(walked(100), (all.to_vec(), None));
-        // Four at the top, four in `a`, one in `a/b` and one in `a/b/c`: `target` comes last.
-        assert_eq!(walked(10), (all[..2].to_vec(), Some(top.join("target"))));
-        assert_eq!(walked(4), (Vec::new(), Some(top.join("a"))));
+        for other in [
+            r"\\?\UNC\server\share\x",
+            "//?/unc/server/share",
+            r"\\server\share",
+            r"\\.\C:\x",
+            r"\\?\GLOBALROOT\Device\Harddisk0",
+            r"\\?\C:",
+            r"\\?\",
+            r"\\?",
+            "C:/x",
+            "/c/x",
+            "",
+        ] {
+            assert_eq!(without_long_form(other), None, "{other}");
+        }
+        for disk in [
+            r"\\.\PhysicalDrive0",
+            "//./physicaldrive1",
+            r"\\.\C:",
+            r"\\?\c:",
+            r"\\?\GLOBALROOT\Device\Harddisk0",
+            r"\\?\Volume{1}\",
+        ] {
+            assert_eq!(device_of_windows(disk), Some(Device::Disk), "{disk}");
+        }
+        assert_eq!(device_of_windows(r"\\.\pipe\x"), Some(Device::Other));
+        for share in [r"\\?\UNC\server\share\x", r"\\server\share"] {
+            assert_eq!(device_of_windows(share), None);
+            assert!(is_elsewhere(Path::new(share)));
+        }
+    }
+
+    #[test]
+    fn the_names_of_git_bash() {
+        let read = |text: &str| in_git_bash(text, Path::new("temp"));
+        for (text, path) in [
+            ("/c/users/me", "c:/users/me"),
+            ("/C/Users", "c:/users"),
+            ("/d", "d:/"),
+            ("/c//x", "c:/x"),
+            ("///c/x", "c:/x"),
+            ("/cygdrive/c/x", "c:/x"),
+            ("/proc/cygdrive/c/x", "c:/x"),
+            ("/PROC/Cygdrive/C/x", "c:/x"),
+            ("/proc/self/root/c/x", "c:/x"),
+            ("/proc/self/root/proc/self/root/tmp/x", "temp/x"),
+            ("/dev/fs/C/x", "c:/x"),
+            ("/usr/../c/x/./y/..", "c:/x"),
+            ("/tmp/a/b", "temp/a/b"),
+            ("/tmp", "temp/"),
+            ("/dev/null", "/dev/null"),
+        ] {
+            assert_eq!(read(text).as_deref(), Some(Path::new(path)), "{text}");
+        }
+        for text in
+            ["/usr/bin", "/etc/x", "/cd/x", "/tmpx", "/", "/é/x", "/cygdrive", "/dev/fs", "/proc/self/cwd/x"]
+        {
+            assert_eq!(read(text), None, "{text}");
+        }
+    }
+
+    /// Our own folder isn't that of the command, so nobody here can follow these for it.
+    #[cfg(unix)]
+    #[test]
+    fn names_that_only_the_command_can_follow() {
+        let folder = Path::new("/work");
+        for (at, text) in [
+            ("/work", "/proc/self/cwd/a"),
+            ("/work", "//proc//self/./cwd/../a"),
+            ("/work", "../proc/thread-self/fd/3"),
+            ("/work", "/proc/123/root/etc/passwd"),
+            ("/proc", "self/cwd/a"),
+            ("/proc/self", "cwd"),
+            ("/work", "/proc/self/root/proc/self/cwd/a"),
+        ] {
+            assert_eq!(join(Path::new(at), text), None, "{at}: {text}");
+        }
+        for (text, path) in [
+            ("/proc/self/root/etc/x", "/etc/x"),
+            ("/proc/cpuinfo", "/proc/cpuinfo"),
+            ("/proc/self/status", "/proc/self/status"),
+            ("proc/self/cwd", "/work/proc/self/cwd"),
+            ("process/a", "/work/process/a"),
+        ] {
+            assert_eq!(join(folder, text).as_deref(), Some(Path::new(path)), "{text}");
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        std::os::unix::fs::symlink("/proc/self/cwd", at("here")).unwrap();
+        std::os::unix::fs::symlink("here/x", at("two")).unwrap();
+        std::os::unix::fs::symlink("/etc", at("etc")).unwrap();
+        for (name, is_through) in [("here/a", true), ("two", true), ("etc/x", false), ("none/x", false)] {
+            assert_eq!(has_a_link_through_proc(&at(name)), is_through, "{name}");
+        }
+    }
+
+    /// The settings are read again while a session runs, and a command had time to change folders.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_resolved_once() {
+        use std::os::unix::fs::symlink;
+        let folder = tempfile::tempdir().unwrap();
+        let top = real(folder.path());
+        let at = |name: &str| top.join(name);
+        for name in ["project/sub", "project/new", "mine", "private", "elsewhere"] {
+            fs::create_dir_all(at(name)).unwrap();
+        }
+        symlink(at("mine"), at("by-hand")).unwrap();
+        // The folders of a test lie where commands can write, so this has only one such place.
+        let first = Places { temp: Vec::new(), ..Places::new(at("project"), None) };
+        let first = first.with_folder(at("project/sub")).with_readable(at("by-hand"));
+        assert_eq!(first.readable, [at("mine")]);
+
+        fs::remove_dir(at("project/sub")).unwrap();
+        symlink(at("private"), at("project/sub")).unwrap();
+        symlink(at("private"), at("project/link")).unwrap();
+        symlink(at("project/link"), at("two-steps")).unwrap();
+        fs::remove_file(at("by-hand")).unwrap();
+        symlink(at("private"), at("by-hand")).unwrap();
+        symlink(at("elsewhere"), at("later")).unwrap();
+        let again = Places { led: first.led.clone(), changeable: first.roots.clone(), ..Places::default() }
+            .with_folder(at("project"))
+            .with_folder(at("project/sub"))
+            .with_readable(at("by-hand"));
+        assert_eq!((&again.roots, &again.readable), (&first.roots, &first.readable));
+
+        let more = ["project/new", "project/link", "project/link/below", "two-steps", "later", "not-there"];
+        let again = more.iter().fold(again, |places, name| places.with_folder(at(name)));
+        assert_eq!(again.roots[2..], [at("project/new"), at("elsewhere"), at("not-there")]);
+        assert_eq!(again.left_out(), [at("project/link"), at("project/link/below"), at("two-steps")]);
     }
 
     /// SAFE-038: `..` and links are followed as the system does.
@@ -954,6 +1259,6 @@ mod tests {
         assert_eq!(at("dangling"), root.join("elsewhere/not-yet"));
         assert_eq!(at("dangling/x"), root.join("elsewhere/not-yet/x"));
         assert_eq!(at("none/../../x"), root.join("x"));
-        assert_eq!(cd(&root.join("project"), "link/..").len(), 2);
+        assert_eq!(cd(&root.join("project"), "link/..").map(|folders| folders.len()), Some(2));
     }
 }
