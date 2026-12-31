@@ -63,6 +63,7 @@ impl Pursuit {
             rounds: 0,
             spent_usd: 0.0,
             budget_usd: ends.usd.unwrap_or(BUDGET_USD),
+            own_budget: ends.usd.is_some(),
             until: now() + ends.after.unwrap_or(LASTS) * 1_000,
         };
         Ok(Self { since, ..Self::new(goal) })
@@ -224,6 +225,7 @@ mod tests {
     fn it_goes_on_until_a_command_shows_it() {
         let mut goal = Pursuit::read("for 2h max $3 all tests pass, also on Windows", 0).unwrap();
         assert_eq!((goal.goal.budget_usd, goal.goal.text.as_str()), (3.0, "all tests pass, also on Windows"));
+        assert!(goal.goal.own_budget && !Pursuit::read("all tests pass", 0).unwrap().goal.own_budget);
         assert!(goal.round("").contains("GOAL: impossible"));
         let done = TurnOutcome::Done;
         let next =

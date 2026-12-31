@@ -16,8 +16,6 @@ pub struct About {
     /// Its first line.
     pub start: Value,
     pub live: Arc<Live>,
-    /// The moment, and what runs then.
-    pub hooks: Vec<(String, String)>,
     /// The kinds of agents, those of the person and ours, each with what it is for.
     pub kinds: [Vec<(String, String)>; 2],
     /// With `--bare` nothing of the project is read, so nothing waits.

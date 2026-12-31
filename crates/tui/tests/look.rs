@@ -146,11 +146,28 @@ fn a_notice_leaves_the_first_screen_there() {
 #[test]
 fn the_hooks_are_a_page() {
     let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
-    app.show_hooks(&[("Stop".into(), "say done, from ~/.claude/settings.json".into())]);
-    let mut screen = Screen::new(80, 40);
-    app.settle_for_picture(&mut screen);
-    let text = screen.text();
-    assert!(text.contains("say done, from ~/.claude/settings.json"), "{text}");
+    let page = |app: &mut App| {
+        let mut screen = Screen::new(80, 40);
+        app.settle_for_picture(&mut screen);
+        screen.text()
+    };
+    let hook = |from: &str, when: &str, off: Option<&str>| blinkcode_tui::HookRow {
+        from: from.into(),
+        when: when.into(),
+        what: "say a|b".into(),
+        off: off.map(Into::into),
+    };
+    let mine = "Yours, ~/.claude/settings.json";
+    let rows = [
+        hook(mine, "PreToolUse Edit|Write", None),
+        hook("The plugin x", "Stop", None),
+        hook(mine, "Stop", Some("not there")),
+    ];
+    app.show_hooks(&rows);
+    let text = page(&mut app);
+    let close = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let all = "Yours, ~/.claude/settings.json PreToolUse Edit|Write say a|b Stop say a|b not there The plugin x Stop say a|b";
+    assert!(close.contains(all), "those of one file stand together: {text}");
     assert!(!text.contains("What the model was told"), "{text}");
 }
 

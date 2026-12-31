@@ -140,19 +140,21 @@ impl App {
                 }
                 sheet
             }
-            About::Goal => {
-                let (rows, aside, moves) = self.goals.page(self.now, width);
-                Sheet { rows, aside, moves, ..Sheet::default() }
-            }
-            About::Planned { only_loops } => {
-                let mut sheet = Sheet { enter: "takes it away", ..Sheet::default() };
+            About::Goal => self.goals.page(self.now, width),
+            About::Planned { only_loops, open } => {
+                let mut sheet = Sheet::default();
                 for schedule in self.goals.plans(*only_loops) {
                     sheet.choices.push(sheet.rows.len());
-                    goals::plan_rows(schedule, self.now, width, &mut sheet.rows);
+                    let is_open = open.as_ref() == Some(&schedule.id);
+                    if goals::plan_rows(schedule, self.now, width, is_open, &mut sheet.rows) {
+                        sheet.enter = "show all";
+                    }
                     sheet.rows.push(Line::default());
                 }
                 if sheet.choices.is_empty() {
                     sheet.rows.push(Line::new("Nothing is planned any more.", SOFT));
+                } else {
+                    sheet.keys.push(('x', "remove"));
                 }
                 sheet
             }
@@ -197,7 +199,7 @@ impl App {
     /// The names of what an open page lists, in its order. Empty when none is open.
     pub(super) fn listed_plans(&self) -> Vec<String> {
         match self.page.as_ref().map(|page| &page.about) {
-            Some(About::Planned { only_loops }) => {
+            Some(About::Planned { only_loops, .. }) => {
                 self.goals.plans(*only_loops).iter().map(|schedule| schedule.id.clone()).collect()
             }
             _ => Vec::new(),
@@ -205,7 +207,7 @@ impl App {
     }
 
     /// One comes or goes by itself while somebody reads the list. The mark stays with its plan, and what stands
-    /// under it now has to be read again before Enter takes it away.
+    /// under it now has to be read again before a key takes it away.
     pub(super) fn follow_plans(&mut self, before: &[String]) {
         let now = self.listed_plans();
         if let Some(page) = self.page.as_mut().filter(|_| now != before) {
@@ -229,7 +231,11 @@ impl App {
                     file.open = Some(file.open != Some(true));
                 }
             }
-            (About::Planned { .. }, Did::Choice(at)) => {
+            (About::Planned { only_loops, open }, Did::Choice(at)) => {
+                let marked = self.goals.plans(*only_loops).get(at).map(|schedule| schedule.id.clone());
+                *open = marked.filter(|marked| open.as_ref() != Some(marked));
+            }
+            (About::Planned { .. }, Did::Key('x', at)) => {
                 let marked = self.listed_plans().into_iter().nth(at);
                 self.commands.extend(marked.map(|id| Command::Schedule { words: format!("stop {id}") }));
             }
@@ -252,6 +258,10 @@ impl App {
             (About::Context(context), Did::Key('d', _)) => {
                 context.has_details = !context.has_details;
                 page.scroll = 0;
+            }
+            (About::Goal, Did::Key(key, _)) => {
+                let words = if key == 's' { "stop" } else { "go on" };
+                self.commands.push(Command::Goal { words: words.to_owned() });
             }
             (
                 About::Words(_)
@@ -403,7 +413,12 @@ impl App {
             }
             Code::Char(letter) if is_letter && page.letters.contains(&letter) => {
                 let did = Did::Key(letter, page.selected);
-                self.page_does(did);
+                // Only what can't be taken back has to be read first. More or less detail comes at once.
+                let is_harmless = !matches!(page.about, About::Goal | About::Planned { .. });
+                if is_harmless || page.quiet.is_armed() && !key.repeat && !key.burst {
+                    page.quiet.begin_again(self.now);
+                    self.page_does(did);
+                }
             }
             // As in a pager. The key that opened the list of keys closes it too.
             Code::Char('q') if is_letter => self.page = None,
@@ -498,8 +513,8 @@ impl App {
                 choose(screen, place, first + row, signs::CHOSEN);
             }
         }
-        if page.choices > 0 {
-            // It has to be read before Enter does something to it.
+        if page.choices > 0 || !page.letters.is_empty() {
+            // It has to be read before a key does something to it.
             page.quiet.shown(self.now);
         }
         if let About::Call(call) = &mut page.about {
@@ -518,7 +533,8 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> Line {
         sheet.keys.iter().map(|(letter, does)| (letter.to_string(), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {
-        keys.extend([("↑↓", "choose"), ("enter", sheet.enter)]);
+        keys.push(("↑↓", "choose"));
+        keys.extend((!sheet.enter.is_empty()).then_some(("enter", sheet.enter)));
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));
     }
