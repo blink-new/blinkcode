@@ -11,7 +11,9 @@ use std::{
     path::PathBuf,
 };
 
-use blinkcode_protocol::{Command, EventBody, Part, PermissionMode, PlanAnswer, Question, Role, TurnOutcome};
+use blinkcode_protocol::{
+    Access, Command, EventBody, Part, PermissionMode, PlanAnswer, Question, Role, ToolCall, TurnOutcome,
+};
 use serde::Serialize;
 
 use crate::{
@@ -45,8 +47,12 @@ pub enum SessionState {
 pub enum WaitsFor {
     Permission {
         request_id: String,
-        /// The command, the file or the address.
+        /// The command, the file or the address, on one line and cut when it is long. Nobody may
+        /// be asked for a yes with only this: that takes `call`.
         title: String,
+        /// Everything that would run or change.
+        call: ToolCall,
+        access: Access,
         reason: String,
         destructive: bool,
     },
@@ -352,14 +358,20 @@ impl WaitsFor {
 
 fn waits_for(body: &EventBody) -> Option<WaitsFor> {
     match body {
-        EventBody::PermissionRequested { request_id, call, reason, destructive, .. } => {
+        EventBody::PermissionRequested { request_id, call, access, reason, destructive, .. } => {
             let input: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
             let subject =
                 ["command", "file_path", "url", "path"].iter().find_map(|name| input[*name].as_str());
-            let title = meta::one_line(&format!("{} {}", call.name, subject.unwrap_or_default()));
+            let whole = format!("{} {}", call.name, subject.unwrap_or_default());
+            let mut title = meta::one_line(&whole);
+            if title != whole.trim() {
+                title.push_str(" …");
+            }
             Some(WaitsFor::Permission {
                 request_id: request_id.clone(),
                 title,
+                call: call.clone(),
+                access: access.clone(),
                 reason: reason.clone(),
                 destructive: *destructive,
             })

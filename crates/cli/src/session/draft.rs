@@ -69,6 +69,7 @@ impl Draft {
             .store
             .journal(&saved.writer, ground.roots.clone(), change_limits(&settings.sessions))
             .map_err(failed)?;
+        journal.leave_out_held(Arc::new(blinkcode_sandbox::is_placeholder));
         clean_in_background(&saved.store, &settings.sessions);
         let parts = Parts::new(
             Arc::new(client.clone()),

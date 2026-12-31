@@ -2,12 +2,14 @@
 //! and what they wait for.
 
 use std::{
+    io::{IsTerminal, Write},
     path::Path,
     time::{Duration, Instant},
 };
 
 use blinkcode_protocol::{Command, Decision, Part, PermissionMode, PlanAnswer};
 use blinkcode_store::{ExportOptions, LiveSession, SessionId, SessionState, Store, WaitsFor};
+use blinkcode_tui::{call_in_words, prose};
 use serde_json::{Value, json};
 
 use crate::{
@@ -38,8 +40,15 @@ pub struct Arguments {
 enum What {
     /// Print what was said in a session
     Show { session: String },
-    /// Answer what a session waits for: yes, no, or your words
-    Answer { session: String, answer: Vec<String> },
+    /// Answer what a session waits for: yes, no, or your words. Shows the whole question first
+    Answer {
+        session: String,
+        answer: Vec<String>,
+        /// The question that is meant: its `request_id` from `--json`. A script has to name it,
+        /// because the session can ask something else by now
+        #[arg(long, value_name = "ID")]
+        request: Option<String>,
+    },
     /// Say something to a session. It hears it before its next step
     Say { session: String, words: Vec<String> },
     /// Stop what a session is doing. It can go on later
@@ -70,13 +79,25 @@ fn act(arguments: Arguments, store: &Store, here: &Path) -> Result<Exit, Failure
             let id = find(store, &session, here)?;
             store.export(&id, &ExportOptions::default(), &mut std::io::stdout().lock()).map_err(failed)?;
         }
-        What::Answer { session, answer } => {
+        What::Answer { session, answer, request } => {
             let id = find(store, &session, here)?;
             let one = look_at(store, &id)?;
-            let Some(waits_for) = one.waits_for.first() else {
-                return Err((Exit::Failed, "It waits for nothing.".into()));
+            let meant =
+                |one: &&WaitsFor| request.as_deref().is_none_or(|request| one.request_id() == request);
+            let Some(waits_for) = one.waits_for.iter().find(meant) else {
+                let words =
+                    if request.is_some() { "It doesn't ask that any more." } else { "It waits for nothing." };
+                return Err((Exit::Failed, words.into()));
             };
-            let command = read_answer(waits_for, &answer.join(" "))?;
+            let mut answer = answer.join(" ");
+            if request.is_none() || answer.trim().is_empty() {
+                let Some(said) = ask_person(waits_for, &answer)? else {
+                    out::note("Nothing was answered.");
+                    return Ok(Exit::Failed);
+                };
+                answer = said;
+            }
+            let command = read_answer(waits_for, &answer)?;
             store.tell(&id, &command).map_err(failed)?;
             let request = waits_for.request_id().to_owned();
             wait(store, &id, |now| now.waits_for.iter().all(|one| one.request_id() != request))?;
@@ -129,24 +150,65 @@ fn wait(store: &Store, id: &SessionId, is_so: impl Fn(&LiveSession) -> bool) -> 
     Err((Exit::Failed, "It was told, and did not react. Look at its window.".into()))
 }
 
+/// Shows the whole question. What is typed is the answer, or a yes to the one that was given.
+fn ask_person(waits_for: &WaitsFor, given: &str) -> Result<Option<String>, Failure> {
+    let question = whole(waits_for).join("\n");
+    if !std::io::stdin().is_terminal() {
+        let id = waits_for.request_id();
+        return Err((
+            Exit::Usage,
+            format!("{question}\n\nTo answer this one, add --request {id} and your answer."),
+        ));
+    }
+    out::note(&question);
+    if !given.trim().is_empty() {
+        return Ok(out::ask(&format!("Answer “{given}”? [y/N] ")).map_err(failed)?.then(|| given.to_owned()));
+    }
+    let mut said = String::new();
+    write!(std::io::stderr(), "› ").and_then(|()| std::io::stderr().flush()).map_err(failed)?;
+    std::io::stdin().read_line(&mut said).map_err(failed)?;
+    Ok(Some(said.trim().to_owned()).filter(|said| !said.is_empty()))
+}
+
+/// Everything a person has to see before a yes.
+fn whole(waits_for: &WaitsFor) -> Vec<String> {
+    match waits_for {
+        WaitsFor::Permission { call, access, reason, destructive, .. } => {
+            let mut lines = call_in_words(call.clone(), access.clone(), reason.clone(), *destructive);
+            lines.push("Answer yes or no, or say what should be different.".into());
+            lines
+        }
+        WaitsFor::Plan { plan, .. } => {
+            vec![prose(plan).to_string(), "Answer yes, or say what should be different.".into()]
+        }
+        WaitsFor::Questions { questions, .. } => {
+            let mut lines = Vec::new();
+            for question in questions {
+                lines.push(prose(&question.question).to_string());
+                let options = question.options.iter().enumerate();
+                lines.extend(options.map(|(at, option)| {
+                    format!("{}  {}  {}", at + 1, prose(&option.label), prose(&option.description))
+                }));
+            }
+            lines
+        }
+    }
+}
+
 fn read_answer(waits_for: &WaitsFor, answer: &str) -> Result<Command, Failure> {
     let request_id = waits_for.request_id().to_owned();
     match waits_for {
-        WaitsFor::Permission { title, .. } => {
+        WaitsFor::Permission { .. } => {
             let decision = match answer.trim().to_lowercase().as_str() {
                 "yes" => Decision::Allow,
                 "no" => Decision::Deny { feedback: None },
-                "" => return Err((Exit::Usage, format!("It asks: {title}\nAnswer yes or no."))),
                 // A no with a reason. Only a plain yes is one.
                 words => Decision::Deny { feedback: Some(words.to_owned()) },
             };
             Ok(Command::Permission { request_id, decision })
         }
-        WaitsFor::Plan { plan, .. } => {
+        WaitsFor::Plan { .. } => {
             let answer = match answer.trim() {
-                "" => {
-                    return Err((Exit::Usage, format!("{plan}\n\nAnswer yes, or what should be different.")));
-                }
                 yes if yes.eq_ignore_ascii_case("yes") => {
                     PlanAnswer::Approve { mode: PermissionMode::Default, plan: None }
                 }
@@ -164,12 +226,6 @@ fn read_answer(waits_for: &WaitsFor, answer: &str) -> Result<Command, Failure> {
             };
             let option = answer.trim().parse::<usize>().ok().and_then(|number| number.checked_sub(1));
             let option = option.and_then(|at| question.options.get(at)).map(|option| option.label.clone());
-            if answer.trim().is_empty() {
-                let options = question.options.iter().enumerate();
-                let options: Vec<String> =
-                    options.map(|(at, option)| format!("{}  {}", at + 1, option.label)).collect();
-                return Err((Exit::Usage, format!("It asks: {}\n{}", question.question, options.join("\n"))));
-            }
             Ok(Command::Answer { request_id, answers: vec![option.unwrap_or_else(|| answer.to_owned())] })
         }
     }

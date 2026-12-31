@@ -70,7 +70,8 @@ fn another_window_sees_every_session_and_can_answer() {
     let now = list.look(50).unwrap();
     assert_eq!((now[0].summary.title.as_str(), now[0].state, now[0].is_open), ("clean up", NeedsYou, true));
     assert_eq!(now[0].folder.canonicalize().unwrap(), place.project.canonicalize().unwrap());
-    let [WaitsFor::Permission { request_id, title, reason, destructive: true }] = now[0].waits_for.as_slice()
+    let [WaitsFor::Permission { request_id, title, reason, destructive: true, .. }] =
+        now[0].waits_for.as_slice()
     else {
         panic!("{:?}", now[0].waits_for);
     };

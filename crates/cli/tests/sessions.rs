@@ -270,7 +270,15 @@ async fn the_shell_sees_answers_and_stops_a_session_in_a_window() {
     assert!(asked.stderr.contains("Write note.txt"), "{}", asked.stderr);
     assert!(!stage.project.path().join("note.txt").exists());
 
-    let answered = stage.run(&["agents", "answer", id, "yes"]).await;
+    // A yes has to name what it is for: by now the session could ask something else.
+    let request = one["waits_for"][0]["request_id"].as_str().unwrap();
+    let unnamed = stage.run(&["agents", "answer", id, "yes"]).await;
+    assert_eq!(unnamed.code, Some(2), "{}", unnamed.stderr);
+    assert!(unnamed.stderr.contains(&format!("--request {request}")) && unnamed.stderr.contains("here"));
+    let other = stage.run(&["agents", "answer", id, "yes", "--request", "999"]).await;
+    assert_eq!(other.code, Some(1), "{}", other.stderr);
+    assert!(!stage.project.path().join("note.txt").exists());
+    let answered = stage.run(&["agents", "answer", id, "yes", "--request", request]).await;
     assert_eq!(answered.code, Some(0), "{}", answered.stderr);
     terminal.wait_for("Written.").unwrap();
     assert_eq!(stage.read("note.txt"), "here\n");
@@ -429,4 +437,54 @@ async fn a_person_goes_back_to_any_prompt() {
     assert!(said.contains("make one") && said.contains("make three"), "only the files: {said}");
     assert_eq!(files(), ["one\n", "two, by hand\n", ""]);
     assert_eq!(leave(terminal), 0);
+}
+
+/// While a command of one session runs in the sandbox, places such as `.claude` are held in the
+/// project. A second session doesn't take them for its own work, neither when they are there from
+/// its start nor when they go.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+async fn what_the_sandbox_of_another_session_holds_is_no_change() {
+    let holds = Stage::new([]).await;
+    let wait = "touch started; while [ ! -e go ]; do sleep 0.02; done; rm started go";
+    holds.model.push(Reply::tool_calls(&[("c1", "Bash", json!({"command": wait}))]));
+    holds.model.push(Reply::text("Done."));
+    let args = ["-p", "wait", "--permission-mode", "acceptEdits"];
+    let first = holds.command(&args).spawn().unwrap();
+    let project = holds.project.path();
+    let look = async {
+        while !project.join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(HANGS, look).await.expect("the first command runs");
+    assert!(project.join(".claude").exists(), "nothing is held, so this would prove nothing");
+
+    let watches = Stage::new([]).await;
+    let go = "touch go; while [ -e started ]; do sleep 0.02; done; sleep 0.5";
+    for (id, command) in [("c1", "echo one"), ("c2", go), ("c3", "echo two")] {
+        watches.model.push(Reply::tool_calls(&[(id, "Bash", json!({"command": command}))]));
+    }
+    watches.model.push(Reply::text("Done."));
+    let mut program = watches.command(&[
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "acceptEdits",
+    ]);
+    let mut second = program.current_dir(project).stdin(Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut second);
+    talk.say(&said("go")).await;
+    talk.until("turn_finished").await;
+    talk.say(r#"{"type":"plan_rewind"}"#).await;
+    let plan = talk.until("rewind_planned").await["plan"].clone();
+    let files = plan["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap());
+    let others: Vec<&str> = files.filter(|path| !["started", "go"].contains(path)).collect();
+    assert!(others.is_empty(), "{others:?}");
+    talk.finish().await;
+    assert_eq!(ended(second).await.code, Some(0));
+    assert_eq!(ended(first).await.code, Some(0));
 }
