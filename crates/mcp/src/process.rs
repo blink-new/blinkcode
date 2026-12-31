@@ -62,7 +62,7 @@ impl Process {
             let ready = variables.launch(launch, &program.folder, program.away_from.as_deref())?;
             Self::spawn(&ready).map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => {
-                    format!("the program {:?} was not found. Is it installed, and in PATH?", ready.command)
+                    format!("Couldn't find {:?}. Check that it's installed and on your PATH.", ready.command)
                 }
                 _ => format!("{:?} could not be started: {error}", ready.command),
             })

@@ -104,7 +104,7 @@ async fn a_bad_server_is_alone_in_its_trouble() {
         Bench::with(&["silent", "partial"], |options| options.startup_timeout = Duration::from_secs(1));
     for hanging in ["silent", "partial"] {
         let reason = bench.failed(hanging).await.0;
-        assert!(reason.starts_with("it did not answer within 1 s"), "{reason}");
+        assert!(reason.starts_with("No response after 1 s"), "{reason}");
     }
 }
 
@@ -121,9 +121,9 @@ async fn a_missing_program_is_named() {
     bench.mcp.start();
     assert_eq!(
         bench.failed("a").await.0,
-        "the program \"no-such-program-here\" was not found. Is it installed, and in PATH?"
+        "Couldn't find \"no-such-program-here\". Check that it's installed and on your PATH."
     );
-    assert_eq!(bench.failed("b").await.0, "the environment variable NOT_SET_ANYWHERE is not set");
+    assert_eq!(bench.failed("b").await.0, "Set the missing environment variable NOT_SET_ANYWHERE");
     assert!(
         matches!(bench.status("c").state, ServerState::Blocked { reason } if reason.contains("\"command\" is missing"))
     );
