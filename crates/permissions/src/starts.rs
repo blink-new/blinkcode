@@ -24,6 +24,7 @@ pub(crate) fn starts(part: &Judged, places: &Places) -> Option<String> {
     let found = match table().starts(&path) {
         Starts::This(_) if installs_a_package(part) => None,
         Starts::This(what) => Some(format!("it would also run {what} out there")),
+        Starts::Compose => Some("it would also run what the project's compose file says out there".into()),
         Starts::Hooks(command) => Git { command, part, places }.starts(),
         Starts::Nothing if path.first() == Some(&"git") => {
             Git { command: path.get(1).copied().unwrap_or_default(), part, places }.starts()
@@ -54,6 +55,18 @@ fn hooks_of(command: &str) -> &'static [&'static str] {
     match command {
         "ls-remote" | "clone" | "archive" | "status" | "diff" | "log" | "show" => &[],
         "push" => &["pre-push", "reference-transaction"],
+        // What takes a push on this computer.
+        "receive-pack" => &[
+            "pre-receive",
+            "update",
+            "proc-receive",
+            "post-receive",
+            "post-update",
+            "push-to-checkout",
+            "post-index-change",
+            "reference-transaction",
+            "pre-auto-gc",
+        ],
         "fetch" | "remote" => &["reference-transaction", "pre-auto-gc"],
         "checkout" | "switch" | "restore" | "reset" | "worktree" => {
             &["post-checkout", "post-index-change", "reference-transaction"]
@@ -106,6 +119,10 @@ fn hooks_of(command: &str) -> &'static [&'static str] {
     }
 }
 
+/// These are left out when the command says so.
+const KEPT_OUT: [&str; 4] = ["pre-push", "pre-commit", "commit-msg", "pre-merge-commit"];
+
+#[derive(Clone, Copy)]
 struct Git<'a> {
     /// `push`
     command: &'a str,
@@ -127,9 +144,25 @@ impl Git<'_> {
             );
         };
         cwds.iter().find_map(|cwd| match project::repository(cwd) {
-            Ok(Some((folder, git))) => self.repository(&folder, &git, 0),
+            Ok(Some((folder, git))) => self.repository(&folder, &git, 0).or_else(|| self.receives(cwd)),
             Ok(None) => None,
             Err(project::Unclear) => Some(UNCLEAR.into()),
+        })
+    }
+
+    /// A push to a folder of this computer starts the hooks of the repository there. Commands in the sandbox can
+    /// have made one, or changed it.
+    fn receives(&self, cwd: &Path) -> Option<String> {
+        if self.command != "push" || self.part.path.first().is_none_or(|program| program != "git") {
+            return None;
+        }
+        let there = Git { command: "receive-pack", ..*self };
+        project::pushes_to(&self.part.path[1..], cwd, self.places).iter().find_map(|folder| {
+            match paths::git_folder(folder) {
+                Repository::At(git) => there.repository(folder, &git, 0),
+                Repository::None => there.repository(folder, folder, 0),
+                Repository::Unclear => Some(UNCLEAR.into()),
+            }
         })
     }
 
@@ -173,12 +206,14 @@ impl Git<'_> {
                 let Some(hook) = code_of(&place.join(name)) else { continue };
                 let real = paths::real(&hook);
                 let is_ours = [folder, &common].iter().any(|ours| real.starts_with(paths::real(ours)));
-                let hook = if is_ours {
+                let hook = if self.command == "receive-pack" {
+                    format!("the hook `{name}` of {}", shown(folder, folder.parent().unwrap_or(folder)))
+                } else if is_ours {
                     format!("the project's hook `{name}`")
                 } else {
                     format!("your hook {}", shown(&hook, folder))
                 };
-                return Some(if self.has("--no-verify") && *name != "reference-transaction" {
+                return Some(if self.has("--no-verify") && KEPT_OUT.contains(name) {
                     format!("it leaves out {hook}")
                 } else {
                     format!("it would also run {hook} out there")

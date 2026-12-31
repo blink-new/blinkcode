@@ -13,6 +13,7 @@
 //! a permission, and then the mode. Some things no permission lifts: deleting a disk, a home
 //! folder or a project, writing where programs are started from, and leaving the sandbox.
 
+mod compose;
 mod deeds;
 mod engine;
 mod facts;

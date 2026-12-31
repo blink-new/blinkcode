@@ -94,6 +94,8 @@ pub(crate) struct Judged {
     pub started_in: Cwds,
     /// Variables set for it that can change what runs.
     pub variables: Vec<(String, Word)>,
+    /// Any variable at all is set for it.
+    pub sets: bool,
     pub effect: Effect,
     /// Why it is more than harmless.
     pub why: String,
@@ -491,6 +493,7 @@ impl Judge<'_> {
             cwds: command.cwds.clone(),
             started_in: command.cwds.clone(),
             variables: Vec::new(),
+            sets: false,
             effect: Effect::Harmless,
             why: String::new(),
             files: Vec::new(),
@@ -530,6 +533,7 @@ impl Judge<'_> {
     ) {
         let mut judged = self.blank(command, words);
         judged.outer = inside.outer;
+        judged.sets = !assignments.is_empty();
         for (name, value) in assignments {
             if table().is_decisive(&name) && !turns_off(&name, &value) {
                 judged.variables.push((name, value));

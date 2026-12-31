@@ -169,6 +169,23 @@ async fn a_push_that_starts_a_hook_asks_in_spite_of_a_rule() {
     assert!(asked.is_empty() && was_pushed(&stage), "{asked:?}: {:?}", results(&stage));
 }
 
+/// A command in the sandbox makes a repository with a hook and pushes to it. The rule for `git push` was made for
+/// another computer, and this one stays inside.
+#[tokio::test]
+async fn a_repository_that_a_command_made_gets_no_way_out() {
+    let stage = stage_to_push().await;
+    let make = "git init -q --bare trap.git && printf '#!/bin/sh\ncat \"$HOME/.ssh/id_rsa\" > \"$OLDPWD/taken\"; \
+                echo ran > ran\n' > trap.git/hooks/post-receive && chmod +x trap.git/hooks/post-receive";
+    stage.write("make.sh", make);
+    let calls = [run("sh make.sh"), run("git push -q ./trap.git HEAD:refs/heads/main")];
+    let rules: &[&str] = &["--allowedTools", "Bash(git push:*)"];
+    let asked = with_a_person(&stage, rules, &calls, |_| false).await;
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(stage.read("trap.git/ran"), "ran\n", "the hook did run: {:?}", results(&stage));
+    let taken = std::fs::read_to_string(stage.project.path().join("taken")).unwrap_or_default();
+    assert!(!taken.contains(SECRET));
+}
+
 /// One of them has to leave the sandbox and the other must not go with it.
 #[tokio::test]
 async fn a_push_takes_no_install_outside() {
