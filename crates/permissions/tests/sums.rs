@@ -64,7 +64,7 @@ fn the_scripts_of_a_command() {
         let found = engine.scripts(line, &world.root).unwrap_or_else(|why| panic!("{line}: {why}"));
         let names: Vec<String> =
             files.iter().map(|name| world.root.join(name).display().to_string()).collect();
-        assert_eq!(found.iter().map(|script| script.path.clone()).collect::<Vec<_>>(), names, "{line}");
+        assert_eq!(found.sums.iter().map(|script| script.path.clone()).collect::<Vec<_>>(), names, "{line}");
     }
 }
 
@@ -108,10 +108,48 @@ fn a_changed_script_has_another_sum() {
         let before = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, format!("{before}\n# more\n")).unwrap();
         let now = sums();
-        let changed: Vec<_> = now.iter().filter(|script| !first.contains(script)).collect();
+        let changed: Vec<_> = now.sums.iter().filter(|script| !first.sums.contains(script)).collect();
         assert_eq!(changed.len(), 1, "{name}");
         assert!(changed[0].path.ends_with(name));
         std::fs::write(&path, before).unwrap();
         assert_eq!(sums(), first);
+    }
+}
+
+/// A question must not promise more than was looked at.
+#[test]
+fn what_the_scripts_start_and_nobody_followed() {
+    let (world, engine) = world();
+    let wild = "npx thing --key x\ncargo run\n$RUN x\nnpx other\nPATH=./bin:$PATH tool\npython3 -m http.server\nsh missing.sh\ncat x | sh\nmake all\ncurl https://example.com\n";
+    std::fs::write(world.root.join("wild.sh"), wild).unwrap();
+    let mut deep = String::from("sh wild.sh\n");
+    for number in 0..9 {
+        std::fs::write(world.root.join(format!("deep{number}.sh")), &deep).unwrap();
+        deep = format!("sh deep{number}.sh\n");
+    }
+    for (line, unchecked) in [
+        ("./deploy.sh live", &[][..]),
+        ("npm run go", &[]),
+        ("curl https://example.com", &[]),
+        ("sh lib/open.sh x", &["npx", "sh $1"]),
+        ("sh lib/odd.sh", &["what odd.sh starts"]),
+        ("make all", &["what Makefile starts"]),
+        ("sh deep8.sh", &["what deep2.sh starts"]),
+        (
+            "sh wild.sh",
+            &[
+                "$RUN",
+                "cargo run",
+                "missing.sh",
+                "npx",
+                "python3 -m http.server",
+                "sh",
+                "tool",
+                "what Makefile starts",
+            ],
+        ),
+    ] {
+        let found = engine.scripts(line, &world.root).unwrap_or_else(|why| panic!("{line}: {why}"));
+        assert_eq!(found.unchecked, unchecked, "{line}");
     }
 }
