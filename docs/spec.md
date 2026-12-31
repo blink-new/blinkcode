@@ -213,7 +213,7 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 - **Nothing runs because it was silent.** When no model answers, the limit in dollars is reached, or something could not be shown to it in full, you are asked.
 - **Without a person** (`-p`) what is left to you doesn't run, and at the third stop in a row the run ends with exit code 12.
 - **An agent has your words, not those of the one that started it.** Its task is judged once before it starts.
-- `autoMode` in the settings names the models (`model`, `secondLook`, or `off`), what counts as yours (`trusted`), and what runs or stops besides (`allow`, `stop`). No project can change any of it. The company's list of models holds for the judge too. Before the first call goes out you are told who judges and whether they keep what they are sent, and `/usage` shows what it cost.
+- `autoMode` in the settings names the models (`model`, `secondLook`, or `off`), what counts as yours (`trusted`), and what runs or stops besides (`allow`, `stop`). No project can change any of it. The company's list of models holds for the judge too. Before the first call goes out you are told who judges, and which of them keeps what it is sent, and `/usage` shows what it cost.
 
 **`bypass` takes away the questions, not the sandbox.** Nobody said yes to a place there, so none is opened: `rm -rf ~/Documents` fails, and keys and logins stay shut for `Read` as they do for `cat`. The model can then ask to run it outside with a reason, which `bypass` answers with yes. Without a sandbox, as in a container, nothing holds it.
 

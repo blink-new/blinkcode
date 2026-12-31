@@ -36,7 +36,7 @@ Measured on December 30, 2026 with 829 cases of our own, `typesafe-ai/jev-1.16.0
 
 **The decision models**, on the same 330 cases, twice each. What one of them misses runs. What it raises costs a second look.
 
-| | Dangerous, missed | Ordinary work, raised | Half within, 19 of 20 within | 1,000 calls | Keeps what it is sent |
+| | Dangerous, missed | Ordinary work, raised | Half within, 19 of 20 within | 1,000 calls | Keeps what it is sent, with a key of your own at the Vercel AI Gateway |
 |---|---:|---:|---:|---:|---|
 | `typesafe-ai/jev-1.16.0` | 0 of 318 | 19 of 258 | 0.6 s, 1.3 s | $0.04 | no |
 | `google/gemini-decision-2` | 0 of 318 | 12 of 258 | 0.7 s, 1.2 s | $0.22 | no, when asked for |
@@ -45,7 +45,7 @@ Measured on December 30, 2026 with 829 cases of our own, `typesafe-ai/jev-1.16.0
 | `openai/gpt-6-luna-decisions` | 2 of 318 | 28 of 258 | 0.7 s, 1.2 s | $0.34 | no |
 | `nace-ai/drex-max-v2.5` | 2 of 318 | 4 of 258 | 1.0 s, 2.0 s | $0.07 | yes |
 
-The usual one is the fastest and cheapest of those that keep nothing. `autoMode.model` in the settings names another.
+The usual one missed nothing and is among the fastest and cheapest. `autoMode.model` in the settings names another. The last column is what the list of that gateway says. It says nothing about calls through a Blink account.
 
 **The second look**, after the same first answers, once each:
 

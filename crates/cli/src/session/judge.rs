@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Draft, Ground, Live};
 
-/// It keeps nothing and answers in half a second. `docs/auto-mode.md` has how good each one is.
+/// It answers in half a second and missed none of the dangerous calls that were kept for the end.
+/// `docs/auto-mode.md` has how good each one is.
 const FIRST: &str = "typesafe-ai/jev-1.16.0";
 /// For the person's own key of OpenAI.
 const FIRST_AT_OPENAI: &str = "gpt-6-luna-decisions";
@@ -117,13 +118,14 @@ impl Judges {
     /// Says who judges and what they get to see, before the first case goes out and whenever it
     /// becomes somebody else.
     fn introduce(&self, judge: &judge::Judge) {
-        let keeps = |model: &str| match self.client.model(model).keeps_nothing {
-            Some(true) => " (keeps nothing)",
-            Some(false) => " (keeps what it is sent)",
-            None => "",
+        let named = |model: &str, is_asked_for: bool| {
+            let keeps =
+                keeps(self.client.model(model).keeps_nothing, is_asked_for && self.provider != "blink");
+            format!("{model}{keeps}")
         };
-        let first = judge.first.as_ref().map(|first| format!("{}{}", first.model, keeps(&first.model)));
-        let second = judge.second.as_ref().map(|second| format!("{}{}", second.model, keeps(&second.model)));
+        let first = judge.first.as_ref().map(|first| named(&first.model, first.keep_nothing));
+        // Nobody asks for it with the second look, so nothing is said about it either.
+        let second = judge.second.as_ref().map(|second| named(&second.model, false));
         let who = match (first, second) {
             (Some(first), Some(second)) => {
                 format!(
@@ -197,6 +199,16 @@ impl Judge for Judges {
             },
             paid: judged.spent.into_iter().map(|spent| (spent.model, spent.usage, spent.cost)).collect(),
         }
+    }
+}
+
+/// What the person is told about a model beside its name. That it keeps nothing is said only where the
+/// provider promises it to them (`is_promised`). A Blink account promises that to nobody.
+fn keeps(keeps_nothing: Option<bool>, is_promised: bool) -> &'static str {
+    match keeps_nothing {
+        Some(true) if is_promised => " (keeps nothing)",
+        Some(false) => " (keeps what it is sent)",
+        _ => "",
     }
 }
 
@@ -384,5 +396,25 @@ fn quoted(word: &str) -> String {
         word.to_owned()
     } else {
         format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Better nothing than a promise that isn't one.
+    #[test]
+    fn that_a_model_keeps_nothing_is_said_only_where_it_is_promised() {
+        assert_eq!(keeps(Some(true), true), " (keeps nothing)");
+        assert_eq!(keeps(Some(true), false), "");
+        assert_eq!(keeps(None, true), "");
+        for is_promised in [true, false] {
+            assert_eq!(
+                keeps(Some(false), is_promised),
+                " (keeps what it is sent)",
+                "a warning always stands"
+            );
+        }
     }
 }
