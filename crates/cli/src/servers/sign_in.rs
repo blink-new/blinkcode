@@ -30,15 +30,16 @@ pub async fn run(files: &Arc<ServerFiles>, name: &str, no_browser: bool) -> Resu
     let opened = !no_browser
         && Place::detect(&environment) == Place::Here
         && sign_in.url().parse().is_ok_and(|address| open_browser(&address, &environment));
-    out::note(if opened {
+    let words = if opened {
         "Your browser should open now."
     } else {
         "If the browser is on another computer, its last page will not load. That is fine: copy the address \
          of that page and paste it here."
-    });
+    };
     let kept = if io::stdin().is_terminal() && io::stderr().is_terminal() {
-        in_terminal(&sign_in).await?
+        in_terminal(&sign_in, words).await?
     } else {
+        out::note(words);
         Some(from_pipe(&sign_in).await?)
     };
     servers.mcp.shutdown().await;
@@ -57,8 +58,8 @@ pub async fn run(files: &Arc<ServerFiles>, name: &str, no_browser: bool) -> Resu
 }
 
 /// `None` when the person cancelled.
-async fn in_terminal(sign_in: &SignIn) -> Result<Option<Kept>, Error> {
-    let mut field = SecretField::open().map_err(|error| Error::Invalid(error.to_string()))?;
+async fn in_terminal(sign_in: &SignIn, words: &str) -> Result<Option<Kept>, Error> {
+    let mut field = SecretField::open(words).map_err(|error| Error::Invalid(error.to_string()))?;
     let finish = sign_in.finish();
     tokio::pin!(finish);
     loop {

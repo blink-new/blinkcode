@@ -657,6 +657,7 @@ impl Agent {
                 }
                 Input::Compact(wishes) => compact.push(wishes),
                 Input::Look => {}
+                Input::Own(text) => parts.push(Part::Text { text }),
                 Input::Note(note) | Input::Aside(note) => {
                     parts.push(Part::Text { text: from_program(&note) });
                 }
@@ -668,7 +669,7 @@ impl Agent {
         compact
     }
 
-    fn add(&mut self, mut message: Message) {
+    pub fn add(&mut self, mut message: Message) {
         // Files the person named, their own words and notes. Everything else was searched before.
         if self.host.shared.masker.knows_of_commands() {
             hide_in(&mut message, &self.host.shared.masker);

@@ -33,8 +33,8 @@ fn say(terminal: &Terminal, text: &str) {
 
 /// A question takes no key before the person had a moment to see it. Then its first choice is
 /// marked.
-fn wait_for_question(terminal: &Terminal, text: &str) {
-    terminal.wait_until(text, |screen| screen.contains(text) && screen.contains("› 1  ")).unwrap();
+fn wait_for_question(terminal: &Terminal, text: &str) -> String {
+    terminal.wait_until(text, |screen| screen.contains(text) && screen.contains("› 1  ")).unwrap()
 }
 
 fn call(stage: &Stage, id: &str, name: &str, input: Value) {
@@ -57,17 +57,14 @@ async fn the_list_of_steps_follows_the_work() {
     let terminal = open(&stage);
     say(&terminal, "do it");
 
-    wait_for_question(&terminal, "Shall I write?");
-    let screen = terminal.screen();
+    let screen = wait_for_question(&terminal, "Shall I write?");
     assert!(screen.contains("▸ Read the code") && screen.contains("○ Write it"), "{screen}");
     terminal.type_text("1").unwrap();
-    wait_for_question(&terminal, "Is it right?");
-    let screen = terminal.screen();
+    let screen = wait_for_question(&terminal, "Is it right?");
     assert!(screen.contains("✓ Read the code") && screen.contains("▸ Write it"), "{screen}");
     assert!(!screen.contains("▸ Read the code"), "it is one list, and not one for each change: {screen}");
     terminal.type_text("1").unwrap();
-    terminal.wait_for("All done.").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("All done.").unwrap();
     assert!(screen.contains("✓ Read the code") && screen.contains("✓ Write it"), "{screen}");
 }
 

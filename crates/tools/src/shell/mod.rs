@@ -187,6 +187,10 @@ impl Tool for Bash {
                     let why = format!("It still runs after {} s, so it goes on in the background", limit.as_secs());
                     return Ok(self.goes_on(&running, wake, &context, &folder, &why));
                 }
+                () = context.session.sent_to_background(&context.call_id) => {
+                    let why = "The person sent it to the background, where it goes on";
+                    return Ok(self.goes_on(&running, wake, &context, &folder, why));
+                }
                 () = sleep(Duration::from_millis(500)) => {
                     if let Some(why) = waits_for_input(&running) {
                         return Ok(self.goes_on(&running, wake, &context, &folder, &why));

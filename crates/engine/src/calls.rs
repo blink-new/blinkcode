@@ -65,9 +65,9 @@ pub(crate) enum Plan {
 #[derive(Clone)]
 pub(crate) struct Ready {
     pub call: ToolCall,
-    tool: Arc<dyn Tool>,
+    pub tool: Arc<dyn Tool>,
     pub input: Value,
-    only_reads: bool,
+    pub only_reads: bool,
 }
 
 impl AgentHost {
@@ -178,6 +178,9 @@ impl AgentHost {
         if cancel.is_cancelled() {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
+        // From here on it can also be ended alone.
+        let held = self.shared.switches.hold(&id, cancel.child_token());
+        let cancel = held.stop.clone();
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(&id, live, &cancel);
         let mut access = match ready.tool.access(&ready.input, &context) {
@@ -311,7 +314,7 @@ impl AgentHost {
         }
     }
 
-    fn context(
+    pub(crate) fn context(
         self: &Arc<Self>,
         id: &str,
         live: mpsc::UnboundedSender<String>,
@@ -426,7 +429,7 @@ impl AgentHost {
     }
 
     /// Runs the tool, passes its live output on, and ends it soon after an interrupt.
-    async fn drive(
+    pub(crate) async fn drive(
         &self,
         ready: &Ready,
         context: ToolContext,

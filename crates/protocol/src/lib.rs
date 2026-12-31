@@ -21,9 +21,9 @@ pub mod usage;
 pub use access::{
     Access, AnsweredBy, Decision, Keep, PermissionMode, PlanAnswer, Reach, RuleScope, SecretUse,
 };
-pub use command::Command;
+pub use command::{Command, OwnCommand};
 pub use event::{
-    ErrorKind, Event, EventBody, HookOutcome, Question, QuestionOption, Todo, TodoStatus, TurnOutcome,
+    ErrorKind, Event, EventBody, HookOutcome, OwnEnd, Question, QuestionOption, Todo, TodoStatus, TurnOutcome,
 };
 pub use goal::{Goal, GoalEnd};
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
