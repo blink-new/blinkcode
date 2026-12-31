@@ -112,6 +112,8 @@ pub(crate) struct Judged {
     pub destroys: Option<String>,
     /// All it deletes are folders that a tool fills again.
     renews: bool,
+    /// It runs once, after what stands before it and before what stands behind it.
+    pub is_in_turn: bool,
     /// It can need the network, and what it starts is there already.
     is_there: bool,
     /// Always a question, in every mode.
@@ -483,6 +485,14 @@ impl Judge<'_> {
             hidden: None,
             destroys: None,
             renews: false,
+            is_in_turn: {
+                let place = &command.place;
+                !(place.repeated
+                    || place.function
+                    || place.background
+                    || place.feeds_pipe
+                    || place.substitution)
+            },
             is_there: false,
             always: None,
             refused: None,

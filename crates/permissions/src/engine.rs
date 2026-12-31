@@ -1449,33 +1449,38 @@ impl<'e> View<'e> {
         }
     }
 
-    /// `rm -rf /tmp/x`, when a command of this session made that, or when nothing is there yet.
+    /// `rm -rf /tmp/x`, when a command of this session made that, or when nothing is there and nothing
+    /// before it in the line can have put anything there that leads elsewhere.
     fn takes_back(self, all: &[Judged], index: usize) -> bool {
+        const MAKE_PLAIN_ONES: [&str; 5] = ["mkdir", "touch", "tee", "rm", "rmdir"];
         let (part, places) = (&all[index], &self.engine.places);
+        let is_one_of =
+            |part: &Judged, names: &[&str]| part.path.first().is_some_and(|name| names.contains(&&**name));
         // A pattern can stand for more by the time it runs.
-        let is_rm = matches!(part.path.first().map(String::as_str), Some("rm" | "grm"))
-            && part.words.iter().all(|word| word.literal().is_some());
-        // What an earlier command of the line moves there is older than the folder.
-        let moves = all[..index]
-            .iter()
-            .any(|part| matches!(part.path.first().map(String::as_str), Some("mv" | "gmv")));
-        let is_ours = |file: &FileUse| {
-            let Where::At(spots) = &file.place else { return false };
-            !spots.is_empty()
-                && spots.iter().all(|spot| {
-                    let is_new = || !moves && !spot.written.is_symlink() && !spot.real.exists();
-                    places.in_temp(&spot.real)
-                        && !places.in_project(&spot.real)
-                        && !spot.written.is_symlink()
-                        && (self.engine.made.has(&spot.real, places.temps()) || is_new())
-                })
+        let is_rm = is_one_of(part, &["rm", "grm"]) && part.words.iter().all(|word| word.literal().is_some());
+        let is_held = self.engine.sandbox.works && !self.leaves && !all.iter().any(|part| self.leaves(part));
+        // What is moved there is older than the folder.
+        let before = if part.is_in_turn { &all[..index] } else { all };
+        if !is_rm || !is_held || before.iter().any(|part| is_one_of(part, &["mv", "gmv"])) {
+            return false;
+        }
+        let is_plain = before.iter().all(|part| {
+            matches!(part.effect, Effect::Harmless | Effect::Writes)
+                && !is_one_of(part, &["ln", "gln", "cp", "gcp"])
+                || is_one_of(part, &MAKE_PLAIN_ONES)
+        });
+        let is_ours = |spot: &Spot| {
+            places.in_temp(&spot.real)
+                && !places.in_project(&spot.real)
+                && !spot.written.is_symlink()
+                && (self.engine.made.has(&spot.real, places.temps()) || is_plain && !spot.real.exists())
         };
-        let targets = || part.files.iter().filter(|file| file.writes && file.via == Via::Argument);
-        is_rm
-            && !self.leaves
-            && self.engine.sandbox.works
-            && targets().next().is_some()
-            && targets().all(is_ours)
+        let mut targets =
+            part.files.iter().filter(|file| file.writes && file.via == Via::Argument).peekable();
+        targets.peek().is_some()
+            && targets.all(|file| {
+                matches!(&file.place, Where::At(spots) if !spots.is_empty() && spots.iter().all(is_ours))
+            })
     }
 
     /// A command that only works outside the sandbox. Nothing leaves it without a yes.

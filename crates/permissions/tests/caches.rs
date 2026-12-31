@@ -205,7 +205,34 @@ fn what_the_session_made_for_a_while() {
     }
     // Nothing is there, so nothing is lost, unless something is moved there first.
     assert_eq!(says(&format!("rm -rf {0} && mkdir {0} && cp README.md {0}", at("new"))), Allow);
-    assert_eq!(says(&format!("mv src {0} && rm -rf {0}", at("new"))), Ask);
+    let new = at("new");
+    for line in [
+        "rm -rf @",
+        "mkdir -p @/a && touch @/a/x && ls @ && rm -rf @",
+        "cat README.md; echo x > names.txt; rm -rf @",
+        "rm -rf @; python3 make.py @",
+    ] {
+        assert_eq!(says(&line.replace('@', &new)), Allow, "{line}");
+    }
+    for line in [
+        "mv src @ && rm -rf @",
+        "ln -s ROOT/src @ && rm -rf @",
+        "cp -a links/out @; rm -rf @",
+        "mkdir @ && tar -xf x.tar -C @ && rm -rf @",
+        "unzip -d @ x.zip; rm -rf @",
+        "python3 make.py; rm -rf @",
+        "./x.sh & rm -rf @",
+        "for i in 1 2; do rm -rf @; python3 make.py; done",
+        "f() { rm -rf @; }; python3 make.py; f",
+        "rm -rf @ | python3 make.py",
+        "git clone https://example.com/x @; rm -rf @",
+        "docker ps; rm -rf @",
+    ] {
+        assert_eq!(says(&world.fill(&line.replace('@', &new))), Ask, "{line}");
+    }
+    // One that is ours goes whatever ran before, except when something was moved into it.
+    assert_eq!(says(&format!("python3 make.py; rm -rf {}", at("copy"))), Allow);
+    assert_eq!(says(&format!("mv src {0}/; rm -rf {0}", at("copy"))), Ask);
     symlink(at("mine"), at("link")).unwrap();
     symlink(at("nowhere"), at("dangling")).unwrap();
     assert_eq!(
