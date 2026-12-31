@@ -20,6 +20,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("agents", "ctrl+t", "The agents"),
     ("stop-agents", "alt+x", "Stop all agents, pressed twice"),
     ("steps", "alt+s", "The steps of the work above the prompt, or away"),
+    ("view", "alt+o", "See more or less: normal, verbose, focus"),
     ("read", "ctrl+o", "Move through the conversation, open, search and copy"),
     ("editor", "ctrl+g", "Write the prompt in your own editor"),
     ("history", "ctrl+r", "Search earlier prompts"),

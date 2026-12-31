@@ -47,7 +47,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Point, Transcript, VERBS},
+    transcript::{Doing, Point, Transcript, VERBS, View},
     trust::{self, HeldBack},
     undo,
     words::Words,
@@ -112,6 +112,7 @@ pub struct Look {
     pub text_width: Option<usize>,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
+    pub view: View,
 }
 
 #[derive(Debug)]
@@ -927,6 +928,7 @@ impl App {
         }
         self.options.still |= look.still;
         self.look = look;
+        self.transcript.set_view(self.look.view);
     }
 
     /// What the person's own status command printed. Nothing takes its lines away.

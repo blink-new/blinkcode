@@ -91,6 +91,7 @@ impl App {
             match key.code {
                 Code::Char('x') => return self.stop_all_agents(),
                 Code::Char('s') => return self.show_steps(),
+                Code::Char('o') => return self.next_view(),
                 _ => {}
             }
         }
@@ -654,6 +655,10 @@ impl App {
             },
             Asked::Agents => self.open_agents(),
             Asked::Steps => self.show_steps(),
+            Asked::View(view) => {
+                let name = self.show_view(view);
+                self.effects.push(Effect::Save { key: "screen.view", value: name.to_owned() });
+            }
             Asked::Trust if self.held.things.is_empty() => {
                 self.say("This project brings nothing that waits for a yes")
             }
@@ -696,6 +701,19 @@ impl App {
         if self.shows_steps && self.transcript.steps().is_empty() {
             self.say("There are no steps yet. They stand here when the agent writes some down");
         }
+    }
+
+    /// The next view, for this session. The command keeps one for good.
+    fn next_view(&mut self) {
+        let name = self.show_view(self.look.view.next());
+        let (_, what) = commands::choices("view").iter().find(|(view, _)| *view == name).unwrap_or(&("", ""));
+        self.say(&format!("{name}: {}. /view {name} keeps it", what.to_lowercase()));
+    }
+
+    fn show_view(&mut self, view: View) -> &'static str {
+        self.look.view = view;
+        self.transcript.set_view(view);
+        View::ALL.iter().find(|(_, known)| *known == view).map_or("", |(name, _)| name)
     }
 
     // ---- Earlier prompts ----
@@ -862,6 +880,7 @@ impl App {
             Asked::Engine(Command::SetModel { model }) => model == self.model,
             Asked::Engine(Command::SetEffort { effort }) => Some(effort) == self.effort,
             Asked::Engine(Command::SetPermissionMode { mode }) => mode == self.mode,
+            Asked::View(view) => view == self.look.view,
             Asked::Theme(name) => name == self.look.theme || (name == "auto" && self.look.theme.is_empty()),
             _ => false,
         }
@@ -1004,7 +1023,15 @@ impl App {
                 is_mcp
                     || matches!(
                         builtin.name,
-                        "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys" | "statusline"
+                        "model"
+                            | "effort"
+                            | "mode"
+                            | "resume"
+                            | "theme"
+                            | "view"
+                            | "diff"
+                            | "keys"
+                            | "statusline"
                     ),
             )
         });

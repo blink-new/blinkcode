@@ -359,6 +359,7 @@ impl Plain {
                 | Asked::Plan
                 | Asked::Agents
                 | Asked::Steps
+                | Asked::View(_)
                 | Asked::Trust
                 | Asked::Switch(_)
                 | Asked::Theme(_)

@@ -91,6 +91,7 @@ impl App {
             None => std::mem::take(&mut self.parked),
         };
         (self.transcript, self.draft) = next;
+        self.transcript.set_view(self.look.view);
         (self.menu, self.reading, self.is_command) = (None, None, false);
     }
 
