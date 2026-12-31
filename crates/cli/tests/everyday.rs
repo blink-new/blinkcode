@@ -511,3 +511,26 @@ async fn the_agents_of_the_person_are_on_a_page() {
     let screen = terminal.wait_for("Finds faults in a change.").unwrap();
     assert!(screen.contains("critic") && screen.contains("explore"), "{screen}");
 }
+
+/// 3W4: names stand as in a dictionary, whatever letters of them are capitals. The list behind a slash has the same
+/// order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capital_letter_moves_no_skill_to_the_top() {
+    let stage = Stage::new([]).await;
+    for name in ["Wrong-Name", "accessibility", "zebra", "Mail"] {
+        let file = stage.home.path().join(format!(".claude/skills/{name}/SKILL.md"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, format!("---\ndescription: About {name}.\n---\nDo it.")).unwrap();
+    }
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let in_order = |screen: &str| {
+        let at = |name: &str| screen.lines().position(|row| row.contains(&format!("/{name} ")));
+        let places = ["accessibility", "Mail", "Wrong-Name", "zebra"].map(at);
+        places.iter().all(Option::is_some) && places.is_sorted()
+    };
+    say(&terminal, "/skills");
+    terminal.wait_until("the page in order", in_order).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
