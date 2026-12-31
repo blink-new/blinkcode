@@ -557,7 +557,12 @@ impl Report {
             EventBody::Error { kind, message, url } => {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
-            EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
+            EventBody::TurnReceipt { receipt, answer, .. } => {
+                self.receipt = Some(receipt.clone());
+                if let Some(answer) = answer {
+                    self.answer.clone_from(answer);
+                }
+            }
             EventBody::Context { report } => self.answer = out::short(&context::table(report)),
             EventBody::Usage { report } => self.answer = context::costs(report),
             EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),

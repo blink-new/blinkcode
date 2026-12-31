@@ -22,6 +22,7 @@ use crate::{
     Does, Files, PermissionCheck, Verdict, Watch,
     agent::from_program,
     arguments::parse_arguments,
+    checks,
     crew::TASK,
     hooks::{Moment, Permission, Said},
     host::{AgentHost, PermissionQuestion},
@@ -221,6 +222,8 @@ impl AgentHost {
             }
             _ => None,
         };
+        context.notes_steps =
+            matches!(&access, Access::Execute { command, .. } if checks::hides_a_check(command));
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
@@ -356,8 +359,8 @@ impl AgentHost {
                     // for that reason alone.
                     Ok(ToolOutput { exit_code: Some(code), .. })
                         if *code != 0 && self.mode() == PermissionMode::Plan => {}
-                    Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
-                        evidence.ran(command, *code, &text_in(content), began, changed, took);
+                    Ok(ToolOutput { exit_code: Some(code), content, steps, .. }) => {
+                        evidence.ran(command, (*code, steps), &text_in(content), began, changed, took);
                     }
                     _ if changed => evidence.changed(),
                     _ => {}
@@ -424,6 +427,7 @@ impl AgentHost {
             },
             files: Arc::clone(&self.place.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
+            notes_steps: false,
         }
     }
 

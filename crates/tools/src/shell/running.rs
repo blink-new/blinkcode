@@ -21,6 +21,7 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{
+    STEP,
     clean::{Cleaner, Found},
     output::{Gap, Output},
 };
@@ -107,6 +108,7 @@ struct Facts {
     open_line: String,
     last_output: Option<Instant>,
     folder: Option<PathBuf>,
+    steps: Vec<Vec<i32>>,
     /// Someone returns the end of this command as a result, so no note is needed.
     watched: usize,
     host: Option<Arc<dyn SessionHost>>,
@@ -241,6 +243,11 @@ impl Running {
     /// The folder the shell was in when it ended.
     pub fn folder(&self) -> Option<PathBuf> {
         lock(&self.facts).folder.clone()
+    }
+
+    /// How each step of the line ended, see [`ToolOutput::steps`](blinkcode_api::ToolOutput::steps).
+    pub fn steps(&self) -> Vec<Vec<i32>> {
+        lock(&self.facts).steps.clone()
     }
 
     /// How long nothing has come, and the unfinished line at the end.
@@ -553,8 +560,14 @@ impl Driver {
                     fresh(&mut facts, &piece, "");
                 }
                 Found::Command(body) => {
-                    if let Some(path) = body.strip_prefix(&*self.folder_mark) {
-                        facts.folder = Some(PathBuf::from(String::from_utf8_lossy(path).into_owned()));
+                    if let Some(said) = body.strip_prefix(&*self.folder_mark) {
+                        let said = String::from_utf8_lossy(said);
+                        match said.strip_prefix(STEP) {
+                            Some(codes) => facts
+                                .steps
+                                .push(codes.split(' ').filter_map(|code| code.parse().ok()).collect()),
+                            None => facts.folder = Some(PathBuf::from(said.into_owned())),
+                        }
                     }
                 }
             }

@@ -243,7 +243,12 @@ impl Bash {
         let log = if outlives { self.own_log(&id, &context.confinement)? } else { None };
         let mark = format!("7773;{:016x};", random());
         let request = CommandRequest {
-            command: wrapped(&args.command, &mark, args.tty, log.as_ref().map(|(path, _)| path.as_path())),
+            command: wrapped(
+                &args.command,
+                &mark,
+                (args.tty, context.notes_steps),
+                log.as_ref().map(|(path, _)| path.as_path()),
+            ),
             cwd: folder.to_owned(),
             // In a terminal somebody answers, so programs may ask.
             env: ENVIRONMENT
@@ -382,6 +387,9 @@ impl Bash {
     }
 }
 
+/// Stands before a step in what the shell says at its end. No folder begins like that.
+const STEP: &str = "step ";
+
 /// Not for security, but so that no output can pretend to be the shell.
 fn random() -> u64 {
     RandomState::new().build_hasher().finish()
@@ -389,7 +397,15 @@ fn random() -> u64 {
 
 /// The command as the shell gets it. First of all it can't wait for input that never comes,
 /// and at its end it says where it is. The text of the command itself stays as it was allowed.
-fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) -> String {
+///
+/// With `notes_steps` it also says how each step ended. The command must not notice: a word of `case` runs nothing, so
+/// `$?`, `PIPESTATUS` and `$_` stay as they are, and nothing is printed before the end.
+fn wrapped(
+    command: &str,
+    mark: &str,
+    (terminal, notes_steps): (bool, bool),
+    writes_to: Option<&Path>,
+) -> String {
     let place = if cfg!(windows) { "$(pwd -W 2>/dev/null || pwd)" } else { "$PWD" };
     let mut lines = String::new();
     if !terminal {
@@ -399,7 +415,15 @@ fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) 
     if let Some(path) = writes_to {
         lines.push_str(&format!("exec >>'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
     }
-    format!("{lines}trap 'printf \"\\033]{mark}%s\\007\" \"{place}\"' EXIT\n{command}")
+    let mut at_the_end = format!("printf \"\\033]{mark}%s\\007\" \"{place}\"");
+    let mut watch = "";
+    if notes_steps {
+        // First of all, because what it tells is gone after the next command.
+        let steps = "\"${__steps[@]-}\" \"$? ${PIPESTATUS[*]-}\"";
+        at_the_end = format!("printf \"\\033]{mark}{STEP}%s\\007\" {steps}; {at_the_end}");
+        watch = "if [ -n \"${BASH_VERSION-}\" ]; then trap 'case \"${__steps[${#__steps[@]}]:=$? ${PIPESTATUS[*]-}}\" in esac' DEBUG; fi\n";
+    }
+    format!("{lines}trap '{at_the_end}' EXIT\n{watch}{command}")
 }
 
 async fn interrupted(running: &Running) -> ToolError {
@@ -450,7 +474,8 @@ fn output(said: &str, notes: &str, gap: Option<Gap>, code: Option<i32>, running:
         notes = join(&notes, &note);
     }
     let display = about(said, &notes, gap, code, running);
-    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(join(said, &notes)) }
+    let steps = running.steps();
+    ToolOutput { display: Some(display), exit_code: code, steps, ..ToolOutput::text(join(said, &notes)) }
 }
 
 /// For the screen: it shows the end, says how much there is before it, and finds all of it in the file. `notes` are

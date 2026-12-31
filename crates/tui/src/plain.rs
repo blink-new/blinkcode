@@ -286,6 +286,9 @@ impl Plain {
                 for claim in &receipt.unproved {
                     self.say(format!("Not proved: {}", text::prose(claim)));
                 }
+                for what in &receipt.unknown {
+                    self.say(format!("Not known: {}", text::prose(what)));
+                }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
                 self.meter.prompts += 1;

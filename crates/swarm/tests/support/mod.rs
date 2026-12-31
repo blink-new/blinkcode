@@ -524,6 +524,7 @@ fn context() -> ToolContext {
         confinement: Confinement::None,
         files: Arc::new(Nobody),
         session: Arc::new(Nobody),
+        notes_steps: false,
     }
 }
 
