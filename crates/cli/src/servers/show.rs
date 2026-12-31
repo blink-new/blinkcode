@@ -28,7 +28,7 @@ pub async fn list(files: &Arc<ServerFiles>, as_json: bool) -> Result<Exit, Failu
         return Ok(Exit::Done);
     }
     if count == 0 {
-        out::line("There are no MCP servers. `blinkcode mcp add --help` shows how to add one.");
+        out::line("There are no MCP servers. Run `blinkcode mcp add --help` to add one.");
         return Ok(Exit::Done);
     }
     // Each as soon as it is known, so that a slow one holds up nobody.
@@ -156,7 +156,7 @@ fn in_full(files: &ServerFiles, server: &ServerStatus) {
         }
     }
     for file in unused(files, server) {
-        out::line(&format!("Not used, because this one is closer: {}", file.display()));
+        out::line(&format!("Overridden server definition: {}", file.display()));
     }
     if !server.tools.is_empty() {
         out::line("Tools:");
@@ -175,15 +175,15 @@ fn in_full(files: &ServerFiles, server: &ServerStatus) {
     }
 }
 
-const WAITS: &str = "waits for your yes. Open `blinkcode` here and type /trust";
+const WAITS: &str = "off until you trust it. Open `blinkcode` here and run /trust.";
 
 /// Everything a person needs for the yes.
 fn ask(held: &HeldBack) {
-    out::line(&format!("It would run: {}", hide_secrets(&held.what)));
+    out::line(&format!("Command: {}", hide_secrets(&held.what)));
     out::line(&format!("From {} ({})", held.origin.file.display(), whose(scope(held.origin.level))));
     for file in &held.files {
-        let how = if file.before.is_some() { "changed since your last yes" } else { "new to you" };
-        out::line(&format!("It runs {}, which is {how}.", file.path.display()));
+        let how = if file.before.is_some() { "changed since you trusted it" } else { "new" };
+        out::line(&format!("Runs {} ({how})", file.path.display()));
     }
     held.unclear.iter().for_each(|unclear| out::line(unclear));
 }
@@ -191,17 +191,17 @@ fn ask(held: &HeldBack) {
 fn state(state: &ServerState, tools: usize) -> String {
     match state {
         ServerState::Connected | ServerState::Ready => match tools {
-            1 => "works, 1 tool".into(),
-            tools => format!("works, {tools} tools"),
+            1 => "connected, 1 tool".into(),
+            tools => format!("connected, {tools} tools"),
         },
-        ServerState::Off => "switched off".into(),
+        ServerState::Off => "disabled".into(),
         ServerState::Blocked { reason } => format!("can't run: {reason}"),
         ServerState::NeedsTrust | ServerState::NeedsApproval { .. } | ServerState::HeldBack { .. } => {
             WAITS.into()
         }
-        ServerState::Connecting => "still starting".into(),
-        ServerState::NeedsSignIn => "needs a sign-in. Run `blinkcode mcp login` with its name".into(),
-        ServerState::Failed { reason } => format!("doesn't work: {reason}"),
+        ServerState::Connecting => "starting".into(),
+        ServerState::NeedsSignIn => "sign-in required. Run `blinkcode mcp login <name>`.".into(),
+        ServerState::Failed { reason } => format!("connection failed: {reason}"),
     }
 }
 

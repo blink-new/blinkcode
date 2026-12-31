@@ -68,43 +68,43 @@ struct Arguments {
 /// One line for each command. Its arguments are defined in its own file.
 #[derive(Subcommand)]
 enum Command {
-    /// Sign in with your browser, or with a key
+    /// Sign in with a browser or API key
     Login(login::Arguments),
-    /// Forget a sign-in on this computer
+    /// Remove a saved sign-in from this computer
     Logout(logout::Arguments),
-    /// Show, list and switch sign-ins
+    /// View and switch saved sign-ins
     Auth(auth::Arguments),
-    /// Show your plan, balance and limits, and what was spent
+    /// Show your plan, AI balance, limits and spending
     Usage(usage::Arguments),
-    /// Check the installation, settings, network and sign-in; it changes nothing
+    /// Check your installation, settings, network and sign-in without changing anything
     Doctor(doctor::Arguments),
-    /// List the models you can use, each with its window and price
+    /// List available models, context windows and prices
     Models(models::Arguments),
-    /// Add, list and sign in to MCP servers, which give the agent more tools
+    /// Manage MCP servers and their tools
     Mcp(servers::command::Arguments),
-    /// Drive sessions from another program, with JSON messages over stdin and stdout
+    /// Control sessions with JSON messages over stdin and stdout
     AppServer,
-    /// Let a fresh agent look at a change: what isn't committed, a branch, a commit or a pull request
+    /// Ask a new agent to review uncommitted changes, a branch, a commit or a pull request
     Review(Box<review::Arguments>),
-    /// Print a script with which your shell completes our commands and options
+    /// Generate a shell completion script
     Completion(completion::Arguments),
-    /// Destroy a copy of your project, and see undo bring it back
+    /// Try undo by deleting and restoring a copy of your project
     Dare(dare::Arguments),
-    /// Install, switch, update and remove plugins, and add places to get them from
+    /// Manage plugins and marketplaces
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
-    /// Bring over the settings of OpenCode and Codex; it shows them first
+    /// Preview and import settings from OpenCode and Codex
     Import(import::Arguments),
-    /// Look for a new version, install it, or go back to the one before
+    /// Check for updates, install a version or restore the previous one
     #[command(alias = "upgrade")]
     Update(update::Arguments),
-    /// Delete what is saved about one project: sessions, undo, notes and earlier prompts
+    /// Delete a project's saved sessions, undo history, notes and prompts
     Purge(purge::Arguments),
-    /// Report a problem: see all that would be sent, save it, or open the page with it
+    /// Preview a bug report, save it or open it in your browser
     Report(report::Arguments),
-    /// Remove Blink Code; your sessions and settings stay unless you say so
+    /// Uninstall Blink Code and keep sessions and settings by default
     Uninstall(uninstall::Arguments),
-    /// The same as --version
+    /// Show the version
     #[command(hide = true)]
     Version,
 }
@@ -125,7 +125,7 @@ fn main() -> Exit {
         )
     {
         out::error(&format!(
-            "There is no command {typed}. Did you mean `blinkcode {meant}`? To send the word to the agent, write \
+            "Unknown command {typed}. Try `blinkcode {meant}` or send the word to the agent with \
              `blinkcode -- {typed}`."
         ));
         return Exit::Usage;

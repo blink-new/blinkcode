@@ -300,7 +300,7 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
             Ok(root) => root,
             Err(why) => {
                 has_broken = true;
-                out::line(&clean(&format!("  can't be read, so nothing of it is brought over: {why}")));
+                out::line(&clean(&format!("  Skipped this file because it couldn't be read: {why}")));
                 continue;
             }
         };
@@ -324,18 +324,14 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
     let left_out = if arguments.yes { std::mem::take(&mut chosen_there).len() } else { 0 };
     if left_out > 0 {
         out::line(&format!(
-            "Left out from this project's own files, because they allow something and you haven't trusted this folder: {left_out}. `blinkcode import` without --yes shows them."
+            "Skipped {left_out} project settings that grant permissions because you haven't trusted this folder. Run `blinkcode import` without --yes to review them."
         ));
     }
     show_chosen_there(&config, &chosen_there);
     writes.extend(chosen_there.into_iter().map(|(source, step)| (source.level, step)));
     let count = writes.len() + new_servers.len();
     if count == 0 {
-        out::line(if left_out > 0 {
-            "There is nothing else to bring over."
-        } else {
-            "There is nothing new to bring over."
-        });
+        out::line(if left_out > 0 { "Nothing else to import" } else { "Nothing new to import" });
         return Ok(if has_broken { Exit::Failed } else { Exit::Done });
     }
     if arguments.dry_run {
@@ -344,7 +340,10 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
     }
     if !arguments.yes {
         if !std::io::stdin().is_terminal() {
-            return Err(Failure::new("Nobody is here to ask. Add --yes to bring this over.", Exit::Usage));
+            return Err(Failure::new(
+                "Import requires confirmation. Use --yes to import without asking.",
+                Exit::Usage,
+            ));
         }
         if !out::ask("Bring over what is marked with +? [y/N] ")? {
             out::line("Nothing was changed.");

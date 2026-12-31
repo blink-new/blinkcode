@@ -111,7 +111,7 @@ async fn branch_began(folder: &Path) -> Result<String, String> {
             return Ok(commit.trim().to_owned());
         }
     }
-    Err("There is no main branch here to compare with".into())
+    Err("No main branch to compare against".into())
 }
 
 fn new_file(top: &Path, name: &str) -> String {

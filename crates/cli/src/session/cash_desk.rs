@@ -74,7 +74,7 @@ pub fn in_words(config: &Config) -> String {
         [part(Period::Day, spent.today_usd, "today"), part(Period::Month, spent.month_usd, "this month")]
             .join(", ");
     if spent.uncounted > 0 {
-        said.push_str(&format!(", and {} calls whose price nobody knows", spent.uncounted));
+        said.push_str(&format!(", plus {} calls with unknown prices", spent.uncounted));
     }
     said
 }

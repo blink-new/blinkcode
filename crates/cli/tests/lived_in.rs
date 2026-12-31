@@ -312,11 +312,11 @@ async fn the_page_of_the_hooks() {
     stage.write("tidy.sh", "exit 0\n");
     let terminal = open(&stage, ASKS, &[]);
     say(&terminal, "/hooks");
-    let text = in_one_line(&terminal.wait_for("waits for your yes").unwrap());
+    let text = in_one_line(&terminal.wait_for("off until trusted").unwrap());
     let mine =
         "Yours, ~/.claude/settings.json PreToolUse Bash $HOME/.claude/hooks/gone.sh not there Stop say done";
     assert!(text.contains(mine), "{text}");
-    let theirs = "This project's, .claude/settings.json PostToolUse sh ./tidy.sh waits for your yes · /trust";
+    let theirs = "This project's, .claude/settings.json PostToolUse sh ./tidy.sh off until trusted · /trust";
     assert!(
         text.contains(&theirs.replace('/', std::path::MAIN_SEPARATOR_STR)) || text.contains(theirs),
         "{text}"

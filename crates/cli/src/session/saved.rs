@@ -25,8 +25,8 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
-        let scratch = temporary_folder()
-            .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
+        let scratch =
+            temporary_folder().map_err(|error| usage(format!("Can't create a temporary folder: {error}")))?;
         let store = Store::open(scratch.path()).map_err(failed)?;
         let writer = store.create(new).map_err(failed)?;
         return Ok(Saved { store, writer, scratch: Some(scratch), resume: None });
@@ -39,7 +39,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
         Some(exact.map_or_else(|| store.find(text, Some(&project.id)), Ok).map_err(failed)?)
     } else if cli.continue_last {
         let last = store.latest(&project.id).map_err(failed)?;
-        Some(last.ok_or_else(|| usage("There is no session in this folder to continue."))?.id)
+        Some(last.ok_or_else(|| usage("No session to resume in this folder"))?.id)
     } else {
         None
     };

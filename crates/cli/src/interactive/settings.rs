@@ -15,9 +15,9 @@ pub fn kept(config: &Config) -> Kept {
     let screen = &config.settings().screen;
     // In the order in which Enter goes through them.
     let (notify, next) = match screen.notify.unwrap_or_default() {
-        Notify::Auto => ("auto, as well as this terminal can", "bell"),
-        Notify::Bell => ("the bell", "desktop"),
-        Notify::Desktop => ("a notice of the desktop", "off"),
+        Notify::Auto => ("auto: a notification, or a bell if your terminal can't show one", "bell"),
+        Notify::Bell => ("bell", "desktop"),
+        Notify::Desktop => ("desktop notification", "off"),
         Notify::Off => ("off", "auto"),
     };
     let has_mouse = screen.mouse != Some(false);
@@ -44,7 +44,7 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
         let now = setting.value.as_ref().map_or("not set".to_owned(), plain);
         let choices = match setting.choices.as_slice() {
             [] => String::new(),
-            all => format!(". It can be {}", all.join(", ")),
+            all => format!(". Choose from {}.", all.join(", ")),
         };
         return Ok(said(format!("{key} is {now}{choices}")));
     }
@@ -56,12 +56,11 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
     let stronger = setting.origin.as_ref().filter(|origin| origin.level > Level::User);
     if let (Some(origin), false) = (stronger, matches!(setting.value, Some(Value::Array(_)))) {
         let place = out::short(&format!("{}, {origin}", origin.level.name()));
-        return Ok(said(format!("Written, but another file counts more here: {place}")));
+        return Ok(said(format!("Saved, but {place} overrides this setting")));
     }
-    let now =
-        setting.value.as_ref().map_or("not set any more".to_owned(), |value| format!("is {}", plain(value)));
+    let now = setting.value.as_ref().map_or("is unset".to_owned(), |value| format!("is {}", plain(value)));
     Ok(Configured {
-        said: format!("{key} {now}, {}", from_when(key)),
+        said: format!("{key} {now} · {}", from_when(key)),
         look: key.starts_with("screen.").then(|| look::of(&new)),
         engine: match key {
             "model" => new.settings().model.clone().map(|model| Command::SetModel { model }),
@@ -80,7 +79,7 @@ fn from_when(key: &str) -> &'static str {
     let at_the_start = ["screen.mouse", "screen.fullScreen", "screen.screenReader"].contains(&key);
     let live = ["screen.", "permissions.allow", "permissions.ask", "permissions.deny"];
     let is_live = ["model", "effort"].contains(&key) || live.iter().any(|start| key.starts_with(start));
-    if is_live && !at_the_start { "from now on" } else { "from the next start of blinkcode" }
+    if is_live && !at_the_start { "applies now" } else { "restart Blink Code to apply" }
 }
 
 /// Texts without quotes, and lists with commas, as a person types them.

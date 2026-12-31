@@ -202,7 +202,7 @@ mod tests {
 
         let unknown = servers.restart("tem").await.unwrap_err().to_string();
         assert!(unknown.contains("There are: team"), "{unknown}");
-        assert!(servers.sign_in("team").await.unwrap_err().to_string().contains("has no sign-in"));
+        assert!(servers.sign_in("team").await.unwrap_err().to_string().contains("doesn't support sign-in"));
         servers.mcp.shutdown().await;
     }
 }
