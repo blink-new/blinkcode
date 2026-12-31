@@ -230,7 +230,7 @@ impl Payer {
                 Help { page, ..with_ways("This key may not pay for the call.", Answer::SignIn) }
             }
             ErrorKind::SignIn => self.dead(),
-            _ => with_ways("The model did not answer. Your sign-in is fine.", Answer::TryAgain),
+            _ => with_ways("The model didn't respond. You're still signed in.", Answer::TryAgain),
         }
     }
 

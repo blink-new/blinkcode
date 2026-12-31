@@ -93,12 +93,12 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let missing = match &args.resume {
         Some(text) => folder::session_named(text, &here).err(),
         None if args.continue_last && !folder::has_sessions(&here) => {
-            Some("There is no session in this folder to go on with".to_owned())
+            Some("No session to resume in this folder".to_owned())
         }
         None => None,
     };
     if let Some(why) = missing {
-        out::error(&format!("{why}. `blinkcode` begins a new one."));
+        out::error(&format!("{why}. Run `blinkcode` to start a new session."));
         return Exit::Usage;
     }
     let config = look::load(&here).ok();
@@ -333,7 +333,7 @@ fn show(
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
-            out::error(&format!("The program could not start its threads: {error}"));
+            out::error(&format!("Blink Code couldn't start its worker threads: {error}"));
             return Next::Leave(Exit::Failed);
         }
     };

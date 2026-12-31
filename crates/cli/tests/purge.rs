@@ -89,7 +89,7 @@ async fn one_project_goes_and_the_others_stay() {
     }
     let ended = purge(&stage, &mine, &["--yes"]).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-    assert!(ended.stdout.contains("nothing of it is left"), "{}", ended.stdout);
+    assert!(ended.stdout.contains("Verified that all listed data was deleted"), "{}", ended.stdout);
     for word in
         ["mine-prompt", "mine-typed", "mine-content", "inside-prompt", "inside-typed", "inside-content"]
     {

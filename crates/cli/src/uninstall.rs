@@ -65,16 +65,16 @@ const CACHE: [&str; 2] = ["sandbox", "locks"];
 
 #[derive(clap::Args)]
 pub struct Arguments {
-    /// Remove your settings too, with your own skills, agents and commands and saved provider keys
+    /// Also delete your settings, skills, agents, commands and saved provider keys
     #[arg(long)]
     settings: bool,
-    /// Remove your data too: sessions, undo history, notes and plugins
+    /// Also delete sessions, undo history, notes and plugins
     #[arg(long)]
     data: bool,
     /// Remove settings and data
     #[arg(long)]
     all: bool,
-    /// Only show what would go and what would stay
+    /// Preview what Blink Code would remove and keep
     #[arg(long)]
     dry_run: bool,
     /// Remove without asking

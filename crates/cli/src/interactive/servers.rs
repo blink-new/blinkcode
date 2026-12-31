@@ -48,11 +48,11 @@ impl Desk {
                 ServerOrder::SignIn => return self.sign_in(name).await,
             }
             Ok(match order {
-                ServerOrder::Switch(true) => format!("{name} is on from now on"),
-                ServerOrder::Switch(false) => format!("{name} is off from now on"),
-                ServerOrder::Restart => format!("{name} was started again"),
+                ServerOrder::Switch(true) => format!("Enabled {name}"),
+                ServerOrder::Switch(false) => format!("Disabled {name}"),
+                ServerOrder::Restart => format!("Restarted {name}"),
                 ServerOrder::SignOut => format!("Signed out of {name}"),
-                _ => format!("The new descriptions of {name} are in use"),
+                _ => format!("Updated tool descriptions for {name}"),
             })
         });
         done.map_err(|error: blinkcode_mcp::Error| format!("{name}: {error}"))
@@ -67,9 +67,9 @@ impl Desk {
             Some(ServerState::NeedsApproval { review }) => {
                 self.servers.mcp.approve_server(name, &review.fingerprint, true).await?;
             }
-            _ => return Ok(format!("{name} waits for nothing any more")),
+            _ => return Ok(format!("{name} has no pending changes")),
         }
-        Ok(format!("{name} is trusted from now on"))
+        Ok(format!("Trusted {name}"))
     }
 
     async fn sign_in(&self, name: &str) -> Result<String, blinkcode_mcp::Error> {
@@ -78,7 +78,7 @@ impl Desk {
         let opened = Place::detect(&environment) == Place::Here
             && sign_in.url().parse().is_ok_and(|address| open_browser(&address, &environment));
         if !opened {
-            return Ok(format!("No browser opens from here. In your shell: blinkcode mcp login {name}"));
+            return Ok(format!("Can't open a browser here. Run `blinkcode mcp login {name}` in your shell."));
         }
         sign_in.finish().await?;
         Ok(format!("Signed in to {name}"))
@@ -97,9 +97,9 @@ fn view(status: ServerStatus, root: &Path) -> Server {
     let state = match status.state {
         ServerState::Off => tui::ServerState::Off,
         ServerState::Blocked { reason } => tui::ServerState::Blocked(reason),
-        ServerState::NeedsTrust => {
-            tui::ServerState::Blocked("This project isn't trusted yet. /trust shows what it brings".into())
-        }
+        ServerState::NeedsTrust => tui::ServerState::Blocked(
+            "This project isn't trusted yet. Review its servers with /trust.".into(),
+        ),
         ServerState::NeedsApproval { review } => {
             let mut what = review.target;
             if let Some(command) = review.headers_command {
@@ -107,7 +107,8 @@ fn view(status: ServerStatus, root: &Path) -> Server {
             }
             let reads = review.reads_variables.join(", ");
             let unclear = Vec::from_iter(
-                (!reads.is_empty()).then(|| format!("It gets these variables of yours: {reads}")),
+                (!reads.is_empty())
+                    .then(|| format!("This server receives your environment variables: {reads}")),
             );
             let kind = "Server".to_owned();
             tui::ServerState::Held(Box::new(tui::Held { kind, what, unclear, ..tui::Held::default() }))

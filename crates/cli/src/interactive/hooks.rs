@@ -42,7 +42,7 @@ fn that_waits(config: &Config, held: &HeldBack) -> HookRow {
         from: whose(config, &held.origin),
         when: held.name.clone(),
         what: out::short(&held.what),
-        off: Some("waits for your yes · /trust".to_owned()),
+        off: Some("off until trusted · /trust".to_owned()),
     }
 }
 

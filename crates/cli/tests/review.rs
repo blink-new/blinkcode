@@ -163,10 +163,10 @@ async fn nothing_to_review_costs_nothing() {
     let stage = repository([]).await;
     let plain = Stage::new([]).await;
     for (ended, why) in [
-        (stage.run(&["review"]).await, "nothing changed since the last commit"),
+        (stage.run(&["review"]).await, "No changes since the last commit"),
         (stage.run(&["review", "--base", "nowhere"]).await, "no branch or commit \"nowhere\""),
         (stage.run(&["review", "--pr", "main"]).await, "is no pull request"),
-        (plain.run(&["review"]).await, "not in a Git repository"),
+        (plain.run(&["review"]).await, "isn't in a Git repository"),
     ] {
         assert_eq!(ended.code, Some(1), "{}", ended.stderr);
         assert!(ended.stderr.contains(why), "{}", ended.stderr);

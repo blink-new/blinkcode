@@ -46,7 +46,11 @@ async fn settings_are_changed_on_one_page() {
 
     // One with few values goes to the next, and the page stays.
     change(&terminal, "Notifications");
-    let screen = terminal.wait_for("the bell").unwrap();
+    let screen = terminal
+        .wait_until("bell only", |screen| {
+            screen.lines().any(|row| row.contains("Notifications") && row.trim_end().ends_with("bell"))
+        })
+        .unwrap();
     assert!(screen.contains("Mouse"), "{screen}");
     assert_eq!(written(&stage)["screen"]["notify"], "bell");
 
@@ -89,10 +93,10 @@ async fn any_setting_is_changed_by_its_name() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Ask first").unwrap();
     for (typed, said) in [
-        ("/config screen.proseWidth=70", "screen.proseWidth is 70, from now on"),
+        ("/config screen.proseWidth=70", "screen.proseWidth is 70 · applies now"),
         ("/config screen.notify=loud", "It can be auto, bell, desktop, off"),
         ("/config screen.notifi=bell", "Did you mean `screen.notify`?"),
-        ("/config screen.proseWidth=unset", "screen.proseWidth not set any more"),
+        ("/config screen.proseWidth=unset", "screen.proseWidth is unset"),
     ] {
         say(&terminal, typed);
         wait_for_words(&terminal, said);

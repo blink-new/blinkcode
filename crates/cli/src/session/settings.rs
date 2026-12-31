@@ -130,7 +130,7 @@ pub fn load(config: Config, cli: &RunArgs, notes: &Notes) -> Result<Loaded, Fail
         names.truncate(5);
         let more = if waiting.len() > 5 { format!(" and {} more", waiting.len() - 5) } else { String::new() };
         notes.speak_up(format!(
-            "This folder isn't trusted, so what it brings is left out: {}{more}. With --trust it counts for this run.",
+            "This folder isn't trusted, so these are off: {}{more}. Use --trust to allow them for this run.",
             names.join(", ")
         ));
     }

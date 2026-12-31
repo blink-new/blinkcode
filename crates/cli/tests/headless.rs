@@ -149,7 +149,7 @@ async fn a_silent_pipe_does_not_hold_the_run() {
     let ended = ended(child).await;
     drop(open);
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Went on.\n"));
-    assert!(ended.stderr.contains("Nothing came through stdin in 3 seconds"));
+    assert!(ended.stderr.contains("No input on stdin after 3 seconds"));
 }
 
 /// F-0035, F-0036, F-0038, MODEL-307, CC-101: every way to fail has its own code and says why.

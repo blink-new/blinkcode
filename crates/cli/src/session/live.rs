@@ -136,14 +136,11 @@ impl Live {
     /// Something of the project changed, so it is off until the person says yes. Told once for each
     /// change: `sum` is another one then.
     pub fn waits_for_a_yes(&self, thing: String, sum: String, what: &str) {
-        let how = if self.has_screen {
-            "/trust shows it and asks you"
-        } else {
-            "Look at it, and start again with --trust"
-        };
+        let how =
+            if self.has_screen { "Review it with /trust" } else { "Review it and restart with --trust" };
         let mut state = self.state();
         if state.asked.insert(thing, sum.clone()) != Some(sum) {
-            state.news.push(out::short(&format!("{what} is new or changed, so it is off. {how}.")));
+            state.news.push(out::short(&format!("{what} is new or changed, so it's off. {how}.")));
         }
     }
 
@@ -245,7 +242,7 @@ mod tests {
         let ask = |sum: &str| live.waits_for_a_yes("hook a".into(), sum.into(), "a.sh");
         ask("1");
         ask("1");
-        assert_eq!(live.news(), ["a.sh is new or changed, so it is off. /trust shows it and asks you."]);
+        assert_eq!(live.news(), ["a.sh is new or changed, so it's off. Review it with /trust."]);
         ask("2");
         assert_eq!(live.news().len(), 1, "it changed again before the yes");
         live.waits_no_more("hook a");

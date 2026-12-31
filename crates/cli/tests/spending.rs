@@ -210,7 +210,7 @@ async fn a_model_without_a_price_is_said_to_be_uncounted() {
         settings(&stage, &own);
         let ended = as_employee(&company).await;
         assert_eq!((ended.code, asked(&stage).len()), (Some(6), 1), "{}", ended.stderr);
-        assert!(ended.stderr.contains("The price of here:m in the settings is not used"), "{}", ended.stderr);
+        assert!(ended.stderr.contains("Ignoring your price for here:m"), "{}", ended.stderr);
     }
     let priced = json!({"policy": {"spending": {"monthUsd": 50}}, "models": {"here:m": {"price": free}}});
     std::fs::write(company.join("managed.json"), priced.to_string()).unwrap();

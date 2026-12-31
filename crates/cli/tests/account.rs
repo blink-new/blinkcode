@@ -282,7 +282,7 @@ async fn a_key_for_automation_is_shown_once_and_saved_nowhere() {
     terminal.wait_for("Pasted,").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
-    let screen = terminal.wait_for("not shown again").unwrap();
+    let screen = terminal.wait_for("won't be shown again or saved here").unwrap();
     assert_eq!(screen.matches(limited).count(), 1, "{screen}");
     assert_eq!(files(computer.home.path()), before, "no file changes");
     assert!(computer.saved().contains(KEY), "the sign-in is as it was");
@@ -325,7 +325,7 @@ async fn escape_cancels_at_any_time() {
         terminal.wait_for("Paste here").unwrap();
         terminal.press(key).unwrap();
         assert_eq!(terminal.wait_for_exit().unwrap(), 1);
-        terminal.wait_for("Cancelled. Nothing was changed.").unwrap();
+        terminal.wait_for("Canceled. Nothing changed.").unwrap();
         assert_eq!(computer.saved(), "");
     }
 }
@@ -366,17 +366,17 @@ async fn the_key_of_another_provider_is_kept_where_the_person_says() {
     let file = computer.home.path().join("data/provider-keys.json");
     let saved = computer.run(&["login", "openai", "--with-key", "--in-file"], &[], "sk-one\n");
     assert!(saved.status.success(), "{}", err(&saved));
-    assert_eq!(out(&saved), "Saved the key for openai in a file only you can read.\n");
+    assert_eq!(out(&saved), "Saved your openai key in a file only you can read\n");
     assert!(fs::read_to_string(&file).unwrap().contains("sk-one"));
     let set =
         computer.run(&["login", "openai", "--with-key", "--in-file"], &[("OPENAI_API_KEY", "x")], "sk-two");
-    assert!(err(&set).contains("OPENAI_API_KEY is set and wins"), "{}", err(&set));
+    assert!(err(&set).contains("OPENAI_API_KEY overrides the saved key"), "{}", err(&set));
     let two = computer.run(&["login", "openai", "--with-key", "--in-file"], &[], "two words");
     assert_eq!(two.status.code(), Some(1));
-    assert_eq!(err(&two), "A key is one word without spaces. Copy it again.\n");
+    assert_eq!(err(&two), "Keys can't contain spaces. Copy the key again.\n");
     assert!(fs::read_to_string(&file).unwrap().contains("sk-two"), "a bad paste changes nothing");
     let forgotten = computer.run(&["logout", "openai"], &[], "");
-    assert!(out(&forgotten).starts_with("Forgot the key for openai."), "{}", err(&forgotten));
+    assert!(out(&forgotten).starts_with("Removed your saved openai key."), "{}", err(&forgotten));
     assert!(!fs::read_to_string(&file).unwrap().contains("sk-two"));
     assert!(computer.service.requests().is_empty(), "the service never hears of it");
     assert_eq!(computer.saved(), "", "and the shared file never holds it");

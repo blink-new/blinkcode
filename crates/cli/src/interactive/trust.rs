@@ -118,12 +118,12 @@ impl Waiting {
     pub fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
         let mut waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(Held { config, things, about, .. }) = waiting.as_mut() else {
-            return Err("the session hasn't started yet".into());
+            return Err("The session hasn't started yet".into());
         };
         let chosen: Vec<HeldBack> = which.iter().filter_map(|at| things.get(*at)).cloned().collect();
         // All of nothing would be a yes to the whole project.
         if chosen.is_empty() {
-            return Err("nothing was chosen".into());
+            return Err("Select what you want to trust".into());
         }
         let all = chosen.len() == things.len();
         let next = if all { config.trust_project_with(&chosen, true) } else { config.approve(&chosen, true) };
@@ -143,11 +143,12 @@ const LOOKED_UP: [&str; 3] = ["hooks", "permissions", "statusLine"];
 
 fn counts_when(chosen: &[HeldBack]) -> String {
     let at_once = chosen.iter().filter(|held| LOOKED_UP.contains(&held.kind.as_str())).count();
-    let they = if chosen.len() == 1 { "It counts" } else { "They count" };
+    let they = if chosen.len() == 1 { "It takes effect" } else { "They take effect" };
     match at_once {
-        0 => format!("{they} from the next start of blinkcode"),
-        count if count == chosen.len() => format!("{they} from now on"),
-        _ => "Hooks and rules count from now on, the rest from the next start of blinkcode".to_owned(),
+        0 => format!("{they} when you restart Blink Code."),
+        count if count == chosen.len() => format!("{they} now."),
+        _ => "Hooks, rules and the status line take effect now, and the rest when you restart Blink Code."
+            .to_owned(),
     }
 }
 

@@ -22,10 +22,10 @@ pub fn run(files: &ServerFiles, names: &[String], yes: bool) -> Result<Exit, Fai
         return Ok(Exit::Done);
     }
     for server in &found {
-        let what = server.problem.clone().map_or_else(
-            || hide_secrets(&server.target),
-            |problem| format!("can't be taken over: {problem}"),
-        );
+        let what = server
+            .problem
+            .clone()
+            .map_or_else(|| hide_secrets(&server.target), |problem| format!("can't import: {problem}"));
         out::line(&format!("{} ({}): {what}", server.name, server.tool));
     }
     let good = found.iter().filter(|server| server.problem.is_none()).count();
@@ -43,17 +43,20 @@ pub fn run(files: &ServerFiles, names: &[String], yes: bool) -> Result<Exit, Fai
 fn said(server: &Found, result: &Imported) -> String {
     match result {
         Imported::Added { file } => format!("Added {} to {}.", server.name, file.display()),
-        Imported::AlreadyThere => format!("{} is there already.", server.name),
-        Imported::Skipped { reason } => format!("{} was left out: {reason}.", server.name),
+        Imported::AlreadyThere => format!("{} is already configured", server.name),
+        Imported::Skipped { reason } => format!("Skipped {}: {reason}", server.name),
     }
 }
 
 fn agreed(count: usize) -> Result<bool, Failure> {
     if !io::stdin().is_terminal() {
-        return Err(Failure::new("Nobody is here to ask. Add --yes to take them over.", Exit::Usage));
+        return Err(Failure::new(
+            "Import requires confirmation. Use --yes to import without asking.",
+            Exit::Usage,
+        ));
     }
     let what = if count == 1 { "it".to_owned() } else { format!("these {count}") };
-    write!(io::stderr(), "Take {what} over? They run programs on this computer. [y/N] ")?;
+    write!(io::stderr(), "Import {what}? MCP servers run programs on this computer. [y/N] ")?;
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer)?;
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))

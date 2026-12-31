@@ -218,10 +218,10 @@ impl HookCommand for Checked {
                     let what = if files.is_empty() { held.what } else { files.join(", ") };
                     if !GUARDING_EVENTS.contains(&self.hook.event.as_str()) {
                         // One that guards is named by the engine already.
-                        let said = format!("What a hook for {} runs, {what},", self.hook.event);
+                        let said = format!("The {} hook command ({what})", self.hook.event);
                         self.live.waits_for_a_yes(self.name(), sum, &said);
                     }
-                    format!("it is new or changed, and waits for your yes: {what}")
+                    format!("{what} is new or changed and needs your trust")
                 }
             },
         )?;

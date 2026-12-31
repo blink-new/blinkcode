@@ -64,11 +64,13 @@ impl blinkcode_engine::Servers for SessionServers {
         self.0.mcp.settled(PATIENCE).await;
         let told = self.0.mcp.servers().into_iter().filter_map(|server| {
             let why = match server.state {
-                ServerState::Connecting => "still starts. Its tools come in when it is there".to_owned(),
-                ServerState::Failed { reason } => format!("could not be started: {reason}"),
-                ServerState::Blocked { reason } => format!("is not used: {reason}"),
+                ServerState::Connecting => {
+                    "is starting. Its tools will be available when it's ready".to_owned()
+                }
+                ServerState::Failed { reason } => format!("couldn't start: {reason}"),
+                ServerState::Blocked { reason } => format!("is blocked: {reason}"),
                 ServerState::NeedsSignIn => {
-                    format!("needs a sign-in. Run `blinkcode mcp login {}`", server.name)
+                    format!("requires sign-in. Run `blinkcode mcp login {}`", server.name)
                 }
                 _ => return None,
             };

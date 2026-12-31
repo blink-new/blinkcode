@@ -92,7 +92,7 @@ async fn the_closest_of_three_servers_with_one_name_is_used() {
         assert!(all[0]["target"].as_str().unwrap().ends_with(scope), "{}", all[0]);
         assert_eq!(all[0]["not_used"].as_array().unwrap().len(), others);
         let list = done(&stage, &["mcp", "list"]).await.stdout;
-        assert_eq!(list.matches("Not used, because this one is closer").count(), others, "{list}");
+        assert_eq!(list.matches("Overridden server definition").count(), others, "{list}");
         if others > 0 {
             let which = stage.run(&["mcp", "remove", "one"]).await;
             assert_eq!(which.code, Some(2), "which of them is asked: {}", which.stdout);
@@ -112,7 +112,7 @@ async fn a_server_of_the_project_waits() {
     let all = servers(&stage).await;
     assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("held_back")), "{all:?}");
     assert!(all[0]["target"].as_str().unwrap().contains("mcp_test_server"), "what it would run is shown");
-    assert!(done(&stage, &["mcp", "get", "team"]).await.stdout.contains("waits for your yes"));
+    assert!(done(&stage, &["mcp", "get", "team"]).await.stdout.contains("off until you trust it"));
     assert!(!log.exists(), "it never started");
     let removed = stage.run(&["mcp", "remove", "team"]).await;
     assert_eq!(removed.code, Some(2));
@@ -164,7 +164,7 @@ async fn servers_come_over_from_claude_desktop_once() {
     assert!(servers(&stage).await.is_empty(), "nothing without a yes");
 
     assert!(done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("Added files"));
-    assert!(done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("files is there already"));
+    assert!(done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("files is already configured"));
     let all = servers(&stage).await;
     assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("connected")));
 }
@@ -379,7 +379,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     assert!(screen.contains("needs your trust") && screen.contains("test -e ready"), "{screen}");
     assert!(is_chosen(&screen, "1 Leave it off"), "a careless Enter starts nothing\n{screen}");
     terminal.type_text("2").unwrap();
-    terminal.wait_for("team is trusted from now on").unwrap();
+    terminal.wait_for("Trusted team").unwrap();
 
     let fails = |screen: &str| screen.contains("failed") && screen.contains("not ready yet");
     terminal.type_text("/mcp ").unwrap();
@@ -391,7 +391,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     stage.write("ready", "");
     assert!(is_chosen(&terminal.screen(), "1 Restart server"), "{}", terminal.screen());
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("team was started again").unwrap();
+    terminal.wait_for("Restarted team").unwrap();
     say(&terminal, "go");
     terminal.wait_for("With it.").unwrap();
     assert!(knows(0), "{}", stage.asked()[0]);
@@ -399,7 +399,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     look(&terminal);
     terminal.wait_for("mcp__team__echo").unwrap();
     terminal.type_text("2").unwrap();
-    terminal.wait_for("team is off from now on").unwrap();
+    terminal.wait_for("Disabled team").unwrap();
     say(&terminal, "go on");
     terminal.wait_for("Without it.").unwrap();
     let last = stage.asked()[1]["messages"].as_array().unwrap().last().unwrap().to_string();

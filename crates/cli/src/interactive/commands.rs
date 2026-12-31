@@ -18,7 +18,7 @@ pub fn of(skills: Vec<Skill>) -> Vec<CustomCommand> {
         commands.push(CustomCommand {
             name: REVIEW.into(),
             argument: "branch, commit or #12".into(),
-            description: "A fresh agent looks at what you changed".into(),
+            description: "Ask a new agent to review your changes".into(),
         });
     }
     commands.sort_by(|a, b| a.name.cmp(&b.name));

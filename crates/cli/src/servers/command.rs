@@ -45,10 +45,10 @@ enum Command {
         callback_port: Option<u16>,
         /// A name of your choice. Its tools are called `mcp__name__tool`
         name: String,
-        /// Its address, or a command without options
+        /// Server URL or command without arguments
         #[arg(required_unless_present = "command", value_name = "ADDRESS|COMMAND")]
         target: Vec<String>,
-        /// The command that starts it, with its options
+        /// Server command and arguments
         #[arg(last = true, conflicts_with = "target")]
         command: Vec<String>,
     },
@@ -60,57 +60,57 @@ enum Command {
         /// Such as `{"command": "npx", "args": ["server-files", "."]}`
         json: String,
     },
-    /// List the servers and try each one
+    /// List servers and check each connection
     List {
         /// For scripts: one JSON array
         #[arg(long)]
         json: bool,
     },
-    /// Show one server, its tools, and what is wrong with it
+    /// Show a server's tools, status and errors
     Get {
         name: String,
         /// For scripts: one JSON object
         #[arg(long)]
         json: bool,
     },
-    /// Take a server out of the settings and forget its sign-in
+    /// Remove a server and its saved sign-in
     Remove {
         name: String,
-        /// Where it stands, when that is in several places
+        /// Choose which settings to edit if the server appears in multiple places
         #[arg(short, long, value_enum)]
         scope: Option<Where>,
     },
     /// Sign in to a server with your browser
     Login {
         name: String,
-        /// Only show the address
+        /// Print the sign-in URL without opening a browser
         #[arg(long)]
         no_browser: bool,
     },
     /// Forget the sign-in to a server
     Logout { name: String },
-    /// Take over servers from Claude Code, Claude Desktop, Codex, Cursor and others
+    /// Import servers from Claude Code, Claude Desktop, Codex, Cursor and other tools
     Import {
-        /// Only these. Without a name, all that were found
+        /// Import only these servers. Omit names to import all available servers.
         names: Vec<String>,
         /// Don't ask
         #[arg(short, long)]
         yes: bool,
     },
-    /// Be a server: give our tools for files and the web to another program, over stdin and stdout
+    /// Serve file and web tools over stdin and stdout
     Serve {
-        /// What may happen without a question: default, acceptEdits, plan or bypass. Your settings
-        /// don't count for this. What needs a yes is refused, because nobody is there to ask
+        /// Choose default, acceptEdits, plan or bypass independently of your settings.
+        /// The server rejects actions that require approval.
         #[arg(long, value_parser = permission_mode, value_name = "MODE")]
         permission_mode: Option<PermissionMode>,
-        /// More folders to read and change
+        /// Allow reading and editing additional folders
         #[arg(long, num_args = 1.., value_name = "FOLDER")]
         add_dir: Vec<PathBuf>,
         /// The only tools to offer, separated by commas
         #[arg(long, value_name = "NAMES")]
         tools: Option<String>,
     },
-    /// Take back every yes for this folder, so that its servers, hooks and commands ask again
+    /// Reset trust for this folder's servers, hooks and commands
     Reset,
 }
 
@@ -177,7 +177,7 @@ pub fn run(arguments: Arguments) -> Exit {
             }
             Command::AddJson { place, name, json } => {
                 let entry = serde_json::from_str(&json)
-                    .map_err(|error| Failure::new(format!("That is not JSON: {error}"), Exit::Usage))?;
+                    .map_err(|error| Failure::new(format!("Invalid JSON: {error}"), Exit::Usage))?;
                 let file =
                     blinkcode_mcp::add_json(&*files, place.scope.into(), &name, &entry).map_err(refused)?;
                 added(&name, &file);
@@ -216,7 +216,7 @@ pub fn run(arguments: Arguments) -> Exit {
             }
             Command::Reset => {
                 files.change(|config| config.distrust_project()).map_err(refused)?;
-                out::line("What this folder brings waits for your yes again.");
+                out::line("This folder's hooks and servers are off until you trust them again");
                 Ok(Exit::Done)
             }
         }

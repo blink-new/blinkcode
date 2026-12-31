@@ -19,7 +19,7 @@ pub struct Arguments {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// Show which key is used and why, your plan and your balance
+    /// Show the active key, why it's in use, your plan and your AI balance
     Status {
         /// For scripts: one JSON object
         #[arg(long)]
@@ -28,19 +28,19 @@ enum Command {
         #[arg(long, value_name = "NAME")]
         profile: Option<String>,
     },
-    /// List the saved sign-ins
+    /// List saved sign-ins
     List,
-    /// Use another saved sign-in from now on
+    /// Switch to another saved sign-in
     Switch {
         /// A name from `blinkcode auth list`
         name: String,
     },
-    /// Make a key for automation, such as CI. It is printed once and not saved
+    /// Create a key for automation, such as CI. Blink Code prints it once and doesn't save it.
     Token {
-        /// Dollars a month to suggest for its limit
+        /// Suggest a monthly limit in dollars
         #[arg(long, value_name = "DOLLARS")]
         limit: Option<u32>,
-        /// Only show the address
+        /// Print the sign-in URL without opening a browser
         #[arg(long)]
         no_browser: bool,
     },
@@ -106,9 +106,9 @@ fn as_text(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountE
                 lines.push(format!("AI balance: {}, and {}", credits.balance, credits.plan_credits));
             }
             if let (Some(limit), Some(left)) = (now.key.limit, now.key.limit_remaining) {
-                lines.push(format!("Limit of this key: {left} left of {limit}"));
+                lines.push(format!("Key limit: {left} of {limit} left"));
             }
-            lines.push(format!("Spent this month with this key: {}", now.key.spent_this_month));
+            lines.push(format!("Spent with this key this month: {}", now.key.spent_this_month));
             lines.extend(now.next_step(hosts).map(|step| step.to_string()).or_else(|| now.advice(hosts)));
         }
         Err(error) => {
@@ -163,13 +163,13 @@ fn as_json(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountE
 /// The key alone goes to standard output: `blinkcode auth token | gh secret set BLINK_API_KEY`.
 async fn token(here: Here, limit: Option<u32>, no_browser: bool) -> Result<Exit, Failure> {
     let Some(done) = login::key_for_automation(&here, limit, no_browser).await? else {
-        out::error("Cancelled. If the page made a key already, delete it there.");
+        out::error("Canceled. If the page already created a key, delete it there.");
         return Ok(Exit::Failed);
     };
     out::line(done.key.expose());
     out::note(&format!(
-        "This key is not shown again and not saved here. It runs AI and nothing else.\n\
-         Give it to the program that needs it as BLINK_API_KEY. You can delete it here: {}",
+        "This AI-only key won't be shown again or saved here.\n\
+         Set it as BLINK_API_KEY in your program. Delete it at {}.",
         here.account.hosts().keys_page()
     ));
     Ok(Exit::Done)
@@ -184,7 +184,7 @@ fn list(here: &Here) -> Result<Exit, Failure> {
     }
     for profile in saved {
         let mark = if profile.name == active { "*" } else { " " };
-        let workspace = profile.workspace_id.as_deref().unwrap_or("workspace not known");
+        let workspace = profile.workspace_id.as_deref().unwrap_or("unknown workspace");
         out::line(&format!("{mark} {}  {}  {workspace}", profile.name, profile.key));
     }
     if here.environment.get("BLINK_API_KEY").is_some() {
@@ -198,7 +198,10 @@ fn switch(here: &Here, name: &str) -> Result<Exit, Failure> {
     // Without the variables: the question is whether this name has a key we can use.
     let chosen = choose_key(&request, &blinkcode_account::Environment::default(), &here.profiles)?;
     here.active.set(Some(name).filter(|name| *name != Profiles::DEFAULT))?;
-    out::line(&format!("New sessions use \"{name}\" ({}). Sessions that are open keep theirs.", chosen.key));
+    out::line(&format!(
+        "New sessions use \"{name}\" ({}). Open sessions keep their current sign-in.",
+        chosen.key
+    ));
     if here.environment.get("BLINK_API_KEY").is_some() {
         out::note("BLINK_API_KEY is set and still wins. Unset it to use this sign-in.");
     }

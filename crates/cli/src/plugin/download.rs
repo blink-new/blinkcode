@@ -12,7 +12,7 @@ pub fn get(url: &str) -> Result<Vec<u8>, String> {
     let runtime = runtime.map_err(|error| error.to_string())?;
     let work = async { tokio::time::timeout(PATIENCE, read(url)).await };
     let done = runtime.block_on(work);
-    done.unwrap_or_else(|_| Err(format!("{url} did not answer within {} seconds.", PATIENCE.as_secs())))
+    done.unwrap_or_else(|_| Err(format!("No response from {url} after {} s", PATIENCE.as_secs())))
 }
 
 async fn read(url: &str) -> Result<Vec<u8>, String> {

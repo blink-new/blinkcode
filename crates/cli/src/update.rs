@@ -16,7 +16,7 @@ use crate::{
 
 #[derive(clap::Args)]
 pub struct Arguments {
-    /// Only say whether there is a new version
+    /// Check for updates without installing
     #[arg(long)]
     check: bool,
     /// Install without asking
@@ -25,7 +25,7 @@ pub struct Arguments {
     /// Install exactly this version, newer or older
     #[arg(long, value_name = "VERSION", conflicts_with = "check")]
     to: Option<String>,
-    /// Bring back the version from before the last update
+    /// Restore the previous version
     #[arg(long, conflicts_with_all = ["check", "to", "yes"])]
     back: bool,
 }
@@ -117,7 +117,7 @@ fn updater(here: &Here) -> Result<Updater, Failure> {
         (None, _) => Releases::on_github(net),
         (Some(text), _) => {
             url::Url::parse(text).ok().and_then(|address| Releases::at(net, &address)).ok_or_else(|| {
-                Failure::new(format!("BLINKCODE_RELEASES_URL is not an address: {text}"), Exit::Usage)
+                Failure::new(format!("Invalid URL in BLINKCODE_RELEASES_URL: {text}"), Exit::Usage)
             })?
         }
     };
