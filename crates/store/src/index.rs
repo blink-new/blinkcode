@@ -36,6 +36,8 @@ pub struct SessionSummary {
     pub usd: f64,
     pub usage: Usage,
     pub events: u64,
+    /// How often the person wrote to the model.
+    pub prompts: u64,
     /// Milliseconds since 1970.
     pub created_at: u64,
     pub used_at: u64,
@@ -48,8 +50,8 @@ pub struct SessionSummary {
     pub damaged: bool,
 }
 
-/// Sessions without any prompt or name are left out: somebody opened the program and closed
-/// it again.
+/// Sessions without any prompt, command of the person or name are left out: somebody opened the program and
+/// closed it again.
 #[derive(Debug, Clone, Default)]
 pub struct ListQuery {
     /// `None` lists every project.
@@ -154,7 +156,7 @@ pub(crate) struct Index {
 /// What was read from one session file.
 struct Read {
     summary: SessionSummary,
-    prompts: usize,
+    /// Or the first command with `!` in front, as long as there is no prompt.
     first_prompt: String,
     /// Bytes of the file that are in it.
     covered: u64,
@@ -170,7 +172,6 @@ struct Known {
     covered: u64,
     meta: i64,
     summary: SessionSummary,
-    prompts: usize,
     first_prompt: String,
 }
 
@@ -491,7 +492,7 @@ impl Index {
             return Ok(self.list_files(query, limit));
         }
         let listed = self.with(|db| {
-            let mut wanted = vec!["(prompts > 0 OR named = 1)".to_owned()];
+            let mut wanted = vec!["(first_prompt != '' OR prompts > 0 OR named = 1)".to_owned()];
             let mut with: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
             let mut add = |condition: &str, value: Box<dyn rusqlite::ToSql>| {
                 with.push(value);
@@ -553,7 +554,7 @@ impl Index {
             };
             let summary = read.summary;
             let title = summary.title.to_lowercase();
-            let wanted = (read.prompts > 0 || summary.named)
+            let wanted = (!read.first_prompt.is_empty() || summary.prompts > 0 || summary.named)
                 && summary.deleted_at.is_some() == query.deleted
                 && (query.deleted || summary.archived == query.archived)
                 && query.tag.as_ref().is_none_or(|tag| summary.tags.contains(tag))
@@ -710,7 +711,6 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
         summary.deleted_at = changed.deleted_at;
         return Some(Read {
             summary,
-            prompts: 0,
             first_prompt: String::new(),
             covered: len,
             meta: names,
@@ -732,7 +732,6 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
         },
         |k| k.summary.clone(),
     );
-    let mut prompts = known.map_or(0, |k| k.prompts);
     let mut first_prompt = known.map_or(String::new(), |k| k.first_prompt.clone());
     let mut texts = Vec::new();
     let from = known.map_or(0, |k| reader.first_after(k.covered));
@@ -764,8 +763,8 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
                     message.plain_text()
                 };
                 if kind == EventKind::Prompt {
-                    prompts += 1;
-                    if first_prompt.is_empty() {
+                    summary.prompts += 1;
+                    if summary.prompts == 1 || first_prompt.is_empty() {
                         first_prompt = meta::one_line(&text);
                     }
                 }
@@ -779,11 +778,18 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
                 EventBody::Goal { goal: Goal { text, rounds: 0, .. } }
                 | EventBody::Scheduled { schedule: Schedule { prompt: text, rounds: 0, .. } },
             ) => {
-                prompts += 1;
-                if first_prompt.is_empty() {
+                summary.prompts += 1;
+                if summary.prompts == 1 || first_prompt.is_empty() {
                     first_prompt = meta::one_line(text);
                 }
                 texts.push((record.seq, text.clone()));
+            }
+            // Work of the person's own is worth coming back to as well.
+            Some(EventBody::OwnStarted { command, .. }) => {
+                if first_prompt.is_empty() {
+                    first_prompt = meta::one_line(&format!("! {command}"));
+                }
+                texts.push((record.seq, command.clone()));
             }
             Some(EventBody::UsageUpdated { usage, cost, .. }) if record.seq > header.copied() => {
                 summary.usage += *usage;
@@ -806,7 +812,7 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
         (changed.tags, changed.archived, changed.deleted_at);
     // Half a line at the end is read next time, when it is whole.
     let covered = reader.end().0;
-    Some(Read { summary, prompts, first_prompt, covered, meta: names, texts, more: known.is_some() })
+    Some(Read { summary, first_prompt, covered, meta: names, texts, more: known.is_some() })
 }
 
 /// `codex 1798639500000 <id>`: what the index keeps about an import. The first word is shown.
@@ -832,6 +838,7 @@ impl SessionSummary {
             usd: 0.0,
             usage: Usage::default(),
             events: 0,
+            prompts: 0,
             created_at: 0,
             used_at: 0,
             archived: false,
@@ -869,6 +876,7 @@ fn known_of(row: &Row) -> rusqlite::Result<Known> {
             reasoning: number("reasoning")?,
         },
         events: number("events")?,
+        prompts: number("prompts")?,
         created_at: number("created")?,
         used_at: number("used")?,
         archived: row.get("archived")?,
@@ -879,7 +887,6 @@ fn known_of(row: &Row) -> rusqlite::Result<Known> {
     };
     Ok(Known {
         summary,
-        prompts: number("prompts")? as usize,
         first_prompt: row.get("first_prompt")?,
         covered: number("covered")?,
         meta: row.get("meta")?,
@@ -919,7 +926,7 @@ fn put(db: &Connection, read: &Read) -> rusqlite::Result<()> {
         one.usage.output as i64,
         one.usage.reasoning as i64,
         one.events as i64,
-        read.prompts as i64,
+        one.prompts as i64,
         one.created_at as i64,
         one.used_at as i64,
         one.archived,

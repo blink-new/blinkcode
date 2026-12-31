@@ -338,7 +338,13 @@ async fn resume_goes_only_to_a_session_that_is_there() {
     let screen = terminal.wait_for("No session is called “zzz nothing like this”").unwrap();
     assert!(screen.contains("Pears are green."), "{screen}");
 
-    say(&terminal, &format!("/resume {id}"));
+    // The list has the other one and not the one on the screen, and says nothing about money.
+    terminal.type_text("/resume ").unwrap();
+    let screen = terminal.wait_for("just now").unwrap();
+    assert!(screen.marks("about apples") && screen.contains("just now   1 prompt"), "{screen}");
+    assert!(!screen.contains('$'), "{screen}");
+    assert_eq!(screen.matches("just now").count(), 1, "{screen}");
+    terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("Apples are red.").unwrap();
     assert!(screen.marks("about apples") && !screen.contains("Pears"), "{screen}");
     terminal.wait_until("the session to begin", has_begun).unwrap();
@@ -659,6 +665,15 @@ async fn effort_and_thinking_change_with_the_next_request() {
     };
     let stage = Stage::new([think("The first."), Reply::text("At once."), think("The third.")]).await;
     let glm = "zai/glm-5.4";
+    let row = |id: &str, levels: &[&str]| {
+        json!({"id": id, "type": "language", "context_window": 200_000, "supported_parameters": ["tools"],
+            "reasoning_options": [{"type": "effort", "values": levels}]})
+    };
+    let rows = [
+        row(glm, &["low", "high", "max"]),
+        row("deepseek/deepseek-v4.1-flash-1214", &["none", "low", "high", "max"]),
+    ];
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": rows})));
     let terminal = open(&stage, &["--model", glm], &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     // Text that follows Enter at once is a paste, so each command has to be gone first.

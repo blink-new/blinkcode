@@ -25,6 +25,8 @@ const CLICK_MS: u64 = 300;
 const LONGEST_COMMAND: usize = 16 * 1024;
 /// How many files a list asks for.
 pub const RESULTS: usize = 50;
+/// The level of a model for which nobody has chosen one.
+pub const OWN_LEVEL: &str = "default";
 
 impl App {
     pub fn input(&mut self, input: Input) {
@@ -442,6 +444,7 @@ impl App {
             self.draft.take();
         }
         let was_empty = self.draft.is_empty();
+        let is_model = self.is_choosing_model();
         self.draft.key(key);
         match key.code {
             Code::Char(letter) if !key.ctrl => {
@@ -451,6 +454,7 @@ impl App {
                 self.complete(key);
             }
             Code::Backspace | Code::Delete => self.complete(key),
+            _ if is_model => self.search_model(),
             _ => self.menu = None,
         }
         if self.draft.is_empty() {
@@ -997,7 +1001,9 @@ impl App {
                 self.effects.push(Effect::FindThemes);
             }
         }
-        self.search(before[from..].to_owned());
+        // The cursor may stand anywhere in the name of a model.
+        let until = if self.is_choosing_model() { self.draft.text().len() } else { before.len() };
+        self.search(self.draft.text()[from..until].to_owned());
         // It may as well be a path. Then nothing stands in the way.
         if kind == Kind::Skill && self.menu.as_ref().is_some_and(|menu| menu.count() == 0) {
             self.menu = None;
@@ -1012,9 +1018,10 @@ impl App {
             || is("keys", name)
             || (is("mcp", name) && !self.servers.is_empty())
             || is("model", name);
-        // Sessions are found by what was said in them, so by any number of words. Modes have names of two.
-        ((is_one_word && is_known) || is("resume", name) || is("mode", name))
-            .then(|| before.len() - rest.len())
+        // Sessions are found by what was said in them, so by any number of words. Modes have names of two, and
+        // models are found by the words of theirs.
+        let takes_words = ["resume", "mode", "model"].iter().any(|command| is(command, name));
+        ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
     }
 
     fn arguments(&self) -> Vec<Item> {
@@ -1062,6 +1069,20 @@ impl App {
             let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));
             return once.map(row).collect();
         }
+        if is("effort", name) {
+            // Only what the model of this session knows, under the names `/model` has for them.
+            let known = self.models.iter().filter_map(|choice| choice.model.as_ref());
+            let levels = known.filter(|model| model.id == self.model).map(|model| &model.efforts).next();
+            let knows = |level: &str| {
+                levels
+                    .filter(|levels| !levels.is_empty())
+                    .is_none_or(|levels| levels.iter().any(|known| foot::effort_name(*known) == level))
+            };
+            let levels = commands::choices(name).iter().filter(|(level, _)| knows(level));
+            // Nobody has chosen one yet, and Enter right away leaves it at that.
+            let own = self.effort.is_none().then(|| item(OWN_LEVEL, "What the model does by itself"));
+            return own.into_iter().chain(levels.map(|(level, detail)| item(level, detail))).collect();
+        }
         let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
             _ => None,
@@ -1091,6 +1112,9 @@ impl App {
 
     /// Choosing it would change nothing.
     pub(super) fn is_in_use(&self, name: &str, value: &str) -> bool {
+        if is("effort", name) && value == OWN_LEVEL {
+            return self.effort.is_none();
+        }
         match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetModel { model }) => {
                 model == self.model || self.model_known_as(&model).is_some_and(|known| known.id == self.model)
@@ -1170,6 +1194,9 @@ impl App {
             None if self.menu.is_none() => self.offer_what_follows("model"),
             None => {}
         }
+        if !(self.models.is_empty() && more_come) && std::mem::take(&mut self.enter_waits) {
+            self.menu_key(Key::new(Code::Enter));
+        }
     }
 
     /// Open the list of what may follow this command, when the prompt ends right behind it.
@@ -1179,7 +1206,7 @@ impl App {
         }
     }
 
-    fn search(&mut self, query: String) {
+    pub(super) fn search(&mut self, query: String) {
         self.look_for(query, true);
     }
 
@@ -1221,20 +1248,23 @@ impl App {
                 self.earlier().iter().rev().map(item).collect()
             }
         };
-        let found = if matches!(kind, Kind::Command | Kind::Skill) {
-            Some(nearest_first(&query, &all))
-        } else {
-            fuzzy::best(&query, all.iter().map(Item::sought), all.len(), || false)
+        let is_model = kind == Kind::Argument && is("model", self.command_name());
+        let found = match kind {
+            _ if is_model => Some(self.models_that_fit(&query, &all)),
+            Kind::Command | Kind::Skill => Some(nearest_first(&query, &all)),
+            _ => fuzzy::best(&query, all.iter().map(Item::sought), all.len(), || false),
         };
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
-            Some(found) if !query.is_empty() => found,
+            Some(found) if is_model || !query.is_empty() => found,
             _ => (0..all.len()).collect(),
         };
         // Enter right away changes nothing.
         let name = self.command_name();
         let in_use = is_choice.then(|| {
-            all.iter().position(|item| self.is_in_use(name, item.value.as_ref().unwrap_or(&item.label)))
+            order
+                .iter()
+                .position(|at| self.is_in_use(name, all[*at].value.as_ref().unwrap_or(&all[*at].label)))
         });
         let more_come = is("model", name) && self.more_models_come;
         let nothing = match name {
@@ -1318,13 +1348,20 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     fn menu_key(&mut self, key: Key) -> bool {
-        if matches!(key.code, Code::Left | Code::Right) && self.places.has_models && self.is_choosing_model()
-        {
-            self.next_level(key.code == Code::Right);
+        if key.code == Code::Tab && self.places.has_models && self.is_choosing_model() {
+            self.next_level(!key.shift);
+            return true;
+        }
+        self.enter_waits = key.code == Code::Enter
+            && self.is_choosing_model()
+            && self.models.is_empty()
+            && self.more_models_come;
+        if self.enter_waits {
             return true;
         }
         let Some(menu) = &mut self.menu else { return false };
         let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
+        let is_argument = menu.kind == Kind::Argument;
         match key.code {
             Code::Up => menu.go(false),
             Code::Down => menu.go(true),
@@ -1335,6 +1372,10 @@ impl App {
                 self.menu = None;
                 if is_history {
                     self.draft = self.unsent.take().unwrap_or_default();
+                } else if is_argument {
+                    // Nothing was chosen, so nothing stays behind.
+                    self.draft.take();
+                    self.is_command = false;
                 }
                 self.uncover_draft();
             }
@@ -1421,8 +1462,14 @@ impl App {
                     self.edit_draft(Code::Char(' ').into());
                 }
             }
+            Kind::Argument if is("effort", self.command_name()) && item.label == OWN_LEVEL => {
+                self.draft.take();
+                self.is_command = false;
+                self.uncover_draft();
+            }
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);
+                self.draft.hold_behind(usize::MAX);
                 self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
                     self.send();
@@ -1720,7 +1767,10 @@ pub(super) fn is(command: &str, name: &str) -> bool {
 const KEYS: &[(&str, &str)] = &[
     ("enter", "Send. While it works: add to what it is doing"),
     ("shift+enter, ctrl+j, \\ and enter", "New line"),
-    ("tab", "While it works: send this after it is done. Up takes it back"),
+    (
+        "tab",
+        "While it works: send this after it is done, Up takes it back. With several questions: the next one",
+    ),
     ("ctrl+t", "The agents: open one, answer it, stop it"),
     ("ctrl+g", "Write the prompt in your own editor"),
     ("esc", "Stop the work, or close what is open"),
@@ -1735,7 +1785,6 @@ const KEYS: &[(&str, &str)] = &[
     ),
     ("ctrl+b", "Leave what runs to itself, and go on. In tmux press it twice"),
     ("ctrl+p", "Everything that can be done. What you are writing waits meanwhile"),
-    ("tab", "While several questions wait: look at the next one first"),
     ("shift+tab", "What it may do without asking: the next mode"),
     ("alt+p, alt+t", "Another model; how long it thinks"),
     ("alt+s", "The steps of the work above the prompt, or away"),
@@ -1803,7 +1852,7 @@ mod tests {
             }
         }
         // Those that are none here say what to use. A skill that begins like it isn't taken for it.
-        for name in ["voice", "vim", "config", "debug", "Memory"] {
+        for name in ["voice", "vim", "sandbox", "debug", "Memory"] {
             let typed = format!("/{name}");
             let longer = CustomCommand {
                 name: format!("{}-maker", name.to_lowercase()),

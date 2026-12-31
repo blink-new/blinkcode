@@ -23,7 +23,7 @@ mod reading_page;
 mod selecting;
 mod waiting;
 
-pub use keys::RESULTS;
+pub use keys::{OWN_LEVEL, RESULTS};
 use reading::Reading;
 pub use reading_page::Call;
 
@@ -242,6 +242,8 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
+    /// Enter was pressed for a model before anybody knew which there are.
+    enter_waits: bool,
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
     /// unless somebody has set them otherwise.
     has_alt: bool,
@@ -569,6 +571,7 @@ impl App {
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
+            enter_waits: false,
             has_alt: !cfg!(target_os = "macos"),
             payer: String::new(),
             is_signed_out: false,
@@ -873,6 +876,7 @@ impl App {
                 (self.folder, self.command_folder) = (cwd, None);
                 self.model = model;
                 (self.mode, self.mode_is_known) = (permission_mode, true);
+                self.models_again();
             }
             EventBody::TurnStarted { .. } => {
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
@@ -959,7 +963,10 @@ impl App {
                 self.transcript_of(None).note(&why, WARN);
             }
             // The effort of the new one is told right after it, if it has such a setting.
-            EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
+            EventBody::ModelChanged { model } => {
+                (self.model, self.effort) = (model, None);
+                self.models_again();
+            }
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
                 if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {

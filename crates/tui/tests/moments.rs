@@ -235,6 +235,8 @@ fn commands_during_a_turn_are_never_messages() {
         ("/exit", None),
     ] {
         let mut person = working();
+        // Otherwise Enter waits for the models.
+        person.app.set_models(Vec::new(), false);
         person.screen();
         let before = person.screen();
         person.types(line);
