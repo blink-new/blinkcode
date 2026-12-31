@@ -7,7 +7,7 @@
 
 mod around;
 mod careful;
-pub mod cash_desk;
+mod cash_desk;
 mod changes;
 mod draft;
 mod extensions;
@@ -38,6 +38,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
+pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 use ground::Ground;
 use provider::{connect, other_provider};
