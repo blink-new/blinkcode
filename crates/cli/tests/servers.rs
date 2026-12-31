@@ -444,13 +444,14 @@ async fn a_key_in_a_file_that_is_not_ours_is_only_named() {
     let file = stage.write(".mcp.json", &text);
     done(&stage, &["-p", "hi", "--trust"]).await;
     let said = stage.run(&["doctor"]).await.stdout;
-    let warning = format!(
-        "The key for MCP server docs is stored in plain text in {}, where every command can read it. \
-         Store it in an environment variable and use `${{NAME}}`.",
-        file.display()
-    );
-    assert!(said.contains(&warning), "{said}");
-    assert!(said.contains(".mcp.json") && !said.contains("hunter2"), "{said}");
+    // The folder of the test has another name on macOS and Windows, once somebody asks where it really is.
+    for warning in [
+        "The key for MCP server docs is stored in plain text in ",
+        ".mcp.json, where every command can read it. Store it in an environment variable and use `${NAME}`.",
+    ] {
+        assert!(said.contains(warning), "{said}");
+    }
+    assert!(!said.contains("hunter2"), "{said}");
     assert_eq!(std::fs::read_to_string(file).unwrap(), text);
 }
 
