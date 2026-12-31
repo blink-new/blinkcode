@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, Effort, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -72,6 +72,11 @@ pub trait ModelCatalog: Send + Sync {
     /// the company doesn't allow it.
     fn find(&self, name: &str) -> Result<String, String> {
         Ok(name.to_owned())
+    }
+
+    /// The effort this model really works at when somebody chose this one, or none.
+    fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
+        chosen
     }
 }
 

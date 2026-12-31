@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 /// How to reach the network. The default asks the operating system.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,6 +58,12 @@ impl Settings {
             client_certificate: get("BLINKCODE_CLIENT_CERT").map(PathBuf::from),
             ..Self::default()
         }
+    }
+
+    /// When each file these settings name was last written.
+    pub(crate) fn dates(&self) -> Vec<Option<SystemTime>> {
+        let files = self.extra_certificates.iter().chain(&self.client_certificate);
+        files.map(|file| file.metadata().and_then(|data| data.modified()).ok()).collect()
     }
 }
 

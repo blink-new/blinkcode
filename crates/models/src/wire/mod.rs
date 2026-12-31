@@ -19,6 +19,8 @@ use crate::{
     history::{Origin, Rules, Turn, tidy},
     json::Read,
     names::Names,
+    own::Own,
+    pictures::left_out,
 };
 
 /// Everything a body is made from.
@@ -27,6 +29,8 @@ pub(crate) struct Call<'a> {
     pub endpoint: &'a Endpoint,
     pub profile: &'a Profile,
     pub model: &'a ModelInfo,
+    /// What the person set for this model.
+    pub own: Option<&'a Own>,
     pub origin: &'a Origin,
     pub names: &'a Names,
     /// Fields this server refused before.
@@ -45,11 +49,14 @@ impl Call<'_> {
         };
         body.extend(self.endpoint.dialect.body.clone());
         body.retain(|name, _| self.may_send(name));
+        if let Some(own) = self.own {
+            own.add_to(&mut body);
+        }
         body
     }
 
     pub fn may_send(&self, field: &str) -> bool {
-        !self.refused.contains(field)
+        !self.refused.contains(field) && !self.endpoint.dialect.refuses.iter().any(|name| name == field)
     }
 
     fn turns(&self) -> Vec<Turn<'_>> {
@@ -63,6 +70,7 @@ impl Call<'_> {
             } else {
                 self.reasoning_from
             },
+            left_out: left_out(&self.request.messages, self.profile.large_pictures),
         };
         tidy(&self.request.messages, &rules)
     }
