@@ -385,7 +385,7 @@ impl Agent {
     pub fn session_start(host: &Arc<AgentHost>, source: &'static str) -> JoinHandle<Said> {
         let host = Arc::clone(host);
         // The session waits for them at its end, also when no prompt comes any more.
-        host.shared.hooks.aside.clone().spawn(async move {
+        Arc::clone(&host.shared.hooks).beside(async move {
             let moment = Moment::new("SessionStart", source, json!({"source": source}));
             host.hooks(moment, &CancellationToken::new()).await
         })
