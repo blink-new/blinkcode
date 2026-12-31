@@ -49,7 +49,7 @@ pub(crate) struct Core {
     /// Real paths. The first is the project.
     roots: RwLock<Vec<PathBuf>>,
     project: PathBuf,
-    /// What the person allowed outside the project, by agent and call. The call takes it with it.
+    /// What somebody allowed outside the project, by agent and call, for as long as the call runs.
     allowed: Mutex<HashMap<CallOfAgent, Vec<PathBuf>>>,
     db: Mutex<Db>,
     /// The project as it was when we last looked. Locked for as long as a look takes.
@@ -138,7 +138,9 @@ impl Core {
     }
 
     pub fn allow(&self, agent: Option<&str>, call: &str, paths: Vec<PathBuf>) {
-        locked(&self.allowed).insert((agent.map(str::to_owned), call.to_owned()), paths);
+        let call = (agent.map(str::to_owned), call.to_owned());
+        let mut allowed = locked(&self.allowed);
+        if paths.is_empty() { drop(allowed.remove(&call)) } else { drop(allowed.insert(call, paths)) }
     }
 
     pub fn contents(&self) -> Result<Contents> {
@@ -779,10 +781,9 @@ impl Core {
         changes: Vec<FileChange>,
     ) -> Result<(), ToolError> {
         let fail = |e: StoreError| ToolError::Failed(format!("{e}. Nothing was changed."));
-        // Some models count their calls from zero again, so a yes must not outlive its call.
-        let key = (agent.map(str::to_owned), call.to_owned());
-        let allowed = locked(&self.allowed).remove(&key).unwrap_or_default();
         let _alone = self.alone().map_err(fail)?;
+        let key = (agent.map(str::to_owned), call.to_owned());
+        let allowed = locked(&self.allowed).get(&key).cloned().unwrap_or_default();
         let steps = self.prepare(seen, &allowed, changes)?;
         if steps.is_empty() {
             return Ok(());
