@@ -5,6 +5,7 @@
 mod support;
 
 use blinkcode_protocol::Command;
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Effect, Input, Key};
 use serde_json::json;
 use support::*;
@@ -159,5 +160,6 @@ fn two_times_esc_without_an_earlier_prompt_says_so() {
     assert!(!person.press(Code::Escape).contains(words), "once is what somebody presses to close something");
     let screen = person.press(Code::Escape);
     assert!(screen.contains(words), "{screen}");
-    assert!(!person.press(Code::Char('a')).contains(words) || person.screen().contains("a"));
+    let screen = person.press(Code::Char('a'));
+    assert!(screen.marks("a") && !screen.contains(words), "it goes with the next key\n{screen}");
 }
