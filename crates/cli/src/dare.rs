@@ -17,7 +17,7 @@ use blinkcode_protocol::{EventBody, Message, report::RewindAction};
 use blinkcode_sandbox::SandboxRunner;
 use blinkcode_store::{
     ChangeJournal, ChangeLimits, Fingerprint, NewSession, OnConflict, RewindScope, SessionWriter, Store,
-    copy_project,
+    copy_project, open_folders,
 };
 use blinkcode_tui::format::{plural, thousands, took};
 
@@ -172,17 +172,7 @@ struct Stage {
 impl Drop for Stage {
     /// A folder that was closed, in the middle of a round, could not be removed.
     fn drop(&mut self) {
-        let mut open = vec![self.copy.clone()];
-        while let Some(folder) = open.pop() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                // What stays closed stays behind, until the next day.
-                let _ = fs::set_permissions(&folder, fs::Permissions::from_mode(0o700));
-            }
-            let inside = fs::read_dir(folder).into_iter().flatten().flatten();
-            open.extend(inside.filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).map(|e| e.path()));
-        }
+        open_folders(&self.copy);
     }
 }
 

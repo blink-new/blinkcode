@@ -1105,3 +1105,39 @@ fn what_lies_behind_a_link_that_stays_stays_too() {
     assert_eq!((work.get("src/a.txt"), work.get("src/deep/b.txt")), (b"before".to_vec(), b"before".to_vec()));
     assert_eq!(fs::read(theirs.path().join("a.txt")).unwrap(), b"theirs");
 }
+
+/// A project in `Café`, asked for in another spelling. A Mac takes both for the same folder, in
+/// upper and lower case too, and names what is open as it is on the disk.
+#[test]
+fn a_project_with_an_accent_works_in_every_spelling() {
+    let place = Place::new();
+    let made = place.dir.path().join("Cafe\u{301}");
+    fs::create_dir_all(made.join("Sub")).unwrap();
+    fs::write(made.join("Sub/Note.txt"), "one").unwrap();
+    let spellings: &[(&str, &str)] = if cfg!(target_os = "macos") {
+        &[("Cafe\u{301}", "Sub/Note.txt"), ("Caf\u{e9}", "Sub/Note.txt"), ("caf\u{e9}", "sub/note.TXT")]
+    } else {
+        &[("Cafe\u{301}", "Sub/Note.txt")]
+    };
+    for (folder, name) in spellings {
+        let root = place.dir.path().join(folder);
+        let session = place.store.create(new_in(&root)).unwrap();
+        add(&session, started(&root));
+        let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+        let prompt = add(&session, user("do it"));
+        let path = root.join(name);
+        assert_eq!(journal.read(&path).unwrap(), b"one", "{folder}");
+        let changes = [(path, "two"), (root.join("\u{c9}t\u{e9}/new.txt"), "new")];
+        let changes = changes.map(|(path, text)| FileChange { path, content: Some(text.into()) });
+        journal.apply("call", changes.into()).unwrap();
+        let watch = journal.watch_command("call2", "rm", LONG).unwrap();
+        watch.nobody_else().unwrap();
+        fs::remove_dir_all(root.join("Sub")).unwrap();
+        watch.finish().unwrap();
+        let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        assert!(plan.conflicts.is_empty(), "{folder}: {:?}", plan.conflicts);
+        journal.rewind(&plan, OnConflict::Stop).unwrap();
+        assert_eq!(fs::read(made.join("Sub/Note.txt")).unwrap(), b"one", "{folder}");
+        assert_eq!(fs::read_dir(&made).unwrap().count(), 1, "{folder}");
+    }
+}

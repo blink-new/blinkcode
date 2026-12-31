@@ -84,6 +84,20 @@ impl Fingerprint {
     }
 }
 
+/// Opens every folder of a copy to us, so that it can be removed. What can't be opened stays closed.
+pub fn open_folders(copy: &Path) {
+    let mut open = vec![copy.to_owned()];
+    while let Some(folder) = open.pop() {
+        #[cfg(unix)]
+        if let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) {
+            let _ = place::Folder::open(parent)
+                .and_then(|parent| parent.change_mode(name, |is_folder, _| is_folder.then_some(0o700)));
+        }
+        let inside = fs::read_dir(folder).into_iter().flatten().flatten();
+        open.extend(inside.filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).map(|e| e.path()));
+    }
+}
+
 /// Copies the project into `to`, a folder that doesn't exist yet. The project is only read.
 ///
 /// A link that leads out of the project is left out, and one with the whole path of a place in
