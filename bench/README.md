@@ -19,6 +19,7 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 | `blinkcode_bench.kits` | Harnesses installed beforehand, for tasks whose containers have no internet |
 | `blinkcode_bench.blinkcode_agent` | Blink Code as a Harbor agent: uploads the static program, runs it headless, writes the trajectory |
 | `blinkcode_bench.analysis` | Who solves more, by how much, and which sentences that allows |
+| `blinkcode_bench.recall` | What the program still knows of a long session after it made room: 20 sessions with 10 questions each, [`sets/recall`](sets/recall/README.md). Free with a scripted model; about $0.40 with DeepSeek V4.1 Flash |
 | [`arms.toml`](arms.toml) | The harnesses that are compared, rivals run by Harbor's own adapters |
 | `blinkcode_bench.report` | Writes `docs/benchmarks.md` from the files in `results/`; `--add` takes in a finished run |
 | `harnesses/` | The pinned releases, one container image for all of them, and their settings |
