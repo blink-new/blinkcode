@@ -223,14 +223,20 @@ impl Running {
 
     /// From here on nobody waits for this command, so its host hears about it. Gives the exit
     /// code instead when it has just ended.
-    pub fn to_background(&self, host: Arc<dyn SessionHost>, wake: Wake) -> Option<i32> {
+    ///
+    /// `wanted` is false when its time was up, or when only something it started goes on.
+    pub fn to_background(&self, host: Arc<dyn SessionHost>, wake: Wake, wanted: bool) -> Option<i32> {
         lock(&self.output).save();
         let mut facts = lock(&self.facts);
         // The end is announced under the same lock, so it can't slip in between.
         if let Phase::Ended(code) = self.phase() {
             return Some(code);
         }
-        host.background_started(&self.id, short(&self.command));
+        if wanted {
+            host.background_started(&self.id, short(&self.command));
+        } else {
+            host.background_left(&self.id, short(&self.command));
+        }
         facts.host = Some(host);
         facts.wake = wake;
         None

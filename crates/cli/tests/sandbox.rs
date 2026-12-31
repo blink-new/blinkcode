@@ -576,6 +576,30 @@ async fn a_background_command_reports_its_end() {
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
 }
 
+/// A script has its answer, so a command that only took too long doesn't hold it up. The model is told,
+/// and can wait for one it needs.
+#[tokio::test]
+async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
+    let stage = stage().await;
+    let slow = |command: &str| ("Bash", json!({"command": command, "timeout": 1000}));
+    plan(&stage, &[slow("sleep 600; echo never"), run("sleep 601 > /dev/null 2>&1 & echo left")]);
+    let ended = tokio::time::timeout(Duration::from_secs(60), stage.run(GO)).await.expect("the run ends");
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("shell_1 took longer than its time"), "{}", ended.stderr);
+    let got = results(&stage);
+    assert!(got[0].contains("It ends with your last answer"), "{}", got[0]);
+
+    // One the model waits for comes to its end.
+    let stage = self::stage().await;
+    let needed = format!("{}; echo built", until("go"));
+    let wait = ("BashOutput", json!({"shell_id": "shell_1", "timeout": 60000, "filter": "built"}));
+    plan(&stage, &[slow(&needed), wait]);
+    let (ended, ()) = tokio::join!(stage.run(GO), make_when_asked(&stage, 2, "go"));
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(results(&stage)[1].contains("built"), "{:?}", results(&stage));
+    assert!(!ended.stderr.contains("took longer"), "{}", ended.stderr);
+}
+
 /// F-0526
 #[tokio::test]
 async fn a_background_command_is_looked_at_and_ended_with_its_children() {

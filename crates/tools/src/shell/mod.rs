@@ -299,7 +299,7 @@ impl Bash {
         }
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
-        if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
+        if let Some(code) = running.to_background(Arc::clone(&context.session), wake, true) {
             return Ok(finished(running, code, "", &context.confinement));
         }
         running.take_fresh();
@@ -314,7 +314,7 @@ impl Bash {
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
         let mut notes = self.moved(running, folder, context);
         if matches!(running.phase(), Phase::LeftRunning(_))
-            && running.to_background(Arc::clone(&context.session), Wake::default()).is_none()
+            && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
             running.take_fresh();
             notes.push_str(&format!(
@@ -333,14 +333,17 @@ impl Bash {
         folder: &Path,
         why: &str,
     ) -> ToolOutput {
-        if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
+        if let Some(code) = running.to_background(Arc::clone(&context.session), wake, false) {
             return self.ended(running, code, folder, context);
         }
         running.take_fresh();
-        let note = format!(
-            "[{why} as {id}. You are told when it ends. BashOutput shows more, KillShell stops it.]",
-            id = running.id
-        );
+        let then = if context.session.outlives_the_answer() {
+            "You are told when it ends. BashOutput shows more, KillShell stops it."
+        } else {
+            "It ends with your last answer. If you need it, wait with BashOutput and a timeout; KillShell \
+             stops it."
+        };
+        let note = format!("[{why} as {id}. {then}]", id = running.id);
         output(join(&running.text(), &note), None, running)
     }
 

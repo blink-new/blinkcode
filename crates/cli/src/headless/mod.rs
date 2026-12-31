@@ -244,8 +244,9 @@ async fn drive(
             forced = Some(Exit::Failed);
             session.send(Command::Interrupt).await;
         }
-        let waits_for_background =
-            report.agents > 0 || !report.schedules.is_empty() || report.background > 0 && !run.keep_running;
+        let waits_for_background = report.agents > 0
+            || !report.schedules.is_empty()
+            || !report.background.is_empty() && !run.keep_running;
         let event = tokio::select! {
             biased;
             exit = signals.after(0), if forced.is_none() => {
@@ -287,11 +288,16 @@ async fn drive(
                         send(session, order, run, printer).await;
                         None
                     }
-                    (None, None) => return forced,
+                    (None, None) => {
+                        for (id, title) in &report.late {
+                            note(&format!("{id} took longer than its time and ends with this run: {title}"));
+                        }
+                        return forced;
+                    }
                 }
             }
-            () = &mut quiet, if !lines.is_open() && report.background > 0 && report.agents == 0 && !report.in_turn => {
-                let count = report.background;
+            () = &mut quiet, if !lines.is_open() && !report.background.is_empty() && report.agents == 0 && !report.in_turn => {
+                let count = report.background.len();
                 note(&format!("{count} background commands said nothing for 10 minutes and are ended."));
                 return None;
             }
@@ -418,7 +424,10 @@ struct Report {
     /// What the last turn proved.
     receipt: Option<Receipt>,
     models: BTreeMap<String, (Usage, Option<Cost>)>,
-    background: usize,
+    /// Commands the model sent to the background. The run waits for them.
+    background: BTreeSet<String>,
+    /// Those whose time was up. They end with the run.
+    late: BTreeMap<String, String>,
     /// Agents at work.
     agents: usize,
     in_turn: bool,
@@ -474,8 +483,16 @@ impl Report {
             EventBody::PermissionResolved { .. }
             | EventBody::QuestionAnswered { .. }
             | EventBody::PlanAnswered { .. } => self.questions = self.questions.saturating_sub(1),
-            EventBody::BackgroundStarted { .. } => self.background += 1,
-            EventBody::BackgroundFinished { .. } => self.background = self.background.saturating_sub(1),
+            EventBody::BackgroundStarted { id, title, late: true } => {
+                self.late.insert(id.clone(), title.clone());
+            }
+            EventBody::BackgroundStarted { id, .. } => {
+                self.background.insert(id.clone());
+            }
+            EventBody::BackgroundFinished { id, .. } => {
+                self.background.remove(id);
+                self.late.remove(id);
+            }
             EventBody::AgentStarted { .. } => self.agents += 1,
             EventBody::AgentFinished { .. } => self.agents = self.agents.saturating_sub(1),
             EventBody::UsageUpdated { model, usage, cost, .. } => self.count(model, *usage, *cost),

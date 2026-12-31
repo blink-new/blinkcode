@@ -279,6 +279,10 @@ pub enum EventBody {
     BackgroundStarted {
         id: String,
         title: String,
+        /// Nobody sent it there: its time was up, or it left something behind that runs. A run
+        /// without a person ends it with the last answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        late: bool,
     },
     BackgroundFinished {
         id: String,
