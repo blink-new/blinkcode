@@ -895,6 +895,17 @@ impl App {
         if let Some(agent) = self.agents.get(id) {
             agent.heard = now;
         }
+        // One that was never introduced has no prompt, and nobody can have written to it.
+        let is_known = self.agents.find(id).is_some();
+        match &body {
+            EventBody::MessageAdded { message } if is_known => {
+                self.in_prompt_of(Some(id), |app| app.was_read(message));
+            }
+            EventBody::PromptsReturned { prompts } if is_known => {
+                self.in_prompt_of(Some(id), |app| app.was_returned(prompts));
+            }
+            _ => {}
+        }
         let transcript = self.transcript_of(Some(id));
         match body {
             EventBody::MessageAdded { message } => transcript.message(&message, now),
@@ -959,14 +970,6 @@ impl App {
             }
             EventBody::PromptsReturned { prompts } => {
                 self.was_returned(&prompts);
-                let mut back = Composer::default();
-                for prompt in prompts {
-                    if !back.is_empty() {
-                        back.put(&"\n".into());
-                    }
-                    back.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
-                }
-                self.give_back(back);
             }
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),

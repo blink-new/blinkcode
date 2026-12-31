@@ -610,6 +610,7 @@ impl App {
             self.draft.take();
             // It goes out as one text, so with a paste in it no word of it counts as the person's.
             let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
+            self.sent.push(Sent { parts: vec![Part::Text { text: text.clone() }], waits: true });
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }

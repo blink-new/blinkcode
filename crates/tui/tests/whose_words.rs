@@ -378,3 +378,32 @@ fn what_was_never_sent_is_no_earlier_prompt() {
     person.types("too late");
     assert!(person.press(Code::Enter).contains("has stopped") && !is_kept(&mut person));
 }
+
+/// 2A1a: the same for a message to an agent beside the main one. It stands in the conversation of that agent alone,
+/// and comes back to its prompt when nobody reads it.
+#[test]
+fn what_was_sent_to_an_agent_is_seen_until_it_is_read() {
+    let mut person = Person::with_agents(2);
+    goes_to_agent(&mut person);
+    person.types("be brief");
+    let screen = person.press(Code::Enter);
+    let row = |screen: &str| screen.lines().find(|row| row.contains("be brief")).unwrap_or("").to_owned();
+    assert!(row(&screen).contains("Sent  ") && screen.contains("read after this step"), "{screen}");
+    assert_eq!(person.sent(), [Command::AgentMessage { agent_id: "a1".into(), text: "be brief".into() }]);
+    assert!(!person.press(Code::Escape).contains("be brief"), "{}", person.screen());
+
+    // It reads that while the main conversation is on the screen.
+    person.sees(Some("a1"), message("user", "be brief"));
+    let screen = goes_to_agent(&mut person);
+    assert_eq!(screen.matches("be brief").count(), 1, "{screen}");
+    assert!(!screen.contains("Sent  "), "{screen}");
+
+    person.types("and use tabs");
+    person.press(Code::Enter);
+    person.press(Code::Escape);
+    let part = json!({"type": "text", "text": "and use tabs"});
+    person.sees(Some("a1"), json!({"type": "prompts_returned", "prompts": [[part]]}));
+    assert!(!person.screen().contains("and use tabs"), "{}", person.screen());
+    let screen = goes_to_agent(&mut person);
+    assert!(screen.marks("and use tabs") && !screen.contains("Sent  "), "{screen}");
+}
