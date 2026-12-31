@@ -272,7 +272,7 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Choose a model").unwrap();
     terminal.wait_for_marked("DeepSeek V4.1 Flash").unwrap();
-    terminal.type_text("kimi").unwrap();
+    terminal.type_text("kimi-k3.2").unwrap();
     terminal.wait_until("Kimi to be marked", |screen| screen.contains("›   Kimi K3.2 Flash")).unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(

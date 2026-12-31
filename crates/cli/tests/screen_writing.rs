@@ -290,7 +290,7 @@ async fn the_first_list_of_models_grows() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
     let screen = terminal.wait_for("The models of your account are still coming").unwrap();
-    assert!(screen.contains("1M context") && !screen.contains("ours/new-one"), "{screen}");
+    assert!(screen.contains("DeepSeek V4.1 Flash") && !screen.contains("ours/new-one"), "{screen}");
     gate.wait().await;
     terminal.type_text("new-one").unwrap();
     let screen = terminal.wait_for_marked("ours/new-one").unwrap();

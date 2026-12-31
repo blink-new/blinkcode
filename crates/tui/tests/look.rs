@@ -764,7 +764,7 @@ fn agents_side_by_side() {
         app.input(Input::Key(Key::new(Code::Right)));
     };
     let text = screen_after("side", (120, 36), second);
-    assert!(text.lines().nth(23).unwrap().contains("2   Check the prices"), "{text}");
+    assert!(text.contains("2   Check the prices   src/prices.ts"), "{text}");
     // A letter looks for one, and in a narrow window they are a list as well.
     let typed = |app: &mut App| {
         open(app);
