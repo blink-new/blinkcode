@@ -18,6 +18,8 @@ use crate::{
     changes::Since,
     commands::{Choice, CustomCommand},
     history::Earlier,
+    own_theme::ThemeFile,
+    servers::Server,
     trust::{HeldBack, Trusted},
 };
 
@@ -40,6 +42,9 @@ pub enum Message {
         files: Vec<String>,
         is_first: bool,
     },
+    Themes(Vec<ThemeFile>),
+    /// For the model, from the person.
+    Words(String),
     Sessions {
         asked: u64,
         sessions: Vec<Choice>,
@@ -55,6 +60,7 @@ pub enum Message {
     Look(Look),
     StatusLine(String),
     Commands(Vec<CustomCommand>),
+    Servers(Vec<Server>),
     /// Text from the clipboard, as if the terminal had pasted it.
     Pasted(String),
     /// The person's own keys, and what to say about it.
@@ -84,6 +90,11 @@ pub enum Message {
     Codes(Vec<u8>),
     /// Something happened that the person should know.
     Said(String),
+    /// Something was kept that somebody wanted when so many notices had been there.
+    Saved {
+        said: String,
+        notices: u64,
+    },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
         text: String,
@@ -145,6 +156,11 @@ impl Inbox {
     /// The settings have been read.
     pub fn look(&self, look: Look) {
         self.system(Message::Look(look));
+    }
+
+    /// All servers of the session. Send them again whenever one of them has changed.
+    pub fn servers(&self, servers: Vec<Server>) {
+        self.system(Message::Servers(servers));
     }
 
     /// Something the person should know, shown for a moment.

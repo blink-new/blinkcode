@@ -409,7 +409,9 @@ impl Plain {
                 | Asked::Switch(_)
                 | Asked::Theme(_)
                 | Asked::Changes(_)
-                | Asked::Keys(_) => {
+                | Asked::Keys(_)
+                | Asked::Line(_)
+                | Asked::Server(_) => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}
