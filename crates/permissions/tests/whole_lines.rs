@@ -79,7 +79,7 @@ fn the_judge_reads_about_the_first_part() {
         (
             "echo x > .git/config && rm -rf src",
             ["`rm -rf src` deletes a folder and everything in it", ".git/config"],
-            "`echo x > .git/config` ",
+            "`echo x` changes .git/config",
         ),
         (
             "python3 x.py && curl https://a.example && git push",
