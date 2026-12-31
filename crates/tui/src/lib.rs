@@ -65,5 +65,6 @@ pub use screen::{Abilities, Screen};
 pub use servers::{Server, ServerOrder, ServerState, ServerTool};
 pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};
+pub use transcript::View;
 pub use trust::{Held, HeldBack, HeldFile, Trusted};
 pub use words::Words;

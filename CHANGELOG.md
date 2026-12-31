@@ -15,6 +15,8 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 - `/statusline` builds the line under the prompt from ready parts, or has the agent write a script for it.
 - Attached pictures are drawn in terminals that can, such as kitty and Ghostty.
 - The key files of Claude Code and OpenCode work as `keys.json`, copied or as a link.
+- `/view` and Alt+O: see every call as a row, the whole output of each, or only the prompts and what came of them.
+- Alt+S shows the steps of the work above the prompt, and Alt+X, pressed twice, stops all agents.
 
 ### Fixed
 

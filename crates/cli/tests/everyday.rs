@@ -153,3 +153,57 @@ async fn the_steps_are_shown_and_hidden_with_a_key() {
     alt(&terminal, 's');
     terminal.wait_until("the steps to go", |screen| !screen.contains("Test it")).unwrap();
 }
+
+/// F-0616: a turn of 30 calls is its prompt, one row that counts the calls, and the answer. A click shows
+/// them. Seen whole, each call has all that it printed. The command keeps a view, and the key doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_chooses_how_much_one_sees() {
+    let stage = Stage::new([]).await;
+    let mut calls =
+        vec![("run".to_owned(), "Bash", json!({"command": "for n in $(seq 450); do echo row $n; done"}))];
+    for n in 1..=28 {
+        stage.write(&format!("file{n}"), &format!("inside {n}"));
+        let path = stage.project.path().join(format!("file{n}"));
+        calls.push((format!("read{n}"), "Read", json!({"file_path": path})));
+    }
+    let missing = stage.project.path().join("missing");
+    calls.push(("missing".to_owned(), "Read", json!({"file_path": missing})));
+    let calls: Vec<_> = calls.iter().map(|(id, tool, input)| (&**id, *tool, input.clone())).collect();
+    let args = &["--permission-mode", "default", "--allowed-tools", "Bash"];
+    stage.model.push(Reply::tool_calls(&calls));
+    stage.model.push(Reply::text("All are read."));
+    let terminal = open(&stage, args, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "/view focus");
+    terminal.wait_for("focus, from now on").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("All are read.").unwrap();
+    let screen = terminal.wait_for("Worked   29 calls").unwrap();
+    let from = screen.lines().position(|row| row.trim() == "› go").unwrap_or_else(|| panic!("{screen}"));
+    let rows: Vec<&str> = screen.lines().skip(from + 1).take(4).map(str::trim).collect();
+    assert_eq!([rows[0], rows[2], rows[3]], ["", "", "All are read."], "{screen}");
+    assert!(rows[1].ends_with("1 failed") && !screen.contains("file28"), "{screen}");
+
+    click(&terminal, "29 calls");
+    terminal.wait_for("file28").unwrap();
+    terminal.press(Key::Ctrl('o')).unwrap();
+    go_up_to(&terminal, "go");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the calls to go", |screen| !screen.contains("file28")).unwrap();
+    terminal.press(Key::Escape).unwrap();
+
+    alt(&terminal, 'o');
+    let screen = terminal.wait_for("normal: ").unwrap();
+    assert!(screen.contains("file28") && !screen.contains("inside 28"), "{screen}");
+    alt(&terminal, 'o');
+    terminal.wait_for("inside 28").unwrap();
+    // To the beginning with Ctrl+Home.
+    terminal.send(b"\x1b[1;5H").unwrap();
+    let screen = terminal.wait_for("row 1\n").unwrap();
+    assert!(!screen.contains("more lines"), "{screen}");
+
+    drop(terminal);
+    let terminal = open(&stage, &[args, &["--continue"][..]].concat(), &[]);
+    let screen = terminal.wait_for("Worked   29 calls").unwrap();
+    assert!(!screen.contains("file28"), "{screen}");
+}
