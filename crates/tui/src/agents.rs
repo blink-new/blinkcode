@@ -53,7 +53,7 @@ pub struct Agent {
     pub task: String,
     pub started: u64,
     /// The number of the event in which somebody asked for it, as far as that is known.
-    pub asked: Option<u64>,
+    pub called_at: Option<u64>,
     /// When it ended, whether it went well, and what it said.
     pub ended: Option<(u64, bool, String)>,
     pub was_stopped: bool,
@@ -103,7 +103,7 @@ impl Agents {
             }
             // Agents that are asked for together start in any order. Here they stand as in the conversation.
             None => {
-                let is_later = |other: &Agent| agent.asked.is_some() && other.asked > agent.asked;
+                let is_later = |other: &Agent| agent.called_at.is_some() && other.called_at > agent.called_at;
                 let at = self.all.iter().position(is_later).unwrap_or(self.all.len());
                 self.all.insert(at, agent);
             }
@@ -261,7 +261,7 @@ impl Agent {
             model,
             task,
             started: now,
-            asked: None,
+            called_at: None,
             ended: None,
             was_stopped: false,
             meter: Meter::default(),

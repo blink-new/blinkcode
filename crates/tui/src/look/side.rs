@@ -126,7 +126,7 @@ impl Side<'_> {
             keys.insert(1, ("ctrl+x", "stop this agent"));
         }
         if self.columns.len() > 1 {
-            keys.insert(0, ("← →", "select"));
+            keys.insert(0, ("← →", "move"));
         }
         put_row(screen, place, first + height - 1, &choices::keys_of(&keys, place.width));
     }
