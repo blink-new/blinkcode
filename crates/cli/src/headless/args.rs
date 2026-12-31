@@ -172,6 +172,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
+    /// Add limits from a program that starts this one: a file, or JSON in the form of `managed.json`.
+    /// They add to those of your company and lift none
+    #[arg(long, value_name = "FILE|JSON")]
+    pub managed_settings: Option<String>,
+
     /// Choose settings, instruction and skill sources (user, project, local), separated by
     /// commas. Deny rules and limits from other sources still apply.
     #[arg(long, value_parser = blinkcode_config::Levels::read, value_name = "SOURCES")]

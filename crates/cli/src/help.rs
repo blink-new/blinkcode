@@ -67,7 +67,19 @@ const GROUPS: [(&str, &[&str]); 8] = [
             "trust",
         ],
     ),
-    ("Settings", &["settings", "setting_sources", "without", "bare", "mcp_config", "agents", "profile"]),
+    (
+        "Settings",
+        &[
+            "settings",
+            "managed_settings",
+            "setting_sources",
+            "without",
+            "bare",
+            "mcp_config",
+            "agents",
+            "profile",
+        ],
+    ),
     ("Limits", &["max_turns", "max_budget_usd", "max_tokens", "max_time"]),
     (
         "Prompt and instructions",

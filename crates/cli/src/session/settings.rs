@@ -3,7 +3,9 @@
 
 use std::{path::PathBuf, sync::PoisonError};
 
-use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths, PullRequest};
+use blinkcode_config::{
+    Config, Extensions, ExtraPolicy, HeldBack, Instructions, Options, Paths, PullRequest,
+};
 use serde_json::{Value, json};
 
 use super::{Failure, Headline, Notes, company, live, own_models, rules, usage};
@@ -31,6 +33,12 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
     for given in &cli.settings {
         let (name, text) = file_or_json("--settings", given)?;
         options.command_line.push((name, text));
+    }
+    if let Some(given) = &cli.managed_settings {
+        let (_, text) = file_or_json("--managed-settings", given)?;
+        let content =
+            serde_json::from_str(&text).map_err(|error| usage(format!("--managed-settings: {error}")))?;
+        options.company.push(ExtraPolicy { name: "--managed-settings".into(), content });
     }
     for folder in &cli.add_dir {
         if !folder.is_dir() {

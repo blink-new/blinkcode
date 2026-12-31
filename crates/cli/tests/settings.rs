@@ -571,6 +571,50 @@ async fn one_run_can_trust_a_place_that_is_thrown_away() {
     assert!(!data.join("trust.json").exists() && !data.join("trusted").exists(), "nothing is kept");
 }
 
+/// F-0198: a program that starts this one adds limits. It lifts none of the company's, and a mistake
+/// in what it brings starts nothing.
+#[tokio::test]
+async fn a_program_that_starts_us_only_adds_limits() {
+    let office = Office::new([]).await;
+    let company = json!({
+        "permissions": {"deny": ["Edit(company.txt)"]},
+        "policy": {"deniedModels": ["a/*"], "deniedModes": ["bypass"]},
+    });
+    office.put("company/managed.json", company.to_string());
+    office.put("blinkcode/settings.json", r#"{"model": "test/model", "review": {"auto": false}}"#);
+    let host = json!({
+        "permissions": {"allow": ["Edit(company.txt)", "Edit(free.txt)"], "deny": ["Edit(host.txt)"]},
+        "policy": {"allowedModels": ["a/*", "b/*", "test/*"], "deniedModes": []},
+    });
+    let host = host.to_string();
+    let with = |more: &[&'static str]| [&["-p", "go", "--managed-settings", &host][..], more].concat();
+
+    let names = ["company.txt", "host.txt", "free.txt"];
+    let calls = names.map(|name| ("Write", json!({"file_path": name, "content": "x"})));
+    plan(&office.stage, &calls);
+    let ended =
+        office.run(&with(&["--permission-mode", "default", "--allowed-tools", "Edit(host.txt)"])).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let there = names.map(|name| office.stage.project.path().join(name).exists());
+    assert_eq!(there, [false, false, true], "{}", ended.stderr);
+
+    let before = office.stage.asked().len();
+    for (args, word) in [
+        (&["--model", "a/model"][..], "managed.json"),
+        (&["--model", "c/model"], "--managed-settings"),
+        (&["--dangerously-skip-permissions"], "managed.json"),
+    ] {
+        let ended = office.run(&with(args)).await;
+        assert_eq!(ended.code, Some(2), "{args:?}: {}", ended.stderr);
+        assert!(ended.stderr.contains(word), "{args:?}: {}", ended.stderr);
+    }
+    for broken in ["{", r#"{"permissions": {"dney": ["Bash"]}}"#, "/no/such/file"] {
+        let ended = office.run(&["-p", "go", "--managed-settings", broken]).await;
+        assert_eq!(ended.code, Some(2), "{broken}: {}", ended.stderr);
+    }
+    assert_eq!(office.stage.asked().len(), before);
+}
+
 /// F-0196: when only the company's hooks may run, a person's doesn't.
 #[cfg(unix)]
 #[tokio::test]
