@@ -199,6 +199,24 @@ async fn the_end_of_a_goal_says_what_proves_it() {
     terminal.wait_until("no row any more", |screen| goal_row(screen).is_none()).unwrap();
 }
 
+/// With `--help` they say how they are used, and nothing begins.
+#[tokio::test(flavor = "multi_thread")]
+async fn goals_loops_and_schedules_say_how_they_are_used() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, &MODE, &[]);
+    for (command, said) in [
+        ("/goal --help", "The agent works round after round until a command shows that it is reached"),
+        ("/loop -h", "The prompt comes again every 5 minutes"),
+        ("/schedule help", "It comes by itself at that time"),
+    ] {
+        type_command(&terminal, command);
+        wait_for_words(&terminal, said);
+    }
+    assert!(goal_row(&terminal.screen()).is_none(), "{}", terminal.screen());
+    assert!(stage.asked().is_empty());
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0270: a loop comes again and again, and Esc ends it, also while it waits for its next round.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_loop_on_the_screen_ends_with_esc() {
