@@ -213,6 +213,29 @@ fn a_marketplace_can_point_to_repositories() {
     }
 }
 
+/// CC-882: a plugin without a manifest is called like its folder or its repository.
+#[test]
+fn a_plugin_without_a_name_is_called_like_its_place() {
+    let world = World::new();
+    world.write("tools/skills/hello/SKILL.md", "Hello");
+    world.write("mono/packages/two/skills/hello/SKILL.md", "Hello");
+    commit(&world, "tools");
+    commit(&world, "mono");
+    let (tools, mono) = (address(&world, "tools"), address(&world, "mono"));
+    let list = format!(
+        r#"[{{"name": "x", "source": {{"source": "git-subdir", "url": "{mono}", "path": "packages/two"}}}}]"#
+    );
+    marketplace(&world, "market", &list);
+    let config = world.load();
+    let id = |what: &str| config.plugins().fetch(what).unwrap().id.clone();
+    assert_eq!(id(world.at("tools").to_str().unwrap()), "tools@direct");
+    assert_eq!(id(&tools), "tools@direct");
+    assert_eq!(id(&format!("{tools}/")), "tools@direct");
+    let market = world.at("market");
+    let (_, config) = config.plugins().add_marketplace(market.to_str().unwrap(), Level::User).unwrap();
+    assert_eq!(config.plugins().fetch("x@shop").unwrap().id, "x@shop", "the list names it");
+}
+
 #[test]
 fn what_is_no_source_is_refused() {
     let world = World::new();

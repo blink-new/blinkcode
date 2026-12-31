@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{
     Draft, Ground,
-    careful::CarefulPermissions,
+    careful::{CarefulPermissions, as_they_are},
     live::{self, LivePermissions},
     walls::{self, Walls},
 };
@@ -47,8 +47,9 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let commands_run_unasked = settings.sandbox.auto_allow != Some(false);
     // A rule can come while the session runs, so both are ready, each with walls of its own.
     let rules = |cautious| {
-        let (roots, walls) = (roots.clone(), build(cautious));
-        Arc::new(CarefulPermissions { roots, cautious, walls, commands_run_unasked })
+        let (roots, walls) = (as_they_are(roots.clone()), build(cautious));
+        let readable = as_they_are(config.readable_folders(&ground.found));
+        Arc::new(CarefulPermissions { roots, readable, cautious, walls, commands_run_unasked })
     };
     draft.parts.permissions = Arc::new(LivePermissions {
         live: Arc::clone(&ground.live),
