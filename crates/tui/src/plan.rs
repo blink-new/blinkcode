@@ -75,6 +75,16 @@ impl Plan {
         self.is_read
     }
 
+    /// Its last row has been on the terminal.
+    pub fn was_read(&self) -> bool {
+        self.is_read
+    }
+
+    /// Its last row is in the last frame that was drawn.
+    pub fn end_is_in_frame(&self) -> bool {
+        self.end_in_frame
+    }
+
     /// The last frame is on the terminal. True when the end of the plan is there for the first time.
     pub fn shown(&mut self) -> bool {
         let is_new = self.end_in_frame && !self.is_read;
