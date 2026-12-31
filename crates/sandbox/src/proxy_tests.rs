@@ -15,7 +15,7 @@ use blinkcode_api::{CommandRequest, CommandRunner, Confinement, RunningCommand};
 use crate::{
     NetworkPolicy, SandboxOptions, SandboxRunner,
     hello::{REFUSED, made::*},
-    proxy::{Policy, Request, connect, http},
+    proxy::{Policy, Request, connect, http, login},
 };
 
 struct Session {
@@ -112,7 +112,7 @@ async fn ended(mut running: Box<dyn RunningCommand>) -> (i32, String) {
 
 /// Why there is no connection to this host.
 async fn why_not(host: &str, hosts: &Policy) -> String {
-    let request = Request { host: host.into(), port: 80, page: None };
+    let request = Request { host: host.into(), port: 80, page: None, login: None };
     connect(&request, hosts).await.map(|_| ()).unwrap_err()
 }
 
@@ -290,7 +290,7 @@ async fn a_server_of_a_command_is_out_of_reach_for_the_network() {
 async fn a_command_without_the_network_does_not_find_the_proxy() {
     let session = Session::new(&["allowed.test"]);
     let (_, proxy) = session.run("printf %s \"$http_proxy\"", Some(true)).await;
-    assert!(proxy.starts_with("http://127.0.0.1:"), "{proxy}");
+    assert!(proxy.starts_with("http://sandbox:") && proxy.contains("@127.0.0.1:"), "{proxy}");
     let ask = format!("{CURL} -x {proxy} http://allowed.test/");
     assert_eq!(session.run(&ask, Some(true)).await.0, 0);
     let (code, said) = session.run(&ask, Some(false)).await;
@@ -493,8 +493,17 @@ async fn speak_for_long(
     let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut client = tokio::net::TcpStream::connect(door.local_addr().unwrap()).await.unwrap();
     let (accepted, policy) = (door.accept().await.unwrap().0, policy.clone());
-    tokio::spawn(async move { http(accepted, &policy).await });
-    client.write_all(format!("CONNECT allowed.test:{port} HTTP/1.1\r\n\r\n").as_bytes()).await.unwrap();
+    tokio::spawn(async move { http(accepted, &policy, &login("right")).await });
+    client
+        .write_all(
+            format!(
+                "CONNECT allowed.test:{port} HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n",
+                login("right")
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
     let mut back = vec![0; "HTTP/1.1 200 Connection established\r\n\r\n".len() + banner.len()];
     client.read_exact(&mut back).await.unwrap();
     assert!(back.ends_with(banner.as_bytes()), "the server is heard before the client says anything");
@@ -755,7 +764,8 @@ async fn nobody_shares_the_way_out_of_such_a_command() {
     let (_, got) = session.run(&through(&for_one, "other.test"), Some(false)).await;
     assert!(!got.contains("hello from"), "{got}");
     if cfg!(target_os = "macos") {
-        assert_ne!(for_all, for_one, "on Linux each may have the same port in a network of its own");
+        let port = |address: &str| address.rsplit(':').next().unwrap().to_owned();
+        assert_ne!(port(&for_all), port(&for_one), "on Linux each may have the same in a network of its own");
     }
 
     let serve = "python3 -u -c \"import socket; s = socket.create_server(('127.0.0.1', 0)); \
@@ -802,6 +812,61 @@ async fn the_way_out_of_such_a_command_ends_with_it() {
     let session = Session::new(&["allowed.test"]);
     for number in 0..70 {
         let (code, said) = session.run_for(&["allowed.test"], "echo $http_proxy").await;
-        assert!(code == 0 && said.starts_with("http://127.0.0.1:"), "{number}: {said}");
+        assert!(code == 0 && said.starts_with("http://sandbox:"), "{number}: {said}");
+    }
+}
+
+/// On macOS a server that outlived another session may still connect to the port of this one.
+#[tokio::test]
+async fn the_proxy_serves_only_who_knows_its_password() {
+    let session = Session::new(&["allowed.test"]);
+    let (_, address) = session.run("printf %s \"$http_proxy\"", Some(true)).await;
+    let (_, other) = Session::new(&["allowed.test"]).run("printf %s \"$http_proxy\"", Some(true)).await;
+    let place = address.split_once('@').unwrap().1;
+    let old = format!("{}@{place}", other.split_once('@').unwrap().0);
+    assert_ne!(address, old, "each session has its own");
+    let ask = |proxy: &str, more: &str| format!("curl -sS -m 5 {more} --proxy {proxy} http://allowed.test/");
+    for more in ["", "--proxytunnel", "--proxy-anyauth"] {
+        let (_, said) = session.run(&ask(&address, more), Some(true)).await;
+        assert!(said.contains("hello from allowed.test"), "{more}: {said}");
+        for wrong in [&old, &format!("http://{place}")] {
+            let (_, said) = session.run(&ask(wrong, more), Some(true)).await;
+            assert!(
+                !said.contains("hello from") && said.contains("407")
+                    || said.contains("name and the password"),
+                "{said}"
+            );
+        }
+    }
+    assert_eq!(session.runner.take_refused_hosts(), [""; 0]);
+}
+
+/// Its port is free again, and the server left behind may still connect to it.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn no_session_takes_the_port_that_a_left_server_knows() {
+    let known =
+        "python3 -c \"import os; print(os.environ['http_proxy'].split(':')[-1], os.getpgrp(), flush=True)\"";
+    let port_of = async |session: &Session| {
+        let (_, said) = session.run(known, Some(true)).await;
+        said.split_whitespace().next().unwrap().to_owned()
+    };
+    let first = Session::new(&["allowed.test"]);
+    let mut server = first.start(&format!("{known}; exec sleep 600"), Some(true)).await;
+    let said = String::from_utf8(server.output().recv().await.unwrap().bytes).unwrap();
+    let (port, group) = said.trim().split_once(' ').unwrap();
+    server.detach();
+    drop(first);
+    let note = crate::folders::shared().unwrap().join(format!("doors/{port}-{group}"));
+    assert!(note.exists());
+    for _ in 0..3 {
+        assert_ne!(port_of(&Session::new(&["allowed.test"])).await, port);
+    }
+    // SAFETY: a signal to the group of our own server.
+    assert_eq!(unsafe { libc::kill(-group.parse::<i32>().unwrap(), libc::SIGKILL) }, 0);
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while note.exists() {
+        assert!(std::time::Instant::now() < end, "the port rests for good");
+        port_of(&Session::new(&["allowed.test"])).await;
     }
 }

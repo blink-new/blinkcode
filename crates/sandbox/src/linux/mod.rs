@@ -100,8 +100,8 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     )?;
     let system = |error: io::Error| error.to_string();
     let net = confined.session.net(bwrap, confined.network).await?;
-    if let Some(port) = net.proxy() {
-        confined.reach_through(port);
+    if let Some(proxy) = net.proxy() {
+        confined.reach_through(&proxy.address());
     }
     let lookup = Lookup::default();
     let shared = crate::folders::shared().map_err(|error| error.to_string())?;

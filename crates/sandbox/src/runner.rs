@@ -175,8 +175,8 @@ mod unix {
     impl Confined<'_> {
         /// Programs find the proxy through these. One that doesn't look finds no way out. Its own
         /// servers are on this side of it.
-        pub fn reach_through(&mut self, port: u16) {
-            let proxy = OsString::from(format!("http://127.0.0.1:{port}"));
+        pub fn reach_through(&mut self, proxy: &str) {
+            let proxy = OsString::from(proxy);
             let local = OsString::from("localhost,127.0.0.1,::1");
             self.environment.retain(|(name, _)| !is_about_proxies(name));
             for name in ["http_proxy", "https_proxy", "all_proxy"] {

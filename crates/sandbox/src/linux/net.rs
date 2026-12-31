@@ -36,7 +36,7 @@ pub struct Net {
     /// The user namespace that owns the other one. Whoever wants to join has to join it first.
     user: File,
     net: File,
-    proxy: Option<(u16, Proxy)>,
+    proxy: Option<Proxy>,
 }
 
 impl Session {
@@ -94,16 +94,15 @@ impl Net {
         let mut net = Self { user: open("user")?, net: open("net")?, proxy: None };
         if let Some(policy) = policy {
             let listener = net.listener().map_err(system)?;
-            let port = listener.local_addr().map_err(system)?.port();
-            net.proxy = Some((port, Proxy::start(listener, policy.clone())));
+            net.proxy = Some(Proxy::start(listener, policy.clone()).map_err(system)?);
         }
         drop(go);
         child.wait().await.map_err(system)?;
         Ok(net)
     }
 
-    pub fn proxy(&self) -> Option<u16> {
-        self.proxy.as_ref().map(|(port, _)| *port)
+    pub fn proxy(&self) -> Option<&Proxy> {
+        self.proxy.as_ref()
     }
 
     /// In the order they have to be joined in.

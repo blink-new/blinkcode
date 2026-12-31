@@ -17,7 +17,9 @@ use tokio::{
     time::timeout,
 };
 
+use base64::Engine;
 use blinkcode_net::{Settings, is_public};
+use blinkcode_protocol::Secret;
 
 use crate::{
     NetworkPolicy,
@@ -200,19 +202,30 @@ impl Policy {
     }
 }
 
-/// Ends when it is dropped, and with it every connection through it.
+/// Runs as long as this is there.
 #[derive(Debug)]
-pub struct Proxy(JoinHandle<()>);
+pub struct Proxy {
+    task: JoinHandle<()>,
+    port: u16,
+    password: Secret,
+}
 
 impl Drop for Proxy {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
 impl Proxy {
-    pub fn start(listener: TcpListener, policy: Policy) -> Self {
-        Self(tokio::spawn(async move {
+    /// It serves only who knows its password. On macOS a server that has outlived another session
+    /// may still connect to this port, and must not reach what is allowed here.
+    pub fn start(listener: TcpListener, policy: Policy) -> io::Result<Self> {
+        let port = listener.local_addr()?.port();
+        let mut random = [0; 16];
+        io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut random)?;
+        let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let login: Arc<str> = login(&password).into();
+        let task = tokio::spawn(async move {
             // Dropped with this task, which ends them all.
             let mut open = tokio::task::JoinSet::new();
             let room = Arc::new(Semaphore::new(MOST_CONNECTIONS));
@@ -221,26 +234,46 @@ impl Proxy {
                 let Ok(place) = Arc::clone(&room).acquire_owned().await else { return };
                 match listener.accept().await {
                     Ok((client, _)) => {
-                        let policy = policy.clone();
+                        let (policy, login) = (policy.clone(), Arc::clone(&login));
                         open.spawn(async move {
                             let _place = place;
                             // What went wrong was told to the program that asked.
-                            let _ = http(client, &policy).await;
+                            let _ = http(client, &policy, &login).await;
                         });
                     }
                     // Out of files, most likely. Some will be closed soon.
                     Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
                 }
             }
-        }))
+        });
+        Ok(Self { task, port, password: Secret::new(password) })
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// For the variables of a command.
+    pub fn address(&self) -> String {
+        format!("http://{USER}:{}@127.0.0.1:{}", self.password.expose(), self.port)
+    }
+}
+
+/// Programs leave out a login without a name.
+const USER: &str = "sandbox";
+
+/// What a program sends for it.
+pub fn login(password: &str) -> String {
+    let both = base64::engine::general_purpose::STANDARD.encode(format!("{USER}:{password}"));
+    format!("Basic {both}")
 }
 
 /// Finds the address itself and connects to exactly that one, so a name can't lead somewhere
 /// else the second time it is looked up. Behind a company's proxy only that one can connect. The
 /// second is what to send to whoever answers there, for a page.
 pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, Option<Vec<u8>>), String> {
-    let Request { host, port, page } = request;
+    let Request { host, port, page, .. } = request;
     if let Some(why) = policy.refusal(host) {
         return Err(why);
     }
@@ -284,7 +317,7 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
     Ok((connected.unwrap_or_else(|late| Err(late.into())).map_err(failed)?, head))
 }
 
-pub async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
+pub async fn http(mut client: TcpStream, policy: &Policy, login: &str) -> io::Result<()> {
     client.set_nodelay(true)?;
     let mut head = Vec::new();
     let end = loop {
@@ -299,6 +332,10 @@ pub async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
     let Some(request) = Request::parse(&head) else {
         return refuse(&mut client, "400 Bad Request", "this is not a request to a proxy").await;
     };
+    if request.login.as_deref() != Some(login) {
+        let why = "this proxy wants the name and the password that stand in http_proxy";
+        return refuse(&mut client, "407 Proxy Authentication Required", why).await;
+    }
     let (mut server, head) = match connect(&request, policy).await {
         Ok(found) => found,
         Err(why) => return refuse(&mut client, "403 Forbidden", &why).await,
@@ -366,8 +403,10 @@ async fn first_message(
 
 async fn refuse(client: &mut TcpStream, status: &str, why: &str) -> io::Result<()> {
     let length = why.len() + 1;
+    // Some programs send their login only when they are asked.
+    let ask = if status.starts_with("407") { "Proxy-Authenticate: Basic realm=\"sandbox\"\r\n" } else { "" };
     let answer = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {length}\r\n\
+        "HTTP/1.1 {status}\r\n{ask}Content-Type: text/plain; charset=utf-8\r\nContent-Length: {length}\r\n\
          X-Blinkcode-Sandbox: {why}\r\nConnection: close\r\n\r\n{why}\n"
     );
     client.write_all(answer.as_bytes()).await?;
@@ -379,6 +418,8 @@ pub struct Request {
     pub port: u16,
     /// `None` when it only wants a connection.
     pub page: Option<Page>,
+    /// What it says to be let in here. It goes no further.
+    pub login: Option<String>,
 }
 
 /// A request without encryption, for one page.
@@ -418,9 +459,12 @@ impl Request {
         if words.next().is_some() || !version.starts_with("HTTP/1.") {
             return None;
         }
+        let login = headers.split("\r\n").filter_map(|line| line.split_once(':'));
+        let login = login.filter(|(name, _)| name.eq_ignore_ascii_case("proxy-authorization"));
+        let login = login.map(|(_, value)| value.trim().to_owned()).next();
         if method == "CONNECT" {
             let (host, port) = authority(target, None)?;
-            return Some(Self { host, port, page: None });
+            return Some(Self { host, port, page: None, login });
         }
         let rest =
             target.get(..7).filter(|start| start.eq_ignore_ascii_case("http://")).map(|_| &target[7..])?;
@@ -443,7 +487,7 @@ impl Request {
             version: version.to_owned(),
             headers: kept,
         };
-        Some(Self { host, port, page: Some(page) })
+        Some(Self { host, port, page: Some(page), login })
     }
 }
 

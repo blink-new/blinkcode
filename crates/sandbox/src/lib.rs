@@ -3,6 +3,8 @@
 //!
 //! What holds inside the sandbox, and what doesn't: `docs/sandbox.md`.
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod doors;
 mod environment;
 mod grant;
 mod network;
