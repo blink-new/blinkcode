@@ -139,8 +139,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     assert!(screen.contains("CLAUDE.md") && screen.contains("the list of skills"), "{screen}");
     say(terminal, "/doctor");
     let screen = terminal.wait_for("no such notifier").unwrap();
-    for words in
-        ["`modle` isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
+    for words in ["modle isn't a setting", "It wins over the saved sign-in", "MCP server gone", "~/blinkcode"]
     {
         assert!(screen.contains(words), "{words}: {screen}");
     }

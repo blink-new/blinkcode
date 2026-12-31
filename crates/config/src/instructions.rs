@@ -1250,7 +1250,7 @@ fn walk(folder: &Path, depth: usize, seen: &mut HashSet<PathBuf>, found: &mut Ve
             if depth > 1 {
                 walk(&path, depth - 1, seen, found);
             }
-        } else if name.ends_with(".md") && nearest(&name, ["README.md"].into_iter()).is_none() {
+        } else if name.ends_with(".md") && !name.eq_ignore_ascii_case("README.md") {
             found.push(path);
         }
     }

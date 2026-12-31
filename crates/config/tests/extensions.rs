@@ -419,7 +419,7 @@ fn two_thousand_skills_are_found_quickly() {
     );
 }
 
-/// Heads of files are shared with other programs. Their keys are no mistake, and a list of forbidden
+/// An agent may be called `reader`, which is nearly `readme`. Heads of files are shared with other programs. Their keys are no mistake, and a list of forbidden
 /// tools counts also when its name has a typing mistake.
 #[test]
 fn keys_of_other_programs_are_only_worth_knowing() {
