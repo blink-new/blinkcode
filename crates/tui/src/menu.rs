@@ -2,6 +2,7 @@
 //! after `/`, earlier prompts after Ctrl+R.
 
 use crate::{
+    fuzzy::{self, Nearness},
     look::signs::GAP,
     style::{SOFT, TEXT},
     text::{self, Line},
@@ -77,6 +78,11 @@ impl Item {
     /// Of a command, without its slash.
     pub fn sought_name(&self) -> &str {
         self.label.trim_start_matches('/')
+    }
+
+    /// The person may mean this one with what they typed. Else its letters only happen to be there.
+    pub fn is_meant(&self, query: &str) -> bool {
+        fuzzy::nearness(query, self.sought_name()).is_some_and(|near| near > Nearness::Scattered)
     }
 
     pub fn sought(&self) -> &str {
