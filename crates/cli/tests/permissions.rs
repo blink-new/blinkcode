@@ -842,7 +842,7 @@ async fn a_line_ends_what_it_started() {
     let stage = Stage::apart().await;
     let mut theirs = std::process::Command::new("sleep").arg("60").spawn().unwrap();
     let calls = [
-        run("sleep 60 & pid=$!; kill -INT $pid; kill $pid; wait $pid; echo \"ended with $?\""),
+        run("sleep 60 & pid=$!; kill -s TERM $pid; wait $pid; echo \"ended with $?\""),
         run(&format!("kill {}", theirs.id())),
     ];
     let results = call_with(&stage, &["-p", "go", "--permission-mode", "default"], &calls).await;

@@ -713,9 +713,11 @@ impl<'e> View<'e> {
                 only_names: false,
             };
             let finding = self.file(call.mode, &file, self.tool_allowed(call));
-            if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
-                worst = Some(finding);
-            }
+            worst = Some(match worst {
+                Some(worst) if finding.level < worst.level => worst,
+                Some(worst) if finding.level == worst.level => worst.at_least(finding.answered_by),
+                _ => finding,
+            });
         }
         match worst {
             // The question shows the change itself.
@@ -736,14 +738,10 @@ impl<'e> View<'e> {
         if let Some(finding) = kept.as_ref().filter(|finding| finding.level == Answer::Deny) {
             return finding.clone();
         }
-        let question = if self.engine.careful {
-            Some(Finding::careful())
-        } else {
-            self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
-                .map(|rule| asked(rule).about(file))
-                .or(kept)
-        };
-        stricter(question, self.file_by_mode(mode, file, allowed_by))
+        let careful = self.engine.careful.then(Finding::careful);
+        let by_rule = self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false));
+        let questions = [careful, by_rule.map(|rule| asked(rule).about(file)), kept];
+        stricter(together(questions.into_iter().flatten()), self.file_by_mode(mode, file, allowed_by))
     }
 
     fn file_by_mode(self, mode: PermissionMode, file: &FileUse, allowed_by: Option<&Rule>) -> Finding {
@@ -1304,41 +1302,39 @@ impl<'e> View<'e> {
             self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
                 .filter(|_| !file.names)
         };
-        // Questions that no permission and no mode lifts.
-        let question = if let Some(why) = &part.always {
+        // Questions that no permission and no mode lifts. The first one is told.
+        let always = part.always.as_ref().map(|why| {
             let finding = Finding { destructive: true, ..Finding::new(Answer::Ask, why) };
-            Some(finding.at_least(AnsweredBy::Person))
-        } else if let Some(rule) = applying(Behavior::Deny, Applies::Perhaps) {
+            finding.at_least(AnsweredBy::Person)
+        });
+        let perhaps_refused = applying(Behavior::Deny, Applies::Perhaps).map(|rule| {
             let why = format!(
                 "it may be what your rule `{}` refuses, and nobody can know before it runs",
                 rule.text
             );
-            Some(Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook))
-        } else if self.engine.careful {
-            Some(Finding::careful())
-        } else if part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all) {
+            Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook)
+        });
+        let careful = self.engine.careful.then(Finding::careful);
+        let unkept = (part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all)).then(|| {
             let why = "it runs outside the sandbox, where nothing keeps the places that your settings close";
-            Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person))
-        } else if let Some(file) = part.files.iter().find(|file| file.veiled)
-            && self.rules(Behavior::Deny).any(|ready| ready.path.is_some())
-        {
+            Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person)
+        });
+        let veiled = part.files.iter().find(|file| file.veiled);
+        let veiled = veiled.filter(|_| self.rules(Behavior::Deny).any(|ready| ready.path.is_some()));
+        let veiled = veiled.map(|file| {
             let why = format!(
                 "it names {}, and only it can follow that. One of your rules may refuse it",
                 file.shown
             );
-            Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook))
-        } else {
-            applying(Behavior::Ask, Applies::Perhaps)
-                .or_else(|| part.files.iter().find_map(ask_about))
-                .map(asked)
-                .or(kept)
-                .or_else(|| {
-                    part.files
-                        .iter()
-                        .find_map(|file| self.guarded(file))
-                        .filter(|_| mode != PermissionMode::Bypass)
-                })
-        };
+            Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook)
+        });
+        let by_rule = applying(Behavior::Ask, Applies::Perhaps)
+            .or_else(|| part.files.iter().find_map(ask_about))
+            .map(asked);
+        let guarded = part.files.iter().filter(|_| mode != PermissionMode::Bypass);
+        let guarded = guarded.filter_map(|file| self.guarded(file));
+        let questions = [always, perhaps_refused, careful, unkept, veiled, by_rule, kept];
+        let question = together(questions.into_iter().flatten().chain(guarded));
         let rest = if mode == PermissionMode::Bypass {
             self.in_bypass(part)
         } else {
@@ -1744,6 +1740,12 @@ fn names_destruction(rule: &Rule) -> bool {
                 .iter()
                 .any(|wanted| spelled.iter().skip(1).any(|word| wanted.matches(word, false)))
     })
+}
+
+/// Several reasons to ask at once. The first one is told, and whoever may answer has to be good enough
+/// for each of them.
+fn together(questions: impl Iterator<Item = Finding>) -> Option<Finding> {
+    questions.reduce(|first, next| first.at_least(next.answered_by))
 }
 
 /// A question that stands whatever comes after it, unless that is a refusal.

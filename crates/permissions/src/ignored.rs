@@ -38,7 +38,9 @@ pub(crate) fn is_made_again(path: &Path, project: &Path) -> bool {
     let is_bytecode = path.ends_with("__pycache__") && holds_only_bytecode(path);
     let Some(top) = path.parent().and_then(crate::paths::repository) else { return is_bytecode };
     let Some(git) = git_folder(&top) else { return false };
-    (is_bytecode || is_ignored(path, project, &top, &git) || ignores_itself(path))
+    (is_bytecode
+        || [false, true].iter().all(|any_case| is_ignored(path, project, &top, &git, *any_case))
+        || ignores_itself(path))
         && has_no_file_of(path, &top, &git) == Some(true)
 }
 
@@ -61,7 +63,9 @@ fn git_folder(top: &Path) -> Option<PathBuf> {
 }
 
 /// The nearest list decides, and in it the last line that fits. In an ignored folder all is ignored.
-fn is_ignored(path: &Path, project: &Path, top: &Path, git: &Path) -> bool {
+/// `any_case`: capital letters make no difference, as on most Macs. Nobody here knows what holds for
+/// this disk, so it has to be ignored both ways.
+fn is_ignored(path: &Path, project: &Path, top: &Path, git: &Path, any_case: bool) -> bool {
     let Ok(inside) = path.strip_prefix(top) else { return false };
     let lists = |folder: &Path| {
         let own = (folder.join(".gitignore"), folder.to_owned());
@@ -76,6 +80,7 @@ fn is_ignored(path: &Path, project: &Path, top: &Path, git: &Path) -> bool {
                 |(list, root)| {
                     let text = String::from_utf8(small(&list, LARGEST_LIST)?).ok()?;
                     let mut rules = GitignoreBuilder::new(root);
+                    let _ = rules.case_insensitive(any_case);
                     for line in text.lines() {
                         let _ = rules.add_line(None, line);
                     }
@@ -135,7 +140,13 @@ fn has_no_file_of(path: &Path, top: &Path, git: &Path) -> Option<bool> {
     }
     let names: Vec<_> =
         path.strip_prefix(top).ok()?.iter().map(|name| name.to_str()).collect::<Option<_>>()?;
-    let wanted = format!("{}/", names.join("/"));
+    // The index can spell a name in another way than the disk: `é` as one letter or as two, and on a
+    // disk that takes both for the same, `Docs` for `docs`.
+    let wanted = format!("{}/", names.join("/")).to_ascii_lowercase();
+    if !wanted.is_ascii() {
+        return None;
+    }
+    let small_letters = index.to_ascii_lowercase();
     // Before a name stand two bytes with its length, and in version 3 perhaps two more.
     let begins = |at: usize| {
         let length = index[at..].iter().position(|byte| *byte == 0).unwrap_or_default().min(0xfff);
@@ -144,6 +155,6 @@ fn has_no_file_of(path: &Path, top: &Path, git: &Path) -> Option<bool> {
             .flatten()
             .any(|flags| usize::from(u16::from_be_bytes([index[flags], index[flags + 1]]) & 0xfff) == length)
     };
-    let has_one = memmem::find_iter(&index, wanted.as_bytes()).any(begins);
+    let has_one = memmem::find_iter(&small_letters, wanted.as_bytes()).any(begins);
     Some(!has_one)
 }

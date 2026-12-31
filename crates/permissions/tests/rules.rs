@@ -996,3 +996,50 @@ fn a_refused_file_is_seen_inside_a_word() {
         assert_ne!(world.run(&engine, Default, line).action, Deny, "{line}");
     }
 }
+
+/// Two reasons to ask at once: the first one is told, and a hook can't answer when one of them is only
+/// for the person.
+#[test]
+fn the_strictest_reason_says_who_may_answer() {
+    let world = World::new();
+    std::os::unix::fs::symlink("/proc/self/cwd", world.root.join("here")).unwrap();
+    let places = || world.places().with_closed(vec![world.root.join("src")], vec![world.root.join("docs")]);
+    let rules = ["Edit(README.md)", "Edit(src/**)", "Read(docs/**)", "Bash(cp:*)"];
+    let rules = || rules.iter().fold(RuleSet::new(), |set, rule| set.with(Behavior::Ask, rule));
+    let engine = |rules, works: bool| {
+        PermissionEngine::new(rules, places()).with_sandbox(Sandbox { works, ..Sandbox::default() })
+    };
+    let open = engine(rules(), false);
+    let closed = world.root.join("src/main.rs");
+    let is_for_the_person = |got: Evaluation, what: &str| {
+        assert_eq!((got.action, got.answered_by), (Ask, AnsweredBy::Person), "{what}: {}", got.reason);
+        got.reason
+    };
+    // For our tools: the rule asks, and the place is closed.
+    let reason = is_for_the_person(touch(&open, "Write", Bypass, &closed), "a rule and a closed place");
+    assert!(reason.contains("Your rule `Edit(src/**)`"), "{reason}");
+    is_for_the_person(touch(&open, "Read", Bypass, &world.root.join("docs/a.md")), "to read");
+    // A patch over two files, with the closed one behind.
+    let access = Access::Write { paths: vec![world.root.join("README.md"), closed] };
+    let patch = Call { tool: "apply_patch", input: &Value::Null, access: &access, mode: Bypass };
+    is_for_the_person(open.decide(&patch), "two files");
+
+    // For commands: each other question stands first, and the closed place is there too.
+    let refuses = rules().with(Behavior::Deny, "Bash(make evil)").with(Behavior::Deny, "Read(secret/**)");
+    let open = engine(refuses, false);
+    for mode in [Default, AcceptEdits, Bypass] {
+        for (line, told) in [
+            ("cp README.md x", "runs outside the sandbox"),
+            ("make $X", "may be what your rule `Bash(make evil)` refuses"),
+            ("./x.sh /proc/self/cwd/a", "runs outside the sandbox"),
+            ("touch README.md src/x", "runs outside the sandbox"),
+        ] {
+            let reason = is_for_the_person(world.run(&open, mode, line), &format!("{mode:?} {line}"));
+            assert!(reason.contains(told), "{mode:?} {line}: {reason}");
+        }
+    }
+    // Two files that say who decides differently, in one command.
+    let world_open = world.engine(RuleSet::new(), false);
+    let got = world.run(&world_open, AcceptEdits, "cp README.md .git/hooks/pre-commit");
+    assert_eq!((got.action, got.answered_by), (Ask, AnsweredBy::Hook), "{}", got.reason);
+}
