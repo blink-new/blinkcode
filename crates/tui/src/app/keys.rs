@@ -224,7 +224,9 @@ impl App {
 
     /// One thing at a time: stop the turn, then clear the draft, then leave.
     fn control_c(&mut self) {
-        self.menu = None;
+        if self.close_list() && self.questions.is_empty() {
+            return;
+        }
         if self.has_page() {
             self.page = None;
             return;
@@ -1352,7 +1354,6 @@ impl App {
             return true;
         }
         let Some(menu) = &mut self.menu else { return false };
-        let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
         let is_argument = menu.kind == Kind::Argument;
         match key.code {
             Code::Up => menu.go(false),
@@ -1361,10 +1362,7 @@ impl App {
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
             Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
-                self.menu = None;
-                if is_history {
-                    self.draft = self.unsent.take().unwrap_or_default();
-                } else if is_argument {
+                if !self.close_list() && is_argument {
                     // Nothing was chosen, so nothing stays behind.
                     self.draft.take();
                     self.is_command = false;
@@ -1487,10 +1485,10 @@ impl App {
             }
             Some(Said::Stop(words)) => {
                 self.questions.done();
-                if self.draft.is_empty() {
-                    self.draft.set(&words.into());
-                }
+                let mut back = Composer::default();
+                back.set(&words.into());
                 self.say("Nothing was approved. Plan mode is still on");
+                self.in_main_prompt(|app| app.give_back(back));
                 self.stop();
             }
             Some(Said::Edit(text)) => {
