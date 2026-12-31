@@ -113,8 +113,9 @@ async fn renew(more: &[&str]) {
     finish_in_browser(&terminal);
     terminal.wait_for("Counted.").unwrap();
     terminal.wait_for_marked("half a thought").unwrap();
-    let screen = terminal.screen();
-    assert!(screen.contains("count.txt"), "the conversation is there\n{screen}");
+    // With --inline it may stand above the window.
+    let all = terminal.scrollback();
+    assert!(all.contains("count.txt"), "the conversation is there\n{all}");
     assert_eq!(stage.read("count.txt"), "0\n1\n");
     assert_eq!(keys_of(&stage), [KEY, KEY, KEY, NEW]);
     let asked = stage.asked();
