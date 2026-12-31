@@ -1,6 +1,6 @@
 //! What each key does. The topmost thing on the screen gets it first.
 
-use std::collections::HashSet;
+use std::{cmp::Reverse, collections::HashSet};
 
 use super::*;
 use blinkcode_protocol::{message::BROUGHT, report::FileCount};
@@ -644,8 +644,10 @@ impl App {
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 // Not a paid message by accident.
+                let nearest = self.nearest_command(&name);
+                let nearest = nearest.map(|name| format!("The nearest is {name}. ")).unwrap_or_default();
                 self.say(&format!(
-                    "There is no command /{}. Enter again sends it as a message",
+                    "There is no command /{}. {nearest}Enter again sends it as a message",
                     text::exact(&name)
                 ));
                 return true;
@@ -1101,7 +1103,7 @@ impl App {
             return;
         }
         let all: Vec<Item> = match kind {
-            Kind::Command => self.all_commands(),
+            Kind::Command => self.all_commands(&query),
             Kind::Skill => self.custom_commands().collect(),
             Kind::Argument => self.arguments(),
             Kind::Turn => {
@@ -1116,7 +1118,11 @@ impl App {
                 self.earlier().iter().rev().map(item).collect()
             }
         };
-        let found = fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false);
+        let found = if matches!(kind, Kind::Command | Kind::Skill) {
+            Some(nearest_first(&query, &all))
+        } else {
+            fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false)
+        };
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
             Some(found) if !query.is_empty() => found,
@@ -1133,23 +1139,37 @@ impl App {
             menu.grows(more_come);
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
             if !menu.has_moved() {
-                // A name that stands there whole is the one that is meant, also when a longer one begins like it.
-                let whole = || {
-                    menu.items.iter().position(|item| kind == Kind::Command && item.sought_name() == query)
-                };
-                menu.selected = in_use.flatten().or_else(whole).unwrap_or(0);
+                menu.selected = in_use.flatten().unwrap_or(0);
             }
         }
     }
 
-    fn all_commands(&self) -> Vec<Item> {
+    /// Each by the name that somebody seems to type, which can be another one than ours: `/doctor` for
+    /// `/status`.
+    fn all_commands(&self, query: &str) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
+            // A skill of the person's own with such a name goes before it, and is in the list itself.
+            let is_free = |name: &&&str| !self.custom.iter().any(|custom| custom.name == **name);
+            let others = builtin.also.iter().filter(is_free).filter(|_| !query.is_empty());
+            // Ours is the last one, so it wins where two are as near.
+            let names = others.rev().chain([&builtin.name]);
+            let name = names.max_by_key(|name| fuzzy::nearness(query, name)).unwrap_or(&builtin.name);
             // Without servers there is none to name.
             let takes_words =
                 !builtin.argument.is_empty() && (builtin.name != "mcp" || !self.servers.is_empty());
-            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(takes_words)
+            Item::new(format!("/{name}"), builtin.description).that_wants_more(takes_words)
         });
         builtin.chain(self.custom_commands()).collect()
+    }
+
+    /// The command somebody may have meant with this name that is none, with its slash.
+    fn nearest_command(&self, name: &str) -> Option<String> {
+        let ours = BUILTINS.iter().flat_map(|builtin| [&builtin.name].into_iter().chain(builtin.also));
+        let all = ours.copied().chain(self.custom.iter().map(|custom| custom.name.as_str()));
+        let near = all.map(|other| (fuzzy::distance(name, other), other)).min_by_key(|(far, _)| *far);
+        // Of a short name nearly every other one is only a few letters away.
+        near.filter(|(far, _)| far * 3 <= name.chars().count())
+            .map(|(_, name)| format!("/{}", text::exact(name)))
     }
 
     fn custom_commands(&self) -> impl Iterator<Item = Item> {
@@ -1207,8 +1227,15 @@ impl App {
             }
             Code::Tab => self.take_item(false),
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
-                // In a sentence Enter sends, unless somebody has chosen in the list.
-                if menu.marked().is_none() || (menu.kind == Kind::Skill && !menu.has_moved()) {
+                // In a sentence Enter sends, unless somebody has chosen in the list. A command whose letters
+                // only happen to be in what was typed isn't taken either.
+                let is_meant = match menu.kind {
+                    _ if menu.has_moved() => true,
+                    Kind::Skill => false,
+                    Kind::Command => menu.marked().is_some_and(|item| item.is_meant(&menu.query)),
+                    _ => true,
+                };
+                if menu.marked().is_none() || !is_meant {
                     // Nothing fits, so there is nothing to take, and Enter means what it always
                     // does. Who is quicker than the search may still want one of its files.
                     let sends = match menu.kind {
@@ -1269,7 +1296,7 @@ impl App {
             Kind::Command => {
                 // Whatever can take words after it waits for them, unless its whole name was typed by hand
                 // and says enough.
-                let is_whole = menu.query == item.sought_name()
+                let is_whole = menu.query.eq_ignore_ascii_case(item.sought_name())
                     && !matches!(commands::read(&item.label), Asked::Wrong(_));
                 self.draft.complete(menu.from, item.sought_name());
                 if may_run && (!item.wants_more || is_whole) {
@@ -1560,6 +1587,19 @@ fn is_name_after_slash(word: &str) -> bool {
     word.strip_prefix('/').is_some_and(is_name)
 }
 
+/// What was typed exactly comes first, then what begins like it, and first by the names we use. Those in which
+/// only the letters are found come last.
+fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
+    let near = |(index, item): (usize, &Item)| {
+        let name = item.sought_name();
+        let is_ours = commands::find(name).is_none_or(|builtin| builtin.name == name);
+        Some((Reverse((fuzzy::nearness(query, name)?, is_ours, fuzzy::score(query, name)?)), index))
+    };
+    let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
+    found.sort_unstable();
+    found.into_iter().take(RESULTS).map(|(_, index)| index).collect()
+}
+
 /// Is `name` this command, or another word for it?
 pub(super) fn is(command: &str, name: &str) -> bool {
     commands::find(name).is_some_and(|builtin| builtin.name == command)
@@ -1602,3 +1642,88 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl+l", "Draw the screen again"),
     ("ctrl+z", "Pause the program and go to the shell; fg brings it back"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::CustomCommand;
+
+    /// No effect, no command, no page.
+    const NOTHING: &str = "[] [] None";
+
+    /// Names of the kind that people have hundreds of. Most words are found in one of them, letter by letter.
+    fn skills() -> Vec<CustomCommand> {
+        const WORDS: [&str; 7] =
+            ["blender", "commercial", "director", "kstack", "skill-creator", "app-store", "text-to-speech"];
+        let named =
+            |name: String| CustomCommand { name, argument: String::new(), description: String::new() };
+        let three = |n: usize| [WORDS[n % 7], WORDS[n / 7 % 7], WORDS[n / 49 % 7]].join("-");
+        (0..300).map(|n| named(format!("{}-{n}", three(n)))).collect()
+    }
+
+    /// What is written, what is said and what happens after this was typed, and Enter. Without the list Enter
+    /// sends what stands there.
+    fn after(typed: &str, skills: Vec<CustomCommand>, has_list: bool) -> [String; 3] {
+        let mut app = App::new(Options::default());
+        app.set_commands(skills);
+        let mut now = 1_000;
+        for code in typed.chars().map(Code::Char).chain([Code::Enter]) {
+            now += 100;
+            app.set_time(now);
+            app.menu = app.menu.take().filter(|_| has_list || code != Code::Enter);
+            app.input(Input::Key(code.into()));
+        }
+        let said = app.said.as_ref().map(|(said, _)| said.clone()).unwrap_or_default();
+        let page = app.page.as_ref().map(|page| page.title.clone());
+        let happens = format!("{:?} {:?} {page:?}", app.take_effects(), app.take_commands());
+        [app.draft.text().to_owned(), said, happens]
+    }
+
+    #[test]
+    fn every_name_of_a_command_runs_it_beside_300_skills() {
+        for builtin in BUILTINS {
+            for name in [&builtin.name].into_iter().chain(builtin.also) {
+                let typed = format!("/{name}");
+                let got = after(&typed, skills(), true);
+                // One that says too little alone gets the list of what may follow.
+                let waits = got[0] == format!("{typed} ") && got[2].ends_with("[] None");
+                let waits = waits && !builtin.argument.is_empty();
+                assert!(waits || got == after(&typed, Vec::new(), false), "{typed}: {got:?}");
+                assert!(commands::find(name).is_some_and(|found| found.name == builtin.name), "{typed}");
+            }
+        }
+        let own = after("/kstack-kstack-kstack-171", skills(), true);
+        assert!(own[2].contains("Prompt"), "typed whole, it runs: {own:?}");
+    }
+
+    /// Letters that only happen to stand in a name choose nothing. The beginning of a word in it does.
+    #[test]
+    fn enter_takes_what_was_meant_and_guesses_nothing() {
+        let of = |typed: &str| after(typed, skills(), true);
+        for typed in ["/dtr", "/doctr", "/bcd", "/stauts"] {
+            let [draft, said, happens] = of(typed);
+            assert_eq!((draft.as_str(), happens.as_str()), (typed, NOTHING), "{said}");
+            assert!(said.contains(&format!("There is no command {typed}.")), "{said}");
+        }
+        assert!(of("/doctr")[1].contains("The nearest is /doctor."));
+        assert!(of("/stauts")[1].contains("The nearest is /status."));
+        assert!(!of("/bcd")[1].contains("nearest"), "{:?}", of("/bcd"));
+        assert!(of("/doc")[2].contains("Status"), "the beginning is enough: {:?}", of("/doc"));
+        assert!(of("/skill-cr")[0].contains("skill-creator"), "{:?}", of("/skill-cr"));
+    }
+
+    #[test]
+    fn a_row_has_the_name_that_is_typed() {
+        let mut app = App::new(Options::default());
+        app.set_commands(skills());
+        let mut rows = |typed: &str| {
+            app.draft.clear();
+            typed.chars().for_each(|letter| app.input(Input::Key(Code::Char(letter).into())));
+            let menu = app.menu.take().unwrap();
+            menu.items.iter().map(|item| item.label.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(rows("/doctor")[0], "/doctor");
+        assert_eq!(rows("/stat")[..2], ["/status", "/statusline"]);
+        assert!(!rows("/").contains(&"/doctor".to_owned()), "the list of all has each of them once");
+    }
+}

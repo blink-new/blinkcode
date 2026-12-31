@@ -218,7 +218,7 @@ impl Page<'_> {
                 line.push(&cost, TEXT.bold());
             }
         }
-        line.slice(0, width)
+        line.slice(0, text::byte_at(&line.text, width))
     }
 
     fn levels(&self, model: Option<&Model>, width: usize) -> Line {
@@ -234,7 +234,7 @@ impl Page<'_> {
             let style = if is_chosen { TEXT.bold().on(Paper::Chosen) } else { SOFT };
             line.push(&format!(" {} ", effort_name(*level)), style);
         }
-        line.slice(0, width)
+        line.slice(0, text::byte_at(&line.text, width))
     }
 
     fn keys(&self, width: usize) -> Line {
