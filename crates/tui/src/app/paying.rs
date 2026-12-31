@@ -66,7 +66,7 @@ impl App {
     }
 
     /// The draft, and whether a prompt waits for its answer, for the session that comes after this.
-    pub(crate) fn left_behind(&self) -> (Words, bool) {
+    pub(crate) fn left_behind(&self) -> (crate::Words, bool) {
         (self.draft.words(), self.paying.stopped.is_some())
     }
 

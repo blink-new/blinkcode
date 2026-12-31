@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_testkit::{
     Key, Reply, Terminal,
