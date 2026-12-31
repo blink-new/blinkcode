@@ -732,6 +732,12 @@ impl App {
         }
         self.remember();
         self.draft.take();
+        self.carry_out(asked);
+        true
+    }
+
+    /// Do what a command asks for. It may have been clicked, so nothing here is about the draft.
+    pub(super) fn carry_out(&mut self, asked: Asked) {
         match asked {
             Asked::Engine(Command::SetPermissionMode { mode })
                 if self.options.forbidden_modes.contains(&mode) =>
@@ -837,7 +843,6 @@ impl App {
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
             Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
         }
-        true
     }
 
     fn copy_answer(&mut self) {
