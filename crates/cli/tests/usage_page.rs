@@ -83,6 +83,44 @@ async fn what_the_account_does_not_say_is_left_out() {
     assert!(!screen.contains("used") && !screen.contains("resets") && !screen.contains("1,000"), "{screen}");
 }
 
+/// The balance paid a part of it, and how much isn't said. So the credits are not all there was.
+#[tokio::test(flavor = "multi_thread")]
+async fn credits_that_paid_only_a_part_do_not_look_like_all() {
+    let usage = json!({"prompt_tokens": 9_000, "completion_tokens": 40, "cost": 0.5, "credits": 0.1,
+        "paid_with": "both"});
+    let reply = Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "Hello."}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": usage}),
+    ]);
+    let stage = Stage::new([reply]).await;
+    has_plan(&stage, max());
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.wait_for("/help lists the commands").unwrap();
+    terminal.type_text("hi\r").unwrap();
+    terminal.wait_for("Finished").unwrap();
+    terminal.type_text("/usage\r").unwrap();
+    let screen = terminal.wait_for("Last 7 days: ").unwrap();
+    assert!(screen.contains("Last 7 days: over 0.1 credits"), "{screen}");
+}
+
+/// A price of one's own says what a call is worth. Who paid for it is still known.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_price_of_ones_own_does_not_hide_that_credits_paid() {
+    let stage = Stage::new([paid_in_credits("Hello.")]).await;
+    has_plan(&stage, max());
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let price = json!({"models": {MODEL: {"price": {"input": 1.0, "output": 1.0}}}});
+    std::fs::write(file, price.to_string()).unwrap();
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.wait_for("/help lists the commands").unwrap();
+    terminal.type_text("hi\r").unwrap();
+    terminal.wait_for("Finished").unwrap();
+    terminal.type_text("/usage\r").unwrap();
+    let screen = terminal.wait_for("Last 7 days: ").unwrap();
+    assert!(screen.contains("Last 7 days: 0.1 credits") && !screen.contains('$'), "{screen}");
+}
+
 /// The same for somebody who hears the screen.
 #[tokio::test(flavor = "multi_thread")]
 async fn plain_lines_have_the_same_numbers() {
