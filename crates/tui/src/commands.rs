@@ -73,6 +73,7 @@ pub const BUILTINS: &[Builtin] = &[
         "server",
         "The servers that bring more tools: their state, on and off, sign in",
     ),
+    builtin("config", &["settings"], "key=value", "What people change most, and where the rest is"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin(
         "statusline",
@@ -192,6 +193,8 @@ pub enum Asked {
     Logout,
     Trust,
     Hooks,
+    /// The page of settings, or change this one: `key=value`.
+    Config(String),
     Theme(String),
     Changes(Since),
     /// Look at this server.
@@ -251,6 +254,7 @@ pub fn read(line: &str) -> Asked {
         }
         "trust" => Asked::Trust,
         "hooks" => Asked::Hooks,
+        "config" => Asked::Config(rest.to_owned()),
         "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {

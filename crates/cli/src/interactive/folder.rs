@@ -11,11 +11,13 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{
-    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted, usage::News,
+    Choice, HeldBack, Help, Host, Model, Price, ServerOrder, SignedIn, Since, ThemeFile, Trusted,
+    settings::{Configured, Kept},
+    usage::News,
 };
 use ignore::WalkBuilder;
 
-use super::{changes, ideas, look, news, paying::Paying, trust::Waiting};
+use super::{changes, ideas, look, news, paying::Paying, settings, trust::Waiting};
 use crate::{models, presence, usage::spent};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -164,6 +166,16 @@ impl Host for Folder {
 
     fn hooks(&self) -> Vec<(String, String)> {
         self.waiting.hooks()
+    }
+
+    fn settings(&self) -> Kept {
+        look::load(&self.path).map(|config| settings::kept(&config)).unwrap_or_default()
+    }
+
+    fn configure(&self, change: &str) -> Result<Configured, String> {
+        let done = settings::configure(&look::load(&self.path)?, change)?;
+        self.waiting.saved();
+        Ok(done)
     }
 
     fn save_line(&self, parts: &[String]) -> Result<(), String> {

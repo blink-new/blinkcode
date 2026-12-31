@@ -7,6 +7,7 @@
 use crate::{
     markdown::Document,
     quiet::Quiet,
+    settings::Settings,
     text::Line,
     transcript::Tool,
     usage::{Status, Usage},
@@ -22,6 +23,8 @@ pub enum About {
     Usage(Box<Usage>),
     /// What the session runs on.
     Status(Status),
+    /// What people change most.
+    Settings(Settings),
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.

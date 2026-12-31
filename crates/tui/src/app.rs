@@ -254,6 +254,8 @@ pub struct App {
     unsent: Option<Composer>,
     /// What stood in the prompt when a key opened a command. It comes back afterwards.
     covered: Option<Composer>,
+    /// What is chosen in that list is for every session, because it was opened from the page of settings.
+    keeps_choice: bool,
     /// When a letter was last put into the prompt.
     typed_at: u64,
     shortcuts: Shortcuts,
@@ -379,6 +381,10 @@ pub enum Effect {
     Status,
     /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
     Held,
+    /// Read the settings for the page; answer with [`App::show_settings`].
+    Settings,
+    /// Write `key=value` to the person's own file; answer with [`App::configured`].
+    Configure(String),
     /// Collect the hooks that count; answer with [`App::show_hooks`].
     Hooks,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -537,6 +543,7 @@ impl App {
             browsing: None,
             unsent: None,
             covered: None,
+            keeps_choice: false,
             typed_at: 0,
             shortcuts: Shortcuts::default(),
             rekeying: None,

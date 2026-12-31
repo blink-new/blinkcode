@@ -441,6 +441,7 @@ impl App {
 
     /// Begin a command with a key. What was being written waits, and comes back afterwards.
     pub(super) fn type_command(&mut self, start: &str) {
+        self.keeps_choice = false;
         if self.covered.is_none() {
             self.covered = Some(std::mem::take(&mut self.draft));
         }
@@ -656,6 +657,9 @@ impl App {
             }
             _ => {}
         }
+        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() {
+            self.keep_choice(&asked);
+        }
         self.remember();
         self.draft.take();
         match asked {
@@ -742,6 +746,8 @@ impl App {
             Asked::Status => self.open_status(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
+            Asked::Config(change) if change.is_empty() => self.open_settings(),
+            Asked::Config(change) => self.effects.push(Effect::Configure(change)),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
         true

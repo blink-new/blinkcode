@@ -4,12 +4,14 @@ use super::{draw::HIGH, *};
 use crate::{
     areas::Hit,
     choices,
+    commands::Asked,
     look::{
         frame::{choose, put_row},
         signs::GAP,
         usage as usage_look,
     },
     page::{About, Did, Page, Sheet},
+    settings::{Configured, Kept, Settings},
     usage::{News, Status},
 };
 
@@ -130,6 +132,7 @@ impl App {
                     ..Sheet::default()
                 }
             }
+            About::Settings(settings) => self.settings_sheet(settings, width),
             About::Status(status) => Sheet {
                 rows: self.status_rows(status, width),
                 aside: format!("Blink Code {}", env!("CARGO_PKG_VERSION")),
@@ -156,11 +159,113 @@ impl App {
                 let page = usage.known_account().and_then(|account| account.page.clone());
                 self.effects.extend(page.map(Effect::Open));
             }
+            (About::Settings(settings), Did::Choice(at)) => {
+                let settings = settings.clone();
+                self.change_setting(at, &settings);
+            }
             (About::Status(status), Did::Key('d', _)) => {
                 status.has_details = !status.has_details;
                 page.scroll = 0;
             }
-            (About::Words(_) | About::Changes(_) | About::Usage(_) | About::Status(_), _) => {}
+            (
+                About::Words(_) | About::Changes(_) | About::Usage(_) | About::Status(_) | About::Settings(_),
+                _,
+            ) => {}
+        }
+    }
+
+    /// `/config`
+    pub(super) fn open_settings(&mut self) {
+        self.open_page(Page::new("Settings", About::Settings(Settings::default())));
+        self.effects.push(Effect::Settings);
+    }
+
+    /// They were read from the files.
+    pub fn show_settings(&mut self, kept: Kept) {
+        if let Some(About::Settings(settings)) = self.page.as_mut().map(|page| &mut page.about) {
+            settings.kept = Some(kept);
+        }
+    }
+
+    /// A setting was written, or not. The page shows what holds now.
+    pub fn configured(&mut self, result: Result<Configured, String>) {
+        match result {
+            Ok(Configured { said, look, engine }) => {
+                look.into_iter().for_each(|look| self.set_look(look));
+                self.commands.extend(engine);
+                self.say(&said);
+            }
+            Err(why) => self.say(&why),
+        }
+        if self.page.as_ref().is_some_and(|page| matches!(page.about, About::Settings(_))) {
+            self.effects.push(Effect::Settings);
+        }
+    }
+
+    /// Those with a list of their own: the name, the value now, and the command that opens the list.
+    fn with_lists(&self) -> [(&'static str, String, &'static str); 5] {
+        let view = View::ALL.iter().find(|(_, view)| *view == self.look.view).map_or("", |(name, _)| name);
+        let theme = if self.look.theme.is_empty() { "auto" } else { &self.look.theme };
+        let effort = self.effort.map_or("as the model wants", foot::effort_name);
+        [
+            ("Model", self.model_title(&self.model), "/model "),
+            ("Thinking", effort.to_owned(), "/effort "),
+            ("Mode", foot::mode_name(self.mode).to_owned(), "/mode "),
+            ("Theme", theme.to_owned(), "/theme "),
+            ("View", view.to_owned(), "/view "),
+        ]
+    }
+
+    fn settings_sheet(&self, settings: &Settings, width: usize) -> Sheet {
+        let lists = self.with_lists();
+        let kept = settings.kept.clone().unwrap_or_default();
+        let lists = lists.iter().map(|(name, value, _)| (*name, value));
+        let all = lists.chain(kept.switches.iter().map(|switch| (switch.name, &switch.value)));
+        let mut rows: Vec<Line> = all
+            .map(|(name, value)| {
+                let mut line = Line::new(&format!("{name:<16}"), SOFT);
+                line.push(&text::shorten(&text::exact(value), width.saturating_sub(16)), TEXT);
+                line
+            })
+            .collect();
+        let choices = (0..rows.len()).collect();
+        if !kept.file.is_empty() {
+            rows.push(Line::default());
+            let rest = format!("Everything else is in {}. Or type /config key=value", kept.file);
+            text::wrap(&Line::new(&rest, SOFT), width, &Line::default(), &Line::default(), &mut rows);
+        }
+        Sheet { rows, choices, enter: "changes it", ..Sheet::default() }
+    }
+
+    /// The marked setting: its list opens, or its next value is written.
+    fn change_setting(&mut self, at: usize, settings: &Settings) {
+        let lists = self.with_lists();
+        if let Some((.., command)) = lists.get(at) {
+            self.page = None;
+            self.type_command(command);
+            self.keeps_choice = true;
+            return;
+        }
+        let switches = settings.kept.iter().flat_map(|kept| &kept.switches);
+        if let Some(switch) = switches.clone().nth(at - lists.len()) {
+            self.effects.push(Effect::Configure(format!("{}={}", switch.key, switch.next)));
+        }
+    }
+
+    /// The theme and the view are kept anyway. These three are for one session elsewhere.
+    pub(super) fn keep_choice(&mut self, asked: &Asked) {
+        let (key, value) = match asked {
+            Asked::Engine(Command::SetModel { model }) => ("model", serde_json::to_value(model)),
+            Asked::Engine(Command::SetEffort { effort }) => ("effort", serde_json::to_value(effort)),
+            Asked::Engine(Command::SetPermissionMode { mode })
+                if !self.options.forbidden_modes.contains(mode) =>
+            {
+                ("permissions.defaultMode", serde_json::to_value(mode))
+            }
+            _ => return,
+        };
+        if let Some(value) = value.ok().and_then(|value| value.as_str().map(str::to_owned)) {
+            self.effects.push(Effect::Save { key, value });
         }
     }
 
