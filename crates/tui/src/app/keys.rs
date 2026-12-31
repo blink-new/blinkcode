@@ -527,7 +527,11 @@ impl App {
             (false, false) => self.say("esc again clear prompt"),
             (false, true) => {
                 let is_own = self.draft.is_own();
-                self.remember();
+                // The same words may have been sent before.
+                let text = self.draft.words().into_text();
+                let was_sent = self.earlier().iter().any(|earlier| earlier.text() == text);
+                let kept = self.keep_earlier().filter(|_| !was_sent);
+                self.emptied.extend(kept.map(Words::into_text));
                 self.draft.take();
                 self.draft.set_own(is_own);
                 self.say("Cleared    ↑ restore");
@@ -595,7 +599,6 @@ impl App {
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
             return;
         }
-        self.remember();
         self.transcript.go_to_end();
         if let Some(agent_id) = self.shown_agent.clone() {
             let ended = self.agents.get(&agent_id).is_some_and(|agent| agent.ended.is_some());
@@ -603,6 +606,7 @@ impl App {
                 // It can't hear it. The words stay, and the screen says so.
                 return self.say("This agent has stopped    esc back");
             }
+            self.remember();
             self.draft.take();
             // It goes out as one text, so with a paste in it no word of it counts as the person's.
             let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
@@ -615,6 +619,7 @@ impl App {
                 self.model_name()
             ));
         }
+        self.remember();
         let parts = self.draft.take();
         self.send_parts(parts);
     }
@@ -679,17 +684,27 @@ impl App {
 
     /// What is in the prompt, before it is sent or run.
     pub(super) fn remember(&mut self) {
+        let is_own = self.draft.is_own();
+        if let Some(words) = self.keep_earlier() {
+            self.emptied.retain(|text| text != words.text());
+            self.effects.push(Effect::Remember { words, is_own });
+        }
+    }
+
+    /// Up finds it from now on. Gives it, unless it isn't meant to be kept.
+    fn keep_earlier(&mut self) -> Option<Words> {
         let (words, is_own) = (self.draft.words(), self.draft.is_own());
         (self.browsing, self.unsent) = (None, None);
         if !is_own && self.is_command && self.only_shows(words.text()) {
-            return;
+            return None;
         }
         let history = if is_own { &mut self.own_history } else { &mut self.history };
         history.retain(|earlier| earlier.text() != words.text());
-        if !words.text().starts_with(' ') {
-            history.push(words.clone());
-            self.effects.push(Effect::Remember { words, is_own });
+        if words.text().starts_with(' ') {
+            return None;
         }
+        history.push(words.clone());
+        Some(words)
     }
 
     /// The person may have a skill with the name of a page. That is a prompt.
@@ -1248,7 +1263,8 @@ impl App {
             }
             _ => {
                 let item = |words: &Words| Item::new(words.text(), "").that_wants_more(true);
-                self.earlier().iter().rev().map(item).collect()
+                let was_sent = |words: &&Words| !self.emptied.iter().any(|text| text == words.text());
+                self.earlier().iter().rev().filter(was_sent).map(item).collect()
             }
         };
         let is_model = kind == Kind::Argument && is("model", self.command_name());

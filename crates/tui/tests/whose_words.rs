@@ -344,3 +344,37 @@ fn what_was_sent_is_seen_until_it_is_read() {
     person.sees(None, json!({"type": "turn_started", "turn": 2}));
     assert!(!person.screen().contains("Sent  "), "{}", person.screen());
 }
+
+/// 2A15: what was emptied or refused, and so never sent, isn't among the earlier prompts. Up still brings it back.
+#[test]
+fn what_was_never_sent_is_no_earlier_prompt() {
+    let mut person = Person::with_agents(1);
+    person.turn_ends();
+    person.types("fix the loader");
+    person.press(Code::Enter);
+    person.app.take_effects();
+    person.types("never mind");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let is_kept = |person: &mut Person| {
+        person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Remember { .. }))
+    };
+    assert!(!is_kept(&mut person), "the file is for what was sent");
+    let screen = person.ctrl('r');
+    assert!(screen.contains("fix the loader") && !screen.contains("never mind"), "{screen}");
+    person.press(Code::Escape);
+    assert!(person.press(Code::Up).marks("never mind"), "{}", person.screen());
+    person.press(Code::Enter);
+    assert!(is_kept(&mut person) && person.ctrl('r').contains("never mind"), "now it was sent");
+    person.press(Code::Escape);
+    person.types("fix the loader");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    assert!(person.ctrl('r').contains("fix the loader"), "it was sent before: {}", person.screen());
+    person.press(Code::Escape);
+
+    person.sees(None, json!({"type": "agent_finished", "id": "a1", "ok": true, "summary": "x"}));
+    goes_to_agent(&mut person);
+    person.types("too late");
+    assert!(person.press(Code::Enter).contains("has stopped") && !is_kept(&mut person));
+}

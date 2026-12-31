@@ -289,6 +289,8 @@ pub struct App {
     /// The same for what the person ran after `!`.
     own_history: Vec<Words>,
     browsing: Option<usize>,
+    /// Those among them that were emptied and never sent. Up brings one back, and nobody looks for them.
+    emptied: Vec<String>,
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
     /// What stood in the prompt when a key opened a command. It comes back afterwards.
@@ -618,6 +620,7 @@ impl App {
             history: Vec::new(),
             own_history: Vec::new(),
             browsing: None,
+            emptied: Vec::new(),
             unsent: None,
             covered: None,
             keeps_choice: false,
