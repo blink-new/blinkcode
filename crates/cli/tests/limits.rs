@@ -204,7 +204,7 @@ async fn the_screen_says_who_forbids_it() {
     terminal.wait_for("Ask for anything").unwrap();
     terminal.wait_for("Model    model").unwrap();
     for (line, why) in
-        [("/mode accept-edits", "The permission mode stays"), ("/model secret/plan", "The model stays")]
+        [("/mode accept-edits", "This mode isn't allowed here"), ("/model secret/plan", "The model stays")]
     {
         terminal.type_text(line).unwrap();
         terminal.wait_for(line).unwrap();
