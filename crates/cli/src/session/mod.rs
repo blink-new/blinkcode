@@ -116,12 +116,15 @@ impl Notes {
     }
 
     /// The session goes on with them.
-    fn give_to(self, live: &Live) {
-        if let Some(headline) = self.headline.into_inner().unwrap_or_else(PoisonError::into_inner) {
+    fn give_to(mut self, live: &Live) {
+        if let Some(headline) = self.headline.get_mut().unwrap_or_else(PoisonError::into_inner).take() {
             live.begin_with(headline);
         }
-        let kept = self.kept.into_inner().unwrap_or_else(PoisonError::into_inner);
-        kept.into_iter().for_each(|note| live.take(note));
+        self.into_kept().into_iter().for_each(|note| live.take(note));
+    }
+
+    fn into_kept(self) -> Vec<Note> {
+        self.kept.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

@@ -280,11 +280,11 @@ fn is_same(one: &Value, other: &Value) -> bool {
 pub fn run(arguments: Arguments) -> Exit {
     account::run_with(
         || Ok(Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?),
-        |config| async move { import(config, &arguments) },
+        |config| async move { import(config, &arguments).await },
     )
 }
 
-fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
+async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
     let found = sources(&config, arguments.from);
     if found.is_empty() {
         out::line("OpenCode and Codex have no settings here.");
@@ -351,8 +351,10 @@ fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
             return Ok(Exit::Done);
         }
     }
+    let keys = crate::servers::keys::keys(&config);
     write(config, writes)?;
-    for (server, result) in new_servers.iter().zip(blinkcode_mcp::import(&*files, &new_servers)) {
+    let results = blinkcode_mcp::import(&*files, &keys, &new_servers).await;
+    for (server, result) in new_servers.iter().zip(results) {
         if let Imported::Skipped { reason } = result {
             out::note(&format!("The server {} was left out: {reason}.", server.name));
         }
