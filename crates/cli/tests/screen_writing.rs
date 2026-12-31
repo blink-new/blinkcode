@@ -720,11 +720,13 @@ async fn a_pdf_is_dragged_in_and_its_pages_reach_the_model() {
     let terminal = open(&stage, &[], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.paste(&format!("'{}'", path.display())).unwrap();
-    terminal.wait_for("Q3 report.pdf\"").unwrap();
-    terminal.type_text("sum it up").unwrap();
     // A folder with a long name breaks the line anywhere.
-    let is_written = |screen: &str| screen.split_whitespace().collect::<String>().contains("sumitup");
-    terminal.wait_until("the words", is_written).unwrap();
+    let has = |words: &'static str| {
+        move |screen: &str| screen.split_whitespace().collect::<String>().contains(words)
+    };
+    terminal.wait_until("the name of the file", has("Q3report.pdf\"")).unwrap();
+    terminal.type_text("sum it up").unwrap();
+    terminal.wait_until("the words", has("sumitup")).unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Sales went up.").unwrap();
     let request = stage.asked()[0].to_string();
