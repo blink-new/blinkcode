@@ -9,7 +9,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::{Duration, Instant},
@@ -517,6 +517,8 @@ pub struct FakeFiles {
     pub counted_from: Mutex<Vec<u64>>,
     /// Counting them ends only when somebody says so.
     pub slow_count: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// Files are really read and written.
+    pub on_disk: AtomicBool,
 }
 
 struct FakeWatch {
@@ -532,7 +534,7 @@ impl Watch for FakeWatch {
 impl Files for FakeFiles {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
         self.agents.lock().unwrap().push(agent_id.map(str::to_owned));
-        Arc::new(NoFiles)
+        if self.on_disk.load(Ordering::SeqCst) { Arc::new(OnDisk) } else { Arc::new(NoFiles) }
     }
 
     fn watch(&self, _: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
@@ -552,6 +554,25 @@ impl Files for FakeFiles {
             gate.recv_timeout(HANGS).unwrap();
         }
         FileCount { changed: self.changed.load(Ordering::SeqCst) as u64, ..FileCount::default() }
+    }
+}
+
+struct OnDisk;
+
+impl FileJournal for OnDisk {
+    fn read(&self, path: &Path) -> Result<Vec<u8>, ToolError> {
+        std::fs::read(path).map_err(|error| ToolError::Failed(error.to_string()))
+    }
+
+    fn apply(&self, _: &str, changes: Vec<FileChange>) -> Result<(), ToolError> {
+        for change in changes {
+            let done = match change.content {
+                Some(content) => std::fs::write(&change.path, content),
+                None => std::fs::remove_file(&change.path),
+            };
+            done.map_err(|error| ToolError::Failed(error.to_string()))?;
+        }
+        Ok(())
     }
 }
 
@@ -860,7 +881,7 @@ impl Servers for FakeServers {
 
 #[derive(Default)]
 struct FakeSource {
-    told: std::sync::atomic::AtomicBool,
+    told: AtomicBool,
 }
 
 impl ToolSource for FakeSource {

@@ -42,6 +42,8 @@ pub struct Home {
     repo: PathBuf,
     /// The root of the project, and where in it the person works.
     project: PathBuf,
+    /// The same root, written as the session writes its folder: a rule about a file names it so.
+    named: PathBuf,
     inside: PathBuf,
     /// Git can't make two worktrees at the same moment.
     making: Mutex<()>,
@@ -137,8 +139,8 @@ impl Home {
         made
     }
 
-    fn make_in(folder: &Path, cwd: &Path) -> Outcome<Made> {
-        let cwd = real(cwd)?;
+    fn make_in(folder: &Path, given: &Path) -> Outcome<Made> {
+        let cwd = real(given)?;
         let theirs = Theirs::find(&cwd)?;
         let project = theirs.as_ref().map_or_else(|| cwd.clone(), |theirs| theirs.root.clone());
         let inside = cwd.strip_prefix(&project).unwrap_or(Path::new("")).to_owned();
@@ -146,7 +148,8 @@ impl Home {
             .map_err(|error| no_folder(folder, &error))?;
         let folder = real(folder)?;
         let repo = folder.join("repo");
-        let home = Self { repo, folder, project, inside, making: Mutex::default() };
+        let named = as_given(given, &inside, &project);
+        let home = Self { repo, folder, project, named, inside, making: Mutex::default() };
         home.make_repo(theirs.as_ref())?;
         let (base, left_out) = home.take_in(theirs.as_ref())?;
         home.git(&["update-ref", RESULT, &base])?;
@@ -157,12 +160,13 @@ impl Home {
     /// Goes on with a home that was made earlier, for the project that `cwd` belongs to. Work
     /// that was being brought onto the result when the program ended is taken off it again: it is
     /// still in its worker's copy.
-    pub fn open(folder: &Path, cwd: &Path) -> Outcome<Self> {
+    pub fn open(folder: &Path, given: &Path) -> Outcome<Self> {
         let folder = real(folder)?;
-        let cwd = real(cwd)?;
+        let cwd = real(given)?;
         let project = Theirs::find(&cwd)?.map_or_else(|| cwd.clone(), |theirs| theirs.root);
         let inside = cwd.strip_prefix(&project).unwrap_or(Path::new("")).to_owned();
-        let home = Self { repo: folder.join("repo"), folder, project, inside, making: Mutex::default() };
+        let (repo, named) = (folder.join("repo"), as_given(given, &inside, &project));
+        let home = Self { repo, folder, project, named, inside, making: Mutex::default() };
         home.break_locks();
         home.undo()?;
         Ok(home)
@@ -406,7 +410,7 @@ impl Home {
         for change in wanted {
             let old = change.old.as_ref().and_then(|_| contents.next());
             let new = change.new.as_ref().and_then(|_| contents.next());
-            let path = self.project.join(&change.path);
+            let path = change.path.split('/').fold(self.named.clone(), |path, name| path.join(name));
             let now = self.now(&change.path)?;
             if now == Now::File(new.clone()) {
                 continue;
@@ -776,6 +780,14 @@ fn real(path: &Path) -> Outcome<PathBuf> {
     let plain =
         real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).filter(|text| !text.starts_with("UNC"));
     Ok(plain.map(PathBuf::from).unwrap_or(real))
+}
+
+/// The root of the project in the words of `given`, a folder that lies `inside` it.
+fn as_given(given: &Path, inside: &Path, project: &Path) -> PathBuf {
+    let root = given.ancestors().nth(inside.components().count());
+    // Behind a link the folders above are others.
+    let root = root.filter(|root| real(root).is_ok_and(|root| root == project));
+    root.unwrap_or(project).to_owned()
 }
 
 fn no_folder(path: &Path, error: &io::Error) -> String {
