@@ -39,7 +39,7 @@ fn a_page_leaves_nothing_behind() {
 #[test]
 fn esc_on_a_page_does_not_stop_the_work() {
     let mut person = Person::with_agents(0);
-    run(&mut person, "/keys");
+    run(&mut person, "/help");
     let page = run(&mut person, "/usage");
     assert!(page.contains("This session"), "{page}");
     person.sees(None, json!({"type": "text_delta", "text": "Meanwhile I found it."}));

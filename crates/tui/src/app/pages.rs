@@ -258,7 +258,6 @@ impl App {
         if page.choices > 0 {
             // It has to be read before Enter does something to it.
             page.quiet.shown(self.now);
-            page.quiet.settle(self.now);
         }
         self.page = Some(page);
         (self.places.prompt, self.places.transcript) = ((0, 0, 0), (0, 0));

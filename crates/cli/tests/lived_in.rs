@@ -68,10 +68,14 @@ fn live_in(home: &Path) {
 }
 
 /// What stands on the screen in a home folder with nothing in it, too, is ours by design. So are the
-/// folder and the line that shows how full the window is.
+/// folder, how long the turn took, and the line that shows how full the window is.
 fn more_than(lived_in: &str, empty: &str) -> Vec<String> {
     let known: Vec<&str> = empty.lines().map(str::trim).collect();
-    let rows = lived_in.lines().map(str::trim).filter(|row| !known.contains(row));
+    let is_time = |row: &str| {
+        row.ends_with('s') && row.starts_with(|first: char| first.is_ascii_digit()) && !row.contains(' ')
+    };
+    let rows = lived_in.lines().map(str::trim);
+    let rows = rows.filter(|row| !known.contains(row) && !is_time(row) && !row.ends_with("% context"));
     rows.filter(|row| {
         !row.contains('$') && !row.contains('─') && !row.contains('/') || row.contains("/doctor")
     })
@@ -106,7 +110,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     let terminals = [empty, stage].map(|stage| {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
-        terminal.wait_for("Asks first").unwrap();
+        terminal.wait_for("Ask first").unwrap();
         terminal
     });
     let [first, terminal] = &terminals;
@@ -168,7 +172,7 @@ async fn files_made_for_other_programs_add_no_line() {
     let [empty, full] = &stages.each_ref().map(|stage| {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
-        terminal.wait_for("Asks first").unwrap();
+        terminal.wait_for("Ask first").unwrap();
         // The answer comes after all files were read.
         ask(&terminal)
     });

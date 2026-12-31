@@ -315,7 +315,7 @@ async fn a_dead_sign_in_can_be_left_for_a_model_on_this_computer() {
     terminal.press(Key::Down).unwrap();
     terminal.press(Key::Down).unwrap();
     terminal.press(Key::Enter).unwrap();
-    wait_for_bottom(&terminal, "qwen3.5");
+    wait_for_model(&terminal, "qwen3.5");
     first_answer(&terminal, &local);
     assert!(saved(&stage).contains(DEAD), "nobody asked to touch it");
     assert_eq!(leave(terminal), 0);

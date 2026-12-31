@@ -8,7 +8,7 @@ use crate::{
     choices,
     look::{
         conversation::{self, Reader},
-        foot::Foot,
+        foot::{self, Foot},
         frame::{self, ledger, put_row, put_sign},
         rows::step_rows,
         signs::{GAP, NARROW, VERBS},
@@ -209,6 +209,7 @@ impl App {
             held: is_held.then(|| trust::notice(&self.held)),
             notes,
             model: "",
+            effort: self.effort.map_or("", foot::effort_name),
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
             is_before: false,
@@ -420,7 +421,9 @@ impl App {
         }
         if self.draft.is_empty() {
             self.draw_hint(screen, place, top, is_start);
-        } else if let Some(hint) = self.what_may_follow().filter(|_| place.width > col + 1) {
+        } else if let Some(hint) =
+            self.what_may_follow().filter(|_| self.menu.is_none() && place.width > col + 1)
+        {
             let hint = text::shorten(&hint, place.width - col - 1);
             screen.put(place.left + col + 1, top + row - skipped, place.right, &hint, SOFT.on(Paper::Field));
         }

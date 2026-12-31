@@ -279,7 +279,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("other    Ask first").unwrap();
+    terminal.wait_for("other    ▸▸ Ask first on").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();
@@ -340,7 +340,7 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
         env!("CARGO_PKG_VERSION"),
         "test/model",
         "low",
-        "Asksfirst",
+        "Askfirst",
         "BLINK_API_KEY",
         "1allow,1deny",
         "settings.json:",
@@ -353,7 +353,9 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
         parts.iter().all(|part| joined.contains(part))
     };
     let screen = terminal.wait_until(&format!("all of {parts:?}"), is_whole).unwrap();
-    assert!(screen.contains("esc to stop"), "the answer goes on\n{screen}");
+    assert!(!screen.contains("esc to stop"), "here Esc goes back\n{screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc to stop").unwrap();
 }
 
 /// F-0441: what would change, with its place in the file, and one yes for the whole session.
@@ -475,10 +477,10 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
         terminal.wait_for_marked(&format!("/diff {what}")).unwrap();
         terminal.press(Key::Enter).unwrap();
         terminal.wait_for(title).unwrap();
-        terminal.wait_for("▸").unwrap();
+        terminal.wait_for("esc back").unwrap();
         let screen = terminal.screen();
         terminal.press(Key::Escape).unwrap();
-        terminal.wait_until("the prompt again", |screen| !screen.contains("▸")).unwrap();
+        terminal.wait_until("the prompt again", |screen| !screen.contains("esc back")).unwrap();
         screen[screen.find(title).unwrap()..].to_owned()
     };
     let turn = view("turn 1", "Changed in turn 1: 1 file, +1 −1");
@@ -641,11 +643,11 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
         (b"\x10", "/help"),
         (b"\x12", "hello"),
         (b"\x14", "agents"),
-        (b"\x0f", "▸"),
+        (b"\x0f", "{ } prompts"),
         (b"\x1b[112;3u", "context"),
         (b"\x1b[116;3u", "For hard problems"),
         (b"/theme ", "auto"),
-        (b"/mode ", "default"),
+        (b"/mode ", "Asks before it writes"),
         (b"/resume ", "/resume"),
         (b"/usage\r", "Written by the model"),
         (b"/status\r", "This session"),
@@ -948,7 +950,7 @@ async fn a_theme_of_ones_own_is_a_file() {
     terminal.press(Key::Ctrl('u')).unwrap();
 
     say(&terminal, "/theme fog");
-    terminal.wait_for("some words can't be read on their background: muted text (1.1").unwrap();
+    wait_for_words(&terminal, "some words can't be read on their background: muted text (1.1");
     say(&terminal, "/theme broken");
     // The list says it too, so the command has to be gone first.
     let is_said = |screen: &str| screen.contains("broken can't be used") && !screen.marks("/theme broken");
