@@ -209,7 +209,7 @@ fn a_plan_goes_back_with_the_conversation() {
     person.sees(None, back(before));
     let undone = person.last_event();
     let screen = asks(&mut person);
-    assert!(screen.contains("No approved plan yet") && !screen.contains("Sort"), "{screen}");
+    assert!(screen.contains("No plan yet") && !screen.contains("Sort"), "{screen}");
     person.sees(None, back(undone));
     assert!(asks(&mut person).contains("Sort the shelves."));
 }
