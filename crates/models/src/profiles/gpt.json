@@ -13,6 +13,7 @@
   "parallel_tool_calls": true,
   "edit": "patch",
   "output_tokens": 128000,
+  "compact_at": 400000,
   "system_midway": true,
   "review": false,
   "think_tags": false,

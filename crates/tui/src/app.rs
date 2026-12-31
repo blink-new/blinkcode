@@ -27,6 +27,7 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
+    plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
@@ -75,6 +76,8 @@ pub struct Options {
     /// Things to try first, made for this folder.
     pub ideas: Vec<String>,
     pub budget_usd: Option<f64>,
+    /// Modes that the company or the settings don't allow. They are not offered.
+    pub forbidden_modes: Vec<PermissionMode>,
     /// No motion at all.
     pub still: bool,
     /// The permission mode is told by an event, and isn't shown before that.
@@ -142,6 +145,10 @@ pub struct App {
     /// The first letter of the prompt is a slash that was typed, not pasted.
     is_command: bool,
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
+    /// The last plan the person approved, and one that has no answer yet.
+    plan: Option<String>,
+    proposed: Option<String>,
+    is_editing_plan: bool,
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
@@ -283,6 +290,9 @@ impl App {
             said: None,
             leaving_until: 0,
             is_command: false,
+            plan: None,
+            proposed: None,
+            is_editing_plan: false,
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
@@ -332,7 +342,7 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
-                    agent.dollars += cost.map_or(0.0, |cost| cost.usd);
+                    agent.spent.add(cost);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
@@ -371,6 +381,20 @@ impl App {
                 let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
+            }
+            EventBody::PlanProposed { request_id, plan } => {
+                self.notify("A plan waits for your yes".to_owned());
+                let shown = Plan::new(request_id, &plan, &self.options.forbidden_modes);
+                self.questions.add(Pending::Plan(shown));
+                self.proposed = Some(plan);
+            }
+            EventBody::PlanAnswered { request_id, approved, plan } => {
+                self.questions.withdraw(&request_id);
+                let proposed = self.proposed.take();
+                if approved {
+                    self.plan = plan.or(proposed);
+                    self.transcript.note("You approved the plan. /plan shows it again", SOFT);
+                }
             }
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => self.questions.withdraw(&request_id),
@@ -499,7 +523,8 @@ impl App {
                 let why = format!("The conversation could not be made smaller: {reason}");
                 self.transcript_of(None).note(&why, WARN);
             }
-            EventBody::ModelChanged { model } => self.model = model,
+            // The effort of the new one is told right after it, if it has such a setting.
+            EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
@@ -589,9 +614,16 @@ impl App {
     /// The text for the editor outside, and what came back from it.
     pub fn edited(&mut self, result: Result<String, String>) {
         match result {
+            Ok(text) if self.is_editing_plan => {
+                let plan = self.questions.planned().map(|plan| plan.change(&text));
+                if let Some(Err(why)) = plan {
+                    self.say(why);
+                }
+            }
             Ok(text) => self.draft.take_from_editor(&text),
             Err(why) => self.say(&why),
         }
+        self.is_editing_plan = false;
     }
 
     /// The last frame is on the terminal: from now on a question can be answered.

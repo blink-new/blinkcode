@@ -4,9 +4,11 @@
 use std::{path::Path, sync::Arc};
 
 use blinkcode_engine::{
-    Compaction, Limits, Parts, PermissionCheck, Permissions, ReviewOptions, SessionOptions, Verdict,
+    Compaction, Limits, Parts, PermissionCheck, Permissions, RetryPolicy, ReviewOptions, SessionOptions,
+    Verdict,
 };
-use blinkcode_protocol::{Masker, RuleScope};
+use blinkcode_models::Client;
+use blinkcode_protocol::{Effort, Masker, RuleScope};
 use blinkcode_store::ChangeLimits;
 use blinkcode_tools::ToolOptions;
 use serde_json::{Value, json};
@@ -35,8 +37,11 @@ pub struct Draft {
 }
 
 /// What a screen can look at and change while the session runs.
-#[derive(Default)]
 pub struct Handles {
+    /// For what depends on the model of the moment, such as the effort it really works at.
+    pub client: Client,
+    /// What somebody chose for this session, if anybody did.
+    pub effort: Option<Effort>,
     /// The MCP servers. `None` when there are none.
     #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub servers: Option<crate::servers::Servers>,
@@ -70,7 +75,13 @@ impl Draft {
             .map_err(failed)?;
         let parts = Parts::new(
             Arc::new(client.clone()),
-            Arc::new(Models { client, settings: settings.models.clone() }),
+            Arc::new(Models {
+                client: client.clone(),
+                settings: settings.models.clone(),
+                has_own_share: settings.compaction.at_percent.is_some(),
+                config: Arc::new(ground.config.clone()),
+                provider: provider.name.clone(),
+            }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
             Arc::new(NothingYet),
@@ -78,7 +89,10 @@ impl Draft {
         );
         let mut options =
             SessionOptions::new(ground.session_id(), ground.cwd.clone(), provider.model.clone());
-        options.effort = effort(ground);
+        // Only what somebody chose for this session. The rest depends on the model, which can change.
+        let effort = ground.cli.effort.and(settings.effort);
+        options.effort = effort;
+        options.retry = RetryPolicy::with_a_person(ground.attended);
         options.limits = Limits {
             turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
             usd: settings.budget.session_usd,
@@ -102,15 +116,9 @@ impl Draft {
             tools: ToolOptions::new(&ground.outputs),
             start: json!({}),
             refuses: Arc::new(|_| true),
-            handles: Handles::default(),
+            handles: Handles { client, effort, servers: None, held_by: None },
         })
     }
-}
-
-fn effort(ground: &Ground<'_>) -> Option<blinkcode_protocol::Effort> {
-    let settings = ground.config.settings();
-    let of_model = settings.models.get(&ground.provider.model).and_then(|own| own.effort);
-    of_model.filter(|_| ground.cli.effort.is_none()).or(settings.effort).or(ground.profile().effort.default)
 }
 
 /// Holds until the rules are in. A session that somehow starts without them may do nothing.

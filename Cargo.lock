@@ -477,6 +477,9 @@ name = "blinkcode-net"
 version = "0.1.0"
 dependencies = [
  "blinkcode-testkit",
+ "bytes",
+ "h2",
+ "http",
  "openssl-probe",
  "rcgen",
  "reqwest",
@@ -519,6 +522,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "blinkcode-api",
+ "blinkcode-config",
  "blinkcode-protocol",
  "libc",
  "tempfile",
