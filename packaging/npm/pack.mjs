@@ -25,6 +25,8 @@ const MAIN = 'blinkcode'
 const ALSO = '@blinkdotnew/blinkcode'
 /** The limit of docs/performance.md for the download. */
 const LARGEST = 22 * 1024 * 1024
+/** From here on it is time to look what has grown. */
+const LARGE = 19.5 * 1024 * 1024
 const cargo = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
 const version = values.version ?? cargo.match(/^\[workspace\.package\]\nversion = "([^"]+)"/m)[1]
 const common = {
@@ -102,7 +104,10 @@ for (const file of fs.readdirSync(out).sort()) {
   const bytes = fs.readFileSync(path.join(out, file))
   sums += `${createHash('sha256').update(bytes).digest('hex')}  ${file}\n`
   isTooLarge ||= bytes.length > LARGEST
-  console.log(`${(bytes.length / 1024 / 1024).toFixed(1).padStart(6)} MB  ${file}`)
+  const size = `${(bytes.length / 1024 / 1024).toFixed(1)} MB`
+  console.log(`${size.padStart(9)}  ${file}`)
+  // GitHub shows it at the top of the run. The list itself goes into a file.
+  if (bytes.length > LARGE && process.env.GITHUB_ACTIONS) console.error(`::warning title=A large package::${file} has ${size}`)
 }
 fs.writeFileSync(path.join(out, 'SHA256SUMS'), sums)
 if (isTooLarge) throw new Error(`A package is larger than ${LARGEST / 1024 / 1024} MB, the limit of docs/performance.md`)
