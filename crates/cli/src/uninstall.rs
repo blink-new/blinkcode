@@ -13,14 +13,15 @@ use blinkcode_account::{Environment, Hosts, Profiles};
 use blinkcode_config::Paths;
 use blinkcode_update::Installation;
 
-use crate::{account::Failure, exit::Exit, out};
+use crate::{account::Failure, exit::Exit, out, provider_key};
 
 /// What we write in the two folders. Only these names are ever deleted, never a whole folder:
 /// `BLINKCODE_HOME` can be a folder with other things in it. A name that is missing here fails the
 /// test `nothing_of_ours_is_left_after_real_work`.
 const SETTINGS: [&str; 10] = [
     "settings.json",
-    "provider-keys.json",
+    // Where it was before it moved to the data folder.
+    provider_key::FILE,
     "AGENTS.md",
     "CLAUDE.md",
     "rules",
@@ -30,7 +31,7 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 13] = [
+const DATA: [&str; 15] = [
     "sessions",
     "changes",
     "outputs",
@@ -42,6 +43,10 @@ const DATA: [&str; 13] = [
     "plugins",
     "locks",
     "trust.json",
+    // What was said yes to, to show what changed since.
+    "trusted",
+    // The base branch, while a pull request is built.
+    "base",
     "profile",
     ".blinkcode.lock",
 ];
@@ -140,7 +145,10 @@ impl Plan {
             // A link that leads nowhere is there too.
             found.filter(|path| path.symlink_metadata().is_ok()).collect::<Vec<_>>()
         };
-        let (settings, mut data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        let (mut settings, mut data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        // They belong to what a person has set up, wherever they lie.
+        settings.extend(there(&paths.data, &[provider_key::FILE]));
+        settings.dedup();
         let cache = cache_folder().filter(|cache| !cache.starts_with(&paths.data));
         data.extend(cache.iter().flat_map(|cache| there(cache, &CACHE)));
         Ok(Self { installation, settings, data, cache, paths, update })

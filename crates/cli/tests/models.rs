@@ -234,6 +234,50 @@ async fn a_provider_describes_its_models() {
     assert!(ended.code == Some(2) && ended.stderr.contains("has no `baseUrl`"), "{}", ended.stderr);
 }
 
+/// F-0011: `blinkcode login corp` was a sign-in that nothing used.
+#[tokio::test]
+async fn a_key_saved_for_an_address_of_ones_own_is_used_there() {
+    let stage = Stage::new([]).await;
+    let server = provider([Reply::text("one"), Reply::text("two")]).await;
+    settings(&stage, &json!({"providers": {"corp": {"baseUrl": format!("{}/v1", server.url())}}}));
+    let saved = stage.run_with_stdin(&["login", "corp", "--with-key", "--in-file"], "sk-of-the-corp").await;
+    assert_eq!(saved.code, Some(0), "{}", saved.stderr);
+    let run = async || stage.run(&["-p", "go", "--model", "corp:our-model"]).await;
+    assert_eq!(run().await.stdout, "one\n");
+    assert_eq!(stage.run(&["logout", "corp"]).await.code, Some(0));
+    assert_eq!(run().await.stdout, "two\n", "without a key it goes on without one");
+    let requests = asked(&server);
+    let keys: Vec<_> = requests.iter().map(|request| request.header("authorization")).collect();
+    assert_eq!(keys, [Some("Bearer sk-of-the-corp"), None]);
+}
+
+/// No command can see the data folder, so the file for keys lies there. It was beside the settings.
+#[tokio::test]
+async fn saved_keys_move_to_the_data_folder_at_the_next_start() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    let server = provider([Reply::text("one")]).await;
+    settings(&stage, &json!({"providers": {"corp": {"baseUrl": format!("{}/v1", server.url())}}}));
+    let home = stage.home.path().join("blinkcode");
+    let (old, new) = (home.join("provider-keys.json"), home.join("data/provider-keys.json"));
+    std::fs::write(&old, r#"{"corp": "sk-old-place", "both": "sk-older"}"#).unwrap();
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    std::fs::write(&new, r#"{"both": "sk-newer"}"#).unwrap();
+    // Any session moves it, also one that needs none of these keys.
+    assert_eq!(stage.run(&["-p", "hi"]).await.code, Some(0));
+    assert!(!old.exists());
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&new).unwrap()).unwrap();
+    assert_eq!(kept, json!({"corp": "sk-old-place", "both": "sk-newer"}));
+    assert_eq!(stage.run(&["-p", "go", "--model", "corp:our-model"]).await.stdout, "one\n");
+    assert_eq!(asked(&server)[0].header("authorization"), Some("Bearer sk-old-place"));
+
+    // What can't be read stays, and it is said.
+    std::fs::write(&old, "{ half of it").unwrap();
+    stage.model.push(Reply::text("Hi."));
+    let ended = stage.run(&["-p", "hi"]).await;
+    assert_eq!((ended.code, old.exists()), (Some(0), true));
+    assert!(ended.stderr.contains("could not be moved"), "{}", ended.stderr);
+}
+
 /// F-0382, MODEL-138: DeepSeek refuses a request in which one answer lacks its thinking.
 #[tokio::test]
 async fn thinking_goes_back_over_ten_calls_and_a_resume() {

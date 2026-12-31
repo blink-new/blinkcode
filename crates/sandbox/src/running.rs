@@ -32,6 +32,8 @@ const CHUNKS_WAITING: usize = 16;
 const LONGEST_DEATH: Duration = Duration::from_secs(1);
 /// Dropping can't take that long, because it holds up a thread. It takes a millisecond or two.
 const LONGEST_DROP: Duration = Duration::from_millis(200);
+/// Between two looks at whether something has ended, where the system doesn't tell.
+pub const PAUSE: Duration = Duration::from_millis(1);
 
 /// Our ends of what a command reads and prints.
 pub struct Ends {
@@ -184,7 +186,7 @@ impl Running {
     }
 
     async fn is_gone_within(&mut self, time: Duration) -> bool {
-        let (end, mut pause) = (Instant::now() + time, Duration::from_millis(1));
+        let (end, mut pause) = (Instant::now() + time, PAUSE);
         while self.is_alive() {
             if Instant::now() >= end {
                 return false;
@@ -260,8 +262,13 @@ impl Drop for Running {
         self.kill();
         // Whoever dropped it may want the port or the file it had.
         let end = std::time::Instant::now() + LONGEST_DROP;
-        while self.is_alive() && std::time::Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(1));
+        while self.is_alive() {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            match &self.walls {
+                _ if left.is_zero() => return,
+                Some(walls) => walls.pause(left),
+                None => std::thread::sleep(PAUSE),
+            }
         }
     }
 }

@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from . import answers, harbor_job
+from . import answers, harbor_job, variants
 from .harbor_job import Arm, Finished
 from .proxy import Proxy
 from .sets import Task
@@ -210,7 +210,8 @@ class Bench:
                 task.check()
             else:
                 await self.fetch(task.package, self._home())
-        waiting = iter([dataclasses.replace(trial, arm=await self.fit(trial, self._home())) for trial in due])
+        arms = await asyncio.gather(*(self.fit(trial, self._home()) for trial in due))
+        waiting = iter([dataclasses.replace(trial, arm=arm) for trial, arm in zip(due, arms, strict=True)])
 
         async def worker() -> None:
             for trial in waiting:
@@ -303,6 +304,7 @@ class Bench:
                 f"{kind}_tokens": sum(call[f"{kind}_tokens"] for call in calls)
                 for kind in ("input", "cached", "output")
             },
+            **variants.habits(finished.trajectory if finished else None),
             **found,
         )
 

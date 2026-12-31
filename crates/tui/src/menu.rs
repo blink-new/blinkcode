@@ -45,6 +45,8 @@ pub struct Menu {
     pub is_searching: bool,
     /// Stays the same while the list is open, so that nothing jumps while it changes.
     height: usize,
+    /// More items are on their way. The row that says so stays, empty, when they are there.
+    grows: Option<bool>,
 }
 
 impl Item {
@@ -70,12 +72,21 @@ impl Menu {
             asked: 0,
             is_searching: false,
             height: HEIGHT,
+            grows: None,
         }
     }
 
     /// There are never more items than this.
     pub fn holds(&mut self, most: usize) {
         self.height = most.clamp(1, HEIGHT);
+    }
+
+    pub fn grows(&mut self, more_come: bool) {
+        self.grows = (more_come || self.grows.is_some()).then_some(more_come);
+    }
+
+    pub fn has_moved(&self) -> bool {
+        self.has_moved
     }
 
     pub fn marked(&self) -> Option<&Item> {
@@ -138,6 +149,8 @@ impl Menu {
             rows.push(Line::new(what, SOFT));
         }
         rows.resize(self.height, Line::default());
+        let more = |more_come| if more_come { "The models of your account are still coming" } else { "" };
+        rows.extend(self.grows.map(|more_come| Line::new(more(more_come), SOFT)));
         let mark = (!self.items.is_empty()).then(|| self.selected - first);
         (rows, mark)
     }

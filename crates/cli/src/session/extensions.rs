@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Start};
+use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Severity, Start};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -16,9 +16,37 @@ use blinkcode_engine::{
 use blinkcode_models::{Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Effort, PermissionMode};
+use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
-use super::Notes;
+use super::{Draft, Failure, Ground, Notes, facts::Beginning, usage};
+
+/// More agents at once than this need a yes, when the settings say nothing.
+const MANY_AGENTS: usize = 8;
+
+/// The hooks and the kinds of agents.
+pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
+    let (config, found, notes) = (&ground.config, &*ground.found, &ground.notes);
+    for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
+        notes.add(format!("{}: {}", problem.origin, problem.message));
+    }
+    let net = Net::new(blinkcode_net::Settings::from_env());
+    let mut hooks =
+        hooks(config, found, &ground.cwd, net, ground.cli.bare, &draft.tools.variables.own, notes);
+    hooks.transcript = Some(ground.saved.writer.path());
+    hooks.scratch.clone_from(&ground.outputs);
+    draft.options.hooks = hooks;
+
+    let mut agents = agents(config, found, ground.cli.agents.as_deref()).map_err(usage)?;
+    agents.facts = Some(Beginning::of(ground).opening.text());
+    agents.instructions = Some(ground.instructions.prompt()).filter(|text| !text.trim().is_empty());
+    if ground.attended {
+        // A run without a person would lose its agents to a question nobody answers.
+        agents.limits.ask_above.get_or_insert(MANY_AGENTS);
+    }
+    draft.options.agents = agents;
+    Ok(())
+}
 
 type Variables = Vec<(String, String)>;
 
@@ -44,16 +72,22 @@ const EVENTS: [&str; 16] = [
 
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
 /// With `bare` only those of the company run.
+///
+/// `own` are the variables of the person and the company. A hook runs outside the sandbox, so what
+/// a file of the project sets reaches none, not even the project's own.
 pub fn hooks(
     config: &Config,
     extensions: &Extensions,
     folder: &Path,
     net: Net,
     bare: bool,
+    own: &Variables,
     notes: &Notes,
 ) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
+    env.retain(|(name, _)| !own.iter().any(|(known, _)| known == name));
+    env.extend_from_slice(own);
     let project = config.project().root.display().to_string();
     for name in ["CLAUDE_PROJECT_DIR", "BLINKCODE_PROJECT_DIR"] {
         env.retain(|(known, _)| known != name);
@@ -89,7 +123,10 @@ pub fn hooks(
             _ => action(&handler, &everything),
         };
         match action {
-            Ok(action) => list.push(hook(found.event, found.matcher, handler, action, own)),
+            Ok(action) => {
+                let is_own = is_own(found.origin.level);
+                list.push(Hook { is_own, ..hook(found.event, found.matcher, handler, action, own) });
+            }
             Err(problem) => notes.add(format!("A hook for {} is left out: {problem}", found.event)),
         }
     }
@@ -115,6 +152,7 @@ fn hook(
         once: from.once,
         status: from.status_message,
         env,
+        is_own: false,
     }
 }
 
@@ -223,6 +261,65 @@ fn environment() -> Variables {
     std::env::vars_os().filter_map(|(name, value)| Some((text(name)?, text(value)?))).collect()
 }
 
+/// Whether the person or the company wrote it. The agent can't have changed what it leads to
+/// without a question.
+fn is_own(level: Level) -> bool {
+    matches!(level, Level::User | Level::Environment | Level::CommandLine | Level::Company)
+}
+
+/// The variables of the settings. `${NAME}` takes the value from the person's environment, also
+/// of a variable that commands don't get otherwise. So only the person and the company can write
+/// that, and no file of the project, trusted or not.
+pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
+    let values = without_keys(config, &environment());
+    let value_of = |name: &str| values.iter().find(|(known, _)| known == name).map(|(_, value)| &**value);
+    let mut all = CommandVariables::default();
+    for (name, value) in &config.settings().env {
+        // The project's may stand before the person's, which still counts outside the sandbox.
+        let own = config.explain_at(&["env", name]).into_iter().find(|found| is_own(found.origin.level));
+        if let Some(own) = own {
+            match filled(own.value.as_str().unwrap_or_default(), value_of) {
+                Ok(value) => all.own.push((name.clone(), value)),
+                Err(missing) => {
+                    notes.add(format!("env.{name} is left out, because {missing} isn't set."));
+                }
+            }
+        }
+        if is_own(config.origin_at(&["env", name]).unwrap_or_default().level) {
+            continue;
+        }
+        match filled(value, |_| None) {
+            Ok(value) => all.of_project.push((name.clone(), value)),
+            Err(_) => notes.add(format!(
+                "env.{name} is left out: a file of the project can't take values from your environment."
+            )),
+        }
+    }
+    all
+}
+
+/// Fills in `${NAME}` and nothing else, because a password can have a `$` in it. `Err` is a name
+/// that has no value.
+fn filled<'a>(text: &str, value: impl Fn(&str) -> Option<&'a str>) -> Result<String, String> {
+    let is_name =
+        |name: &&str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once("${") {
+        out.push_str(before);
+        match after.split_once('}').filter(|(name, _)| is_name(name)) {
+            Some((name, left)) => {
+                out.push_str(value(name).ok_or_else(|| name.to_owned())?);
+                rest = left;
+            }
+            None => {
+                out.push_str("${");
+                rest = after;
+            }
+        }
+    }
+    Ok(out + rest)
+}
+
 /// The person's environment without our key and those of providers: a hook that needs one gets
 /// it from where the person keeps it, and what we were started with isn't passed on.
 fn without_keys(config: &Config, environment: &Variables) -> Variables {
@@ -237,7 +334,7 @@ fn without_keys(config: &Config, environment: &Variables) -> Variables {
 }
 
 /// The kinds of agents the model may start.
-pub fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Result<Agents, String> {
+fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Result<Agents, String> {
     // Those of the command line win over files with the same name.
     let mut definitions = given.map(read_agents).transpose()?.unwrap_or_default();
     for found in extensions.agents().iter().filter(|agent| agent.entry.state.is_on()) {
@@ -385,5 +482,16 @@ mod tests {
         for wrong in ["{", r#"{"a":{}}"#, r#"{"a":{"description":"","prompt":"","tols":[]}}"#] {
             assert!(read_agents(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn only_a_name_in_braces_is_filled_in() {
+        let value = |name: &str| (name == "PASSWORD").then_some("a$b${c}");
+        let fill = |text: &str| filled(text, value);
+        assert_eq!(fill("postgres://me:${PASSWORD}@db/x").unwrap(), "postgres://me:a$b${c}@db/x");
+        for same in ["pa$$word", "$PASSWORD", "${not a name}", "${", "5$ ${}", ""] {
+            assert_eq!(fill(same).unwrap(), same);
+        }
+        assert_eq!(fill("${PASSWORD}${OTHER}").unwrap_err(), "OTHER");
     }
 }

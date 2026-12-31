@@ -1,0 +1,85 @@
+//! The session file, and what an earlier session left in one.
+
+use std::path::{Path, PathBuf};
+
+use blinkcode_engine::{Resume, Spent};
+use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
+use tempfile::TempDir;
+
+use super::{Failure, failed, usage};
+use crate::headless::args::RunArgs;
+
+pub struct Saved {
+    pub store: Store,
+    pub writer: SessionWriter,
+    /// Holds the whole store when the person wants no session file.
+    pub scratch: Option<TempDir>,
+    pub resume: Option<Resume>,
+}
+
+pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, Failure> {
+    let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
+    let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
+    if cli.no_session_persistence {
+        let scratch = temporary_folder()
+            .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
+        let store = Store::open(scratch.path()).map_err(failed)?;
+        let writer = store.create(new).map_err(failed)?;
+        return Ok(Saved { store, writer, scratch: Some(scratch), resume: None });
+    }
+    let store = Store::open(data).map_err(failed)?;
+    let project = store.project(&cwd).map_err(failed)?;
+    let earlier = if let Some(text) = &cli.resume {
+        // A whole id needs no search.
+        let exact = text.parse::<SessionId>().ok().filter(|id| store.read(id).is_ok());
+        Some(exact.map_or_else(|| store.find(text, Some(&project.id)), Ok).map_err(failed)?)
+    } else if cli.continue_last {
+        let last = store.latest(&project.id).map_err(failed)?;
+        Some(last.ok_or_else(|| usage("There is no session in this folder to continue."))?.id)
+    } else {
+        None
+    };
+    let writer = match &earlier {
+        None => store.create(new),
+        Some(earlier) if cli.fork_session => store.fork(earlier, ForkPoint::End, new),
+        Some(earlier) => store.resume(earlier),
+    }
+    .map_err(failed)?;
+    let resume = earlier.map(|_| replay(&writer)).transpose().map_err(failed)?;
+    Ok(Saved { store, writer, scratch: None, resume })
+}
+
+pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
+    let replay: Replay = writer.reader()?.replay(None)?;
+    let mut messages = replay.messages;
+    if let Some(start) = replay.summary {
+        messages.insert(0, blinkcode_protocol::Message::user(start));
+    }
+    let mut spent = Spent::default();
+    for of_model in replay.spent.values() {
+        spent.usage += of_model.usage;
+        spent.usd += of_model.usd;
+    }
+    Ok(Resume {
+        messages,
+        todos: replay.todos,
+        plan: replay.plan,
+        usage: replay.usage,
+        turn: replay.turn,
+        spent,
+        agents: replay.agents,
+        schedules: replay.schedules,
+        goal: replay.goal,
+    })
+}
+
+/// Commands may write to the temporary folder, also those of another session. So this is in the part of it
+/// that is closed to them.
+fn temporary_folder() -> std::io::Result<TempDir> {
+    #[cfg(unix)]
+    if let Ok(closed) = blinkcode_sandbox::temporary_folder() {
+        return tempfile::tempdir_in(closed);
+    }
+    // Without that part the sandbox starts no command.
+    tempfile::tempdir()
+}

@@ -139,7 +139,7 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     if arguments.agents {
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
-    app.set_models(ThisFolder.models());
+    ThisFolder.models(&mut |models, more_come| app.set_models(models, more_come));
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
         app.input(Input::Key(Key::new(code)));
@@ -190,7 +190,8 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             let _ = writeln!(log, "{line}");
         }
     };
-    let ended = if arguments.plain { run_plain(&inbox, send) } else { run(app, &setup, &inbox, send) };
+    let ended =
+        if arguments.plain { run_plain(&inbox, Vec::new(), send) } else { run(app, &setup, &inbox, send) };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
         Ended::Switched(session) => {
@@ -229,14 +230,15 @@ impl Host for ThisFolder {
         Ok(Trusted { said: format!("{} trusted", which.len()), left: HeldBack::default() })
     }
 
-    fn models(&self) -> Vec<Choice> {
+    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let model =
             |value: &str, detail: &str| Choice { value: value.into(), label: None, detail: detail.into() };
-        vec![
+        let known = vec![
             model("deepseek/deepseek-v4.1-flash", "1M context   $0.25 in, $1.00 out"),
             model("moonshotai/kimi-k3.2-flash", "1M context   $0.30 in, $1.20 out"),
             model("zai/glm-5.4", "1M context   $1.40 in, $4.40 out"),
-        ]
+        ];
+        show(known, false);
     }
 
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {

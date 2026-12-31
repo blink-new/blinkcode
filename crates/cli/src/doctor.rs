@@ -13,6 +13,7 @@ use blinkcode_account::{
 };
 use blinkcode_config::{Config, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
+use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::Masker;
 use blinkcode_update::{How, install_method, this_version};
 use serde_json::json;
@@ -95,18 +96,29 @@ pub fn run(arguments: &Arguments) -> Exit {
     if findings.has_problem() { Exit::Failed } else { Exit::Done }
 }
 
-async fn look() -> Findings {
+/// What can be said without asking anybody outside this computer. For a report.
+pub fn here() -> Vec<String> {
     let mut found = Findings::default();
-    let environment = Environment::of_this_process();
-    program(&mut found);
-    let paths = Paths::from_env();
-    let config = match &paths {
-        Ok(paths) => settings(&mut found, paths.clone()),
+    look_here(&mut found);
+    helpers(&mut found);
+    found.0.into_iter().map(|one| format!("{}: {}", one.part, one.says)).collect()
+}
+
+fn look_here(found: &mut Findings) -> Option<Config> {
+    program(found);
+    match Paths::from_env() {
+        Ok(paths) => settings(found, paths),
         Err(error) => {
             found.add("settings", State::Problem, error.to_string());
             None
         }
-    };
+    }
+}
+
+async fn look() -> Findings {
+    let mut found = Findings::default();
+    let environment = Environment::of_this_process();
+    let config = look_here(&mut found);
     let net = Net::new(Settings::from_env());
     proxy(&mut found, &environment, &net).await;
     match Hosts::from_environment(&environment) {
@@ -165,7 +177,11 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         let state = if problem.severity == Severity::Hint { State::Note } else { State::Problem };
         found.add("settings", state, format!("{}: {}", problem.origin, problem.message));
     }
-    if config.problems().is_empty() {
+    let rules = RuleSet::from_config(&config);
+    for problem in rules.problems() {
+        found.add("settings", State::Problem, format!("{}: {}", problem.origin, problem.message));
+    }
+    if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "every file can be read");
     }
     for source in config.policy().sources() {

@@ -20,7 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
     ReasoningStyle, Temperature,
-    endpoint::safe_address,
+    endpoint::{is_passed_on, safe_address},
     estimate_request,
     failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
     full_name,
@@ -247,7 +247,7 @@ impl Client {
             model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
         }
-        if known.prices.is_none() && self.0.is_ones_own {
+        if known.prices.is_none() && self.0.is_ones_own && !is_passed_on(self.name_there(id)) {
             Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
@@ -377,6 +377,27 @@ impl Client {
         let ok = response.status().is_success();
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_BODY).await;
+        match serde_json::from_slice(&refusal.body) {
+            Ok(value) if ok => Ok(value),
+            _ => Err(place.refused(&refusal)),
+        }
+    }
+
+    /// Sends a question that has one short answer, not a stream.
+    pub(crate) async fn post_json(&self, url: &str, model: &str, body: &Value) -> Result<Value, ModelError> {
+        let url = self.resolve(url, model)?;
+        let key = self.key(false).await?;
+        let place = self.place(&url, model, key.as_ref());
+        let http = self.0.net.client(&url).await.map_err(|error| place.unreachable(error))?;
+        let request = http.post(&url).header("content-type", "application/json").body(body.to_string());
+        let request = self.with_headers(request, key.as_ref(), Format::Chat)?;
+        let response = request.send().await.map_err(|e| place.unreachable(self.0.net.explain(&url, &e)))?;
+        if let Some(error) = self.0.net.redirected(&response) {
+            return Err(place.unreachable(error));
+        }
+        let ok = response.status().is_success();
+        let mut refusal = refusal(&response);
+        refusal.body = read_all(response, LARGEST_REFUSAL).await;
         match serde_json::from_slice(&refusal.body) {
             Ok(value) if ok => Ok(value),
             _ => Err(place.refused(&refusal)),

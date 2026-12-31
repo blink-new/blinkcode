@@ -308,6 +308,36 @@ def test_a_missing_or_other_harbor_is_an_error(monkeypatch):
         harbor_job.harbor()
 
 
+@pytest.mark.parametrize("bad_starts, ends_well", [(2, True), (99, False)])
+def test_docker_gets_time_to_wake_up(tmp_path, monkeypatch, bad_starts, ends_well):
+    program = tmp_path / "harbor"
+    program.write_text(
+        f"#!/bin/sh\necho x >> {tmp_path}/starts\n"
+        f"[ $(wc -l < {tmp_path}/starts) -gt {bad_starts} ] && exit 0\n"
+        f"echo '{harbor_job.NO_DOCKER}. Please start Docker and try again.'\nexit 1\n"
+    )
+    program.chmod(0o755)
+    monkeypatch.setattr(harbor_job, "harbor", lambda: str(program))
+    monkeypatch.setattr(harbor_job, "DOCKER_PAUSES", (0.0, 0.0, 0.0))
+    running = harbor_job.run({"jobs_dir": str(tmp_path / "jobs"), "job_name": "one"}, tmp_path / "home", "t")
+    if ends_well:
+        assert asyncio.run(running) is None
+    else:
+        with pytest.raises(harbor_job.Refused, match=harbor_job.NO_DOCKER):
+            asyncio.run(running)
+    assert len((tmp_path / "starts").read_text().split()) == (3 if ends_well else 4)
+
+
+def test_a_long_message_keeps_its_end_where_the_reason_is(tmp_path):
+    message = "Docker compose command failed. Command: " + "-f file " * 300 + "Stderr: rate exceeded"
+    (tmp_path / "trial").mkdir()
+    trouble = {"exception_type": "RuntimeError", "exception_message": message}
+    written = {"finished_at": "2026-01-01T00:00:00Z", "exception_info": trouble}
+    (tmp_path / "trial" / "result.json").write_text(json.dumps(written))
+    said = harbor_job.read(tmp_path).message
+    assert said.startswith("Docker compose") and said.endswith("rate exceeded") and len(said) < 1100
+
+
 def test_the_job_changes_nothing_of_the_task(tmp_path):
     arm = harbor_job.arms()["claude-code"]
     job = harbor_job.config(

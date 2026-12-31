@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, Part, PermissionMode, Role, Schedule,
@@ -30,7 +30,7 @@ use crate::{
     compaction::ask_beside,
     crew::{Crew, TASK},
     goal::{After, Pursuit},
-    hooks::HookSet,
+    hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
     lock,
     meter::Meter,
@@ -85,6 +85,35 @@ pub struct SessionOptions {
     pub review: Option<ReviewOptions>,
     /// The model for reviews the person asks for. Absent, it is the one of the session.
     pub reviewer: Option<String>,
+}
+
+impl SessionOptions {
+    /// Without limits, hooks and agents of the person, and with nobody there to answer.
+    pub fn new(session_id: String, cwd: PathBuf, model: String) -> Self {
+        Self {
+            conversation: Some(session_id.clone()),
+            session_id,
+            cwd,
+            model,
+            effort: None,
+            permission_mode: PermissionMode::Default,
+            second_look: None,
+            system_prompt: String::new(),
+            opening: None,
+            opening_rest: None,
+            limits: Limits::default(),
+            compaction: Compaction::default(),
+            attended: false,
+            retry: RetryPolicy::default(),
+            masker: Masker::new([]),
+            version: String::new(),
+            resume: None,
+            hooks: Hooks::default(),
+            agents: Agents::default(),
+            review: None,
+            reviewer: None,
+        }
+    }
 }
 
 /// Agents this session may start.
@@ -160,6 +189,7 @@ impl Session {
             plan: Mutex::default(),
             review: options.review,
             crew,
+            switches: Arc::default(),
             opening: opening.clone(),
             facts: options.agents.facts,
             lists,
@@ -235,6 +265,7 @@ impl Session {
             goal,
             goal_rests: true,
             beside: JoinSet::new(),
+            own: JoinSet::new(),
         };
         desk.tell(Ok(changes));
         Self { orders, shared, task: tokio::spawn(desk.run()) }
@@ -287,13 +318,20 @@ impl Drop for Session {
 /// Gives every command the variables that hooks wrote for it.
 struct WithExports {
     inner: Arc<dyn CommandRunner>,
-    exported: Arc<Mutex<Vec<(String, String)>>>,
+    exported: Arc<Mutex<Exports>>,
 }
 
 #[async_trait::async_trait]
 impl CommandRunner for WithExports {
     async fn start(&self, mut request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
-        let mut env = lock(&self.exported).clone();
+        let mut env = {
+            let exported = lock(&self.exported);
+            let mut env = exported.own.clone();
+            if request.confinement != Confinement::None {
+                env.extend_from_slice(&exported.inside);
+            }
+            env
+        };
         env.append(&mut request.env);
         self.inner.start(CommandRequest { env, ..request }).await
     }
@@ -324,6 +362,8 @@ struct Desk {
     goal_rests: bool,
     /// Questions beside the work that are being answered.
     beside: JoinSet<()>,
+    /// Commands the person runs.
+    own: JoinSet<()>,
 }
 
 struct Running {
@@ -357,8 +397,12 @@ impl Desk {
                 done = finished(&mut self.running) => self.rest(done),
                 Some(_) = self.beside.join_next() => {}
                 () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
-                () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
-                    self.start_if_needed();
+                Some(_) = self.own.join_next() => {}
+                () = self.host.woken.notified(), if self.running.is_none() => {
+                    self.take_in_own();
+                    if !self.held {
+                        self.start_if_needed();
+                    }
                 }
             }
         }
@@ -370,7 +414,9 @@ impl Desk {
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
             // Words in place of a yes are no yes.
-            Command::Prompt { parts } if shared.object_to_plan(&parts) => {}
+            // After an interrupt nobody waits for that yes, though the plan may still be there.
+            Command::Prompt { parts }
+                if !lock(&self.host.turn).is_cancelled() && shared.object_to_plan(&parts) => {}
             Command::Prompt { parts } => {
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
@@ -395,6 +441,21 @@ impl Desk {
             Command::Interrupt => self.end_loops(INTERRUPTED),
             Command::RetryNow => shared.try_now(),
             Command::Beside { question } => self.answer_beside(question),
+            Command::RunOwn(command) => {
+                self.own.spawn(Arc::clone(&self.host).run_own(command));
+            }
+            Command::Stop { id } => {
+                let found =
+                    shared.switches.stop(&id) || shared.crew.stop(&id) || self.host.kill_background(&id);
+                if !found {
+                    self.say(&format!("Nothing with the id {id} runs."));
+                }
+            }
+            Command::ToBackground { id } => {
+                if !shared.switches.send_behind(&id) && !shared.crew.send_behind(&id) {
+                    self.say(&format!("Nothing with the id {id} runs that anybody waits for."));
+                }
+            }
             Command::Usage => {
                 let report = lock(&shared.usage).clone();
                 self.host.emit(EventBody::Usage { report });
@@ -513,6 +574,16 @@ impl Desk {
         }
     }
 
+    /// Commands the person ran while nobody works belong to the conversation at once, so they are
+    /// also there after a resume. Before the first prompt there is none yet, and they go with it.
+    fn take_in_own(&mut self) {
+        if let Some(agent) = self.resting.as_mut().filter(|agent| !agent.history.is_empty()) {
+            for text in self.host.take_own() {
+                agent.add(Message::user(text));
+            }
+        }
+    }
+
     fn start_if_needed(&mut self) {
         if self.host.has_work() {
             self.start();
@@ -528,9 +599,9 @@ impl Desk {
         let only_compact = {
             let inbox = lock(&self.host.inbox);
             inbox.iter().any(|input| matches!(input, Input::Compact(_)))
-                && inbox
-                    .iter()
-                    .all(|input| matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Look))
+                && inbox.iter().all(|input| {
+                    matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Own(_) | Input::Look)
+                })
         };
         let task = tokio::spawn(async move {
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
@@ -551,6 +622,7 @@ impl Desk {
         let next = self.after_goal_round(outcome, &agent.history.last_answer());
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
+        self.take_in_own();
         if let Some(words) = next {
             self.start_round(words);
             return;
@@ -729,6 +801,9 @@ impl Desk {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
+        self.host.shared.switches.stop_all();
+        let own = async { while self.own.join_next().await.is_some() {} };
+        tokio::time::timeout(SHUTDOWN, own).await.ok();
         self.host.shared.crew.end(SHUTDOWN).await;
         self.host.end_hooks("other").await;
         if let Some(servers) = &self.host.shared.parts.servers {

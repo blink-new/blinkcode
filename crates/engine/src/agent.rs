@@ -657,6 +657,7 @@ impl Agent {
                 }
                 Input::Compact(wishes) => compact.push(wishes),
                 Input::Look => {}
+                Input::Own(text) => parts.push(Part::Text { text }),
                 Input::Note(note) | Input::Aside(note) => {
                     parts.push(Part::Text { text: from_program(&note) });
                 }
@@ -668,7 +669,7 @@ impl Agent {
         compact
     }
 
-    fn add(&mut self, message: Message) {
+    pub fn add(&mut self, message: Message) {
         let number = self.host.record(EventBody::MessageAdded { message: message.clone() });
         self.history.push(message, Some(number));
     }
@@ -742,6 +743,8 @@ impl Agent {
                     self.ask_for_quiet(&error);
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
                         Next::Wait(delay) => {
+                            // Listening before the event: whoever reads it may answer at once.
+                            let asked = shared.retry_now.notified();
                             self.host.emit(EventBody::Retrying {
                                 attempt: failures.count.max(1),
                                 max_attempts: failures.most(&shared.retry),
@@ -749,7 +752,7 @@ impl Agent {
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
                                 status: error.status(),
                             });
-                            if !wait(delay, &shared.retry_now, cancel).await {
+                            if !wait(delay, asked, cancel).await {
                                 return Err(Stop::Interrupted);
                             }
                         }
@@ -787,7 +790,11 @@ impl Agent {
             return Ok(());
         };
         let spread = shared.retry.first_wait.mul_f64(random() * 3.0);
-        if wait(left + spread, &shared.retry_now, cancel).await { Ok(()) } else { Err(Stop::Interrupted) }
+        if wait(left + spread, shared.retry_now.notified(), cancel).await {
+            Ok(())
+        } else {
+            Err(Stop::Interrupted)
+        }
     }
 
     pub fn info(&self) -> ModelInfo {
@@ -957,6 +964,8 @@ impl Agent {
             });
         }
         let delay = if thought { Duration::ZERO } else { self.host.shared.retry.after_nothing(tries.empty) };
+        let shared = Arc::clone(&self.host.shared);
+        let asked = shared.retry_now.notified();
         self.host.emit(EventBody::Retrying {
             attempt: tries.empty,
             max_attempts: most,
@@ -971,8 +980,7 @@ impl Agent {
         } else if tries.empty == EMPTY_AGAIN {
             self.notes.push("Your last answer was empty. Go on with the task, or say what you found.".into());
         }
-        let shared = Arc::clone(&self.host.shared);
-        if !wait(delay, &shared.retry_now, cancel).await {
+        if !wait(delay, asked, cancel).await {
             return Step::Stop(Stop::Interrupted);
         }
         Step::Again

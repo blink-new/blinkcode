@@ -1,0 +1,31 @@
+[package]
+name = "blinkcode-judge"
+description = "Answers permission questions in place of the person in `auto` mode: the case, the questions, the second look, and the proof."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+blinkcode-api.workspace = true
+blinkcode-config.workspace = true
+blinkcode-models.workspace = true
+blinkcode-protocol.workspace = true
+futures-util = { version = "0.3", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+anyhow.workspace = true
+blinkcode-net.workspace = true
+blinkcode-permissions.workspace = true
+blinkcode-testkit.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+
+[lints]
+workspace = true

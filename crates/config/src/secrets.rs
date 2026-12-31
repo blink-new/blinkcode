@@ -74,6 +74,11 @@ pub fn hide_secrets(text: &str) -> String {
     out
 }
 
+/// Where keys and passwords seem to stand, in order and apart from each other.
+pub fn find_secrets(text: &str) -> Vec<Range<usize>> {
+    find(text)
+}
+
 fn is_part(letter: char) -> bool {
     letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-' | '.' | '/' | '+' | '=' | '~')
 }

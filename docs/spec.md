@@ -45,7 +45,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 - Characters nobody can see are written out, so you can read everything the model gets.
 - A change during a session is added at the end of the conversation, so the cache stays.
 
-**Notes** the agent keeps are Markdown files under `memory/`, never in the repository: one folder for you, one for each project. Worktrees share the notes of their main folder; clones have their own. `MEMORY.md` lists them, newest first, and the model gets the first 200 lines. Nothing that looks like a key is saved.
+**Notes** the agent keeps are Markdown files under `memory/`, never in the repository: one folder for you, one for each project. Worktrees share the notes of their main folder; clones have their own. `MEMORY.md` lists them, newest first, and the model gets the first 200 lines. Nothing that looks like a key is saved. The agent reads, saves and forgets notes by name with its tool `Notes`. Reading one needs no question; saving does, because a note steers every later session and its words may come from a web page.
 
 **Skills, commands, agents and output styles** are found in the folders `skills`, `commands`, `agents` and `output-styles` of the company, of `~/.config/blinkcode`, `~/.agents` and `~/.claude`, of `.blinkcode`, `.agents` and `.claude` in the project, and of plugins.
 - One rule for two with the same name: company, then project (the nearest folder first), then yours; in one folder `.blinkcode` before `.agents` before `.claude`, and a skill before a command. The list shows which one counts and which it hides. What a plugin brings is called `plugin:name`, and a command of the program can't be replaced.
@@ -73,11 +73,12 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
 | `net` | The one HTTP client: proxy, certificates, redirects, and what to say when the network fails | nothing |
-| `models` | Chat Completions, Responses and Messages clients; model list; [a profile for each model](models.md) | `api`, `net` |
+| `models` | Chat Completions, Responses and Messages clients; decision models; model list; [a profile for each model](models.md) | `api`, `net` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `update` | New versions: telling about one, installing it when asked, going back | `net` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
 | `permissions` | Rules, reading shell lines, the table of commands, the decision | `protocol`, `config` |
+| `judge` | In `auto`: the case, the questions to a decision model, the second look, and the cases it is measured with | `api`, `models`, `config` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
@@ -110,7 +111,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Plan mode** denies every change, also for agents. The agent shows its plan with `ExitPlanMode`. Yes carries it out in the mode the person picks, and the plan outlives a summary of the conversation. No goes back with the person's words. Without a person nobody can say yes, so a run with `-p` ends with the plan.
 
-**Retries** belong to the engine: at least 10 and for at least two minutes, ten without a person, with growing waits and jitter, never shorter than `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
+**Retries** belong to the engine: at least 10 and for at least two minutes, ten without a person, with growing waits and jitter, never shorter than `Retry-After` (a provider that says 0 is asked again at once three times, then the waits grow), shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
 **Answers that aren't one.** An empty answer is asked for four times more, with growing waits, and twice when the model only thought. An answer cut by the output limit is continued up to five times, and a call it cut is never repaired or run. A call written as text is never run; the model is told, twice at most. Announced work or an open to-do list is pushed once, and never after a question. Ten answers in a row without a readable call end the turn.
 
@@ -129,6 +130,10 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 **Commits** follow the project: the model sees the state of the repository and its last five subject lines, and which line to put at the end of a commit message and a pull request (`attribution`; empty text means none).
 
 **A question on the side** (`/btw`) is answered from the conversation as it is, while the work goes on. No tool runs for it, and neither the question nor the answer becomes a part of the conversation. The agent kind `fork` begins with a copy of the whole conversation, byte for byte, so the provider's cache counts.
+
+**Commands of the person** (`!` at the screen) run as in their own terminal: outside the sandbox, without a question, without hooks and rules, and without our keys. They work beside a turn and never start one. The next request has the command and what it printed. Only an interface with a person at it can send one: the type for it can't be read from a line that another program wrote.
+
+**One thing alone** can be stopped, or left to go on in the background: a command of the person, a call that runs, or an agent. The turn goes on, and what was left behind reports when it is done.
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
@@ -169,11 +174,12 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 `Access` in, one of allow, ask or deny out. Order: company deny, any deny, company ask, any ask, allow rules, the mode's default. Rules look like `Bash(git status:*)`, `Read(./secrets/**)`, `Edit(src/**)`, `WebFetch(domain:example.com)`, `mcp__server__tool`.
 
-- **A shell command is read, not matched as text.** Every part of a chain, pipe, substitution, loop or function is judged with the words the program really gets, and so is what `env`, `xargs`, `find -exec`, `sh -c` and the like start. Our reader accepts what Bash, Zsh and `sh` read in the same way and asks about the rest.
+- **A shell command is read, not matched as text.** Every part of a chain, pipe, substitution, loop or function is judged with the words the program really gets, and so is what `env`, `xargs`, `find -exec`, `sh -c` and the like start. Our reader accepts what Bash, Zsh and `sh` read in the same way and asks about the rest. A function counts when it is defined once and in the outer list; with two meanings, or one only in a branch, a loop or a pipe, the line is a question. So is one that sets a variable the shell calculates, such as `OPTIND`, to anything but a number. A variable has a known value only when all of these shells agree on it; after a trap, a `return` or an option that one of them doesn't know, it can be anything. A permission never covers a command that has the name of a function of the same line among its words.
 - **What each command does stands in [a table](../crates/permissions/src/commands.txt)**: which options only read, which write or start something, which arguments are files. An option that isn't there makes the command one that can do anything.
 - **Files in a command are judged like those of the file tools**: arguments, options, `>` and `tee`. Symlinks, `..`, `~`, patterns, capital letters and Unicode are resolved first.
 - **Reading** is free in the project, in the temporary folder, and where nothing personal is: the system, toolchains, and the sources that package managers keep. Anything else of a person is a question, for every tool alike. Keys and logins are refused unless a rule names the file, and in the project files such as `.env` are a question.
 - **Always a question, whatever a rule says:** changing `.git`, `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, shell start-up files and others that decide what runs; and deleting a disk, a home folder or a project, in `bypass` too.
+- **A project can name programs for commands that only read**, and it can come from anybody: `core.fsmonitor` or `diff.external` in `.git/config`, a `rustc-wrapper` in `.cargo/config.toml`, a `path:` in `.tool-versions`. We read these files first. When one names a program, `git status` or `cargo tree` can do anything, and the question names the line. Settings of yours in the home folder don't count, and neither does a rule you gave for all projects.
 - **What destroys a lot asks**, unless a rule names just that: `Bash(git push --force:*)` does, `Bash(git:*)` doesn't.
 - **A rule for a command** covers its words. It doesn't cover another program that an option starts, a variable such as `PATH` before it, where its output goes, or a word nobody can know before it runs.
 - **"Don't ask again"** offers one rule, and only when that rule would have allowed exactly this call. Never for an interpreter or a program that starts others.
@@ -190,18 +196,25 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `plan` | refused | runs, and can write only in a temporary folder of its own | refused | refused |
 | `auto` | runs in the project | runs | asks | asks |
 | `dont-ask` | refused | runs | refused | refused |
-| `bypass` | runs | runs, still in the sandbox | runs | runs |
+| `bypass` | runs, where the sandbox lets it | runs, still in the sandbox | runs | runs, unless another part of the line would go with it |
 
 Commands that only read run in every mode. **Nothing leaves the sandbox without your yes.** Only a rule that names a command which can't work inside answers for you, such as `Bash(docker ps:*)`, or `bypass`.
 
+**`bypass` takes away the questions, not the sandbox.** Nobody said yes to a place there, so none is opened: `rm -rf ~/Documents` fails, and keys and logins stay shut for `Read` as they do for `cat`. The model can then ask to run it outside with a reason, which `bypass` answers with yes. Without a sandbox, as in a container, nothing holds it.
+
+**Files that your rules refuse are hidden from every program**, wherever they are in the project. We look through 20,000 files for them, without `node_modules` and `.git`, and say so once when there are more.
+
 **What the sandbox holds isn't everything.** A program we don't know, such as `./build.sh`, runs in the sandbox without a question. It can change any file in the project except the protected ones, and read files outside the project that aren't keys or logins. Undo brings the project back.
 
+**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project, `/tmp` and a temporary folder of its own, no network, and keys and logins can't be read. [What it covers and what it doesn't](sandbox.md). Where it can't be enforced the program says so and asks for each command that isn't known to only read. A command that fails because of the sandbox can ask to run outside it, with a reason.
 **The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): commands write in the project, in added folders and in temporary folders, have no network, and can't read keys, logins or our own data. [What it covers and what it doesn't](sandbox.md). A confined command needs no question. One that needs more gives a reason and is asked about, and so is every command that isn't known to only read, where nothing can be confined or the person has switched the sandbox off.
 
 - **Every mode keeps the walls.** `bypass` takes the questions away: a command that gives a reason to leave the sandbox runs outside without one, and any other slip, such as `rm -rf ~`, still does no harm. In `plan` a command writes only to its temporary folder.
+- **Variables:** a command gets the person's variables without those that look like keys. `env` in the settings adds some, for commands and hooks, and `"DATABASE_URL": "${DATABASE_URL}"` lets one through on purpose. Only the person's and the company's settings can take a value from the environment that way, never a file of the project. **What a file of the project sets counts only in the sandbox,** and so does what a hook of the project or of a plugin exports. No hook gets it and no command outside, whose result names what it didn't get. A value can lead to a script or a whole folder of programs, such as `PATH` or `PYTHONPATH`, and the agent can change both after the person has looked at them.
+- **A run says what holds its commands.** The first line of `stream-json` has `commands`: `sandbox`, `outside` when they run without walls, after a yes or in `bypass`, or `none` when no command runs. For the last two `commands_because` says why. The status line of the screen shows "no sandbox" where there is none, in every mode, and nothing otherwise.
 - **`sandbox.allowUnconfined: false` holds in every mode.** Then nothing runs outside, whatever the reason. A company can force it.
 - **One function decides it:** `Walls::confinement` in `crates/cli/src/session/walls.rs` makes every `Confinement` from the mode, the folders and the settings. Nothing else does. A sandbox that can't be built ends the call, and nothing is tried without it.
-- **The next command can read what a result points to.** The whole output of a command goes to a folder of its own in the session's data. That folder is open to commands, and what lies beside it stays hidden. Since commands can write there, we only make new files in it and follow no link.
+- **The next command can read what a result points to.** The whole output of a command goes to a folder of its own in the session's data. That folder is open to commands, and what lies beside it stays hidden. Since commands can write there, we only make new files in it and follow no link. One output grows to 2 GB at most, and all of them together to 5 GB. What is over that goes from the session that takes the most, its oldest first, so no session costs another one its outputs. A tenth of the disk, and at most 5 GB, always stays free: then the rest isn't saved, and the result says so.
 
 **The mode a session starts in** is `acceptEdits` when three things are true: nothing in the folder waits for a yes, commands are confined here, and undo is on. Then an edit can't run anything outside the sandbox and can be taken back, and a question at each one would only teach people to say yes. Otherwise it is `default`, and always in the home folder, in one above it and at the root of the disk. The command line, the settings and the company's limits come first. Whether commands can be confined is tried out at every start. When it worked the last time, with the same version, kernel and `bwrap`, the session doesn't wait: if the trial then fails, it goes back to `default` and says so. A failure is never remembered. The screen shows no mode until it is known.
 

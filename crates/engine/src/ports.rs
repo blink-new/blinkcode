@@ -16,7 +16,7 @@ use blinkcode_protocol::{
 };
 use serde_json::Value;
 
-use crate::{Hook, Resume};
+use crate::{Hook, PersonShell, Resume};
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
@@ -28,11 +28,39 @@ pub struct Parts {
     /// Only named at the start, and brought in when the model wants one.
     pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
+    /// For commands the person runs themselves. `None` when they can't.
+    pub person: Option<PersonShell>,
     pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
     pub servers: Option<Arc<dyn Servers>>,
     pub log: Arc<dyn SessionLog>,
+}
+
+impl Parts {
+    /// Without tools, servers, skills and files of instructions. Those are added to the fields.
+    pub fn new(
+        model: Arc<dyn ModelClient>,
+        catalog: Arc<dyn ModelCatalog>,
+        commands: Arc<dyn CommandRunner>,
+        files: Arc<dyn Files>,
+        permissions: Arc<dyn Permissions>,
+        log: Arc<dyn SessionLog>,
+    ) -> Self {
+        Self {
+            model,
+            catalog,
+            tools: Vec::new(),
+            later_tools: Vec::new(),
+            commands,
+            person: None,
+            files,
+            permissions,
+            surroundings: Arc::new(Nothing),
+            servers: None,
+            log,
+        }
+    }
 }
 
 /// What is known about each model.
