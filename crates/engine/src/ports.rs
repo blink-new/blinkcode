@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
+use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Price, Tool};
 use blinkcode_protocol::{
     Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
     ToolSpec,
@@ -149,14 +149,6 @@ impl Default for ModelInfo {
             remind_to_check: false,
         }
     }
-}
-
-/// Dollars for a million tokens.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Price {
-    pub input: f64,
-    pub cached_input: f64,
-    pub output: f64,
 }
 
 /// The person's files, and what agents and their commands do to them. Every call may take as

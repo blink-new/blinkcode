@@ -18,7 +18,7 @@ use crate::{
     answer::Draft,
     host::AgentHost,
     lock,
-    meter::{SetAside, share_of_reading},
+    meter::{SetAside, Wallet, share_of_reading},
 };
 
 /// How long to wait for the price once an answer has ended.
@@ -71,22 +71,30 @@ enum End {
 impl Call<'_> {
     pub async fn make(
         self,
-        mut request: ModelRequest,
+        request: ModelRequest,
         reservation: SetAside,
         cancel: &CancellationToken,
     ) -> Heard {
         let shared = &self.host.shared;
         let mut draft = Draft::new(shared.masker.clone());
         let model = request.model.clone();
-        // A goal or an agent can have got its limit since the last call.
-        request.needs_price = self.host.purses.need_a_price() || reservation.is_limited();
+        let wallet = Wallet::new(self.host, reservation);
         let mut stream = tokio::select! {
             biased;
             () = cancel.cancelled() => return Heard::Interrupted(draft),
-            opened = shared.parts.model.stream(request) => match opened {
+            opened = shared.parts.model.stream_within(request, &wallet) => match opened {
                 Ok(stream) => stream,
                 Err(error) => return Heard::Failed { error, draft: None, lasted: None, lost_usd: 0.0 },
             },
+        };
+        let Some(reservation) = wallet.into_aside() else {
+            let message = "Nothing is set aside for this answer, so it was not read.".into();
+            return Heard::Failed {
+                error: ModelError::Limit { message },
+                draft: None,
+                lasted: None,
+                lost_usd: 0.0,
+            };
         };
         let began = Instant::now();
         let mut bill = Bill::default();

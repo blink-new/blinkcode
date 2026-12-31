@@ -12,6 +12,39 @@ pub type ModelStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ModelError>>
 #[async_trait::async_trait]
 pub trait ModelClient: Send + Sync {
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError>;
+
+    /// The same with the money that was set aside for it, for a client that can let another model answer. That one
+    /// has a price of its own.
+    async fn stream_within(
+        &self,
+        request: ModelRequest,
+        _purse: &dyn Purse,
+    ) -> Result<ModelStream, ModelError> {
+        self.stream(request).await
+    }
+}
+
+/// Dollars for a million tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Price {
+    pub input: f64,
+    pub cached_input: f64,
+    pub output: f64,
+}
+
+/// The money for one call.
+#[async_trait::async_trait]
+pub trait Purse: Send + Sync {
+    /// Somebody has set a limit in dollars. Without one no price matters.
+    fn is_limited(&self) -> bool;
+
+    /// About how many tokens the call sends. The price can depend on it.
+    fn input(&self) -> u64;
+
+    /// Gives back what was set aside, and sets it aside anew for a model with this price. Returns the longest
+    /// answer that this pays for, when that is less than the call would like, or why nothing is set aside now.
+    /// Then nobody may be asked.
+    async fn change_price(&self, price: Option<Price>) -> Result<Option<u32>, String>;
 }
 
 /// Why a call failed, sorted by what should happen next. `message` is written for a person.
@@ -50,6 +83,9 @@ pub enum ModelError {
     /// A server on this computer that isn't running. Somebody has to start it, so waiting is no use.
     #[error("{message}")]
     NotRunning { message: String },
+    /// A limit somebody has set doesn't pay for the call. Nothing was sent.
+    #[error("{message}")]
+    Limit { message: String },
 }
 
 impl ModelError {
@@ -63,7 +99,8 @@ impl ModelError {
         | Self::BadRequest { message }
         | Self::Unavailable { message, .. }
         | Self::Offline { message }
-        | Self::NotRunning { message }) = &mut self;
+        | Self::NotRunning { message }
+        | Self::Limit { message }) = &mut self;
         let end = if message.ends_with(['.', '!', '?']) { "" } else { "." };
         message.push_str(&format!("{end} {more}"));
         self

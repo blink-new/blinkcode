@@ -1,14 +1,15 @@
 //! One purse for a whole session, all its agents and all their helper calls.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
+use blinkcode_api::{Price, Purse};
 use blinkcode_protocol::{Cost, Usage};
 use tokio::sync::Notify;
 
-use crate::{FromTill, Price, Room, Till, lock};
+use crate::{FromTill, Room, Till, host::AgentHost, lock};
 
 /// An answer with less room than this is not worth its money: a model that thinks would hardly begin.
 const LEAST_ANSWER: u64 = 2_000;
@@ -141,6 +142,8 @@ pub(crate) struct Purses {
 
 /// Money set aside for one call in every purse it is paid from.
 pub(crate) struct SetAside {
+    /// What it was set aside for.
+    wish: Wish,
     /// The longest answer the limits pay for, when that is less than the call would like.
     pub most_output: Option<u32>,
     parts: Vec<Reservation>,
@@ -178,7 +181,7 @@ impl Purses {
     /// Like [`Meter::reserve`], in all of them. All agents ask in the same order, from their
     /// own to the session's, so no two ever wait for each other.
     pub async fn reserve(&self, mut wish: Wish, tell: Tell<'_>) -> Result<SetAside, String> {
-        let wished = wish.output;
+        let (wished, all) = (wish.output, wish);
         let mut meters = self.list.clone();
         meters.splice(meters.len() - 1..meters.len() - 1, lock(&self.round).clone());
         let mut aside = Vec::with_capacity(meters.len());
@@ -196,7 +199,7 @@ impl Purses {
             aside.iter_mut().for_each(|part| part.hold_only(&wish));
         }
         let most_output = (wish.output < wished).then(|| u32::try_from(wish.output).unwrap_or(u32::MAX));
-        Ok(SetAside { most_output, parts: aside, from_till })
+        Ok(SetAside { wish: all, most_output, parts: aside, from_till })
     }
 
     async fn ask_till(&self, wish: Wish, tell: Tell<'_>) -> Result<Option<Box<dyn FromTill>>, String> {
@@ -227,6 +230,47 @@ impl Purses {
                 Room::No(why) => return Err(why),
             }
         }
+    }
+}
+
+/// The money for a call that is about to go out. Another model than the one that was asked may answer it.
+pub(crate) struct Wallet<'a> {
+    host: &'a AgentHost,
+    wish: Wish,
+    is_limited: bool,
+    aside: Mutex<Option<SetAside>>,
+}
+
+impl<'a> Wallet<'a> {
+    pub fn new(host: &'a AgentHost, aside: SetAside) -> Self {
+        let is_limited = host.purses.need_a_price() || aside.is_limited();
+        Self { host, wish: aside.wish, is_limited, aside: Mutex::new(Some(aside)) }
+    }
+
+    /// What is set aside for whoever answers. Nothing after a refusal, and then nobody does.
+    pub fn into_aside(self) -> Option<SetAside> {
+        self.aside.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl Purse for Wallet<'_> {
+    fn is_limited(&self) -> bool {
+        self.is_limited
+    }
+
+    fn input(&self) -> u64 {
+        self.wish.input
+    }
+
+    async fn change_price(&self, price: Option<Price>) -> Result<Option<u32>, String> {
+        // First, or the call would stand in its own way.
+        drop(lock(&self.aside).take());
+        // What one provider has in its cache no other one has.
+        let aside = self.host.set_aside(Wish { price, cached: 0, ..self.wish }).await?;
+        let most = aside.most_output;
+        *lock(&self.aside) = Some(aside);
+        Ok(most)
     }
 }
 
