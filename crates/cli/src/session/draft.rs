@@ -1,10 +1,7 @@
 //! A session while it is put together. It starts as one that has nothing and may do nothing, and
 //! every part of the program adds its own from a file of its own.
 
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{path::Path, sync::Arc};
 
 use blinkcode_engine::{
     Compaction, Limits, Parts, PermissionCheck, Permissions, RetryPolicy, ReviewOptions, ReviewWhen,
@@ -84,7 +81,7 @@ impl Draft {
                 has_own_share: settings.compaction.at_percent.is_some(),
                 config: Arc::new(ground.config.clone()),
                 provider: provider.name.clone(),
-                learned: Mutex::default(),
+                learned: std::sync::Mutex::default(),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {
