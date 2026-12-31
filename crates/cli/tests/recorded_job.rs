@@ -17,16 +17,12 @@ const DEEPSEEK: &str = "deepseek/deepseek-v4.1-flash-1214";
 const THEN: &str = "/home/tester/orders";
 const PRICES: &str = include_str!("recorded/wrong-discount/prices.py");
 const TESTS: &str = include_str!("recorded/wrong-discount/test_prices.py");
-const ANSWERS: [&str; 9] = [
+const ANSWERS: [&str; 5] = [
     include_str!("recorded/wrong-discount/1.sse"),
     include_str!("recorded/wrong-discount/2.sse"),
     include_str!("recorded/wrong-discount/3.sse"),
     include_str!("recorded/wrong-discount/4.sse"),
     include_str!("recorded/wrong-discount/5.sse"),
-    include_str!("recorded/wrong-discount/6.sse"),
-    include_str!("recorded/wrong-discount/7.sse"),
-    include_str!("recorded/wrong-discount/8.sse"),
-    include_str!("recorded/wrong-discount/9.sse"),
 ];
 
 fn git(stage: &Stage, args: &[&str]) {
@@ -59,10 +55,12 @@ async fn stage() -> Stage {
 }
 
 #[tokio::test]
-async fn the_wrong_discount_is_repaired_proved_and_reviewed() {
+async fn the_wrong_discount_is_repaired_and_proved() {
     let stage = stage().await;
     let task = "test_prices.py fails. Please find out why and fix it.";
-    let args = ["-p", task, "--model", DEEPSEEK, "--permission-mode", "acceptEdits"];
+    // Only what the agent itself did is recorded. A review has tests of its own.
+    let settings = r#"{"review": {"auto": false}}"#;
+    let args = ["-p", task, "--model", DEEPSEEK, "--permission-mode", "acceptEdits", "--settings", settings];
     let ended = stage.run(&[&args[..], &["--output-format", "stream-json"]].concat()).await;
     let result = ended.result();
     let notices: Vec<_> = ended.lines().into_iter().filter(|line| line["type"] == "notice").collect();
@@ -79,13 +77,13 @@ async fn the_wrong_discount_is_repaired_proved_and_reviewed() {
     // The command really ran: its exit code and its words are those of now, not of the recording.
     let check = &receipt["checks"][0];
     assert_eq!((&check["exit_code"], &check["summary"]), (&json!(0), &json!("3 passed")), "{receipt}");
-    assert_eq!((&receipt["unproved"], &receipt["review"]["passed"]), (&json!([]), &json!(true)));
+    assert_eq!(receipt["unproved"], json!([]));
     assert_eq!((&receipt["files"]["changed"], &receipt["files"]["lines_added"]), (&json!(1), &json!(1)));
-    // Nine calls at 0.1 plan credits, by the gateway's own word and not by the price list.
+    // Five calls at 0.1 plan credits, by the gateway's own word and not by the price list.
     let dollars = receipt["cost"]["usd"].as_f64().unwrap();
-    assert!((dollars - 0.225).abs() < 1e-9 && receipt["cost"]["reported"] == true, "{receipt}");
+    assert!((dollars - 0.125).abs() < 1e-9 && receipt["cost"]["reported"] == true, "{receipt}");
     let usage = &receipt["usage"];
-    assert_eq!((&usage["input"], &usage["cache_read"]), (&json!(23_225), &json!(16_896)), "{receipt}");
+    assert_eq!((&usage["input"], &usage["cache_read"]), (&json!(14_812), &json!(11_264)), "{receipt}");
 
     let asked = stage.asked();
     let last = |request: &Value| request["messages"].as_array().unwrap().last().unwrap().to_string();
@@ -93,8 +91,4 @@ async fn the_wrong_discount_is_repaired_proved_and_reviewed() {
     assert!(last(&asked[4]).contains("3 passed"), "and that the tests pass now");
     // DeepSeek refuses a request that leaves out what it thought before a call.
     assert!(asked[1]["messages"].to_string().contains("Let me look at the project."));
-    // The reviewer gets the task and the change, and nothing of the way there.
-    let review = asked[5]["messages"].to_string();
-    assert!(review.contains(task) && review.contains("+    return total * (100 - percent) / 100"));
-    assert!(!review.contains("Let me look at the project."));
 }
