@@ -173,10 +173,13 @@ impl Sandbox {
 }
 
 /// The hosts of `sandbox.network.allowedDomains`. Only the person and the company open one for every command: a
-/// project that somebody trusts may still change with the next `git pull`.
+/// project that somebody trusts may still change with the next `git pull`, and a plugin with its next version.
 pub fn open_hosts(config: &Config) -> Vec<String> {
     let path = ["sandbox", "network", "allowedDomains"];
-    let own = config.explain_at(&path).into_iter().filter(|found| !found.origin.level.is_project());
+    let is_own = |level: Level| {
+        matches!(level, Level::User | Level::Environment | Level::CommandLine | Level::Company)
+    };
+    let own = config.explain_at(&path).into_iter().filter(|found| is_own(found.origin.level));
     let own: Vec<String> = own
         .flat_map(|found| found.value.as_array().cloned().unwrap_or_default())
         .filter_map(|name| name.as_str().map(str::to_owned))
