@@ -39,6 +39,10 @@ pub trait Crew: Send + Sync + 'static {
     /// Says something to the person that is not a step.
     fn say(&self, text: String);
 
+    /// Says why an order of the person can't be followed. Whoever gave it, such as a script, has to
+    /// tell this from everything else that is said meanwhile.
+    fn refuse(&self, why: String);
+
     /// The full name of a model, or why it can't be used.
     fn model(&self, name: &str) -> Result<String, String>;
 

@@ -275,6 +275,10 @@ impl Crew for Fake {
         self.0.changed.notify_waiters();
     }
 
+    fn refuse(&self, why: String) {
+        self.say(why);
+    }
+
     fn model(&self, name: &str) -> Result<String, String> {
         if name == "unknown" { Err("There is no model unknown.".into()) } else { Ok(name.to_owned()) }
     }
