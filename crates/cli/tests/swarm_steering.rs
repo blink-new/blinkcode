@@ -6,8 +6,6 @@
 
 mod support;
 
-use std::time::Duration;
-
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
@@ -58,9 +56,9 @@ impl Program {
                 }
             }
         };
-        match tokio::time::timeout(Duration::from_secs(20), read).await {
+        match tokio::time::timeout(HANGS, read).await {
             Ok(event) => event,
-            Err(_) => panic!("no {what} in 20 s: {:#?}", steps(&self.seen)),
+            Err(_) => panic!("no {what} in {HANGS:?}: {:#?}", steps(&self.seen)),
         }
     }
 
