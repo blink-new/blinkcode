@@ -320,7 +320,16 @@ fn show(
         runtime.block_on(background.over());
     }
     runtime.shutdown_background();
-    let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
+    let Over { exit, again, cut_off } = over.ok().and_then(Result::ok).unwrap_or_default();
+    match cut_off {
+        0 => {}
+        1 => out::note(
+            "One agent was still at work and has been stopped. What it did stays, and it can go on later.",
+        ),
+        many => out::note(&format!(
+            "{many} agents were still at work and have been stopped. What they did stays, and they can go on later."
+        )),
+    }
     if let Some(id) = again.as_ref().filter(|_| matches!(ended, Ok(Ended::Left | Ended::Signal(_)))) {
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
@@ -345,11 +354,13 @@ struct Over {
     exit: Exit,
     /// The session to come back to, when anything was said in it.
     again: Option<String>,
+    /// Agents that were at work and end with the session.
+    cut_off: usize,
 }
 
 impl Default for Over {
     fn default() -> Self {
-        Self { exit: Exit::Done, again: None }
+        Self { exit: Exit::Done, again: None, cut_off: 0 }
     }
 }
 
@@ -390,7 +401,7 @@ async fn relay(
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
             // The person reads it, and leaves when they want to.
             while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return Over { exit, again: None };
+            return Over { exit, again: None, cut_off: 0 };
         }
     };
     background.is_now(&now.started);
@@ -401,7 +412,7 @@ async fn relay(
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
-    let mut is_leaving = false;
+    let (mut is_leaving, mut cut_off) = (false, 0);
     // While a new provider is made ready, events go on and later commands wait: the next prompt is
     // for the new model.
     let mut switching: Option<JoinHandle<Result<Command, String>>> = None;
@@ -430,6 +441,7 @@ async fn relay(
             }
             event = now.started.session.next_event() => match event {
                 Some(event) => {
+                    cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
                     for mut event in now.started.effort.of(event).into_iter().flatten() {
                         if let EventBody::Notice { text } = &mut event.body {
                             let Some(shown) = plan_credits::once(text, "/usage") else { continue };
@@ -489,7 +501,7 @@ async fn relay(
     inbox.close();
     // The program would end before this does, and leave a session nobody asked for.
     takeover.withdraw().await;
-    Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used) }
+    Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used), cut_off }
 }
 
 /// The session on the screen.

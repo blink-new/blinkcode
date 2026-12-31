@@ -115,6 +115,13 @@ impl SessionLog for Log {
         event
     }
 
+    fn conversation_of(&self, agent_id: &str) -> Option<Vec<blinkcode_protocol::Message>> {
+        let replay = self.0.reader().and_then(|reader| reader.replay(Some(agent_id))).ok()?;
+        let summary = replay.summary.map(blinkcode_protocol::Message::user);
+        let messages: Vec<_> = summary.into_iter().chain(replay.messages).collect();
+        (!messages.is_empty()).then_some(messages)
+    }
+
     fn keep(&self, text: &str) -> Option<PathBuf> {
         // Without a file the conversation says so.
         self.0.keep_text(text).ok()

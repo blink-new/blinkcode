@@ -440,6 +440,12 @@ pub trait SessionLog: Send + Sync {
     /// Gives the event its number and its time, and saves it.
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event;
 
+    /// What an agent of this session had read and said, also in an earlier program. `None` when
+    /// nothing was kept.
+    fn conversation_of(&self, _agent_id: &str) -> Option<Vec<blinkcode_protocol::Message>> {
+        None
+    }
+
     /// Keeps a text that is too long for the conversation, in a file the model can read. `None`
     /// when it can't be kept.
     fn keep(&self, _text: &str) -> Option<PathBuf> {

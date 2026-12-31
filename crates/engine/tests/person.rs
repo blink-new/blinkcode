@@ -431,7 +431,7 @@ async fn an_error_that_can_not_get_better_is_not_repeated() {
     let errors = [
         ModelError::SignIn { message: "sign in".into() },
         ModelError::Payment { message: "no money".into(), url: None },
-        ModelError::Refused { message: "no".into() },
+        ModelError::Refused { message: "no".into(), about_content: false },
         ModelError::BadRequest { message: "bad".into() },
     ];
     for error in errors {

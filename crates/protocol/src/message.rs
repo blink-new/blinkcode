@@ -173,6 +173,18 @@ impl Message {
         }
     }
 
+    /// Takes out its results, because a provider refuses to read them. Whoever replays a session
+    /// does the same.
+    pub fn withhold(&mut self) {
+        const WITHHELD: &str = "[The provider refused to pass this result on to you, so it was left out. Don't fetch \
+                                the same again. If the task needs it, say so to the person.]";
+        for part in &mut self.parts {
+            if let Part::ToolResult(result) = part {
+                result.content = vec![ToolContent::Text { text: WITHHELD.into() }];
+            }
+        }
+    }
+
     /// What the person wrote in it. The program puts texts of its own beside that, each a part
     /// that begins with one of its marks.
     pub fn words_of_person(&self) -> impl Iterator<Item = &str> {

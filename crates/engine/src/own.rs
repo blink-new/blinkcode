@@ -39,7 +39,7 @@ impl AgentHost {
         self.emit(EventBody::OwnStarted { id: id.clone(), command: command.clone() });
         let started = Instant::now();
         let began = self.shared.evidence.now();
-        let held = self.shared.switches.hold(&id, CancellationToken::new());
+        let held = self.shared.switches.hold(None, &id, CancellationToken::new());
         let outcome = self.drive_own(&id, &command, &held.stop).await;
         let was_stopped = held.stop.is_cancelled();
         drop(held);
