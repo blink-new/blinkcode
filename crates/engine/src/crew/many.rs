@@ -33,15 +33,13 @@ impl AgentHost {
                 crew.approved.fetch_max(all, Ordering::Relaxed);
                 return;
             }
-            format!("The person wants at most {limit} agents at the same time.")
+            format!("You limited this session to {limit} agents at a time.")
         } else {
-            format!(
-                "More than {limit} agents at the same time need a yes of the person, and nobody is here to give it."
-            )
+            format!("Running more than {limit} agents at once needs approval, and this run can't ask for it.")
         };
         for plan in new.iter_mut().skip(limit.saturating_sub(busy)) {
             **plan = Plan::Refused(format!(
-                "{why} So this one was not started. Do its part yourself, or start it when another is done."
+                "{why} This agent didn't start, so do its work yourself or start it when another finishes."
             ));
         }
     }
@@ -53,16 +51,13 @@ impl AgentHost {
             names.push_str(&format!(" and {} more", titles.len() - NAMED));
         }
         let question = Question {
-            question: format!(
-                "Let {all} agents work at the same time? They are: {names}. {}",
-                self.price_of(new)
-            ),
+            question: format!("Let {all} agents work at the same time? {names}. {}", self.price_of(new)),
             header: "Agents".into(),
             options: vec![
-                QuestionOption { label: YES.into(), description: format!("All {all}, side by side.") },
+                QuestionOption { label: YES.into(), description: format!("Run all {all} at once") },
                 QuestionOption {
                     label: format!("At most {limit}"),
-                    description: "The rest is done later, or by the main agent.".into(),
+                    description: "Save the rest for later or let the main agent handle them".into(),
                 },
             ],
             multi_select: false,
@@ -84,7 +79,7 @@ impl AgentHost {
             let each = paid.iter().sum::<f64>() / paid.len() as f64;
             let together = dollars(each * new.len() as f64);
             return format!(
-                "The agents so far cost {} each, so these cost about {together} together.",
+                "Agents have averaged {} each so far. Estimated total for these agents: {together}.",
                 dollars(each)
             );
         }
@@ -97,10 +92,10 @@ impl AgentHost {
         let model = model.unwrap_or(ours);
         match self.shared.parts.catalog.info(&model).price {
             Some(price) => format!(
-                "Each uses {model}, which costs ${} for a million tokens it reads and ${} for a million it writes.",
+                "Each uses {model} at ${} per million input tokens and ${} per million output tokens.",
                 price.input, price.output
             ),
-            None => format!("Each uses {model}. Nobody knows what that costs."),
+            None => format!("Each uses {model}. Its price is unknown."),
         }
     }
 }

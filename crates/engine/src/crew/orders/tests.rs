@@ -388,5 +388,5 @@ async fn a_hook_can_stop_a_command_of_the_program() {
     let ask =
         async |command: &str| host.guard_command(command, folder.path(), &CancellationToken::new()).await;
     assert_eq!(ask("make test").await, Ok(()));
-    assert_eq!(ask("make deploy").await, Err("A hook of the person said no. Not on a Friday.".into()));
+    assert_eq!(ask("make deploy").await, Err("A hook blocked this call: Not on a Friday.".into()));
 }

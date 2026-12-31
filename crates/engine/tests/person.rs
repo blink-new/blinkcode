@@ -199,7 +199,7 @@ async fn without_a_person_a_question_is_a_no_at_once() {
     assert_eq!(count(&events, is_question), 0);
     assert_eq!(count(&events, |body| matches!(body, EventBody::PermissionDenied { .. })), 2);
     let sent = results(&stage.requests()[1]);
-    assert!(text_of(&sent[0]).contains("nobody is here to give it"));
+    assert!(text_of(&sent[0]).contains("this run can't ask for it"));
     assert!(text_of(&sent[1]).contains("A rule forbids Rm."));
     assert_eq!(stage.tools[0].count() + stage.tools[1].count(), 0);
 }
@@ -637,7 +637,7 @@ async fn a_loop_ends_at_its_budget_and_asks_nobody() {
     );
     assert_eq!((stage.requests().len(), stage.tools[0].count()), (2, 0));
     let refused = text_of(&results(&stage.requests()[1])[0]);
-    assert!(refused.contains("nobody is here to give it"), "{refused}");
+    assert!(refused.contains("this run can't ask for it"), "{refused}");
     session.send(prompt_of("are you there?")).await;
     until_turn_ends(&session).await;
     assert_eq!(stage.requests().len(), 3);
