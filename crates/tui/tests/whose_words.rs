@@ -253,6 +253,24 @@ fn another_session_never_interrupts_what_was_begun_since() {
     assert_eq!(person.sent(), [Command::Shutdown]);
 }
 
+/// 2F10: Esc on a list that opened with one sign takes the sign away with it. What was typed behind it stays.
+#[test]
+fn esc_leaves_no_sign_behind() {
+    let mut person = Person::new();
+    for sign in ["@", "/"] {
+        person.types(sign);
+        person.press(Code::Escape);
+        person.types("!pwd");
+        person.press(Code::Enter);
+        let sent = person.sent();
+        assert!(matches!(&sent[..], [Command::RunOwn(own)] if own.line() == "pwd"), "{sign}: {sent:?}");
+    }
+    person.types("read @");
+    person.press(Code::Escape);
+    person.types("it, and @map");
+    assert!(person.press(Code::Escape).marks("read it, and @map"), "{}", person.screen());
+}
+
 /// 2A1: what goes out while the agent works stands over the prompt until the model has read it, and then in the
 /// conversation. It is never lost, and never there twice.
 #[test]

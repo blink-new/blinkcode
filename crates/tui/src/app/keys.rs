@@ -1387,7 +1387,6 @@ impl App {
             return true;
         }
         let Some(menu) = &mut self.menu else { return false };
-        let is_argument = menu.kind == Kind::Argument;
         match key.code {
             Code::Up => menu.go(false),
             Code::Down => menu.go(true),
@@ -1395,10 +1394,15 @@ impl App {
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
             Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
-                if !self.close_list() && is_argument {
+                let (kind, from, has_words) = (menu.kind, menu.from, !menu.query.is_empty());
+                if self.close_list() {
+                } else if kind == Kind::Argument {
                     // Nothing was chosen, so nothing stays behind.
                     self.draft.take();
                     self.is_command = false;
+                } else if matches!(kind, Kind::File | Kind::Command) && !has_words {
+                    // The sign was only there for the list.
+                    self.draft.complete(from - 1, "");
                 }
                 self.uncover_draft();
             }
