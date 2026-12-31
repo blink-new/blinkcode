@@ -241,6 +241,28 @@ async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     assert!(computer.saved().contains(KEY));
 }
 
+/// Until the terminal hides what is typed, nothing may ask for a key: somebody quick would paste it
+/// onto the screen, where it stays in the scrollback.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_asks_for_a_key_before_it_is_hidden() {
+    let computer = Computer::new("pro").await;
+    let ssh = [("SSH_CONNECTION", "1 2 3 4")];
+    for (arguments, words) in [
+        (["login", "--no-browser"].as_slice(), "You can also paste a key"),
+        (&["login", "openrouter"], "Paste your openrouter key"),
+    ] {
+        let mut terminal = computer.terminal(arguments, &ssh);
+        terminal.wait_for("Paste here").unwrap();
+        let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+        // Said right after the echo is off, and before anything else of the field.
+        let hidden = raw.find("\x1b[?2004h").unwrap();
+        assert!(raw.find(words).is_some_and(|asked| hidden < asked), "{words}: {raw:?}");
+        terminal.press(Key::Esc).unwrap();
+        terminal.wait_for_exit().unwrap();
+    }
+}
+
 /// F-0006
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_for_automation_is_shown_once_and_saved_nowhere() {
@@ -386,6 +408,8 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     first.paste(KEY).unwrap();
     first.press(Key::Enter).unwrap();
     first.wait_for("Ask for anything").unwrap();
+    let raw = String::from_utf8_lossy(&first.raw_output()).into_owned();
+    assert!(!raw.contains(KEY), "pasted at the first word that asks for it, and not shown even so");
     assert!(!first.screen().contains("Sign in"), "{}", first.screen());
     for _ in 0..2 {
         first.press(Key::Ctrl('d')).unwrap();
