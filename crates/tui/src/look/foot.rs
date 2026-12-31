@@ -10,7 +10,7 @@ use crate::{
     input::{Code, Key},
     meter::Meter,
     screen::Screen,
-    style::{BAD, GOOD, ROSE, SOFT, Style, TEXT},
+    style::{ACCENT, BAD, GOOD, Ink, ROSE, SOFT, Style, TEXT},
     text::{self, Line},
 };
 
@@ -92,10 +92,10 @@ impl Foot<'_> {
         // An amount that is cut off is a wrong amount, so all others make room for it.
         let meter = self.meter(width, if width < ROOM_FOR_ALL { 0 } else { BRIEF });
         let mut room = width.saturating_sub(meter.width() + before_meter);
-        let mode = self.mode.map(|mode| format!("▸▸ {} on", mode_name(mode)));
+        let mode = self.mode.map(mode_label);
         // Every name begins with what it is, so one that is too long loses its end, and takes no room from the rest:
         // how many are at work, and how full the window is.
-        let beside_mode = room.saturating_sub(mode.as_ref().map_or(0, |mode| text::width(mode) + wide));
+        let beside_mode = room.saturating_sub(mode.as_ref().map_or(0, |(name, _)| text::width(name) + wide));
         let model = text::exact(&self.model);
         let is_whole = text::width(&model) <= beside_mode && width >= ROOM_FOR_ALL;
         let agents = self.agents().map_or(0, |(agents, _)| text::width(&agents) + wide);
@@ -117,7 +117,7 @@ impl Foot<'_> {
                 self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_beside(effort), SOFT)),
                 list("/effort "),
             ),
-            (0, wide, mode.zip(self.mode.map(mode_style)), list("/mode ")),
+            (0, wide, mode, list("/mode ")),
             (
                 3,
                 1,
@@ -170,9 +170,17 @@ pub fn in_short(pull: &PullRequest) -> (String, Style) {
     (format!("#{}{how}", pull.number), style)
 }
 
-/// The person has chosen it, so it is no alarm. The one that asks nothing is seen all the same.
-fn mode_style(mode: PermissionMode) -> Style {
-    if mode == PermissionMode::Bypass { ROSE } else { SOFT }
+/// The mark works without color. Two cells keep all six names on the same edge.
+fn mode_label(mode: PermissionMode) -> (String, Style) {
+    let (mark, style) = match mode {
+        PermissionMode::Default => ("?", SOFT),
+        PermissionMode::AcceptEdits => ("+", GOOD),
+        PermissionMode::Plan => ("=", Style::ink(Ink::Type)),
+        PermissionMode::Auto => ("▸", ACCENT),
+        PermissionMode::DontAsk => ("✓", TEXT),
+        PermissionMode::Bypass => ("▸▸", ROSE),
+    };
+    (format!("{mark:<2} {} on", mode_name(mode)), style)
 }
 
 /// The names that people know.

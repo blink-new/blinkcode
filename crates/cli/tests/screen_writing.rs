@@ -407,9 +407,11 @@ async fn who_started_with_full_access_finds_the_way_back() {
     let stage = Stage::new([]).await;
     let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
-    for mode in ["Ask first", "Accept edits", "Plan mode", "Auto mode", "Full access", "Ask first"] {
+    for mode in
+        ["?  Ask first", "+  Accept edits", "=  Plan mode", "▸  Auto mode", "▸▸ Full access", "?  Ask first"]
+    {
         terminal.press(Key::ShiftTab).unwrap();
-        terminal.wait_for(&format!("▸▸ {mode} on")).unwrap();
+        terminal.wait_for(&format!("{mode} on")).unwrap();
     }
     terminal.type_text("/mode full").unwrap();
     terminal.wait_for(if cfg!(windows) { "Runs without approval" } else { "Doesn't ask" }).unwrap();

@@ -5,9 +5,10 @@
 mod support;
 
 use blinkcode_protocol::{Command, PermissionMode};
-use blinkcode_tui::{App, Code, Effect, Key, Options, Sandbox};
+use blinkcode_tui::{App, Code, Effect, Key, Options, Sandbox, Screen};
 use serde_json::json;
 use support::*;
+use unicode_width::UnicodeWidthStr;
 
 fn starts_with(mode: &str) -> Person {
     let mut person = Person::new();
@@ -118,6 +119,61 @@ fn a_forbidden_mode_stays_forbidden() {
     assert!(!screen.contains("Full access   ") && !screen.contains("Auto mode   "), "{screen}");
 }
 
+/// 2A8: distinct even without color. Wide ambiguous characters must not shift the mode names.
+#[test]
+fn each_mode_has_its_own_mark_and_color() {
+    for cols in [60, 80] {
+        let mut colors = std::collections::HashSet::new();
+        let mut marks = std::collections::HashSet::new();
+        for (mode, label) in [
+            ("default", "?  Ask first on"),
+            ("accept-edits", "+  Accept edits on"),
+            ("plan", "=  Plan mode on"),
+            ("auto", "▸  Auto mode on"),
+            ("dont-ask", "✓  Allowed only on"),
+            ("bypass", "▸▸ Full access on"),
+        ] {
+            let mut person = starts_with(mode);
+            let mut screen = Screen::new(cols, 24);
+            person.app.draw(&mut screen);
+            let mut runs = (0..24).flat_map(|row| screen.pieces(row));
+            let Some((_, _, _, style)) = runs.find(|(_, _, text, _)| text.contains(label)) else {
+                panic!("{label}: {}", screen.text());
+            };
+            let prefix = &label[..label.find(char::is_alphabetic).unwrap()];
+            assert_eq!((prefix.width(), prefix.width_cjk()), (3, 3), "{label}");
+            assert!(marks.insert(prefix.trim()), "{label} repeats a mark");
+            assert!(colors.insert(style.ink), "{label} repeats a color");
+        }
+    }
+}
+
+/// 2A8: the short explanation survives the current-mode label, and /permissions adds the sandbox context.
+#[test]
+fn modes_explain_which_commands_ask_to_read_outside_the_project() {
+    for (mode, short, words) in [
+        (
+            "accept-edits",
+            "Edits the project, asks to read elsewhere",
+            "Commands ask to read outside the project",
+        ),
+        ("auto", "Edits the project, may read elsewhere", "Commands may read outside the project"),
+    ] {
+        let mut person = starts_with(mode);
+        person.size = (80, 24);
+        person.app.set_sandbox(Sandbox::Holds { may_leave: true });
+        let menu = person.types("/mode ");
+        assert!(menu.contains(&format!("{short}  in use")), "{menu}");
+        person.press(Code::Escape);
+        person.app.show_rules(&[]);
+        let page = one_row(&person.screen());
+        assert!(
+            page.contains(&format!("Edits project files and runs commands in the sandbox. {words}")),
+            "{page}"
+        );
+    }
+}
+
 /// The words say what really happens, and that depends on whether commands have a sandbox. All of it can
 /// be read in a window of 80 columns.
 #[test]
@@ -127,18 +183,19 @@ fn a_mode_says_what_it_does_with_commands() {
     let with = person.types("/mode ");
     for words in [
         "Asks before edits, commands run sandboxed",
-        "Edits the project, commands run sandboxed",
+        "Edits the project, asks to read elsewhere",
         "Proposes a plan without making changes",
-        "Works in the sandbox, asks to leave it",
+        "Edits the project, may read elsewhere",
         "Commands run sandboxed, edits need a rule",
         "Doesn't ask, even to leave the sandbox",
     ] {
         assert!(with.contains(words), "{words}: {with}");
     }
-    assert!(with.contains("leave the sandbox   in use"), "{with}");
+    assert!(with.contains("leave the sandbox  in use"), "{with}");
     person.ctrl('u');
     person.app.set_sandbox(Sandbox::Missing);
     let without = person.types("/mode ");
+    assert_eq!(without.matches("Edits project files and asks before commands").count(), 2, "{without}");
     assert!(
         !without.contains("sandboxed") && without.contains("Asks before edits and commands"),
         "{without}"
