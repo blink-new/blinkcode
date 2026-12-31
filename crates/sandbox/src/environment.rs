@@ -58,6 +58,34 @@ pub fn passed_on(name: &str) -> Option<OsString> {
     std::env::var_os(name).filter(|value| !value.is_empty() && !is_left_out(name.as_ref(), value))
 }
 
+/// What a command without a network brings, unless the person has said otherwise. These tools wait
+/// for seconds or minutes and try again, which can't help here.
+///
+/// None of them is told to be "offline". Cargo would take an old package that happens to be on the
+/// computer and write it into the lock file, and none would ask a registry on this computer.
+#[cfg(unix)]
+pub fn without_retries(environment: &mut Variables) {
+    const VARIABLES: &[(&str, &str)] = &[
+        ("CARGO_NET_RETRY", "0"),
+        ("UV_HTTP_RETRIES", "0"),
+        ("npm_config_fetch_retries", "0"),
+        ("pnpm_config_fetch_retries", "0"),
+        // With none it would not say why, only that there is no such package.
+        ("PIP_RETRIES", "1"),
+        // It has no number to set. What it has on the computer it takes either way.
+        ("HF_HUB_OFFLINE", "1"),
+    ];
+    let is_set = |environment: &Variables, name: &str| {
+        environment.iter().any(|(set, _)| set.to_string_lossy().eq_ignore_ascii_case(name))
+    };
+    let has_mirror = is_set(environment, "HF_ENDPOINT");
+    for (name, value) in VARIABLES {
+        if !is_set(environment, name) && !(has_mirror && *name == "HF_HUB_OFFLINE") {
+            environment.push((name.into(), value.into()));
+        }
+    }
+}
+
 /// The person's own variables without secrets, so that what works in their terminal works here.
 /// `added` comes last and is taken as it is, but for folders in `PATH` that aren't whole. A
 /// sandbox brings some of its own.
@@ -278,6 +306,30 @@ mod tests {
         let steers =
             [("BASH_ENV", "/x"), ("ENV", "/x"), ("BASH_FUNC_git%%", "() { evil; }"), ("PS4", "$(x)")];
         assert_eq!(names(&cleaned(&steers, &[], false)), ["PATH", "PWD"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_person_decides_how_often_a_tool_tries() {
+        let after = |set: &[(&str, &str)]| {
+            let mut all: Variables = set.iter().map(|(name, value)| (name.into(), value.into())).collect();
+            without_retries(&mut all);
+            all.into_iter()
+                .map(|(n, v)| format!("{}={}", n.to_str().unwrap(), v.to_str().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert!(after(&[]).contains(&"UV_HTTP_RETRIES=0".into()));
+        let own = after(&[
+            ("UV_HTTP_RETRIES", "7"),
+            ("NPM_CONFIG_FETCH_RETRIES", "3"),
+            ("HF_ENDPOINT", "http://localhost:1"),
+        ]);
+        let of =
+            |name: &str| own.iter().filter(|set| set.to_lowercase().starts_with(name)).collect::<Vec<_>>();
+        assert_eq!(of("uv_http_retries"), ["UV_HTTP_RETRIES=7"]);
+        assert_eq!(of("npm_config_fetch_retries"), ["NPM_CONFIG_FETCH_RETRIES=3"]);
+        assert!(of("hf_hub_offline").is_empty(), "a mirror can be on this computer");
+        assert!(own.contains(&"CARGO_NET_RETRY=0".into()));
     }
 
     #[test]

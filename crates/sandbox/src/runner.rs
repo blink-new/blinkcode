@@ -133,7 +133,7 @@ mod unix {
 
     use super::*;
     use crate::{
-        environment::{environment, shell},
+        environment::{environment, shell, without_retries},
         folders::{self, Temporary},
         plan::{self, real},
         private,
@@ -313,7 +313,10 @@ mod unix {
             shown.extend(opened.into_iter().filter(|path| !writable.iter().any(|root| real(root) == *path)));
             shown.extend(sockets.iter().filter(|socket| socket.exists()).cloned());
             let ours = [temporary.own.clone(), cache];
-            let environment = environment(&request.env, &request.cwd, Some(variables));
+            let mut environment = environment(&request.env, &request.cwd, Some(variables));
+            if !*network {
+                without_retries(&mut environment);
+            }
             let hosts = &self.session.network;
             let own = only_hosts.as_ref().map(|only| hosts.for_one(only));
 
