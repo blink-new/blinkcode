@@ -8,7 +8,7 @@ use std::{
 
 use blinkcode_api::{Confinement, ToolContext, ToolError};
 
-use crate::tool::{Shared, lock};
+use crate::tool::{CallName, Shared, lock};
 
 /// Looking for a similar name must not take longer than being told that there is none.
 const TIME_TO_LOOK: Duration = Duration::from_millis(300);
@@ -81,8 +81,7 @@ impl Shared {
     }
 }
 
-/// What a call goes by among those of all agents.
-fn name_of(context: &ToolContext) -> (Option<String>, String) {
+fn name_of(context: &ToolContext) -> CallName {
     (context.agent_id.clone(), context.call_id.clone())
 }
 
