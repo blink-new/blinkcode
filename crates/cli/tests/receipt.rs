@@ -183,6 +183,7 @@ async fn a_project_below_a_folder_of_programs_is_work_like_any_other() {
     stage.project = tempfile::tempdir_in(&below).unwrap();
     write(&stage, "12");
     stage.model.push(Reply::text("Set."));
+    bash(&stage, "cat price.txt");
     stage.model.push(Reply::text("It does what was asked.\nVERDICT: ok"));
     let settings = r#"{"review": {"when": "always"}}"#;
     let args = ["-p", "Set the price to 12", "--output-format", "json", "--settings", settings];

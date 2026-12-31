@@ -15,6 +15,7 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 - With `--plain`, pasted lines are one prompt. Before, each line was one, and a line with `/exit` or `yes` in it had an effect.
 - An effort that is chosen right after the first start is shown.
+- In a project that lies below a folder named `target`, `.cache`, `node_modules` or the like, the agent's changes were taken for output of programs: a test that ran before a change by a command still counted as proof, and no review started. Now only the part of the path inside the project is looked at.
 
 ## [0.1.1] - 2026-12-31
 
