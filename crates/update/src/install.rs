@@ -34,8 +34,25 @@ pub enum Reach {
     Once,
 }
 
+/// How the starter of our package on npm was called. pnpm keeps programs in a store that all
+/// projects share, so the place of the program doesn't say who installed it.
+const STARTER: &str = "BLINKCODE_STARTER";
+
 /// `program` is the real file, with links followed.
 pub fn install_method(program: &Path) -> How {
+    method_of(program, std::env::var_os(STARTER).map(PathBuf::from).as_deref())
+}
+
+fn method_of(program: &Path, starter: Option<&Path>) -> How {
+    let has_modules = |path: &Path| path.iter().any(|part| part == "node_modules");
+    // A copy that no starter has started may have the variable from a program around it.
+    match starter.filter(|starter| has_modules(starter) && has_modules(program)) {
+        Some(starter) => by_place(starter),
+        None => by_place(program),
+    }
+}
+
+fn by_place(program: &Path) -> How {
     let parts: Vec<String> = program.iter().map(|part| part.to_string_lossy().to_lowercase()).collect();
     let has = |name: &str| parts.iter().any(|part| part == name);
     if let Some(at) = parts.iter().position(|part| part == "node_modules") {
@@ -193,6 +210,21 @@ mod tests {
         }
         assert_eq!(How::Ours.command(&Version::new(1, 0, 0)), None);
         assert_eq!(How::Ours.removal(), None);
+    }
+
+    #[test]
+    fn the_starter_says_what_the_store_of_pnpm_does_not() {
+        let program = Path::new("/home/a/pnpm/store/v11/links/@b/c/0.1.0/22/node_modules/@b/c/bin/blinkcode");
+        let everywhere = Path::new("/home/a/pnpm/global/v11/2f/node_modules/@b/c/bin/blinkcode");
+        let pnpm = How::Package(Manager::Pnpm, Reach::Everywhere);
+        assert_eq!(method_of(program, Some(everywhere)), pnpm);
+        // The name in PATH with npm, which says nothing, and a copy that isn't from npm at all.
+        let npm = Path::new("/usr/lib/node_modules/@b/c/bin/blinkcode");
+        assert_eq!(
+            method_of(npm, Some(Path::new("/usr/bin/blinkcode"))),
+            How::Package(Manager::Npm, Reach::Everywhere)
+        );
+        assert_eq!(method_of(Path::new("/home/a/.local/bin/blinkcode"), Some(everywhere)), How::Ours);
     }
 
     #[test]
