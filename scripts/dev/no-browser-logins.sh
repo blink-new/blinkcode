@@ -10,15 +10,33 @@ if [ ! -f /etc/throwaway-machine ]; then
   exit 1
 fi
 
+# A login can lie in a folder that is closed to this user, so everything runs as root where that asks for no password.
+# Nothing here may read the input: it is the list of files, or this script itself when it comes through a pipe.
+root() {
+  if [ "$(id -u)" != 0 ] && sudo -n true 2> /dev/null < /dev/null; then sudo -n "$@"; else "$@"; fi < /dev/null
+}
+
+# What can't be read could hide a login, so it is refused by name. What is gone by the time it is read can't.
+search() {
+  local missed
+  {
+    missed=$(root env LC_ALL=C find "$HOME" -xdev -type f \
+      \( -name Cookies -o -name 'Login Data' -o -name cookies.sqlite -o -name logins.json \) -print0 2>&1 >&3) && return
+  } 3>&1
+  missed=$(grep -v ': No such file or directory$' <<< "$missed") || return 0
+  printf "refusing: a browser could have its logins where this can't look; delete it if nobody needs it:\n%s\n" "$missed" >&2
+  return 1
+}
+
 # Browsers keep their logins under many names, so what counts is the file and not the folder: a database of
 # cookies or passwords. A name alone could be anybody's file.
 logins() {
-  find "$HOME" -xdev -type f \( -name Cookies -o -name 'Login Data' -o -name cookies.sqlite -o -name logins.json \) -print0 |
+  search |
     while IFS= read -r -d '' file; do
       if [ "${file##*/}" = logins.json ]; then
-        grep -q '"encryptedPassword"\|"nextId"' "$file" || continue
+        root grep -q '"encryptedPassword"\|"nextId"' "$file" || continue
       else
-        [ "$(head -c 15 "$file" | tr -d '\0')" = "SQLite format 3" ] || continue
+        [ "$(root head -c 15 "$file" | tr -d '\0')" = "SQLite format 3" ] || continue
       fi
       printf '%s\0' "$file"
     done
@@ -26,17 +44,17 @@ logins() {
 
 if [ "${1:-}" != --look ]; then
   logins | while IFS= read -r -d '' file; do
-    [ -e "$file" ] || continue # Its browser is gone already.
+    root test -e "$file" || continue # Its browser is gone already.
     folder=$(dirname "$file") above=$(dirname "$file")
     # All profiles of a browser lie in one folder, beside a file that lists them.
     while [ "$above" != "$HOME" ] && [ "$above" != / ]; do
-      if [ -e "$above/Local State" ] || [ -e "$above/profiles.ini" ]; then folder=$above; fi
+      if root test -e "$above/Local State" || root test -e "$above/profiles.ini"; then folder=$above; fi
       above=$(dirname "$above")
     done
-    if [ "$folder" = "$HOME" ]; then rm -f "$file" && continue; fi
+    if [ "$folder" = "$HOME" ]; then root rm -f "$file" && continue; fi
     # A browser that still runs with it would write it anew.
-    pkill -f -- "$folder" || true
-    rm -rf "$folder"
+    root pkill -f -- "$folder" || true
+    root rm -rf "$folder"
   done
 fi
 
