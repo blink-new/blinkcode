@@ -102,14 +102,15 @@ async fn tried(servers: &Servers) -> Vec<ServerStatus> {
 
 /// Ends when each has started or failed to.
 async fn begin_all(mcp: &Mcp) {
-    // One whose tools are known from last time waits for its first use. That is found out only after the start.
-    let is_known = |server: &ServerStatus| {
-        server.state == ServerState::Ready && server.tools.len() + server.resources + server.prompts > 0
-    };
+    // One whose offer is known from last time waits for its first use. That is found out only after the start:
+    // until all have looked, "ready" can also mean that a server hasn't, unless it offers something.
+    let offers = |server: &ServerStatus| server.tools.len() + server.resources + server.prompts > 0;
     let mut starts = JoinSet::new();
     let mut begun: Vec<String> = Vec::new();
-    let mut begin = |starts: &mut JoinSet<Option<()>>| {
-        for server in mcp.servers().into_iter().filter(is_known) {
+    let mut begin = |starts: &mut JoinSet<Option<()>>, all_looked: bool| {
+        let waits =
+            |server: &ServerStatus| server.state == ServerState::Ready && (all_looked || offers(server));
+        for server in mcp.servers().into_iter().filter(waits) {
             if !begun.contains(&server.name) {
                 begun.push(server.name.clone());
                 let mcp = mcp.clone();
@@ -122,13 +123,13 @@ async fn begin_all(mcp: &Mcp) {
     let settled = mcp.settled(PATIENCE);
     tokio::pin!(settled);
     loop {
-        begin(&mut starts);
+        begin(&mut starts, false);
         tokio::select! {
             () = &mut settled => break,
             changed = changes.changed() => if changed.is_err() { break },
         }
     }
-    begin(&mut starts);
+    begin(&mut starts, true);
     starts.join_all().await;
 }
 
