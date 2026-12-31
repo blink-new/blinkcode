@@ -13,6 +13,7 @@ impl App {
         if self.agents.is_empty() {
             return self.say("No other agents have worked here");
         }
+        self.page = None;
         let mut list = AgentList { marked: self.shown_agent.clone(), ..AgentList::default() };
         self.agents.step(&mut list, &self.questions.agents(), 0, self.now);
         self.agent_list = Some(list);

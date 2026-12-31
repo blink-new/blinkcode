@@ -79,7 +79,10 @@ impl App {
                 && !matches!(panel.what, What::Takeover(_, Some(_)));
         }
         let floor = self.draw_own_lines(screen, &place);
-        if !self.draw_models(screen, &place, floor) && !self.draw_start(screen, floor) {
+        if !self.draw_page(screen, &place, floor)
+            && !self.draw_models(screen, &place, floor)
+            && !self.draw_start(screen, floor)
+        {
             self.draw_session(screen, &place, floor);
         }
         self.places.areas.clone_from(&screen.areas);

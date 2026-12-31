@@ -38,12 +38,6 @@ impl Place {
         let left = mark + hang;
         Self { mark, left, right: left + width, width }
     }
-
-    /// The same columns, with the text further to the right.
-    pub fn indented(self, by: usize) -> Self {
-        let by = by.min(self.width);
-        Self { left: self.left + by, width: self.width - by, ..self }
-    }
 }
 
 /// Put a sign at the left edge of a row.

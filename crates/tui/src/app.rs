@@ -15,6 +15,7 @@ mod draw;
 mod keys;
 mod models;
 mod own_keys;
+mod pages;
 mod paying;
 mod reading;
 mod selecting;
@@ -38,6 +39,7 @@ use crate::{
     menu::Menu,
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
+    page::{About, Page},
     payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
@@ -256,6 +258,8 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
+    /// Something to look at, over the conversation.
+    page: Option<Page>,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
@@ -516,6 +520,7 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
+            page: None,
             receipt: None,
             redo: None,
             panel: None,
@@ -1172,14 +1177,13 @@ impl App {
             let title = since.title();
             return self.say(&format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
         }
-        let first = self.transcript.changes(&since.title(), files);
-        // Open, close, copy and search work here as they do everywhere.
-        self.read_from(first);
+        let (title, files) = transcript::changes(&since.title(), files);
+        self.open_page(Page::new(&title, About::Changes(files)));
     }
 
     /// What the session runs on, together with what only the outside knows.
     pub fn show_status(&mut self, more: &[(String, String)]) {
-        let mut page = String::from("**This session**\n\n| | |\n|---|---|\n");
+        let mut page = String::from("| | |\n|---|---|\n");
         let mut row = |name: &str, value: &str| {
             if !value.is_empty() {
                 let value = text::exact(value).replace('|', "\\|").replace('\n', " ");
@@ -1193,7 +1197,7 @@ impl App {
         row("Thinking", self.effort.map_or("", foot::effort_name));
         row("Mode", foot::mode_name(self.mode));
         more.iter().for_each(|(name, value)| row(name, value));
-        self.transcript.page(&page);
+        self.open_words("This session", &page);
     }
 
     pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {
@@ -1250,6 +1254,11 @@ impl App {
         if self.is_searching() {
             times.push(Some(self.now));
         }
+        if self.page.as_ref().is_some_and(|page| page.moves) {
+            times.push(after(self.now + 1_000 - self.now % 1_000));
+        }
+        // A choice on a page counts when it could be read.
+        times.push(self.page.as_ref().and_then(|page| page.quiet.arms_at()).and_then(after));
         if self.may_move && self.began_to_move.is_some() {
             times.push(after(self.now + wordmark::FRAME_MS));
         }
