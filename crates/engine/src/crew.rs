@@ -40,6 +40,7 @@ mod many;
 mod orders;
 mod touched;
 
+pub(crate) use again::{ended_with_the_program, nobody_watches};
 pub(crate) use touched::Touched;
 
 pub(crate) use orders::Working;

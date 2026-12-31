@@ -29,7 +29,7 @@ use crate::{
     agent::{Agent, from_program},
     asides::RunLimits,
     compaction::ask_beside,
-    crew::{Crew, TASK},
+    crew::{Crew, TASK, ended_with_the_program},
     goal::{self, After, Pursuit},
     hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
@@ -162,6 +162,8 @@ pub struct Resume {
     pub agents: u64,
     /// The same agents one by one.
     pub crew: Vec<EarlierAgent>,
+    /// Background commands that ran when the program ended, and nobody has heard of that yet.
+    pub commands: Vec<EarlierCommand>,
     /// Its last swarm, which can go on.
     pub swarm: Option<Swarm>,
     /// It was held in another program, so its model has not read `opening`. It goes in front of
@@ -185,6 +187,15 @@ pub struct EarlierAgent {
     pub model: String,
     /// False for one that was at work when the program ended.
     pub is_done: bool,
+}
+
+/// A background command that the program before this one started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierCommand {
+    pub id: String,
+    pub title: String,
+    /// It may still run, without anybody watching it. Any other ended with that program.
+    pub goes_on: bool,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -301,6 +312,10 @@ impl Session {
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
             host.tell_cut_off(&resume.crew);
+            if let Some(text) = ended_with_the_program(&resume.commands) {
+                host.emit(EventBody::Notice { text });
+            }
+            agent.earlier = resume.commands;
             agent.resume(resume.messages, resume.turn);
             agent.opening_due |= resume.needs_opening;
         }
@@ -355,6 +370,11 @@ impl Session {
         if self.orders.send(Order::TellWhenIdle(tell)).await.is_ok() {
             told.await.ok();
         }
+    }
+
+    /// Tells everybody something about the session that didn't happen in it.
+    pub fn tell(&self, body: EventBody) {
+        self.shared.outbox.emit(None, body);
     }
 
     /// The next event, or `None` after the session has ended. Can be dropped and called again

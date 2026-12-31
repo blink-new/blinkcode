@@ -19,12 +19,12 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Limits, ModelInfo, Resume, Unrecorded,
+    EarlierCommand, Limits, ModelInfo, Resume, Unrecorded,
     answer::{Answer, Draft},
     asides::Told,
     change::is_small,
     compaction::{Compaction, Room, Why},
-    crew::{Order, PLAN},
+    crew::{Order, PLAN, nobody_watches},
     filling::estimate_spec,
     fit::{fit_message, fit_specs},
     history::{History, Withheld},
@@ -109,6 +109,8 @@ pub(crate) struct Agent {
     end: Option<EventBody>,
     /// Told to the model with the next message.
     pub notes: Vec<String>,
+    /// Commands of an earlier program that the model still counts on. Told in the same way.
+    pub earlier: Vec<EarlierCommand>,
     pub told: Told,
     /// Whether the model was told that plan mode is on.
     pub is_planning: bool,
@@ -183,6 +185,7 @@ impl Agent {
             last_error: None,
             end: None,
             notes: Vec::new(),
+            earlier: Vec::new(),
             told: Told::default(),
             is_planning: false,
             has_begun: false,
@@ -704,6 +707,11 @@ impl Agent {
         let mut parts = self.before_the_words();
         let still_due = self.opening_due && parts.is_empty();
         self.notes.clear();
+        // Only now has the model read it. Until then the next start tells it again.
+        for command in std::mem::take(&mut self.earlier) {
+            let note = String::new();
+            self.host.emit(EventBody::BackgroundFinished { id: command.id, note });
+        }
         for input in inputs {
             match input {
                 Input::Prompt(prompt) => parts.extend(prompt),
@@ -728,7 +736,8 @@ impl Agent {
     /// What the program puts in front of what arrived.
     fn before_the_words(&self) -> Vec<Part> {
         let opening = self.opening.iter().filter(|_| self.opening_due).cloned();
-        let notes = self.notes.iter().map(|note| from_program(note));
+        let earlier = nobody_watches(&self.earlier);
+        let notes = self.notes.iter().chain(&earlier).map(|note| from_program(note));
         opening.chain(notes).map(|text| Part::Text { text }).collect()
     }
 
