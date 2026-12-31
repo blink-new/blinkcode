@@ -72,9 +72,11 @@ impl World {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "x\n").unwrap();
         }
-        for repository in ["app/.git", "app/bare"] {
+        for (repository, remote) in
+            [("app/.git", "[remote \"origin\"]\n\turl = https://code.example/a/b.git\n"), ("app/bare", "")]
+        {
             let repository = base.join(repository);
-            fs::write(repository.join("config"), "[core]\n\tbare = false\n").unwrap();
+            fs::write(repository.join("config"), format!("[core]\n\tbare = false\n{remote}")).unwrap();
             fs::write(repository.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         }
         #[cfg(unix)]

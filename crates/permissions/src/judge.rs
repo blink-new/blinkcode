@@ -20,6 +20,7 @@ use crate::{
     project, scripts,
     syntax::{RedirectKind, parse},
     table::{Argument, Arguments, Command, Kind, Takes, Times, What, table},
+    ways::{self, Needs},
 };
 
 const DEEPEST: u32 = 8;
@@ -100,6 +101,8 @@ pub(crate) struct Judged {
     pub network: bool,
     /// It can't work in the sandbox.
     pub outside: bool,
+    /// Where it goes, when it needs the network or can't work inside.
+    pub needs: Needs,
     /// What no rule for the command covers, unless it allows every command.
     pub uncovered: Option<String>,
     /// That is a program which a file of the project names.
@@ -151,6 +154,7 @@ pub(crate) fn judge(facts: &[CommandFacts], places: &Places) -> Vec<Judged> {
     }
     no_program_has_the_name_of_a_function(&mut all);
     project::look(&mut all, places);
+    ways::look(&mut all, places);
     all
 }
 
@@ -492,6 +496,7 @@ impl Judge<'_> {
             files: Vec::new(),
             network: false,
             outside: false,
+            needs: Needs::default(),
             uncovered: None,
             by_project: false,
             functions: Arc::clone(&command.functions),

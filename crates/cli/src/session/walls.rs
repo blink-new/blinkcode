@@ -209,7 +209,7 @@ impl Walls {
         hold: &Hold,
         closed: &Closed,
     ) -> Result<Confinement, Refused> {
-        let also_writable = match hold {
+        let (also_writable, opens) = match hold {
             Hold::Outside if self.may_leave => return Ok(Confinement::None),
             Hold::Outside => {
                 return Err(Refused::Never(
@@ -217,7 +217,7 @@ impl Walls {
                 ));
             }
             Hold::Sandbox { .. } if !self.is_on => return Ok(Confinement::None),
-            Hold::Sandbox { also_writable } => also_writable,
+            Hold::Sandbox { also_writable, opens } => (also_writable, opens),
         };
         if let Some(why) = self.sandbox.why_unconfined() {
             return Err(if self.may_leave {
@@ -245,10 +245,12 @@ impl Walls {
                 .cloned()
                 .collect(),
             unix_sockets: self.sockets.clone(),
-            network: false,
-            only_hosts: None,
+            // With a network there is always a list, also an empty one: without it a command would reach all
+            // that another one of the session got a yes for.
+            network: !opens.hosts.is_empty(),
+            only_hosts: (!opens.hosts.is_empty()).then(|| opens.hosts.clone()),
             alone: false,
-            local_ports: vec![],
+            local_ports: opens.ports.clone(),
         })
     }
 }
@@ -349,6 +351,8 @@ fn repository_of(_: &Path) -> Option<PathBuf> {
 pub mod tests {
     use PermissionMode::{AcceptEdits, Auto, Bypass, Default, DontAsk, Plan};
 
+    use blinkcode_permissions::Opens;
+
     use super::*;
 
     /// Commands can be confined, and may leave after a yes.
@@ -385,7 +389,7 @@ pub mod tests {
 
     #[test]
     fn what_holds_for_a_command() {
-        let inside = Hold::Sandbox { also_writable: vec!["/named".into()] };
+        let inside = Hold::Sandbox { also_writable: vec!["/named".into()], opens: Opens::default() };
         let ask = Err(Refused::NeedsYes("There is no sandbox here.".into()));
         let open = Ok(Confinement::None);
         for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass, Plan] {

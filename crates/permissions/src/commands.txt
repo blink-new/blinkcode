@@ -34,6 +34,13 @@
 #                            for a command that only reads: with one of these words in a line that
 #                            is no comment, or without words, by being there. `project.rs` looks
 #                            at the settings of Git itself.
+#   > names | way | words    how a command that needs the network reaches other computers:
+#                            `hosts` these, `address` those in its words or in the settings of the
+#                            repository, `database` one of those at this port. The others lead out of the sandbox: `login` it needs this
+#                            login, `direct` it speaks something else than HTTP, `wide` it installs for
+#                            the whole computer, `crates` it writes where all projects of Cargo read.
+#                            Without a line here nobody can say where it goes before it runs.
+#   >> hosts                 they take files from anybody with an account, those below them too
 #   $ NAMES                  variables that change nothing about what runs
 #   $! NAMES                 variables that can change which program runs, or where things go
 
@@ -321,7 +328,10 @@ docker compose ps, docker compose ls, docker compose logs, docker compose images
 node, nodejs | reads | @node | -vch --version --check --help --v8-options
 npm | sub | | -vsh --version --prefix=cwd -C=cwd -w= --workspace= --workspaces --silent --loglevel= --no-color --help --script-shell=! --node-options=! --userconfig=! --globalconfig=! --shell=! --git=! --init-module=! --onload-script=!
 npm ls, npm list, npm la, npm ll, npm explain, npm why, npm root, npm prefix, npm bin, npm query, npm pkg get, npm config get, npm config list, npm config ls, npm get, npm help, npm run -, npm sbom | reads | text* | %npm
-npm pkg, npm config, npm cache, npm dist-tag, npm token, npm access, npm owner, npm team, npm org | sub | | %npm
+npm pkg, npm config, npm cache | sub | | %npm
+npm dist-tag, npm token, npm access, npm owner, npm team, npm org | sub net | | %npm
+npm publish, npm unpublish, npm deprecate, npm profile, pnpm publish, yarn publish, bun publish, uv publish, poetry publish, gem push, gem yank, cargo publish, cargo yank, cargo owner, cargo login | other net | text*
+twine upload | other net | read*
 npm run, npm run-script | sub | | %npm --if-present --ignore-scripts
 npm test, npm t, npm start, npm stop, npm restart, npm version | other | text* | %npm --if-present
 npm install, npm i, npm ci, npm add, npm update, npm up, npm uninstall, npm remove, npm rm, npm audit, npm outdated, npm view, npm info, npm show, npm search, npm ping, npm whoami, npm pack, npm link, npm dedupe, npm rebuild, npm login, npm logout, npm init, npm create, npm diff, npm doctor, npm fund | network | text* | %npm --registry=!
@@ -375,6 +385,7 @@ rustfmt | reads | read*+--check+--version+-V | -lvV --check --edition= --version
 rustup | sub | | -Vvq --version
 rustup show, rustup toolchain list, rustup target list, rustup component list, rustup which, rustup override list | reads | text* | -v --installed --toolchain= --verbose
 rustup toolchain, rustup target, rustup component, rustup override | sub
+rustup update, rustup install, rustup toolchain install, rustup target add, rustup component add | other net | text*
 cc, gcc, g++, clang, clang++, c++, swift | reads | none+-v+--version+_version+_dumpversion+_dumpmachine | -v --version _version _dumpversion _dumpmachine
 terraform, tofu | sub | | _chdir=cwd -v --version _version _help
 terraform version, tofu version | reads | none | _json
@@ -393,6 +404,7 @@ aws s3 cp, aws s3 sync, aws s3 mv | network | from to | --recursive --quiet --dr
 curl | network | text* | -fsSLkvIigGlnNOJ# -X= -H=data -d=data -o=write -T=read -K=! --config=! -F=form -E=read -u= -A= -b= -c=write -m=num -w= --output=write --request= --header=data --data=data --data-ascii=data --data-binary=data --data-urlencode=data --data-raw= --json=data --form=form --form-string= --upload-file=read --cert=read --key=read --cacert=read --netrc-file=read --cookie-jar=write --dump-header=write -D=write --trace=write --trace-ascii=write --stderr=write --max-time=num --connect-timeout=num --retry=num --url= --output-dir=write
 wget | network | text* | -qcNrkpSv -O=write -P=write -o=write -a=write --output-document=write --directory-prefix=write --output-file=write --use-askpass=! -e=! --execute=! --config=! -i=read --post-file=read --timeout=num --tries=num
 http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute, mtr, dig, nslookup, host, whois, nmap | network | text*
+psql, pg_dump, pg_restore, pg_isready, createdb, dropdb, vacuumdb, mysql, mysqldump, mysqladmin, mariadb, mariadb-dump, redis-cli, valkey-cli, mongosh, mongodump, mongorestore | other net | text*
 
 ! npm publish, npm unpublish, npm deprecate, pnpm publish, yarn publish, yarn npm publish, bun publish, cargo publish, cargo yank, cargo owner, gem push, gem yank, poetry publish, uv publish, twine upload, docker push, helm push | * | it publishes something that others will use
 ! npm dist-tag, npm token, npm access, npm owner | * | it changes what others see
@@ -438,3 +450,31 @@ http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute,
 < deno lint | deno.json deno.jsonc | plugins
 # It writes the state of the repository into programs, and asks for it with `hg` or `bzr`.
 < go list | .hg .bzr .fslckout |
+
+# ---- How they reach other computers
+> npm, npx, pnpm, pnpx, bun, bunx | hosts | registry.npmjs.org
+> yarn | hosts | registry.yarnpkg.com registry.npmjs.org repo.yarnpkg.com
+> pip, pip3, pipx, uv, uvx, poetry | hosts | pypi.org files.pythonhosted.org
+> gem, bundle | hosts | rubygems.org index.rubygems.org
+> go | hosts | proxy.golang.org sum.golang.org
+> git, curl, wget, http, https, xh, httpie | address |
+> git push | login | your Git login
+> npm publish, npm unpublish, npm deprecate, npm login, npm logout, npm whoami, npm token, npm access, npm owner, npm team, npm org, npm dist-tag, npm profile, pnpm publish, yarn publish, yarn npm publish, bun publish | login | your npm login
+> uv publish, poetry publish, twine upload | login | your login at PyPI
+> gem push, gem yank | login | your login at RubyGems
+> cargo publish, cargo yank, cargo owner, cargo login | login | your login at crates.io
+> cargo | crates |
+> gh | login | your GitHub login
+> glab | login | your GitLab login
+> aws, gcloud, az, doctl, heroku, fly, flyctl, vercel, netlify, wrangler, supabase, firebase, railway, render, kubectl, helm, oc | login | your login there
+> psql, pg_dump, pg_restore, pg_isready, createdb, dropdb, vacuumdb | database | 5432
+> mysql, mysqldump, mysqladmin, mariadb, mariadb-dump | database | 3306
+> redis-cli, valkey-cli | database | 6379
+> mongosh, mongodump, mongorestore | database | 27017
+> ssh, mosh, scp, sftp, rsync, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute, mtr, dig, nslookup, host, whois, nmap | direct |
+> npm link, bun upgrade, uv python install, uv tool install, uv self, pipx install, brew, rustup | wide |
+
+>> npmjs.org npmjs.com yarnpkg.com pypi.org rubygems.org crates.io packagist.org jsr.io nuget.org hex.pm pub.dev
+>> github.com ghcr.io gitlab.com bitbucket.org codeberg.org sr.ht gitee.com huggingface.co hf.co docker.io docker.com quay.io
+>> pastebin.com paste.rs dpaste.com hastebin.com ix.io 0x0.st transfer.sh file.io tmpfiles.org catbox.moe bashupload.com termbin.com webhook.site
+>> amazonaws.com storage.googleapis.com blob.core.windows.net r2.dev workers.dev ngrok.io ngrok.app ngrok-free.app trycloudflare.com dropbox.com

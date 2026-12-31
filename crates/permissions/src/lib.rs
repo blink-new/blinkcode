@@ -29,10 +29,14 @@ mod scripts;
 mod sums;
 mod syntax;
 mod table;
+mod ways;
 mod windows;
 
 pub use deeds::{Deed, Does, Facts, Name, Script, Touched};
-pub use engine::{Action, Call, Evaluation, Hold, Offer, PermissionEngine, RefusedFiles, Sandbox, Shell};
+pub use engine::{
+    Action, Call, Evaluation, Hold, Listener, Listeners, Offer, Opens, PermissionEngine, RefusedFiles,
+    Sandbox, Shell,
+};
 pub use facts::{CommandFacts, Place, Word};
 pub use made::Made;
 pub use paths::Places;
