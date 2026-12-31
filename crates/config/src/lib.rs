@@ -48,6 +48,7 @@ mod trust;
 
 pub use config::{Config, Options, WriteError};
 pub use extension::*;
+pub use files::ignore_placeholders;
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
 pub use instructions::{
     InstructionChange, InstructionFile, InstructionState, Instructions, Refuses,

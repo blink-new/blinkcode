@@ -106,6 +106,7 @@ fn main() -> Exit {
         return Exit::Usage;
     }
     let arguments = Arguments::parse();
+    blinkcode_config::ignore_placeholders(blinkcode_sandbox::is_placeholder);
     if let Some(folder) = &arguments.folder
         && let Err(error) = std::env::set_current_dir(folder)
     {
