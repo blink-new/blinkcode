@@ -165,7 +165,8 @@ pub fn for_reviewer(swarm: &Swarm, patch: &str, check: Option<&(String, Option<i
 pub fn repairs(findings: &[String]) -> String {
     let mut text = String::from(
         "All parts have landed, and a look at the whole found this. Repair each one, with a test where one \
-         can show it. If something is no mistake, leave it and say why in your report.\n",
+         can show it. If something is no mistake, leave it and say why in your report. Nobody else is at work \
+         now, so you may change any file.\n",
     );
     for (n, finding) in findings.iter().enumerate() {
         let _ = writeln!(text, "{}. {finding}", n + 1);

@@ -786,16 +786,16 @@ impl Run {
         self.at_work.remove(REVIEW);
     }
 
-    /// A task for the lead's model that may change whatever the others changed.
+    /// A task for the lead's model. It may change any file: nobody else is at work by then, and what the
+    /// look finds is often what belonged to no part.
     fn repairs(state: &Swarm) -> SwarmTask {
-        let landed = || state.tasks().filter(|(_, now)| now.commit.is_some()).map(|(task, _)| task);
-        let files: BTreeSet<String> = landed().flat_map(|task| task.files.iter().cloned()).collect();
-        let checks: BTreeSet<&str> = landed().filter_map(|task| task.check.as_deref()).collect();
+        let landed = state.tasks().filter(|(_, now)| now.commit.is_some()).map(|(task, _)| task);
+        let checks: BTreeSet<&str> = landed.filter_map(|task| task.check.as_deref()).collect();
         let all = checks.iter().map(|check| format!("({check})")).collect::<Vec<_>>().join(" && ");
         SwarmTask {
             name: REPAIRS.into(),
             goal: words::repairs(&state.findings),
-            files: files.into_iter().collect(),
+            files: vec!["**".into()],
             // A finding begins with its place, such as `src/a.rs:7`.
             reads: state.findings.iter().filter_map(|found| Some(found.split_once(':')?.0.into())).collect(),
             check: Some(state.plan.check.clone().unwrap_or(all)),

@@ -10,6 +10,8 @@ A good part
 - tells the worker in its goal, in a few sentences, what must be true at the end and which names and formats to keep. It has the words of the job itself, so don't repeat them;
 - says in `lines` about how many lines will be written or changed, tests included. The program works out from this whether several agents are worth it.
 
+Before you call ProposePlan, go through the job once more and through the folders it is about: everything it asks for belongs to exactly one part. What you forget nobody does.
+
 Parts come after others only when they really need their result, and then only after those they need. A part that changes nothing and only finds something out has no files, and those after it get its report.
 
 If the job is small, if its steps build on each other, or if you can't name parts that can be checked by themselves, say so with `one_agent` and the reason. That is a good answer: one agent does such a job sooner and for less.

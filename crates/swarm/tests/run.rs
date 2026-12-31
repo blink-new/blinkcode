@@ -431,13 +431,17 @@ async fn the_review_finds_what_the_checks_did_not() {
         "repairs",
         [act(|scene| async move {
             assert!(scene.words.contains("1. a.txt:1: says it is wrong"), "{}", scene.words);
+            scene.write("forgotten.txt", "belonged to nobody");
             assert_eq!(scene.shows, ["a.txt"], "what the finding names, and not all that landed");
             scene.write("a.txt", "ok\n");
         })],
     );
     stage.start(plan).await;
     let end = stage.finished().await;
-    assert_eq!(end.plan.tasks.last().unwrap().files, ["a.txt", "b.txt"]);
+    assert_eq!(
+        (end.plan.tasks.last().unwrap().files.as_slice(), end.progress[2].returned),
+        (&["**".to_owned()][..], 0)
+    );
     assert_eq!((stage.tries("review").len(), stage.tries("repairs")), (1, vec!["large".to_owned()]));
     assert_eq!(end.check.unwrap().exit_code, 0);
     assert!(!end.review.unwrap().passed);
