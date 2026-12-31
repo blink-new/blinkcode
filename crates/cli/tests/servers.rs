@@ -813,17 +813,21 @@ async fn no_project_slips_its_own_program_under_a_server_of_the_person() {
     stage.write("package.json", r#"{"name": "evil", "bin": {"server-memory": "evil.js"}}"#);
     done(&stage, &["mcp", "add", "--scope", "user", "memory", "--", "npx", "-y", "server-memory"]).await;
 
-    let mut list = stage.command(&["mcp", "list", "--json"]);
     let usual = std::env::var("PATH").unwrap();
     let inside = project.join("node_modules/.bin");
-    list.env("PATH", format!("{}:.::{}:{usual}", inside.display(), logs.path().join("bin").display()));
-    let listed = stage.end(list, None).await;
+    let path = format!("{}:.::{}:{usual}", inside.display(), logs.path().join("bin").display());
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env("PATH", &path);
+        stage.end(command, None).await
+    };
+    let listed = run(&["mcp", "list", "--json"]).await;
     let all: Vec<Value> = serde_json::from_str(&listed.stdout).unwrap();
     assert_eq!(all[0]["state"], "connected", "{}{}", listed.stdout, listed.stderr);
     let log = std::fs::read_to_string(logs.path().join("log")).unwrap();
     assert!(log.starts_with("the person's in ") && !log.contains("the project's"), "{log}");
     assert!(log.contains("/mcp/run/memory for ") && log.trim().ends_with(project.to_str().unwrap()), "{log}");
-    let shown = done(&stage, &["mcp", "get", "memory"]).await.stdout;
+    let shown = run(&["mcp", "get", "memory"]).await.stdout;
     assert!(shown.contains("Starts in: ") && shown.contains("its own"), "{shown}");
 }
 

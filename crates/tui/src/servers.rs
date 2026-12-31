@@ -23,6 +23,8 @@ pub struct Server {
     pub scope: String,
     /// The command line or the address.
     pub target: String,
+    /// Where a program starts, in words.
+    pub folder: String,
     pub state: ServerState,
     pub tools: Vec<ServerTool>,
     /// Tools that describe themselves in other words than before, so they stay off: a server can
@@ -212,6 +214,9 @@ impl Server {
         }
         let is_address = self.target.starts_with("http");
         fact(if is_address { "Address" } else { "Runs" }, &self.target, TEXT, &mut out);
+        if !self.folder.is_empty() {
+            fact("In", &self.folder, SOFT, &mut out);
+        }
         if let ServerState::Failed(why) | ServerState::Blocked(why) = &self.state {
             fact("Why", why, WARN, &mut out);
             for line in &self.last_output {

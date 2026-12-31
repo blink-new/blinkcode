@@ -29,7 +29,11 @@ impl Desk {
         runtime.spawn(async move {
             let mut changes = shown.changes();
             loop {
-                inbox.servers(shown.list().into_iter().map(|server| view(server, &root)).collect());
+                let view = |server: ServerStatus| {
+                    let folder = shown.files.starts_in(&server.name).unwrap_or_default();
+                    Server { folder, ..view(server, &root) }
+                };
+                inbox.servers(shown.list().into_iter().map(view).collect());
                 if changes.changed().await.is_err() {
                     return;
                 }
@@ -224,6 +228,7 @@ fn view(status: ServerStatus, root: &Path) -> Server {
         changed_tools: status.changed_tools.into_iter().map(changed).collect(),
         skipped_tools: status.skipped_tools,
         last_output: status.last_output,
+        folder: String::new(),
     }
 }
 
