@@ -6,6 +6,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem::take,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -17,7 +18,10 @@ use blinkcode_api::{AgentRequest, Isolation, Tool, ToolError, ToolOutput};
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{Effort, EventBody, Message, Part, PermissionMode, TurnOutcome};
 use serde_json::json;
-use tokio::sync::{Notify, Semaphore};
+use tokio::{
+    sync::{Notify, Semaphore},
+    task::spawn_blocking,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -822,11 +826,13 @@ impl AgentHost {
             }
         };
         host.was_heard();
-        let by_person = lock(&crew.members)
-            .get_mut(id)
-            .is_some_and(|member| std::mem::take(&mut member.stopped_by_person));
+        let by_person =
+            lock(&crew.members).get_mut(id).is_some_and(|member| take(&mut member.stopped_by_person));
         let calls = host.tool_calls.load(Ordering::Relaxed) - calls_before;
-        let report = self.report(id, &agent, outcome, calls, by_person);
+        let (touched, folder) = (take(&mut *lock(&agent.host.touched)), agent.host.place.cwd.clone());
+        let changes = spawn_blocking(move || touched.each_once(&folder).in_words(&folder)).await;
+        let used = used(calls) + &changes.unwrap_or_default();
+        let report = self.report(id, &agent, outcome, &used, by_person);
         if let Some(member) = lock(&crew.members).get_mut(id) {
             member.resting = Some(agent);
             member.busy = false;
@@ -894,7 +900,7 @@ impl AgentHost {
     }
 
     /// What the one who asked gets to read. The facts come from us and not from the agent.
-    fn report(&self, id: &str, agent: &Agent, outcome: TurnOutcome, calls: u64, by_person: bool) -> Report {
+    fn report(&self, id: &str, agent: &Agent, outcome: TurnOutcome, used: &str, by_person: bool) -> Report {
         let state = match outcome {
             TurnOutcome::Done => "is done",
             TurnOutcome::Interrupted if by_person => "was stopped by the person before it was done",
@@ -903,13 +909,7 @@ impl AgentHost {
             TurnOutcome::BudgetLimit => "stopped at the spending limit and is not done",
             TurnOutcome::Failed => "failed",
         };
-        let used = match calls {
-            0 => "It used no tool, so nothing it says was looked up or changed by it.".to_owned(),
-            1 => "It made 1 tool call.".to_owned(),
-            calls => format!("It made {calls} tool calls."),
-        };
-        let changes = std::mem::take(&mut *lock(&agent.host.touched)).in_words(&agent.host.place.cwd);
-        let mut text = format!("Agent {id} {state}. {used}{changes}");
+        let mut text = format!("Agent {id} {state}. {used}");
         if let Some(error) = agent.last_error.as_ref().filter(|_| outcome == TurnOutcome::Failed) {
             text.push_str(&format!(" The reason: {error}"));
         }
@@ -1017,6 +1017,15 @@ async fn stopped(stop: &CancellationToken, turn: Option<&CancellationToken>) {
             () = turn.cancelled() => {}
         },
         None => stop.cancelled().await,
+    }
+}
+
+/// How much an agent did, in words.
+fn used(calls: u64) -> String {
+    match calls {
+        0 => "It used no tool, so nothing it says was looked up or changed by it.".to_owned(),
+        1 => "It made 1 tool call.".to_owned(),
+        calls => format!("It made {calls} tool calls."),
     }
 }
 
