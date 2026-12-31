@@ -99,6 +99,7 @@ impl Ground {
             readable: self.readable.clone(),
             unix_sockets: self.unix_sockets.clone(),
             network: false,
+            only_hosts: None,
         }
     }
 

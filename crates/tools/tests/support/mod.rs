@@ -68,6 +68,7 @@ impl Bench {
             readable: vec![],
             unix_sockets: vec![],
             network: false,
+            only_hosts: None,
         }
     }
 
