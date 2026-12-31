@@ -669,12 +669,12 @@ mod system {
     /// Commands have no sandbox here that they could leave through a folder.
     pub(super) fn is_at(_: &File, path: &Path) -> bool {
         let Some(parent) = path.parent() else { return false };
-        crate::project::real(parent).is_ok_and(|real| real == parent)
+        crate::project::real(parent).is_ok_and(|real| real == crate::project::plain(parent.into()))
     }
 
     impl Folder {
         pub fn open(path: &Path) -> io::Result<Self> {
-            if crate::project::real(path)? != path {
+            if crate::project::real(path)? != crate::project::plain(path.into()) {
                 return Err(io::Error::other("a folder on the way to it was replaced; nothing was changed"));
             }
             Ok(Self { path: path.into() })
@@ -852,6 +852,7 @@ mod tests {
         let read = steady(|| open_file(&path), 1 << 30, || once.take().into_iter().for_each(|grow| grow()));
         let (bytes, stat, _) = read.unwrap().unwrap();
         assert_eq!((bytes.len() as u64, stat.size, size()), (405, 405, 405));
+        let path = crate::project::real(&path).unwrap();
         assert!(read_steady(&path, 3).is_err());
         assert!(read_steady(&path, 1 << 30).unwrap().is_some());
     }
