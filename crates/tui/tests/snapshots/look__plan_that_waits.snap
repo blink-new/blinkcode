@@ -40,4 +40,4 @@ expression: "screen(\"plan\", 100, 40)"
 
           ↑↓ move    enter choose    esc go on planning
 
-          deepseek-v4.1-flash    ≡  Plan mode on                                      0% context
+          deepseek-v4.1-flash    =  Plan mode on                                      0% context

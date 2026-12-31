@@ -1100,11 +1100,10 @@ impl App {
 
     pub(super) fn arguments(&self) -> Vec<Item> {
         let name = self.command_name();
+        // Leave room for the full explanation beside "Accept edits" at 80 columns.
+        let in_use = if is("mode", name) { "  in use" } else { "   in use" };
         let item = |label: &str, detail: &str| {
-            Item::new(
-                label,
-                format!("{detail}{}", if self.is_in_use(name, label) { "   in use" } else { "" }),
-            )
+            Item::new(label, format!("{detail}{}", if self.is_in_use(name, label) { in_use } else { "" }))
         };
         if is("keys", name) {
             // By the name that `?` has for it, and found by that of the file as well.

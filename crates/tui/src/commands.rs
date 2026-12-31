@@ -302,9 +302,9 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
         ],
         Some("mode") => &[
             ("default", "Asks before edits, commands run sandboxed"),
-            ("accept-edits", "Commands ask to read outside the project"),
+            ("accept-edits", "Edits the project, asks to read elsewhere"),
             ("plan", "Proposes a plan without making changes"),
-            ("auto", "Commands may read outside the project"),
+            ("auto", "Edits the project, may read elsewhere"),
             ("dont-ask", "Commands run sandboxed, edits need a rule"),
             // Shown only to who started with it. For anybody else the engine refuses it.
             ("bypass", "Doesn't ask, even to leave the sandbox"),
@@ -321,12 +321,12 @@ pub fn about_mode(mode: PermissionMode, has_sandbox: bool) -> String {
     if !has_sandbox {
         return without_sandbox(name).unwrap_or(does).to_owned();
     }
-    match mode {
-        PermissionMode::AcceptEdits | PermissionMode::Auto => {
-            format!("Edits project files and runs commands in the sandbox. {does}")
-        }
-        _ => does.to_owned(),
-    }
+    let reads = match mode {
+        PermissionMode::AcceptEdits => "Commands ask to read outside the project",
+        PermissionMode::Auto => "Commands may read outside the project",
+        _ => return does.to_owned(),
+    };
+    format!("Edits project files and runs commands in the sandbox. {reads}")
 }
 
 /// The same about a mode where commands have no sandbox around them: then most of them ask as well.

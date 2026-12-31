@@ -174,8 +174,8 @@ pub fn in_short(pull: &PullRequest) -> (String, Style) {
 fn mode_label(mode: PermissionMode) -> (String, Style) {
     let (mark, style) = match mode {
         PermissionMode::Default => ("?", SOFT),
-        PermissionMode::AcceptEdits => ("±", GOOD),
-        PermissionMode::Plan => ("≡", Style::ink(Ink::Type)),
+        PermissionMode::AcceptEdits => ("+", GOOD),
+        PermissionMode::Plan => ("=", Style::ink(Ink::Type)),
         PermissionMode::Auto => ("▸", ACCENT),
         PermissionMode::DontAsk => ("✓", TEXT),
         PermissionMode::Bypass => ("▸▸", ROSE),
