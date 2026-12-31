@@ -170,6 +170,14 @@ enum Visit {
     Nothing,
 }
 
+/// What an empty request to one form brings.
+#[derive(PartialEq)]
+enum Knock {
+    Here,
+    NotWithThisKey(Trouble),
+    Nothing,
+}
+
 /// How the key goes along. Servers that speak Messages want their own header.
 #[derive(Clone, Copy, PartialEq)]
 enum KeyIn {
@@ -269,15 +277,24 @@ impl Visitor<'_> {
         if self.asked.key_header.is_some() {
             endpoint.key_header.clone_from(&self.asked.key_header);
         }
+        self.ask_known(typed, endpoint).await.map(Some)
+    }
+
+    async fn ask_known(&self, typed: &Url, endpoint: Endpoint) -> Result<Seen, Trouble> {
+        let key_in = match (&self.asked.key_header, &endpoint.key_header) {
+            (Some(_), _) => KeyIn::Named,
+            (None, Some(_)) => KeyIn::Header,
+            (None, None) => KeyIn::Bearer,
+        };
+        if let Some(url) = &endpoint.key_url
+            && let Some(problem) = self.judge(&self.get(url, key_in).await?)
+        {
+            return Err(problem);
+        }
         let mut notes = Vec::new();
         let models = match endpoint.list_url() {
             None => None,
             Some(url) => {
-                let key_in = match (&self.asked.key_header, &endpoint.key_header) {
-                    (Some(_), _) => KeyIn::Named,
-                    (None, Some(_)) => KeyIn::Header,
-                    (None, None) => KeyIn::Bearer,
-                };
                 let heard = self.get(&url, key_in).await?;
                 match self.judge(&heard) {
                     Some(problem) => return Err(problem),
@@ -289,13 +306,13 @@ impl Visitor<'_> {
             notes.push(no_list(typed));
         }
         notes.extend(self.other_form(&endpoint));
-        Ok(Some(Seen {
+        Ok(Seen {
             known: Some(endpoint.id.clone()),
             address_changed: endpoint.base_url != as_given(&self.asked.base_url),
             endpoint,
             models: models.unwrap_or_default(),
             notes,
-        }))
+        })
     }
 
     /// Looks for models and forms below one base address.
@@ -330,10 +347,30 @@ impl Visitor<'_> {
         ];
         // Several makers keep Anthropic's form in a place of its own.
         places.push((Format::Messages, format!("{origin}/anthropic/v1/messages")));
-        let answers =
-            futures_util::future::join_all(places.iter().map(|(_, url)| self.knock(url, key_in))).await;
-        for ((format, url), is_there) in places.into_iter().zip(answers) {
-            if !is_there? || endpoint.formats.contains(&format) || endpoint.urls.contains_key(&format) {
+        let mut answers = self.knock_at(&places, key_in).await?;
+        // Whoever shows the list to everybody says only here what they think of the key.
+        let wants_another = |answers: &[Knock]| {
+            !answers.contains(&Knock::Here)
+                && answers.iter().any(|answer| matches!(answer, Knock::NotWithThisKey(_)))
+        };
+        if models.is_some() && self.asked.key.is_some() && key_in == KeyIn::Bearer && wants_another(&answers)
+        {
+            let others = self.knock_at(&places, KeyIn::Header).await?;
+            if !wants_another(&others) {
+                (answers, key_in) = (others, KeyIn::Header);
+            }
+        }
+        let mut about_the_key = None;
+        for ((format, url), answer) in places.into_iter().zip(answers) {
+            match answer {
+                Knock::Here => {}
+                Knock::Nothing => continue,
+                Knock::NotWithThisKey(problem) => {
+                    about_the_key = about_the_key.or(Some(problem));
+                    continue;
+                }
+            }
+            if endpoint.formats.contains(&format) || endpoint.urls.contains_key(&format) {
                 continue;
             }
             let mut alone = endpoint.clone();
@@ -345,6 +382,8 @@ impl Visitor<'_> {
             }
         }
         if endpoint.formats.is_empty() && endpoint.urls.is_empty() {
+            // Without a list a gateway may say the same about every address.
+            let refusal = refusal.or(about_the_key.filter(|_| models.is_some()));
             return Ok(refusal.map_or(Visit::Nothing, Visit::Refused));
         }
         endpoint.key_header = match key_in {
@@ -401,25 +440,33 @@ impl Visitor<'_> {
         self.ask(url, key_in, None).await
     }
 
+    async fn knock_at(&self, places: &[(Format, String)], key_in: KeyIn) -> Result<Vec<Knock>, Trouble> {
+        futures_util::future::try_join_all(places.iter().map(|(_, url)| self.knock(url, key_in))).await
+    }
+
     /// Whether somebody takes requests of this form there. An empty one has no model and no words,
     /// so there is nothing to pay for: the server says what is missing, or that there is no such
     /// place.
-    async fn knock(&self, url: &str, key_in: KeyIn) -> Result<bool, Trouble> {
+    async fn knock(&self, url: &str, key_in: KeyIn) -> Result<Knock, Trouble> {
         let heard = self.ask(url, key_in, Some("{}")).await?;
-        let Some(body) = heard.body else { return Ok(false) };
+        if heard.status == StatusCode::UNAUTHORIZED {
+            return Ok(self.judge(&heard).map_or(Knock::Nothing, Knock::NotWithThisKey));
+        }
+        let Some(body) = heard.body else { return Ok(Knock::Nothing) };
         let says = body.to_string().to_lowercase();
         // LM Studio answers everything with 200, and says so in its words.
         let no_such_place =
             ["unexpected endpoint", "no route", "not found", "unknown url", "invalid url", "cannot post"];
         let is_told = match heard.status.as_u16() {
-            401 | 403 | 404 | 405 | 429 => false,
+            403 | 404 | 405 | 429 => false,
             400..500 => true,
             // A gateway fails like this for every address. Older llama.cpp does it for a request
             // without messages, and names them.
             500.. => ["messages", "`input`", "'input'"].iter().any(|field| says.contains(field)),
             _ => is_failure("", &body),
         };
-        Ok(is_told && !no_such_place.iter().any(|words| says.contains(words)))
+        let is_here = is_told && !no_such_place.iter().any(|words| says.contains(words));
+        Ok(if is_here { Knock::Here } else { Knock::Nothing })
     }
 
     async fn ask(&self, url: &str, key_in: KeyIn, body: Option<&'static str>) -> Result<Heard, Trouble> {
@@ -690,4 +737,67 @@ fn of_a_try(error: ModelError, tool: bool) -> Trouble {
         _ => Kind::ServerFailed,
     };
     Trouble::new(kind, message)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use blinkcode_net::Settings;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    /// OpenRouter and Blink show their models to everybody (seen on 30 December 2026), so only their
+    /// address for keys can say that one is wrong.
+    #[tokio::test]
+    async fn an_open_list_proves_no_key() {
+        for id in ["openrouter", "blink"] {
+            let preset = Endpoint::presets().iter().find(|preset| preset.id == id).unwrap();
+            assert_eq!(preset.key_url.as_deref(), Some(format!("{}/key", preset.base_url).as_str()));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![0; 8_192];
+                let size = stream.read(&mut request).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..size]).to_lowercase();
+                let is_right = text.contains("bearer sk-right");
+                let (status, body) = match text.split(' ').nth(1) {
+                    Some("/v1/models") => (200, r#"{"data":[{"id":"small"}]}"#),
+                    Some("/v1/key") if is_right => (200, r#"{"data":{"label":"mine"}}"#),
+                    _ => (401, r#"{"error":{"message":"No such key"}}"#),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all((head + body).as_bytes()).await.ok();
+            }
+        });
+        let net = Net::new(Settings::default());
+        let endpoint =
+            Endpoint { key_url: Some(format!("{base}/key")), ..Endpoint::openai_compatible("open", &base) };
+        for (key, expected) in [
+            (Some("sk-right"), None),
+            (Some("sk-wrong"), Some((Kind::WrongKey, "It doesn't take this key. It says: No such key"))),
+            (None, Some((Kind::NeedsKey, "It wants a key. It says: No such key"))),
+        ] {
+            let asked = Asked {
+                base_url: Url::parse(&base).unwrap(),
+                key: key.map(Secret::new),
+                key_header: None,
+                headers: BTreeMap::new(),
+                query: BTreeMap::new(),
+                format: None,
+            };
+            let visitor = Visitor { net: &net, asked: &asked, masker: Masker::new(asked.key.clone()) };
+            let seen = visitor.ask_known(&asked.base_url, endpoint.clone()).await;
+            let trouble = seen.as_ref().err().map(|trouble| (trouble.kind.clone(), trouble.message.as_str()));
+            assert_eq!(trouble, expected);
+        }
+    }
 }

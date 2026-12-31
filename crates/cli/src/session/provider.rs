@@ -1,0 +1,113 @@
+//! Who answers: the account or another provider, its key, and the client for its models.
+
+use std::sync::Arc;
+
+use blinkcode_account::{
+    ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeySource, ProviderKeys,
+    choose_key,
+};
+use blinkcode_config::Config;
+use blinkcode_models::{Client, Endpoint, Key};
+use blinkcode_net::Net;
+use blinkcode_protocol::Secret;
+use blinkcode_tools::{BlinkSearch, SearchProvider};
+
+use super::{Failure, Notes, other_provider, own_models, own_providers, usage};
+use crate::{exit::Exit, headless::args::RunArgs};
+
+pub struct Provider {
+    pub name: String,
+    /// The name of the model at this provider.
+    pub model: String,
+    pub client: Client,
+    pub key: Option<Secret>,
+    pub key_source: String,
+    pub net: Net,
+    /// The search that belongs to the account.
+    pub search: Vec<Arc<dyn SearchProvider>>,
+}
+
+/// `provider:model` names a provider of the settings or a built-in one. Everything else is a
+/// model of the Blink gateway, whose names have a slash before any colon.
+pub async fn connect(
+    cli: &RunArgs,
+    config: &Config,
+    named: &str,
+    notes: &Notes,
+) -> Result<Provider, Failure> {
+    let net = Net::new(blinkcode_net::Settings::from_env());
+    let environment = Environment::of_this_process();
+    if let Some((name, _)) = named.split_once(':')
+        && let Some(why) = own_providers::complaint(config, name)
+    {
+        return Err(usage(why));
+    }
+    if let Some((name, model)) = named.split_once(':')
+        && let Some(mut endpoint) = other_provider(config, name)
+    {
+        let options = own_models::options(cli, config, name);
+        config.policy().provider(name).map_err(usage)?;
+        let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
+        if let Some(key) = &key {
+            endpoint = endpoint.with_key(key.clone());
+        }
+        let client = Client::new(endpoint, net.clone(), options);
+        let (name, model) = (name.into(), model.into());
+        return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
+    }
+    let hosts = Hosts::from_environment(&environment).map_err(usage)?;
+    let profiles = Profiles::of_this_person().map_err(usage)?;
+    let active = ActiveProfile::at(config.paths().data.join("profile")).get().map_err(usage)?;
+    let request = KeyRequest { key: None, profile: cli.profile.clone(), active };
+    let chosen = choose_key(&request, &environment, &profiles).map_err(|error| {
+        let exit = if matches!(error, NoKey::File(_)) { Exit::Usage } else { Exit::SignIn };
+        Failure { exit, message: error.to_string() }
+    })?;
+    if !chosen.passed_over.is_empty() {
+        notes.add(chosen.explain());
+    }
+    config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
+    let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
+    endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
+    endpoint.account = chosen.workspace_id;
+    let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
+    let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
+    let client = Client::new(endpoint, net.clone(), own_models::options(cli, config, "blink"));
+    Ok(Provider {
+        name: "blink".into(),
+        model: client.full_name(named),
+        client,
+        key: Some(chosen.key),
+        key_source: chosen.source.to_string(),
+        net,
+        search: vec![Arc::new(search)],
+    })
+}
+
+/// The key of another provider and where it came from: a variable, else what was saved.
+async fn provider_key(
+    config: &Config,
+    environment: &Environment,
+    endpoint: &Endpoint,
+    notes: &Notes,
+) -> Result<(Option<Secret>, String), Failure> {
+    let Key::Env(variables) = &endpoint.key else { return Ok((None, "none needed".into())) };
+    for name in variables {
+        if let Some(key) = environment.get(name) {
+            return Ok((Some(Secret::new(key)), name.clone()));
+        }
+    }
+    let home = endpoint
+        .base_url
+        .parse()
+        .map_err(|error| usage(format!("The address of {} can't be used: {error}", endpoint.title())))?;
+    let saved = ProviderKeys::new(environment.clone(), config.paths().config.join("provider-keys.json"));
+    let key = saved
+        .get(&endpoint.id, &ProviderKeySource::Auto, &home)
+        .await
+        .map_err(|error| Failure { exit: Exit::SignIn, message: error.to_string() })?;
+    if let Some(text) = &key.note {
+        notes.add(text.clone());
+    }
+    Ok((Some(key.secret().clone()), key.source))
+}
