@@ -302,6 +302,7 @@ dependencies = [
  "jiff",
  "jsonschema",
  "rcgen",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -527,7 +528,6 @@ dependencies = [
  "libc",
  "tempfile",
  "tokio",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
