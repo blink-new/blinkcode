@@ -6,7 +6,7 @@ use std::{
     convert::Infallible,
     pin::Pin,
     task::{Context, Poll},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -17,6 +17,17 @@ use tokio::sync::watch;
 /// the server is.
 const PIECE: usize = 16 * 1024;
 
+/// How long a request took to get away, from its beginning on. [`crate::Net::send`] puts it among the
+/// extensions of the answer.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Sent {
+    /// Until it had a connection, which takes no time when one was open.
+    pub connected: Duration,
+    /// Until the last of it was handed over. What the system still holds then, up to about 64 KB, may
+    /// be on its way for longer.
+    pub whole: Duration,
+}
+
 /// How far a request is.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Progress {
@@ -24,6 +35,7 @@ pub(crate) struct Progress {
     pub pieces: usize,
     /// Who got the last one.
     pub carrier: Option<u8>,
+    pub sent: Sent,
 }
 
 /// One request that is under way.
@@ -39,8 +51,16 @@ impl Sending {
         Self { whole, progress: watch::Sender::default(), since: Instant::now() }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.whole.is_empty()
+    }
+
     pub fn progress(&self) -> watch::Receiver<Progress> {
         self.progress.subscribe()
+    }
+
+    pub fn sent(&self) -> Sent {
+        self.progress.borrow().sent
     }
 
     pub fn carrier(&self) -> Option<u8> {
@@ -49,13 +69,15 @@ impl Sending {
 
     /// The body for the one with this number.
     pub fn for_carrier(&self, number: u8) -> Pieces {
-        Pieces { rest: self.whole.clone(), number, sending: self.clone() }
+        Pieces { rest: self.whole.clone(), number, connected: None, sending: self.clone() }
     }
 }
 
 pub(crate) struct Pieces {
     rest: Bytes,
     number: u8,
+    /// It is asked for its first piece when there is a connection.
+    connected: Option<Duration>,
     sending: Sending,
 }
 
@@ -71,13 +93,17 @@ impl Body for Pieces {
             return Poll::Ready(None);
         }
         let is_last = self.rest.len() <= PIECE;
-        let number = self.number;
+        let (number, now_at) = (self.number, self.sending.since.elapsed());
+        let connected = *self.connected.get_or_insert(now_at);
         let goes_on = self.sending.progress.send_if_modified(|now| {
             if is_last && now.carrier.is_some() {
                 return false;
             }
             now.pieces += 1;
-            now.carrier = now.carrier.or(is_last.then_some(number));
+            if is_last {
+                now.carrier = Some(number);
+                now.sent = Sent { connected, whole: now_at };
+            }
             true
         });
         if !goes_on {
@@ -85,8 +111,7 @@ impl Body for Pieces {
             return Poll::Pending;
         }
         if is_last {
-            let ms = self.sending.since.elapsed().as_millis() as u64;
-            tracing::debug!(target: "net", bytes = self.sending.whole.len(), ms, "the request is on its way");
+            tracing::debug!(target: "net", bytes = self.sending.whole.len(), ms = now_at.as_millis() as u64, "the request is on its way");
         }
         let size = self.rest.len().min(PIECE);
         Poll::Ready(Some(Ok(Frame::data(self.rest.split_to(size)))))
@@ -123,7 +148,9 @@ mod tests {
         assert_eq!((next(&mut second), sending.carrier()), (Some(PIECE), None));
         assert_eq!((next(&mut second), next(&mut second)), (Some(PIECE), Some(5)));
         assert_eq!((next(&mut first), next(&mut second)), (None, Some(0)));
-        assert_eq!(*sending.progress().borrow(), Progress { pieces: 5, carrier: Some(2) });
+        let now = *sending.progress().borrow();
+        assert_eq!((now.pieces, now.carrier), (5, Some(2)));
+        assert!(now.sent.whole > now.sent.connected);
         assert!(second.is_end_stream() && !first.is_end_stream());
     }
 }

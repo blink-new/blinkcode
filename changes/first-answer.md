@@ -1,6 +1,6 @@
 ### Added
 
-- `--debug` says for every request where its time goes: until the server is reached, until the connection is encrypted, until the request is sent, and until the first answer.
+- `--debug` says for every request where its time went, in one line that begins with `times`: until it had a connection, was sent, got the first byte and the first word. Lines before it say when the server was reached and when the connection was encrypted.
 
 ### Changed
 

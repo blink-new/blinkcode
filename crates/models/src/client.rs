@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{ModelClient, ModelError, ModelStream};
 use blinkcode_net::{
-    Net, NetError,
+    Net, NetError, Sent,
     reqwest::{
         RequestBuilder, Response,
         header::{HeaderName, HeaderValue},
@@ -143,6 +143,13 @@ struct Learned {
     told: HashSet<(Option<String>, String)>,
     /// A packed request was refused, so all go as they are.
     sends_unpacked: bool,
+}
+
+/// When a request began, and when its answer did.
+#[derive(Clone, Copy)]
+struct Begun {
+    at: Instant,
+    first_byte: Duration,
 }
 
 fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -701,7 +708,7 @@ impl Client {
         let request = request.body(body);
         let request = self.with_headers(request, key, prepared.format)?;
         tracing::debug!(target: "model", url = place.url, model = place.model, bytes, sent, "asking");
-        let response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
+        let mut response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
                 self.0.net.renew().await;
@@ -732,6 +739,7 @@ impl Client {
         }
         let is_page = header(&response, "content-type").is_some_and(|kind| kind.contains("text/html"));
         if response.status().is_success() && !is_page {
+            response.extensions_mut().insert(Begun { at: started, first_byte: started.elapsed() });
             return Ok(response);
         }
         let mut refusal = refusal(&response);
@@ -1120,10 +1128,39 @@ struct Live {
 }
 
 impl Live {
+    /// One line for `--debug` when the first word comes, thinking and calls included. Everything counts
+    /// from the beginning of the request.
+    fn tell_times(&mut self, item: &Result<ModelEvent, ModelError>) {
+        let is_word = matches!(
+            item,
+            Ok(ModelEvent::TextDelta { .. }
+                | ModelEvent::ReasoningDelta { .. }
+                | ModelEvent::ToolCallStart { .. })
+        );
+        if !is_word {
+            return;
+        }
+        let id = header(&self.response, "x-generation-id").unwrap_or_default();
+        let sent = self.response.extensions().get::<Sent>().copied().unwrap_or_default();
+        let Some(begun) = self.response.extensions_mut().remove::<Begun>() else { return };
+        let ms = |time: Duration| time.as_millis() as u64;
+        tracing::debug!(
+            target: "model",
+            model = self.model,
+            connected_ms = ms(sent.connected),
+            sent_ms = ms(sent.whole),
+            first_byte_ms = ms(begun.first_byte),
+            first_word_ms = ms(begun.at.elapsed()),
+            id,
+            "times"
+        );
+    }
+
     async fn next(&mut self) -> Option<Result<ModelEvent, ModelError>> {
         loop {
             if let Some(item) = self.reading.ready.pop_front() {
                 let item = self.look_at(item);
+                self.tell_times(&item);
                 if self.was_told(&item) {
                     continue;
                 }

@@ -29,7 +29,7 @@ use std::{
 };
 
 use body::Sending;
-use bytes::Bytes;
+pub use body::Sent;
 pub use failure::{FailureKind, NetError};
 use http_body::Body as _;
 use line::{Counts, Line};
@@ -166,11 +166,16 @@ impl Net {
         let whole = whole.and_then(|frame| frame.ok()?.into_data().ok()).unwrap_or_default();
         let mut refusals = 0;
         loop {
-            match self.race(route, &request, whole.clone()).await? {
+            let sending = Sending::new(whole.clone());
+            match self.race(route, &request, &sending).await? {
                 Err(error) if refusals < MOST_REFUSALS && failure::was_never_looked_at(&error) => {
                     refusals += 1
                 }
-                sent => return sent.map_err(explain),
+                Ok(mut answer) => {
+                    answer.extensions_mut().insert(sending.sent());
+                    return Ok(answer);
+                }
+                Err(error) => return Err(explain(error)),
             }
         }
     }
@@ -179,10 +184,9 @@ impl Net {
         &self,
         route: Route,
         request: &Request,
-        whole: Bytes,
+        sending: &Sending,
     ) -> Result<reqwest::Result<Response>, NetError> {
-        let is_empty = whole.is_empty();
-        let sending = Sending::new(whole);
+        let is_empty = sending.is_empty();
         let carried_by = |number| {
             let mut copy = request.try_clone()?;
             if !is_empty {
