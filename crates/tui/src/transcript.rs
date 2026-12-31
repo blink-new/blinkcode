@@ -348,7 +348,7 @@ impl Transcript {
 
     /// A call that a rule refused, or that needed a person when nobody was there.
     pub fn refused(&mut self, call: &ToolCall, reason: &str) {
-        if self.tool(&call.id).is_none() {
+        if self.open_tool(&call.id).is_none() {
             self.push(Body::Tool(Box::new(self.new_tool(call, ""))));
         }
         // Its `ToolFinished` still comes, and says no more than this.
@@ -379,7 +379,9 @@ impl Transcript {
 
     pub fn tool_delta(&mut self, call_id: &str, name: &str, now: u64) {
         self.end_thinking(now);
-        if self.tool(call_id).is_none() {
+        // Many models count their calls from the start in every answer, so an old one doesn't count.
+        let is_it = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.call_id == call_id);
+        if !self.live().iter().any(is_it) {
             let call = ToolCall { id: call_id.to_owned(), name: name.to_owned(), arguments: String::new() };
             self.push(Body::Tool(Box::new(self.new_tool(&call, ""))));
         }
@@ -390,6 +392,12 @@ impl Transcript {
             .iter_mut()
             .rev()
             .find(|item| matches!(&item.body, Body::Tool(tool) if tool.call_id == call_id))
+    }
+
+    /// The same for one that isn't over: its id may have been used before.
+    fn open_tool(&mut self, call_id: &str) -> Option<&mut Item> {
+        let is_open = |state| matches!(state, State::Waiting | State::Running { .. });
+        self.tool(call_id).filter(|item| matches!(&item.body, Body::Tool(tool) if is_open(tool.state)))
     }
 
     /// A finished message replaces the live pieces it was made of.
@@ -471,7 +479,7 @@ impl Transcript {
         }
         tool.state = State::Running { since: now };
         let body = Body::Tool(Box::new(tool));
-        match self.tool(&call.id) {
+        match self.open_tool(&call.id) {
             Some(item) => (item.body, item.rows) = (body, None),
             None => self.push(body),
         }
@@ -1654,6 +1662,23 @@ mod tests {
     }
 
     /// TUI-094
+    /// A model that begins to count again: the new call is on the screen while it is written.
+    #[test]
+    fn an_id_that_comes_again_is_another_call() {
+        let call = ToolCall { id: "0".into(), name: "Read".into(), arguments: String::new() };
+        let mut transcript = Transcript::default();
+        for (turn, calls) in [(1, 1), (2, 2)] {
+            transcript.tool_delta("0", "Read", turn);
+            transcript.tool_delta("0", "Read", turn);
+            assert_eq!(text(&mut transcript).matches("Read").count(), calls);
+            transcript
+                .message(&Message { role: Role::Assistant, parts: vec![Part::ToolCall(call.clone())] }, turn);
+            transcript.tool_started(&call, &Access::None, "", turn);
+            transcript.tool_finished("0", &ToolResult::ok("0", "one"), 5, None);
+            assert_eq!(text(&mut transcript).matches("1 line").count(), calls);
+        }
+    }
+
     #[test]
     fn a_broken_answer_is_replaced_by_the_next_try() {
         let mut transcript = Transcript::default();
