@@ -971,7 +971,8 @@ impl App {
             return self.narrow_own(key);
         }
         let before = &self.draft.text()[..self.draft.cursor()];
-        let word = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+        // A space can be longer than one byte: the wide one of a Japanese or Chinese keyboard is.
+        let word = before.trim_end_matches(|letter: char| !letter.is_whitespace()).len();
         let word_text = &before[word..];
         let argument = self.argument_start(before);
         let found = if let Some(from) = argument {
