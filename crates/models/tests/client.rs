@@ -477,6 +477,23 @@ async fn a_long_request_goes_packed_where_the_server_takes_it() {
     assert_eq!(company.dialect.gzip_up_to, None, "nobody knows what stands there");
 }
 
+/// Something on the way may not unpack. Then the same request goes once more as it is, and so do all
+/// after it. What was refused for another reason is said as ever.
+#[tokio::test]
+async fn a_packed_request_nobody_can_read_goes_out_unpacked() {
+    let refusal = || Reply::error(400, json!({"error": {"message": "The body is no JSON."}}));
+    let server = FakeModel::start([refusal(), Reply::text("a"), Reply::text("b"), refusal()]).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    let long = || request("m", vec![Message::user("a word ".repeat(1_000))]);
+    ask(&client, long()).await;
+    ask(&client, long()).await;
+    let (_, error) = collect(&client, long()).await;
+    assert!(error.is_some_and(|error| error.to_string().contains("no JSON")));
+    let packed: Vec<bool> =
+        server.requests().iter().map(|request| request.header("content-encoding").is_some()).collect();
+    assert_eq!(packed, [true, false, false, false]);
+}
+
 /// MODEL-146
 #[tokio::test]
 async fn reasoning_the_server_can_no_longer_read_is_left_out_once() {

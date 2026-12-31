@@ -141,6 +141,8 @@ struct Learned {
     reasoning_from: HashMap<String, usize>,
     /// What each conversation was told already. Some notices would come with every call.
     told: HashSet<(Option<String>, String)>,
+    /// A packed request was refused, so all go as they are.
+    sends_unpacked: bool,
 }
 
 fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -682,7 +684,8 @@ impl Client {
         let bytes = body.len();
         // On a slow line the upload is a good part of the wait, and text gets to less than half.
         let is_packed =
-            endpoint.dialect.gzip_up_to.is_some_and(|most| (SMALLEST_PACKED..=most).contains(&bytes));
+            endpoint.dialect.gzip_up_to.is_some_and(|most| (SMALLEST_PACKED..=most).contains(&bytes))
+                && !self.learned().sends_unpacked;
         if is_packed {
             body = gzip(&body).map_err(|error| ModelError::BadRequest {
                 message: format!("The request can't be packed: {error}."),
@@ -743,6 +746,7 @@ impl Client {
             no_such_model: is_no_model(&refusal),
             unreadable_call: unreadable_call(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
+            was_unreadable: is_packed && matches!(status, 400 | 413 | 415 | 422 | 500),
         })
     }
 
@@ -830,6 +834,10 @@ impl Client {
                         key = self.key(true).await?;
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
+                    } else if refused.was_unreadable
+                        && !std::mem::replace(&mut self.learned().sends_unpacked, true)
+                    {
+                        tracing::debug!(target: "model", "once more, unpacked");
                     } else {
                         return Err(refused);
                     }
@@ -919,11 +927,19 @@ pub(crate) struct Refused {
     unreadable_call: Option<String>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
+    /// It went packed, and somebody on the way may not have been able to read that.
+    was_unreadable: bool,
 }
 
 impl From<ModelError> for Refused {
     fn from(error: ModelError) -> Self {
-        Self { error, no_such_model: false, unreadable_call: None, body: String::new() }
+        Self {
+            error,
+            no_such_model: false,
+            unreadable_call: None,
+            body: String::new(),
+            was_unreadable: false,
+        }
     }
 }
 
