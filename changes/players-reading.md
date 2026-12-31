@@ -15,3 +15,7 @@
 - A question about a file names its folder too.
 - In a narrow window the name of a model loses its end, not its beginning.
 - The row above the prompt says what it waits for: a review, an agent, a hook, a summary or the model.
+
+### Fixed
+
+- `/review` starts a review on the screen too. It opened `/diff`, also for those with a skill of that name.

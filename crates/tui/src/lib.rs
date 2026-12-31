@@ -68,7 +68,7 @@ mod words;
 
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sight};
 pub use changes::{Since, count as count_changes};
-pub use commands::{Choice, CustomCommand, Model, Price, SessionReply, SessionWish};
+pub use commands::{Choice, CustomCommand, Model, Price, REVIEW, SessionReply, SessionWish};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};
 pub use format::{count, dollars, elapsed};
 pub use history::{Earlier, count as count_prompts, forget as forget_prompts};
