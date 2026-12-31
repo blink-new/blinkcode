@@ -103,7 +103,7 @@ pub fn open_folders(copy: &Path) {
 /// A link that leads out of the project is left out, and one with the whole path of a place in
 /// the project leads to the same place in the copy.
 pub fn copy_project(from: &Path, to: &Path) -> Result<ProjectCopy> {
-    let from = &fs::canonicalize(from).map_err(StoreError::io(from))?;
+    let from = &crate::project::real(from).map_err(StoreError::io(from))?;
     let mut walked = walk::walk(std::slice::from_ref(from), &ChangeLimits::default(), &HashSet::new());
     fsio::private_dir(to).map_err(StoreError::io(to))?;
     // Folders first, so that whatever comes next has its place.

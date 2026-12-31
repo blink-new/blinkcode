@@ -318,8 +318,9 @@ mod tests {
     #[test]
     fn the_copy_follows_the_repository_and_goes_when_it_is_old() {
         let dir = tempfile::tempdir().unwrap();
-        let mut repository = repository(dir.path());
-        let branch = |place: &str| dir.path().join(place).join("refs/heads/old");
+        let root = crate::project::real(dir.path()).unwrap();
+        let mut repository = repository(&root);
+        let branch = |place: &str| root.join(place).join("refs/heads/old");
         fs::write(branch(".git"), "x").unwrap();
         repository.save().unwrap();
         assert!(branch("copy").exists());
@@ -327,24 +328,25 @@ mod tests {
         repository.save().unwrap();
         assert!(!branch("copy").exists() && !repository.can_come_back());
         repository.forget(Duration::from_secs(60));
-        fs::remove_dir_all(dir.path().join(".git")).unwrap();
+        fs::remove_dir_all(root.join(".git")).unwrap();
         assert!(repository.can_come_back());
         // A broken repository never replaces the copy.
         repository.save().unwrap();
         repository.bring_back().unwrap();
-        assert!(is_whole(&dir.path().join(".git")) && !dir.path().join(".git").join(WHOLE).exists());
+        assert!(is_whole(&root.join(".git")) && !root.join(".git").join(WHOLE).exists());
         std::thread::sleep(Duration::from_millis(5));
         repository.forget(Duration::ZERO);
-        assert!(!dir.path().join("copy").exists());
+        assert!(!root.join("copy").exists());
     }
 
     /// Where nothing can be shared, a large repository is not copied, and is lost as before.
     #[test]
     fn a_repository_with_too_many_files_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let mut repository = repository(dir.path());
-        fs::File::create(dir.path().join(".git/large")).unwrap().set_len(MOST_COPIED + 1).unwrap();
+        let root = crate::project::real(dir.path()).unwrap();
+        let mut repository = repository(&root);
+        fs::File::create(root.join(".git/large")).unwrap().set_len(MOST_COPIED + 1).unwrap();
         repository.save().unwrap();
-        assert!(repository.too_large && !dir.path().join("copy").exists());
+        assert!(repository.too_large && !root.join("copy").exists());
     }
 }

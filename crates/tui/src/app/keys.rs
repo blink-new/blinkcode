@@ -1050,7 +1050,9 @@ impl App {
     }
 
     pub(super) fn open(&mut self, what: What) {
-        self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default() });
+        self.panels += 1;
+        let (number, in_frame) = (self.panels, false);
+        self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default(), number, in_frame });
     }
 
     pub(super) fn panel_is_armed(&self) -> bool {

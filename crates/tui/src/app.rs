@@ -156,6 +156,8 @@ pub struct App {
     custom: Vec<CustomCommand>,
     /// Up was the last key, and there was no earlier prompt yet.
     asked_for_older: bool,
+    /// How many panels there have been.
+    panels: u64,
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
@@ -280,6 +282,18 @@ struct Panel {
     what: What,
     selected: usize,
     quiet: Quiet,
+    /// No other one had it before.
+    number: u64,
+    /// It stands in the last frame that was drawn. A question of the agent goes before it.
+    in_frame: bool,
+}
+
+/// What stands in a frame for somebody to read before they answer. Two are equal only when nothing has
+/// changed between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sight {
+    question: Option<(u64, bool)>,
+    panel: Option<u64>,
 }
 
 enum What {
@@ -321,6 +335,7 @@ impl App {
             confirmed_message: None,
             custom: Vec::new(),
             asked_for_older: false,
+            panels: 0,
             models: Vec::new(),
             more_models_come: false,
             held: HeldBack::default(),
@@ -362,9 +377,14 @@ impl App {
     /// way to us: from then on a question can take an answer.
     pub fn set_time(&mut self, now: u64) {
         self.set_time_before_keys(now);
-        self.questions.settle(self.now);
+        self.settle(self.now);
+    }
+
+    /// Every key from before this time has been handled.
+    pub fn settle(&mut self, at: u64) {
+        self.questions.settle(at);
         if let Some(panel) = &mut self.panel {
-            panel.quiet.settle(self.now);
+            panel.quiet.settle(at);
         }
     }
 
@@ -375,12 +395,8 @@ impl App {
         self.now = self.now.max(now);
     }
 
-    /// Only the time is missing for a question to take an answer.
-    pub fn is_about_to_settle(&self, now: u64) -> bool {
-        self.arms_at().is_some_and(|at| at <= now)
-    }
-
-    fn arms_at(&self) -> Option<u64> {
+    /// When a question can take an answer, if nothing is pressed before. `None` when none waits for that.
+    pub fn arms_at(&self) -> Option<u64> {
         let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
         [self.questions.arms_at(), panel].into_iter().flatten().min()
     }
@@ -703,8 +719,30 @@ impl App {
 
     fn shown_at(&mut self, now: u64) {
         self.questions.drawn(now);
-        if let Some(panel) = &mut self.panel {
-            panel.quiet.shown(now);
+        match &mut self.panel {
+            Some(panel) if panel.in_frame => panel.quiet.shown(now),
+            // A question of the agent hides it, so it has to be read again after that.
+            Some(panel) => panel.quiet = Quiet::default(),
+            None => {}
+        }
+    }
+
+    fn sight(&self) -> Sight {
+        let panel = self.panel.as_ref().filter(|panel| panel.in_frame).map(|panel| panel.number);
+        Sight { question: self.questions.sight(), panel }
+    }
+
+    /// What is asked in the last frame, as long as nobody has proved that it is on the terminal.
+    pub fn unseen(&self) -> Option<Sight> {
+        let is_panel_new =
+            self.panel.as_ref().is_some_and(|panel| panel.in_frame && !panel.quiet.was_shown());
+        (is_panel_new || self.questions.is_sight_new()).then(|| self.sight())
+    }
+
+    /// The terminal has shown this. When something else is asked by now, that has to be proved anew.
+    pub fn seen(&mut self, sight: Sight) {
+        if self.sight() == sight {
+            self.shown();
         }
     }
 
@@ -873,8 +911,7 @@ impl App {
     /// When the screen changes although nothing arrives. `None` lets the program sleep.
     pub fn wakes_at(&self) -> Option<u64> {
         let after = |at: u64| Some(at).filter(|at| *at > self.now);
-        // Also when that time is over: then a key was on its way, and it is asked again soon.
-        let mut times = vec![self.arms_at().map(|at| at.max(self.now + 1))];
+        let mut times = vec![self.arms_at().and_then(after)];
         times.push(self.said.as_ref().and_then(|(_, until)| after(*until)));
         if let Some(turn) = &self.turn {
             times.push(after(turn.heard + BEAT_MS));

@@ -13,7 +13,7 @@ use super::{
     ChangeSource, ContentId, FileState, Uncovered, UncoveredReason,
     place::{Kept, Stat},
 };
-use crate::{Result, StoreError, fsio};
+use crate::{Result, StoreError, database, fsio};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS contents(
@@ -156,9 +156,8 @@ impl Db {
         fsio::private_dir(&dir.join("clones")).map_err(StoreError::io(dir))?;
         fsio::private_dir(dir).map_err(StoreError::io(dir))?;
         let path = dir.join(FILE);
-        // Made by us first, so that it is private before anything is in it.
-        fsio::open_ours(&path, fsio::private_file().read(true).write(true).create(true))
-            .map_err(StoreError::io(&path))?;
+        let _alone = database::alone(&path);
+        database::make(&path).map_err(StoreError::io(&path))?;
         let db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(20))?;
         db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;

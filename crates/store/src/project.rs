@@ -158,15 +158,18 @@ fn write(sessions: &Path, id: &ProjectId, known: &Known) -> Result<()> {
 
 /// The real path, in the form people know it.
 pub(crate) fn real(path: &Path) -> io::Result<PathBuf> {
-    let real = path.canonicalize()?;
-    // Windows answers with `\\?\C:\…`, which few programs understand.
+    path.canonicalize().map(plain)
+}
+
+/// Windows answers with `\\?\C:\…`, which few programs understand.
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     if let Some(short) =
-        real.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| p.as_bytes().get(1) == Some(&b':'))
+        path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| p.as_bytes().get(1) == Some(&b':'))
     {
-        return Ok(short.into());
+        return short.into();
     }
-    Ok(real)
+    path
 }
 
 /// A path as text that no other path has.

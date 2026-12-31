@@ -102,6 +102,8 @@ pub struct Questions {
     /// Changes of questions that haven't come yet.
     previews: Vec<(String, Diff)>,
     quiet: Quiet,
+    /// Another one for everything that has to be read anew.
+    number: u64,
 }
 
 impl Questions {
@@ -168,8 +170,13 @@ impl Questions {
         if is_first {
             // It looks different now, so it has to be read again, and a frame that is still on its
             // way to the terminal shows the old one.
-            (self.quiet, self.in_frame) = (Quiet::default(), None);
+            self.begin();
         }
+    }
+
+    fn begin(&mut self) {
+        (self.quiet, self.in_frame) = (Quiet::default(), None);
+        self.number += 1;
     }
 
     pub fn ask(&mut self, mut question: Permission) {
@@ -210,7 +217,7 @@ impl Questions {
         let is_risky = self.permission().is_some_and(Permission::is_risky);
         let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
         (self.selected, self.confirming, self.scroll) = (selected, false, 0);
-        (self.quiet, self.in_frame) = (Quiet::default(), None);
+        self.begin();
     }
 
     /// `y` says yes to a risky question, where Enter alone says no.
@@ -223,12 +230,25 @@ impl Questions {
         self.in_frame = self.waiting.front().map(|question| question.request_id().to_owned());
     }
 
+    /// What can be read in the last frame: which question, and whether the end of a plan is there. The
+    /// same as before only when nothing about it has changed.
+    pub fn sight(&self) -> Option<(u64, bool)> {
+        let front = self.waiting.front()?;
+        let is_there = Some(front.request_id()) == self.in_frame.as_deref();
+        let is_end = matches!(front, Pending::Plan(plan) if plan.end_is_in_frame());
+        is_there.then_some((self.number, is_end))
+    }
+
+    /// Something in that frame has not been on the terminal before, as far as we know.
+    pub fn is_sight_new(&self) -> bool {
+        let is_end_new = matches!(self.waiting.front(), Some(Pending::Plan(plan)) if plan.end_is_in_frame() && !plan.was_read());
+        self.sight().is_some() && (!self.quiet.was_shown() || is_end_new)
+    }
+
     /// The last frame is on the terminal. A question that came after it wasn't in it. What decides
     /// whether a key counts changes here, and never while a frame is drawn.
     pub fn drawn(&mut self, now: u64) {
-        let was_shown =
-            self.waiting.front().is_some_and(|now| Some(now.request_id()) == self.in_frame.as_deref());
-        if !was_shown {
+        if self.sight().is_none() {
             return;
         }
         self.quiet.shown(now);
