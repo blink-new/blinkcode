@@ -375,7 +375,7 @@ async fn an_agent_has_no_more_rights_than_the_session() {
     stage.model.answer_to("Not this file.", write("w2", "asked.txt"));
     let gate = Arc::new(Barrier::new(2));
     stage.model.answer_to("Created asked.txt", write("w3", "late.txt").waits_at(&gate));
-    stage.model.answer_to("rule `Write(late.txt)` refuses it", Reply::text("Two were refused."));
+    stage.model.answer_to("rule `Edit(late.txt)` refuses it", Reply::text("Two were refused."));
     stage.model.push(Reply::text("Done."));
     let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
     let args = [&args[..], &["--permission-mode", "default"]].concat();
@@ -392,7 +392,7 @@ async fn an_agent_has_no_more_rights_than_the_session() {
     let yes = json!({"type": "permission", "request_id": question["request_id"], "decision": {"decision": "allow"}});
     talk.say(&yes.to_string()).await;
     stage.until_asked(4).await;
-    std::fs::write(&file, settings(json!({"deny": ["Write(late.txt)"]}))).unwrap();
+    std::fs::write(&file, settings(json!({"deny": ["Edit(late.txt)"]}))).unwrap();
     gate.wait().await;
     talk.until("result").await;
     talk.finish().await;
