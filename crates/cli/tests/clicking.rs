@@ -85,13 +85,13 @@ async fn every_screen_can_be_clicked_through() {
     assert_eq!(stage.read("a.txt"), "two\n");
 
     // A block folds, and the receipt takes the turn back.
-    assert!(!terminal.screen().contains("+  two"), "a turn that is over shows its changes as rows");
+    assert!(terminal.screen().contains("+  two"), "a small change stays open when its turn is over");
     click(&terminal, "Edit        ");
-    terminal.wait_for("+  two").unwrap();
+    terminal.wait_until("the change to fold", |screen| !screen.contains("+  two")).unwrap();
     // Two clicks at once mark the word.
     a_moment();
     click(&terminal, "Edit        ");
-    terminal.wait_until("the change to fold", |screen| !screen.contains("+  two")).unwrap();
+    terminal.wait_for("+  two").unwrap();
     click(&terminal, "/undo");
     terminal.wait_for("1 file goes back").unwrap();
     let is_ready = |screen: &str| is_chosen(screen, "1 ");

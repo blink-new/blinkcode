@@ -32,6 +32,8 @@ const MAX_LIVE: usize = 64 * 1024;
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
+/// Changed lines up to which a change stays open when its turn is over.
+const STAY_OPEN: usize = 20;
 /// Changed lines up to which a view of changes shows all of them at once.
 const MOST_OPEN: usize = 80;
 
@@ -181,7 +183,7 @@ pub struct Tool {
     pub refused: Option<String>,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
-    /// A change of a turn that is over is one row.
+    /// A large change of a turn that is over is one row.
     pub is_folded: bool,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
@@ -330,15 +332,17 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
-    /// The turn is over: its changes are a row each, and `/diff turn` shows them. Not under the eyes of
-    /// somebody who reads above.
+    /// The turn is over: its large changes are a row each, and `/diff turn` shows them. Small ones stay as they
+    /// are. Not under the eyes of somebody who reads above.
     pub fn fold_changes(&mut self) {
         if self.anchor.is_some() {
             return;
         }
         for item in self.items.iter_mut().rev().take_while(|item| !item.body.is_prompt()) {
             let Body::Tool(tool) = &mut item.body else { continue };
-            if !tool.is_own && !tool.call_id.is_empty() && matches!(tool.detail, Detail::Diff(_)) {
+            let is_large =
+                matches!(&tool.detail, Detail::Diff(diff) if diff.added + diff.removed > STAY_OPEN);
+            if !tool.is_own && !tool.call_id.is_empty() && is_large {
                 (tool.is_folded, item.rows) = (true, None);
             }
         }
