@@ -190,8 +190,10 @@ const KEYS: [&str; 6] =
 /// gets its own.
 #[tokio::test]
 async fn a_key_goes_to_the_keychain_and_to_its_server() {
-    let stage = Stage::new([]).await;
-    keys_are_kept(&stage, &Keychain::here()).await;
+    for keychain in [Keychain::None, Keychain::stand_in()] {
+        let stage = Stage::new([]).await;
+        keys_are_kept(&stage, &keychain).await;
+    }
 }
 
 /// The same with the keychain of a Linux desktop. CI has it installed.
@@ -310,6 +312,9 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     let removed = uninstall.output().await.unwrap();
     assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
     assert!(files_with(&[home, project], &KEYS).is_empty());
+    if let Keychain::StandIn(folder) = keychain {
+        assert!(files_with(&[folder.path()], &KEYS).is_empty(), "nor has the keychain");
+    }
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, text).unwrap();
     let ended = stage.end(keychain.command(stage, &["mcp", "get", "old"]), None).await;
@@ -323,12 +328,52 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     );
 }
 
+/// A Mac somebody came to over SSH has a keychain that can't be used. They can have a file instead, and
+/// nobody asks the keychain about its key again.
+#[tokio::test]
+async fn a_key_goes_to_a_file_when_the_person_says_so() {
+    let stage = Stage::new([]).await;
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env(KEYCHAIN, "locked");
+        stage.end(command, None).await
+    };
+    let logs = tempfile::tempdir().unwrap();
+    let log = format!("LOG={}", logs.path().join("log").display());
+    let server = test_server();
+    let add = ["mcp", "add", "notes", "--env", "GIVEN_TOKEN=hunter2env", "--env", &log];
+    let program = ["--", &server, "good"];
+    let refused = run(&[&add[..], &program].concat()).await;
+    assert_eq!(refused.code, Some(1), "{}", refused.stdout);
+    assert!(
+        refused.stderr.contains("it is locked") && refused.stderr.contains("--in-file"),
+        "{}",
+        refused.stderr
+    );
+    assert!(files_with(&[stage.home.path(), stage.project.path()], &KEYS).is_empty(), "never by itself");
+
+    let added = run(&[&add[..], &["--in-file"], &program].concat()).await;
+    assert_eq!(added.code, Some(0), "{}", added.stderr);
+    assert!(added.stdout.contains("which only you can read"), "{}", added.stdout);
+    assert!(!added.stdout.contains("has no keychain"), "{}", added.stdout);
+    let holds = files_with(&[stage.home.path(), stage.project.path()], &KEYS);
+    let private = stage.home.path().join("blinkcode/data/secrets/private");
+    assert!(holds.len() == 1 && holds[0].starts_with(private), "{holds:?}");
+    let listed: Value = serde_json::from_str(&run(&["mcp", "list", "--json"]).await.stdout).unwrap();
+    assert_eq!(listed[0]["state"], "connected", "{listed}");
+    let got = std::fs::read_to_string(logs.path().join("log")).unwrap();
+    assert!(got.contains("given hunter2env"), "{got}");
+    let removed = run(&["mcp", "remove", "notes"]).await;
+    assert_eq!(removed.code, Some(0), "{}", removed.stderr);
+    assert!(files_with(&[stage.home.path(), stage.project.path()], &KEYS).is_empty());
+}
+
 /// Whoever can write a file of the project can read what stands in the person's own, and copy it: the
 /// name, the program and the reference. No key goes there, and none is deleted from there.
 #[tokio::test]
 async fn a_copied_reference_opens_and_deletes_nothing() {
     let stage = Stage::new([]).await;
-    let keychain = Keychain::here();
+    let keychain = Keychain::stand_in();
     let run = async |args: &[&str]| stage.end(keychain.command(&stage, args), None).await;
     let ok = async |args: &[&str]| {
         let ended = run(args).await;
@@ -464,16 +509,7 @@ async fn the_key_of_another_tool_is_not_copied() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let entry = json!({"command": test_server(), "args": ["good"], "env": {"GIVEN_TOKEN": "hunter2json", "LOG": log}});
     std::fs::write(&file, json!({"mcpServers": {"files": entry}}).to_string()).unwrap();
-    let keychain = Keychain::here();
-    let import = async || {
-        let ended = stage.end(keychain.command(&stage, &["mcp", "import", "--yes"]), None).await;
-        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-        ended.stdout
-    };
-    // A real home has tools of its own.
-    if let Keychain::System = keychain {
-        return;
-    }
+    let import = async || done(&stage, &["mcp", "import", "--yes"]).await.stdout;
     let first = import().await;
     assert!(
         first.contains("Added 1 from Claude Desktop: files") && first.contains("which only you can read"),
@@ -560,7 +596,7 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     done(&stage, &["mcp", "add-json", "web", &entry.to_string()]).await;
     assert_eq!(servers(&stage).await[0]["state"], "needs_sign_in");
 
-    let keychain = Keychain::here();
+    let keychain = Keychain::stand_in();
     let mut command = keychain.command(&stage, &["mcp", "login", "web"]);
     command.env("SSH_CONNECTION", "here");
     let (mut child, said, page) = login(command).await;
@@ -578,19 +614,19 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     assert_eq!(forgotten.code, Some(0), "{}", forgotten.stderr);
 }
 
-/// The keychain a sign-in finds on this computer.
+/// The keychain a sign-in finds. Never that of the computer the test runs on.
 enum Keychain {
     /// As on most servers.
     None,
-    /// A keychain belongs to the real home. Everything else stays in the stage.
-    System,
+    /// A folder in place of the system's.
+    StandIn(tempfile::TempDir),
     /// One of GNOME with a bus of its own at this address, until its input ends.
     Gnome { bus: String, _session: Box<Child> },
 }
 
 impl Keychain {
-    fn here() -> Self {
-        if cfg!(target_os = "linux") { Self::None } else { Self::System }
+    fn stand_in() -> Self {
+        Self::StandIn(tempfile::tempdir().unwrap())
     }
 
     /// `None` where GNOME's isn't installed.
@@ -620,14 +656,10 @@ impl Keychain {
     fn command(&self, stage: &Stage, args: &[&str]) -> Command {
         let mut command = stage.command(args);
         match self {
-            Self::None => drop(command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")),
-            Self::Gnome { bus, .. } => drop(command.env("DBUS_SESSION_BUS_ADDRESS", bus)),
-            Self::System => {
-                for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
-                    if let Some(value) = std::env::var_os(name) {
-                        command.env(name, value);
-                    }
-                }
+            Self::None => {}
+            Self::StandIn(folder) => drop(command.env(KEYCHAIN, folder.path())),
+            Self::Gnome { bus, .. } => {
+                command.env(KEYCHAIN, "system").env("DBUS_SESSION_BUS_ADDRESS", bus);
             }
         }
         command
@@ -637,8 +669,10 @@ impl Keychain {
 /// F-0335
 #[tokio::test]
 async fn a_sign_in_lasts_and_renews_itself() {
-    let stage = Stage::new([]).await;
-    lasts(&stage, &Keychain::here()).await;
+    for keychain in [Keychain::None, Keychain::stand_in()] {
+        let stage = Stage::new([]).await;
+        lasts(&stage, &keychain).await;
+    }
 }
 
 /// F-0335: the keychain of a Linux desktop. CI has it installed.
