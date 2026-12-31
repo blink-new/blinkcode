@@ -465,7 +465,7 @@ impl App {
         }
         if self.has_covered_draft() && rows.len() == 1 {
             const WAITS: &str = "Your draft waits, esc brings it back";
-            let from = place.right.saturating_sub(text::width(WAITS));
+            let from = place.right.saturating_sub(2 + text::width(WAITS));
             let used = self.what_may_follow().map_or(0, |hint| text::width(&hint) + 1);
             if place.left + col + used + 3 < from {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
