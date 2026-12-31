@@ -18,7 +18,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::{EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tokio::task::{JoinSet, spawn_blocking};
+use tokio::task::{JoinHandle, JoinSet, spawn_blocking};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use answer::read;
@@ -172,7 +172,9 @@ pub(crate) struct HookSet {
     /// Hooks that did not work, by event and name. Each is told once.
     faulty: Mutex<HashSet<(String, String)>>,
     /// Hooks nobody waits for, except the end of the session, for a moment.
-    pub aside: TaskTracker,
+    aside: TaskTracker,
+    /// The session has ended, and so do they.
+    over: CancellationToken,
     pub exported: Arc<Mutex<Exports>>,
 }
 
@@ -203,8 +205,18 @@ impl HookSet {
             done_once: Mutex::default(),
             faulty: Mutex::default(),
             aside: TaskTracker::new(),
+            over: CancellationToken::new(),
             exported: Arc::default(),
         }
+    }
+
+    /// Runs hooks beside the work. They belong to the session: it waits for them a moment, and ends them.
+    pub fn beside<T: Default + Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> JoinHandle<T> {
+        let over = self.over.clone();
+        self.aside.spawn(async move { over.run_until_cancelled(work).await.unwrap_or_default() })
     }
 
     /// Settings changed. Hooks that run now go on to their end.
@@ -297,7 +309,7 @@ impl AgentHost {
         for (place, hook) in hooks.into_iter().enumerate() {
             let (host, input) = (Arc::clone(self), Arc::clone(&input));
             if hook.in_background || hook.wakes {
-                tokio::spawn(async move { host.run_in_background(hook, &input).await });
+                set.beside(async move { host.run_in_background(hook, &input).await });
             } else {
                 running.spawn(async move { (place, host.run_hook(&hook, &input).await) });
             }
@@ -365,7 +377,7 @@ impl AgentHost {
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
-            self.shared.hooks.aside.spawn(async move {
+            self.shared.hooks.beside(async move {
                 host.hooks(Moment::new(event, &subject, fields), &CancellationToken::new()).await;
             });
         }
@@ -378,9 +390,12 @@ impl AgentHost {
             tokio::time::timeout(END_TIME, self.hooks(moment, &CancellationToken::new())).await.ok();
         }
         // One that tells of a failure must not be cut off by the end that follows.
-        let aside = &self.shared.hooks.aside;
+        let HookSet { aside, over, .. } = &*self.shared.hooks;
         aside.close();
-        tokio::time::timeout(END_TIME, aside.wait()).await.ok();
+        if tokio::time::timeout(END_TIME, aside.wait()).await.is_err() {
+            over.cancel();
+            aside.wait().await;
+        }
     }
 
     async fn run_in_background(self: Arc<Self>, hook: Hook, input: &str) {

@@ -444,6 +444,45 @@ async fn hooks_at_the_end_of_things() {
     assert_eq!(scene.told("end")[0]["reason"], "other");
 }
 
+/// A hook that nobody waits for belongs to its session and ends with it, also when the program goes on with
+/// another one.
+#[tokio::test]
+async fn no_hook_outlives_its_session() {
+    for in_background in [false, true] {
+        let scene = Scene::new([], |folder| {
+            let runs = format!("echo $$ > {0}/new; mv {0}/new {0}/pid; exec sleep 600", folder.display());
+            vec![Hook { in_background, ..hook("SessionStart", "", &runs) }]
+        });
+        let session = scene.stage.start();
+        let waits = Duration::from_millis(20);
+        let pid = async {
+            loop {
+                match std::fs::read_to_string(scene.folder.path().join("pid")) {
+                    Ok(pid) => break pid.trim().to_owned(),
+                    Err(_) => tokio::time::sleep(waits).await,
+                }
+            }
+        };
+        let pid = tokio::time::timeout(HANGS, pid).await.expect("the hook starts");
+        session.send(Command::Shutdown).await;
+        let end = async { while session.next_event().await.is_some() {} };
+        tokio::time::timeout(HANGS, end).await.expect("it holds up the end for a moment only");
+
+        let is_there =
+            || std::process::Command::new("kill").args(["-0", &pid]).output().unwrap().status.success();
+        let gone = async {
+            while is_there() {
+                tokio::time::sleep(waits).await;
+            }
+        };
+        let gone = tokio::time::timeout(HANGS, gone).await;
+        if gone.is_err() {
+            std::process::Command::new("kill").arg(&pid).status().unwrap();
+        }
+        assert!(gone.is_ok(), "it still runs, in the background: {in_background}");
+    }
+}
+
 /// CC-614
 #[tokio::test]
 async fn a_hook_can_be_a_web_address() {
