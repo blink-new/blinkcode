@@ -67,7 +67,6 @@ pub(crate) struct Shared {
     /// What we add to every beginning: kinds of agents, and tools that are only named.
     pub lists: Vec<String>,
     /// The instruction files alone.
-    #[expect(dead_code, reason = "the swarm is its first user")]
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,

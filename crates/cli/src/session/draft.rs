@@ -18,7 +18,7 @@ use super::{
     files::ProjectFiles,
     own_models,
     parts::{Log, Models},
-    prompt, rules, secrets, servers, stand_ins, start, tools,
+    prompt, rules, secrets, servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
 
@@ -63,6 +63,7 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     tools::add(ground, draft);
     facts::add(ground, draft);
     extensions::add(ground, draft)?;
+    swarm::add(ground, draft);
     prompt::add(ground, draft)?;
     around::add(ground, draft);
     // Last, because it tells what all others brought.
