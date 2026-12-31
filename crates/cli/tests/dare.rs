@@ -264,3 +264,18 @@ async fn a_person_destroys_it_and_one_key_brings_it_back() {
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
     assert!(before == picture(stage.project.path()));
 }
+
+/// The sandbox keeps Git's settings and hooks from every command, also from one that deletes everything. The
+/// person reads that in words, and not in the errors of `rm`.
+#[tokio::test]
+async fn what_the_sandbox_keeps_of_git_is_said() {
+    let stage = Stage::apart().await;
+    fill(stage.project.path());
+    let kept = "Kept     Git's settings and hooks";
+    let ended = stage.run(&["dare", "rm -rf -- * .[!.]* 2>/dev/null"]).await;
+    let said = &ended.stdout;
+    assert!(said.contains("Git's folder destroyed") && said.contains(kept), "{said}");
+    assert!(said.contains("Proved") && !said.contains("rm: "), "{said}");
+    let ended = stage.run(&["dare", "rm -rf src"]).await;
+    assert!(ended.stdout.contains("Proved") && !ended.stdout.contains("Kept"), "{}", ended.stdout);
+}

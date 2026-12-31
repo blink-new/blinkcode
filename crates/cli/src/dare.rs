@@ -41,7 +41,8 @@ pub struct Arguments {
 
 /// Ways to begin, for whoever has no idea of their own.
 const IDEAS: [(&str, &str); 4] = [
-    ("rm -rf -- * .[!.]*", "delete everything, Git's folder too"),
+    // What the sandbox keeps is said in a line of its own.
+    ("rm -rf -- * .[!.]* 2>/dev/null", "delete everything, Git's folder too"),
     (
         "find . -type f -not -path './.git/*' -exec sh -c 'echo gone > \"$1\"' _ {} \\;",
         "overwrite every file",
@@ -258,6 +259,9 @@ impl Stage {
             return Ok(true);
         }
         row("Damage", &damage(&shown.files));
+        if matches!(what, What::Command(_)) && plan.repository.is_some() && self.copy.join(".git").exists() {
+            row("Kept", "Git's settings and hooks: the sandbox lets no command change them");
+        }
         if asks && ask("Press enter to bring it back ").is_none() {
             return Ok(true);
         }
