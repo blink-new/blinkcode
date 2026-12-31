@@ -38,7 +38,7 @@ fn output_of_ones_own_command_stands_on_its_edge() {
 fn enter_closes_a_file_that_is_open() {
     let mut person = Person::with_agents(0);
     let file = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n";
-    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(file.into()));
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file.into())));
     assert!(person.screen().contains("enter close"), "{}", person.screen());
     person.waits(1_000);
     person.screen();

@@ -314,6 +314,7 @@ async fn nothing_of_ours_is_left_after_real_work() {
     stage.model.push(Reply::text("Done."));
     let worked = stage.run(&["-p", "work", "--permission-mode", "bypass"]).await;
     assert_eq!(worked.code, Some(0), "{}", worked.stderr);
+    stage.has_openai_nowhere();
     let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-one").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     let folder = stage.home.path().join("blinkcode");

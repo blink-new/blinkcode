@@ -57,7 +57,7 @@ pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 use live::Headline;
 pub use live::{Live, said as problems};
-pub use own_providers::other_provider;
+pub use own_providers::{complaint, other_provider};
 pub use parts::{look_for_new, may_be_there};
 use provider::connect;
 pub use rules::refuses;

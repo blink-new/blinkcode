@@ -1276,14 +1276,7 @@ impl App {
 
     /// What became of a copy. Claims only what is known.
     pub fn copied(&mut self, what: &str, how: &Copied) {
-        match how {
-            Copied::Yes => self.say(&format!("Copied {what}")),
-            Copied::Sent => self.say(&format!("Sent {what} to the terminal's clipboard")),
-            Copied::File(path) => {
-                self.say(&format!("Too long for the terminal's clipboard. It is in {path}"))
-            }
-            Copied::No(why) => self.say(&format!("Not copied: {why}")),
-        }
+        self.say(&how.words(what));
     }
 
     /// With the list of earlier sessions open.
@@ -1474,10 +1467,17 @@ impl App {
         }
     }
 
-    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none.
-    pub fn show_changes(&mut self, since: &Since, found: Result<String, String>) {
+    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none. Without Git there is `None`,
+    /// and then the last turn is what one can look at.
+    pub fn show_changes(&mut self, since: &Since, found: Result<Option<String>, String>) {
+        let no_git = "This folder isn't in a Git repository";
         match found {
-            Ok(unified) => self.show_files(since, changes::read(&unified)),
+            Ok(Some(unified)) => self.show_files(since, changes::read(&unified)),
+            Ok(None) if *since == Since::Commit => match self.transcript.changes_of_turn(None) {
+                Some(files) if !files.is_empty() => self.show_files(&Since::Turn(None), files),
+                _ => self.say(&format!("{no_git}, and no file was changed in this session")),
+            },
+            Ok(None) => self.say(no_git),
             Err(why) => self.say(&why),
         }
     }

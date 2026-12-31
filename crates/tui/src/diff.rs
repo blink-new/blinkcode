@@ -58,6 +58,13 @@ impl Diff {
         diff
     }
 
+    /// What was changed in the same file after this, below it.
+    pub fn follow(&mut self, later: &Self) {
+        self.added += later.added;
+        self.removed += later.removed;
+        self.hunks.extend(later.hunks.iter().cloned());
+    }
+
     /// Lines in all parts.
     pub fn len(&self) -> usize {
         self.hunks.iter().map(|hunk| hunk.lines.len()).sum()

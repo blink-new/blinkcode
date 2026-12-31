@@ -67,6 +67,7 @@ async fn a_key_in_a_file_is_for_its_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let stage = Stage::new([]).await;
     with_account(&stage);
+    stage.has_openai_nowhere();
     assert_eq!(stage.run_with_stdin(&["login", "--with-key"], KEY).await.code, Some(0));
     assert_eq!(
         stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-one").await.code,
@@ -83,6 +84,7 @@ async fn a_key_in_a_file_is_for_its_owner_only() {
 #[tokio::test]
 async fn with_a_keychain_no_file_holds_the_key() {
     let (stage, other) = (Stage::new([]).await, FakeModel::start([Reply::text("ok")]).await.unwrap());
+    stage.has_openai_nowhere();
     let keychain = tempfile::tempdir().unwrap();
     let run = async |args: &[&str], input: Option<&str>| {
         let mut command = stage.command(args);
@@ -110,6 +112,7 @@ async fn with_a_keychain_no_file_holds_the_key() {
 #[tokio::test]
 async fn no_test_reaches_the_keychain_of_this_computer() {
     let stage = Stage::new([]).await;
+    stage.has_openai_nowhere();
     let header = "Authorization: Bearer of-a-server-0123456789";
     for args in [
         &["login", "openai", "--with-key"][..],
@@ -142,6 +145,7 @@ fn openai(server: &FakeModel) -> Vec<String> {
 async fn the_key_of_a_second_provider_reaches_only_that_provider() {
     let stage = Stage::new([Reply::text("from Blink")]).await;
     let other = FakeModel::start([Reply::text("from the other")]).await.unwrap();
+    stage.has_openai_nowhere();
     let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-second\n").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     let args = openai(&other);
