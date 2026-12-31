@@ -3,6 +3,7 @@
 - `ctrl+o` opens all of what is cut short on a page: the arrows scroll, long lines go on in the next row, `/` finds words and counts every place, and Esc closes it.
 - `/search` goes through the whole conversation.
 - `/agents` shows the agents that you have written, and ours.
+- "↓ end" at the right says that you have scrolled up. A click on it goes to the end.
 
 ### Changed
 

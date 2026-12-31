@@ -147,6 +147,7 @@ impl App {
         let first = self.draw_header(screen, place);
         self.draw_transcript(screen, place, first, bottom);
         self.draw_request(screen, place, first);
+        self.draw_way_down(screen, place, bottom);
         if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_), .. })) {
             screen.fade(bottom);
         }
@@ -623,6 +624,17 @@ impl App {
             room = room.saturating_sub(text::width(&hint) + 2);
         }
         screen.put(place.left, 2, place.right, &text::shorten(&request, room), Style::ink(Ink::Past));
+    }
+
+    /// Somebody has scrolled up, so what is new comes below the window.
+    fn draw_way_down(&self, screen: &mut Screen, place: &Place, bottom: usize) {
+        const DOWN: &str = "↓ end";
+        if !self.transcript.is_scrolled() || self.agent_list.is_some() || self.reading.is_some() {
+            return;
+        }
+        let from = place.right.saturating_sub(text::width(DOWN));
+        screen.put(from, bottom.saturating_sub(1), place.right, DOWN, SOFT);
+        screen.areas.push(Area::new(bottom.saturating_sub(1), from..place.right, Hit::Newest));
     }
 
     /// The question in `height` rows: at least a little of the conversation stays above it.

@@ -2,7 +2,7 @@
 
 mod support;
 
-use blinkcode_tui::Code;
+use blinkcode_tui::{Code, Input, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
 
@@ -117,6 +117,22 @@ fn an_earlier_prompt_goes_when_the_next_one_is_in_sight() {
     person.sees(None, message("user", "and now this"));
     let screen = person.screen();
     assert!(screen.contains("and now this") && !screen.contains("split the work"), "{screen}");
+}
+
+/// Who has scrolled up sees that there is more, and a click leads there.
+#[test]
+fn a_quiet_sign_leads_down_again() {
+    let mut person = Person::with_agents(0);
+    let long: String = (1..=60).map(|n| format!("- point {n}\n")).collect();
+    person.sees(None, message("assistant", &long));
+    let end = person.screen();
+    assert!(!end.contains("↓ end"), "{end}");
+    let above = person.press(Code::PageUp);
+    assert!(above.contains("↓ end"), "{above}");
+    let row = above.lines().position(|line| line.contains("↓ end")).unwrap_or(0);
+    let col = column(&above, "↓ end");
+    person.app.input(Input::Mouse(Mouse { kind: MouseKind::Press, col, row }));
+    assert_eq!(person.screen(), end);
 }
 
 /// In a narrow window a name loses its end and never its beginning.
