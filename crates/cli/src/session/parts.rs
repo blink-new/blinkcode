@@ -38,6 +38,16 @@ fn is_not_listed(catalog: &Catalog, model: &str) -> bool {
     catalog.age().is_some() && !catalog.list().iter().any(|known| known.id == model)
 }
 
+/// The provider of this session may have a model with this name. Of the gateway we know them all, unless nobody has
+/// looked yet, and of others only those it has named.
+pub fn may_be_there(client: &Client, model: &str) -> bool {
+    let catalog = client.catalog();
+    if client.endpoint().id == "blink" {
+        return !is_not_listed(catalog, model);
+    }
+    catalog.list().iter().any(|known| known.id == model)
+}
+
 /// A name that isn't on the list may be a model that came out since, so the list is fetched once more before
 /// [`Models::find`] refuses it. Without an answer the old one decides.
 pub async fn look_for_new(client: &Client, command: &Command) {

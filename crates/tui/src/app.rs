@@ -22,6 +22,7 @@ mod prompts;
 mod reading;
 mod reading_page;
 mod selecting;
+mod skills_page;
 mod waiting;
 
 pub use keys::{OWN_LEVEL, RESULTS};
@@ -130,6 +131,8 @@ pub struct Look {
     /// What each answer and the session cost stands on the screen all the time.
     pub cost: bool,
     pub view: View,
+    /// The steps of the work stand above the prompt. No setting says that, only the person while they work.
+    pub steps: bool,
 }
 
 /// The pull request of the branch, with its checks.
@@ -205,6 +208,8 @@ pub struct App {
     /// one waits in `parked`, together with its prompt.
     shown_agent: Option<String>,
     parked: (Transcript, Prompt),
+    /// What the model hasn't read yet.
+    sent: Vec<prompts::Sent>,
     /// Prompts for after this turn. They are here until then, so they can still be changed. This and the rest of
     /// what is in [`Prompt`] belong to the conversation on the screen.
     queue: Vec<Composer>,
@@ -284,6 +289,8 @@ pub struct App {
     /// The same for what the person ran after `!`.
     own_history: Vec<Words>,
     browsing: Option<usize>,
+    /// Those among them that were emptied and never sent. Up brings one back, and nobody looks for them.
+    emptied: Vec<String>,
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
     /// What stood in the prompt when a key opened a command. It comes back afterwards.
@@ -566,6 +573,7 @@ impl App {
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
+            sent: Vec::new(),
             queue: Vec::new(),
             draft: Composer::default(),
             commands: Vec::new(),
@@ -612,6 +620,7 @@ impl App {
             history: Vec::new(),
             own_history: Vec::new(),
             browsing: None,
+            emptied: Vec::new(),
             unsent: None,
             covered: None,
             keeps_choice: false,
@@ -931,9 +940,11 @@ impl App {
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => {
                 self.take_back_what_was_given();
+                self.was_read(&message);
                 self.transcript_of(None).message(&message, now);
             }
             EventBody::PromptsReturned { prompts } => {
+                self.was_returned(&prompts);
                 let mut back = Composer::default();
                 for prompt in prompts {
                     if !back.is_empty() {
@@ -1155,6 +1166,8 @@ impl App {
         if outcome == TurnOutcome::Done && !was_stopped && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
             self.send_parts(next.take());
+            // The turn it begins is the next one, and that comes at once.
+            self.sent.iter_mut().for_each(|sent| sent.waits = false);
         } else {
             self.take_back_queue();
         }
@@ -1318,6 +1331,12 @@ impl App {
         self.held = held;
     }
 
+    /// How the screen is now, with all that was chosen on it. The next session is on the same one.
+    pub(crate) fn look(&self) -> Look {
+        let theme = self.themes.iter().find(|(file, _)| file.name == self.look.theme);
+        Look { theme_file: theme.map(|(file, _)| file.clone()), steps: self.shows_steps, ..self.look.clone() }
+    }
+
     pub fn set_look(&mut self, look: Look) {
         if let Some(file) = &look.theme_file {
             self.add_theme(file);
@@ -1326,6 +1345,7 @@ impl App {
             self.say(&why);
         }
         self.options.still |= look.still;
+        self.shows_steps |= look.steps;
         self.agents.has_cost = look.cost;
         self.look = look;
         self.transcript.set_view(self.look.view);

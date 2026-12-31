@@ -4,6 +4,7 @@
 //! before it is ready waits for it.
 
 mod changes;
+mod chosen;
 mod commands;
 mod earlier;
 mod effort;
@@ -25,7 +26,7 @@ mod trust;
 use std::{
     io::IsTerminal,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -35,7 +36,10 @@ use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
-use blinkcode_tui::{App, CustomCommand, Ended, Entrance, Inbox, Options, Setup, Words, end_by, run_plain};
+use blinkcode_tui::{
+    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Setup, Words, end_by, run_plain,
+};
+use chosen::{Chosen, Source};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
@@ -117,7 +121,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let mut setup = Setup::from_environment();
     setup.inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
     setup.no_mouse = config.as_ref().is_some_and(look::is_without_mouse);
-    let wanted = Wanted {
+    let mut wanted = Wanted {
         entrance: Entrance {
             folder: folder::name(&here),
             branch: folder::branch(&here),
@@ -148,11 +152,13 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return Exit::Usage;
     }
     let mut chooses = chooses;
+    let mut chosen = Source::Start;
     loop {
         let begins = Begins {
             waits: waits.take(),
             goes_on: std::mem::take(&mut goes_on),
             chooses: std::mem::take(&mut chooses),
+            chosen: std::mem::take(&mut chosen),
         };
         match one_session(&args, screen, &wanted, begins) {
             Next::Leave(exit) => return exit,
@@ -164,8 +170,11 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 goes_on = waits_for_answer && args.resume.is_some();
                 waits = Some(draft);
             }
-            Next::Session { session, draft } => {
+            Next::Session { session, draft, look, chosen: before } => {
                 waits = Some(draft);
+                // The screen stays the same one.
+                wanted.entrance.look = look;
+                chosen = if session.is_some() { Source::File } else { Source::Before(before) };
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
                 (args.continue_last, args.fork_session) = (false, false);
@@ -181,6 +190,9 @@ enum Next {
     Session {
         session: Option<String>,
         draft: Words,
+        look: Look,
+        /// What the person had set in the one before.
+        chosen: Chosen,
     },
     /// The same one, if anything was said in it, with another model.
     Elsewhere {
@@ -206,13 +218,15 @@ struct Begins {
     goes_on: bool,
     /// With the list of earlier sessions open.
     chooses: bool,
+    /// Where the person's choices come from.
+    chosen: Source,
 }
 
 fn one_session(
     args: &RunArgs,
     screen: &ScreenArgs,
     wanted: &Wanted,
-    Begins { waits, goes_on, chooses }: Begins,
+    Begins { waits, goes_on, chooses, chosen }: Begins,
 ) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
@@ -248,7 +262,7 @@ fn one_session(
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
     let plain = wanted.entrance.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
-    show(app, &setup, &inbox, plain, first, args.clone(), (waiting, paying))
+    show(app, &setup, &inbox, plain, first, (args.clone(), chosen), (waiting, paying))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -361,7 +375,7 @@ fn show(
     inbox: &Inbox,
     plain: Option<Vec<PermissionMode>>,
     first: Option<Vec<Part>>,
-    args: RunArgs,
+    start: (RunArgs, Source),
     (waiting, paying): (Waiting, Paying),
 ) -> Next {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -379,7 +393,7 @@ fn show(
     }
     let background = OnScreen::default();
     let relayed =
-        relay(args, (waiting, paying.clone()), has_task, inbox.clone(), received, background.clone());
+        relay(start, (waiting, paying.clone()), has_task, inbox.clone(), received, background.clone());
     let session = runtime.spawn(relayed);
 
     let send = move |command: Command| {
@@ -413,7 +427,10 @@ fn show(
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
     Next::Leave(match ended {
-        Ok(Ended::Switched { session, draft }) => return Next::Session { session, draft },
+        Ok(Ended::Switched { session, draft, look }) => {
+            // Also of a session that takes longer to end than anybody waits.
+            return Next::Session { session, draft, look, chosen: background.chosen().clone() };
+        }
         Ok(Ended::Elsewhere { draft, goes_on }) => {
             let model = paying.chosen();
             return Next::Elsewhere { session: again, model, draft, waits_for_answer: goes_on };
@@ -443,31 +460,45 @@ impl Default for Over {
     }
 }
 
-/// The commands of the session on the screen, which end with the program.
+/// The session on the screen: its commands, which end with the program, and what the person has set for it.
 #[derive(Clone, Default)]
-struct OnScreen(Arc<Mutex<Option<Background>>>);
+struct OnScreen {
+    background: Arc<Mutex<Option<Background>>>,
+    chosen: Arc<Mutex<Chosen>>,
+}
 
 impl OnScreen {
     fn is_now(&self, started: &Started) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(started.background.clone());
+        *self.background.lock().unwrap_or_else(PoisonError::into_inner) = Some(started.background.clone());
     }
 
     fn take(&self) -> Option<Background> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.background.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    fn chosen(&self) -> MutexGuard<'_, Chosen> {
+        self.chosen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// Carries commands to the session and events back.
 async fn relay(
-    args: RunArgs,
+    (args, source): (RunArgs, Source),
     (waiting, paying): (Waiting, Paying),
     has_task: bool,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
     background: OnScreen,
 ) -> Over {
+    let is_its_own = matches!(source, Source::File);
+    if let Source::Before(before) = source {
+        *background.chosen() = before;
+    }
     let mut now = match start(&args).await {
         Ok(mut started) => {
+            if is_its_own {
+                *background.chosen() = Chosen::of(&started.before, &started.client);
+            }
             inbox.payer(Some(started.client.endpoint().title().to_owned()));
             paying.hold(started.payer.take());
             Current::show(started, &inbox, &waiting)
@@ -482,10 +513,14 @@ async fn relay(
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
             // The person reads it, and leaves when they want to.
             while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return Over { exit, again: None, cut_off: 0 };
+            return Over { exit, ..Over::default() };
         }
     };
     background.is_now(&now.started);
+    let chosen = background.chosen().clone();
+    for command in chosen.commands() {
+        now.started.session.send(command).await;
+    }
     // Beside the first frames: nobody should find out by typing in vain.
     let (asked, answered) = (paying.clone(), inbox.clone());
     tokio::spawn(async move {
@@ -514,6 +549,7 @@ async fn relay(
             event = now.started.session.next_event() => match event {
                 Some(event) => {
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
+                    background.chosen().event(&event);
                     for event in now.started.effort.of(event).into_iter().flatten() {
                         let paid = plan_credits::first_time(&event.body, "/usage");
                         if matches!(event.body, EventBody::UsageUpdated { .. }) {
