@@ -5,7 +5,10 @@
 //! early, while the work goes on, so nobody waits for it. The person's own words are kept as
 //! they are, and the session file keeps everything.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
@@ -22,6 +25,7 @@ use crate::{
     host::{AgentHost, Wanted},
     listen::{Call, Heard},
     lock,
+    loop_guard::LoopGuard,
     record::{StartText, skills_in},
     retry::{Failures, Next},
     steps,
@@ -33,8 +37,12 @@ const INSTRUCTION: &str = include_str!("summary.md");
 const FRESH_PERCENT: u64 = 20;
 /// Clearing is enough when it brings the conversation below this share of the limit.
 const ENOUGH_PERCENT: u64 = 60;
-/// The summary is asked for when the conversation reaches this share of the limit.
-const PREPARE_PERCENT: u64 = 85;
+/// So far before the limit the summary is asked for, and at most a third of it. Writing one takes
+/// a model up to a minute, and one large result must not overtake it.
+const AHEAD: u64 = 60_000;
+/// The newest part stays beside a summary, so that the model doesn't read again what it was
+/// just working on. A small window gives a tenth.
+const NEWEST: u64 = 15_000;
 /// The room the person's own words may take, as a share of the limit.
 const WORDS_PERCENT: u64 = 25;
 /// The same for the summary. A model can write a longer one than it was asked for.
@@ -200,16 +208,17 @@ impl Agent {
             )));
         }
         let limit = self.compaction.limit(&info);
-        let nothing_to_do = self.history.is_only_the_person() || used < limit * PREPARE_PERCENT / 100;
+        let nothing_to_do = self.history.is_only_the_person() || used < limit - AHEAD.min(limit / 3);
         if !self.compaction.auto || nothing_to_do {
             return Ok(());
         }
         let has_past = !self.history.is_only_the_person_upto(self.history.unread_from());
+        let is_tight = self.history.tokens_at_most(self.fixed_tokens, info.tokens_at_most) > most(&info);
         if !has_past && used <= most(&info) {
             // All of it is new to the model, and it fits.
             return Ok(());
         }
-        if used < limit {
+        if used < limit && !is_tight {
             let may_work = self.room.failures < SUMMARY_TRIES;
             if self.room.job.is_none() && may_work && !self.clearing_is_enough(limit, used) {
                 self.room.job = Some(self.start_summary(&info, &Why::Full));
@@ -245,6 +254,8 @@ impl Agent {
         self.host.emit(EventBody::CompactionStarted);
         if matches!(why, Why::Full)
             && self.larger_reader(&info).is_none()
+            // One that is written is paid for, and says more than what clearing leaves.
+            && self.room.job.is_none()
             && self.clearing_is_enough(limit, before)
         {
             self.clear(limit, before);
@@ -300,6 +311,7 @@ impl Agent {
     fn clear(&mut self, limit: u64, before: u64) {
         let upto = self.history.older_than(limit * FRESH_PERCENT / 100);
         self.history.clear_before(upto, &*self.host.shared.parts.log);
+        self.guard = LoopGuard::default();
         self.host.emit(EventBody::Compacted {
             before_tokens: before,
             after_tokens: self.context_tokens(),
@@ -370,13 +382,18 @@ impl Agent {
             .then(|| (reader.clone(), its))
     }
 
-    /// How much of the conversation a summary replaces. What the model has not read yet stays:
-    /// it asked for these results, and would only ask for them again.
+    /// How much of the conversation a summary replaces. The newest part stays, and in any case
+    /// what the model has not read yet: it asked for these results, and would only ask again.
     fn upto(&self, why: &Why) -> usize {
-        match why {
-            Why::Asked(_) => self.history.len(),
-            Why::Full | Why::Refused => self.history.unread_from(),
-        }
+        let newest = NEWEST.min(self.compaction.limit(&self.info()) / 10);
+        let (newest, most) = match why {
+            // Somebody who asks for it early wants to see it shrink.
+            Why::Asked(_) => (newest.min(self.context_tokens() / 4), self.history.len()),
+            Why::Full | Why::Refused => (newest, self.history.unread_from()),
+        };
+        let upto = self.history.newest_from(newest).min(most);
+        // Their words alone are no work that could be summarised.
+        if self.history.is_only_the_person_upto(upto) { most } else { upto }
     }
 
     /// A provider refused a length without saying what it takes, or named a window that others
@@ -409,6 +426,16 @@ impl Agent {
         self.room.cut_at = cut_at;
     }
 
+    /// The bytes one result may have. In a large window the tools' own limits are lower.
+    pub(crate) fn set_room_for_results(&self) {
+        let most = most(&self.info());
+        let opening = self.opening.as_deref().map_or(0, estimate_tokens);
+        let free = most.saturating_sub(self.fixed_tokens + opening).max(most / 4);
+        // Six of them fit beside each other, and a token has three bytes or more.
+        let bytes = usize::try_from(free / 6 * 3).unwrap_or(usize::MAX / 2);
+        self.host.room_for_result.store(bytes, Ordering::Relaxed);
+    }
+
     /// The room for everything that comes in at once.
     pub(crate) fn room_for_unread(&self) -> Fit {
         let most = most(&self.info());
@@ -429,8 +456,14 @@ impl Agent {
 
     /// Puts the record in place of the first `upto` messages.
     async fn begin_anew(&mut self, info: &ModelInfo, upto: usize, summary: String, before: u64) {
-        if upto > 0 {
-            self.replace(info, upto, summary, before).await;
+        let (mut upto, mut part) = (upto, 1);
+        while upto > 0 {
+            self.replace(info, upto, &summary, before, part).await;
+            if self.context_tokens() <= most(info) || part >= 4 {
+                break;
+            }
+            // Only in a tiny window: once more without the newest part, and with half of the room.
+            (upto, part) = (self.history.unread_from().max(1), part * 2);
         }
         self.fit_what_is_unread(info);
     }
@@ -446,12 +479,15 @@ impl Agent {
         }
     }
 
-    async fn replace(&mut self, info: &ModelInfo, upto: usize, summary: String, before: u64) {
-        let summary = within(&summary, self.compaction.limit(info) * SUMMARY_PERCENT / 100);
+    /// The record gets one `part` of the room that is planned for it.
+    async fn replace(&mut self, info: &ModelInfo, upto: usize, summary: &str, before: u64, part: u64) {
         let in_the_middle = !self.history.ends_with_answer();
-        let limit = self.compaction.limit(info);
-        let carried =
-            carry(&self.words, &self.rules, limit * WORDS_PERCENT / 100, &*self.host.shared.parts.log);
+        let limit = self.compaction.limit(info) / part;
+        let summary = within(summary, limit * SUMMARY_PERCENT / 100);
+        // Those in the messages that stay are there anyway.
+        let before_upto = self.words.len().saturating_sub(self.history.words_from(upto));
+        let words = &self.words[..before_upto];
+        let carried = carry(words, &self.rules, limit * WORDS_PERCENT / 100, &*self.host.shared.parts.log);
         if carried.rules_left_out > 0 {
             let text = format!(
                 "{} of your rules have no room in the window of this model. It is told to read them in a file.",
@@ -477,6 +513,8 @@ impl Agent {
         let kept_from = self.history.number_from(upto);
         self.history.replace_start(upto, Message::user(start.clone()));
         self.rules = carried.rules;
+        // What it would call a repetition may be gone.
+        self.guard = LoopGuard::default();
         self.room.last_summary.clone_from(&summary);
         self.room.wishes.clear();
         // What was said about plan mode is gone with the rest, so it is said again.

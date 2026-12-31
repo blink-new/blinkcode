@@ -37,7 +37,7 @@ fn long_file(tokens: usize) -> FakeTool {
 /// The cheap way comes first: old results go, and no model is asked.
 #[tokio::test]
 async fn old_results_are_cleared_before_anything_is_summarised() {
-    let stage = small((0..6).map(read).chain([say("done")])).with(long_file(3_000));
+    let stage = small((0..12).map(read).chain([say("done")])).with(long_file(3_000));
     let events = stage.play("read it all").await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
     let [

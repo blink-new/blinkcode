@@ -67,6 +67,7 @@ impl Tool for McpTool {
             id: format!("{}{}", context.call_id, self.def.part),
             def: Arc::clone(&self.def),
             cancel: cancel.clone(),
+            room: context.room,
             live: context.live.clone(),
             background_after: mcp.background_after,
             server,
@@ -111,6 +112,7 @@ struct Work {
     server: Arc<Server>,
     mcp: Arc<Inner>,
     cancel: CancellationToken,
+    room: usize,
     live: UnboundedSender<String>,
     background_after: Option<Duration>,
 }
@@ -127,7 +129,7 @@ impl Work {
         };
         let answer = self.server.call(&self.def, input, &self.cancel, &progress).await;
         let result = answer.map_err(|error| failed(&self.server.entry.name, error))?;
-        let (content, is_error) = self.mcp.shelf.result(&self.id, result, self.def.result_limit);
+        let (content, is_error) = self.mcp.shelf.result(&self.id, result, self.def.result_limit, self.room);
         if is_error {
             return Err(ToolError::Failed(plain(&content)));
         }

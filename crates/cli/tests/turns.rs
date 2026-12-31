@@ -265,29 +265,33 @@ async fn a_change_is_reviewed_once_and_repaired() {
 #[tokio::test]
 async fn the_person_sees_what_fills_the_context() {
     let stage = Stage::new([]).await;
-    stage.has_models(&[(MODEL, 60_000)]);
+    stage.has_models(&[(MODEL, 100_000)]);
     stage.write("AGENTS.md", &"Name every function after what it gives back. ".repeat(900));
-    stage.write("long.txt", &"one more line of the log that nobody reads twice\n".repeat(1_500));
-    stage.model.push(read_call(&stage, "c1", "long.txt"));
+    // One result alone never takes more than a part of the window, so there are several.
+    for n in 1..=3 {
+        let line = format!("one more line of log {n} that nobody reads twice\n");
+        stage.write(&format!("long{n}.txt"), &line.repeat(1_500));
+        stage.model.push(read_call(&stage, &format!("c{n}"), &format!("long{n}.txt")));
+    }
     stage.model.push(Reply::text("Read."));
-    let first = stage.run(&["-p", "Read the log", "--output-format", "json"]).await;
+    let first = stage.run(&["-p", "Read the logs", "--output-format", "json"]).await;
     let id = first.result()["session_id"].as_str().unwrap().to_owned();
     let ended = stage.run(&["-p", "/context", "--resume", &id, "--output-format", "stream-json"]).await;
-    assert_eq!((ended.code, stage.asked().len()), (Some(0), 2), "{}", ended.stderr);
+    assert_eq!((ended.code, stage.asked().len()), (Some(0), 4), "{}", ended.stderr);
     let shown = ended.lines().into_iter().find(|line| line["type"] == "context").unwrap();
     let report = &shown["report"];
     let parts = report["parts"].as_array().unwrap();
     let sum: u64 = parts.iter().map(|part| part["tokens"].as_u64().unwrap()).sum();
-    assert_eq!((sum, &report["window"]), (report["used"].as_u64().unwrap(), &json!(60_000)));
+    assert_eq!((sum, &report["window"]), (report["used"].as_u64().unwrap(), &json!(100_000)));
     let has = |kind: &str, name: &str| {
         parts.iter().any(|part| part["kind"] == kind && part["name"].as_str().unwrap().contains(name))
     };
     assert!(has("instructions", "AGENTS.md") && has("tool", "Read") && has("program", ""), "{report}");
-    assert!(has("result", "long.txt") && has("prompts", ""), "{report}");
+    assert!(has("result", "long1.txt") && has("prompts", ""), "{report}");
     let advice = report["advice"].to_string();
-    assert!(advice.contains("AGENTS.md") && advice.contains("long.txt"), "{advice}");
+    assert!(advice.contains("AGENTS.md") && advice.contains("Results of tools take"), "{advice}");
     let text = stage.run(&["-p", "/context", "--resume", &id]).await.stdout;
-    assert!(text.contains("of 60,000 tokens are used") && text.contains("AGENTS.md"), "{text}");
+    assert!(text.contains("of 100,000 tokens are used") && text.contains("AGENTS.md"), "{text}");
 }
 
 /// F-0239: the work goes on meanwhile, and its next request knows nothing of the question.

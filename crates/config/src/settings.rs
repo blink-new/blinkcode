@@ -308,7 +308,8 @@ settings! {
     pub struct Commands {
         /// Milliseconds until a command is stopped, unless the model asks for another limit.
         timeout_ms "timeoutMs": Option<u64> = Replace, Trusted;
-        /// How many characters of output the model gets.
+        /// How many bytes of a command's output the model gets: its start, its end, and errors from
+        /// between. 12000 when absent. The whole is always in a file it can open.
         max_output "maxOutput": Option<u64> = Replace, Anyone;
         /// The shell for commands you type.
         shell "shell": Option<String> = Replace, Person;

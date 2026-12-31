@@ -17,6 +17,9 @@ use crate::{
     record::{extras_in, summary_in},
 };
 
+/// What a cleared result still takes: the line that says where it is.
+const CLEARED_TOKENS: u64 = 60;
+
 #[derive(Debug, Default)]
 pub(crate) struct History {
     entries: Vec<Entry>,
@@ -93,6 +96,16 @@ impl History {
         }
     }
 
+    /// The same when what came since the provider's last count is as hard to guess as can be.
+    pub fn tokens_at_most(&self, fixed: u64, worst: f64) -> u64 {
+        match self.counted {
+            Some((from, base)) => {
+                base + (self.guess(from) as f64 * worst.max(self.scale.unwrap_or(1.0))) as u64
+            }
+            None => self.context_tokens(fixed),
+        }
+    }
+
     fn guess(&self, from: usize) -> u64 {
         self.entries[from..].iter().map(|entry| entry.tokens).sum()
     }
@@ -135,14 +148,13 @@ impl History {
             .unwrap_or(0)
     }
 
-    /// What clearing the results in the first `upto` messages would free.
+    /// About what clearing the results in the first `upto` messages would free. It is asked with
+    /// every call of a long session, so it reads no text.
     pub fn clearable_tokens(&self, upto: usize) -> u64 {
-        let freed: u64 = self.entries[..upto]
-            .iter()
-            .filter(|entry| entry.message.role == Role::Tool)
-            .map(|entry| entry.tokens.saturating_sub(size_when_cleared(&entry.message)))
-            .sum();
-        self.scaled(freed)
+        let results = self.entries[..upto].iter().filter(|entry| entry.message.role == Role::Tool);
+        let freed = results
+            .map(|entry| entry.tokens.saturating_sub(CLEARED_TOKENS * entry.message.parts.len() as u64));
+        self.scaled(freed.sum())
     }
 
     pub fn clear_before(&mut self, upto: usize, log: &dyn SessionLog) {
@@ -193,6 +205,30 @@ impl History {
     /// The number of the event of the first message from `place` on.
     pub fn number_from(&self, place: usize) -> Option<u64> {
         self.entries.get(place..)?.iter().find_map(|entry| entry.number)
+    }
+
+    /// Where the newest messages begin that have at most `tokens` together, without tearing a
+    /// result from its call.
+    pub fn newest_from(&self, tokens: u64) -> usize {
+        let mut from = self.older_than(tokens);
+        if self.entries.is_empty() || (from == 0 && self.tokens_from(0) <= tokens) {
+            return 0;
+        }
+        from += 1;
+        while self.entries.get(from).is_some_and(|entry| entry.message.role == Role::Tool) {
+            from += 1;
+        }
+        from
+    }
+
+    /// How many texts of the person the messages from `place` on hold.
+    pub fn words_from(&self, place: usize) -> usize {
+        let of_person = |entry: &&Entry| entry.message.role == Role::User;
+        self.entries[place..]
+            .iter()
+            .filter(of_person)
+            .map(|entry| entry.message.words_of_person().count())
+            .sum()
     }
 
     /// Where the part begins that the model has not answered yet. Results stay with their calls.
@@ -313,13 +349,6 @@ fn has_picture(message: &Message) -> bool {
         }
         _ => false,
     })
-}
-
-/// The size of a message once its results are cleared. The name of a file takes some room.
-fn size_when_cleared(message: &Message) -> u64 {
-    let mut message = message.clone();
-    message.clear_results(None, &mut |_| Some("x/".repeat(60)));
-    estimate_message(&message)
 }
 
 #[cfg(test)]

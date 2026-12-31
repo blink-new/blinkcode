@@ -622,6 +622,7 @@ impl Stage {
                 price: Some(PRICE),
                 compact_at: None,
                 remind_to_check: false,
+                tokens_at_most: 1.1,
             },
             limits: Limits::default(),
             max_time: None,

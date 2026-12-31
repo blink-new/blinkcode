@@ -19,14 +19,14 @@ const TEXT: usize = 60_000;
 const PICTURES: usize = 5;
 
 /// `None` when the file is not a notebook after all; it is then read as text.
-pub fn show(name: &str, bytes: &[u8], side: u32) -> Option<ToolOutput> {
+pub fn show(name: &str, bytes: &[u8], side: u32, room: usize) -> Option<ToolOutput> {
     let notebook: Value = serde_json::from_slice(bytes).ok()?;
     let cells = notebook["cells"].as_array()?;
     let language = notebook["metadata"]["kernelspec"]["language"].as_str().unwrap_or("unknown language");
     let mut text = format!("{name}: notebook, {language}, {} cells\n", cells.len());
     let mut pictures = Vec::new();
     for (index, cell) in cells.iter().enumerate() {
-        if text.len() > TEXT {
+        if text.len() > TEXT.min(room) {
             text.push_str(&format!(
                 "\n[… {} more cells; read on with offset=1 as plain JSON]\n",
                 cells.len() - index

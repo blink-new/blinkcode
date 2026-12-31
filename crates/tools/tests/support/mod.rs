@@ -28,6 +28,7 @@ pub struct Bench {
     pub confinement: Confinement,
     /// The runner of the program itself.
     pub commands: Arc<dyn CommandRunner>,
+    pub room: usize,
     pub agent: Option<String>,
 }
 
@@ -51,6 +52,7 @@ impl Bench {
             cancel: CancellationToken::new(),
             confinement: Confinement::None,
             commands: Arc::new(SandboxRunner::new()),
+            room: usize::MAX,
             agent: None,
         };
         // The same tests once more, with every command held to the project.
@@ -106,6 +108,7 @@ impl Bench {
             agent_id: self.agent.clone(),
             cwd: self.root(),
             cancel: self.cancel.clone(),
+            room: self.room,
             live: mpsc::unbounded_channel().0,
             commands: self.commands.clone(),
             confinement: self.confinement.clone(),

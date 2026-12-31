@@ -49,6 +49,9 @@ pub struct Profile {
     /// Compact at this size, though the window is larger.
     #[serde(default)]
     pub compact_at: Option<u64>,
+    /// How many tokens a text can have for each one we guess, where it is hardest to guess.
+    #[serde(default = "usual_most")]
+    pub tokens_at_most: f64,
     /// A few words for the system prompt that help this family. Only what a measurement proved.
     #[serde(default)]
     pub prompt: Option<String>,
@@ -70,6 +73,10 @@ pub struct Profile {
 
 fn yes() -> bool {
     true
+}
+
+fn usual_most() -> f64 {
+    1.1
 }
 
 /// The words this family knows for how hard to think, weakest first.
@@ -270,6 +277,7 @@ impl Profile {
             output_tokens: None,
             system_midway: false,
             compact_at: None,
+            tokens_at_most: usual_most(),
             prompt: None,
             review: false,
             remind_to_check: true,

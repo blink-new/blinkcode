@@ -21,7 +21,8 @@ pub struct ToolOptions {
     /// Asked before an output is saved and while it grows. A sentence keeps it from growing.
     pub room: RoomFor,
     /// Bytes of one command's output the model reads: a third from its start, two thirds
-    /// from its end.
+    /// from its end. Each result is paid for again with every later call, and in runs that were
+    /// measured nothing got worse with a third of what others show.
     pub output_limit: usize,
     pub variables: Variables,
     /// How long `Bash` waits when the model names no time. The command then goes on in the
@@ -58,7 +59,7 @@ impl ToolOptions {
             edit_form: EditForm::default(),
             output_folder: output_folder.into(),
             room: Arc::new(disk_has_room),
-            output_limit: 30_000,
+            output_limit: 12_000,
             variables: Variables::default(),
             command_time: Duration::from_secs(300),
             background_limit: None,

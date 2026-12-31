@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::SystemTime,
 };
@@ -352,6 +352,8 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// Bytes one result may have in the window of its model.
+    pub room_for_result: AtomicUsize,
     me: Weak<AgentHost>,
 }
 
@@ -393,6 +395,7 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                room_for_result: AtomicUsize::new(usize::MAX / 2),
                 me: me.clone(),
             };
             set(&mut host);

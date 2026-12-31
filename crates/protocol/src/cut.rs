@@ -64,7 +64,7 @@ pub fn gap(lines: u64, bytes: u64, whole: &str, errors: &str) -> String {
     if errors.is_empty() {
         format!("[… {lines}{size} left out. {whole} …]\n")
     } else {
-        format!("[… {lines}{size} left out. {whole} Errors in the part that is left out:\n{errors}…]\n")
+        format!("[… {lines}{size} left out. {whole}\nErrors in the part that is left out:\n{errors}…]\n")
     }
 }
 
@@ -86,10 +86,10 @@ fn near(room: usize) -> usize {
 /// The sentence in an already shortened text that says where the whole is.
 pub fn named_in(text: &str) -> Option<&str> {
     let gap = &text[text.find("[… ")?..];
-    let start = gap.find("The whole ")?;
+    // Of an endless output only the beginning is saved.
+    let start = gap.find("The whole ").or_else(|| gap.find("Only the first "))?;
     let sentence = gap[start..].lines().next()?;
-    let end = [" …]", " Errors in the part"].iter().filter_map(|end| sentence.find(end)).min()?;
-    Some(&sentence[..end])
+    Some(sentence.strip_suffix(" …]").unwrap_or(sentence))
 }
 
 pub fn floor(text: &str, at: usize) -> usize {
@@ -209,7 +209,7 @@ fn reports_an_error(line: &str) -> bool {
 mod tests {
     use super::*;
 
-    const WHOLE: &str = "The whole output is in /tmp/out.txt.";
+    const WHOLE: &str = "The whole output is in /tmp/out.txt";
 
     /// CC-252, CC-351
     #[test]
@@ -219,7 +219,7 @@ mod tests {
         let shown = cut(&text, 3_000, WHOLE).unwrap();
         assert!(shown.len() < 3_300, "{}", shown.len());
         assert!(shown.starts_with("line 0\n") && shown.ends_with("line 9999\n"));
-        assert!(shown.contains("KB left out. The whole output is in /tmp/out.txt."), "{shown}");
+        assert!(shown.contains("KB left out. The whole output is in /tmp/out.txt"), "{shown}");
         // No line is cut, and none is lost without being counted.
         let whole = shown.lines().filter(|line| line.starts_with("line ")).inspect(|line| {
             assert!(text.contains(&format!("{line}\n")), "{line}");
@@ -260,6 +260,12 @@ mod tests {
         assert_eq!(named_in(&once), Some(WHOLE));
         assert_eq!(named_in(&cut(&once, 1_000, WHOLE).unwrap()), Some(WHOLE));
         assert_eq!((named_in(&text), named_in("[… no")), (None, None));
+        let endless =
+            "a\n[… 9 MB left out. Only the first 5.0 MB are saved (the disk is full), in /x/1.txt …]\nb";
+        assert_eq!(
+            named_in(endless),
+            Some("Only the first 5.0 MB are saved (the disk is full), in /x/1.txt")
+        );
     }
 
     #[test]

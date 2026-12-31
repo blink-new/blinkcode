@@ -163,22 +163,22 @@ impl Tool for WebFetch {
             }
         };
         match page {
-            Fetched::Text { head, text } => part(&head, &text, args.offset),
+            Fetched::Text { head, text } => part(&head, &text, args.offset, PAGE.min(context.room)),
             Fetched::Other(output) => Ok(output),
         }
     }
 }
 
-fn part(head: &str, text: &str, offset: usize) -> Result<ToolOutput, ToolError> {
+fn part(head: &str, text: &str, offset: usize, page: usize) -> Result<ToolOutput, ToolError> {
     if offset > 0 && offset >= text.len() {
         return Err(ToolError::Failed(format!("The page has only {} bytes of text.", text.len())));
     }
     let from = floor(text, offset);
     let rest = &text[from..];
-    let mut end = floor(rest, PAGE);
+    let mut end = floor(rest, page);
     if end < rest.len() {
         // A page is cut between two lines when there is one near.
-        end = rest[..end].rfind('\n').filter(|at| *at > PAGE / 2).map_or(end, |at| at + 1);
+        end = rest[..end].rfind('\n').filter(|at| *at > page / 2).map_or(end, |at| at + 1);
     }
     let mut out = format!("{head}\n\n{}", &rest[..end]);
     if end < rest.len() {
@@ -293,7 +293,7 @@ fn understand(
             return Ok(Fetched::Other(picture.output(url.as_str())));
         }
         Kind::Pdf if !cut && !kind.contains("html") => {
-            return Ok(Fetched::Other(pdf::read(url.as_str(), bytes, None)?));
+            return Ok(Fetched::Other(pdf::read(url.as_str(), bytes, None, usize::MAX)?));
         }
         Kind::Text(_) => {}
         // Text in UTF-16 has no mark when the server names it.

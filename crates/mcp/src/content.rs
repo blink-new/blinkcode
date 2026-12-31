@@ -7,17 +7,17 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use blinkcode_protocol::ToolContent;
+use blinkcode_protocol::{ToolContent, cut::cut};
 use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
 
-use crate::text::{clean, one_line, shortened};
+use crate::text::{clean, one_line};
 
 /// Picture formats every model with eyes can read, and the most a provider takes.
 const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_PICTURE: usize = 5 * 1024 * 1024;
 const MAX_PICTURES: usize = 20;
 /// No server can ask for more than this, whatever it says about its tool.
-const MOST_CHARACTERS: usize = 500_000;
+const MOST_BYTES: usize = 500_000;
 const KEEP_FILES: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Where results go that are too large, or that no model can read.
@@ -53,6 +53,7 @@ impl Shelf {
         id: &str,
         result: CallToolResult,
         limit: Option<usize>,
+        room: usize,
     ) -> (Vec<ToolContent>, bool) {
         let mut page = Page::new(self, id);
         // The same data comes twice from most servers: as text and as JSON.
@@ -77,7 +78,7 @@ impl Shelf {
                 _ => page.text("[content of a kind we don't know]"),
             }
         }
-        (page.finish(limit), result.is_error.unwrap_or(false))
+        (page.finish(limit, room), result.is_error.unwrap_or(false))
     }
 
     pub(crate) fn resource(&self, id: &str, contents: Vec<ResourceContents>) -> Vec<ToolContent> {
@@ -85,11 +86,11 @@ impl Shelf {
         for resource in contents {
             page.resource(resource);
         }
-        page.finish(None)
+        page.finish(None, usize::MAX)
     }
 
     pub(crate) fn block(&self, id: &str, block: ContentBlock) -> Vec<ToolContent> {
-        self.result(id, CallToolResult::success(vec![block]), None).0
+        self.result(id, CallToolResult::success(vec![block]), None, usize::MAX).0
     }
 
     fn save(&self, id: &str, kind: &str, bytes: &[u8]) -> io::Result<PathBuf> {
@@ -180,21 +181,15 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn finish(self, limit: Option<usize>) -> Vec<ToolContent> {
-        let limit = limit.unwrap_or(0).clamp(self.shelf.limit, MOST_CHARACTERS.max(self.shelf.limit));
-        let length = self.text.chars().count();
+    fn finish(self, limit: Option<usize>, room: usize) -> Vec<ToolContent> {
+        let limit = limit.unwrap_or(0).clamp(self.shelf.limit, MOST_BYTES.max(self.shelf.limit)).min(room);
         let mut content = Vec::new();
-        if length > limit {
-            let place = match self.shelf.save(self.id, "txt", self.text.as_bytes()) {
+        if self.text.len() > limit {
+            let whole = match self.shelf.save(self.id, "txt", self.text.as_bytes()) {
                 Ok(path) => format!("The whole result is in {}", path.display()),
-                Err(error) => format!("The whole result could not be saved ({error})"),
+                Err(error) => format!("The whole result could not be saved: {error}"),
             };
-            let end: String = self.text.chars().skip(length - limit / 5).collect();
-            let start = shortened(&self.text, limit / 5 * 4);
-            let missing = length - limit / 5 * 5;
-            content.push(ToolContent::Text {
-                text: format!("{start}\n\n[{missing} characters left out. {place}]\n\n{end}"),
-            });
+            content.extend(cut(&self.text, limit, &whole).map(|text| ToolContent::Text { text }));
         } else if !self.text.trim().is_empty() {
             content.push(ToolContent::Text { text: self.text });
         }
@@ -233,7 +228,7 @@ mod tests {
     }
 
     fn read(shelf: &Shelf, result: serde_json::Value, limit: Option<usize>) -> Vec<ToolContent> {
-        shelf.result("call/../1", serde_json::from_value(result).unwrap(), limit).0
+        shelf.result("call/../1", serde_json::from_value(result).unwrap(), limit, usize::MAX).0
     }
 
     fn text(content: &ToolContent) -> &str {
@@ -266,13 +261,13 @@ mod tests {
         let content = read(&shelf, result.clone(), None);
         let shown = text(&content[0]);
         assert!(shown.starts_with("starté") && shown.ends_with("éend"), "{shown}");
-        assert!(shown.contains("908 characters left out"), "{shown}");
+        assert!(shown.contains("2 KB left out. The whole result is in "), "{shown}");
         let files: Vec<_> =
             fs::read_dir(folder.path().join("results")).unwrap().map(|file| file.unwrap().path()).collect();
         assert_eq!(files.len(), 1);
         assert!(shown.contains(files[0].to_str().unwrap()));
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), long);
-        assert_eq!(text(&read(&shelf, result, Some(2000))[0]), long);
+        assert_eq!(text(&read(&shelf, result, Some(3000))[0]), long);
     }
 
     /// CC-806

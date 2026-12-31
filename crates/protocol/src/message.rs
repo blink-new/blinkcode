@@ -126,9 +126,9 @@ impl Message {
             let line = if call.is_some_and(|call| ONLY_READ.contains(&call.name.as_str())) {
                 format!("{CLEARED}. Read it again if you need it.]")
             } else if let Some(whole) = named_in(&text) {
-                format!("{CLEARED}. {whole}]")
+                format!("{CLEARED}. {whole} ]")
             } else if let Some(place) = keep(&text) {
-                format!("{CLEARED}. All of it is in {place}.]")
+                format!("{CLEARED}. All of it is in {place} ]")
             } else {
                 format!("{CLEARED}, and not kept. Don't repeat a command only to see this again.]")
             };
@@ -218,7 +218,7 @@ mod tests {
         });
         let calls = Message { role: Role::Assistant, parts: calls.collect() };
         let long = |what: &str| format!("{what}\n{}", "row\n".repeat(500));
-        let place = "The whole output is in /out/shell_1.txt.";
+        let place = "The whole output is in /out/shell_1.txt";
         let results = [
             ToolResult::ok("a", long("moved")),
             ToolResult::ok("b", long("file")),
@@ -240,11 +240,11 @@ mod tests {
         assert_eq!(
             lines.collect::<Vec<_>>(),
             [
-                "[Cleared to make room. All of it is in /out/1.txt.]",
+                "[Cleared to make room. All of it is in /out/1.txt ]",
                 "[Cleared to make room. Read it again if you need it.]",
-                "[Cleared to make room. All of it is in /out/2.txt.]",
-                "[Cleared to make room. The whole output is in /out/shell_1.txt.]",
-                "relation exists\n[Cleared to make room. All of it is in /out/3.txt.]",
+                "[Cleared to make room. All of it is in /out/2.txt ]",
+                "[Cleared to make room. The whole output is in /out/shell_1.txt ]",
+                "relation exists\n[Cleared to make room. All of it is in /out/3.txt ]",
             ]
         );
         assert_eq!(kept, ["moved", "server", "relation exists"]);

@@ -34,6 +34,9 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     };
     options.net = provider.net.clone();
     options.search = search;
+    if let Some(most) = config.settings().commands.max_output {
+        options.output_limit = usize::try_from(most).unwrap_or(usize::MAX).clamp(1_000, 400_000);
+    }
     let mut tools = blinkcode_tools::builtin(options);
     draft.parts.person = person_shell(&tools, ground.trial.runner());
     if config.settings().memory.enabled != Some(false) {

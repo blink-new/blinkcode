@@ -298,7 +298,7 @@ impl Search {
 
     fn files(&self, found: &[Hits], shared: &Shared, context: &ToolContext) -> String {
         let lines = found.iter().map(|hits| shared.shown(&hits.path, context));
-        self.page(lines, found.len(), "files")
+        self.page(lines, found.len(), "files", context.room)
     }
 
     fn counts(&self, found: &[Hits], shared: &Shared, context: &ToolContext) -> String {
@@ -306,7 +306,7 @@ impl Search {
         let lines = found.iter().map(|hits| format!("{}:{}", shared.shown(&hits.path, context), hits.count));
         format!(
             "{}\n[{total} matching lines in {} files]",
-            self.page(lines, found.len(), "files"),
+            self.page(lines, found.len(), "files", context.room),
             found.len()
         )
     }
@@ -323,7 +323,7 @@ impl Search {
                     skipped += 1;
                     continue;
                 }
-                if shown >= self.limit || out.len() > TEXT {
+                if shown >= self.limit || out.len() > TEXT.min(context.room) {
                     more = true;
                     break 'files;
                 }
@@ -346,10 +346,10 @@ impl Search {
         out.trim_end_matches('\n').to_owned()
     }
 
-    fn page(&self, lines: impl Iterator<Item = String>, total: usize, what: &str) -> String {
+    fn page(&self, lines: impl Iterator<Item = String>, total: usize, what: &str, room: usize) -> String {
         let (mut out, mut shown) = (String::new(), 0);
         for line in lines.skip(self.offset).take(self.limit) {
-            if out.len() > TEXT {
+            if out.len() > TEXT.min(room) {
                 break;
             }
             out.push_str(&line);

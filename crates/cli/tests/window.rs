@@ -70,10 +70,11 @@ async fn five_hundred_turns(window: u64) -> Problems {
         if is_result(body) {
             return Reply::text(&format!("Answer {n}. {}", prose(n.into(), each / 5)));
         }
-        Reply::tool_calls(&[(&format!("c{n}"), "Read", json!({"file_path": format!("f{}.txt", n % 9)}))])
+        Reply::tool_calls(&[(&format!("c{n}"), "Read", json!({"file_path": format!("f{n}.txt")}))])
     };
     let (stage, seen) = provider(Habits::of(window), &[RULE], work).await;
-    for n in 0..9 {
+    // One for each request: equal results are sent only once.
+    for n in 1..=1_001 {
         stage.write(&format!("f{n}.txt"), &prose(n, each * 7 / 10));
     }
     let mut person = Person::at(&stage, &[]);
@@ -97,6 +98,9 @@ async fn five_hundred_turns(window: u64) -> Problems {
         filled / window,
         seen.cache_share() * 100.0
     );
+    if filled / window < 8 {
+        problems.push(format!("only {} windows were filled", filled / window));
+    }
     if seen.cache_share() < 0.8 {
         problems.push(format!("only {:.0}% could come from the cache", seen.cache_share() * 100.0));
     }
@@ -119,11 +123,11 @@ async fn one_task_that_fills_ten_windows(window: u64) -> Problems {
         if n > 200 {
             return Reply::text("The task is done.");
         }
-        let input = json!({"file_path": format!("f{}.txt", n % 9), "offset": 1 + n % 3});
+        let input = json!({"file_path": format!("f{n}.txt")});
         Reply::tool_calls(&[(&format!("c{n}"), "Read", input)])
     };
     let (stage, seen) = provider(Habits::of(window), &[RULE], work).await;
-    for n in 0..9 {
+    for n in 1..=200 {
         stage.write(&format!("f{n}.txt"), &prose(n, each));
     }
     let mut person = Person::at(&stage, &[]);
@@ -132,6 +136,9 @@ async fn one_task_that_fills_ten_windows(window: u64) -> Problems {
     let mut problems = look(&person, &seen, &[outcome]);
     if seen.answered != 201 {
         problems.push(format!("{} of 201 steps", seen.answered));
+    }
+    if person.count("compacted") < 2 {
+        problems.push("the window was not filled often".into());
     }
     eprintln!(
         "  {} summaries, {} times room, cache {:.0}%",
@@ -404,11 +411,11 @@ async fn a_provider_with_habits(at: usize, window: u64) {
         if is_result(body) {
             return Reply::text(&format!("Answer {n}. {}", prose(n.into(), each / 5)));
         }
-        let input = json!({"file_path": format!("f{}.txt", n % 9)});
+        let input = json!({"file_path": format!("f{n}.txt")});
         Reply::tool_calls(&[(&format!("c{n}"), "Read", input)])
     };
     let (stage, seen) = provider(habits, &[RULE], work).await;
-    for n in 0..9 {
+    for n in 1..=150 {
         stage.write(&format!("f{n}.txt"), &prose(n, each));
     }
     let mut person = Person::at(&stage, &[]);
@@ -666,13 +673,13 @@ async fn an_agent_that_fills_up(window: u64) -> Problems {
             return Reply::tool_calls(&[("a1", "Task", task)]);
         }
         if steps.fetch_add(1, Ordering::Relaxed) < 40 {
-            let input = json!({"file_path": format!("f{}.txt", n % 9)});
+            let input = json!({"file_path": format!("f{n}.txt")});
             return Reply::tool_calls(&[(&format!("c{n}"), "Read", input)]);
         }
         Reply::text("Herons are birds.")
     };
     let (stage, seen) = provider(Habits::of(window), &[], work).await;
-    for n in 0..9 {
+    for n in 1..=150 {
         stage.write(&format!("f{n}.txt"), &prose(n, each));
     }
     let mut person = Person::at(&stage, &[]);
@@ -708,7 +715,7 @@ async fn an_output_larger_than_the_window(window: u64) -> Problems {
     }
     let mut problems = look(&person, &lock(&seen), &outcomes);
     let end = format!("line {lines} of the test log");
-    for piece in ["line 1 of the build log", "left out", &end] {
+    for piece in ["line 1 of the build log", "error[E0308]: mismatched types", "left out", &end] {
         if !result.contains(piece) {
             problems.push(format!("the result has no {piece:?}"));
         }
@@ -809,7 +816,7 @@ async fn thinking_that_goes_back(window: u64) -> Problems {
         if n > 60 {
             return Reply::text("Done.");
         }
-        let input = json!({"file_path": format!("f{}.txt", n % 9), "offset": 1 + n % 3}).to_string();
+        let input = json!({"file_path": format!("f{n}.txt")}).to_string();
         let call = json!([{"index": 0, "id": format!("c{n}"), "type": "function",
             "function": {"name": "Read", "arguments": input}}]);
         let thought = format!("Thought {n}: {}", prose(n.into(), each / 4));
@@ -832,7 +839,7 @@ async fn thinking_that_goes_back(window: u64) -> Problems {
         work(body, n)
     })
     .await;
-    for n in 0..9 {
+    for n in 1..=150 {
         stage.write(&format!("f{n}.txt"), &prose(n, each));
     }
     let mut person = Person::at(&stage, &[]);

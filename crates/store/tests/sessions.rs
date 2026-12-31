@@ -324,7 +324,7 @@ fn what_a_command_said_is_found_again() {
     };
     add(&session, cleared);
     let now = || said(&session.reader().unwrap().replay(None).unwrap().messages)[2].clone();
-    let line = format!("[Cleared to make room. All of it is in {}.]", kept.display());
+    let line = format!("[Cleared to make room. All of it is in {} ]", kept.display());
     assert!(now().contains(&line), "{}", now());
     std::fs::remove_file(&kept).unwrap();
     assert!(now().contains("not kept"), "a file that is gone is not named: {}", now());

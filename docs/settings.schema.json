@@ -603,7 +603,7 @@
         "maxOutput": {
           "type": "integer",
           "minimum": 0,
-          "description": "How many characters of output the model gets."
+          "description": "How many bytes of a command's output the model gets: its start, its end, and errors from between. 12000 when absent. The whole is always in a file it can open."
         },
         "shell": {
           "type": "string",
