@@ -667,3 +667,115 @@ mod answering {
         assert!(draw(&mut app).contains("Draft       y1y 1"));
     }
 }
+
+/// The session with something open over it.
+fn screen_after(session: &str, (cols, rows): (usize, usize), prepare: impl Fn(&mut App)) -> String {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    let options = fs::read_to_string(format!("{folder}/options.json")).unwrap();
+    let mut app = App::new(serde_json::from_str(&options).unwrap());
+    for line in fs::read_to_string(format!("{folder}/{session}.jsonl")).unwrap().lines() {
+        app.event(serde_json::from_str::<Event>(line).unwrap());
+    }
+    prepare(&mut app);
+    let mut screen = Screen::new(cols, rows);
+    app.settle_for_picture(&mut screen);
+    screen.text()
+}
+
+fn known_models() -> Vec<blinkcode_tui::Choice> {
+    use blinkcode_protocol::Effort::{High, Low, Max, Off};
+    use blinkcode_tui::{Choice, Model, Price};
+    let model =
+        |value: &str, id: &str, name: &str, [read, cached, written]: [f64; 3], efforts: &[_]| Choice {
+            value: value.into(),
+            model: Some(Model {
+                name: name.into(),
+                id: id.into(),
+                window: Some(1_000_000),
+                price: Some(Price { read, cached, written }),
+                efforts: efforts.into(),
+                about: "sees pictures".into(),
+                host: "core.blink.new".into(),
+                unavailable: None,
+            }),
+            ..Choice::default()
+        };
+    let kimi = |value: &str| {
+        model(value, "moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", [0.3, 0.006, 1.2], &[Low, High, Max])
+    };
+    let deepseek = "deepseek/deepseek-v4.1-flash";
+    vec![
+        kimi("kimi"),
+        model(deepseek, deepseek, "DeepSeek V4.1 Flash", [0.25, 0.005, 1.0], &[Off, Low, High, Max]),
+        model("zai/glm-5.4", "zai/glm-5.4", "GLM 5.4", [1.4, 0.18, 4.4], &[Off, High, Max]),
+        kimi("moonshotai/kimi-k3.2-flash"),
+    ]
+}
+
+fn ask_for_a_model(app: &mut App) {
+    use blinkcode_tui::{Code, Input, Key};
+    app.set_models(known_models(), false);
+    "/model ".chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
+}
+
+#[test]
+fn a_page_of_models() {
+    insta::assert_snapshot!(screen_after("receipt", (120, 36), ask_for_a_model));
+    insta::assert_snapshot!(screen_after("receipt", (60, 24), ask_for_a_model));
+}
+
+/// One with a short name stands there once. The arrows choose how long it thinks, and Enter says both.
+#[test]
+fn a_model_is_chosen_with_its_level() {
+    use blinkcode_protocol::{Command, Effort};
+    use blinkcode_tui::{Code, Input, Key};
+    let mut app = App::new(blinkcode_tui::Options::default());
+    ask_for_a_model(&mut app);
+    let shown = |app: &mut App| {
+        let mut screen = Screen::new(120, 36);
+        app.draw(&mut screen);
+        screen.text()
+    };
+    assert_eq!(shown(&mut app).matches("Kimi K3.2 Flash  ").count(), 2, "in the table, and below it");
+    let press = |app: &mut App, code: Code| app.input(Input::Key(Key::new(code)));
+    // Found by the name of its maker, too.
+    "moonshot".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
+    assert!(!shown(&mut app).contains("GLM"));
+    (0..5).for_each(|_| press(&mut app, Code::Right));
+    shown(&mut app);
+    press(&mut app, Code::Left);
+    app.take_commands();
+    press(&mut app, Code::Enter);
+    let sent = app.take_commands();
+    assert_eq!(
+        sent,
+        [Command::SetModel { model: "kimi".into() }, Command::SetEffort { effort: Effort::High }]
+    );
+}
+
+#[test]
+fn agents_side_by_side() {
+    use blinkcode_tui::{Code, Input, Key};
+    let open = |app: &mut App| app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
+    insta::assert_snapshot!(screen_after("side", (120, 36), open));
+    let second = |app: &mut App| {
+        open(app);
+        app.draw(&mut Screen::new(120, 36));
+        app.input(Input::Key(Key::new(Code::Right)));
+    };
+    let text = screen_after("side", (120, 36), second);
+    assert!(text.lines().nth(23).unwrap().contains("2   Check the prices"), "{text}");
+    // A letter looks for one, and in a narrow window they are a list as well.
+    let typed = |app: &mut App| {
+        open(app);
+        app.input(Input::Key(Key::new(Code::Char('m'))));
+    };
+    assert!(!screen_after("side", (120, 36), typed).contains("ctrl+x stop this agent"));
+    assert!(screen_after("side", (60, 24), open).contains("3 agents   2 working   1 done"));
+    let opened = |app: &mut App| {
+        open(app);
+        app.draw(&mut Screen::new(120, 36));
+        app.input(Input::Key(Key::new(Code::Char('3'))));
+    };
+    assert!(screen_after("side", (120, 36), opened).contains("Tell Check the opening hours something"));
+}

@@ -4,7 +4,7 @@ use blinkcode_protocol::{Cost, Usage};
 
 use crate::{
     format::{self, Spent},
-    style::{BAD, SOFT, TEXT, WARN},
+    style::{BAD, SOFT, Style, TEXT, WARN},
     text::{self, Line},
 };
 
@@ -93,9 +93,8 @@ impl Meter {
         if self.window == 0 { 0.0 } else { (self.context as f64 / self.window as f64).min(1.0) }
     }
 
-    /// Context and money. The last part goes first when there is no room.
-    pub fn line(&self, room: usize) -> Line {
-        let mut parts: Vec<Line> = Vec::new();
+    /// What was spent, and of how much when there is room for that.
+    fn money(&self, room: usize) -> Line {
         let mut money = Line::new(&self.spent.text(), SOFT);
         if let Some(budget) = self.budget {
             let of_budget = format!(" of {}", format::dollars(budget));
@@ -108,14 +107,33 @@ impl Meter {
                 money.restyle(0, end, |_| if share >= 1.0 { BAD.bold() } else { WARN.bold() });
             }
         }
-        parts.push(money);
+        money
+    }
+
+    /// Soon the conversation will be summarized, and then this is no longer quiet.
+    fn context_style(&self) -> Style {
+        if self.share_of_context() >= NEARLY_FULL { WARN.bold() } else { SOFT }
+    }
+
+    /// Both where there is little room: `45k/1M · $0.006 of $2.00`.
+    pub fn tight(&self) -> Line {
+        let mut line = Line::default();
         if self.window > 0 {
-            // Soon the conversation will be summarized.
-            let style = if self.share_of_context() >= NEARLY_FULL { WARN.bold() } else { SOFT };
+            let used = format!("{}/{}", format::count(self.context), format::count(self.window));
+            line.push(&used, self.context_style());
+            line.push(" · ", SOFT);
+        }
+        line.push_line(&self.money(usize::MAX));
+        line
+    }
+
+    /// Context and money. The last part goes first when there is no room.
+    pub fn line(&self, room: usize) -> Line {
+        let mut parts = vec![self.money(room)];
+        if self.window > 0 {
             let name = if room >= WITH_NAMES { " context" } else { "" };
             let used = format!("{} / {}{name}", format::count(self.context), format::count(self.window));
-            let context = Line::new(&used, style);
-            parts.push(context);
+            parts.push(Line::new(&used, self.context_style()));
         }
         while parts.len() > 1 && total_width(&parts) > room {
             parts.pop();

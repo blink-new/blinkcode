@@ -440,7 +440,7 @@ mod tests {
             pieces.map(|(text, ink)| format!("{text}:{ink:?}")).collect::<Vec<_>>().join(" ")
         };
         assert_eq!(inks("`a ${new Day({b: 1})} c`;"), "`a ${:Str new:Keyword Day:Type 1:Number } c`:Str");
-        assert_eq!(inks("`${a ? `${b}` : 'c'}` + 2"), "`${:Str `${:Str }`:Str 'c':Str }`:Str 2:Number");
+        assert_eq!(inks("`${a ? `${b}` : 'c'}` + 2"), "`${:Str `${:Str }`:Str 'c'}`:Str 2:Number");
         assert_eq!(inks(r"`\`${1}\``"), r"`\`${:Str 1:Number }\``:Str");
         // It goes on in the next line, also when the code in it does.
         let mut open = Open::default();

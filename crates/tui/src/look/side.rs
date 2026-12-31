@@ -8,7 +8,7 @@ use crate::{
     areas::{Area, Hit},
     choices,
     screen::Screen,
-    style::{Paper, SOFT, Style, TEXT},
+    style::{FAINT, Paper, SOFT, Style, TEXT},
     text::{self, Line, wrap},
     transcript::Row,
 };
@@ -98,7 +98,7 @@ impl Side<'_> {
             && let Some(column) = self.columns.get(self.marked)
         {
             let at = top + COLUMNS + 1;
-            put_row(screen, place, at, &frame::line(place.width, SOFT));
+            put_row(screen, place, at, &frame::line(place.width, FAINT));
             let name = Line::new(&text::shorten(&column.name, place.width), TEXT.bold());
             put_row(screen, place, at + 2, &name.with_sign(signs::number(self.marked, true)));
             for (row, line) in self.below.iter().enumerate().take(rows) {
@@ -117,7 +117,7 @@ impl Column {
         if is_marked {
             choose(screen, place, top, signs::number(at, true));
         }
-        put_row(screen, place, top + 1, &frame::line(place.width, SOFT));
+        put_row(screen, place, top + 1, &frame::line(place.width, FAINT));
         let (state, style) = &self.state;
         let mut line =
             Line::new(&text::shorten(state, place.width.saturating_sub(self.took.len() + 1)), style.bold());

@@ -14,7 +14,7 @@ use crate::{
     commands::{Model, Price},
     format,
     screen::Screen,
-    style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, FAINT, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line},
 };
 
@@ -84,7 +84,7 @@ impl Page<'_> {
             row += 1;
         }
         put_row(screen, place, row, &self.labels(width, &columns));
-        put_row(screen, place, row + 1, &frame::line(width, SOFT));
+        put_row(screen, place, row + 1, &frame::line(width, FAINT));
         row += 2 + pad;
 
         let panel = self.panel(width, &columns);
@@ -93,7 +93,7 @@ impl Page<'_> {
         for (at, line) in panel.iter().enumerate() {
             put_row(screen, place, first + at * (1 + pad), line);
         }
-        put_row(screen, place, first - 1 - pad, &frame::line(width, SOFT));
+        put_row(screen, place, first - 1 - pad, &frame::line(width, FAINT));
         put_row(screen, place, keys, &self.keys(width));
 
         self.draw_rows(screen, place, (row, first - 2 - pad), &columns);

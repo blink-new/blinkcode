@@ -265,7 +265,7 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
     let played = play("first-start", &[], light());
     let terminal = &played.terminal;
     // The first frame is there before anything of the session is.
-    terminal.wait_for("deepseek-v4.1-flash  high").unwrap();
+    terminal.wait_for("DeepSeek V4.1 Flash  high").unwrap();
     // The models come from a thread of their own. The list opens with them when it was asked for before.
     terminal.type_text("/model").unwrap();
     terminal.wait_for_marked("/model").unwrap();
