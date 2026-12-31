@@ -21,7 +21,7 @@ const FEW_COMMANDS: [(&str, &str); 5] = [
 const FEW_OPTIONS: [(&str, &str); 5] = [
     ("print", "Print the answer and exit"),
     ("continue_last", ""),
-    ("resume", ""),
+    ("resume", "Resume a session, or choose one from a list"),
     ("model", "Choose a model"),
     ("permission_mode", "default, acceptEdits, plan, auto or bypass"),
 ];
@@ -151,7 +151,7 @@ mod tests {
             assert!(text.contains(&format!("\n  {name} ")), "{name}: {text}");
         }
         for name in
-            ["--print", "--continue", "--resume <SESSION>", "--model <NAME>", "--permission-mode <MODE>"]
+            ["--print", "--continue", "--resume [<SESSION>]", "--model <NAME>", "--permission-mode <MODE>"]
         {
             assert!(text.contains(name), "{name}: {text}");
         }
