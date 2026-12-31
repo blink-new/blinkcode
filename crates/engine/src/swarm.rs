@@ -10,7 +10,7 @@ use std::{
 
 use blinkcode_api::{CommandRequest, FileChange};
 use blinkcode_protocol::{
-    Access, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
+    Access, ErrorKind, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
     swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
@@ -323,6 +323,10 @@ impl Crew for Team {
 
     fn say(&self, text: String) {
         self.host.emit(EventBody::Notice { text });
+    }
+
+    fn refuse(&self, why: String) {
+        self.host.emit(EventBody::Error { kind: ErrorKind::BadRequest, message: why, url: None });
     }
 
     fn model(&self, name: &str) -> Result<String, String> {

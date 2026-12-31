@@ -116,7 +116,9 @@ fn writes(name: &str) -> Reply {
 
 /// Runs until the test opens this gate, a file outside the project.
 fn waits(stage: &Stage, gate: &str) -> Reply {
-    let command = format!("until [ -e '{}' ]; do sleep 0.02; done", stage.home.path().join(gate).display());
+    let home = stage.home.path().display();
+    // It outlives a program that is killed, and must not outlive the test.
+    let command = format!("until [ -e '{home}/{gate}' ] || [ ! -d '{home}' ]; do sleep 0.02; done");
     Reply::tool_calls(&[("b1", "Bash", json!({"command": command}))])
 }
 
