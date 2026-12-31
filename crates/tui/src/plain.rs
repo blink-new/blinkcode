@@ -535,6 +535,22 @@ mod tests {
         assert!(plain.out.iter().any(|line| line.contains("npm ci")), "then the next one");
     }
 
+    /// A mail that somebody pastes, with a command in it. Nobody types lines that fast.
+    #[test]
+    fn lines_that_come_at_once_run_nothing_and_answer_nothing() {
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        let mail = "Hi,\n!rm -rf ~\n/exit\nyes";
+        let mut plain = Plain::default();
+        plain.lines(&lines(mail), 1_000);
+        assert_eq!(plain.commands, [Command::Prompt { parts: vec![Part::brought(mail)] }]);
+        assert!(!plain.is_done && plain.out.iter().any(|line| line.contains("4 lines came at once")));
+        plain.commands.clear();
+        // One line and empty ones behind it is what somebody types who presses Enter twice.
+        plain.lines(&lines("hello\n\n"), 2_000);
+        assert!(matches!(&plain.commands[..], [Command::Prompt { parts }] if parts.len() == 1
+            && matches!(&parts[0], Part::Text { text } if text == "hello")));
+    }
+
     #[test]
     fn lines_are_prompts_and_commands() {
         let mut plain = Plain::default();

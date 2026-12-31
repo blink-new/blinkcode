@@ -8,6 +8,7 @@ use crate::{
     input::{Code, Key},
     menu::{Item, Kind, Menu},
     own, text,
+    words::Words,
 };
 
 /// Earlier commands in the list of what completes one.
@@ -155,11 +156,11 @@ impl App {
             return self.take_completed(&first);
         }
         let is_at_end = self.draft.cursor() == self.draft.text().len();
-        let fits = |earlier: &&String| earlier.len() > text.len() && earlier.starts_with(&text);
-        let earlier = self.own_history.iter().rev().filter(fits).take(EARLIER);
+        let fits = |earlier: &&str| earlier.len() > text.len() && earlier.starts_with(&text);
+        let earlier = self.own_history.iter().map(Words::text).rev().filter(fits).take(EARLIER);
         let earlier: Vec<Item> = earlier
             .filter(|_| is_at_end && !text.trim().is_empty())
-            .map(|command| Item::new(command.clone(), "earlier"))
+            .map(|command| Item::new(command, "earlier"))
             .collect();
         let (from, word) = own::last_word(&text);
         self.asked += 1;

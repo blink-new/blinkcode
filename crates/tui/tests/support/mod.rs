@@ -52,6 +52,11 @@ impl Person {
         self.app.set_time(self.now);
     }
 
+    /// The number of the event that came last.
+    pub fn last_event(&self) -> u64 {
+        self.seq
+    }
+
     pub fn asks(&mut self, agent: Option<&str>, id: &str, command: &str) {
         self.sees(
             agent,
