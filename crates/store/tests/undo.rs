@@ -885,6 +885,33 @@ fn a_command_that_outlives_the_program_stays_in_the_record() {
     assert_eq!(journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts.len(), 1);
 }
 
+/// Git goes on with a file that it knows, also when an ignore file names it later. A person knows it too.
+#[test]
+fn a_file_in_git_is_listed_whatever_ignores_it() {
+    let git = |root: &Path, args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        let done = std::process::Command::new("git").args(who).args(args).current_dir(root).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join("fixture.log"), "one").unwrap();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "first"]);
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    });
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.command(|| {
+        work.put("fixture.log", "two");
+        work.put("other.log", "noise");
+    });
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let shown = work.journal.describe(&plan, "do it".into(), 9);
+    let named: Vec<_> = shown.files.iter().map(|file| (file.path.as_str(), file.is_ignored)).collect();
+    assert_eq!(named, [("fixture.log", false), ("other.log", true)]);
+}
+
 /// The program writes its own files while a command runs. Where its folders lie in the project, that is not
 /// the work of the command, also when an older version wrote it down as that.
 #[test]

@@ -276,7 +276,12 @@ impl ChangeJournal {
         let root = self.core.path("");
         let mut ignores = walk::Ignores::new(&root);
         let mut files: Vec<(bool, &ChangedFile)> = files
-            .map(|file| (ignores.name(&file.path) || walk::can_be_made_again(&root, &file.path), file))
+            .map(|file| {
+                // Git goes on with a file it knows, whatever an ignore file says later.
+                let is_tracked = tracked.as_ref().is_some_and(|tracked| tracked.contains(&file.path));
+                let is_ignored = ignores.name(&file.path) || walk::can_be_made_again(&root, &file.path);
+                (is_ignored && !is_tracked, file)
+            })
             .collect();
         // What a person knows comes first, also when the list is cut.
         files.sort_by_key(|(is_ignored, _)| *is_ignored);
