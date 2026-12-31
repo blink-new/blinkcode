@@ -23,6 +23,8 @@ pub struct Places {
     /// `~/.config`.
     pub app_settings: PathBuf,
     pub project: Option<PathBuf>,
+    /// Where the person is, in the project or below it.
+    pub folder: Option<PathBuf>,
 }
 
 /// A server found in the settings of another tool.
@@ -76,12 +78,15 @@ impl Found {
 /// Every server of every tool we know, in a fixed order. A file that can't be read is reported
 /// as an entry with a problem.
 pub fn find_foreign(places: &Places) -> Vec<Found> {
-    let Places { home, app_settings, project } = places;
+    let Places { home, app_settings, project, folder } = places;
     let mut found = Vec::new();
     let mut look = |tool, file: PathBuf, scope, form: Form| found.extend(read(tool, file, scope, form));
     look("Claude Code", home.join(".claude.json"), Scope::User, Form::Keyed("mcpServers"));
-    if let Some(project) = project {
-        look("Claude Code", home.join(".claude.json"), Scope::Local, Form::ClaudeProject(project.clone()));
+    // Claude Code knows a project by the folder in which it was started.
+    let mut folders: Vec<&PathBuf> = project.iter().chain(folder).collect();
+    folders.dedup();
+    for folder in folders {
+        look("Claude Code", home.join(".claude.json"), Scope::Local, Form::ClaudeProject(folder.clone()));
     }
     look(
         "Claude Desktop",
@@ -373,7 +378,7 @@ impl Places {
         } else {
             environment("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from)
         };
-        Self { home: home.to_owned(), app_settings, project }
+        Self { home: home.to_owned(), app_settings, project, folder: std::env::current_dir().ok() }
     }
 }
 

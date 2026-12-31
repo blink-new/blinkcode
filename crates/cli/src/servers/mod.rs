@@ -92,7 +92,9 @@ impl ServerFiles {
         let taken: Vec<String> = self.waiting().into_iter().map(|question| question.name).collect();
         let config = self.read().config.clone();
         let Some(home) = &config.paths().home else { return Vec::new() };
-        let places = Places::new(home, Some(config.project().root.clone()), |name| std::env::var(name).ok());
+        let project = config.project();
+        let places = Places::new(home, Some(project.root.clone()), |name| std::env::var(name).ok());
+        let places = Places { folder: Some(project.cwd.clone()), ..places };
         find_elsewhere(&places, &here, &taken, &options(&config).environment)
     }
 

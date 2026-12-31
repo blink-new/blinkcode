@@ -19,7 +19,12 @@ fn write(folder: &Path, name: &str, content: &str) {
 
 fn places(bench: &Bench) -> Places {
     let (home, project) = (bench.path("home"), bench.path("project"));
-    Places { app_settings: home.join("settings"), home, project: Some(project) }
+    Places {
+        app_settings: home.join("settings"),
+        home,
+        folder: Some(project.join("sub")),
+        project: Some(project),
+    }
 }
 
 fn found<'a>(all: &'a [Found], tool: &str, name: &str) -> &'a Found {
@@ -140,7 +145,7 @@ async fn each_server_is_offered_once_and_the_tool_used_most_comes_first() {
     let home = bench.path("home");
     let claude = json!({"mcpServers": {
         "docs": {"type": "http", "url": "https://d.example/mcp", "headers": {"Authorization": "Bearer hunter2"}},
-        "Resend": {"type": "http", "url": "https://r.example/mcp/"},
+        "Resend": {"type": "http", "url": "https://r.example/mcp/", "headers": {"X-Api-Key": "hunter2"}},
         "files": {"command": "npx", "args": ["files", "--token", "hunter2"]},
         "db": {"command": "db-server"},
         "used": {"url": "https://u.example"},
@@ -168,6 +173,7 @@ async fn each_server_is_offered_once_and_the_tool_used_most_comes_first() {
     assert_eq!(names, ["db", "docs", "resend", "db-claude-code", "files", "held-cursor"]);
     assert_eq!(row(&all, "docs").tools, ["Codex", "Claude Code", "Cursor"]);
     assert_eq!(row(&all, "resend").tools, ["Codex", "Claude Code"]);
+    assert!(row(&all, "resend").has_key, "Codex wasn't given its key, and Claude Code was");
     assert_eq!(row(&all, "files").tools, ["Claude Code"], "Codex has it switched off");
     assert_eq!(row(&all, "db-claude-code").server.target, "db-server");
     assert!(row(&all, "db-claude-code").about[0].contains("Another one is called db"));
@@ -200,6 +206,11 @@ async fn what_needs_thought_says_why() {
     write(&home, ".claude.json", &claude.to_string());
     write(&project, ".cursor/mcp.json", r#"{"mcpServers": {"theirs": {"url": "https://t.example"}}}"#);
     write(&project, ".vscode/mcp.json", "{broken");
+
+    // In the home folder everything of the person's lies in the project.
+    let at_home = Places { project: Some(home.clone()), folder: Some(project.clone()), ..places(&bench) };
+    let all = find_elsewhere(&at_home, &[], &[], &std::collections::BTreeMap::new());
+    assert!(row(&all, "own").is_plain && row(&all, "plain").is_plain, "{all:#?}");
 
     let all = elsewhere(&bench, &[]);
     for (name, is_plain, has_key, says) in [

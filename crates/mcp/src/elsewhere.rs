@@ -70,6 +70,14 @@ pub fn find_elsewhere(
             if !twin.tools.contains(&found.tool) {
                 twin.tools.push(found.tool);
             }
+            // Not every tool was given the key, and without it the server is of no use.
+            if gives(&found.definition) > gives(&twin.server.definition) {
+                let tools = std::mem::take(&mut twin.tools);
+                let name = twin.server.name.clone();
+                let tool = twin.server.tool;
+                *twin = Elsewhere { tools, ..offer(found, name, places, &variables) };
+                twin.server.tool = tool;
+            }
             continue;
         }
         let is_taken = |name: &str| {
@@ -95,6 +103,12 @@ pub fn find_elsewhere(
     let place = |row: &Elsewhere| tools.iter().position(|tool| *tool == row.server.tool);
     rows.sort_by_cached_key(|(_, row)| (place(row), row.server.name.to_lowercase()));
     rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// How much an entry gives its server to work with: a key counts more than other headers and variables.
+fn gives(definition: &Value) -> (bool, usize) {
+    let count = |field: &str| definition[field].as_object().map_or(0, serde_json::Map::len);
+    (has_keys(definition), count("headers") + count("env"))
 }
 
 /// How much the person has asked this tool, by the file of their prompts. The others come after
@@ -167,7 +181,8 @@ fn offer(found: Found, name: String, places: &Places, variables: &Variables) -> 
         about.push(format!("It can't start yet: {why}"));
     }
     if found.scope == Scope::Local {
-        let is_of_project = places.project.as_ref().is_some_and(|project| found.file.starts_with(project));
+        // In the home folder the person's own files lie in the project, too.
+        let is_of_project = found.file != places.home.join(".claude.json");
         if is_of_project {
             is_plain = false;
             about.push("The folder of this project brings it".to_owned());
