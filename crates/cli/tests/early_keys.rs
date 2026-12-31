@@ -116,7 +116,7 @@ fn keys_from_a_line_that_hangs_answer_nothing() {
     nothing_answers(while_the_line_hangs);
 }
 
-fn nothing_answers<F: Future<Output = (bool, bool)>>(press: fn(Asks, &'static str) -> F) {
+fn nothing_answers<F: Future<Output = (bool, bool)> + 'static>(press: fn(Asks, &'static str) -> F) {
     let paste = "\x1b[200~1\ny\n\x1b[201~";
     let mut wrong = Vec::new();
     for asks in [Asks::Edit, Asks::Outside, Asks::Plan] {

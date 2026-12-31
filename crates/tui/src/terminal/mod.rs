@@ -280,9 +280,13 @@ impl Window<'_> {
         }
         loop {
             self.wakes_at = app.wakes_at();
+            let asks_in = self.asks_in(app);
+            // The question goes out with a frame, even with one in which nothing is new.
+            self.is_dirty |= asks_in == Some(Duration::ZERO);
+            let asks_in = asks_in.filter(|wait| !wait.is_zero());
             // With a frame to come anyway, what arrives until then is drawn with it.
             let collects = self.is_dirty && !std::mem::take(&mut self.has_backlog);
-            let wait = [self.wait(started), self.asks_in(app)].into_iter().flatten().min();
+            let wait = [self.wait(started), asks_in].into_iter().flatten().min();
             let batch = self.inbox.take(wait, collects);
             let now = self.clock.now();
             // A question takes an answer only from somebody who had the time to read it. When the
@@ -291,8 +295,8 @@ impl Window<'_> {
             app.set_time_before_keys(now);
             if is_time && !self.answers && !self.has_keys(&batch) {
                 app.settle(now);
+                self.is_dirty = true;
             }
-            self.is_dirty |= is_time;
             if let Some(ended) = self.handle(app, batch)? {
                 return Ok(ended);
             }
@@ -561,6 +565,8 @@ impl Window<'_> {
             return None;
         }
         match self.unproved(app)? {
+            // A window without a second row shows no question either.
+            _ if self.answers && self.screen.rows() < 2 => None,
             proof if self.answers => {
                 let asked = self.asked.iter().find(|asked| asked.proof == proof);
                 Some(asked.map_or(Duration::ZERO, |asked| ASK_AGAIN.saturating_sub(asked.at.elapsed())))
@@ -573,7 +579,7 @@ impl Window<'_> {
 
     /// To go out behind the frame, or it would prove nothing about it.
     fn ask(&mut self, app: &App, out: &mut Vec<u8>) {
-        let (Some(proof), true) = (self.unproved(app), self.screen.rows() > 1) else { return };
+        let Some(proof) = self.unproved(app) else { return };
         let place = if let Some(asked) = self.asked.iter_mut().find(|asked| asked.proof == proof) {
             asked.at = Instant::now();
             asked.place
@@ -620,7 +626,7 @@ impl Window<'_> {
             Answer::Keyboard => self.parser.has_keyboard_protocol = true,
             Answer::WholeFrames => self.abilities.whole_frames = true,
             Answer::SchemeChanged => self.codes.extend_from_slice(modes::COLOR_QUESTIONS),
-            Answer::Attributes => self.parser.expects_answers = false,
+            Answer::Attributes => self.parser.expects_answers = !self.asked.is_empty(),
             Answer::Name(_) | Answer::Cursor(..) => {}
         }
         self.mix_colors();
