@@ -566,7 +566,7 @@ impl Desk {
                 let report = lock(&shared.usage).clone();
                 self.host.emit(EventBody::Usage { report });
             }
-            Command::Context => match &self.resting {
+            Command::Context => match &mut self.resting {
                 Some(agent) => agent.show_filling(),
                 // It looks before its next request.
                 None => self.host.deliver(Input::Look),
@@ -809,6 +809,7 @@ impl Desk {
     fn hear_goal(&mut self, words: &str) {
         let is_running = self.goal.as_ref().is_some_and(|goal| goal.is_running);
         match (goal::wish(words), &mut self.goal) {
+            ("help", _) => self.say(&goal::how()),
             ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
             ("", Some(goal)) => {
                 let goal = goal.goal.clone();

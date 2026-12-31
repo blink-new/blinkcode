@@ -860,7 +860,7 @@ impl App {
     }
 
     fn show_help(&mut self) {
-        let mut help = keys_page(&self.shortcuts, self.has_alt);
+        let mut help = key_page::help(&self.shortcuts, self.has_alt);
         help.push_str("\n**Commands**\n\n| | |\n|---|---|\n");
         for builtin in BUILTINS {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
@@ -1758,18 +1758,6 @@ impl App {
     }
 }
 
-fn keys_page(own: &Shortcuts, has_alt: bool) -> String {
-    let mine: String = own.own().map(|(keys, does)| format!("| {keys} | {does} |\n")).collect();
-    let mine = if mine.is_empty() { mine } else { format!("**Your keys**\n\n| | |\n|---|---|\n{mine}\n") };
-    let works = |(keys, _): &&(&str, &str)| has_alt || !keys.contains("alt+");
-    let rows = KEYS.iter().filter(works).map(|(keys, what)| format!("| {keys} | {what} |\n"));
-    let more = "\nMore keys work when your terminal sends Option as Alt (in its settings: Esc+ or Meta): alt+p for \
-                the model, alt+t for how long it thinks, alt+s for the steps, alt+o for the view, and alt+x twice \
-                to stop all agents.\n";
-    let more = if has_alt { "" } else { more };
-    format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}{more}", rows.collect::<String>())
-}
-
 /// It may be the beginning of a command's name, and is no path.
 fn is_name_after_slash(word: &str) -> bool {
     let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '.', '\\']);
@@ -1794,42 +1782,6 @@ fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
 pub(super) fn is(command: &str, name: &str) -> bool {
     commands::find(name).is_some_and(|builtin| builtin.name == command)
 }
-
-/// The keys that the help shows.
-const KEYS: &[(&str, &str)] = &[
-    ("enter", "Send a prompt or add to the current task"),
-    ("shift+enter, ctrl+j, \\ and enter", "New line"),
-    ("tab", "Queue a follow-up or move to the next question"),
-    ("ctrl+t", "Manage running agents"),
-    ("ctrl+g", "Write the prompt in your own editor"),
-    ("esc", "Stop the work, or close what is open"),
-    ("ctrl+c", "Stop, then clear the prompt, then leave"),
-    ("drag", "Copy selected text. Hold Shift (Option on Mac) to select in the terminal."),
-    ("ctrl+v", "Paste text or an image"),
-    ("@", "Name a file or folder"),
-    ("/", "Commands"),
-    ("!", "Run a command outside the sandbox    tab complete    backspace exit an empty prompt"),
-    ("ctrl+b", "Run in the background. Press twice in tmux."),
-    ("ctrl+p", "Open the command menu without losing your draft"),
-    ("shift+tab", "Switch permission modes"),
-    ("alt+p, alt+t", "Change the model or its thinking effort"),
-    ("alt+s", "Show or hide steps"),
-    ("alt+x alt+x", "Stop all agents and keep this session open"),
-    ("ctrl+s", "Save or restore the draft"),
-    ("esc esc", "Clear the prompt or return to an earlier one if it's empty"),
-    ("up, down", "Earlier prompts"),
-    ("ctrl+r", "Search earlier prompts"),
-    ("ctrl+o", "Expand and search the conversation or expand a long paste"),
-    ("ctrl+_", "Undo typing    ctrl+alt+z redo"),
-    ("ctrl+a, ctrl+e", "Start and end of the line"),
-    (
-        "ctrl+w, ctrl+u, ctrl+k",
-        "Cut a word, the line before the cursor, or the rest of the line    ctrl+y paste",
-    ),
-    ("page up, page down", "Scroll by page    shift+up, shift+down scroll by line"),
-    ("ctrl+l", "Draw the screen again"),
-    ("ctrl+z", "Return to the shell    fg resume"),
-];
 
 #[cfg(test)]
 mod tests {

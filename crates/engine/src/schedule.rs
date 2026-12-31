@@ -69,6 +69,11 @@ pub(crate) struct Due {
     pub purse: Arc<Meter>,
 }
 
+/// Such words behind a command start nothing: the person wants to know how it is used.
+pub(crate) fn asks_how(words: &str) -> bool {
+    matches!(words.trim().to_lowercase().as_str(), "--help" | "-h" | "help")
+}
+
 impl Schedules {
     /// Those of an earlier run. Its loops ended with it, and what was due while the program was
     /// closed doesn't come now: the person asked for another time.
@@ -101,6 +106,13 @@ impl Schedules {
         if words == "stop" {
             return Ok(self.end_loops(STOPPED));
         }
+        if asks_how(words) {
+            return Err(format!(
+                "/loop 5m for 2h max $3 check the build. The prompt comes again every 5 minutes, or without 5m when \
+                 the agent says. Without limits it ends after {}h or ${BUDGET_USD}. /loop stop ends it.",
+                LOOP_LASTS / 3600
+            ));
+        }
         let (first, rest) = words.split_once(char::is_whitespace).unwrap_or((words, ""));
         let (when, rest) = match interval(first) {
             Some(Ok(seconds)) => (When::Every { seconds }, rest),
@@ -124,6 +136,13 @@ impl Schedules {
     fn read_at(&mut self, words: &str, now: &ZonedDateTime) -> Result<Vec<Change>, String> {
         const HOW: &str = "Write when and what: /schedule 17:30 write the summary, /schedule in 2h …, \
                            /schedule daily 9:00 …";
+        if asks_how(words) {
+            return Err(format!(
+                "{HOW}. It comes by itself at that time. Each may spend ${BUDGET_USD}, or what you write before the \
+                 prompt, such as max $3, and a daily one ends after {} days. /schedule stop 1 takes the first away.",
+                DAILY_LASTS / (24 * 60 * 60)
+            ));
+        }
         let (first, rest) = words.trim().split_once(char::is_whitespace).ok_or(HOW)?;
         if first == "stop" {
             // The number alone is enough.

@@ -11,7 +11,7 @@ expression: person.screen()
         In use        █████████░░░░░░░░░░░░░░░   39% full
                       76k of 200k, summarized at 180k
 
-        Context
+        Context       % of the 76k in use
         Tool results    44k    58%
         Instructions    12k    16%   AGENTS.md
         Conversation   9.5k    12%   answers 8.2k
@@ -24,4 +24,4 @@ expression: person.screen()
 
         ↑↓ scroll    d every part    esc back     5 more ↓
 
-        deepseek-v4  ▸▸ Ask first on            0% context
+        deepseek-v4  ▸▸ Ask first on           39% context

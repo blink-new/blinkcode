@@ -24,6 +24,7 @@ use crate::{
     exit::Exit,
     out::{self, error, note},
     plan_credits,
+    servers::Servers,
     session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
     streams::{Printer, Signals},
 };
@@ -138,6 +139,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         background: handles.background,
         payer: handles.payer,
         client: handles.client,
+        servers: handles.servers,
         session_id,
         start,
         live,
@@ -166,6 +168,7 @@ struct Run {
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
     client: Client,
+    servers: Option<Servers>,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -260,7 +263,12 @@ async fn drive(
     match input {
         Input::Task(task, attached) => {
             let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
-            let command = match own_command(&task) {
+            let command = own_command(&task);
+            if let (Some(Command::Context), Some(servers)) = (&command, &run.servers) {
+                // They have only begun to start, and what they add is asked for. A screen shows them later.
+                servers.mcp.settled(session::PATIENCE).await;
+            }
+            let command = match command {
                 Some(command) => command,
                 None => Command::Prompt {
                     parts: std::iter::once(task + &schema.unwrap_or_default())
