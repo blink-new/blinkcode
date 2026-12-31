@@ -32,7 +32,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Request, assemble},
+    session::{Assembled, Failure, Live, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -129,6 +129,7 @@ fn make_folder_of(file: &std::path::Path) -> bool {
 struct Started {
     session: Arc<Session>,
     session_id: String,
+    live: Arc<Live>,
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
@@ -146,7 +147,7 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, client, model, held, .. } =
+    let Assembled { session, session_id, start, notes, scratch, config, client, model, live, held, .. } =
         assemble(Request { args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -166,11 +167,11 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
     for event in &before {
         facts.event(event);
     }
-    let notes = notes.into_iter().map(|text| EventBody::Notice { text });
-    before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
+    before.extend(notes.into_iter().map(notice));
     Ok(Started {
         session: Arc::new(session),
         session_id,
+        live,
         id,
         before,
         held,
@@ -181,6 +182,11 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         model,
         _scratch: scratch,
     })
+}
+
+/// Something the person should know, beside what the session says.
+fn notice(text: String) -> Event {
+    Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } }
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -279,6 +285,7 @@ async fn relay(
                         inbox.preview(request_id, path, change);
                     }
                     inbox.send(event);
+                    now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                 }
                 None => break,
             },
