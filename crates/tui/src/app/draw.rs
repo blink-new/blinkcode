@@ -25,6 +25,8 @@ use crate::{
 const LOW: usize = 20;
 /// From this height on there is a header, and air inside the field.
 pub const HIGH: usize = 24;
+/// Shows what the numbers at the top of the window count.
+const DIFF: &str = "/diff turn";
 /// From this height on nothing has to stand close together.
 const ROOMY: usize = 30;
 /// The first screen needs this many rows, and is never wider than this.
@@ -120,6 +122,9 @@ impl App {
         bottom = self.draw_now(screen, place, bottom);
         let first = self.draw_header(screen, place);
         self.draw_transcript(screen, place, first, bottom);
+        if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_), .. })) {
+            screen.fade(bottom);
+        }
         self.draw_menu(screen, place, above, above..above);
     }
 
@@ -205,7 +210,9 @@ impl App {
         let works = self.turn.is_some();
         let mut line = receipt::total(&self.transcript.changed(works)?);
         if !works && self.transcript.offers_undo() {
-            line.push("    ", TEXT);
+            line.push(GAP, TEXT);
+            line.push(DIFF, ACCENT.bold());
+            line.push("  ", TEXT);
             line.push(receipt::UNDO, ACCENT.bold());
         }
         Some(line)
@@ -231,13 +238,15 @@ impl App {
                 start::folder(folder.rsplit(['/', '\\']).next().unwrap_or(folder), branch, room, TEXT.bold());
         }
         put_row(screen, place, 1, &line);
-        for (at, row) in letters::small(self.face()).iter().enumerate() {
+        for (at, row) in letters::small(self.face(), self.draws_sixths).iter().enumerate() {
             screen.put_line(place.mark, 1 + at, place.left, row);
         }
         let from = place.right.saturating_sub(changed.width());
         screen.put_line(from, 1, place.right, &changed);
         if changed.text.ends_with(receipt::UNDO) {
-            screen.areas.push(Area::new(1, place.right - receipt::UNDO.len()..place.right, Hit::Undo));
+            let undo = place.right - receipt::UNDO.len();
+            screen.areas.push(Area::new(1, undo..place.right, Hit::Undo));
+            screen.areas.push(Area::new(1, undo - 2 - DIFF.len()..undo - 2, Hit::Run(DIFF)));
         }
         // A blank row below the face, where there is room for one.
         if screen.rows() < ROOMY { 3 } else { 4 }
@@ -509,6 +518,8 @@ impl App {
         let (from, count) = self.places.transcript;
         let below = if self.is_inline || count == 0 { lowest } else { from + count + 1 };
         let top = below.min(lowest);
+        // What was said before is there to look something up, and must not call louder than the question.
+        screen.fade(top);
         if let Some((col, row)) = panel.cursor {
             screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row));
         }

@@ -43,7 +43,8 @@ impl App {
             Hit::Address(address) => self.effects.push(Effect::Open(address)),
             Hit::Undo => self.commands.push(Command::PlanRewind { to_event: None }),
             Hit::List(command) if self.questions.is_empty() => self.type_command(command),
-            Hit::List(_) => {}
+            Hit::Run(command) if self.questions.is_empty() => drop(self.run_command(command)),
+            Hit::Run(_) | Hit::List(_) => {}
         }
         true
     }

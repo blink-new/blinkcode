@@ -177,16 +177,9 @@ pub struct Tool {
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
     /// A change of a turn that is over is one row.
-    pub folded: Option<Folded>,
+    pub is_folded: bool,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
-}
-
-/// The last one of a turn says how to see them all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Folded {
-    Quiet,
-    SaysHow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,25 +331,10 @@ impl Transcript {
         if self.anchor.is_some() {
             return;
         }
-        let mut folded = Folded::SaysHow;
-        let mut is_this_turn = true;
-        for item in self.items.iter_mut().rev() {
-            if item.body.is_prompt() {
-                is_this_turn = false;
-            }
+        for item in self.items.iter_mut().rev().take_while(|item| !item.body.is_prompt()) {
             let Body::Tool(tool) = &mut item.body else { continue };
-            let was = tool.folded;
-            if tool.is_own || tool.call_id.is_empty() || !matches!(tool.detail, Detail::Diff(_)) {
-                continue;
-            }
-            if is_this_turn {
-                tool.folded = Some(std::mem::replace(&mut folded, Folded::Quiet));
-            } else if was == Some(Folded::SaysHow) && folded == Folded::Quiet {
-                // From now on the command shows another turn.
-                tool.folded = Some(Folded::Quiet);
-            }
-            if tool.folded != was {
-                item.rows = None;
+            if !tool.is_own && !tool.call_id.is_empty() && matches!(tool.detail, Detail::Diff(_)) {
+                (tool.is_folded, item.rows) = (true, None);
             }
         }
     }
@@ -627,7 +605,7 @@ impl Transcript {
             detail: Detail::None,
             refused: None,
             open: None,
-            folded: None,
+            is_folded: false,
             is_own: true,
         })));
     }
@@ -1005,7 +983,7 @@ impl Transcript {
                 detail,
                 refused: None,
                 open: Some(is_open),
-                folded: None,
+                is_folded: false,
                 is_own: false,
             })));
         }
@@ -1094,7 +1072,7 @@ impl Transcript {
             }
             Body::Tool(tool) if !matches!(tool.detail, Detail::None) => {
                 tool.open = Some(match tool.detail {
-                    _ if all || tool.folded.is_some() => !tool.is_open(all),
+                    _ if all || tool.is_folded => !tool.is_open(all),
                     // A change that is shown in part opens all the way first.
                     Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
                     Detail::Output { lines, .. } if tool.open.is_none() && tool.is_own => lines > OWN_PREVIEW,
@@ -1483,7 +1461,7 @@ impl Tool {
             detail: Detail::None,
             refused: None,
             open: None,
-            folded: None,
+            is_folded: false,
             is_own: false,
         }
     }
@@ -1493,7 +1471,7 @@ impl Tool {
     }
 
     pub fn is_open(&self, all: bool) -> bool {
-        let is_change = matches!(self.detail, Detail::Diff(_)) && self.folded.is_none();
+        let is_change = matches!(self.detail, Detail::Diff(_)) && !self.is_folded;
         let is_usually = self.is_own || is_change || self.state == State::Failed;
         self.open.unwrap_or(all || is_usually)
     }

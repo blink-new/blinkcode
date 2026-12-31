@@ -10,7 +10,7 @@ use crate::{
     format, receipt,
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT},
     text::{self, Line, wrap},
-    transcript::{Body, Calls, Detail, Folded, State, Tool},
+    transcript::{Body, Calls, Detail, State, Tool},
 };
 
 /// Rows of a change that are shown before it has to be opened.
@@ -97,22 +97,6 @@ impl Tool {
         }
     }
 
-    /// What was done, to what, and what came of it.
-    fn head(&self, verb_style: Style, all: bool, width: usize) -> Line {
-        if self.folded != Some(Folded::SaysHow) || self.is_open(all) {
-            return ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width);
-        }
-        let mut line = ledger(&self.verb, verb_style, &self.object, TEXT, &Line::default(), width);
-        for (words, style) in [("    /diff turn", ACCENT.bold()), ("  view changes", SOFT)] {
-            if line.width() + words.len() + self.result.width() + 2 <= width {
-                line.push(words, style);
-            }
-        }
-        line.push(&" ".repeat(width.saturating_sub(line.width() + self.result.width()).max(1)), TEXT);
-        line.push_line(&self.result);
-        line
-    }
-
     pub fn rows(&self, width: usize, all: bool, out: &mut Vec<Line>) {
         let verb_style = match self.state {
             State::Running { .. } => ACCENT.bold(),
@@ -127,7 +111,7 @@ impl Tool {
             line.push_line(&self.result);
             out.push(line.with_fill(BAND).with_sign(signs::OWN_COMMAND));
         } else {
-            out.push(self.head(verb_style, all, width));
+            out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
         }
         if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);

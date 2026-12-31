@@ -678,6 +678,10 @@ impl Window<'_> {
                     app.input(input);
                 }
                 Report::Answer(Answer::Cursor(row, col)) => self.cursor(app, (row, col)),
+                Report::Answer(Answer::Name(name)) => {
+                    app.set_terminal(&name);
+                    self.is_dirty = true;
+                }
                 Report::Answer(answer) => self.answer(answer),
             }
         }

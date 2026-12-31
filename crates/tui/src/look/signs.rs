@@ -86,8 +86,9 @@ pub const POINT: &str = "•";
 
 // Columns.
 
-/// Text wider than this is tiring to read.
+/// The widest that code and tables get, and lines of an answer.
 pub const MAX_TEXT: usize = 106;
+pub const PROSE: usize = 88;
 /// A window narrower than this has small margins, and one narrower than [`TINY`] none.
 pub const NARROW: usize = 80;
 pub const TINY: usize = 40;

@@ -587,7 +587,7 @@ impl App {
     }
 
     /// Returns false when it isn't a command, so it is a message.
-    fn run_command(&mut self, text: &str) -> bool {
+    pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
         if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {

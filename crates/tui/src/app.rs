@@ -258,6 +258,7 @@ pub struct App {
     /// The folder of the session, and where its commands run now, once one of them went elsewhere.
     folder: String,
     command_folder: Option<PathBuf>,
+    draws_sixths: bool,
     /// When the large sign was first on the screen. It blinks once.
     arrived: Option<u64>,
     /// How the face looks when nothing goes on: as the last turn ended.
@@ -485,6 +486,7 @@ impl App {
             goes_behind: None,
             folder: String::new(),
             command_folder: None,
+            draws_sixths: false,
             arrived: None,
             ended: Face::Waiting,
         }
@@ -991,6 +993,11 @@ impl App {
         self.options.still |= look.still;
         self.look = look;
         self.transcript.set_view(self.look.view);
+    }
+
+    /// The terminal has said its name.
+    pub fn set_terminal(&mut self, name: &str) {
+        self.draws_sixths = letters::draws_sixths(name);
     }
 
     /// The session stands in the terminal's own scrollback, and not in a window of its own.

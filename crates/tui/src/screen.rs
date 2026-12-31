@@ -261,6 +261,18 @@ impl Screen {
         }
     }
 
+    /// Everything above `end` in one grey, without grounds and without bold letters. Badges stay badges.
+    pub fn fade(&mut self, end: usize) {
+        for cell in &mut self.next[..end.min(self.rows) * self.cols] {
+            cell.style = match cell.style.paper {
+                Paper::Brand | Paper::Proved | Paper::Asks | Paper::Failed | Paper::Slate => {
+                    Style::ink(Ink::Tag).on(Paper::Slate)
+                }
+                _ => Style::ink(Ink::Past),
+            };
+        }
+    }
+
     /// The rows above `first` are not ours: whatever was drawn there, the terminal keeps what it has.
     pub fn keep_above(&mut self, first: usize) {
         let cells = first * self.cols;

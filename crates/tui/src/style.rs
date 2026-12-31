@@ -7,6 +7,8 @@ pub enum Ink {
     Text,
     /// Second to the text beside it, and still easy to read.
     Soft,
+    /// What was said before a question, while that is open.
+    Past,
     /// Lines and marks that carry no words.
     Faint,
     /// The one accent: what is alive, and where the keyboard is.

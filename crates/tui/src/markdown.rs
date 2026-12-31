@@ -700,7 +700,7 @@ impl Renderer<'_> {
     fn put(&mut self, line: &Line) {
         let first = self.prefix(true);
         let rest = self.prefix(true);
-        wrap(line, self.width, &first, &rest, self.out);
+        wrap(line, prose(self.width), &first, &rest, self.out);
     }
 
     fn end_code(&mut self) {
@@ -794,6 +794,12 @@ impl Renderer<'_> {
             }
         }
     }
+}
+
+/// Longer lines than this are tiring to read. Code and tables take all there is, and so does somebody who has
+/// asked for wider lines in the settings.
+fn prose(width: usize) -> usize {
+    if width > signs::MAX_TEXT { width } else { width.min(signs::PROSE) }
 }
 
 /// The bullet as we draw it, or the number as it was written.

@@ -1,43 +1,32 @@
-//! The sign of Blink Code in large: a B whose upper window is an eye that looks at the work, and whose lower
-//! one is a smile. A table of cells, so that it can be drawn anew without touching anything else.
+//! The sign of Blink Code: a B whose upper window holds two eyes, and whose lower one is a mouth. Tables of
+//! cells, so that it can be drawn anew without touching anything else.
 
 use crate::{
-    style::{Ink, Paper, Style, TEXT},
+    style::{Ink, Paper, Style},
     text::Line,
 };
 
-/// One look of the B: its rows, and in which cells the light in the eye stands, as row and columns.
-struct Drawing {
-    rows: [&'static str; ROWS],
-    light: &'static [(usize, std::ops::Range<usize>)],
-}
-
 const ROWS: usize = 6;
-/// Cells from one side to the other.
+/// Cells from one side of the large sign to the other.
 pub const WIDTH: usize = 12;
 
-const OPEN: Drawing = Drawing {
-    rows: ["███████████ ", "███  ▄▄ ███ ", "███▄▄▀▀▄██▀ ", "███▀████▀█▄▄", "███▄    ▄███", "████████████"],
-    light: &[(1, 5..7), (2, 5..7)],
-};
-
-/// The eye is half closed.
-const HALF: Drawing = Drawing {
-    rows: ["███████████ ", "███▄▄▄▄▄███ ", "███▄▄▀▀▄██▀ ", "███▀████▀█▄▄", "███▄    ▄███", "████████████"],
-    light: &[(2, 5..7)],
-};
-
-const CLOSED: Drawing = Drawing {
-    rows: ["███████████ ", "███████████ ", "███▄▄▄▄▄██▀ ", "███▀████▀█▄▄", "███▄    ▄███", "████████████"],
-    light: &[],
-};
+const OPEN: [&str; ROWS] =
+    ["███████████ ", "███▛▀██▀▜██ ", "███▙▄██▄▟█▀ ", "███▀████▀█▄▄", "███▄    ▄███", "████████████"];
+const CLOSED: [&str; ROWS] =
+    ["███████████ ", "███████████ ", "███▄▄██▄▄█▀ ", "███▀████▀█▄▄", "███▄    ▄███", "████████████"];
 
 /// It blinks once when it arrives: how long each look stays, in milliseconds since the start.
-const BLINK: [(u64, &Drawing); 4] = [(160, &OPEN), (230, &HALF), (300, &CLOSED), (395, &HALF)];
+const BLINK: [(u64, &[&str; ROWS]); 2] = [(200, &OPEN), (330, &CLOSED)];
 
 /// When it looks different next, `ms` after the start.
 pub fn next_look(ms: u64) -> Option<u64> {
     BLINK.iter().map(|(until, _)| *until).find(|until| ms < *until)
+}
+
+/// The large sign as it looks `ms` after the start, or without a time as it stays.
+pub fn mark(ms: Option<u64>) -> Vec<Line> {
+    let now = ms.and_then(|ms| BLINK.iter().find(|(until, _)| ms < *until)).map_or(&OPEN, |(_, look)| look);
+    now.iter().map(|row| Line::new(row, Style::ink(Ink::Brand))).collect()
 }
 
 /// How the small face looks.
@@ -53,43 +42,43 @@ pub enum Face {
     Sorry,
 }
 
-/// The face at the top of the window, in two rows.
-pub fn small(face: Face) -> [Line; 2] {
-    let (left, right) = match face {
-        Face::Waiting | Face::Sorry => ("▗", "▖"),
-        Face::Working => ("▂", "▂"),
-        Face::Asking => ("▄", "▄"),
-        Face::Content => ("▗", "▂"),
-    };
-    let mouth = if face == Face::Sorry { "██▆█▙" } else { "█▆▄▆▙" };
-    let (blue, eye) = (Style::ink(Ink::Brand), TEXT.on(Paper::Brand));
-    let mut top = Line::default();
-    for (cell, style) in [("█", blue), (left, eye), ("█", blue), (right, eye), ("▛", blue)] {
-        top.push(cell, style);
-    }
-    [top, Line::new(mouth, blue)]
-}
-
-/// The B as it looks `ms` after the start, or without a time as it stays.
-pub fn mark(ms: Option<u64>) -> Vec<Line> {
-    let now = ms.and_then(|ms| BLINK.iter().find(|(until, _)| ms < *until)).map_or(&OPEN, |(_, look)| look);
-    now.rows.iter().enumerate().map(|(row, cells)| draw(now, row, cells)).collect()
-}
-
-fn draw(look: &Drawing, row: usize, cells: &str) -> Line {
+/// The face at the top of the window, in five cells and two rows. `fine` is for terminals that draw sixths
+/// of a cell themselves; a font may not have them.
+pub fn small(face: Face, fine: bool) -> [Line; 2] {
     let blue = Style::ink(Ink::Brand);
-    let mut line = Line::default();
-    for (col, cell) in cells.chars().enumerate() {
-        let is_light = look.light.iter().any(|(at, cols)| *at == row && cols.contains(&col));
-        // The lower half of a light cell on the row of the lid is the B again.
-        let style = match (is_light, cell) {
-            (true, '▀') => TEXT.on(Paper::Brand),
-            (true, _) => TEXT,
-            _ => blue,
+    if fine {
+        let (eyes, mouth) = match face {
+            Face::Waiting => ("█🬴█🬸▌", "█🬲🬰🬷🬹"),
+            Face::Working => ("█🬰█🬰▌", "█🬴🬰🬸🬹"),
+            Face::Asking => ("█🬂█🬂▌", "██🬰█🬹"),
+            Face::Content => ("█🬴█🬰▌", "█🬲🬰🬷🬹"),
+            Face::Sorry => ("█🬴█🬸▌", "█🬶🬹🬳🬹"),
         };
-        line.push(cell.encode_utf8(&mut [0; 4]), style);
+        return [eyes, mouth].map(|row| Line::new(row, blue));
     }
-    line
+    // Eyes and mouth are signs on the blue, and what is around them is made of blocks.
+    let on_blue = Style::ink(Ink::Tag).on(Paper::Brand);
+    let (left, right, mouth) = match face {
+        Face::Waiting => ("▪", "▪", "┗━┛"),
+        Face::Working => ("━", "━", "━━━"),
+        Face::Asking => ("■", "■", " ■ "),
+        Face::Content => ("▪", "━", "┗━┛"),
+        Face::Sorry => ("▪", "▪", "┏━┓"),
+    };
+    let rows: [&[(&str, Style)]; 2] = [
+        &[("█", blue), (left, on_blue), ("█", blue), (right, on_blue), ("▛", blue)],
+        &[("█", blue), (mouth, on_blue), ("█", blue)],
+    ];
+    rows.map(|cells| {
+        let mut line = Line::default();
+        cells.iter().for_each(|(cell, style)| line.push(cell, *style));
+        line
+    })
+}
+
+/// Terminals that draw sixths of a cell without a font, by the name they give.
+pub fn draws_sixths(name: &str) -> bool {
+    ["kitty", "ghostty", "WezTerm", "foot"].iter().any(|known| name.starts_with(known))
 }
 
 #[cfg(test)]
@@ -99,19 +88,23 @@ mod tests {
     /// Each can be told from the others when nothing moves, and without colors.
     #[test]
     fn the_small_face_has_five_looks() {
-        let looks = [Face::Waiting, Face::Working, Face::Asking, Face::Content, Face::Sorry]
-            .map(|face| small(face).map(|row| row.text).join("\n"));
-        insta::assert_snapshot!(looks.join("\n\n"));
-        assert!((0..looks.len()).all(|at| !looks[..at].contains(&looks[at])));
+        for fine in [false, true] {
+            let looks = [Face::Waiting, Face::Working, Face::Asking, Face::Content, Face::Sorry]
+                .map(|face| small(face, fine));
+            assert!(looks.iter().flatten().all(|row| row.width() == 5));
+            let looks = looks.map(|rows| rows.map(|row| row.text).join("\n"));
+            insta::assert_snapshot!(format!("five_looks_{fine}"), looks.join("\n\n"));
+            assert!((0..looks.len()).all(|at| !looks[..at].contains(&looks[at])));
+        }
     }
 
     #[test]
-    fn the_eye_closes_once_and_is_open_again() {
+    fn the_eyes_close_once_and_are_open_again() {
         let text = |ms| mark(ms).iter().map(|row| format!("{}\n", row.text.trim_end())).collect::<String>();
-        let looks = [None, Some(0), Some(200), Some(260), Some(350), Some(400)].map(text);
-        assert_eq!((&looks[0], &looks[1]), (&looks[5], &looks[5]));
-        assert!(looks[2] != looks[0] && looks[3] != looks[2] && looks[4] == looks[2]);
-        insta::assert_snapshot!(format!("{}\n{}\n{}", looks[0], looks[2], looks[3]));
+        let looks = [None, Some(0), Some(250), Some(400)].map(text);
+        assert_eq!((&looks[0], &looks[1]), (&looks[3], &looks[3]));
+        insta::assert_snapshot!(format!("{}\n{}", looks[0], looks[2]));
         assert!(mark(None).iter().all(|row| row.width() == WIDTH));
+        assert_eq!([0, 250, 400].map(next_look), [Some(200), Some(330), None]);
     }
 }

@@ -208,7 +208,7 @@ impl Badges {
         };
         Self {
             brand: badge(inks.brand),
-            slate: badge(inks.soft),
+            slate: badge(inks.past),
             proved: badge(inks.good),
             asks: badge(inks.warn),
             failed: badge(inks.bad),
@@ -220,6 +220,7 @@ impl Badges {
 #[derive(Debug, Clone, PartialEq)]
 struct Inks {
     soft: Rgb,
+    past: Rgb,
     faint: Rgb,
     accent: Rgb,
     good: Rgb,
@@ -445,6 +446,7 @@ impl Palette {
         let tones = Tones::wanted(true, wish, &Colors::default());
         let inks = Inks {
             soft: Rgb(0x76, 0x76, 0x76),
+            past: Rgb(0x76, 0x76, 0x76),
             faint: Rgb(0x76, 0x76, 0x76),
             accent: middle(tones.brand),
             good: middle(tones.good),
@@ -466,6 +468,7 @@ impl Palette {
         Some(match ink {
             Ink::Text | Ink::Ansi(_) => return None,
             Ink::Soft | Ink::Comment => inks.soft,
+            Ink::Past => inks.past,
             Ink::Faint => inks.faint,
             Ink::Accent => inks.accent,
             Ink::Good => inks.good,
@@ -527,6 +530,7 @@ impl Inks {
         Self {
             // A little of the blue, so that it doesn't look like something that is switched off.
             soft: or(own.soft, readable(mix(mix(paper, text, 0.76), tones.brand, 0.12))),
+            past: readable(mix(mix(paper, text, 0.62), tones.brand, 0.12)),
             faint: own.faint.unwrap_or_else(|| mix(paper, text, if wish.is_strong { 0.5 } else { 0.22 })),
             accent: or(own.accent, readable(tones.accent)),
             good: or(own.good, readable(tones.good)),
@@ -545,6 +549,7 @@ impl Inks {
     fn only(tag: Rgb) -> Self {
         Self {
             soft: tag,
+            past: tag,
             faint: tag,
             accent: tag,
             good: tag,
@@ -590,7 +595,7 @@ fn write_sixteen(style: Style, out: &mut Vec<u8>) {
         return out.extend_from_slice(badge);
     }
     let code: &[u8] = match style.ink {
-        Ink::Text | Ink::Soft | Ink::Faint | Ink::Comment | Ink::Tag | Ink::Ansi(_) => b"",
+        Ink::Text | Ink::Soft | Ink::Past | Ink::Faint | Ink::Comment | Ink::Tag | Ink::Ansi(_) => b"",
         Ink::Accent | Ink::Brand => b";34",
         Ink::Good | Ink::Str => b";32",
         Ink::Bad => b";31",
@@ -693,7 +698,8 @@ mod tests {
         ("dracula", Rgb(0xf8, 0xf8, 0xf2), Rgb(0x28, 0x2a, 0x36)),
     ];
 
-    const WORDS: [Ink; 10] = [
+    const WORDS: [Ink; 11] = [
+        Ink::Past,
         Ink::Soft,
         Ink::Accent,
         Ink::Good,
