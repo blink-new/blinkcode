@@ -527,6 +527,15 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::HeldNow(host.held())));
                     }
+                    Effect::Settings => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        // After whatever is being written.
+                        self.saver.add(move || inbox.system(Message::Settings(host.settings())));
+                    }
+                    Effect::Configure(change) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || inbox.system(Message::Configured(host.configure(&change))));
+                    }
                     Effect::Hooks => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
@@ -744,6 +753,14 @@ impl Window<'_> {
                 }
                 Message::Usage(news) => {
                     app.learn_usage(news);
+                    self.is_dirty = true;
+                }
+                Message::Settings(kept) => {
+                    app.show_settings(kept);
+                    self.is_dirty = true;
+                }
+                Message::Configured(result) => {
+                    app.configured(result);
                     self.is_dirty = true;
                 }
                 Message::Hooks(hooks) => {

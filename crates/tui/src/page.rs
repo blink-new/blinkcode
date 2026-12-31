@@ -8,6 +8,7 @@ use crate::{
     app::Call,
     markdown::Document,
     quiet::Quiet,
+    settings::Settings,
     text::Line,
     transcript::{Direction, Tool},
     usage::{Status, Usage},
@@ -29,6 +30,8 @@ pub enum About {
     Status(Status),
     /// All of one call of the conversation.
     Call(Box<Call>),
+    /// What people change most.
+    Settings(Settings),
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.

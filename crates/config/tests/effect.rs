@@ -63,8 +63,9 @@ fn declared() -> Vec<Declared> {
 }
 
 /// A provider has a setting of this name as well, which is named by itself, and before a start it is only
-/// checked that the program is there. Take it out when the one at the top runs.
-const SHARED: [&str; 1] = ["apiKeyHelper"];
+/// checked that the program is there. Code has a language, too, and styles are found but none is told to the
+/// model. Take a name out when the one at the top does something.
+const SHARED: [&str; 3] = ["apiKeyHelper", "language", "outputStyle"];
 
 /// Many names are common words. So one in a group counts as read only where the group is read too.
 #[test]

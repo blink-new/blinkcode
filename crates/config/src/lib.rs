@@ -31,6 +31,7 @@ mod front;
 pub mod git;
 mod instructions;
 mod jsonc;
+mod keys;
 mod load_extensions;
 mod loosens;
 mod managed;
@@ -66,6 +67,7 @@ pub use instructions::{
     render as render_instructions,
 };
 pub use jsonc::{Edit, read_json};
+pub use keys::{SetError, Setting};
 pub use load_extensions::{Extensions, unknown_tools};
 pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};

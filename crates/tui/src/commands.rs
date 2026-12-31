@@ -84,6 +84,7 @@ pub const BUILTINS: &[Builtin] = &[
         "server",
         "The servers that bring more tools: their state, on and off, sign in",
     ),
+    builtin("config", &["settings"], "key=value", "What people change most, and where the rest is"),
     builtin("theme", &["themes", "colors", "color"], "name", "The colors of the screen"),
     builtin(
         "statusline",
@@ -108,8 +109,8 @@ pub const BUILTINS: &[Builtin] = &[
 /// ours, or of the person's own, that has such a name goes before it. Without words there is nothing like it.
 const ELSEWHERE: &[(&[&str], &str)] = &[
     (
-        &["config", "settings", "experimental", "update-config"],
-        "Settings are in ~/.config/blinkcode/settings.json. /model, /mode, /theme and /keys change the usual ones",
+        &["experimental", "update-config"],
+        "/config opens the settings people change most, and says where the others are",
     ),
     (
         &["sandbox", "setup-default-sandbox"],
@@ -360,6 +361,8 @@ pub enum Asked {
     Logout,
     Trust,
     Hooks,
+    /// The page of settings, or change this one: `key=value`.
+    Config(String),
     Theme(String),
     Changes(Since),
     /// Look at this server.
@@ -433,6 +436,7 @@ pub fn read(line: &str) -> Asked {
         }
         "trust" => Asked::Trust,
         "hooks" => Asked::Hooks,
+        "config" => Asked::Config(rest.to_owned()),
         "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
