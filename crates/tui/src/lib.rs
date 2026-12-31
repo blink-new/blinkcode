@@ -41,7 +41,7 @@ mod transcript;
 mod trust;
 mod undo;
 
-pub use app::{App, Effect, Look, Options};
+pub use app::{App, Effect, Look, Options, Sight};
 pub use changes::Since;
 pub use commands::{Choice, CustomCommand};
 pub use history::{count as count_prompts, forget as forget_prompts};
