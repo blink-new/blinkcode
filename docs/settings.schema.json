@@ -1185,6 +1185,13 @@
           "type": "string",
           "description": "The command line. In a project's file it counts once you trust it."
         },
+        "parts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ready parts in their order, such as `folder`, `branch` and `cost`. `/statusline` lists them. A command comes before them. In a project's file it counts once you trust it."
+        },
         "padding": {
           "type": "integer",
           "minimum": 0,

@@ -37,6 +37,12 @@ impl Stage {
         let model = FakeModel::start(replies).await.unwrap();
         let stage = Self { model, home: tempfile::tempdir().unwrap(), project: tempfile::tempdir().unwrap() };
         stage.has_models(&[(MODEL, 200_000)]);
+        // The account behind the key. The program looks at it by itself, and that must not take an
+        // answer of the model.
+        let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
+        route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
+        route("/api/v1/ai/credits", json!({"data": {"remaining": 20.0, "plan_credits": 0}}));
+        route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
         stage
     }
 
