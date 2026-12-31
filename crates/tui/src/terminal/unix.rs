@@ -44,6 +44,8 @@ pub struct System {
     kind: Kind,
     /// Tells when the reader has let go of the keyboard.
     paused: std::sync::mpsc::Receiver<()>,
+    /// Where signals went before.
+    wake_before: i32,
 }
 
 fn check(result: i32) -> io::Result<i32> {
@@ -82,11 +84,11 @@ impl System {
             }
             // A handler must never wait, not even for a full pipe.
             check(libc::fcntl(pipe[1], libc::F_SETFL, libc::O_NONBLOCK))?;
-            WAKE.store(pipe[1], Ordering::SeqCst);
+            let wake_before = WAKE.swap(pipe[1], Ordering::SeqCst);
 
             let (sender, paused) = std::sync::mpsc::channel();
             let reader = Reader { input, wake: pipe[0], inbox: inbox.clone(), paused: sender };
-            let system = Self { kind, paused };
+            let system = Self { kind, paused, wake_before };
             system.redirect_errors(log)?;
             system.enter()?;
             for signal in SIGNALS {
@@ -146,6 +148,16 @@ impl System {
         // SAFETY: a plain call on our own descriptor.
         unsafe { libc::tcflush(INPUT.load(Ordering::SeqCst), libc::TCIFLUSH) };
         set_before();
+    }
+
+    /// After [`Self::close`]: signals and orders go to whoever had the terminal before. With nobody there, a
+    /// signal ends the program again.
+    pub fn hand_back(self) {
+        WAKE.store(self.wake_before, Ordering::SeqCst);
+        if self.wake_before == -1 {
+            // One that can't be set back stays as it is, and is heard by nobody.
+            SIGNALS.iter().for_each(|signal| drop(handle(*signal, libc::SIG_DFL)));
+        }
     }
 
     /// Something was pressed that the screen hasn't taken yet.

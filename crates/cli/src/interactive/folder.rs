@@ -29,19 +29,15 @@ impl Folder {
     pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
         Self { path, waiting, paying }
     }
+}
 
-    /// `~/code/orders`
-    pub fn name(&self) -> String {
-        let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
-        match home.and_then(|home| Some(self.path.strip_prefix(home).ok()?.to_path_buf())) {
-            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-            Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-            None => self.path.display().to_string(),
-        }
-    }
-
-    pub fn branch(&self) -> Option<String> {
-        branch(&self.path)
+/// `~/code/orders`
+pub fn name(path: &Path) -> String {
+    let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
     }
 }
 

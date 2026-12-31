@@ -115,7 +115,10 @@ async fn without_a_sign_in_a_key_from_a_variable_answers() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
     terminal.wait_for("OPENROUTER_API_KEY is set").unwrap();
     let screen = terminal.screen();
-    assert!(screen.contains("Sign in with Blink") && screen.contains("A model on this computer"), "{screen}");
+    assert!(
+        screen.contains("Sign in with Blink") && screen.contains("Run a model on this computer"),
+        "{screen}"
+    );
     terminal.type_text("2").unwrap();
     first_answer(&terminal, &other);
     assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
@@ -133,7 +136,7 @@ async fn without_a_sign_in_a_pasted_key_answers() {
     let (stage, other) = (Stage::new([]).await, gateway(&["deepseek/deepseek-v4.1-flash", "tiny"]).await);
     settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", "")]);
-    terminal.wait_for("Where should the models come from?").unwrap();
+    terminal.wait_for("How do you want to connect?").unwrap();
     terminal.paste("sk-or-v1-pasted").unwrap();
     first_answer(&terminal, &other);
     assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-pasted");
@@ -150,12 +153,12 @@ async fn a_typed_key_is_counted_and_never_shown() {
     let stage = Stage::new([]).await;
     take_all(&stage);
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL]);
-    terminal.wait_for("Where should the models come from?").unwrap();
+    terminal.wait_for("How do you want to connect?").unwrap();
     // It begins with a number, and that chooses nothing.
     terminal.type_text("2blnk").unwrap();
     terminal.wait_for("5 characters, not shown").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("esc leaves").unwrap();
+    terminal.wait_for("esc quit").unwrap();
     terminal.type_text(NEW).unwrap();
     terminal.wait_for(&format!("{} characters, not shown", NEW.len())).unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -172,7 +175,7 @@ async fn without_a_sign_in_a_model_on_this_computer_answers() {
     local.route("/v1/models", Reply::error(503, json!({})));
     let here = ("OLLAMA_HOST", local.url());
     let terminal = open(&stage, &[], &[NOBODY, here, ("BLINKCODE_MODEL", "")]);
-    terminal.wait_for("A model on this computer").unwrap();
+    terminal.wait_for("Run a model on this computer").unwrap();
     terminal.type_text("3").unwrap();
     terminal.wait_for("Start Ollama or LM Studio").unwrap();
     local.route("/v1/models", Reply::json(json!({"object": "list", "data": [{"id": "qwen3.5"}]})));
@@ -193,7 +196,7 @@ async fn whoever_signs_in_on_the_free_plan_is_told_at_once() {
     finish_in_browser(&terminal);
     terminal.wait_for("The Free plan has no models yet").unwrap();
     let screen = terminal.wait_for("See the paid plans").unwrap();
-    assert!(screen.contains("Use my own key"), "{screen}");
+    assert!(screen.contains("Use my own API key"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("/pricing").unwrap();
     take_all(&stage);
@@ -214,7 +217,8 @@ async fn a_dead_sign_in_is_said_at_the_start_and_replaced() {
     let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
     terminal.wait_for(ENDED).unwrap();
     let screen = terminal.wait_for("enter").unwrap();
-    for way in ["The `blink` command uses it too", "Sign in with Blink", "Use my own key", "on this computer"]
+    for way in
+        ["The `blink` command uses it too", "Sign in with Blink", "Use my own API key", "on this computer"]
     {
         assert!(screen.contains(way), "{way}: {screen}");
     }
@@ -282,7 +286,7 @@ async fn a_key_without_rights_for_ai_leads_to_a_way() {
         stage.model.route(path, refusal(403, "insufficient_scope"));
     }
     let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
-    let screen = terminal.wait_for("Use my own key").unwrap();
+    let screen = terminal.wait_for("Use my own API key").unwrap();
     assert!(screen.contains("The sign-in saved on this computer"), "{screen}");
     assert!(screen.contains("Sign in with Blink"), "{screen}");
     terminal.wait_for("enter").unwrap();
@@ -300,7 +304,7 @@ async fn used_up_money_is_said_at_the_start_with_the_page() {
     let terminal = open(&stage, &[], &[NOBODY, OVER_SSH]);
     terminal.wait_for("Your AI balance and your plan credits are used up.").unwrap();
     let screen = terminal.wait_for("enter").unwrap();
-    assert!(screen.contains("/ai/balance") && screen.contains("Use my own key"), "{screen}");
+    assert!(screen.contains("/ai/balance") && screen.contains("Use my own API key"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Waiting for what you do on the page").unwrap();
     take_all(&stage);
@@ -341,7 +345,7 @@ async fn without_a_network_a_model_on_this_computer_is_offered() {
     let more = [NOBODY, ("BLINK_APIS_URL", nowhere), ("BLINK_APP_URL", nowhere), OVER_SSH];
     let terminal = open(&stage, &[], &more);
     terminal.wait_for("Blink can't be reached").unwrap();
-    let screen = terminal.wait_for("Use a model on this computer").unwrap();
+    let screen = terminal.wait_for("Run a model on this computer").unwrap();
     assert!(!screen.contains("no longer works"), "{screen}");
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Escape).unwrap();

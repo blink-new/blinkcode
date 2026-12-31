@@ -31,7 +31,7 @@ use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
-use blinkcode_tui::{App, CustomCommand, Ended, Inbox, Look, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{App, CustomCommand, Ended, Entrance, Inbox, Options, Setup, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
@@ -82,17 +82,24 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     // with the session.
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let config = look::load(&here).ok();
+    let mut setup = Setup::from_environment();
+    setup.inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
+    setup.no_mouse = config.as_ref().is_some_and(look::is_without_mouse);
+    let wanted = Wanted {
+        entrance: Entrance {
+            folder: folder::name(&here),
+            branch: folder::branch(&here),
+            look: config.as_ref().map(look::of).unwrap_or_default(),
+            setup,
+            plain: screen.plain,
+        },
+        forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
+    };
     if let Some(config) = &config
-        && let Some(exit) = first::at_the_start(&mut args, config)
+        && let Some(exit) = first::at_the_start(&mut args, config, &wanted.entrance)
     {
         return exit;
     }
-    let wanted = Wanted {
-        inline: screen.inline || config.as_ref().is_some_and(look::is_inline),
-        no_mouse: config.as_ref().is_some_and(look::is_without_mouse),
-        look: config.as_ref().map(look::of).unwrap_or_default(),
-        forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
-    };
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
@@ -134,9 +141,7 @@ enum Next {
 
 /// What the settings say about the screen, read once.
 struct Wanted {
-    inline: bool,
-    no_mouse: bool,
-    look: Look,
+    entrance: Entrance,
     /// Modes that are not allowed here.
     forbidden: Vec<PermissionMode>,
 }
@@ -150,11 +155,10 @@ fn one_session(
 ) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
-    let (waiting, paying) = (Waiting::default(), Paying::default());
-    let folder = Folder::new(here, waiting.clone(), paying.clone());
+    let (waiting, paying) = (Waiting::default(), Paying::new(wanted.entrance.clone()));
     let mut app = App::new(Options {
-        folder: folder.name(),
-        branch: folder.branch(),
+        folder: folder::name(&here),
+        branch: folder::branch(&here),
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
@@ -162,19 +166,18 @@ fn one_session(
         mode_comes: true,
         ..Options::default()
     });
-    app.set_look(wanted.look.clone());
+    app.set_look(wanted.entrance.look.clone());
     if let Some(text) = waits {
         app.begin_with(&text);
     }
-    let mut setup = Setup::from_environment();
+    let mut setup = wanted.entrance.setup.clone();
     if let Ok(paths) = Paths::from_env()
         && !args.no_session_persistence
     {
         setup.history = Some(paths.data.join("history.jsonl"));
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
     }
-    setup.host = Arc::new(folder);
-    (setup.inline, setup.no_mouse) = (wanted.inline, wanted.no_mouse);
+    setup.host = Arc::new(Folder::new(here, waiting.clone(), paying.clone()));
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     // Without words, the prompt that waits in the session goes out again.
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));

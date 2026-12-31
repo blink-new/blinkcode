@@ -1,6 +1,7 @@
 //! The real terminal: its modes, its keys, and the loop between it and the screen.
 
 mod clipboard;
+mod door;
 mod editor;
 mod finder;
 mod inbox;
@@ -27,6 +28,7 @@ use std::{
 use blinkcode_protocol::Command;
 
 pub use clipboard::{Copied, base64};
+pub use door::{Door, Entrance};
 use finder::Finder;
 pub use finder::Host;
 use inbox::{Batch, Message};
@@ -579,7 +581,7 @@ impl Window<'_> {
             match message {
                 // When the terminal answers, that says more than that we wrote it.
                 Message::Written if !self.answers => app.shown(),
-                Message::Written => {}
+                Message::Written | Message::Page(..) => {}
                 Message::Resized => self.is_dirty = true,
                 Message::Continued => {
                     self.screen.forget();

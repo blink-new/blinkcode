@@ -21,6 +21,7 @@ use blinkcode_models::{
 };
 use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
+use blinkcode_tui::Entrance;
 use serde_json::json;
 
 use crate::{
@@ -58,14 +59,14 @@ pub fn blinks_own_model() -> String {
 
 /// Asks for one of the three ways when nobody is signed in and no other model is chosen. Gives the
 /// exit code when that came to nothing.
-pub fn at_the_start(args: &mut RunArgs, config: &Config) -> Option<Exit> {
+pub fn at_the_start(args: &mut RunArgs, config: &Config, entrance: &Entrance) -> Option<Exit> {
     let can_type = stdin().is_terminal() && stderr().is_terminal();
     if !can_type || !needs_blink(args, config) || !is_signed_out(args, config) {
         return None;
     }
     let mut chosen = None;
     let exit = account::run(async |here| {
-        let mut asking = Asking::new(&here).await?;
+        let mut asking = Asking::new(&here, entrance).await?;
         chosen = asking.all_ways().await?;
         Ok(if chosen.is_some() { Exit::Done } else { Exit::SignIn })
     });
@@ -84,12 +85,12 @@ pub fn at_the_start(args: &mut RunArgs, config: &Config) -> Option<Exit> {
 
 /// The same from inside a session that gives its terminal back meanwhile. `None` when the person
 /// went back.
-pub fn other_model(is_local: bool) -> Result<Option<String>, String> {
+pub fn other_model(is_local: bool, entrance: &Entrance) -> Result<Option<String>, String> {
     let here = Here::find().map_err(|failure| failure.words)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
     let runtime = runtime.map_err(|error| error.to_string())?;
     let result = runtime.block_on(async {
-        let mut asking = Asking::new(&here).await?;
+        let mut asking = Asking::new(&here, entrance).await?;
         if is_local { asking.local().await } else { asking.own_key().await }
     });
     runtime.shutdown_background();
@@ -161,15 +162,16 @@ async fn local_models(config: &Config) -> Vec<Local> {
 
 struct Asking<'a> {
     here: &'a Here,
+    entrance: &'a Entrance,
     found: Found,
     /// Closed while somebody else has the terminal.
     window: Option<Window>,
 }
 
 impl<'a> Asking<'a> {
-    async fn new(here: &'a Here) -> Result<Self, Failure> {
+    async fn new(here: &'a Here, entrance: &'a Entrance) -> Result<Self, Failure> {
         let found = look_around(&here.environment, &here.config).await;
-        Ok(Self { here, found, window: None })
+        Ok(Self { here, entrance, found, window: None })
     }
 
     async fn ask(&mut self, page: &Page) -> Result<Did, Failure> {
@@ -177,17 +179,21 @@ impl<'a> Asking<'a> {
     }
 
     fn window(&mut self) -> Result<&mut Window, Failure> {
-        if self.window.is_none() {
-            self.window = Some(Window::open()?);
-        }
-        self.window.as_mut().ok_or_else(|| Failure::new("The terminal can't be used.", Exit::Failed))
+        Self::opened(&mut self.window, self.entrance)
+    }
+
+    fn opened<'w>(window: &'w mut Option<Window>, entrance: &Entrance) -> Result<&'w mut Window, Failure> {
+        Ok(match window {
+            Some(window) => window,
+            None => window.insert(Window::open(entrance)?),
+        })
     }
 
     async fn all_ways(&mut self) -> Result<Option<Chosen>, Failure> {
         let mut trouble = None;
         let mut signed_in: Option<SignedIn> = None;
         loop {
-            let page = page::ways(&self.found, trouble.take());
+            let page = page::ways(&self.found).with_trouble(trouble.take());
             let model = match self.ask(&page).await? {
                 Did::WentBack => return Ok(None),
                 Did::Chose(Answer::SignIn) => {
@@ -210,14 +216,14 @@ impl<'a> Asking<'a> {
                 },
                 Did::Chose(Answer::Local) => self.local().await,
                 Did::Chose(_) => self.own_key().await,
-                Did::Pasted(text) if whose(text.trim()) == Whose::Blink => {
-                    match self.blink_key(&text).await {
+                Did::Pasted(key) if whose(key.expose().trim()) == Whose::Blink => {
+                    match self.blink_key(key.expose()).await {
                         Ok(()) => return Ok(Some(Chosen::Blink)),
                         Err(failure) => trouble = Some(failure.words),
                     }
                     continue;
                 }
-                Did::Pasted(text) => self.pasted(&text).await,
+                Did::Pasted(key) => self.pasted(key.expose()).await,
             };
             match model {
                 Ok(Some(model)) => return Ok(Some(Chosen::Model(model))),
@@ -244,10 +250,7 @@ impl<'a> Asking<'a> {
         let page = page::waiting(format!("{words} This goes on by itself after that."), &[address.as_str()]);
         let account = &self.here.account;
         let bought = account.wait_for(key, WaitFor::Plan, Duration::from_secs(3), PATIENCE);
-        if self.window.is_none() {
-            self.window = Some(Window::open()?);
-        }
-        let Some(window) = &mut self.window else { return Ok(false) };
+        let window = Self::opened(&mut self.window, self.entrance)?;
         tokio::select! {
             bought = bought => Ok(bought.is_ok()),
             _ = window.ask(&page) => Ok(false),
@@ -264,12 +267,12 @@ impl<'a> Asking<'a> {
         }
         let mut trouble = None;
         loop {
-            let page = Page { trouble: trouble.take(), ..page::own_key(&self.found) };
+            let page = page::own_key(&self.found).with_trouble(trouble.take());
             let model = match self.ask(&page).await? {
                 Did::WentBack => return Ok(None),
                 Did::Chose(Answer::Variable(one)) => self.variable(&one).await,
                 Did::Chose(_) => continue,
-                Did::Pasted(text) => self.pasted(&text).await,
+                Did::Pasted(key) => self.pasted(key.expose()).await,
             };
             match model {
                 Ok(Some(model)) => return Ok(Some(model)),
@@ -412,10 +415,7 @@ impl<'a> Asking<'a> {
                     }
                 }
             };
-            if self.window.is_none() {
-                self.window = Some(Window::open()?);
-            }
-            let Some(window) = &mut self.window else { return Ok(None) };
+            let window = Self::opened(&mut self.window, self.entrance)?;
             tokio::select! {
                 found = started => self.found.local = found,
                 _ = window.ask(&page) => return Ok(None),

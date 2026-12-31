@@ -57,6 +57,8 @@ static IN_HAND: Mutex<()> = Mutex::new(());
 
 pub struct System {
     kind: Kind,
+    /// Who had the keys before.
+    before: Option<Inbox>,
 }
 
 fn now() -> MutexGuard<'static, Option<Inbox>> {
@@ -89,8 +91,8 @@ impl System {
         // SAFETY: a call without pointers.
         let code_page = unsafe { GetConsoleOutputCP() };
         BEFORE.get_or_init(|| Before { input: input_mode, output: output_mode, code_page });
-        *now() = Some(inbox.clone());
-        let system = Self { kind };
+        let before = now().replace(inbox.clone());
+        let system = Self { kind, before };
         system.enter()?;
         // SAFETY: the handler has the right type and lives as long as the program.
         unsafe { check(SetConsoleCtrlHandler(Some(on_close), 1))? };
@@ -142,6 +144,16 @@ impl System {
         // SAFETY: a call without pointers.
         unsafe { FlushConsoleInputBuffer(handle(STD_INPUT_HANDLE)) };
         set_before();
+    }
+
+    /// After [`Self::close`]: the keys go to whoever had them before. With nobody there, Ctrl+C ends the
+    /// program again.
+    pub fn hand_back(self) {
+        if self.before.is_none() {
+            // SAFETY: the same handler as in `open`.
+            unsafe { SetConsoleCtrlHandler(Some(on_close), 0) };
+        }
+        *now() = self.before;
     }
 
     pub fn pause(&self) {

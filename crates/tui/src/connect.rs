@@ -1,0 +1,531 @@
+//! The page before the first session: one question with its answers, and a place to paste a key into.
+//!
+//! [`Connect`] is all of its state, without a terminal or a clock.
+
+use blinkcode_protocol::Secret;
+use serde::Deserialize;
+
+use crate::{
+    areas::{Area, Hit},
+    choices,
+    field::Field,
+    input::{Code, Input, Key},
+    look::{
+        frame::{Place, put_row, put_rows},
+        signs::{self, GAP, NARROW},
+        start::{Head, Start},
+    },
+    screen::Screen,
+    style::{ACCENT, Paper, SOFT, TEXT},
+    text::{self, Line, wrap},
+};
+
+/// One question with its answers. Everything is plain text, in the order it is read.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Page {
+    /// What went wrong with the last answer.
+    pub trouble: Option<String>,
+    pub question: String,
+    /// Said beside the question, where there is room for it.
+    pub aside: String,
+    pub ways: Vec<Way>,
+    /// A key can be pasted here.
+    pub key: Option<KeyHere>,
+    pub hints: Vec<String>,
+    /// Esc goes to the page before, and else leaves the program.
+    pub has_a_page_before: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Way {
+    pub name: String,
+    pub about: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KeyHere {
+    /// It stands below this answer, and else below all of them.
+    pub below: Option<usize>,
+    /// Stands there as long as nothing else does.
+    pub hint: String,
+}
+
+/// What the person did with a page.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Picked {
+    Way(usize),
+    /// As it was pasted or typed, with whatever stood around it.
+    Key(Secret),
+    Back,
+}
+
+/// The widest its text gets, as on the first screen of a session.
+const WIDEST: usize = 82;
+/// Less room than this says too little about an answer to stand beside it.
+const LEAST_ABOUT: usize = 24;
+/// A number alone is a choice. With a letter right behind it, it begins a key.
+const TOGETHER_MS: u64 = 20;
+/// A paste is taken at once. Whoever presses Enter after it means the paste, and not the next page.
+const ENTER_OF_PASTE_MS: u64 = 1_000;
+
+#[derive(Debug, Default)]
+pub struct Connect {
+    folder: String,
+    branch: Option<String>,
+    is_inline: bool,
+    page: Page,
+    marked: usize,
+    key: Option<Field>,
+    number: Option<(char, u64)>,
+    pasted_at: Option<u64>,
+}
+
+/// How much air there is.
+#[derive(Clone, Copy)]
+struct Dense {
+    head: Option<Head>,
+    has_air: bool,
+    has_abouts: bool,
+}
+
+struct Row {
+    line: Line,
+    way: Option<usize>,
+    /// It begins where the signs stand.
+    is_title: bool,
+}
+
+impl Row {
+    fn new(line: Line) -> Self {
+        Self { line, way: None, is_title: false }
+    }
+}
+
+struct Layout {
+    place: Place,
+    dense: Dense,
+    top: usize,
+    body: Vec<Row>,
+    keys: usize,
+}
+
+impl Connect {
+    pub fn new(folder: &str, branch: Option<&str>, is_inline: bool) -> Self {
+        let (folder, branch) = (folder.to_owned(), branch.map(str::to_owned));
+        Self { folder, branch, is_inline, ..Self::default() }
+    }
+
+    pub fn set(&mut self, page: Page) {
+        (self.page, self.marked, self.key, self.number) = (page, 0, None, None);
+    }
+
+    // ---- What the person does ----
+
+    pub fn input(&mut self, input: Input, now: u64) -> Option<Picked> {
+        match input {
+            Input::Key(key) => self.press(key, now),
+            Input::Paste(text) => {
+                (self.key, self.number, self.pasted_at) = (None, None, Some(now));
+                let is_one = self.page.key.is_some() && !text.trim().is_empty();
+                is_one.then(|| Picked::Key(Secret::new(text)))
+            }
+            _ => None,
+        }
+    }
+
+    /// While a key waits for Enter, a click would throw it away.
+    pub fn click(&self, way: usize) -> Option<Picked> {
+        (!self.has_key() && way < self.page.ways.len()).then_some(Picked::Way(way))
+    }
+
+    /// When a number that was pressed counts, if nothing follows.
+    pub fn wakes_at(&self) -> Option<u64> {
+        self.number.map(|(_, at)| at)
+    }
+
+    pub fn tick(&mut self, now: u64) -> Option<Picked> {
+        let (number, _) = self.number.take_if(|(_, at)| *at <= now)?;
+        self.numbered(number)
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.key.as_ref().is_some_and(|field| !field.is_empty())
+    }
+
+    fn numbered(&self, number: char) -> Option<Picked> {
+        let at = usize::try_from(number.to_digit(10)?).ok()?.checked_sub(1)?;
+        (at < self.page.ways.len()).then_some(Picked::Way(at))
+    }
+
+    fn press(&mut self, key: Key, now: u64) -> Option<Picked> {
+        let is_letter = matches!(key.code, Code::Char(_)) && !key.ctrl && !key.alt;
+        let number = self.number.take().map(|(number, _)| number);
+        if !is_letter && let Some(picked) = number.and_then(|number| self.numbered(number)) {
+            return Some(picked);
+        }
+        let is_of_paste = self.pasted_at.take().is_some_and(|at| now < at + ENTER_OF_PASTE_MS);
+        match key.code {
+            Code::Char('c' | 'd') if key.ctrl => return Some(Picked::Back),
+            Code::Escape if self.has_key() => self.key = None,
+            Code::Escape => return Some(Picked::Back),
+            Code::Enter if self.has_key() => return self.key.take().map(|mut key| Picked::Key(key.take())),
+            Code::Enter if is_of_paste || key.burst => {}
+            Code::Enter => return (self.marked < self.page.ways.len()).then_some(Picked::Way(self.marked)),
+            Code::Up => self.marked = self.marked.saturating_sub(1),
+            Code::Down => self.marked = (self.marked + 1).min(self.page.ways.len().saturating_sub(1)),
+            Code::Char(number @ '1'..='9') if is_letter && !key.burst && !self.has_key() => {
+                if self.page.key.is_none() {
+                    return self.numbered(number);
+                }
+                self.number = Some((number, now + TOGETHER_MS));
+            }
+            _ if self.page.key.is_some() => {
+                let field = self.key.get_or_insert_with(Field::hidden);
+                number.into_iter().for_each(|number| drop(field.key(Key::new(Code::Char(number)))));
+                field.key(key);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    // ---- How it looks ----
+
+    pub fn draw(&self, screen: &mut Screen) {
+        screen.clear();
+        let Layout { place, dense, top, body, keys } = self.layout(screen.cols(), screen.rows());
+        let mut row = top;
+        if let Some(head) = &dense.head {
+            let start = Start { folder: &self.folder, branch: self.branch.as_deref(), ..Start::default() };
+            head.draw(screen, &place, row, &start);
+            row += head.height + head.below();
+        }
+        for Row { line, way, is_title } in &body {
+            if *is_title {
+                screen.put_line(place.mark, row, place.right, line);
+            } else {
+                put_row(screen, &place, row, line);
+            }
+            if let Some(way) = way {
+                screen.areas.push(Area::new(row, place.mark..place.right, Hit::Choice(*way)));
+            }
+            row += 1;
+        }
+        put_rows(screen, &place, keys, &[self.keys(place.width)]);
+    }
+
+    /// The rows it needs in the terminal's own scrollback, in a window with so many.
+    pub fn height(&self, cols: usize, rows: usize) -> usize {
+        self.layout(cols, rows).keys + 1
+    }
+
+    /// The parts with as much air as fits, in the middle of the window, and the keys at its foot.
+    fn layout(&self, cols: usize, rows: usize) -> Layout {
+        let place = Place::new(cols, WIDEST);
+        let head = |is_large| Some(Head::new(&place, is_large));
+        let all = [
+            (head(true), true, true),
+            (head(false), true, true),
+            (head(false), false, true),
+            (None, false, true),
+            (None, false, false),
+        ];
+        let may_be_large = !self.is_inline && cols >= NARROW;
+        let mut out = None;
+        for (head, has_air, has_abouts) in all.into_iter().skip(usize::from(!may_be_large)) {
+            let dense = Dense { head, has_air, has_abouts };
+            let body = self.body(&place, dense);
+            let height = head.map_or(0, |head| head.height + head.below()) + body.len();
+            // An empty row above, one before the keys, and one below them.
+            let around = if head.is_some() { 3 } else { 1 };
+            let fits = height + around <= rows;
+            out = Some((dense, body, height));
+            if fits {
+                break;
+            }
+        }
+        let (dense, mut body, height) = out.unwrap_or((Dense::NONE, Vec::new(), 0));
+        if dense.head.is_none() {
+            self.keep_marked(&mut body, rows.saturating_sub(1));
+            return Layout { place, dense, top: 0, body, keys: rows.saturating_sub(1) };
+        }
+        let top = if self.is_inline { 1 } else { (rows.saturating_sub(height + 2) / 2).max(1) };
+        let keys = if self.is_inline { top + height + 1 } else { rows.saturating_sub(2) };
+        Layout { place, dense, top, body, keys }
+    }
+
+    /// Where not all answers fit, those around the marked one.
+    fn keep_marked(&self, body: &mut Vec<Row>, room: usize) {
+        if body.len() > room {
+            let first = body.iter().position(|row| row.way.is_some()).unwrap_or(0).min(room);
+            let marked = body.iter().rposition(|row| row.way == Some(self.marked)).unwrap_or(0);
+            let end = (first + (marked + 1).saturating_sub(room)).min(body.len());
+            body.drain(first..end);
+            body.truncate(room);
+        }
+    }
+
+    fn body(&self, place: &Place, dense: Dense) -> Vec<Row> {
+        let page = &self.page;
+        let width = place.width;
+        let mut rows = Vec::new();
+        if let Some(trouble) = &page.trouble {
+            let mut lines = wrapped(&Line::new(&text::prose(trouble), TEXT), width);
+            if let Some(first) = lines.first_mut() {
+                first.sign = Some(signs::NOT_PROVED);
+            }
+            rows.extend(lines.into_iter().map(Row::new));
+            rows.push(Row::new(Line::default()));
+        }
+        let widest = place.right - place.mark;
+        let mut question = wrapped(&Line::new(&text::prose(&page.question), TEXT.bold()), widest);
+        if let [one] = &mut question[..]
+            && one.width() + GAP.len() + page.aside.len() <= widest
+        {
+            let gap = widest - one.width() - page.aside.len();
+            one.push(&" ".repeat(gap), TEXT);
+            one.push(&page.aside, SOFT);
+        }
+        rows.extend(question.into_iter().map(|line| Row { line, way: None, is_title: true }));
+        let below = page.key.as_ref().map(|key| key.below);
+        for at in 0..page.ways.len() {
+            if at == 0 || dense.has_air && self.says_more() {
+                rows.push(Row::new(Line::default()));
+            }
+            rows.extend(
+                self.way(at, width, dense).into_iter().map(|line| Row { way: Some(at), ..Row::new(line) }),
+            );
+            if below == Some(Some(at)) {
+                rows.push(Row::new(self.key_row(width)));
+            }
+        }
+        if below == Some(None) {
+            rows.push(Row::new(Line::default()));
+            rows.push(Row::new(self.key_row(width)));
+        }
+        for hint in &page.hints {
+            rows.push(Row::new(Line::default()));
+            rows.extend(wrapped(&Line::new(&text::prose(hint), SOFT), width).into_iter().map(Row::new));
+        }
+        rows
+    }
+
+    /// Do the answers say more than their names?
+    fn says_more(&self) -> bool {
+        self.page.ways.iter().any(|way| !way.about.is_empty())
+    }
+
+    fn way(&self, at: usize, width: usize, dense: Dense) -> Vec<Line> {
+        let Way { name, about } = &self.page.ways[at];
+        // While a key waits, that is what Enter takes.
+        let is_marked = at == self.marked && !self.has_key();
+        let style = if is_marked || self.says_more() { TEXT.bold() } else { TEXT };
+        let mut line = Line::new(&text::shorten(&text::exact(name), width), style);
+        let about = Line::new(&text::exact(about), if is_marked { TEXT } else { SOFT });
+        let column = self.page.ways.iter().map(|way| text::width(&way.name)).max().unwrap_or(0) + GAP.len();
+        let mut lines = Vec::new();
+        if about.is_empty() || !dense.has_abouts {
+            lines.push(line);
+        } else if column + LEAST_ABOUT.max(about.width()) <= width || column + 2 * LEAST_ABOUT <= width {
+            line.push(&" ".repeat(column.saturating_sub(line.width())), TEXT);
+            line.push(&text::shorten(&about.text, width - column), about.runs[0].style);
+            lines.push(line);
+        } else {
+            lines.push(line);
+            lines.push(Line::new(&text::shorten(&about.text, width), about.runs[0].style));
+        }
+        choices::number(&mut lines, at, is_marked);
+        lines
+    }
+
+    fn key_row(&self, width: usize) -> Line {
+        let hint = self.page.key.as_ref().map_or("", |key| &key.hint);
+        let empty = Field::hidden();
+        let (line, _) = self.key.as_ref().unwrap_or(&empty).row(width, hint);
+        // Without answers it is what the page is for.
+        if self.has_key() || self.page.ways.is_empty() {
+            line.with_fill(TEXT.on(Paper::Field)).with_sign(signs::PROMPT)
+        } else {
+            line
+        }
+    }
+
+    fn keys(&self, width: usize) -> Line {
+        let leave = if self.page.has_a_page_before { "back" } else { "quit" };
+        let mut line = if self.has_key() {
+            choices::keys_of(&[("enter", "use this key"), ("esc", "drop it")], width)
+        } else if self.page.ways.is_empty() {
+            choices::keys_of(&[("esc", leave)], width)
+        } else {
+            choices::keys("choose", leave, true, width)
+        };
+        let (what, how) = ("Screen reader", "blinkcode --plain");
+        let needs = what.len() + how.len() + 1;
+        if !self.page.has_a_page_before && line.width() + needs + 2 * GAP.len() <= width {
+            line.push(&" ".repeat(width - line.width() - needs), TEXT);
+            line.push(&format!("{what} "), SOFT);
+            line.push(how, ACCENT);
+        }
+        line
+    }
+
+    // ---- In words, for a screen reader ----
+
+    /// The whole page, said once.
+    pub fn words(&self) -> String {
+        let page = &self.page;
+        let mut out: Vec<String> = page.trouble.iter().map(|text| text::prose(text).into_owned()).collect();
+        out.push(text::prose(&page.question).into_owned());
+        for (at, Way { name, about }) in page.ways.iter().enumerate() {
+            let about = if about.is_empty() { String::new() } else { format!(": {}", text::exact(about)) };
+            out.push(format!("{}. {}{about}", at + 1, text::exact(name)));
+        }
+        out.extend(page.key.iter().map(|key| key.hint.clone()));
+        out.extend(page.hints.iter().map(|hint| text::prose(hint).into_owned()));
+        let leaves = if page.has_a_page_before { "Esc goes back." } else { "Esc leaves." };
+        out.push(match page.ways.len() {
+            0 => leaves.to_owned(),
+            1 => format!("Enter takes it. {leaves}"),
+            count => format!("Type a number from 1 to {}. {leaves}", count.min(9)),
+        });
+        out.join("\n")
+    }
+
+    /// Said when somebody begins to type a key.
+    pub const TYPING: &str = "What you type is not shown. Enter takes it as your key, esc drops it.";
+}
+
+impl Dense {
+    const NONE: Self = Self { head: None, has_air: false, has_abouts: false };
+}
+
+fn wrapped(line: &Line, width: usize) -> Vec<Line> {
+    let mut out = Vec::new();
+    wrap(line, width, &Line::default(), &Line::default(), &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page() -> Page {
+        serde_json::from_str(include_str!("../tests/sessions/connect.json")).unwrap()
+    }
+
+    fn connect(page: Page) -> Connect {
+        let mut connect = Connect::new("~/code/orders", Some("main"), false);
+        connect.set(page);
+        connect
+    }
+
+    fn drawn(connect: &Connect, cols: usize, rows: usize) -> Vec<String> {
+        let mut screen = Screen::new(cols, rows);
+        connect.draw(&mut screen);
+        screen.text().lines().map(str::to_owned).collect()
+    }
+
+    fn typed(connect: &mut Connect, text: &str) {
+        for (at, letter) in text.chars().enumerate() {
+            assert_eq!(connect.input(Input::Key(Key::new(Code::Char(letter))), at as u64), None);
+        }
+    }
+
+    fn press(connect: &mut Connect, code: Code, now: u64) -> Option<Picked> {
+        connect.input(Input::Key(code.into()), now)
+    }
+
+    /// The rows and columns of the look that was agreed on, counted from 1.
+    #[test]
+    fn everything_stands_where_it_was_drawn() {
+        let rows = drawn(&connect(page()), 120, 36);
+        for (row, col, words) in [
+            (11, 31, "Blink Code"),
+            (13, 31, "~/code/orders  on main"),
+            (18, 17, "How do you want to connect?"),
+            (20, 23, "Sign in with Blink"),
+            (20, 54, "One balance"),
+            (22, 23, "Use my own API key"),
+            (23, 23, "You can paste a key right here"),
+            (25, 23, "Run a model on this computer"),
+            (35, 23, "↑↓ move"),
+        ] {
+            let found = rows[row - 1].find(words).map(|at| text::width(&rows[row - 1][..at]) + 1);
+            assert_eq!(found, Some(col), "{words} in row {row}:\n{}", rows.join("\n"));
+        }
+        assert!(rows[35].is_empty());
+    }
+
+    #[test]
+    fn it_fits_every_window_and_shows_what_enter_takes() {
+        let ways = (1..=14).map(|n| Way { name: format!("Provider {n}"), ..Way::default() }).collect();
+        let long = Page { question: "Whose key is this?".into(), ways, ..Page::default() };
+        for page in [page(), long, Page { ways: Vec::new(), ..page() }] {
+            for (cols, rows) in (1..130).step_by(7).flat_map(|cols| (1..40).map(move |rows| (cols, rows))) {
+                let mut connect = connect(page.clone());
+                (0..page.ways.len()).for_each(|_| drop(press(&mut connect, Code::Down, 0)));
+                let text = drawn(&connect, cols, rows).join("\n");
+                let last = page.ways.last().map_or("", |way| &way.name);
+                assert!(cols < 40 || rows < 4 || text.contains(last), "{cols}x{rows}:\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_alone_is_a_choice_and_begins_a_key_otherwise() {
+        let mut one = connect(page());
+        typed(&mut one, "2");
+        assert_eq!(one.tick(5), None);
+        assert_eq!(one.tick(20), Some(Picked::Way(1)));
+        let mut one = connect(page());
+        typed(&mut one, "2b");
+        assert_eq!(one.tick(1_000), None);
+        assert!(drawn(&one, 120, 36).iter().any(|row| row.contains("2 characters, not shown")));
+        assert_eq!(one.click(0), None, "a click would throw the key away");
+        assert_eq!(press(&mut one, Code::Enter, 2_000), Some(Picked::Key(Secret::new("2b"))));
+        // Esc drops the key first, and only then goes back.
+        typed(&mut one, "abc");
+        assert_eq!(press(&mut one, Code::Escape, 0), None);
+        assert_eq!(press(&mut one, Code::Escape, 0), Some(Picked::Back));
+        // A page without a place for a key takes a number at once.
+        let mut one = connect(Page { key: None, ..page() });
+        assert_eq!(press(&mut one, Code::Char('3'), 0), Some(Picked::Way(2)));
+        assert_eq!(press(&mut one, Code::Char('9'), 0), None);
+    }
+
+    /// Without this, the Enter behind a paste would send the key to the first of those it may belong to.
+    #[test]
+    fn enter_behind_a_paste_is_not_for_the_next_page() {
+        let mut one = connect(page());
+        let key = Picked::Key(Secret::new("sk-1234"));
+        assert_eq!(one.input(Input::Paste("sk-1234".into()), 10), Some(key));
+        one.set(Page { key: None, ..page() });
+        assert_eq!(press(&mut one, Code::Enter, 200), None);
+        assert_eq!(press(&mut one, Code::Enter, 300), Some(Picked::Way(0)));
+    }
+
+    #[test]
+    fn a_key_is_nowhere_to_be_read() {
+        let mut one = connect(page());
+        typed(&mut one, "sk-live-4eC39HqLyjWDarjtT1zdp7dc");
+        let all = format!("{one:?}{}{}", one.words(), drawn(&one, 120, 36).join("\n"));
+        assert!(!all.contains("sk-live") && !all.contains("4eC39"), "{all}");
+    }
+
+    #[test]
+    fn in_words_it_says_everything() {
+        let words = connect(Page { trouble: Some("That key was refused.".into()), ..page() }).words();
+        assert_eq!(
+            words,
+            "That key was refused.\nHow do you want to connect?\n\
+             1. Sign in with Blink: One balance for every model, on a paid plan\n\
+             2. Use my own API key: OpenAI, Anthropic, DeepSeek, OpenRouter and more\n\
+             3. Run a model on this computer: Start one: ollama run qwen3.5\n\
+             You can paste a key right here. It is never shown.\n\
+             Type a number from 1 to 3. Esc leaves."
+        );
+    }
+}

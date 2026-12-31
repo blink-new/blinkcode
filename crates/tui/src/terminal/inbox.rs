@@ -17,6 +17,7 @@ use crate::{
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand},
+    connect::Page,
     history::Earlier,
     own_theme::ThemeFile,
     payer::Help,
@@ -37,6 +38,8 @@ pub enum Message {
     Written,
     /// There is no terminal any more.
     Gone,
+    /// The next one before the first session, with its number.
+    Page(u64, Box<Page>),
     /// Files for the list that asked. Later answers to the same question aren't the first.
     Found {
         asked: u64,
