@@ -72,6 +72,17 @@ pub struct MarketplaceInfo {
     pub problem: Option<String>,
 }
 
+/// A plugin that the settings switch on and that isn't installed here. Those of Claude Code count too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    /// `name@marketplace`
+    pub id: String,
+    /// What switches it on.
+    pub origin: Origin,
+    /// Whether it is known where to get it.
+    pub has_source: bool,
+}
+
 /// A program that knows the errors in files of a language. A plugin says how to start it, and the
 /// person installs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -591,6 +602,67 @@ impl Plugins<'_> {
             .collect())
     }
 
+    /// Marketplaces that only the settings name, with their address. Nothing of them was fetched yet.
+    pub fn marketplaces_to_fetch(&self) -> Result<Vec<(String, String)>, PluginError> {
+        let here = self.read()?.marketplaces;
+        Ok(self.named_marketplaces().into_iter().filter(|(name, _)| !here.contains_key(name)).collect())
+    }
+
+    /// Those of the settings, and those that Claude Code wrote down for this person.
+    fn named_marketplaces(&self) -> BTreeMap<String, String> {
+        let settings = self.config.settings();
+        let mut all = BTreeMap::new();
+        if settings.claude_files != Some(false)
+            && let Some(home) = &self.config.paths().home
+            && let Ok(content) = files::read(&home.join(".claude/plugins/known_marketplaces.json"), 4 << 20)
+            && let Ok(Value::Object(known)) = serde_json::from_slice(&content.bytes)
+        {
+            all.extend(
+                known.iter().filter_map(|(name, it)| Some((name.clone(), address_of(it.get("source")?)?))),
+            );
+        }
+        let ours = settings.marketplaces.iter();
+        all.extend(ours.filter_map(|(name, it)| Some((name.clone(), address_of(it.source.as_ref()?)?))));
+        all.retain(|name, _| is_plain(name));
+        all
+    }
+
+    /// Plugins to offer: switched on in the settings, and not installed.
+    pub fn missing(&self) -> Result<Vec<Missing>, PluginError> {
+        let (here, named) = (self.read()?.marketplaces, self.named_marketplaces());
+        let missing = self.config.missing_plugins().into_iter();
+        Ok(missing
+            .map(|(id, _)| {
+                let market = id.split_once('@').map(|(_, market)| market).unwrap_or_default();
+                Missing {
+                    origin: self.config.switch(Thing::Plugin, &id).map(|(_, by)| by).unwrap_or_default(),
+                    has_source: here.contains_key(market) || named.contains_key(market),
+                    id: clean(&id),
+                }
+            })
+            .collect())
+    }
+
+    /// Gets the list of a marketplace that only the settings name. Nothing of it is installed.
+    fn fetch_named(&self, market: &str) -> Result<(), PluginError> {
+        if self.read()?.marketplaces.contains_key(market) {
+            return Ok(());
+        }
+        let Some(source) = self.named_marketplaces().remove(market) else { return Ok(()) };
+        let place = Source::read(&source, &self.config.project().root, self.config)?;
+        self.config.policy().plugin_source(&place.address())?;
+        let draft = self.draft()?;
+        let commit = place.fetch_list(&draft.0, self.web)?;
+        if read_marketplace(&draft.0)?.name != market {
+            return refused(format!("The marketplace at {} is not called {market}.", clean(&source)));
+        }
+        self.change(|installed| {
+            replace_folder(&draft.0, &self.root.join("marketplaces").join(market))?;
+            installed.marketplaces.insert(market.to_owned(), Known { source, commit, auto_update: false });
+            Ok(())
+        })
+    }
+
     /// Adds a marketplace: `owner/repo`, `owner/repo#branch`, a Git address, the web address of its
     /// `marketplace.json`, or a folder. At
     /// project level it goes into the shared settings, so that others get it too.
@@ -617,6 +689,9 @@ impl Plugins<'_> {
     /// Fetches the newest list of a marketplace. Installed plugins stay as they are.
     pub fn update_marketplace(&self, name: &str) -> Result<(), PluginError> {
         let Some(known) = self.read()?.marketplaces.get(name).cloned() else {
+            if self.named_marketplaces().contains_key(name) {
+                return self.fetch_named(name);
+            }
             return refused(format!("There is no marketplace `{}`.", clean(name)));
         };
         let place = Source::read(&known.source, &self.config.project().cwd, self.config)?;
@@ -675,6 +750,9 @@ impl Plugins<'_> {
     /// installed and not used here.
     pub fn fetch_for_here(&self, what: &str) -> Result<Fetched, PluginError> {
         let Some(pin) = self.config.settings().plugin_pins.get(what) else { return self.fetch(what) };
+        if let Some((_, market)) = what.split_once('@') {
+            self.fetch_named(market)?;
+        }
         // Asked for beside it. An old version can have a hole that the newest hasn't.
         let newest = self.ask_for_newest(what);
         let mut fetched = self.fetch_whole(what, Some(pin))?;
@@ -729,6 +807,7 @@ impl Plugins<'_> {
         let mut is_inside = false;
         let (mut place, mut listed, market) = match named {
             Some((name, market)) => {
+                self.fetch_named(market)?;
                 let list = self.offers(market)?;
                 let Some(listed) = list.plugins.into_iter().find(|listed| listed.name == name) else {
                     return refused(format!(
@@ -927,30 +1006,6 @@ impl Plugins<'_> {
 
     /// Installs the version a trusted project asks for. Refuses other files than those.
     pub fn install_missing(&self, id: &str, pin: Option<&PluginPin>) -> Result<(), PluginError> {
-        let market = id.split_once('@').map(|(_, market)| market).unwrap_or_default();
-        if !self.read()?.marketplaces.contains_key(market)
-            && let Some(source) = self
-                .config
-                .settings()
-                .marketplaces
-                .get(market)
-                .and_then(|entry| address_of(entry.source.as_ref()?))
-        {
-            let place = Source::read(&source, &self.config.project().root, self.config)?;
-            self.config.policy().plugin_source(&place.address())?;
-            let draft = self.draft()?;
-            let commit = place.fetch_list(&draft.0, self.web)?;
-            if read_marketplace(&draft.0)?.name != market {
-                return refused(format!("The marketplace at {source} is not called {market}."));
-            }
-            self.change(|installed| {
-                replace_folder(&draft.0, &self.root.join("marketplaces").join(market))?;
-                installed
-                    .marketplaces
-                    .insert(market.to_owned(), Known { source, commit, auto_update: false });
-                Ok(())
-            })?;
-        }
         let fetched = self.fetch_whole(id, pin)?;
         self.put_whole(&fetched, Level::User, false)?;
         Ok(())
@@ -1166,7 +1221,10 @@ impl Plugins<'_> {
 
     fn offers(&self, market: &str) -> Result<Listing, PluginError> {
         if !is_plain(market) || !self.read()?.marketplaces.contains_key(market) {
-            return refused(format!("There is no marketplace `{}`. Add it first.", clean(market)));
+            return refused(format!(
+                "There is no marketplace `{}`. Add it first with `blinkcode plugin marketplace add owner/repo`.",
+                clean(market)
+            ));
         }
         read_marketplace(&self.root.join("marketplaces").join(market))
     }

@@ -72,7 +72,7 @@ pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
 pub use origin::{Level, Levels, Origin, Problem, Severity};
 pub use paths::{NoHome, Paths};
-pub use plugins::{Download, Fetched, LanguageServer, MarketplaceInfo, Offer, PluginError, Plugins};
+pub use plugins::{Download, Fetched, LanguageServer, MarketplaceInfo, Missing, Offer, PluginError, Plugins};
 pub use policy::{
     Customization, ExtraPolicy, McpMatch, Policies, Policy, PolicyError, PolicySource, Refused, Versions,
 };

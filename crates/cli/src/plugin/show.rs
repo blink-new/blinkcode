@@ -1,7 +1,7 @@
 //! What a person reads about plugins, and the same as JSON.
 
 use blinkcode_config::{
-    Config, Extensions, Fetched, Kind, MarketplaceInfo, Plugin, Problem, Severity, State,
+    Config, Extensions, Fetched, Kind, MarketplaceInfo, Missing, Plugin, Problem, Severity, State,
 };
 use serde_json::{Value, json};
 
@@ -72,6 +72,25 @@ pub fn list(plugins: &[Plugin], as_json: bool) {
         if !plugin.description.is_empty() {
             out::line(&format!("  {}", plugin.description));
         }
+    }
+}
+
+/// Those that some settings switch on, with how to get them.
+pub fn missing(all: &[Missing], as_json: bool) {
+    for one in all {
+        if as_json {
+            let whole = json!({
+                "type": "missing", "id": one.id, "set_in": one.origin.file, "has_source": one.has_source,
+            });
+            out::line(&whole.to_string());
+            continue;
+        }
+        out::line(&format!("{}  not installed, but on in {}", one.id, one.origin));
+        out::line(&if one.has_source {
+            format!("  blinkcode plugin install {}", one.id)
+        } else {
+            "  Add its marketplace first: blinkcode plugin marketplace add owner/repo".to_owned()
+        });
     }
 }
 
@@ -177,6 +196,18 @@ pub fn marketplaces(all: &[MarketplaceInfo], as_json: bool) {
         for offer in &one.plugins {
             let mark = if offer.installed { " (installed)" } else { "" };
             out::line(&format!("  {}@{}{mark}  {}", offer.name, one.name, offer.description));
+        }
+    }
+}
+
+pub fn marketplaces_to_fetch(all: &[(String, String)], as_json: bool) {
+    for (name, source) in all {
+        if as_json {
+            let whole = json!({"type": "marketplace", "name": name, "source": source, "fetched": false});
+            out::line(&whole.to_string());
+        } else {
+            out::line(&format!("{name}  {source}"));
+            out::line(&format!("  Known from settings. blinkcode plugin marketplace update {name}"));
         }
     }
 }

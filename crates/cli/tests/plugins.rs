@@ -442,3 +442,40 @@ async fn an_older_version_of_the_project_is_said_before_the_yes() {
     let said = ask().await;
     assert!(said.contains("which this project asks for.") && !said.contains("newest"), "{said}");
 }
+
+/// 2C9: whoever comes from Claude Code sees which of their plugins aren't here, and installs one with the
+/// line that stands below it.
+#[tokio::test]
+async fn plugins_of_claude_code_are_listed_with_how_to_get_them() {
+    let shop = Shop::new().await;
+    let there = shop.stage.home.path().join(".claude");
+    std::fs::create_dir_all(&there).unwrap();
+    let source = json!({"source": "directory", "path": shop.path()});
+    let settings = json!({
+        "enabledPlugins": {"greet@shop": true, "far@nowhere": true},
+        "extraKnownMarketplaces": {"shop": {"source": source}},
+    });
+    std::fs::write(there.join("settings.json"), settings.to_string()).unwrap();
+
+    let ended = shop.ok(&["list"]).await;
+    for part in [
+        "greet@shop  not installed, but on in ",
+        "  blinkcode plugin install greet@shop",
+        "far@nowhere  not installed",
+        "Add its marketplace first",
+    ] {
+        assert!(ended.stdout.contains(part), "{part} in: {}", ended.stdout);
+    }
+    assert!(!ended.stdout.contains("No plugin is installed"), "{}", ended.stdout);
+    let ended = shop.ok(&["marketplace", "list"]).await;
+    assert!(ended.stdout.contains("blinkcode plugin marketplace update shop"), "{}", ended.stdout);
+    let ended = shop.stage.run(&["doctor"]).await;
+    assert!(ended.stdout.contains("2 plugins in your settings aren't installed here"), "{}", ended.stdout);
+
+    assert_eq!(shop.plugin(&["install", "greet@shop"]).await.code, Some(2), "it asks first");
+    shop.ok(&["install", "greet@shop", "--yes"]).await;
+    let ended = shop.ok(&["list", "--json"]).await;
+    assert_eq!(last(&ended)["data"], json!({"count": 1, "missing": 1}));
+    let ended = shop.ok(&["marketplace", "list"]).await;
+    assert!(ended.stdout.contains("greet@shop (installed)"), "{}", ended.stdout);
+}

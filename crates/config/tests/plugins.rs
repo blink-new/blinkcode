@@ -877,3 +877,61 @@ fn a_pinned_version_can_be_said_yes_to() {
     assert_eq!(state(), ((old.clone(), Some(vec![old])), (new, None)));
     assert_eq!(world.read("project/.blinkcode/settings.json"), shared);
 }
+
+/// 2C9: plugins and marketplaces that only Claude Code's files name are seen, and one can be installed
+/// without adding its marketplace first.
+#[test]
+fn what_claude_code_uses_can_be_installed() {
+    let world = World::new();
+    plugin(&world, "repo/greet", "greet");
+    marketplace(&world, "repo", r#"[{"name": "greet", "source": "./greet"}]"#);
+    commit(&world, "repo");
+    let on = r#"{"enabledPlugins": {"greet@shop": true, "off@shop": false, "far@nowhere": true}}"#;
+    world.write("home/.claude/settings.json", on);
+    let known = format!(
+        r#"{{"shop": {{"source": {{"source": "git", "url": "{}"}}, "installLocation": "/x"}}, "../bad": {{"source": "a/b"}}}}"#,
+        address(&world, "repo")
+    );
+    world.write("home/.claude/plugins/known_marketplaces.json", known);
+
+    let config = world.load();
+    let plugins = config.plugins();
+    let missing = plugins.missing().unwrap();
+    let ids: Vec<(&str, bool)> = missing.iter().map(|one| (one.id.as_str(), one.has_source)).collect();
+    assert_eq!(ids, [("far@nowhere", false), ("greet@shop", true)]);
+    assert!(missing[1].origin.file.ends_with(".claude/settings.json"), "{:?}", missing[1].origin);
+    assert_eq!(plugins.marketplaces_to_fetch().unwrap(), [("shop".to_owned(), address(&world, "repo"))]);
+    assert!(plugins.marketplaces().unwrap().is_empty(), "looking fetches nothing");
+
+    let error = plugins.fetch_for_here("far@nowhere").unwrap_err();
+    assert!(error.to_string().contains("no marketplace `nowhere`"), "{error}");
+    let fetched = plugins.fetch_for_here("greet@shop").unwrap();
+    assert!(!fetched.runs.is_empty(), "what it runs is shown first");
+    assert!(world.load().find_extensions(&[]).plugins().is_empty(), "nothing is installed before the yes");
+    let config = plugins.install(fetched, Level::User).unwrap();
+    assert!(config.find_extensions(&[]).plugins()[0].state.is_on());
+    assert_eq!(config.plugins().missing().unwrap().len(), 1);
+    assert!(config.plugins().marketplaces_to_fetch().unwrap().is_empty());
+}
+
+/// A marketplace with another name than the settings say isn't taken for it, and whoever doesn't want the
+/// files of Claude Code read gets none of this.
+#[test]
+fn a_named_marketplace_must_be_the_one_it_says() {
+    let world = World::new();
+    plugin(&world, "repo/greet", "greet");
+    marketplace(&world, "repo", r#"[{"name": "greet", "source": "./greet"}]"#);
+    commit(&world, "repo");
+    let known =
+        format!(r#"{{"other": {{"source": {{"source": "git", "url": "{}"}}}}}}"#, address(&world, "repo"));
+    world.write("home/.claude/plugins/known_marketplaces.json", known);
+    world.write("home/.claude/settings.json", r#"{"enabledPlugins": {"greet@other": true}}"#);
+    let error = world.load().plugins().fetch_for_here("greet@other").unwrap_err();
+    assert!(error.to_string().contains("is not called other"), "{error}");
+    assert!(world.load().plugins().marketplaces().unwrap().is_empty());
+
+    world.user(r#"{"claudeFiles": false}"#);
+    let config = world.load();
+    assert!(config.plugins().missing().unwrap().is_empty());
+    assert!(config.plugins().marketplaces_to_fetch().unwrap().is_empty());
+}

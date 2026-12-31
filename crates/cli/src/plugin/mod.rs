@@ -181,6 +181,16 @@ fn load() -> Result<Config, Failure> {
     Ok(Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?)
 }
 
+/// For `/doctor`: plugins that some settings switch on, also those of Claude Code, and that aren't here.
+pub fn missing(config: &Config) -> Option<String> {
+    let what = match config.plugins().missing().ok()?.len() {
+        0 => return None,
+        1 => "1 plugin in your settings isn't".to_owned(),
+        count => format!("{count} plugins in your settings aren't"),
+    };
+    Some(format!("{what} installed here. `blinkcode plugin list` says how to get what is missing."))
+}
+
 /// The store of plugins, with our own way to the network.
 fn from(config: &Config) -> Plugins<'_> {
     config.plugins().with_web(&download::get)
@@ -208,13 +218,15 @@ fn work(config: &Config, command: Command, as_json: bool) -> Result<Done, Failur
         Command::List => {
             let found = config.find_extensions(&[]);
             show::list(found.plugins(), as_json);
+            let missing = plugins.missing().map_err(refused)?;
+            show::missing(&missing, as_json);
             let count = found.plugins().len();
-            let words = if count == 0 {
+            let words = if count == 0 && missing.is_empty() {
                 "No plugin is installed. `blinkcode plugin install --help` shows how to add one."
             } else {
                 ""
             };
-            Done::new(words, json!({"count": count}))
+            Done::new(words, json!({"count": count, "missing": missing.len()}))
         }
         Command::Show { plugin } => {
             let found = config.find_extensions(&[]);
@@ -270,12 +282,14 @@ fn marketplace(config: &Config, command: Marketplace, as_json: bool) -> Result<D
         Marketplace::List => {
             let known = plugins.marketplaces().map_err(refused)?;
             show::marketplaces(&known, as_json);
-            let words = if known.is_empty() {
+            let more = plugins.marketplaces_to_fetch().map_err(refused)?;
+            show::marketplaces_to_fetch(&more, as_json);
+            let words = if known.is_empty() && more.is_empty() {
                 "There is none yet. `blinkcode plugin marketplace add owner/repo` adds one."
             } else {
                 ""
             };
-            Done::new(words, json!({"count": known.len()}))
+            Done::new(words, json!({"count": known.len(), "not_fetched": more.len()}))
         }
         Marketplace::Update { name } => {
             let names: Vec<String> = match name {
