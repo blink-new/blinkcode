@@ -173,7 +173,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then_some(session_id);
-    let effort = RealEffort::new(handles.client, start["model"].as_str().unwrap_or_default(), handles.effort);
+    let effort = RealEffort::new(handles.client, &start, handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -322,8 +322,17 @@ async fn relay(
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;
+    let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     loop {
         tokio::select! {
+            _ = look_again.tick(), if effort.may_change() => {
+                if let Some(event) = effort.look_again() {
+                    if facts.event(&event) {
+                        tell.send_replace(facts.clone());
+                    }
+                    inbox.send(event);
+                }
+            }
             event = session.next_event() => match event {
                 Some(event) => {
                     for event in effort.of(event).into_iter().flatten() {

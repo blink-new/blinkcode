@@ -30,7 +30,7 @@ impl From<String> for Words {
 
 impl Words {
     pub fn brought(text: &str) -> Self {
-        Self::with(text.to_owned(), vec![0..text.len()])
+        Self { text: text.to_owned(), brought: whole(text) }
     }
 
     /// A path or an address counts as typed.
@@ -41,7 +41,7 @@ impl Words {
     /// Places outside the text, as in a file that somebody changed, mark all of it.
     pub fn with(text: String, brought: Vec<Range<usize>>) -> Self {
         let fits = |range: &Range<usize>| text.get(range.clone()).is_some();
-        let brought = if brought.iter().all(fits) { brought } else { vec![0..text.len()] };
+        let brought = if brought.iter().all(fits) { brought } else { whole(&text) };
         let mut words = Self { text, brought };
         words.tidy();
         words
@@ -163,6 +163,10 @@ impl Words {
     }
 }
 
+fn whole(text: &str) -> Vec<Range<usize>> {
+    std::iter::once(0..text.len()).filter(|range| !range.is_empty()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,7 +248,11 @@ mod tests {
 
     /// The file with the history can be changed by others.
     #[test]
-    #[allow(clippy::reversed_empty_ranges, reason = "a file can say anything")]
+    #[allow(
+        clippy::reversed_empty_ranges,
+        clippy::single_range_in_vec_init,
+        reason = "a file can say anything"
+    )]
     fn places_that_do_not_fit_mark_everything() {
         for wrong in [vec![0..9], vec![1..2], vec![3..1]] {
             assert_eq!(marked(&Words::with("äb".to_owned(), wrong)), "[äb]");
