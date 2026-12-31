@@ -232,6 +232,23 @@ mod tests {
         }
     }
 
+    /// They go back as well, but nobody has to read their names.
+    #[test]
+    fn ignored_files_are_counted_and_not_listed() {
+        let mut plan = plan(5);
+        for file in &mut plan.files[2..] {
+            (file.is_ignored, file.path) = (true, "__pycache__/a.pyc".into());
+        }
+        plan.ignored = 3;
+        let (rows, _) = rows(&plan, 0, true, 70, 20);
+        let text: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
+        assert!(text.starts_with("2 files go back, nothing is lost\n"), "{text}");
+        assert!(text.contains("folder1/1.ts") && text.contains("and 3 ignored files"), "{text}");
+        assert!(!text.contains("pyc"), "{text}");
+        (plan.files, plan.file_count, plan.ignored) = (Vec::new(), 1, 1);
+        assert_eq!(title(&plan), "1 ignored file goes back, nothing is lost");
+    }
+
     #[test]
     fn every_file_is_counted_and_the_choices_always_fit() {
         for (count, height) in [(1, 20), (3, 12), (50_000, 20), (50_000, 60), (200, 9)] {

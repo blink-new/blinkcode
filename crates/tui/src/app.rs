@@ -264,6 +264,14 @@ pub struct App {
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
+    /// The last step, and whether it was a return: going back to before a step returns to what was there.
+    rewound: Option<(u64, bool)>,
+    /// Ignored files among those that go back now. The plan has told them apart from the others.
+    uncounted: u64,
+    /// The prompt that a step back has put into the line, as long as nothing came after it.
+    given_back: Option<Words>,
+    /// How full the conversation was after which event, for the way back.
+    contexts: Vec<(u64, u64)>,
     panel: Option<Panel>,
     paying: paying::Paying,
     /// Commands of the person that run, the newest last.
@@ -531,6 +539,10 @@ impl App {
             page: None,
             receipt: None,
             redo: None,
+            rewound: None,
+            uncounted: 0,
+            given_back: None,
+            contexts: Vec::new(),
             panel: None,
             paying: paying::Paying::default(),
             own: Vec::new(),
@@ -599,7 +611,12 @@ impl App {
                 if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
+                    self.contexts.push((event.seq, self.meter.context));
                 }
+            }
+            EventBody::Compacted { after_tokens, .. } if is_main => {
+                self.contexts.push((event.seq, after_tokens));
+                self.main_event(event.body);
             }
             EventBody::PermissionRequested {
                 request_id,
@@ -750,7 +767,10 @@ impl App {
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
-            EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
+            EventBody::MessageAdded { message } => {
+                self.take_back_what_was_given();
+                self.transcript_of(None).message(&message, now);
+            }
             EventBody::PromptsReturned { prompts } => {
                 // Words for the agent never become part of a command.
                 let command = self.draft.is_own().then(|| std::mem::take(&mut self.draft));
@@ -841,14 +861,35 @@ impl App {
 
     fn rewound(&mut self, seq: u64, to_event: u64, files: u64, conversation: bool) {
         self.redo = Some(seq);
-        if conversation && let Some(prompt) = self.transcript_of(None).rewind(seq, to_event) {
-            // The words that led there can be changed and sent again.
-            if self.draft.is_empty() {
+        let is_redo = self.rewound == Some((to_event, false));
+        self.rewound = Some((seq, is_redo));
+        self.take_back_what_was_given();
+        if conversation {
+            if let Some(prompt) = self.transcript_of(None).rewind(seq, to_event)
+                && self.draft.is_empty()
+            {
+                // The words that led there can be changed and sent again.
                 self.draft.set(&prompt);
+                self.given_back = Some(self.draft.words());
             }
+            let before = self.contexts.iter().rev().find(|(at, _)| *at < to_event);
+            self.meter.context = before.map_or(0, |(_, tokens)| *tokens);
+            self.contexts.push((seq, self.meter.context));
         }
-        let now = self.now;
-        self.transcript_of(None).files_are_back(files, now);
+        // After a return everything is as it was, and no note says that something was undone.
+        if !is_redo {
+            let (now, uncounted) = (self.now, std::mem::take(&mut self.uncounted));
+            let known = files.saturating_sub(uncounted);
+            self.transcript_of(None).files_are_back(if known == 0 { files } else { known }, now);
+        }
+    }
+
+    /// The conversation went on, also when that is only read from a file: what a step back had put into the
+    /// line has been answered, and nobody has touched it.
+    fn take_back_what_was_given(&mut self) {
+        if self.given_back.take().is_some_and(|words| words == self.draft.words()) {
+            self.draft.clear();
+        }
     }
 
     /// Words that somebody was writing to a question that is gone now stand in the prompt again.
@@ -1255,6 +1296,7 @@ impl App {
             // The person began something in the meantime, and nothing takes them away from it.
             Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
             Ok(SessionReply::Go(id)) => self.go(Some(id)),
+            Ok(SessionReply::Said(words)) => self.say(&words),
             Err(why) => self.say(&why),
         }
     }

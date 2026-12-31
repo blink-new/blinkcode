@@ -260,8 +260,10 @@ struct ThisFolder;
 
 impl Host for ThisFolder {
     fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
-        let SessionWish::Open(session) = wish;
-        Ok(SessionReply::Go(session.clone()))
+        match wish {
+            SessionWish::Open(session) => Ok(SessionReply::Go(session.clone())),
+            _ => Err("There is only a recording here".into()),
+        }
     }
 
     fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {

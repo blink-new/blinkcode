@@ -85,6 +85,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
+    builtin("fork", &["branch"], "", "Go on in a copy. This session stays as it is"),
+    builtin("rename", &["name"], "name", "Give this session a name"),
     builtin("new", &["clear"], "", "Begin a new session. This one is kept"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
 ];
@@ -186,6 +188,9 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
 pub enum SessionWish {
     /// Go on with another one: its id, the beginning of its id, its name, or its file.
     Open(String),
+    /// Go on in a copy.
+    Fork,
+    Rename(String),
 }
 
 /// What came of a [`SessionWish`].
@@ -193,6 +198,7 @@ pub enum SessionWish {
 pub enum SessionReply {
     /// Leave this session for that one.
     Go(String),
+    Said(String),
 }
 
 /// What a command line asks for.
@@ -284,6 +290,9 @@ pub fn read(line: &str) -> Asked {
             Asked::Wrong(format!("Which theme? {}", names.join(", ")))
         }
         "new" => Asked::New,
+        "fork" => Asked::Session(SessionWish::Fork),
+        "rename" if rest.is_empty() => Asked::Wrong("Which name? /rename the refund bug".into()),
+        "rename" => Asked::Session(SessionWish::Rename(rest.to_owned())),
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
         "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),

@@ -662,10 +662,13 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::New | Asked::Session(SessionWish::Open(_))
+            Asked::New | Asked::Session(SessionWish::Open(_) | SessionWish::Fork)
                 if self.turn.is_some() || !self.own.is_empty() =>
             {
                 self.say("It is still working. Esc stops it, and then you can go");
+            }
+            Asked::Session(SessionWish::Fork) if self.transcript.has_not_begun() => {
+                self.say("Nothing was said yet, so there is nothing to copy");
             }
             Asked::New => self.go(None),
             Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
@@ -1542,6 +1545,7 @@ impl App {
                 Some(undo::Act::Go { files, conversation, overwrite }) => {
                     let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
                     let to_event = plan.to_event;
+                    self.uncounted = plan.ignored;
                     self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
                 }
                 Some(undo::Act::Further) => self.open_prompts(),

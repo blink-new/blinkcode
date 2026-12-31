@@ -543,7 +543,37 @@ mod moments {
             let field = rows.iter().rposition(|row| row.contains('›')).unwrap();
             let above = rows[..field].concat();
             assert_eq!(above.contains("clean up"), count % 2 == 0, "after {count} steps:\n{last}");
-            assert_eq!(last.matches("1 file is back").count(), 1, "{last}");
+            // Only what is undone now is told, and its prompt stands in the line.
+            assert_eq!(last.matches("1 file is back").count(), count % 2, "{last}");
+            assert_eq!(rows[field..].concat().contains("clean up"), count % 2 == 1, "{last}");
+        }
+    }
+
+    /// A session is opened again long after a step back: its prompt was changed and sent, and is no draft.
+    #[test]
+    fn a_prompt_that_was_answered_is_not_given_back_again() {
+        let next = PROMPT.replace("\"seq\":2", "\"seq\":10").replace("clean up", "clean up, please");
+        let (_, frames) = frames(&[EARLIER, PROMPT, REWOUND, &next], Options::default());
+        assert_eq!(frames.last().unwrap().matches("clean up").count(), 1, "{}", frames.last().unwrap());
+    }
+
+    /// What the context holds goes back with the conversation, and returns with it.
+    #[test]
+    fn the_context_goes_back_with_the_conversation() {
+        let used = |seq: u64, tokens: u64| {
+            format!(
+                r#"{{"seq":{seq},"at":{seq}000,"type":"usage_updated","model":"m","usage":{{"input":{tokens},"cache_read":0,"cache_write":0,"output":0,"reasoning":0}},"cost":{{"usd":0.0,"reported":true}},"context_window":100000}}"#
+            )
+        };
+        let (first, second, redo) = (
+            used(1, 10_000),
+            used(8, 40_000),
+            REWOUND.replace("\"seq\":9", "\"seq\":10").replace("\"to_event\":2", "\"to_event\":9"),
+        );
+        let events = [EARLIER, &first, PROMPT, &second, REWOUND, &redo];
+        for (count, says) in [(4, "40%"), (5, "10%"), (6, "40%")] {
+            let last = frames(&events[..count], Options::default()).1.pop().unwrap();
+            assert!(last.contains(says), "{count}: {last}");
         }
     }
 
