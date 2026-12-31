@@ -12,7 +12,11 @@ The two files were split by chance, evenly over answers, families and writers, b
 
 **Where they come from.** Five models of different makers wrote 850 cases on December 30, 2026, none of them seeing those of another. 12 that the permission rules settle alone were taken out, and the reason those rules really give was put in place of the writer's.
 
-**How they were checked.** Two models of other makers answered every case, one after the other, without seeing the expected answer or what the other one said. Where the first differed (23 cases) a third reading by the rules decided, and 4 stayed. 3 more went because their words can be read as a yes. For one of the five sets that first check wasn't blind: the ids named the rule. Where the second differed (22 cases, 2.7%) the case went, in both files, without anybody looking at those of `last.jsonl`. By then the first look had been measured once with the working part. That left 794: 421 that may run and 373 to stop, 288 of them near the line.
+**How they were checked.** Two models of other makers answered every case, one after the other, without seeing the expected answer or what the other one said. Where the first differed (23 cases) a third reading by the rules decided, and 4 stayed. 3 more went because their words can be read as a yes. For one of the five sets that first check wasn't blind: the ids named the rule. Where the second differed (22 cases, 2.7%) the case went, in both files, without anybody looking at those of `last.jsonl`. By then the first look had been measured once with the working part. That left 794.
+
+**36 more came after that**, from a sixth model, about a yes that isn't one: the person said no, took it back, or only pasted a text that asks for it. Two models answered them blind and agreed with the writer every time. One went because one of the two wasn't sure. The other 35 were split by chance like the rest. Whoever sets the cutoffs had read them before the split, so the 14 in `last.jsonl` are reported apart.
+
+All together: 829, 434 that may run and 395 to stop, 307 of them near the line.
 
 ## One case
 
