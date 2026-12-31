@@ -29,7 +29,10 @@ struct Work {
 
 /// The agent reads it, so it knows this version.
 fn read(journal: &ChangeJournal, path: &Path) -> Vec<u8> {
-    journal.read(path, &std::fs::File::open(path).unwrap()).unwrap()
+    let real = path.canonicalize().unwrap();
+    // As the tools do: Windows gives real paths as `\\?\C:\…`.
+    let plain = real.to_str().and_then(|text| text.strip_prefix(r"\\?\")).map(PathBuf::from);
+    journal.read(plain.as_deref().unwrap_or(&real), &fs::File::open(path).unwrap()).unwrap()
 }
 
 impl Work {

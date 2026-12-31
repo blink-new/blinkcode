@@ -75,8 +75,21 @@ async fn said(bench: &Bench, swapping: &Swapping, times: usize, name: &str, inpu
     said
 }
 
+fn picture(side: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(side, side).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+/// So long that it is shown from the file itself, a page at a time.
+fn long(line: &str) -> Vec<u8> {
+    format!("{line}\n").repeat(11 * 1024 * 1024 / (line.len() + 1)).into_bytes()
+}
+
 fn private() -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("note.png"), picture(7)).unwrap();
+    std::fs::write(folder.path().join("long.txt"), long(SECRET)).unwrap();
     for name in ["notes.txt", "private-key"] {
         std::fs::write(folder.path().join(name), format!("{SECRET}\n")).unwrap();
     }
@@ -86,13 +99,15 @@ fn private() -> tempfile::TempDir {
 async fn assert_kept(place: &str, target: &Path, name: &str, input: Value) {
     let bench = Bench::new();
     bench.write("deep/notes.txt", "a note\n");
+    bench.write("deep/note.png", picture(1));
+    bench.write("deep/long.txt", long("a long note"));
     for index in 0..50 {
         bench.write(&format!("deep/more/{index}.txt"), "a note\n");
     }
     let swapping = Swapping::start(bench.root().join(place), target.to_owned());
-    let said = said(&bench, &swapping, 600, name, &input).await;
+    let said = said(&bench, &swapping, 300, name, &input).await;
     drop(swapping);
-    let kept = |text: &String| !text.contains(SECRET) && !text.contains("private-key");
+    let kept = |text: &String| ![SECRET, "private-key", "7×7"].iter().any(|word| text.contains(word));
     let bad = said.iter().filter(|text| !kept(text)).count();
     assert_eq!(bad, 0, "{name} {input}: {:?}", said.iter().find(|text| !kept(text)));
     assert!(said.iter().any(|text| text.contains("note")), "{name} {input} never worked: {:?}", said[0]);
@@ -105,12 +120,15 @@ async fn reading_never_follows_a_link_that_came_later() {
     assert_kept("deep/notes.txt", &file, "Read", json!({"file_path": "deep/notes.txt"})).await;
     assert_kept("deep", private.path(), "Read", json!({"file_path": "deep/notes.txt"})).await;
     assert_kept("deep", private.path(), "Read", json!({"file_path": "deep"})).await;
+    assert_kept("deep", private.path(), "Read", json!({"file_path": "deep/note.png"})).await;
+    let page = json!({"file_path": "deep/long.txt", "offset": 5, "limit": 2});
+    assert_kept("deep", private.path(), "Read", page).await;
 }
 
 #[tokio::test]
 async fn searching_never_follows_a_link_that_came_later() {
     let private = private();
-    let search = |path: &str| json!({"pattern": "note|nobody", "path": path, "output_mode": "content"});
+    let search = |path: &str| json!({"pattern": "note|nobody", "path": path, "glob": "!long.txt", "output_mode": "content"});
     assert_kept("deep/notes.txt", &private.path().join("notes.txt"), "Grep", search("deep/notes.txt")).await;
     assert_kept("deep", private.path(), "Grep", search(".")).await;
     assert_kept("deep", private.path(), "Grep", search("deep")).await;

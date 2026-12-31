@@ -690,18 +690,10 @@ impl Core {
     pub fn read(
         &self,
         seen: &Mutex<HashMap<PathBuf, String>>,
-        path: &Path,
+        real: &Path,
         file: &File,
     ) -> Result<Vec<u8>, ToolError> {
-        let failed = |why: String| ToolError::Failed(format!("{}: {why}", path.display()));
-        if path.as_os_str().as_encoded_bytes().contains(&0) {
-            return Err(failed("a path can't contain a zero byte".into()));
-        }
-        // Only the name under which this version is remembered. `apply` works it out in the same way.
-        let real = project::real(&self.project.join(path)).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => failed("no such file".into()),
-            _ => failed(e.to_string()),
-        })?;
+        let failed = |why: String| ToolError::Failed(format!("{}: {why}", real.display()));
         let read = place::read_open(file, MOST_READ).map_err(|e| match e.kind() {
             ErrorKind::FileTooLarge => {
                 failed("it is too large to read as a whole; read or search a part of it".into())
@@ -711,7 +703,7 @@ impl Core {
         })?;
         let (bytes, ..) =
             read.ok_or_else(|| failed("it keeps changing while it is read; try again later".into()))?;
-        locked(seen).insert(real, db::hash(&bytes));
+        locked(seen).insert(real.to_owned(), db::hash(&bytes));
         Ok(bytes)
     }
 
