@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from . import estimate, harbor_job, prices, sets, source, trials
+from . import estimate, harbor_job, prices, sets, source, trials, variants
 from .harbor_job import Arm
 from .prices import Model
 from .proxy import Proxy, read_log
@@ -117,6 +117,13 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
     )
+    parser.add_argument(
+        "--variants",
+        nargs="+",
+        default=[],
+        help="Blink Code with changes, each beside it as an arm; see variants.py",
+    )
+    parser.add_argument("--tasks", nargs="+", default=[], help="only these tasks of the development set")
     parser.add_argument("--repeats", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True, help="the folder of this run")
     parser.add_argument(
@@ -137,6 +144,10 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     options.out = options.out.resolve()
     if options.spend and not (options.limit and options.hours):
         parser.error("--spend needs --limit and --hours")
+    if options.variants and "blinkcode" not in options.arms:
+        parser.error("--variants are compared with blinkcode, which has to be one of --arms")
+    if options.tasks and options.set != "development":
+        parser.error("--tasks is for the development set: nobody picks among the held-out tasks")
     return options
 
 
@@ -146,6 +157,10 @@ def main(arguments: Sequence[str] | None = None) -> None:
     known = harbor_job.arms()
     arms = [known[key] for key in options.arms]
     try:
+        arms += [variants.variant(known["blinkcode"], words) for words in options.variants]
+    except ValueError as reason:
+        raise SystemExit(str(reason)) from None
+    try:
         # Counting what a run costs opens nothing.
         tasks = (
             sets.tasks(options.set, open_held_out=options.open_held_out, why=options.why)
@@ -154,6 +169,9 @@ def main(arguments: Sequence[str] | None = None) -> None:
         )
     except sets.Refused as reason:
         raise SystemExit(str(reason)) from None
+    if missing := set(options.tasks) - {task.name for task in tasks}:
+        raise SystemExit(f"Not in the development set: {', '.join(sorted(missing))}")
+    tasks = [task for task in tasks if not options.tasks or task.name in options.tasks]
     planned = trials.plan(arms, tasks, options.repeats)
     waiting = still_to_run(options.out, planned)
     own = estimate.own_use([options.out, *options.measured], options.model, options.effort)
