@@ -481,6 +481,9 @@ name = "blinkcode-net"
 version = "0.1.0"
 dependencies = [
  "blinkcode-testkit",
+ "bytes",
+ "h2",
+ "http",
  "openssl-probe",
  "rcgen",
  "reqwest",
@@ -523,12 +526,15 @@ name = "blinkcode-sandbox"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "blinkcode-api",
  "blinkcode-config",
+ "blinkcode-net",
  "blinkcode-protocol",
  "libc",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

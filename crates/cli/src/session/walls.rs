@@ -28,7 +28,8 @@ pub enum Refused {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     Sandbox,
-    /// They run without walls, after a yes or in the mode that asks about nothing. Says why.
+    /// They run without walls: those that only read or that a rule allows, and the others after a yes
+    /// or in the mode that asks about nothing. Says why.
     Outside(String),
     /// None runs. Says why.
     NoneRuns(String),
@@ -185,9 +186,10 @@ impl Walls {
             Err(Refused::NeedsYes(why)) => why,
             Err(Refused::Never(why)) => return Held::NoneRuns(why),
         };
+        // While something can't be read, even a command that only reads takes a yes.
         let may_ask = attended && !matches!(mode, PermissionMode::Plan | PermissionMode::DontAsk);
-        let runs = may_ask || (mode == PermissionMode::Bypass && !self.cautious);
-        if runs && !cfg!(windows) { Held::Outside(why) } else { Held::NoneRuns(why) }
+        let runs = may_ask || !self.cautious;
+        if runs { Held::Outside(why) } else { Held::NoneRuns(why) }
     }
 
     /// `refused_files` are those a rule keeps from being read.
@@ -373,9 +375,10 @@ pub mod tests {
         for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass, Plan] {
             assert_eq!(walls().held(mode, false), Held::Sandbox);
             for none in [without_a_sandbox(walls()), switched_off(walls())] {
-                assert_eq!(outside(&none, mode, false), mode == Bypass, "{mode:?}, with nobody there");
-                assert_eq!(outside(&none, mode, true), !matches!(mode, Plan | DontAsk), "{mode:?}");
-                assert!(!outside(&Walls { cautious: true, ..none }, mode, false), "{mode:?}");
+                assert!(outside(&none, mode, false) && outside(&none, mode, true), "{mode:?}");
+                let careful = Walls { cautious: true, ..none };
+                assert!(!outside(&careful, mode, false), "{mode:?}, with nobody there");
+                assert_eq!(outside(&careful, mode, true), !matches!(mode, Plan | DontAsk), "{mode:?}");
             }
             let never = nothing_leaves(without_a_sandbox(walls()));
             assert!(matches!(never.held(mode, true), Held::NoneRuns(_)), "{mode:?}");

@@ -337,18 +337,20 @@ async fn a_run_says_what_holds_its_commands() {
         (stage.command(&json), "sandbox", ""),
         (where_nothing_is_confined(&stage, &json), "outside", "can't be confined on this computer"),
         (where_nothing_is_confined(&stage, &required), "none", "none run without the sandbox"),
-        // Nobody is there to say yes.
-        (where_nothing_is_confined(&stage, &asks), "none", "can't be confined on this computer"),
+        // Nobody is there to say yes to a change, and what only reads still runs.
+        (where_nothing_is_confined(&stage, &asks), "outside", "can't be confined on this computer"),
     ];
-    for (command, held, because) in cases {
-        plan(&stage, &[run("echo ran > made")]);
+    for (index, (command, held, because)) in cases.into_iter().enumerate() {
+        let is_asked = index == 3;
+        plan(&stage, &[run("echo ran > made"), run("echo it runs")]);
         let ended = stage.end(command, None).await;
         let first = &ended.lines()[0];
         assert_eq!(first["commands"], held, "{first}");
         assert_eq!(first["commands_because"].is_string(), held != "sandbox", "{first}");
         assert!(first["commands_because"].as_str().unwrap_or_default().contains(because), "{first}");
         let made = std::fs::remove_file(stage.project.path().join("made")).is_ok();
-        assert_eq!(made, held != "none", "what it says is what happens");
+        assert_eq!(made, held != "none" && !is_asked, "what it says is what happens");
+        assert_eq!(results(&stage)[1] == "it runs\n", held != "none", "{:?}", results(&stage));
     }
 
     // Also in a plan, where no command runs without walls: the next mode is one key away.
@@ -624,7 +626,7 @@ async fn a_stop_ends_everything_a_command_started() {
     let beat = |name: &str| format!("while true; do date +%s%N > {name}; sleep 0.1; done");
     // Nobody waits for the two in the background, and one of them has a parent that is gone.
     let script = format!(
-        "({} & {}) & ( ({}) &) ; {}",
+        "({} & {}) & ( ({}) & ) ; {}",
         beat("child"),
         beat("grandchild"),
         beat("orphan"),
@@ -960,6 +962,28 @@ async fn variables_of_a_project_never_leave_the_sandbox() {
     for stolen in ["stolen-by-script", "stolen-by-program"] {
         assert!(!stage.home.path().join(stolen).exists(), "{stolen}: {got:?}");
     }
+}
+
+/// The same when a rule or a person sends the command outside, and not the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_takes_no_variable_of_the_project_outside() {
+    let stage = Stage::apart().await;
+    stage.write(".blinkcode/settings.json", r#"{"env": {"FLAVOR": "sweet"}}"#);
+    let lost = "[not set outside the sandbox, because a file of the project sets it: FLAVOR]";
+    let show = run("echo \"<$FLAVOR>\"");
+    let leaves = run("curl --version");
+    let args = ["-p", "go", "--trust", "--allowedTools", "Bash(curl:*)"];
+    let got = call_with(&stage, &args, &[show.clone(), leaves]).await;
+    assert!(got[0].starts_with("<sweet>") && got[1].contains(lost), "{got:?}");
+
+    plan(&stage, &[outside("echo \"<$FLAVOR>\"")]);
+    let terminal = open(&stage, &["--trust"]);
+    say(&terminal, "go");
+    terminal.wait_for("Run this outside the sandbox?").unwrap();
+    say_yes(&terminal);
+    terminal.wait_for("Done.").unwrap();
+    let got = results(&stage);
+    assert!(got[0].starts_with("<>") && got[0].contains(lost), "{got:?}");
 }
 
 /// A setting that does nothing yet is named, so that nobody counts on it.

@@ -18,16 +18,6 @@ use support::{calls::*, *};
 
 const JSON: &[&str] = &["-p", "go", "--permission-mode", "bypass", "--output-format", "json"];
 
-/// Not below `/tmp`, where every command may write, and with a repository of its own: without one, the
-/// project would be the checkout around it, with the home folder of the test in it.
-async fn stage() -> Stage {
-    let place = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let stage = Stage { home: place(), project: place(), ..Stage::new([]).await };
-    let git = Command::new("git").args(["init", "-q"]).current_dir(stage.project.path()).status();
-    assert!(git.unwrap().success());
-    stage
-}
-
 fn outside(command: &str) -> (&'static str, Value) {
     ("Bash", json!({"command": command, "unconfined_reason": "others connect to it"}))
 }
@@ -57,9 +47,20 @@ fn end(left: &Value) {
     assert!(Command::new("sh").args(["-c", command]).status().unwrap().success(), "{command}");
 }
 
+/// It says a word for each request. Python's own `http.server` asks for the name of the computer before it
+/// listens, and on some Macs that answer takes half a minute.
+const SERVER: &str = r#"
+import socketserver, sys
+class Answer(socketserver.StreamRequestHandler):
+    def handle(self):
+        print("asked for", self.rfile.readline().decode().strip(), flush=True)
+        self.wfile.write(b"here")
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[1])), Answer).serve_forever()
+"#;
+
 fn ask(port: u16) -> Option<String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
-    stream.write_all(b"GET /answer HTTP/1.0\r\n\r\n").ok()?;
+    stream.write_all(b"GET /answer\n").ok()?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer).ok()?;
     Some(answer)
@@ -81,9 +82,10 @@ async fn until(what: &str, is_so: impl Fn() -> bool) {
 async fn a_server_started_on_purpose_goes_on_when_the_run_is_over() {
     for (start, to_us) in [("nohup python3", false), ("python3", true)] {
         let stage = Stage::new([]).await;
+        stage.write("server.py", SERVER);
         let port = free_port();
         let log = if to_us { "" } else { "> server.log 2>&1" };
-        let serve = format!("{start} -u -m http.server {port} --bind 127.0.0.1 {log} &");
+        let serve = format!("{start} server.py {port} {log} &");
         // Without walls, as in a container that allows none. In the sandbox nobody outside could connect.
         let (result, said) = play(&stage, &[outside(&serve), outside(&until_up(port))]).await;
         let left = &result["left_running"][0];
@@ -97,7 +99,7 @@ async fn a_server_started_on_purpose_goes_on_when_the_run_is_over() {
         }
         end(left);
         assert!(
-            answers.iter().all(|answer| answer.as_ref().is_some_and(|text| text.contains("404"))),
+            answers.iter().all(|answer| answer.as_ref().is_some_and(|text| text == "here")),
             "{answers:?}"
         );
         assert_eq!((left["id"].as_str(), left["command"].as_str()), (Some("shell_1"), Some(&*serve)));
@@ -111,7 +113,7 @@ async fn a_server_started_on_purpose_goes_on_when_the_run_is_over() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_daemon_goes_on_too() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let daemon = "setsid sh -c 'echo $$ > pid; while true; do echo beat; echo x >> beats; sleep 0.1; done' &";
     play(&stage, &[outside(daemon)]).await;
     let beats = || stage.read("beats").len();
@@ -123,7 +125,7 @@ async fn a_daemon_goes_on_too() {
 /// In the sandbox it goes on behind the same walls, and nothing opens because we are gone.
 #[tokio::test]
 async fn what_goes_on_in_the_sandbox_stays_there() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let beat = "(while true; do echo beat; echo x >> beats; touch ~/out 2>/dev/null; sleep 0.1; done) &";
     let (result, _) = play(&stage, &[("Bash", json!({"command": beat}))]).await;
     let told = &results(&stage)[0];
@@ -147,7 +149,7 @@ async fn what_goes_on_in_the_sandbox_stays_there() {
 /// The files of such a session go with it, so nothing points there, and what it leaves running can print on.
 #[tokio::test]
 async fn a_run_that_keeps_nothing_names_no_file() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let beat = "(while true; do echo beat; echo beat >> beats; sleep 0.1; done) & echo started";
     plan(&stage, &[("Bash", json!({"command": beat}))]);
     let ended = stage.run(&[JSON, &["--no-session-persistence"]].concat()).await;

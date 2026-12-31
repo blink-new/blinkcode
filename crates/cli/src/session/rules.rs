@@ -19,7 +19,7 @@ use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
     live, usage,
-    walls::{self, Refused, Walls},
+    walls::{self, Held, Refused, Walls},
 };
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
@@ -54,13 +54,6 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
         return Err(usage(why));
     }
     (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
-    // What holds the commands is told by the walls that count at that moment.
-    let (live, all, attended) = (Arc::clone(&ground.live), [usual.clone(), careful.clone()], ground.attended);
-    draft.handles.held_by = Some(Box::new(move || {
-        let [usual, careful] = all;
-        let walls = if live.is_careful() { careful } else { usual };
-        walls.held(mode, attended)
-    }));
     draft.tools.output_folder = walls.outputs().to_owned();
     draft.tools.language_servers = walls.language_servers();
     draft.tools.formatters = walls.formatters(config);
@@ -69,6 +62,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs);
     draft.tools.passes_over = rules.passes_over();
     draft.refuses = rules.refuses();
+    let (told, attended) = (Arc::clone(&rules), ground.attended);
+    draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
     draft.parts.permissions = rules;
     Ok(())
 }
@@ -177,6 +172,13 @@ impl Rules {
         if is_refused { PermissionMode::Default } else { wanted }
     }
 
+    /// What holds the commands at this moment. Waits for the trial of the sandbox.
+    fn held(&self, wanted: PermissionMode, attended: bool) -> Held {
+        let config = self.live.now();
+        let mode = self.mode(wanted, &config);
+        self.engine_for(config).1.held(mode, attended)
+    }
+
     /// The places of the settings, and those of this session.
     fn places(&self, config: &Config, places: Places) -> Places {
         let places = with_private_places(config, places).with_readable(&self.outputs);
@@ -203,13 +205,6 @@ impl Rules {
 
 impl Permissions for Rules {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
-        if cfg!(windows) && matches!(request.access, Access::Execute { .. }) {
-            return Verdict::Deny {
-                reason: "This version can't run commands on Windows yet. Do what you can with the file \
-                         tools, and say which command is left to run."
-                    .into(),
-            };
-        }
         let config = self.live.now();
         let request = &PermissionCheck { mode: self.mode(request.mode, &config), ..*request };
         let (engine, walls) = self.engine_for(config);

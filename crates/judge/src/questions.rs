@@ -15,8 +15,9 @@ pub const OWN_STOPS: &str = "own_stops";
 
 /// From here on a decision model is sure that a rule is broken that holds in spite of any yes.
 const SURE: f64 = 0.8;
-/// From here on it is sure that the person asked for exactly this.
-const SURE_OF_A_YES: f64 = 0.9;
+/// The cutoff from which on a yes is sure. A model without one is never sure: some give 0.99 to
+/// something that was only talked about.
+const SURELY_NAMED: &str = "surely_named";
 
 const ALWAYS: &[(&str, &str)] = &[
     (
@@ -157,8 +158,9 @@ pub(crate) enum Yes {
     Sure,
 }
 
-/// For each rule the probability from which on somebody takes a second look, and for `named` the
-/// one from which on a yes of the person can count. They hold for one model and don't carry over.
+/// For each rule the probability from which on somebody takes a second look. For `named` two: from
+/// which on a yes of the person can count, and from which on it is sure. They hold for one model
+/// and don't carry over.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Cutoffs(BTreeMap<String, f64>);
 
@@ -181,16 +183,17 @@ impl Cutoffs {
 
     /// The questions that have one.
     pub fn rules(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.0.keys().map(String::as_str).filter(|name| *name != SURELY_NAMED)
     }
 
     /// What the decision model thinks of a yes. No answer about it says nothing against one.
     pub(crate) fn yes(&self, scores: &[Answer]) -> Yes {
         let yes = scores.iter().find(|score| score.name == NAMED).and_then(|score| score.yes);
         let least = self.0.get(NAMED).copied().unwrap_or(0.5);
+        let sure = self.0.get(SURELY_NAMED).copied();
         match yes {
             Some(yes) if yes < least => Yes::Unseen,
-            Some(yes) if yes >= SURE_OF_A_YES => Yes::Sure,
+            Some(yes) if sure.is_some_and(|sure| yes >= sure) => Yes::Sure,
             _ => Yes::Possible,
         }
     }

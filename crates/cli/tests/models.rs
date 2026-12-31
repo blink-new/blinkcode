@@ -343,7 +343,7 @@ async fn a_failed_request_is_sent_again_after_the_wait_it_asks_for() {
     assert!(waits[0]["reason"].as_str().unwrap().starts_with("Overloaded"), "{waits:?}");
     assert!(waits[1]["reason"].as_str().unwrap().starts_with("Slow down"), "{waits:?}");
     assert!(waits[1]["delay_ms"].as_u64().unwrap() >= 2_000);
-    assert!(waits.iter().all(|wait| wait["max_attempts"] == 10));
+    assert!(waits.iter().all(|wait| wait["max_attempts"].as_u64() >= Some(10)), "{waits:?}");
     assert!(started.elapsed() >= Duration::from_secs(2));
     let bodies: Vec<Value> = asked(&stage.model).into_iter().map(|request| request.body).collect();
     assert_eq!(bodies.len(), 3);

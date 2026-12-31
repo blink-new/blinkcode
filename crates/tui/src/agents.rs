@@ -2,7 +2,8 @@
 
 use crate::{
     composer::Composer,
-    format, search,
+    format::{self, Spent},
+    search,
     style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT, WARN},
     text::{self, Line},
     transcript::Transcript,
@@ -45,7 +46,7 @@ pub struct Agent {
     pub started: u64,
     /// When it ended, whether it went well, and what it said.
     pub ended: Option<(u64, bool, String)>,
-    pub dollars: f64,
+    pub spent: Spent,
     pub transcript: Transcript,
     /// What was typed for it and not sent.
     pub draft: Composer,
@@ -186,7 +187,7 @@ impl Agent {
             task,
             started: now,
             ended: None,
-            dollars: 0.0,
+            spent: Spent::default(),
             transcript: Transcript::default(),
             draft: Composer::default(),
         }
@@ -199,7 +200,7 @@ impl Agent {
         let right = if width < 40 {
             format!(" {}", format::elapsed(took))
         } else {
-            format!("{:>8}{:>9}", format::elapsed(took), format::dollars(self.dollars))
+            format!("{:>8}  {:>7}", format::elapsed(took), self.spent.text())
         };
         let name = if width < 40 { width.saturating_sub(right.len()) } else { NAME - 2 };
         let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);

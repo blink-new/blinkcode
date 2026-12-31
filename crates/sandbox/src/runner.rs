@@ -17,13 +17,13 @@ pub struct SandboxOptions {
 /// folder, which goes with the last of them.
 #[derive(Debug, Clone, Default)]
 pub struct SandboxRunner {
-    #[cfg_attr(not(unix), allow(dead_code, reason = "nothing can be confined there yet"))]
+    #[cfg_attr(not(unix), allow(dead_code, reason = "nothing can be confined there"))]
     session: Arc<Session>,
 }
 
 #[derive(Debug, Default)]
 struct Session {
-    #[cfg_attr(not(unix), allow(dead_code, reason = "nothing can be confined there yet"))]
+    #[cfg_attr(not(unix), allow(dead_code, reason = "nothing can be confined there"))]
     options: SandboxOptions,
     #[cfg(unix)]
     temporary: std::sync::OnceLock<Arc<crate::folders::Temporary>>,
@@ -85,7 +85,7 @@ impl SandboxRunner {
         #[cfg(unix)]
         return unix::why_unconfined();
         #[cfg(not(unix))]
-        Some("Commands can't be confined on Windows yet, so you are asked about each one.")
+        Some("Commands can't be confined on Windows, so you are asked about each one.")
     }
 }
 
@@ -106,8 +106,10 @@ impl CommandRunner for SandboxRunner {
         }
         #[cfg(unix)]
         return Ok(Box::new(self.run(request).await?));
-        #[cfg(not(unix))]
-        refuse("this version can't run commands on Windows yet")
+        #[cfg(windows)]
+        return crate::windows::run(&request, self.why_unconfined()).map(|running| Box::new(running) as _);
+        #[cfg(not(any(unix, windows)))]
+        refuse("this version can't run commands on this system")
     }
 
     async fn start_with_secrets(
