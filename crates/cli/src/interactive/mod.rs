@@ -480,11 +480,8 @@ async fn relay(
             event = now.started.session.next_event() => match event {
                 Some(event) => {
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
-                    for mut event in now.started.effort.of(event).into_iter().flatten() {
-                        if let EventBody::Notice { text } = &mut event.body {
-                            let Some(shown) = plan_credits::once(text, "/usage") else { continue };
-                            *text = shown;
-                        }
+                    for event in now.started.effort.of(event).into_iter().flatten() {
+                        let paid = plan_credits::first_time(&event.body, "/usage");
                         if matches!(event.body, EventBody::UsageUpdated { .. }) {
                             called.send_modify(|count| *count += 1);
                         }
@@ -498,6 +495,7 @@ async fn relay(
                             inbox.preview(request_id, path, change.text, change.is_new);
                         }
                         inbox.send(shortened(event));
+                        paid.into_iter().for_each(|text| inbox.send(notice(text)));
                     }
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                     now.count_notes(&inbox);

@@ -112,9 +112,15 @@ impl App {
         self.own.push(Running { id, command, since: now, heard: now, is_stopping: false });
     }
 
-    pub(super) fn own_finished(&mut self, id: &str, how: OwnEnd, code: Option<i32>, output: &str, ms: u64) {
+    pub(super) fn own_finished(
+        &mut self,
+        id: &str,
+        end: (OwnEnd, Option<i32>),
+        output: (&str, Option<&serde_json::Value>),
+        ms: u64,
+    ) {
         self.own.retain(|own| own.id != id);
-        self.transcript_of(None).own_finished(id, how, code, output, ms);
+        self.transcript_of(None).own_finished(id, end, output, ms);
     }
 
     pub(super) fn stop_own(&mut self) {

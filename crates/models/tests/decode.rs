@@ -4,7 +4,7 @@ mod support;
 
 use blinkcode_api::ModelError;
 use blinkcode_models::{Format, Prices, Rates, decode, decode_pieces};
-use blinkcode_protocol::{FinishReason, Message, ModelEvent, Part, Usage};
+use blinkcode_protocol::{FinishReason, Message, ModelEvent, PaidInCredits, Part, Usage};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use support::Answer;
@@ -136,8 +136,9 @@ fn recorded_answers_of_three_models_are_read_whole() {
         assert_eq!(answer.usage(), Some(expected));
         let cost = answer.cost().unwrap();
         assert!(cost.reported && (cost.usd - 0.025).abs() < 1e-12);
-        let notices = items.iter().flatten().filter(|e| matches!(e, ModelEvent::Notice { .. })).count();
-        assert_eq!(notices, 1);
+        assert_eq!(cost.paid, Some(PaidInCredits { credits: 0.1, whole: true }));
+        // The service explains its prices with every call, and no conversation needs that.
+        assert!(!items.iter().flatten().any(|event| matches!(event, ModelEvent::Notice { .. })));
 
         let message = message(&items);
         assert_eq!(message.parts.len(), 2);

@@ -811,13 +811,13 @@ fn many_models() -> Vec<blinkcode_tui::Choice> {
         ..Choice::default()
     };
     let mut all = vec![
-        model("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "cheap", true, [0.25, 1.0]),
+        model("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "low cost", true, [0.25, 1.0]),
         model("anthropic/claude-opus-4.8", "Claude Opus 4.8", "", true, [5.0, 25.0]),
-        model("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", "fast, cheap", false, [0.3, 1.2]),
+        model("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", "fast, low cost", false, [0.3, 1.2]),
+        model("zai/glm-5.4", "GLM 5.4", "coding", false, [1.4, 4.4]),
         model("anthropic/claude-opus-5.6", "Claude Opus 5.6", "long tasks", false, [4.0, 20.0]),
         model("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6", "everyday work", false, [2.0, 10.0]),
         model("openai/gpt-6.3-astra", "GPT-6.3 Astra", "hard problems", false, [8.0, 40.0]),
-        model("zai/glm-5.4", "GLM 5.4", "coding", false, [1.4, 4.4]),
         model("google/gemini-4-neon", "Gemini 4 Neon", "fast answers", false, [3.0, 15.0]),
         model("openai/gpt-6-luna", "GPT-6 Luna", "small tasks", false, [0.056, 0.2248]),
         model("anthropic/claude-opus-5.5", "Claude Opus 5.5", "", false, [4.0, 20.0]),

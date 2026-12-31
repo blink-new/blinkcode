@@ -856,9 +856,14 @@ impl App {
     }
 
     fn show_skills(&mut self) {
+        // One row for each, because people have hundreds. The text column of 80 columns has 66.
+        let width = if self.places.width > 0 { self.places.width } else { 66 };
+        let names = self.custom.iter().map(|custom| text::width(&custom.name) + 1).max().unwrap_or(0);
+        let room = width.saturating_sub(names + 3).max(20);
         let mut page = String::from("| | |\n|---|---|\n");
         for custom in &self.custom {
-            let [name, what] = [&custom.name, &custom.description].map(|text| crate::pages::cell(text));
+            let what = text::shorten(&custom.description, room);
+            let [name, what] = [&*custom.name, &*what].map(crate::pages::cell);
             page.push_str(&format!("| /{name} | {what} |\n"));
         }
         if self.custom.is_empty() {
@@ -1925,18 +1930,28 @@ mod tests {
         assert_eq!(at(&app), BUILTINS.len() + 300 - 1);
     }
 
+    /// Hundreds of skills with long descriptions are one row each, in a wide window and in a narrow one.
     #[test]
-    fn the_skills_are_listed_with_what_they_are_for() {
-        let mut app = App::new(Options::default());
-        let what = "Tidies up a|b".to_owned();
-        app.set_commands(vec![CustomCommand {
-            name: "tidy".into(),
-            argument: String::new(),
-            description: what,
-        }]);
-        typed(&mut app, &[letters("/skills"), vec![Code::Enter]].concat());
-        let page = app.page.as_ref().expect("a page");
-        assert_eq!(page.title, "Skills");
+    fn each_skill_has_one_row_that_says_what_it_is_for() {
+        for (cols, says) in [(80, "asks to"), (120, "asks to compare the weekly numbers")] {
+            let mut app = App::new(Options::default());
+            let skill = |n: usize| CustomCommand {
+                name: format!("team-app-store-screens-{n:03}"),
+                argument: String::new(),
+                description: "Use when the user asks to compare the weekly numbers | or shares a link. "
+                    .repeat(5),
+            };
+            app.set_commands((0..300).map(skill).collect());
+            app.event(Event { seq: 1, at: 0, agent_id: None, body: EventBody::TurnStarted { turn: 1 } });
+            let mut screen = Screen::new(cols, 24);
+            app.draw(&mut screen);
+            typed(&mut app, &[letters("/skills"), vec![Code::Enter]].concat());
+            app.draw(&mut screen);
+            let page = screen.text();
+            let rows: Vec<&str> = page.lines().filter(|row| row.contains("/team")).collect();
+            assert!(rows.len() > 5 && rows.iter().all(|row| row.contains(says)), "{page}");
+            assert!(page.contains(&format!("{} more", 300 - rows.len())), "{page}");
+        }
     }
 
     /// The list is as high as what is in it, and says how many more there are.

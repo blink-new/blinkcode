@@ -14,6 +14,9 @@ pub struct CustomCommand {
     pub description: String,
 }
 
+/// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
+pub const REVIEW: &str = "review";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Builtin {
     pub name: &'static str,
@@ -36,12 +39,7 @@ const fn builtin(
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
     builtin("undo", &["rewind", "checkpoint"], "", "Take back the last turn, files and conversation"),
-    builtin(
-        "diff",
-        &["changes", "review"],
-        "since",
-        "What changed: since the last commit, on the branch, in a turn",
-    ),
+    builtin("diff", &["changes"], "since", "What changed: since the last commit, on the branch, in a turn"),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin(
         "agents",
@@ -584,7 +582,7 @@ mod tests {
     /// F-0589: whoever comes from there finds what they type, or hears in one line what to use.
     #[test]
     fn every_name_people_know_does_something_or_says_what_to_use() {
-        for name in DOCUMENTED.split_whitespace() {
+        for name in DOCUMENTED.split_whitespace().filter(|name| *name != REVIEW) {
             assert_ne!(read(&format!("/{name}")), Asked::Unknown, "/{name}");
         }
         for (names, why) in ELSEWHERE {
@@ -592,7 +590,7 @@ mod tests {
             assert!(why.chars().count() <= 105, "{why}");
             for word in why.split_whitespace().filter_map(|word| word.strip_prefix('/')) {
                 let word = word.trim_end_matches([',', '.', ':']);
-                assert!(word.is_empty() || find(word).is_some(), "/{word} in: {why}");
+                assert!(word.is_empty() || word == REVIEW || find(word).is_some(), "/{word} in: {why}");
             }
             for name in *names {
                 assert!(DOCUMENTED.split_whitespace().any(|known| known == *name), "nobody knows /{name}");
