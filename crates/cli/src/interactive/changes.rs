@@ -1,10 +1,15 @@
 //! What changed in the folder, from Git: for `/diff`, and counted for the head of the window.
 
-use std::{collections::HashSet, fs, path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use blinkcode_config::git::DIFF;
 use blinkcode_protocol::{Access, EventBody};
-use blinkcode_tui::{Inbox, Since, count_changes};
+use blinkcode_tui::{Before, Inbox, Since};
 use tokio::{
     sync::watch,
     time::{Instant, sleep},
@@ -47,16 +52,46 @@ impl Changing {
     }
 }
 
-/// Counts whenever `changed` rings, with the numbers of `/diff`, until the session is over.
-pub async fn keep(folder: String, mut changed: watch::Receiver<()>, inbox: Inbox) {
-    while changed.changed().await.is_ok() {
+/// Counts whenever `changed` rings, until the session is over: what `/diff` shows, without what lay there already
+/// when the session began. One that goes on has changed `ours` before, and counts at once.
+pub async fn keep(
+    folder: String,
+    ours: Option<Vec<PathBuf>>,
+    mut changed: watch::Receiver<()>,
+    inbox: Inbox,
+) {
+    let mut before = lies_there(Path::new(&folder), ours.as_deref().unwrap_or_default()).await;
+    if changed.has_changed().unwrap_or(false) {
+        // Git took so long that work was done meanwhile, and nobody can tell the two apart.
+        before = Before::default();
+    }
+    let mut is_due = ours.is_some();
+    while std::mem::take(&mut is_due) || changed.changed().await.is_ok() {
         sleep(SETTLED).await;
         changed.borrow_and_update();
         let began = Instant::now();
         let found = find(Path::new(&folder), &Since::Commit).await;
-        inbox.in_folder(found.ok().flatten().map(|unified| count_changes(&unified)));
+        inbox.in_folder(found.ok().flatten().map(|unified| before.count(&unified)));
         sleep(began.elapsed() * REST).await;
     }
+}
+
+async fn lies_there(folder: &Path, ours: &[PathBuf]) -> Before {
+    let Ok(Some(unified)) = find(folder, &Since::Commit).await else { return Before::default() };
+    let mut before = Before::of(&unified);
+    if !ours.is_empty()
+        && let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await
+        && let Ok(top) = fs::canonicalize(top.trim_end_matches(['\n', '\r']))
+    {
+        let real = |path: &PathBuf| {
+            // One that was deleted has no real path any more, but its folder may have one.
+            let folder = fs::canonicalize(path.parent()?).ok()?;
+            Some(folder.join(path.file_name()?).strip_prefix(&top).ok()?.to_owned())
+        };
+        let ours: HashSet<PathBuf> = ours.iter().filter_map(real).collect();
+        before.forget(|path| ours.contains(Path::new(path)));
+    }
+    before
 }
 
 /// A unified diff as Git writes it, or `None` in a folder without Git.

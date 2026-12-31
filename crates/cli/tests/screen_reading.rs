@@ -539,6 +539,50 @@ async fn the_head_and_the_page_of_changes_say_the_same() {
     terminal.wait_until("nothing to be left", is_quiet).unwrap();
 }
 
+/// 2A10: what lay there when the session began isn't its work, also when somebody goes on with it later.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_head_leaves_out_what_lay_there_before() {
+    let stage = Stage::apart().await;
+    let git = "git -c user.name=t -c user.email=t@example.com";
+    stage.write("a.txt", "one\n");
+    stage.write("theirs.txt", "one\n");
+    let set_up = format!("git init -q -b main . && git add a.txt theirs.txt && {git} commit -qm start");
+    let done =
+        std::process::Command::new("sh").args(["-c", &set_up]).current_dir(stage.project.path()).status();
+    assert!(done.unwrap().success());
+    stage.write("theirs.txt", "one\ntwo\nthree\n");
+    stage.write("notes.md", "remember\nthis\n");
+    let path = stage.project.path().join("a.txt");
+    let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+    stage.model.push(Reply::tool_calls(&[("r1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::tool_calls(&[("e1", "Edit", edit)]));
+    stage.model.push(Reply::text("It is changed."));
+    let head = |screen: &str| screen.lines().take(3).collect::<String>();
+    let is_ours = |screen: &str| head(screen).contains("1 file changed  +1 −1");
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "change it");
+    terminal.wait_for("It is changed.").unwrap();
+    wait_for_the_end(&terminal);
+    terminal.wait_until("the head to count the change", is_ours).unwrap();
+    // It stays when the folder is looked at once more.
+    terminal.type_text("!echo looked").unwrap();
+    let is_typed = |screen: &str| screen.lines().any(|row| row.trim().ends_with("echo looked"));
+    terminal.wait_until("the command", is_typed).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let has_run = |screen: &str| screen.lines().any(|row| row.trim() == "looked");
+    terminal.wait_until("what it printed", has_run).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(is_ours(&terminal.screen()), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &["--dangerously-skip-permissions", "--continue"], &[]);
+    terminal.wait_for("It is changed.").unwrap();
+    terminal.wait_until("the head to know the work of before", is_ours).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0577: one press doesn't end it. Afterwards the terminal is as it was, and the line that is
 /// left opens the session again.
 #[tokio::test(flavor = "multi_thread")]
