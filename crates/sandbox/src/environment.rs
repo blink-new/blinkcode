@@ -59,8 +59,7 @@ pub fn passed_on(name: &str) -> Option<OsString> {
 }
 
 /// The person's own variables without secrets, so that what works in their terminal works here.
-/// `added` comes last and is taken as it is, but for folders in `PATH` that aren't whole. A
-/// sandbox brings some of its own.
+/// `added` comes last and is taken as it is. A sandbox brings some of its own.
 pub fn environment(added: &[(String, String)], cwd: &Path, sandbox: Option<Variables>) -> Variables {
     from(std::env::vars_os(), added, cwd, sandbox)
 }
@@ -91,12 +90,7 @@ fn from(
         set(&mut all, name, value);
     }
     for (name, value) in added {
-        // Settings can come from a file of the project, and its programs don't go first.
-        let is_path = is_same(name.as_ref(), "PATH");
-        let value = if is_path { absolute_only(value.as_ref()) } else { value.into() };
-        if !is_path || !value.is_empty() {
-            set(&mut all, name, value);
-        }
+        set(&mut all, name, value);
     }
     all
 }
@@ -286,26 +280,6 @@ mod tests {
         let all = cleaned(&[("PATH", ".::node_modules/.bin:/opt/bin:/bin")], &[], false);
         assert!(all.contains(&("PATH".into(), "/opt/bin:/bin".into())), "{all:?}");
         assert!(names(&cleaned(&[("PATH", ".")], &[], false)).contains(&"PATH"));
-        let added = |path| cleaned(&[("PATH", "/bin")], &[("PATH", path)], false);
-        assert!(added("./bin:/opt/bin:node_modules/.bin").contains(&("PATH".into(), "/opt/bin".into())));
-        assert!(added("./bin").contains(&("PATH".into(), "/bin".into())), "nothing whole is left of it");
-    }
-
-    /// Windows calls it `Path`, and both names are the same there.
-    #[cfg(windows)]
-    #[test]
-    fn the_path_has_only_whole_folders_by_each_of_its_names() {
-        for name in ["PATH", "Path"] {
-            let path_of = |added: &str| {
-                let all = cleaned(&[("Path", r".\bin;C:\own")], &[(name, added)], false);
-                let mut paths = all.into_iter().filter(|(name, _)| name.eq_ignore_ascii_case("path"));
-                let only = paths.next().unwrap().1;
-                assert!(paths.next().is_none(), "there is one of them");
-                only
-            };
-            assert_eq!(path_of(r".\bin;C:\tools;node_modules\.bin"), r"C:\tools");
-            assert_eq!(path_of(r".\bin"), r"C:\own");
-        }
     }
 
     /// SAFE-012, SAFE-032: no profile is read, and no function takes the name of a program.

@@ -29,7 +29,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 **Caches:** Go, npm, pip and uv get a cache of their own for each project, in our cache folder. They need one that is writable, and one shared with the world outside would let a command leave something there for the person to run.
 
-**Variables** that hold a key stay behind, also for a command without a sandbox: by their name, as `GITHUB_TOKEN`, or by what they say, as an address with a password in it (`postgres://user:password@db.example.com`). An address on this computer comes along. What the caller adds to a command is taken as it is, so the person can name one that has to go through. Only folders in a `PATH` that aren't whole, such as `./bin`, are left out there too. When a `GOPROXY` stays behind, Go fetches nothing instead of asking the public server for the names of private modules.
+**Variables** that hold a key stay behind, also for a command without a sandbox: by their name, as `GITHUB_TOKEN`, or by what they say, as an address with a password in it (`postgres://user:password@db.example.com`). An address on this computer comes along. What the caller adds to a command is taken as it is, so the person can name one that has to go through. When a `GOPROXY` stays behind, Go fetches nothing instead of asking the public server for the names of private modules.
 
 **A worktree** keeps its commits in another folder. `repository_of` finds it, and the program adds it for the project itself, never for a folder that a command names.
 
