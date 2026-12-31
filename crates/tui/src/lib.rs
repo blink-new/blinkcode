@@ -24,6 +24,7 @@ pub mod format;
 mod fuzzy;
 mod history;
 mod input;
+mod look;
 mod markdown;
 mod menu;
 mod meter;

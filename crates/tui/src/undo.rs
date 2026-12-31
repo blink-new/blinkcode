@@ -10,9 +10,9 @@ use blinkcode_protocol::{
 use crate::{
     choices::{self, Choice},
     format,
+    look::frame::ledger,
     style::{BAD, GOOD, SOFT, TEXT, WARN},
     text::{self, Line},
-    transcript::ledger,
 };
 
 /// The rows of the screen, and which of them carries the mark of the chosen action.

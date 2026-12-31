@@ -7,6 +7,7 @@ use crate::{
     areas::{Area, Hit},
     composer::Composer,
     input::{Code, Key},
+    look::signs,
     question::{Asker, Panel},
     style::{GOOD, SOFT, TEXT, WARN},
     text::{self, Line, wrap},
@@ -319,14 +320,17 @@ impl Ask {
         let longest = [16, 10, 6, 0].into_iter().find(|longest| needs(*longest) <= width);
         // In the smallest windows there are signs and numbers only: `✓1 ○2 ○3 ›`.
         let is_tiny = longest.is_none();
-        let (longest, gap, send) =
-            (longest.unwrap_or(0), if is_tiny { " " } else { "   " }, if is_tiny { "›" } else { "Send" });
+        let (longest, gap, send) = (
+            longest.unwrap_or(0),
+            if is_tiny { " " } else { "   " },
+            if is_tiny { signs::CHOSEN.0 } else { "Send" },
+        );
         let mut line = Line::default();
         for at in 0..=count {
             let start = line.width();
             let style = if at == self.at { TEXT.bold().underline() } else { SOFT };
             if at < count {
-                let (sign, color) = if self.is_answered(at) { ("✓", GOOD) } else { ("○", SOFT) };
+                let (sign, color) = if self.is_answered(at) { signs::DONE } else { signs::TO_DO };
                 line.push(sign, color);
                 line.push(if is_tiny { "" } else { " " }, TEXT);
                 line.push(&name(at, longest), style);
@@ -356,7 +360,8 @@ impl Ask {
             };
             let mut first = Line::new(&format!("{}  ", row + 1), SOFT);
             if question.multi_select || self.questions.len() > 1 {
-                first.push(if is_chosen { "✓ " } else { "○ " }, if is_chosen { GOOD } else { SOFT });
+                let (sign, color) = if is_chosen { signs::DONE } else { signs::TO_DO };
+                first.push(&format!("{sign} "), color);
             }
             let rest = Line::new(&" ".repeat(first.width()), TEXT);
             let label = Line::new(&text::prose(&option.label).replace('\n', " "), style);

@@ -6,6 +6,7 @@ use crate::{
     field::Field,
     fuzzy,
     input::{Code, Key},
+    look::signs,
     question::Panel,
     style::{GOOD, SOFT, TEXT},
     text::{self, Line},
@@ -143,7 +144,7 @@ impl Pick {
             let room = if entry.detail.is_empty() { width } else { widest };
             let mut line = Line::new(&text::shorten(&label, room), style);
             if entry.is_marked {
-                line.push(" ✓", GOOD);
+                line.push(&format!(" {}", signs::DONE.0), signs::DONE.1);
             }
             if !entry.detail.is_empty() {
                 line.push(&" ".repeat((widest + 4).saturating_sub(line.width())), TEXT);

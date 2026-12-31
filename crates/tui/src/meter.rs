@@ -4,7 +4,8 @@ use blinkcode_protocol::{Cost, Usage};
 
 use crate::{
     format::{self, Spent},
-    style::{ACCENT, BAD, FAINT, SOFT, TEXT, WARN},
+    look::frame,
+    style::{ACCENT, BAD, SOFT, TEXT, WARN},
     text::{self, Line},
 };
 
@@ -97,9 +98,7 @@ impl Meter {
         let used =
             if self.context == 0 { 0 } else { ((share * width as f64).round() as usize).clamp(1, width) };
         let style = if share >= NEARLY_FULL { WARN } else { ACCENT };
-        let mut line = Line::new(&"━".repeat(used), style);
-        line.push(&"─".repeat(width - used), FAINT);
-        line
+        frame::gauge(used, width, style)
     }
 
     /// Context, cache and money. The last part goes first when there is no room.

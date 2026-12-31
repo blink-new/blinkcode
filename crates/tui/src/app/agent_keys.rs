@@ -1,6 +1,6 @@
 //! The list of agents, and the way into one of them and back.
 
-use super::{draw::Place, *};
+use super::*;
 use crate::areas::Hit;
 
 impl App {

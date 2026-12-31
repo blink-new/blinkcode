@@ -32,6 +32,7 @@ use crate::{
     diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
+    look::{frame::Place, signs},
     menu::{self, Menu},
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
@@ -47,16 +48,12 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Point, Transcript, VERBS},
+    transcript::{Doing, Point, Transcript},
     trust::{self, HeldBack},
     undo,
     words::Words,
 };
 
-/// Text wider than this is tiring to read.
-const MAX_TEXT: usize = 100;
-/// The margin that holds the marks: what is yours, what is alive, what is chosen.
-const MARGIN: usize = 4;
 /// After this long without a sign from the model, say so.
 const SILENCE_MS: u64 = 10_000;
 

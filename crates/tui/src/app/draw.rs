@@ -3,10 +3,11 @@
 use super::*;
 use crate::{
     areas::Hit,
+    look::frame::{self, ledger, put_sign},
     quiet::QUIET_MS,
     search,
     style::{GOOD, Ink, OWN, Paper},
-    transcript::{MOMENT_MS, Moment, Row, counted, ledger, one_line},
+    transcript::{MOMENT_MS, Moment, Row, counted, one_line},
 };
 
 impl App {
@@ -21,7 +22,7 @@ impl App {
     /// What will not change any more, drawn for the terminal's own scrollback. Everything, when
     /// the session `is_over`.
     pub fn settled(&mut self, cols: usize, is_over: bool) -> Option<Screen> {
-        let place = Place::new(cols, self.look.text_width.unwrap_or(MAX_TEXT).max(20));
+        let place = Place::new(cols, self.look.text_width.unwrap_or(signs::MAX_TEXT).max(20));
         if place.width == 0 {
             return None;
         }
@@ -41,7 +42,7 @@ impl App {
     /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
     pub fn draw(&mut self, screen: &mut Screen) {
         screen.clear();
-        let place = Place::new(screen.cols(), self.look.text_width.unwrap_or(MAX_TEXT).max(20));
+        let place = Place::new(screen.cols(), self.look.text_width.unwrap_or(signs::MAX_TEXT).max(20));
         if place.width == 0 || screen.rows() == 0 {
             return;
         }
@@ -171,7 +172,7 @@ impl App {
         } else {
             screen.put_line(place.left, row, place.right, &rows[at].line);
         }
-        screen.put(place.mark, row, place.left, "›", ACCENT);
+        put_sign(screen, place, row, signs::CHOSEN);
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), row));
         row
     }
@@ -183,7 +184,7 @@ impl App {
         let mut row = bottom;
         for (at, queued) in self.queue.iter().enumerate().rev().take(shown) {
             row -= 1;
-            let mut line = Line::new(&format!("{:<VERBS$}", if at == 0 { "Next" } else { "Then" }), SOFT);
+            let mut line = frame::label(if at == 0 { "Next" } else { "Then" }, SOFT);
             let text = text::prose(&queued.for_editor()).replace('\n', " ");
             let hint = if at + 1 == self.queue.len() { "up takes it back" } else { "" };
             line.push(&text::shorten(&text, place.width.saturating_sub(VERBS + hint.len() + 2)), TEXT);
@@ -253,7 +254,7 @@ impl App {
         }
         // Only the place that has the keyboard carries the accent.
         let has_keyboard = self.panel.is_none() || !self.draft.is_empty();
-        let (sign, style) = if self.draft.is_own() { ("!", OWN) } else { ("›", ACCENT) };
+        let (sign, style) = if self.draft.is_own() { signs::OWN_COMMAND } else { signs::PROMPT };
         screen.put(place.mark, top, place.left, sign, if has_keyboard { style } else { FAINT });
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
@@ -312,7 +313,7 @@ impl App {
             }
         }
         if let Some(mark) = mark.and_then(|mark| mark.checked_sub(skipped)) {
-            screen.put(place.mark, top + mark, place.left, menu::MARK.0, menu::MARK.1);
+            put_sign(screen, place, top + mark, signs::CHOSEN);
         }
     }
 
@@ -324,7 +325,7 @@ impl App {
         if !self.draft.is_empty() {
             // What was typed meanwhile isn't lost, and isn't an answer.
             let draft = text::prose(&self.draft.full_text()).replace('\n', " ");
-            let mut line = Line::new(&format!("{:<VERBS$}", "Draft"), SOFT);
+            let mut line = frame::label("Draft", SOFT);
             let sign = if self.draft.is_own() { "! " } else { "" };
             line.push(sign, OWN);
             line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS + sign.len())), TEXT);
@@ -338,7 +339,7 @@ impl App {
             screen.put_line(place.left, top + at, place.right, line);
         }
         if let Some(mark) = panel.mark {
-            screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
+            put_sign(screen, place, top + mark, signs::CHOSEN);
         }
         screen.areas.extend(panel.areas.into_iter().map(|area| area.moved(place.left, top)));
         top
@@ -390,7 +391,7 @@ impl App {
         };
         let (what, since) = if asks { ("Waiting for you".to_owned(), None) } else { state };
         let alive = asks || self.options.still || self.now.saturating_sub(heard) < BEAT_MS;
-        screen.put(place.mark, row, place.left, "▍", if alive { ACCENT } else { FAINT });
+        put_sign(screen, place, row, if alive { signs::ALIVE } else { signs::SILENT });
 
         // How to go on matters more than the end of a long reason.
         let keys = if self.waits_to_retry() && place.width > 60 { 34 } else { 0 };
@@ -472,7 +473,7 @@ impl App {
         if let Some(Panel { what: What::Takeover(offer, None), selected, .. }) = &self.panel {
             let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
             let top = height.saturating_sub(rows.len());
-            screen.put(place.mark, top, place.left, takeover::MARK.0, takeover::MARK.1);
+            put_sign(screen, place, top, signs::OURS);
             draw_rows(screen, place, height + 1, (rows, mark), (*selected, 3));
             return;
         }
@@ -522,13 +523,12 @@ impl App {
         rows.push(place_line);
         rows.push(Line::default());
         let mut fact = |name: &str, value: &str, note: Option<&str>| {
-            let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
             let mut line = Line::new(&text::exact(value), TEXT);
             if let Some(note) = note {
                 line.push("   ", TEXT);
                 line.push(&text::exact(note), SOFT);
             }
-            wrap(&line, place.width, &label, &Line::new(&" ".repeat(VERBS), SOFT), &mut rows);
+            frame::fact(name, SOFT, &line, place.width, &mut rows);
         };
         let model = self.model.rsplit('/').next().unwrap_or(&self.model);
         fact("Model", model, self.options.price.as_deref());
@@ -550,7 +550,7 @@ impl App {
         for (at, line) in rows.iter().take(height).enumerate() {
             screen.put_line(place.left, top + at, place.right, line);
         }
-        screen.put(place.mark, top, place.left, "▍", ACCENT);
+        put_sign(screen, place, top, signs::OURS);
     }
 }
 
@@ -569,13 +569,13 @@ fn draw_conversation(screen: &mut Screen, place: &Place, top: usize, rows: &[Row
     let mut has_mark = false;
     for (at, row) in rows.iter().enumerate() {
         if row.is_prompt {
-            screen.put(place.mark, top + at, place.left, "›", ACCENT);
+            put_sign(screen, place, top + at, signs::PROMPT);
         }
         screen.put_line(place.left, top + at, place.right, row.line);
         if view.marked == Some(row.item) && row.line.width() > 0 {
             // Of a block that begins above the window, the first row that can be seen.
             let is_mark = !std::mem::replace(&mut has_mark, true);
-            screen.put(place.mark, top + at, place.left, if is_mark { "▸" } else { " " }, ACCENT);
+            put_sign(screen, place, top + at, if is_mark { signs::READING } else { signs::NONE });
         }
         for (from, to) in find_words(&row.line.text, view.wanted) {
             let paper = if view.marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
@@ -623,10 +623,16 @@ fn draw_moment(screen: &mut Screen, place: &Place, row: usize, moment: Moment, n
             let light = place.width / 6;
             let head = eased(now - since) * (place.width + light) / 1_000;
             // Behind the light the line is green, before it still grey.
-            screen.put(place.left + head.min(place.width), row, place.right, &"─".repeat(place.width), FAINT);
+            screen.put(
+                place.left + head.min(place.width),
+                row,
+                place.right,
+                &signs::LINE.repeat(place.width),
+                FAINT,
+            );
             let from = place.left + head.saturating_sub(light);
             let to = place.left + head.min(place.width);
-            screen.put(from.min(to), row, to, &"━".repeat(light), GOOD);
+            screen.put(from.min(to), row, to, &signs::HEAVY_LINE.repeat(light), GOOD);
         }
         Moment::Counted { count, since } if now.saturating_sub(since) < MOMENT_MS => {
             let so_far = count * eased(now - since) as u64 / 1_000;
@@ -663,7 +669,7 @@ fn draw_rows(
         screen.put_line(place.left, top + at, place.right, line);
     }
     if let Some(mark) = mark.checked_sub(skipped) {
-        screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
+        put_sign(screen, place, top + mark, signs::CHOSEN);
     }
     for choice in 0..count {
         if let Some(row) = (top + mark + choice).checked_sub(selected + skipped) {
@@ -671,23 +677,6 @@ fn draw_rows(
         }
     }
     top
-}
-
-/// The columns everything keeps to: marks, then one left edge and one right edge for all.
-pub(super) struct Place {
-    pub mark: usize,
-    pub left: usize,
-    pub right: usize,
-    pub width: usize,
-}
-
-impl Place {
-    fn new(cols: usize, widest: usize) -> Self {
-        let margin = if cols < 60 { 2 } else { MARGIN };
-        let width = cols.saturating_sub(margin * 2).min(widest);
-        let left = (cols - width) / 2;
-        Self { mark: left.saturating_sub(2), left, right: left + width, width }
-    }
 }
 
 pub(super) fn mode_name(mode: PermissionMode) -> &'static str {

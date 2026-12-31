@@ -3,6 +3,7 @@
 use crate::{
     composer::Composer,
     format,
+    look::signs::{self, Sign},
     meter::Meter,
     search,
     style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT, WARN},
@@ -28,12 +29,12 @@ impl Group {
         }
     }
 
-    fn mark(self) -> (&'static str, Style) {
+    fn mark(self) -> Sign {
         match self {
-            Self::NeedsYou => ("!", WARN),
-            Self::Working => ("▸", ACCENT),
-            Self::Failed => ("✗", BAD),
-            Self::Done => ("✓", GOOD),
+            Self::NeedsYou => signs::NEEDS_YOU,
+            Self::Working => signs::DOING,
+            Self::Failed => signs::FAILED,
+            Self::Done => signs::DONE,
         }
     }
 }

@@ -20,11 +20,11 @@ use crate::{
     code::{self, Language, Open},
     diff::{Change, Diff, Hunk},
     input::{Code, Key},
+    look::frame,
     plan::Plan,
     quiet::Quiet,
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::VERBS,
 };
 
 /// The end of a long command is always shown: that's where a second command hides.
@@ -702,9 +702,8 @@ impl Permission {
     /// Why it is asked, and where it would happen.
     pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
         let mut fact = |name: &str, value: &str| {
-            let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
-            let indent = Line::new(&" ".repeat(VERBS), SOFT);
-            wrap(&Line::new(&text::exact(value).replace('\n', " "), TEXT), width, &label, &indent, out);
+            let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
+            frame::fact(name, SOFT, &value, width, out);
         };
         if !self.reason.trim().is_empty() {
             fact("Why", self.reason.trim());
@@ -746,8 +745,6 @@ fn name_files(paths: &[PathBuf]) -> String {
         many => format!("{} files", many.len()),
     }
 }
-
-pub const MARK: (&str, Style) = ("›", ACCENT);
 
 #[cfg(test)]
 mod tests {

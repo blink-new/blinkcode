@@ -10,6 +10,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, CowStr, Event, LinkType, Options,
 
 use crate::{
     code::{self, Language, Open},
+    look::{frame, signs},
     style::{FAINT, GOOD, Ink, Paper, SOFT, Style, TEXT},
     text::{self, Line, wrap},
 };
@@ -493,12 +494,12 @@ impl Renderer<'_> {
             Event::HardBreak => self.end_text(),
             Event::Rule => {
                 self.begin_block(&range);
-                let line = Line::new(&"─".repeat(self.room()), FAINT);
+                let line = frame::line(self.room(), FAINT);
                 self.put(&line);
             }
             Event::TaskListMarker(done) => {
-                let (mark, style) = if done { ("✓ ", GOOD) } else { ("○ ", SOFT) };
-                self.line.push(mark, style);
+                let (mark, style) = if done { signs::DONE } else { signs::TO_DO };
+                self.line.push(&format!("{mark} "), style);
             }
             Event::FootnoteReference(name) => self.line.push(&format!("[{name}]"), SOFT),
             Event::InlineMath(math) | Event::DisplayMath(math) => self.line.push(&math, self.style),
@@ -768,7 +769,7 @@ impl Renderer<'_> {
                 let mut line = self.prefix(true);
                 line.skip = line.text.len();
                 let total = widths.iter().sum::<usize>() + COLUMN_GAP * (widths.len() - 1);
-                line.push(&"─".repeat(total), FAINT);
+                line.push(&signs::LINE.repeat(total), FAINT);
                 self.out.push(line);
             }
         }
@@ -798,7 +799,7 @@ impl Renderer<'_> {
 /// The bullet as we draw it, or the number as it was written.
 fn marker(item: &str) -> String {
     let digits = item.trim_start().chars().take_while(char::is_ascii_digit).collect::<String>();
-    if digits.is_empty() { "• ".to_owned() } else { format!("{digits}. ") }
+    if digits.is_empty() { format!("{} ", signs::POINT) } else { format!("{digits}. ") }
 }
 
 /// Widths that fit into `room`: narrow columns get what they need, wide ones share the rest.

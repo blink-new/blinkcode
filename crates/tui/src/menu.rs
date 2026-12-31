@@ -163,5 +163,3 @@ impl Menu {
         (rows, mark)
     }
 }
-
-pub const MARK: (&str, crate::style::Style) = ("›", ACCENT);

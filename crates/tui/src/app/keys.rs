@@ -821,7 +821,7 @@ impl App {
         if is("statusline", name) {
             let shown = |part: &str| self.look.line_parts.iter().any(|shown| shown == part);
             let row = |(part, what): &(&str, &str)| {
-                Item::new(*part, format!("{} {what}", if shown(part) { "✓" } else { " " }))
+                Item::new(*part, format!("{} {what}", if shown(part) { signs::DONE.0 } else { " " }))
             };
             return commands::LINE_PARTS.iter().map(row).collect();
         }

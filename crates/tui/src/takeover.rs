@@ -8,9 +8,9 @@ use blinkcode_protocol::{Takeover, TakeoverText};
 use crate::{
     choices::{self, Choice},
     format,
+    look::frame,
     style::{ACCENT, SOFT, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::VERBS,
 };
 
 /// The task is shown in full up to this many rows.
@@ -33,10 +33,7 @@ pub fn rows(offer: &Takeover, selected: usize, armed: bool, now: u64, width: usi
     out.append(&mut task);
     out.push(Line::default());
 
-    let mut fact = |name: &str, value: Line| {
-        let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
-        wrap(&value, width, &label, &Line::new(&" ".repeat(VERBS), SOFT), &mut out);
-    };
+    let mut fact = |name: &str, value: Line| frame::fact(name, SOFT, &value, width, &mut out);
     let files = format::plural(offer.files_changed as usize, "file changed", "files changed");
     let done = match offer.steps {
         Some((done, all)) => format!("{done} of {all} steps, {files}"),
@@ -170,5 +167,3 @@ fn ago(ms: u64) -> String {
         _ => format::plural(minutes as usize / 1_440, "day ago", "days ago"),
     }
 }
-
-pub const MARK: (&str, crate::style::Style) = ("▍", ACCENT);

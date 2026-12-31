@@ -5,9 +5,10 @@ use blinkcode_protocol::{Receipt, report::FileCount};
 
 use crate::{
     format,
+    look::frame::{self, ledger},
     style::{BAD, FAINT, GOOD, SOFT, TEXT, WARN},
-    text::{self, Line, wrap},
-    transcript::{VERBS, ledger, one_line},
+    text::{self, Line},
+    transcript::one_line,
 };
 
 /// Several checks that passed are one row until somebody opens it. What failed or was not proved is
@@ -22,7 +23,7 @@ pub fn rows(receipt: &Receipt, ms: u64, is_open: bool, width: usize, out: &mut V
     if has_work || has_proof {
         // A turn with nothing left open is seen from its line alone.
         let style = if is_all_proved(receipt) { GOOD } else { FAINT };
-        out.push(Line::new(&"─".repeat(width), style));
+        out.push(frame::line(width, style));
     }
     let folds = !is_open && hides(receipt);
     for check in receipt.checks.iter().filter(|check| !folds || check.exit_code != 0) {
@@ -43,9 +44,8 @@ pub fn rows(receipt: &Receipt, ms: u64, is_open: bool, width: usize, out: &mut V
         out.push(ledger("Proved", GOOD, &last, TEXT, &result, width));
     }
     let mut say = |verb: &str, style, words: &str| {
-        let label = Line::new(&format!("{verb:<VERBS$}"), style);
-        let indent = Line::new(&" ".repeat(VERBS), TEXT);
-        wrap(&Line::new(&text::prose(words).replace('\n', " "), TEXT), width, &label, &indent, out);
+        let words = Line::new(&text::prose(words).replace('\n', " "), TEXT);
+        frame::fact(verb, style, &words, width, out);
     };
     if let Some(review) = &receipt.review {
         say("Review", if review.passed { GOOD } else { WARN }, &review.summary);

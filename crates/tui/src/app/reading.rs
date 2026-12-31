@@ -1,6 +1,6 @@
 //! Reading: the keyboard moves through the conversation instead of the prompt.
 
-use super::{draw::Place, *};
+use super::*;
 use crate::{composer::Composer, search, transcript::Direction};
 
 /// Time a search may take from one frame.

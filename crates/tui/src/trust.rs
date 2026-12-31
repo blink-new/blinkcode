@@ -7,10 +7,13 @@ use crate::{
     choices::{self, Choice},
     diff::Diff,
     format,
+    look::{
+        frame::{self, ledger},
+        signs::VERBS,
+    },
     question::fold,
     style::{SOFT, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::{VERBS, ledger},
 };
 
 /// Something a project brings that runs, opens or pays for something.
@@ -182,7 +185,7 @@ impl Question {
 impl Held {
     pub fn rows(&self, width: usize, out: &mut Vec<Line>) {
         let name = Line::new(&text::shorten(&text::exact(&self.name), width / 3), SOFT);
-        let indent = Line::new(&" ".repeat(VERBS), TEXT);
+        let indent = frame::indent();
         // The whole command, however long: what is cut off is what could hurt.
         let one_line = text::exact(&self.what).replace('\n', " ");
         let room = width.saturating_sub(VERBS + name.width() + 2);

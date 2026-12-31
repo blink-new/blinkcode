@@ -7,6 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     format,
     input::{Code, Key},
+    look::signs,
     style::{SOFT, TEXT},
     text::{self, Line},
 };
@@ -118,7 +119,8 @@ impl Field {
         }
         if self.is_hidden {
             let count = self.text.trim().graphemes(true).count();
-            let mut line = Line::new(&"•".repeat(count.min(DOTS).min(width.saturating_sub(16))), TEXT);
+            let mut line =
+                Line::new(&signs::HIDDEN.repeat(count.min(DOTS).min(width.saturating_sub(16))), TEXT);
             let cursor = line.width();
             line.push(&format!("  {}", format::plural(count, "character", "characters")), SOFT);
             return (line, cursor.min(width.saturating_sub(1)));

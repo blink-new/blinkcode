@@ -17,6 +17,10 @@ use crate::{
     changes::Changed,
     diff::Diff,
     format,
+    look::{
+        frame::{self, ledger},
+        signs::{self, VERBS},
+    },
     markdown::Document,
     receipt, search,
     style::{ACCENT, BAD, GOOD, OWN, SOFT, Style, TEXT, WARN},
@@ -25,8 +29,6 @@ use crate::{
     words::Words,
 };
 
-/// The width of the verb column, with the space after it.
-pub const VERBS: usize = 9;
 /// Rows of a change that are shown before it has to be opened.
 const DIFF_PREVIEW: usize = 24;
 /// Rows of a failed command that are shown without opening it.
@@ -1245,7 +1247,7 @@ impl Body {
                 }
                 out.push(ledger(verb, SOFT, if *open { "" } else { &gist }, SOFT.italic(), &result, width));
                 if *open {
-                    let indent = Line::new(&" ".repeat(VERBS), TEXT);
+                    let indent = frame::indent();
                     for line in text::prose(text.trim()).split('\n') {
                         wrap(&Line::new(line, SOFT.italic()), width, &indent, &indent, out);
                     }
@@ -1256,13 +1258,19 @@ impl Body {
             Self::Counted { count, .. } => out.push(counted(*count)),
             Self::Todos(todos) => {
                 for todo in todos {
-                    let (mark, mark_style, style) = match todo.status {
-                        TodoStatus::Done => ("✓ ", GOOD, SOFT),
-                        TodoStatus::InProgress => ("▸ ", ACCENT, TEXT),
-                        TodoStatus::Pending => ("○ ", SOFT, TEXT),
+                    let ((mark, mark_style), style) = match todo.status {
+                        TodoStatus::Done => (signs::DONE, SOFT),
+                        TodoStatus::InProgress => (signs::DOING, TEXT),
+                        TodoStatus::Pending => (signs::TO_DO, TEXT),
                     };
                     let text = Line::new(&text::prose(&todo.text).replace('\n', " "), style);
-                    wrap(&text, width, &Line::new(mark, mark_style), &Line::new("  ", TEXT), out);
+                    wrap(
+                        &text,
+                        width,
+                        &Line::new(&format!("{mark} "), mark_style),
+                        &Line::new("  ", TEXT),
+                        out,
+                    );
                 }
             }
             Self::Note { text, style } => {
@@ -1304,28 +1312,6 @@ fn told(parts: &[Part]) -> Option<String> {
     let text = text.trim().trim_end_matches("</program-note>").trim();
     // Its beginning says what it is about, and that is enough for a row.
     Some(format!("Told the model: {}", text::shorten(&one_line(text), 60)))
-}
-
-/// One row of the ledger.
-pub fn ledger(
-    verb: &str,
-    verb_style: Style,
-    object: &str,
-    style: Style,
-    result: &Line,
-    width: usize,
-) -> Line {
-    let mut line = Line::new(&text::shorten(verb, VERBS - 1), verb_style);
-    line.push(&" ".repeat(VERBS.saturating_sub(line.width())), TEXT);
-    let room = width.saturating_sub(VERBS + result.width() + 2);
-    let is_path = object.contains('/') && !object.contains(' ');
-    let object = if is_path { text::shorten_middle(object, room) } else { text::shorten(object, room) };
-    line.push(&object, style);
-    if !result.is_empty() {
-        line.push(&" ".repeat(width.saturating_sub(line.width() + result.width()).max(1)), TEXT);
-        line.push_line(result);
-    }
-    line
 }
 
 impl Tool {
@@ -1440,7 +1426,7 @@ impl Tool {
 
 /// The end of what a command printed: that is where it says what went wrong.
 fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
-    let indent = Line::new(&" ".repeat(VERBS), TEXT);
+    let indent = frame::indent();
     // Instead of saying that one line is hidden, it can stand there itself.
     let limit = if lines == limit + 1 { lines } else { limit };
     let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();

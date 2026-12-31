@@ -5,10 +5,13 @@ use serde::Deserialize;
 use crate::{
     choices::{self, Choice},
     format,
+    look::{
+        frame::{self, ledger},
+        signs::VERBS,
+    },
     question::fold,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::{VERBS, ledger},
     trust::{Held, HeldFile},
 };
 
@@ -170,9 +173,8 @@ impl Server {
     fn body(&self, width: usize) -> Vec<Line> {
         let mut out = Vec::new();
         let fact = |name: &str, words: &str, style: Style, out: &mut Vec<Line>| {
-            let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
-            let indent = Line::new(&" ".repeat(VERBS), TEXT);
-            wrap(&Line::new(&text::exact(words).replace('\n', " "), style), width, &label, &indent, out);
+            let words = Line::new(&text::exact(words).replace('\n', " "), style);
+            frame::fact(name, SOFT, &words, width, out);
         };
         if let ServerState::Held(held) = &self.state {
             // The whole command and the script behind it, as in the question about trust.
