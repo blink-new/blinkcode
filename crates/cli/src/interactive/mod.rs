@@ -32,7 +32,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Live, Request, assemble},
+    session::{Assembled, Failure, Held, Live, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -142,6 +142,7 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// What the project would run, and may not yet.
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
@@ -156,7 +157,7 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, client, model, live, held, .. } =
+    let Assembled { session, session_id, start, notes, scratch, config, client, model, live, held, handles } =
         assemble(Request { args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -183,6 +184,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         live,
         id,
         before,
+        held_by: handles.held_by,
         held,
         start,
         facts,
@@ -353,6 +355,15 @@ impl Current {
         before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
         inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone()));
+        if let Some(held_by) = started.held_by.take() {
+            let unheld = inbox.clone();
+            tokio::task::spawn_blocking(move || {
+                // Whatever the mode is now: another one is one key away.
+                if held_by() != Held::Sandbox {
+                    unheld.without_sandbox();
+                }
+            });
+        }
         let (tell, told) = watch::channel(started.facts.clone());
         tokio::spawn(own_line::keep(started.config.clone(), told, inbox.clone()));
         Self { started, was_used, tell }

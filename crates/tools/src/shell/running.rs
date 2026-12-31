@@ -72,6 +72,7 @@ pub struct Running {
     /// A person, or the model, can type into it.
     pub terminal: bool,
     pub is_confined: bool,
+    pub lost: Vec<String>,
     pub started: Instant,
     phase: watch::Sender<Phase>,
     /// Counts output, so that a reader can wait for more.
@@ -108,6 +109,8 @@ pub struct Start {
     /// The command writes here instead of to us, so that it can outlive us.
     pub log: Option<File>,
     pub is_confined: bool,
+    /// Variables it would have had in the sandbox.
+    pub lost: Vec<String>,
     pub limit: Option<Duration>,
     pub keep_running: bool,
 }
@@ -123,6 +126,7 @@ impl Running {
             command: start.command,
             terminal: start.terminal,
             is_confined: start.is_confined,
+            lost: start.lost,
             started: Instant::now(),
             phase: watch::Sender::new(Phase::Running),
             heard: watch::Sender::new(0),
