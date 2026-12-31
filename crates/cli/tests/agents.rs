@@ -684,3 +684,46 @@ async fn an_agent_that_changes_its_folder_moves_nobody_else() {
     let at = |request: usize| last_text(&asked[request]).trim().to_owned();
     assert_eq!((at(3), at(5), at(7)), (format!("{here}/sub"), here.clone(), here));
 }
+
+/// The conversation was summarised. The model still knows which agent is done and can be asked, and what runs
+/// in the background, so it asks that one and starts no new one.
+#[cfg(unix)]
+#[tokio::test]
+async fn after_a_summary_the_model_knows_whom_it_can_ask() {
+    let stage = Stage::new([]).await;
+    stage.model.push(start(&[task("c1", json!({"prompt": "Look for apples.", "subagent_type": "explore"}))]));
+    stage.model.push(Reply::text("Red ones."));
+    let server = json!({"command": "exec sleep 600", "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("c2", "Bash", server)]));
+    stage.model.push(Reply::text("Both are there."));
+    let mut child = stage
+        .command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
+        .args(["--permission-mode", "bypass"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("Find apples and start the server")).await;
+    let first = talk.until("agent_started").await["id"].as_str().unwrap().to_owned();
+    talk.until("result").await;
+    stage.model.push(Reply::text("The apples are red."));
+    talk.say(r#"{"type":"compact"}"#).await;
+    talk.until("compacted").await;
+    stage.model.push(start(&[task("c3", json!({"prompt": "What do they cost?", "resume": first}))]));
+    stage.model.push(Reply::text("Two dollars."));
+    stage.model.push(Reply::text("Two dollars each."));
+    talk.say(&said("And their price?")).await;
+    let again = talk.until("agent_started").await;
+    assert_eq!(again["id"].as_str(), Some(first.as_str()), "the same one");
+    assert_eq!(talk.until("result").await["result"], "Two dollars each.");
+    // A run would wait for the server.
+    child.kill().await.unwrap();
+
+    let asked = stage.asked();
+    let record = asked.iter().find(|request| last_text(request).contains("And their price?")).unwrap();
+    let record = record["messages"].to_string();
+    assert!(record.contains(&format!("- {first} (explore): Look for apples.")), "{record}");
+    assert!(record.contains("Still running in the background:") && record.contains("shell_1"), "{record}");
+    let of_agent = asked.iter().find(|request| last_text(request).contains("What do they cost?")).unwrap();
+    assert!(of_agent["messages"].to_string().contains("Red ones."), "it remembers its work");
+}

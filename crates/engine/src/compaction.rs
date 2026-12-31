@@ -484,6 +484,7 @@ impl Agent {
             plan: plan.map(|plan| within(&plan, limit * PLAN_PERCENT / 100)),
             todos: &lock(&self.host.todos).clone(),
             background: background.iter().map(|(id, title)| format!("{id}: {title}")).collect(),
+            agents: self.host.who_can_be_asked(),
             in_the_middle,
         }
         .write();

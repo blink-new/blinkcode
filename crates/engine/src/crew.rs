@@ -31,6 +31,7 @@ use crate::{
     host::{AgentHost, Input, Wanted},
     lock,
     place::Place,
+    receipt::short,
     review::{self, REVIEW},
     toolbox::Toolbox,
 };
@@ -53,6 +54,8 @@ pub(crate) const TASK: &str = "Task";
 pub(crate) const PLAN: &str = "ExitPlanMode";
 /// A task longer than this belongs in a file.
 const LONGEST_TASK: usize = 400_000;
+/// Agents that a record names, the newest ones.
+const MOST_NAMED: usize = 20;
 /// What a report may add to the conversation of the one who asked, in characters.
 const LONGEST_REPORT: usize = 30_000;
 /// What the screen gets of a report, in characters.
@@ -922,6 +925,32 @@ impl AgentHost {
                 host.deliver(Input::Aside(format!("From a hook of the person: {text}")));
             }
         }
+    }
+
+    /// Agents that this one started and that can be asked more, for a record that takes the place of the
+    /// conversation. Without it the model would start new ones for what these know already.
+    pub(crate) fn who_can_be_asked(&self) -> Vec<String> {
+        if !self.tools.has(TASK) {
+            return Vec::new();
+        }
+        let line = |id: &str, kind: &str, about: &str| format!("{id} ({kind}): {}", short(about));
+        let members = lock(&self.shared.crew.members);
+        let is_ours = |host: &Self| host.parent.as_ref().is_some_and(|parent| parent.id == self.id);
+        // Those of an earlier program belong to the main agent, as far as anybody knows.
+        let earlier =
+            self.shared.crew.left.iter().filter(|agent| self.id.is_none() && agent.folder.is_none());
+        let earlier = earlier.filter(|agent| !members.contains_key(&agent.id));
+        let earlier = earlier.filter_map(|agent| Some(line(&agent.id, agent.kind.as_deref()?, &agent.name)));
+        let at_rest = members.iter().filter(|(_, member)| !member.busy && member.resting.is_some());
+        let at_rest = at_rest.filter(|(_, member)| is_ours(&member.host)).filter_map(|(id, member)| {
+            // See `Order::task`.
+            let mut lines = member.task.lines();
+            let kind = lines.next().filter(|kind| *kind != REVIEW)?;
+            Some(line(id, kind, lines.next().unwrap_or_default()))
+        });
+        let mut all: Vec<String> = earlier.chain(at_rest).collect();
+        all.drain(..all.len().saturating_sub(MOST_NAMED));
+        all
     }
 
     /// What the one who asked gets to read. The facts come from us and not from the agent.
