@@ -163,3 +163,30 @@ fn two_times_esc_without_an_earlier_prompt_says_so() {
     let screen = person.press(Code::Char('a'));
     assert!(screen.marks("a") && !screen.contains(words), "it goes with the next key\n{screen}");
 }
+
+/// 3N7: Esc that closes a list is the first of two times Esc, when the next one can empty the prompt, and says so. While
+/// something works the next one stops that, and nothing else is said.
+#[test]
+fn esc_after_a_list_clears_the_prompt() {
+    let words = "esc again clear prompt";
+    for typed in ["look at @notes", "@notes//", "/unheard-of"] {
+        let mut person = Person::new();
+        person.types(typed);
+        let screen = person.press(Code::Escape);
+        assert!(screen.contains(words) && screen.marks(typed), "{typed}\n{screen}");
+        let screen = person.press(Code::Escape);
+        assert!(!screen.contains(typed), "{typed}\n{screen}");
+        // Up has it back.
+        assert!(person.press(Code::Up).marks(typed), "{typed}");
+    }
+    let mut person = Person::with_agents(0);
+    person.types("look at @notes");
+    assert!(!person.press(Code::Escape).contains(words));
+    person.press(Code::Escape);
+    assert_eq!(person.sent(), [Command::Interrupt]);
+    // A sign without a word was only there for the list, and goes with it.
+    let mut person = Person::new();
+    person.types("look at @");
+    let screen = person.press(Code::Escape);
+    assert!(!screen.contains(words) && screen.marks("look at"), "{screen}");
+}
