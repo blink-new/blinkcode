@@ -1433,6 +1433,8 @@ impl Tool {
 /// The end of what a command printed: that is where it says what went wrong.
 fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
     let indent = Line::new(&" ".repeat(VERBS), TEXT);
+    // Instead of saying that one line is hidden, it can stand there itself.
+    let limit = if lines == limit + 1 { lines } else { limit };
     let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
     if say_more && lines > kept.len() {
         let mut line = indent.clone();

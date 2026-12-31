@@ -886,11 +886,15 @@ impl App {
         }
     }
 
-    /// What the list holds has changed while it is open.
+    /// What the list holds has changed while it is open. The mark stays where somebody put it.
     pub(super) fn list_again(&mut self) {
         if let Some(query) = self.menu.as_ref().map(|menu| menu.query.clone()) {
-            self.search(query);
+            self.look_for(query, false);
         }
+    }
+
+    pub(super) fn is_choosing_server(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("mcp", self.command_name())
     }
 
     pub(super) fn is_choosing_theme(&self) -> bool {

@@ -434,3 +434,29 @@ fn a_form_can_be_changed_from_its_last_page() {
     let answers = vec!["SQLite".to_owned(), "Square".to_owned()];
     assert_eq!(person.sent(), [Command::Answer { request_id: "q".into(), answers }]);
 }
+
+/// Servers start and files are read while somebody already looks at the list. It shows how things are now,
+/// and the mark stays where it was put.
+#[test]
+fn an_open_list_follows_what_it_lists() {
+    let servers = |state: serde_json::Value| -> Vec<blinkcode_tui::Server> {
+        let one =
+            |name: &str, state| json!({"name": name, "scope": "yours", "target": "run it", "state": state});
+        serde_json::from_value(json!([one("first", json!("ready")), one("second", state)])).unwrap()
+    };
+    let mut person = Person::new();
+    person.app.set_servers(servers(json!("starting")));
+    person.types("/mcp ");
+    assert!(person.press(Code::Down).contains("› second   starts"), "{}", person.screen());
+    person.app.set_servers(servers(json!({"failed": "It ended"})));
+    assert!(person.screen().contains("› second   doesn't work"), "{}", person.screen());
+
+    let mut person = Person::new();
+    person.types("/theme ");
+    assert!(person.press(Code::Down).contains("› dark"), "{}", person.screen());
+    let mine =
+        |name: &str| blinkcode_tui::ThemeFile { name: name.into(), place: "yours".into(), text: "{}".into() };
+    person.app.set_themes(&[mine("night"), mine("fog")]);
+    let screen = person.screen();
+    assert!(screen.contains("› dark") && screen.contains("night"), "{screen}");
+}
