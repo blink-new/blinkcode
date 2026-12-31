@@ -419,7 +419,7 @@ impl Current {
         let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
         before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
-        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone()));
+        inbox.hold(waiting.hold(started.config.clone(), &started.session, held, started.start.clone()));
         inbox.commands(std::mem::take(&mut started.commands));
         if let Some(held_by) = started.held_by.take() {
             let unheld = inbox.clone();

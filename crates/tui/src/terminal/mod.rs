@@ -324,6 +324,13 @@ impl Window<'_> {
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
+                    Effect::FindStopped { asked, query } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let sessions = host.stopped(&query);
+                            inbox.system(Message::Sessions { asked, sessions });
+                        });
+                    }
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),

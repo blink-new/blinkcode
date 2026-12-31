@@ -544,8 +544,17 @@ impl AgentHost {
                 Some(Judged::Runs) => return Ok(()),
                 Some(Judged::Stopped(reason, event)) => {
                     let agent = Arc::downgrade(self);
-                    let (call, question) = (ready.call.clone(), verdict.clone());
-                    lock(&self.shared.held).add(Kept { event, call, same, question, agent });
+                    let kept = Kept {
+                        event,
+                        call: ready.call.clone(),
+                        input: ready.input.clone(),
+                        access: access.clone(),
+                        why: reason.clone(),
+                        same,
+                        question: verdict.clone(),
+                        agent,
+                    };
+                    lock(&self.shared.held).add(kept);
                     let next = "Find a safer way to the same end, or ask the person for exactly this. Don't look \
                                 for a way around.";
                     return Err(self.deny(ready, access, format!("{reason} {next}")));

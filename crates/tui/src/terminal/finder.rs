@@ -45,6 +45,12 @@ pub trait Host: Send + Sync {
         Err("There is no repository here".into())
     }
 
+    /// Calls with these words that the judge of `auto` stopped, the newest first, each with what it had
+    /// against it. The value is the number for [`blinkcode_protocol::Command::AskAgain`].
+    fn stopped(&self, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
     /// The file with the person's own keys. Empty when there is none.
     fn shortcuts(&self) -> String {
         String::new()

@@ -7,6 +7,7 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 ### Added
 
 - In the mode `auto` a judge answers questions of permission in your place: a small model looks at each call the rules leave open, a second one looks again when it isn't sure, and you are asked when they don't know. [How often it is wrong](docs/auto-mode.md) is measured. `autoMode` in the settings names the models and your own rules, or switches it off.
+- `/approve` shows what the judge of `auto` stopped lately, and lets one of these calls run once after your yes.
 - `!` in an empty prompt runs a command of your own. The agent sees the command and its output with your next prompt. Tab completes it, and Ctrl+B lets it go on in the background.
 - Several questions of the agent are one form: go back and forth, choose or write, and send all answers together.
 - The mouse: click whatever a key can choose, and mark text to copy it as it was written. `screen.mouse: false` leaves the mouse to the terminal.

@@ -761,6 +761,7 @@ impl App {
         let is_one_word = !rest.contains(char::is_whitespace);
         let is_known = !commands::choices(name).is_empty()
             || is("keys", name)
+            || is("approve", name)
             || (is("model", name) && !self.models.is_empty());
         // Sessions are found by what was said in them, so by any number of words.
         ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
@@ -855,6 +856,13 @@ impl App {
             self.effects.push(Effect::FindSessions { asked: self.asked, query });
             return;
         }
+        if kind == Kind::Argument && is("approve", self.command_name()) {
+            if let Some(menu) = &mut self.menu {
+                menu.is_searching = true;
+            }
+            self.effects.push(Effect::FindStopped { asked: self.asked, query });
+            return;
+        }
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
             Kind::Argument => self.arguments(),
@@ -895,7 +903,7 @@ impl App {
         let builtin = BUILTINS.iter().map(|builtin| {
             Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
                 builtin.name,
-                "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
+                "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys" | "approve"
             ))
         });
         let custom = self.custom.iter().map(|custom| {
