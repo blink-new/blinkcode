@@ -102,6 +102,9 @@ pub struct Request<'a> {
     pub attended: bool,
     /// Without a screen, notes go to standard error at once.
     pub has_screen: bool,
+    /// Whether the person writes at a screen that marks what they paste. Where nothing does, a long
+    /// prompt may be anybody's words, and in `auto` no judge takes them for a yes.
+    pub marks_pastes: bool,
 }
 
 pub struct Assembled {

@@ -62,8 +62,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         client: ground.provider.client.clone(),
         files: Arc::clone(&draft.parts.files),
         looked,
-        // The screen will mark them. Then this is only true where another program is the screen.
-        mixes_pastes: ground.attended,
+        mixes_pastes: ground.attended && !ground.marks_pastes,
         told: Mutex::default(),
     }));
 }
