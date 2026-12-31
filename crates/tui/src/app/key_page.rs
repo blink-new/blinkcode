@@ -34,10 +34,10 @@ struct Guide<'a> {
     defaults: Vec<Binding>,
 }
 
-fn guide(own: &Shortcuts, mac: bool) -> Guide<'_> {
+fn defaults(mac: bool) -> Vec<Binding> {
     let paste = if mac { "paste an image" } else { "paste text or an image" };
     let newline = "start a new line";
-    let mut defaults = vec![
+    vec![
         key("enter", "send", "add to the current task while it's running"),
         key("shift+enter", newline, "or type \\ then press enter"),
         key("tab", "queue a follow-up", "move to the next question when several are waiting"),
@@ -78,15 +78,27 @@ fn guide(own: &Shortcuts, mac: bool) -> Guide<'_> {
         extra("pageup", "scroll up a page", "shift+up scrolls one line"),
         extra("pagedown", "scroll down a page", "shift+down scrolls one line"),
         extra("ctrl+l", "redraw the screen", ""),
-    ];
+    ]
+}
 
+/// The row of an action of the file, by the key that it has at first. Not every computer has each.
+fn row_of<'a>(action: &str, defaults: &'a [Binding]) -> Option<(&'a Binding, &'static str)> {
+    let (_, default) = ACTIONS.iter().find(|(name, _)| *name == action)?;
+    defaults.iter().find(|entry| entry.first_key() == *default).map(|entry| (entry, *default))
+}
+
+/// What people read for an action of the file, everywhere. A command keeps its own name.
+pub(crate) fn key_name(action: &str) -> &str {
+    row_of(action, &defaults(false)).map_or(action, |(entry, _)| entry.label)
+}
+
+fn guide(own: &Shortcuts, mac: bool) -> Guide<'_> {
+    let mut defaults = defaults(mac);
     // A rebound key keeps the action's label. A slash command keeps the user's words.
     let mut custom = Vec::new();
     for (mut keys, action) in own.own() {
         let mut label = action;
-        if let Some((_, default, _)) = ACTIONS.iter().find(|(name, ..)| *name == action)
-            && let Some(entry) = defaults.iter().find(|entry| entry.first_key() == *default)
-        {
+        if let Some((entry, default)) = row_of(action, &defaults) {
             label = entry.label;
             keys.push_str(&entry.keys[default.len()..]);
         }

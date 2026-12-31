@@ -25,7 +25,7 @@ use blinkcode_tui::{
 use ignore::WalkBuilder;
 
 use super::{changes, ideas, look, news, paying::Paying, settings, trust::Waiting};
-use crate::{models, presence, usage::spent};
+use crate::{models, out, presence, usage::spent};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -246,6 +246,16 @@ impl Host for Folder {
     fn save_shortcuts(&self, text: &str) -> Result<(), String> {
         let file = look::shortcuts().ok_or("your home folder isn't known")?;
         look::replace(&file, text).map_err(|error| error.to_string())
+    }
+
+    fn reset_shortcuts(&self) -> Result<String, String> {
+        let file = look::shortcuts().ok_or("your home folder isn't known")?;
+        let old = file.with_file_name("keys.old.json");
+        let text = fs::read_to_string(&file).map_err(|error| error.to_string())?;
+        look::replace(&old, &text)
+            .and_then(|()| look::replace(&file, "{}\n"))
+            .map_err(|error| error.to_string())?;
+        Ok(out::short(&old.display().to_string()))
     }
 
     fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {

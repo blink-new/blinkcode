@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
+use crate::{app::key_name, changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +16,9 @@ pub struct CustomCommand {
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
 pub const REVIEW: &str = "review";
+
+/// After `/keys`, in place of an action.
+pub const RESET_KEYS: &str = "reset";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Builtin {
@@ -394,6 +397,8 @@ pub enum Asked {
     Line(String),
     /// The next key is for this action.
     Keys(&'static str),
+    /// All keys as they were at first.
+    ResetKeys,
     /// Leave this session for a new one.
     New,
     /// Something about this session that is done outside of it.
@@ -467,8 +472,9 @@ pub fn read(line: &str) -> Asked {
         "config" => Asked::Config(rest.to_owned()),
         "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),
-        "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
-            Some((name, ..)) => Asked::Keys(name),
+        "keys" if rest == RESET_KEYS => Asked::ResetKeys,
+        "keys" => match shortcuts::ACTIONS.iter().find(|(name, _)| *name == rest || key_name(name) == rest) {
+            Some((name, _)) => Asked::Keys(name),
             None => Asked::Wrong("A key for what? /keys and a space lists it".into()),
         },
         "diff" => Since::read(rest).map_or_else(

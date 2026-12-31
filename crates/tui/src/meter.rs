@@ -1,9 +1,9 @@
 //! What the work costs, always on screen.
 
-use blinkcode_protocol::{Cost, Usage};
+use blinkcode_protocol::{Cost, Event, EventBody, Usage};
 
 use crate::{
-    format::{self, Spent},
+    format::{self, Spent, records_who_paid},
     look::bar::{NEARLY, percent},
     style::{BAD, SOFT, Style, TEXT, WARN},
     text::Line,
@@ -28,11 +28,23 @@ pub struct Meter {
     /// Turns that have ended, and how long they took together.
     pub prompts: usize,
     pub worked_ms: u64,
+    /// What is counted now comes from a version that didn't write down who paid.
+    pub is_unrecorded: bool,
 }
 
 impl Meter {
     pub fn new(budget: Option<f64>) -> Self {
         Self { budget, ..Self::default() }
+    }
+
+    /// Which version counted what comes now. In a session that goes on, what it did before comes first, and then
+    /// the mode that holds now, without a number. From there on it is this one.
+    pub fn hear(&mut self, event: &Event) {
+        match &event.body {
+            EventBody::SessionStarted { version, .. } => self.is_unrecorded = !records_who_paid(version),
+            EventBody::PermissionModeChanged { .. } if event.seq == 0 => self.is_unrecorded = false,
+            _ => {}
+        }
     }
 
     /// Nothing was used yet, and the conversation is as full as it is.
@@ -42,22 +54,23 @@ impl Meter {
     }
 
     pub fn add(&mut self, agent: Option<&str>, model: &str, usage: Usage, cost: Option<Cost>) {
+        let count = if self.is_unrecorded { Spent::add_unrecorded } else { Spent::add };
         let known = self.parts.iter_mut().find(|(who, what, ..)| who.as_deref() == agent && what == model);
         match known {
             Some((.., tokens, spent)) => {
                 *tokens += usage;
-                spent.add(cost);
+                count(spent, cost);
             }
             None => {
                 let mut spent = Spent::default();
-                spent.add(cost);
+                count(&mut spent, cost);
                 self.parts.push((agent.map(str::to_owned), model.to_owned(), usage, spent));
             }
         }
         self.reported =
             cost.is_some_and(|cost| cost.reported) && (self.reported || self.total == Usage::default());
         self.total += usage;
-        self.spent.add(cost);
+        count(&mut self.spent, cost);
     }
 
     /// Who used how much, with which model. Whoever cost the most comes first.

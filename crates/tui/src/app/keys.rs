@@ -77,7 +77,8 @@ impl App {
                 self.send();
             }
             Taken::Wait(next) => {
-                let next: Vec<_> = next.iter().map(|(key, does)| format!("{key} {does}")).collect();
+                let next: Vec<_> =
+                    next.iter().map(|(key, does)| format!("{key} {}", key_name(does))).collect();
                 self.say(&format!("Next: {}", next.join("   ")));
             }
             Taken::Nothing => self.said = None,
@@ -871,6 +872,7 @@ impl App {
                 // It stands in place of the prompt as long as it waits.
                 self.rekeying = Some(action);
             }
+            Asked::ResetKeys => self.effects.push(Effect::ResetKeys),
             Asked::Server(name) => {
                 self.open_servers();
                 if !name.is_empty() && !self.open_server(&name) {
@@ -1086,7 +1088,7 @@ impl App {
         let is_known = !commands::choices(name).is_empty() || is("keys", name) || is("model", name);
         // Sessions are found by what was said in them, so by any number of words. Modes have names of two, and
         // models are found by the words of theirs.
-        let takes_words = ["resume", "mode", "model"].iter().any(|command| is(command, name));
+        let takes_words = ["resume", "mode", "model", "keys"].iter().any(|command| is(command, name));
         ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
     }
 
@@ -1099,11 +1101,14 @@ impl App {
             )
         };
         if is("keys", name) {
-            let row = |(name, _, what): &(&str, &str, &str)| {
+            // By the name that `?` has for it, and found by that of the file as well.
+            let row = |(name, _): &(&str, &str)| {
                 let keys = self.shortcuts.keys_of(name);
-                Item::new(*name, format!("{:<16} {what}", if keys.is_empty() { "no key" } else { &keys }))
+                let keys = if keys.is_empty() { "no key".to_owned() } else { keys };
+                Item { value: Some((*name).to_owned()), ..Item::new(key_name(name), keys) }.that_is(name)
             };
-            return shortcuts::ACTIONS.iter().map(row).collect();
+            let reset = Item::new(commands::RESET_KEYS, "All keys as they were at first");
+            return shortcuts::ACTIONS.iter().map(row).chain([reset]).collect();
         }
         if is("statusline", name) {
             let shown = |part: &str| self.look.line_parts.iter().any(|shown| shown == part);
@@ -1158,7 +1163,7 @@ impl App {
             .map(|(value, detail)| match mode(value) {
                 // By the name that stands in the last line, and found by what is typed as well.
                 Some(name) => {
-                    let has_none = self.sandbox == Some(false);
+                    let has_none = matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_)));
                     let detail = commands::without_sandbox(value).filter(|_| has_none).unwrap_or(detail);
                     Item { value: Some(name.to_owned()), label: name.to_owned(), ..item(value, detail) }
                         .that_is(value)

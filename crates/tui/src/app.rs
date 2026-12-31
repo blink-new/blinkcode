@@ -31,6 +31,7 @@ mod skills_page;
 mod waiting;
 
 use again::{Again, Once};
+pub(crate) use key_page::key_name;
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
 use reading::Reading;
@@ -160,6 +161,39 @@ pub struct PullRequest {
     pub passed: usize,
     pub failed: usize,
     pub running: usize,
+}
+
+/// What holds the commands of the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sandbox {
+    Holds {
+        /// A yes, a rule or a mode can let one run outside.
+        may_leave: bool,
+    },
+    /// There is none, or the settings switch it off.
+    Missing,
+    /// There is none, and without one no command may run. Says why.
+    NothingRuns(String),
+}
+
+impl Sandbox {
+    /// For `/status`. What the person types after `!` runs outside in every mode, so this is about the agent.
+    fn in_words(&self, mode: PermissionMode) -> String {
+        match (self, mode) {
+            (Self::Missing, _) => "Off. Any command that runs can read and change anything you can".into(),
+            (Self::NothingRuns(why), _) => format!("Not available, so the agent runs no commands. {why}"),
+            (_, PermissionMode::Plan) => {
+                "On. The agent's commands write only to temporary folders of this session".into()
+            }
+            (Self::Holds { may_leave: false }, _) => {
+                "On, and no command of the agent runs outside it".into()
+            }
+            (_, PermissionMode::Bypass) => "On, but commands may run outside it without asking".into(),
+            (_, PermissionMode::DontAsk) => "On. Only a rule lets a command of the agent run outside it".into(),
+            _ => "On. The agent's commands write only to allowed folders, unless you, a rule or a hook allows more"
+                .into(),
+        }
+    }
 }
 
 /// How somebody who looks elsewhere is told that they are needed.
@@ -297,7 +331,7 @@ pub struct App {
     /// What the project would run, and may not yet.
     held: HeldBack,
     /// Unknown until somebody has looked.
-    sandbox: Option<bool>,
+    sandbox: Option<Sandbox>,
     look: Look,
     /// Themes from files, and what was read in each.
     themes: Vec<(ThemeFile, Result<Arc<OwnTheme>, String>)>,
@@ -489,6 +523,8 @@ pub enum Effect {
         key: String,
         action: &'static str,
     },
+    /// All keys as they were at first; answer with [`App::set_shortcuts`].
+    ResetKeys,
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
     /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
@@ -741,6 +777,7 @@ impl App {
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
         self.waits.hear(&event, self.now);
+        self.meter.hear(&event);
         match &event.body {
             EventBody::SessionStarted { permission_mode: mode, .. } => {
                 self.began_with_all = *mode == PermissionMode::Bypass;
@@ -766,6 +803,7 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
+                    agent.meter.is_unrecorded = self.meter.is_unrecorded;
                     agent.meter.add(None, &model, usage, cost);
                     (agent.meter.context, agent.meter.window) = (usage.context(), context_window);
                 }
@@ -1356,8 +1394,8 @@ impl App {
     }
 
     /// Whether commands run inside walls. The last line says so for as long as the session lasts.
-    pub fn set_sandbox(&mut self, holds: bool) {
-        self.sandbox = Some(holds);
+    pub fn set_sandbox(&mut self, sandbox: Sandbox) {
+        self.sandbox = Some(sandbox);
     }
 
     /// How many notes about their set-up the person finds in `/doctor`. Only the start page says it.
@@ -1581,7 +1619,8 @@ impl App {
     }
 
     pub fn show_rules(&mut self, rows: &[RuleRow]) {
-        let does = commands::about_mode(self.mode, self.sandbox != Some(false));
+        let has_none = matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_)));
+        let does = commands::about_mode(self.mode, !has_none);
         self.open_words("Permissions", &rules_page::page(foot::mode_name(self.mode), does, rows));
     }
 

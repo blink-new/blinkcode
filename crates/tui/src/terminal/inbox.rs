@@ -14,7 +14,7 @@ use blinkcode_protocol::{Event, EventBody, report::FileCount};
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
     all_output::AllOutput,
-    app::{Look, PullRequest},
+    app::{Look, PullRequest, Sandbox},
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand, SessionReply},
@@ -114,7 +114,7 @@ pub enum Message {
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?
-    Sandbox(bool),
+    Sandbox(Sandbox),
     /// So many notes about the set-up of the person wait in `/doctor`.
     SetUp(usize),
     /// What other programs have for the person, and the command that shows it.
@@ -272,9 +272,9 @@ impl Inbox {
         self.system(Message::InFolder(files));
     }
 
-    /// Whether commands run inside a sandbox in this session.
-    pub fn sandbox(&self, holds: bool) {
-        self.system(Message::Sandbox(holds));
+    /// What holds the commands of the agent in this session.
+    pub fn sandbox(&self, sandbox: Sandbox) {
+        self.system(Message::Sandbox(sandbox));
     }
 
     /// How many notes about the set-up of the person `/doctor` has, for the start page.

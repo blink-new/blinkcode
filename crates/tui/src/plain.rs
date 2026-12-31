@@ -18,6 +18,7 @@ use blinkcode_protocol::{
 };
 
 use crate::{
+    app::Sandbox,
     commands::{self, Asked, BUILTINS},
     format,
     goals::{self, Goals},
@@ -104,6 +105,7 @@ impl Plain {
     }
 
     pub fn event(&mut self, event: &Event, now: u64) {
+        self.meter.hear(event);
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
         if let Some(said) = self.goals.hear(event) {
@@ -514,6 +516,7 @@ impl Plain {
                 | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
+                | Asked::ResetKeys
                 | Asked::Line(_)
                 | Asked::Skills
                 | Asked::Server(_) => {
@@ -672,7 +675,9 @@ pub fn run_plain(
         for message in batch.system {
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
-                Arrived::Sandbox(false) => plain.say("There is no sandbox here."),
+                Arrived::Sandbox(Sandbox::Missing | Sandbox::NothingRuns(_)) => {
+                    plain.say("There is no sandbox here.")
+                }
                 Arrived::Elsewhere(what, place) => {
                     plain.say(format!("{what} · {place}"));
                     knows_of_notes = true;

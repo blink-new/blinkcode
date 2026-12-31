@@ -1,7 +1,7 @@
 //! How much is left, how full the conversation is, and what it cost: bars first, numbers below them.
 
 use super::{
-    bar::{bar, percent},
+    bar::{bar, percent, percents},
     signs::{GAP, POINT},
 };
 use crate::{
@@ -152,7 +152,7 @@ impl Page<'_> {
     fn spent(&self) -> String {
         let spent = self.meter.spent;
         let mark = if self.meter.reported || spent.usd == 0.0 { "" } else { "about " };
-        in_short(spent, mark)
+        in_short(self.usage, spent, mark)
     }
 
     /// Always three rows.
@@ -179,16 +179,16 @@ impl Page<'_> {
             bars.push("  ", TEXT);
             labels.push("  ", TEXT);
         }
-        let total = in_short(*spent, "");
+        let total = in_short(self.usage, *spent, "");
         // An amount is never cut. Where there is no place for it beside the bars it stands before the models.
         let is_beside = self.names + bars.width() + 1 + text::width(&total) <= self.width;
         if is_beside {
             bars.push(&format!(" {total}"), TEXT.bold());
         }
         let mut words = vec![(if is_beside { String::new() } else { total }, TEXT.bold())];
-        for (model, share) in models.iter().take(2) {
+        for ((model, _), share) in models.iter().zip(shares(models)).take(2) {
             let gap = if words.iter().all(|(words, _)| words.is_empty()) { "" } else { GAP };
-            let share = if models.len() > 1 { format!(" {}", percent(*share)) } else { String::new() };
+            let share = if models.len() > 1 { format!(" {share}") } else { String::new() };
             words.push((format!("{gap}{}{share}", text::exact(model)), SOFT));
         }
         let used = self.fitting("", &words);
@@ -250,7 +250,11 @@ impl Page<'_> {
                 let agent = text::exact(agent.unwrap_or("You and the main agent"));
                 let model = text::exact(model.rsplit('/').next().unwrap_or(model));
                 let names = [(&*agent, TEXT), (GAP, TEXT), (&*model, SOFT)];
-                who.push(columns(&names, &[(&count, SOFT), (GAP, TEXT), (&spent.text(), TEXT)], self.width));
+                who.push(columns(
+                    &names,
+                    &[(&count, SOFT), (GAP, TEXT), (&in_short(self.usage, spent, ""), TEXT)],
+                    self.width,
+                ));
             }
             out.push(who);
         }
@@ -267,10 +271,7 @@ impl Page<'_> {
             let words = format!("{today} today, {week} this week, {month} this month");
             let mut spent =
                 vec![Line::new("Spent with this key, on any computer", TEXT.bold()), Line::new(&words, SOFT)];
-            let has_credits = |account: &Account| {
-                account.allowance.is_some() || account.credits_left.is_some_and(|left| left > 0.0)
-            };
-            if account.is_some_and(has_credits) {
+            if may_pay_in_credits(self.usage) {
                 spent.push(Line::new("Credits count at their worth in dollars", SOFT));
             }
             out.push(spent);
@@ -326,7 +327,7 @@ fn next_payer(account: &Account) -> Option<(f64, [&'static str; 2])> {
 /// Credits that paid for all of it say where they came from, when somebody has a balance too.
 fn who_paid(usage: &Usage, spent: Spent) -> &'static str {
     let has_both = usage.known_account().and_then(next_payer).is_some();
-    let is_all = spent.credits > 0.0 && spent.in_dollars == 0.0 && !spent.has_unknown;
+    let is_all = spent.credits > 0.0 && spent.in_dollars + spent.unrecorded == 0.0 && !spent.has_unknown;
     if has_both && is_all { " from your plan" } else { "" }
 }
 
@@ -335,8 +336,28 @@ fn extra_words(extra: Option<f64>) -> Option<String> {
     extra.filter(|extra| *extra > 0.0).map(|extra| format!("{} extra", credits(extra)))
 }
 
-/// Of a fraction of a cent "$0.00" would say that it was free.
-fn in_short(spent: Spent, mark: &str) -> String {
+/// Somebody has or may have credits, so what a call was worth in dollars doesn't say that it was paid in them.
+fn may_pay_in_credits(usage: &Usage) -> bool {
+    match (&usage.payer, usage.known_account()) {
+        (Some(Payer::Other(_)), _) => false,
+        (_, Some(account)) => {
+            account.allowance.is_some() || account.credits_left.is_some_and(|left| left > 0.0)
+        }
+        _ => true,
+    }
+}
+
+/// Of a fraction of a cent "$0.00" would say that it was free. What nobody wrote down is said to be that.
+fn in_short(usage: &Usage, mut spent: Spent, mark: &str) -> String {
+    if spent.unrecorded > 0.0 && may_pay_in_credits(usage) {
+        spent = Spent { usd: spent.usd - spent.unrecorded, unrecorded: 0.0, ..spent };
+        let has_more = spent.credits > 0.0 || spent.in_dollars > 0.0;
+        return if has_more {
+            format!("{}, some not recorded", in_short(usage, spent, mark))
+        } else {
+            "payment not recorded".to_owned()
+        };
+    }
     let is_little = spent.credits == 0.0 && spent.usd > 0.0 && spent.usd < 0.01 && !spent.has_unknown;
     if is_little { "less than a cent".to_owned() } else { format!("{mark}{}", spent.text()) }
 }
@@ -348,6 +369,10 @@ fn money(balance: f64) -> String {
 
 fn cut(line: Line, width: usize) -> Line {
     if line.width() > width { line.slice(0, text::byte_at(&line.text, width)) } else { line }
+}
+
+fn shares(models: &[(String, f64)]) -> Vec<String> {
+    percents(&models.iter().map(|(_, share)| *share).collect::<Vec<_>>())
 }
 
 /// Words at the left edge and at the right one.
@@ -408,7 +433,7 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
     let prompts = format::plural(meter.prompts, "prompt", "prompts");
     out.push(format!(
         "This session: {}{}, {prompts}, {}",
-        meter.spent.text(),
+        in_short(usage, meter.spent, ""),
         who_paid(usage, meter.spent),
         format::elapsed(meter.worked_ms)
     ));
@@ -416,9 +441,14 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
         let models = week
             .models
             .iter()
+            .zip(shares(&week.models))
             .take(2)
-            .map(|(model, share)| format!("{} {}", text::exact(model), percent(*share)));
-        out.push(format!("Last 7 days: {}, {}", week.spent.text(), models.collect::<Vec<_>>().join(", ")));
+            .map(|((model, _), share)| format!("{} {share}", text::exact(model)));
+        out.push(format!(
+            "Last 7 days: {}, {}",
+            in_short(usage, week.spent, ""),
+            models.collect::<Vec<_>>().join(", ")
+        ));
     }
     out
 }
