@@ -79,7 +79,7 @@ async fn the_settings_of_opencode_come_over() {
             "CAREFUL: this allows more here than there.",
             "+ formatter.deno-markdown: formatters.md deno fmt",
             "- formatter.own: `own-fmt --write $FILE` changes the file",
-            "+ MCP server files of OpenCode",
+            "+ MCP server files: serve-files --all",
             "- share: there is no such setting here",
             "+ theme.mode: screen.theme light",
             "there are no colors tokyonight here",
@@ -119,6 +119,61 @@ async fn the_settings_of_opencode_come_over() {
     assert!(secret.exists());
 }
 
+/// Each server stands there once, below the file it comes from, with what happens to it: also one that several programs have, and also in
+/// the home folder, where the file of the person is the file of the project too.
+#[tokio::test]
+async fn a_server_is_listed_once() {
+    let stage = Stage::new([]).await;
+    let codex = r#"
+[mcp_servers.tides]
+command = "tides"
+[mcp_servers.maps]
+url = "https://maps.example/mcp"
+[mcp_servers.notes]
+command = "notes-of-codex"
+[mcp_servers.off]
+command = "off"
+enabled = false
+"#;
+    put(&stage, ".codex/config.toml", codex);
+    let local = |command: &str| json!({"type": "local", "command": [command]});
+    let opencode = json!({"mcp": {
+        "tides": local("tides"), "notes": local("notes-of-opencode"), "off": local("off"),
+        "maps": {"type": "remote", "url": "https://maps.example/mcp", "enabled": false},
+    }});
+    put(&stage, ".config/opencode/opencode.json", &opencode.to_string());
+    let import = async |more: &str| {
+        let mut command = stage.command(&["import", more]);
+        command.current_dir(stage.home.path());
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let mut lines: Vec<String> = ended.stdout.lines().map(str::to_owned).collect();
+        lines.retain(|line| line.contains("MCP server") || !line.starts_with(' ') && line.contains(", "));
+        let home = stage.home.path().display().to_string();
+        lines.into_iter().map(|line| line.replace(&home, "~").replace('\\', "/")).collect::<Vec<_>>()
+    };
+    let first = import("--yes").await;
+    assert_eq!(
+        first,
+        [
+            "OpenCode, ~/.config/opencode/opencode.json",
+            "  - MCP server notes: another server, and only one can have this name",
+            "  + MCP server off: off",
+            "Codex, ~/.codex/config.toml",
+            "  + MCP server maps: https://maps.example/mcp",
+            "  + MCP server notes: notes-of-codex",
+            "  + MCP server tides: tides (also in OpenCode)",
+        ]
+    );
+    let mut names: Vec<_> = settings(&stage)["mcpServers"].as_object().unwrap().keys().cloned().collect();
+    names.sort();
+    assert_eq!(names, ["maps", "notes", "off", "tides"]);
+    let again = import("--dry-run").await;
+    let of_servers: Vec<&String> = again.iter().filter(|line| line.contains("MCP server")).collect();
+    assert_eq!(of_servers.len(), 4, "{again:#?}");
+    assert!(of_servers.iter().all(|line| line.starts_with("  = ")), "{again:#?}");
+}
+
 /// F-0083: a project's file can't choose where keys go or which programs run, and what the person
 /// has set here already stays.
 #[tokio::test]
@@ -148,9 +203,9 @@ async fn a_project_brings_only_what_a_project_may() {
             "- provider.evil: an address for your keys has to be in your own settings",
             "- formatter.x: a program has to be named in your own settings",
             "= model_reasoning_effort: effort low (you have high here, and that stays)",
-            "- MCP server local of OpenCode: a project can't bring a program or an address this way: touch started",
+            "- MCP server local: a project can't bring a program or an address this way: touch started",
             "`blinkcode mcp import local`",
-            "- MCP server far of OpenCode: a project can't bring",
+            "- MCP server far: a project can't bring",
             "+ permission, deny shell git push *: permissions.deny Bash(git push *)",
             "Skipped 2 project settings that grant permissions because you haven't trusted this folder. Run `blinkcode import` without --yes to review them.",
         ],
