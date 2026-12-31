@@ -983,6 +983,26 @@ fn a_project_in_the_programs_own_folder_is_watched() {
     assert_eq!(journal.plan_rewind(prompt, RewindScope::Files).unwrap().files.len(), 1);
 }
 
+/// Such a copy, and a folder far above it that somebody added.
+#[test]
+fn a_project_in_our_own_folder_is_watched_beside_a_folder_around_it() {
+    let mut place = Place::new();
+    place.project = place.dir.path().join("data/copies/one");
+    fs::create_dir_all(&place.project).unwrap();
+    let session = place.start();
+    let roots = vec![place.project.clone(), place.dir.path().to_owned()];
+    let journal = place.store.journal(&session, roots, ChangeLimits::default()).unwrap();
+    journal.prepare().unwrap();
+    let watch = journal.watch_command("call", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
+    fs::write(place.project.join("new"), "x").unwrap();
+    fs::write(place.dir.path().join("beside"), "x").unwrap();
+    let changed = watch.finish().unwrap().files;
+    let mut names: Vec<_> = changed.iter().map(|file| file.path.file_name().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["beside", "new"]);
+}
+
 /// What was there all along and only not seen before is never taken for new.
 #[test]
 fn undo_never_deletes_what_the_command_did_not_make() {
