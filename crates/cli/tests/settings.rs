@@ -485,12 +485,14 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     let looks_like_it = json!({"baseUrl": "http://localhost.example.com/v1"});
     let elsewhere = "http://lab.example.com/v1";
     let claimed = json!({"baseUrl": elsewhere, "keepsNothing": true});
+    let wished = json!({"baseUrl": elsewhere, "compatibility": {"zeroRetention": true}});
     let own = json!({"providers": {
-        "here": here, "there": looks_like_it, "claimed": claimed}});
+        "here": here, "there": looks_like_it, "claimed": claimed, "wished": wished,
+        "blink": {"keepsNothing": true}}});
     office.put("blinkcode/settings.json", own.to_string());
     office.put("company/managed.json", r#"{"policy": {"zeroDataRetentionOnly": true, "offlineHours": 5}}"#);
-    // The word of the person for a provider doesn't count here.
-    for model in ["claimed:m", "there:m", "here:big-cloud", "here:nickname"] {
+    // The word of the person for a provider doesn't count here, however they put it.
+    for model in ["a/model", "claimed:m", "wished:m", "there:m", "here:big-cloud", "here:nickname"] {
         let ended = office.run(&["-p", "hi", "--model", model]).await;
         assert_eq!(ended.code, Some(2), "{model}: {}", ended.stderr);
         assert!(ended.stderr.contains("only providers that keep nothing"), "{model}: {}", ended.stderr);
@@ -509,11 +511,20 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     assert_eq!(asked.len(), 3, "the agent asked nobody");
     assert!(asked[2].to_string().contains("only providers that keep nothing"), "{}", asked[2]);
 
-    // Blink is asked for such a provider with each request, and refuses when the model has none.
+    // The company can vouch for Blink. Then each request asks for providers behind it that keep nothing,
+    // and Blink at another address is somebody else.
+    let vouches =
+        json!({"providers": {"blink": {"keepsNothing": true}}, "policy": {"zeroDataRetentionOnly": true}});
+    office.put("company/managed.json", vouches.to_string());
     office.stage.model.push(Reply::text("Kept by nobody."));
     let ended = office.run(&["-p", "hi", "--model", "a/model"]).await;
     assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Kept by nobody."), "{}", ended.stderr);
     assert_eq!(office.stage.asked()[3]["provider"]["zdr"], true);
+    let mut command = office.command(&["-p", "hi", "--model", "a/model"]);
+    command.env("BLINK_APIS_URL", "https://blink.example.com");
+    let ended = office.stage.end(command, None).await;
+    assert_eq!(ended.code, Some(2), "{}", ended.stderr);
+    assert!(ended.stderr.contains("only providers that keep nothing"), "{}", ended.stderr);
 }
 
 /// F-0109: one run without the question, and nothing of it is kept.

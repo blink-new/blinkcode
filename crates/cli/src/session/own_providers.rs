@@ -19,17 +19,20 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     };
     if let Some(own) = own {
         adjust(&mut endpoint, own);
-        endpoint.keeps_nothing = own.keeps_nothing == Some(true) && may_say_so(config, name);
+        endpoint.keeps_nothing = keeps_nothing(config, name);
     }
     Some(endpoint)
 }
 
-/// Where the company allows only providers that keep nothing, it alone says of which one that is true.
-fn may_say_so(config: &Config, name: &str) -> bool {
-    !config.policy().zero_data_retention_only()
+/// Whether somebody who may say so says that this provider keeps nothing. Where the company allows no
+/// others, that is the company alone.
+pub fn keeps_nothing(config: &Config, name: &str) -> bool {
+    let said = config.settings().providers.get(name).and_then(|own| own.keeps_nothing);
+    let may_say_so = !config.policy().zero_data_retention_only()
         || config
             .origin_at(&["providers", name, "keepsNothing"])
-            .is_some_and(|origin| origin.level == Level::Company)
+            .is_some_and(|origin| origin.level == Level::Company);
+    said == Some(true) && may_say_so
 }
 
 fn adjust(endpoint: &mut Endpoint, own: &Provider) {
