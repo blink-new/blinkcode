@@ -128,6 +128,13 @@ impl Setup {
     }
 }
 
+/// How many events this terminal sends when the wheel turns by one notch. Ghostty multiplies them by
+/// `mouse-scroll-multiplier`, which is 3 for a wheel, and sends one for each line of a trackpad. The others send one, or
+/// more only when the wheel turns fast. In tmux the name is that of tmux, and nobody can tell what is around it.
+fn events_for_a_notch(name: &str) -> usize {
+    if name.to_ascii_lowercase().starts_with("ghostty") { 3 } else { 1 }
+}
+
 /// Why the screen closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
@@ -908,6 +915,7 @@ impl Window<'_> {
                     app.input(input);
                 }
                 Report::Answer(Answer::Cursor(row, col)) => self.cursor(app, (row, col)),
+                Report::Answer(Answer::Name(name)) => app.set_wheel(events_for_a_notch(&name)),
                 Report::Answer(answer) => self.answer(answer),
             }
         }

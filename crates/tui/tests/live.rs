@@ -422,6 +422,25 @@ fn scrolling_up_stays_where_it_is() {
     terminal.wait_for("Unchecked").unwrap();
 }
 
+/// 3W1: Ghostty says its name and sends three events for a notch, others send one. Inside tmux nobody knows.
+#[test]
+fn a_notch_of_the_wheel_is_as_long_in_every_terminal() {
+    const ROW: &str = "header_secs only reads a number";
+    for (name, events) in [("kitty(0.46.2)", 1), ("ghostty 1.2.3", 3), ("tmux 3.6", 1)] {
+        let answers = light().also("\x1b[>0q", format!("\x1bP>|{name}\x1b\\"));
+        let played = play("receipt", &[], answers);
+        let terminal = &played.terminal;
+        terminal.wait_for("Unchecked").unwrap();
+        terminal.press(Key::PageUp).unwrap();
+        let place = |screen: &str| screen.lines().position(|row| row.contains(ROW));
+        let before = place(&terminal.wait_for("↓ end").unwrap()).unwrap();
+        // One after the other, as a terminal sends them.
+        (0..events).for_each(|_| terminal.send(b"\x1b[<65;20;10M").unwrap());
+        let moved = |screen: &str| place(screen).is_some_and(|now| now + 3 == before);
+        terminal.wait_until("three rows", moved).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
+
 /// TUI-259, TUI-276, TUI-260
 #[test]
 fn a_question_is_answered_only_after_a_quiet_moment() {

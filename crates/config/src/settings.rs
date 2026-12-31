@@ -491,6 +491,9 @@ settings! {
         cost "cost": Option<bool> = Replace, Person;
         /// Use the mouse. Off leaves it to the terminal, for marking text its own way.
         mouse "mouse": Option<bool> = Replace, Person;
+        /// Rows that the mouse wheel moves for each event of the terminal. Empty is 3, and 1 in Ghostty, which sends
+        /// three events for each notch.
+        wheel_rows "wheelRows": Option<u64> = Replace, Person;
         /// Copy text when it is selected with the mouse.
         copy_on_select "copyOnSelect": Option<bool> = Replace, Person;
         /// The widest a line of an answer gets, in columns.

@@ -15,8 +15,8 @@ use crate::{
     receipt,
 };
 
-/// How many rows one turn of the wheel moves.
-const WHEEL: isize = 3;
+/// How many rows the wheel moves when it turns by one notch.
+pub(super) const NOTCH: usize = 3;
 /// Nobody presses two keys within this time.
 const BY_HAND_MS: u64 = 15;
 /// A click that comes with the window to the front is meant for the window.
@@ -329,7 +329,14 @@ impl App {
         true
     }
 
-    fn scroll_with_wheel(&mut self, by: isize) {
+    /// The terminal sends so many events when the wheel turns by one notch, and a notch moves as far everywhere.
+    pub fn set_wheel(&mut self, events_for_a_notch: usize) {
+        self.wheel = (NOTCH / events_for_a_notch.max(1)).max(1);
+    }
+
+    fn scroll_with_wheel(&mut self, events: isize) {
+        // What somebody has chosen counts for each event, whatever the terminal is.
+        let by = events * self.look.wheel_rows.unwrap_or(self.wheel) as isize;
         if let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty()) {
             return page.scroll(by);
         }
@@ -345,8 +352,8 @@ impl App {
         match mouse.kind {
             MouseKind::Move => {}
             MouseKind::Press if !only_focused && self.click(mouse) => {}
-            MouseKind::WheelUp => self.scroll_with_wheel(-WHEEL),
-            MouseKind::WheelDown => self.scroll_with_wheel(WHEEL),
+            MouseKind::WheelUp => self.scroll_with_wheel(-1),
+            MouseKind::WheelDown => self.scroll_with_wheel(1),
             MouseKind::Press if !only_focused && !self.questions.is_empty() => {
                 self.press_on_text(mouse);
             }
