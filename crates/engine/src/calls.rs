@@ -315,6 +315,9 @@ impl AgentHost {
             confinement: Confinement::Sandbox {
                 writable: Vec::new(),
                 unreadable: Vec::new(),
+                read_only: vec![],
+                readable: vec![],
+                unix_sockets: vec![],
                 network: false,
             },
             files: Arc::clone(&self.place.files),

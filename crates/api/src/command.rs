@@ -46,10 +46,25 @@ pub struct CommandRequest {
 pub enum Confinement {
     /// The person, or a rule they wrote, let this run freely.
     None,
+    ///
+    /// All paths are absolute, and none is a pattern. Of two that fit the more exact one counts,
+    /// except for `read_only`. For the same path hidden beats everything.
     Sandbox {
         writable: Vec<PathBuf>,
+        /// Beats `writable`, also where that names a place inside. What doesn't exist can't be
+        /// made either.
+        #[serde(default)]
+        read_only: Vec<PathBuf>,
         /// Hidden, also from reading: keys, other people's logins, our own sign-in.
         unreadable: Vec<PathBuf>,
+        /// Places that the sandbox hides by itself, or some in them, which may be read all the
+        /// same.
+        #[serde(default)]
+        readable: Vec<PathBuf>,
+        /// Sockets of programs outside that the command may talk to. Whoever listens there acts
+        /// without a sandbox.
+        #[serde(default)]
+        unix_sockets: Vec<PathBuf>,
         network: bool,
     },
 }
