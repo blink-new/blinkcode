@@ -285,6 +285,7 @@ dependencies = [
  "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
+ "blinkcode-permissions",
  "blinkcode-protocol",
  "blinkcode-sandbox",
  "blinkcode-store",
