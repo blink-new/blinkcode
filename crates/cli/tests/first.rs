@@ -278,13 +278,14 @@ async fn a_session_gets_its_terminal_back_from_the_page() {
 }
 
 /// The window gets another size after the page has opened its screen and before anything is on it. That is a
-/// moment of 30 ms in a terminal that answers nothing, and Windows does it each time.
+/// moment of 30 ms in a terminal that says nothing about itself, and Windows does it each time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_size_before_the_first_picture_loses_no_page() {
     let stage = Stage::new([]).await;
     take_all(&stage);
     for cols in [90, 95, 110] {
-        let terminal = open_in(Answers::none(), &stage, &[], &[NOBODY, NO_LOCAL]);
+        // The console of Windows itself waits for this one answer.
+        let terminal = open_in(Answers::cursor(), &stage, &[], &[NOBODY, NO_LOCAL]);
         let has_opened = |_: &str| terminal.raw_output().windows(8).any(|code| code == b"\x1b[?1049h");
         terminal.wait_until("the screen to open", has_opened).unwrap();
         terminal.resize(35, cols).unwrap();
