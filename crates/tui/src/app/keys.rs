@@ -30,10 +30,12 @@ impl App {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
+            // Told again, it is no news, and nobody did anything.
+            Input::Focus(is_front) if self.is_in_front == Some(is_front) => {}
             Input::Focus(is_front) => {
                 self.questions.key_pressed(self.now);
                 self.focused_at = is_front.then_some(self.now);
-                self.is_away = !is_front;
+                self.is_in_front = Some(is_front);
             }
             Input::PasteKey => self.effects.push(Effect::TakeClipboard),
         }
@@ -75,6 +77,9 @@ impl App {
 
     pub(super) fn known_key(&mut self, key: Key) {
         self.asked_for_older = false;
+        if key.code == Code::Escape && self.stop_waiting() {
+            return self.say("Nobody waits any more. Write “go on” when the money is there");
+        }
         if key.ctrl && key.code == Code::Char('c') && self.copy_marked() {
             // A selection stands, so that is what the key is about. The next one stops the turn.
             self.selecting.clear();
@@ -685,6 +690,13 @@ impl App {
             Asked::Trust => self.open(What::Trust(trust::Question::new(self.held.clone()))),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
+            Asked::Login => self.effects.push(Effect::SignIn),
+            Asked::Logout => {
+                if self.turn.is_some() {
+                    self.stop();
+                }
+                self.effects.push(Effect::SignOut);
+            }
             Asked::Status => self.effects.push(Effect::Status),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
@@ -1330,19 +1342,19 @@ impl App {
     /// Whoever goes on typing wants the prompt, so what stands in its place goes away.
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
-            let was = self.panel.take().map(|panel| panel.what);
-            if matches!(was, Some(What::Server(..))) {
+            let what = self.panel.take().map(|panel| panel.what);
+            if matches!(what, Some(What::Server(..))) {
                 return;
             }
-            let was_undo = matches!(was, Some(What::Undo(_)));
             if self.asked_with_u {
                 // Somebody writes a word that begins with it, and never asked for anything.
                 return;
             }
-            self.say(if was_undo {
-                "Nothing was undone. /undo asks again"
-            } else {
-                "Still off. /trust asks again"
+            self.say(match what {
+                Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
+                Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
+                Some(What::Payer(_)) => "Nothing was changed. You are asked again after the next prompt",
+                _ => "Still off. /trust asks again",
             });
         }
     }
@@ -1375,6 +1387,7 @@ impl App {
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
             What::Takeover(..) | What::Undo(_) => (count - 1, false),
+            What::Payer(question) => (question.leaves(), false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
             What::Server(server, _) => {
@@ -1425,6 +1438,7 @@ impl App {
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),
                 trust::Outcome::LeaveOff => {}
             },
+            (What::Payer(question), choice) => self.answer_payer(&question, choice),
             (What::Server(server, _), choice) => {
                 if let Some(order) = server.order(choice) {
                     self.effects.push(Effect::Server { name: server.name, order });

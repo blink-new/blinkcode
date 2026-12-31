@@ -1,14 +1,14 @@
 //! `blinkcode auth`: who is signed in, and switching between sign-ins.
 
 use blinkcode_account::{
-    AccountError, ChosenKey, KeyRequest, KeySource, NoKey, Profiles, Standing, choose_key,
+    AccountError, ChosenKey, Hosts, KeyRequest, KeySource, NextStep, NoKey, Profiles, Standing, choose_key,
 };
 use serde_json::{Value, json};
 
 use crate::{
     account::{self, Failure, Here},
     exit::Exit,
-    login, logout, out,
+    login, logout, out, whose_key,
 };
 
 #[derive(clap::Args)]
@@ -113,11 +113,21 @@ fn as_text(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountE
         }
         Err(error) => {
             lines.push(error.to_string());
-            let step = error.next_step(hosts, chosen.workspace_id.as_deref());
-            lines.extend(step.map(|step| step.to_string()));
+            lines.push(what_helps(error, hosts, chosen));
         }
     }
     lines
+}
+
+/// Whose key it is and the one command that helps, when the key is what the service refuses.
+pub fn what_helps(error: &AccountError, hosts: &Hosts, chosen: &ChosenKey) -> String {
+    match error.next_step(hosts, chosen.workspace_id.as_deref()) {
+        Some(step) if step != NextStep::SignIn => step.to_string(),
+        None if !matches!(error, AccountError::Refused(refusal) if matches!(refusal.status, 401 | 403)) => {
+            NextStep::TryAgain.to_string()
+        }
+        _ => format!("This is {}. {}", whose_key::place(&chosen.source), whose_key::help(&chosen.source)),
+    }
 }
 
 fn as_json(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountError>) -> Value {
@@ -144,8 +154,7 @@ fn as_json(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountE
         }
         Err(error) => {
             all["problem"] = error.to_string().into();
-            let step = error.next_step(hosts, chosen.workspace_id.as_deref());
-            all["next_step"] = step.map(|step| step.to_string()).into();
+            all["next_step"] = what_helps(error, hosts, chosen).into();
         }
     }
     all

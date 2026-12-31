@@ -218,6 +218,7 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             let _ = writeln!(std::io::stdout(), "switched to {}", session.as_deref().unwrap_or("a new one"));
             Ok(ExitCode::SUCCESS)
         }
+        Ended::Elsewhere { .. } => Ok(ExitCode::SUCCESS),
         Ended::Signal(signal) => end_by(signal),
         Ended::Gone => Ok(ExitCode::from(1)),
     }

@@ -9,7 +9,7 @@ use blinkcode_engine::{
 };
 use blinkcode_models::Client;
 use blinkcode_protocol::{Effort, Masker, RuleScope};
-use blinkcode_store::ChangeLimits;
+use blinkcode_store::{ChangeLimits, SessionWriter};
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
@@ -18,7 +18,8 @@ use super::{
     files::ProjectFiles,
     own_models,
     parts::{Log, Models},
-    prompt, rules, servers, stand_ins, start, tools,
+    payer::Payer,
+    prompt, rules, servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
 
@@ -45,10 +46,14 @@ pub struct Handles {
     pub effort: Option<Effort>,
     /// The MCP servers. `None` when there are none.
     pub servers: Option<crate::servers::Servers>,
+    /// Who pays, when that is a Blink account.
+    pub payer: Option<Payer>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What still runs when the session is over.
     pub background: Background,
+    /// The session's file, for a session that nobody wants after all.
+    pub writer: SessionWriter,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -61,6 +66,7 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     tools::add(ground, draft);
     facts::add(ground, draft);
     extensions::add(ground, draft)?;
+    swarm::add(ground, draft);
     prompt::add(ground, draft)?;
     around::add(ground, draft);
     // Last, because it tells what all others brought.
@@ -126,7 +132,15 @@ impl Draft {
             tools,
             start: json!({}),
             refuses: Arc::new(|_| true),
-            handles: Handles { client, effort, servers: None, held_by: None, background },
+            handles: Handles {
+                client,
+                effort,
+                servers: None,
+                payer: None,
+                held_by: None,
+                background,
+                writer: saved.writer.clone(),
+            },
         })
     }
 }

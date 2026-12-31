@@ -19,6 +19,7 @@ use blinkcode_update::{How, Name, Reach, install_method, this_version};
 use serde_json::json;
 
 use crate::{
+    auth,
     exit::Exit,
     out,
     session::{self, company},
@@ -353,9 +354,8 @@ async fn sign_in(
         }
         Err(error) => {
             let part = if matches!(error, AccountError::Refused(_)) { "account" } else { "network" };
-            let step = error.next_step(account.hosts(), chosen.workspace_id.as_deref());
-            let step = step.map(|step| format!("\n{step}")).unwrap_or_default();
-            found.add(part, State::Problem, format!("{error}{step}"));
+            let step = auth::what_helps(&error, account.hosts(), &chosen);
+            found.add(part, State::Problem, format!("{error}\n{step}"));
         }
     }
 }
