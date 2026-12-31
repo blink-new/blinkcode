@@ -11,8 +11,9 @@ use super::{Answer, Finding, STAYS, View, asked, refused, whose};
 use crate::{
     judge::{Effect, Judged},
     rules::Covers,
+    starts::starts,
     table::{Way, table},
-    ways::{self, covers, is_host, listed},
+    ways::{self, Outside, covers, is_host, listed},
 };
 
 /// What of other computers and of this one is open for a command.
@@ -247,15 +248,31 @@ impl<'e> View<'e> {
     }
 
     /// Who may let a line out of the sandbox. A judge may when it only reaches another computer, as `git push`
-    /// does with the person's login, and never when it can run what somebody else wrote.
+    /// does with the person's login, and never when it can run what somebody else wrote. What starts code of
+    /// the project out there is up to the person alone.
     pub(super) fn let_out_by(self, judged: &[Judged]) -> AnsweredBy {
-        let only_goes_there = |part: &Judged| {
-            let path: Vec<&str> = part.path.iter().map(String::as_str).collect();
-            part.network && matches!(table().way(&path), Some(Way::Address | Way::Login(_) | Way::Direct))
-        };
+        if judged.iter().any(|part| starts(part, &self.engine.places).is_some()) {
+            return AnsweredBy::Person;
+        }
         let is_known = |part: &Judged| part.effect != Effect::Unsure || only_goes_there(part);
         if judged.iter().all(is_known) { AnsweredBy::Judge } else { AnsweredBy::Hook }
     }
+}
+
+/// Whether a command does nothing but reach another computer, as far as its words say.
+fn only_goes_there(part: &Judged) -> bool {
+    /// They start what they are told to, or load it.
+    const START_ANYTHING: [&str; 7] = ["nc", "ncat", "netcat", "socat", "telnet", "ftp", "nmap"];
+    let path: Vec<&str> = part.path.iter().map(String::as_str).collect();
+    let is_plain = part.uncovered.is_none() && part.variables.is_empty();
+    let goes_there = match table().way(&path) {
+        Some(Way::Address | Way::Login(_)) => is_plain,
+        // The table knows the options of these, and which ones start a program.
+        Some(Way::Direct) => is_plain && part.hidden.is_none() && !START_ANYTHING.contains(&path[0]),
+        _ => false,
+    };
+    // `169.254.169.254` hands out the keys of a cloud machine.
+    part.network && goes_there && !matches!(part.needs.outside, Some(Outside::Near(_)))
 }
 
 /// No wall stops what a command sends to a host that takes files from anybody.

@@ -26,6 +26,7 @@ use crate::{
     made::clock,
     paths::{self, Device, Guard, Spot},
     rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
+    starts::starts,
     sums,
     syntax::Unreadable,
     table::{Way, table},
@@ -164,10 +165,23 @@ impl Sandbox {
             may_leave,
             excluded: settings.excluded_commands.clone(),
             writable: settings.writable.iter().map(|text| config.paths().resolve(root, text)).collect(),
-            allowed_hosts: online::domains(&settings.network.allowed_domains),
+            allowed_hosts: online::domains(&open_hosts(config)),
             denied_hosts: online::domains(&settings.network.denied_domains),
         }
     }
+}
+
+/// The hosts of `sandbox.network.allowedDomains`. Only the person and the company open one for every command: a
+/// project that somebody trusts may still change with the next `git pull`.
+pub fn open_hosts(config: &Config) -> Vec<String> {
+    let path = ["sandbox", "network", "allowedDomains"];
+    let own = config.explain_at(&path).into_iter().filter(|found| !found.origin.level.is_project());
+    let own: Vec<String> = own
+        .flat_map(|found| found.value.as_array().cloned().unwrap_or_default())
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    let counts = config.settings().sandbox.network.allowed_domains.iter();
+    counts.filter(|name| own.contains(name)).cloned().collect()
 }
 
 /// Rules, folders and the sandbox, ready to decide.
@@ -1232,28 +1246,42 @@ impl<'e> View<'e> {
         {
             return torn;
         }
+        let goes_out =
+            leaves.is_some() || mode != PermissionMode::Bypass && judged.iter().any(|part| self.leaves(part));
+        if !goes_out {
+            return finding;
+        }
+        // One yes lets the whole line out, so it has to be good enough for each part of it.
+        let started = judged.iter().find_map(|part| starts(part, &self.engine.places));
+        let answered_by = finding.answered_by.max(self.let_out_by(judged));
         if let Some(reason) = leaves {
-            let (destructive, answered_by) = (finding.destructive, finding.answered_by);
             let (level, why) = if !self.engine.sandbox.may_leave {
                 (Answer::Deny, STAYS.to_owned())
             } else if mode == PermissionMode::Plan {
                 (Answer::Deny, PLANS_STAY.to_owned())
             } else {
-                (Answer::Ask, format!("{LEAVES}: “{}”", reason.trim()))
+                (Answer::Ask, with_more(format!("{LEAVES}: “{}”", reason.trim()), started.as_deref()))
             };
-            let answered_by = answered_by.max(self.let_out_by(judged));
+            let destructive = finding.destructive;
             return Finding { destructive, answered_by, plain: Some(LEAVES), ..Finding::new(level, why) };
         }
         // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
-        if finding.level == Answer::Fine
-            && mode != PermissionMode::Bypass
-            && judged.iter().any(|part| self.leaves(part))
-            && judged.iter().any(|part| self.goes_along(part))
-        {
-            let why = "one part of it has to run outside the sandbox, and the rest would go with it";
-            return Finding::new(Answer::Ask, why);
+        let along = judged.iter().find(|part| self.goes_along(part));
+        match (finding.level, along) {
+            (Answer::Fine, None) => finding,
+            (Answer::Fine, Some(_)) => {
+                let why = "one part of it has to run outside the sandbox, and the rest would go with it";
+                Finding::new(Answer::Ask, with_more(why.into(), started.as_deref())).at_least(answered_by)
+            }
+            (_, along) => {
+                let along = along.map(|part| format!("`{}` would go there with it", part.shown));
+                // The part that leaves has told its own already.
+                let told =
+                    started.filter(|started| !finding.why.contains(sentence(started).trim_end_matches('.')));
+                let why = with_more(with_more(finding.why.clone(), along.as_deref()), told.as_deref());
+                Finding { why, answered_by, ..finding }
+            }
         }
-        finding
     }
 
     /// Whether this one can only run outside the sandbox that is there.
@@ -1454,14 +1482,15 @@ impl<'e> View<'e> {
             return Finding { destructive: true, ..Finding::new(Answer::Ask, why) };
         }
         // What it starts there could be anybody's, so no rule lets it go there for good.
+        let starts = if self.leaves(part) { starts(part, &self.engine.places) } else { None };
         let is_only_once = part.needs.outside.as_ref().is_some_and(Outside::is_only_once);
-        let rule = rule.filter(|_| !(is_only_once && self.leaves(part)));
+        let rule = rule.filter(|_| starts.is_none() && !(is_only_once && self.leaves(part)));
         let everything = whole.is_some()
             || matches!(rule.map(|rule| &rule.covers), Some(Covers::Command(command)) if command.everything);
         let rule =
             rule.filter(|_| everything || part.uncovered.is_none() && (part.hidden.is_none() || named));
         if self.leaves(part) {
-            return self.leaving(mode, part, rule);
+            return self.leaving(mode, part, rule, starts.as_deref());
         }
         if plan && part.needs.installs {
             return Finding::new(Answer::Deny, format!("it installs packages, {WHILE_PLANNING}"));
@@ -1569,7 +1598,13 @@ impl<'e> View<'e> {
     }
 
     /// A command that only works outside the sandbox. Nothing leaves it without a yes.
-    fn leaving(self, mode: PermissionMode, part: &Judged, rule: Option<&Rule>) -> Finding {
+    fn leaving(
+        self,
+        mode: PermissionMode,
+        part: &Judged,
+        rule: Option<&Rule>,
+        starts: Option<&str>,
+    ) -> Finding {
         if !self.engine.sandbox.may_leave {
             return Finding::new(Answer::Deny, STAYS);
         }
@@ -1590,7 +1625,7 @@ impl<'e> View<'e> {
             (None, Some(rule)) => allowed(rule),
             (Some(finding), Some(_)) => finding,
             (file, None) => {
-                let why = self.why_outside(part);
+                let why = with_more(self.why_outside(part), starts);
                 let leaving =
                     Finding::new(Answer::Ask, why).at_least(self.let_out_by(std::slice::from_ref(part)));
                 file.map_or(leaving.clone(), |file| besides(leaving, file))
@@ -1603,7 +1638,11 @@ impl<'e> View<'e> {
     /// for a repository that is reached without HTTP.
     fn opens_the_way(self, rule: &Rule, part: &Judged) -> bool {
         let Covers::Command(command) = &rule.covers else { return false };
-        let goes_around = matches!(part.needs.outside, Some(Outside::Direct | Outside::Near(_)));
+        // `Bash(curl:*)` was never meant for the router, or for the address that knows a cloud machine's keys.
+        if let Some(Outside::Near(host)) = &part.needs.outside {
+            return command.words.iter().any(|word| word.contains(host.as_str()));
+        }
+        let goes_around = part.needs.outside == Some(Outside::Direct);
         let mut name = String::new();
         let known = command.words.iter().filter(|word| !word.starts_with('-')).any(|word| {
             if !name.is_empty() {
@@ -1806,6 +1845,13 @@ const PLANS_STAY: &str = "in plan mode no command runs outside the sandbox";
 const WHILE_PLANNING: &str = "and nothing is changed while a plan is made";
 const CAREFUL: &str =
     "one of your rules or settings can't be read, so every call needs your yes until it is corrected";
+
+/// Another sentence behind a reason.
+fn with_more(why: String, more: Option<&str>) -> String {
+    let Some(more) = more else { return why };
+    let end = if why.ends_with(['.', '”', '!', '?']) { "" } else { "." };
+    format!("{why}{end} {}", sentence(more).trim_end_matches('.'))
+}
 
 /// The rule for one file, by its full path.
 fn for_file(file: &FileUse) -> Option<Offer> {

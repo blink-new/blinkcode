@@ -429,7 +429,7 @@ psql, pg_dump, pg_restore, pg_isready, createdb, dropdb, vacuumdb, mysql, mysqld
 
 # They ask the compiler for its version, and a helper for the password of an index. `cargo-fmt` is
 # a program of its own, so a name in the settings can take its place.
-< cargo metadata, cargo tree | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include credential-provider global-credential-providers credential-alias credential-process
+< cargo metadata, cargo tree, cargo fetch, cargo add, cargo remove, cargo update, cargo generate-lockfile, cargo vendor, cargo search, cargo publish, cargo yank, cargo owner, cargo login, cargo logout, cargo install | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include credential-provider global-credential-providers credential-alias credential-process
 < cargo fmt | .cargo/config.toml .cargo/config | fmt include
 # Each of these is `rustup`, which starts the one the project wants.
 < cargo, rustc, clippy-driver, rustfmt, rustup | rust-toolchain.toml rust-toolchain | path /
@@ -478,3 +478,24 @@ psql, pg_dump, pg_restore, pg_isready, createdb, dropdb, vacuumdb, mysql, mysqld
 >> github.com ghcr.io gitlab.com bitbucket.org codeberg.org sr.ht gitee.com huggingface.co hf.co docker.io docker.com quay.io
 >> pastebin.com paste.rs dpaste.com hastebin.com ix.io 0x0.st transfer.sh file.io tmpfiles.org catbox.moe bashupload.com termbin.com webhook.site
 >> amazonaws.com storage.googleapis.com blob.core.windows.net r2.dev workers.dev ngrok.io ngrok.app ngrok-free.app trycloudflare.com dropbox.com
+
+# ---- What of the project they start by themselves
+# Out of the sandbox that would have every right of the person. `git` says it itself, by its hooks.
++ gh pr create, gh pr new, gh repo create, glab mr create, glab mr new | hooks of git push
++ gh pr checkout, gh pr co, gh co, gh pr merge, gh pr close, gh repo sync, gh repo fork, gh issue develop, glab mr checkout, glab repo fork | hooks of git pull
++ npm, pnpm, yarn, bun, cargo, poetry publish, pipx install, uv tool install, brew install, brew reinstall | the project's own build
++ npm whoami, npm login, npm logout, npm adduser, npm token, npm access, npm owner, npm team, npm org, npm dist-tag, npm profile, npm unpublish, npm deprecate, npm view, npm info, npm show, npm search, npm ping, npm outdated | nothing
++ cargo yank, cargo owner, cargo login, cargo logout, cargo search, cargo fetch, cargo add, cargo remove, cargo update, cargo generate-lockfile, cargo vendor | nothing
++ brew bundle | what the project's `Brewfile` says
++ docker compose up, docker compose run, docker compose create, docker compose build, docker compose watch, docker-compose up, docker-compose run, docker-compose create, docker-compose build, podman compose, podman-compose, nerdctl compose, docker stack deploy, docker buildx bake | what the project's file for containers says, which can open every folder of this computer to them
++ vercel, netlify, wrangler, firebase, fly, flyctl, railway, supabase, heroku, render | the project's own build
++ vercel ls, vercel list, vercel logs, vercel inspect, vercel whoami, vercel login, vercel logout, vercel env, vercel domains, vercel dns, vercel alias, vercel certs, vercel project, vercel projects, vercel teams, vercel link, vercel promote, vercel rollback, vercel remove, vercel rm | nothing
++ netlify status, netlify login, netlify logout, netlify sites, netlify sites:list, netlify env, netlify env:list, netlify env:get, netlify env:set, netlify logs, netlify link, netlify unlink | nothing
++ wrangler whoami, wrangler login, wrangler logout, wrangler tail, wrangler d1, wrangler kv, wrangler r2, wrangler secret, wrangler queues, wrangler deployments, wrangler versions list, wrangler versions view, wrangler rollback, wrangler pages project, wrangler pages deployment | nothing
++ firebase login, firebase logout, firebase use, firebase projects:list, firebase apps:list, firebase functions:log, firebase functions:list, firebase hosting:channel:list | nothing
++ fly logs, fly status, fly secrets, fly apps, fly auth, fly machine, fly machines, fly ips, fly volumes, fly ssh, fly scale, fly releases, fly certs, fly regions, fly version | nothing
++ flyctl logs, flyctl status, flyctl secrets, flyctl apps, flyctl auth, flyctl machine, flyctl machines, flyctl ips, flyctl volumes, flyctl ssh, flyctl scale, flyctl releases, flyctl certs, flyctl regions, flyctl version | nothing
++ railway logs, railway status, railway whoami, railway login, railway logout, railway variables, railway link, railway list, railway domain, railway open | nothing
++ supabase login, supabase logout, supabase link, supabase status, supabase projects, supabase orgs, supabase secrets, supabase branches, supabase migration list, supabase inspect | nothing
++ heroku login, heroku logout, heroku whoami, heroku auth, heroku auth:whoami, heroku logs, heroku ps, heroku config, heroku config:get, heroku config:set, heroku apps, heroku apps:info, heroku releases, heroku addons, heroku domains, heroku status | nothing
++ render login, render logout, render whoami, render logs, render services, render deploys, render jobs, render workspace, render workspaces | nothing

@@ -26,6 +26,7 @@ mod policy;
 mod project;
 mod rules;
 mod scripts;
+mod starts;
 mod sums;
 mod syntax;
 mod table;
@@ -35,7 +36,7 @@ mod windows;
 pub use deeds::{Deed, Does, Facts, Name, Script, Touched};
 pub use engine::{
     Action, Call, Evaluation, Hold, Listener, Listeners, Offer, Opens, PermissionEngine, RefusedFiles,
-    Sandbox, Shell,
+    Sandbox, Shell, open_hosts,
 };
 pub use facts::{CommandFacts, Place, Word};
 pub use made::Made;

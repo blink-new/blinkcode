@@ -1008,8 +1008,8 @@ async fn a_yes_takes_no_variable_of_the_project_outside() {
     stage.write(".blinkcode/settings.json", r#"{"env": {"FLAVOR": "sweet"}}"#);
     let lost = "[not set outside the sandbox, because a file of the project sets it: FLAVOR]";
     let show = run("echo \"<$FLAVOR>\"");
-    let leaves = run("curl --version");
-    let args = ["-p", "go", "--trust", "--allowedTools", "Bash(curl:*)"];
+    let leaves = run("ps -p 1");
+    let args = ["-p", "go", "--trust", "--allowedTools", "Bash(ps:*)"];
     let got = call_with(&stage, &args, &[show.clone(), leaves]).await;
     assert!(got[0].starts_with("<sweet>") && got[1].contains(lost), "{got:?}");
 

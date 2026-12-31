@@ -42,6 +42,16 @@ pub(crate) enum Way {
     Crates,
 }
 
+/// What of the project a command starts by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Starts {
+    Nothing,
+    /// The hooks that this command of Git starts.
+    Hooks(&'static str),
+    /// In words that go on after "it would also run".
+    This(&'static str),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Command {
     pub kind: Kind,
@@ -144,6 +154,7 @@ pub(crate) struct Table {
     named_for: HashMap<&'static str, Vec<usize>>,
     ways: HashMap<&'static str, Way>,
     uploads: Vec<&'static str>,
+    starts: HashMap<&'static str, Starts>,
     /// Variables that change nothing about what runs, and those that do.
     harmless: Vec<Pattern>,
     decisive: Vec<Pattern>,
@@ -174,6 +185,13 @@ impl Table {
         self.uploads.iter().any(|known| {
             host == *known || host.strip_suffix(known).is_some_and(|before| before.ends_with('.'))
         })
+    }
+
+    /// What of the project `path` starts, by the longest entry for it.
+    pub(crate) fn starts(&self, path: &[&str]) -> Starts {
+        let names: Vec<String> = beginnings(path).collect();
+        let found = names.iter().rev().find_map(|name| self.starts.get(name.as_str()));
+        found.copied().unwrap_or(Starts::Nothing)
     }
 
     /// The way of exactly this name.
@@ -219,6 +237,8 @@ impl Table {
             } else if let Some(hosts) = line.strip_prefix(">> ") {
                 table.uploads.extend(hosts.split_whitespace());
                 Ok(())
+            } else if let Some(rest) = line.strip_prefix("+ ") {
+                table.read_starts(rest)
             } else if let Some(rest) = line.strip_prefix("> ") {
                 table.read_way(rest)
             } else if let Some((name, options)) = line.split_once(" = ").filter(|_| line.starts_with('%')) {
@@ -264,6 +284,21 @@ impl Table {
         for name in names.split(',') {
             if self.ways.insert(name.trim(), way.clone()).is_some() {
                 return Err(format!("the way of `{}` stands there twice", name.trim()));
+            }
+        }
+        Ok(())
+    }
+
+    fn read_starts(&mut self, line: &'static str) -> Result<(), String> {
+        let [names, what] = columns(line)[..] else { return Err("two columns are needed".into()) };
+        let starts = match what.strip_prefix("hooks of git ") {
+            Some(command) => Starts::Hooks(command),
+            None if what == "nothing" => Starts::Nothing,
+            None => Starts::This(what),
+        };
+        for name in names.split(',') {
+            if self.starts.insert(name.trim(), starts).is_some() {
+                return Err(format!("what `{}` starts stands there twice", name.trim()));
             }
         }
         Ok(())
