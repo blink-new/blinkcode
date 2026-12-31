@@ -2,7 +2,7 @@
 
 use std::{
     cell::OnceCell,
-    collections::VecDeque,
+    collections::HashMap,
     ffi::OsStr,
     fs, io,
     path::{Component, Path, PathBuf},
@@ -25,62 +25,140 @@ pub struct Places {
     pub(crate) home: Option<PathBuf>,
     /// Keys and logins. Nothing reads them, unless a rule names the file.
     pub(crate) private: Vec<PathBuf>,
+    /// Folders inside those that hold no keys.
+    open: Vec<PathBuf>,
     temp: Vec<PathBuf>,
+    /// Where each folder led when it was first named. A command can put a link in the place of one
+    /// later, so none is resolved a second time.
+    led: HashMap<PathBuf, PathBuf>,
+    /// Where commands could write before this was made. Empty at the start of a session.
+    changeable: Vec<PathBuf>,
+    /// Folders that don't count, because a command may have made the link that leads to them.
+    left_out: Vec<PathBuf>,
 }
 
 impl Places {
     pub fn new(project: impl Into<PathBuf>, home: Option<PathBuf>) -> Self {
+        Self::default().of(project.into(), home)
+    }
+
+    fn of(mut self, project: PathBuf, home: Option<PathBuf>) -> Self {
         let mut temp = vec![std::env::temp_dir()];
         if cfg!(unix) {
             temp.push("/tmp".into());
         }
-        let mut temp: Vec<PathBuf> = temp.iter().map(|folder| real(folder)).collect();
-        temp.dedup();
-        Self {
-            roots: vec![real(&project.into())],
-            home: home.map(|home| real(&home)),
-            temp,
-            ..Self::default()
-        }
+        self.temp = temp.into_iter().map(|folder| self.lead(folder)).collect();
+        self.temp.dedup();
+        let project = self.lead(project);
+        self.roots.push(project);
+        self.home = home.map(|home| self.lead(home));
+        self
     }
 
     /// The project, the folders the person added to it, and our own.
     pub fn from_config(config: &Config) -> Self {
+        Self::default().of_config(config)
+    }
+
+    /// The same for settings that changed while a session runs. What was there before leads where it
+    /// led then. A new folder counts unless a command may have made it lead elsewhere.
+    pub fn from_config_after(config: &Config, earlier: &Self) -> Self {
+        let mut changeable = [&*earlier.roots, &*earlier.temp].concat();
+        changeable.extend(writable(config).map(|folder| earlier.led(&folder)));
+        Self { led: earlier.led.clone(), changeable, ..Self::default() }.of_config(config)
+    }
+
+    fn of_config(self, config: &Config) -> Self {
         let (paths, project) = (config.paths(), config.project());
-        let places = Self::new(&project.root, paths.home.clone())
-            .with_folder(&project.cwd)
-            .with_own(&paths.config)
-            .with_own(&paths.data);
+        let mut places = self.of(project.root.clone(), paths.home.clone());
+        for folder in writable(config) {
+            places.lead(folder);
+        }
+        let places = places.with_folder(&project.cwd).with_own(&paths.config).with_own(&paths.data);
         let added = &config.settings().permissions.additional_directories;
         added.iter().fold(places, |places, folder| places.with_folder(paths.resolve(&project.cwd, folder)))
+    }
+
+    /// Where a folder leads, or led when it was first named.
+    pub(crate) fn led(&self, folder: &Path) -> PathBuf {
+        self.led.get(folder).cloned().unwrap_or_else(|| real(folder))
+    }
+
+    fn lead(&mut self, folder: PathBuf) -> PathBuf {
+        let real = self.led(&folder);
+        self.led.insert(folder, real.clone());
+        real
+    }
+
+    /// For a folder that opens something.
+    fn lead_safely(&mut self, folder: PathBuf) -> Option<PathBuf> {
+        if self.led.contains_key(&folder) || self.changeable.is_empty() {
+            return Some(self.lead(folder));
+        }
+        let is_changeable = |link: &Path| self.changeable.iter().any(|place| link.starts_with(place));
+        let Some(real) = firm(&folder, is_changeable) else {
+            self.left_out.push(folder);
+            return None;
+        };
+        self.led.insert(folder, real.clone());
+        Some(real)
+    }
+
+    /// New folders that don't count until the next session.
+    pub fn left_out(&self) -> &[PathBuf] {
+        &self.left_out
     }
 
     /// A folder outside the project that may be used like it.
     #[must_use]
     pub fn with_folder(mut self, folder: impl Into<PathBuf>) -> Self {
-        self.roots.push(real(&folder.into()));
+        let real = self.lead_safely(folder.into());
+        self.roots.extend(real);
         self
     }
 
     /// A folder that may be read without a question.
     #[must_use]
     pub fn with_readable(mut self, folder: impl Into<PathBuf>) -> Self {
-        self.readable.push(real(&folder.into()));
+        let real = self.lead_safely(folder.into());
+        self.readable.extend(real.clone());
+        self.open.extend(real);
+        self
+    }
+
+    /// A folder that holds no keys, though it is in a place that is private otherwise: our own
+    /// data has our sign-in and the notes of the agent.
+    #[must_use]
+    pub fn with_open(mut self, folder: impl Into<PathBuf>) -> Self {
+        let real = self.lead_safely(folder.into());
+        self.open.extend(real);
         self
     }
 
     /// A folder of our own settings or data, where writing is always a question.
     #[must_use]
     pub fn with_own(mut self, folder: impl Into<PathBuf>) -> Self {
-        self.own.push(real(&folder.into()));
+        let real = self.lead(folder.into());
+        self.own.push(real);
         self
     }
 
     /// Keys, logins and what else no tool may read: the list that the sandbox hides.
     #[must_use]
     pub fn with_private(mut self, places: impl IntoIterator<Item = PathBuf>) -> Self {
-        self.private.extend(places.into_iter().map(|place| real(&place)));
+        for place in places {
+            let real = self.lead(place);
+            self.private.push(real);
+        }
         self
+    }
+
+    /// Whether keys and logins are kept there.
+    pub(crate) fn is_private(&self, path: &Path) -> bool {
+        let deepest = |places: &[PathBuf]| {
+            places.iter().filter(|place| path.starts_with(place)).map(|place| place.as_os_str().len()).max()
+        };
+        deepest(&self.private) > deepest(&self.open)
     }
 
     pub(crate) fn temp(&self) -> &Path {
@@ -172,6 +250,12 @@ impl Places {
     pub(crate) fn holds_everything(&self, real: &Path) -> bool {
         self.roots.iter().chain(&self.home).any(|place| place.starts_with(real))
     }
+}
+
+/// Folders that the settings let commands write to, as they are written there.
+fn writable(config: &Config) -> impl Iterator<Item = PathBuf> {
+    let folders = config.settings().sandbox.writable.iter();
+    folders.map(|text| config.paths().resolve(&config.project().root, text))
 }
 
 /// Where a file is: as it was written, and where that leads.
@@ -286,6 +370,33 @@ pub(crate) fn real(path: &Path) -> PathBuf {
         return straight(&path);
     }
     straight(&path)
+}
+
+/// Where a path leads, unless it goes through a link in a place where something can change it.
+fn firm(path: &Path, is_changeable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        path.components().rev().map(|part| PathBuf::from(part.as_os_str())).collect()
+    };
+    let (mut at, mut rest, mut links) = (PathBuf::new(), parts(path), 0);
+    while let Some(part) = rest.pop() {
+        if part == Path::new("..") {
+            at.pop();
+            continue;
+        }
+        let next = at.join(part);
+        let Ok(target) = fs::read_link(&next) else {
+            at = next;
+            continue;
+        };
+        links += 1;
+        if links > 40 || is_changeable(&next) {
+            return None;
+        }
+        rest.extend(parts(&target));
+    }
+    // Only the spelling can differ, as on a Mac. Else it has just changed.
+    let real = real(&at);
+    (Names::of(&real).small == Names::of(&at).small).then_some(real)
 }
 
 /// Windows writes a resolved path as `\\?\C:\x`.
@@ -703,41 +814,6 @@ pub(crate) fn small_text(file: &Path) -> Text {
     }
 }
 
-/// Goes through folders, the nearest first, and returns what `is_wanted`, without going into
-/// it. The second value is the first folder that wasn't looked through, when there are too many.
-pub(crate) fn walk(
-    tops: &[PathBuf],
-    most: usize,
-    is_wanted: impl Fn(&Path) -> bool,
-) -> (Vec<PathBuf>, Option<PathBuf>) {
-    /// What builds make comes last: there is a lot of it, and little that a person wrote.
-    const MADE: [&str; 9] =
-        ["target", "dist", "build", "out", "vendor", "venv", ".venv", ".next", "__pycache__"];
-    let mut next: VecDeque<PathBuf> = tops.iter().cloned().collect();
-    let mut made = VecDeque::new();
-    let mut found = Vec::new();
-    let mut seen = 0;
-    while let Some(folder) = next.pop_front().or_else(|| made.pop_front()) {
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            seen += 1;
-            if seen > most {
-                return (found, Some(folder));
-            }
-            let path = entry.path();
-            if is_wanted(&path) {
-                found.push(path);
-            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                match entry.file_name().to_str() {
-                    Some(".git" | "node_modules") => {}
-                    Some(name) if MADE.contains(&name) => made.push_back(path),
-                    _ => next.push_back(path),
-                }
-            }
-        }
-    }
-    (found, None)
-}
-
 /// The names in the file system that a pattern of the shell stands for, or `None` when there
 /// are too many to look at.
 pub(crate) fn expand(folder: &Path, parts: &[Vec<Token>], absolute: bool) -> Option<Vec<PathBuf>> {
@@ -916,23 +992,40 @@ mod tests {
         }
     }
 
+    /// The settings are read again while a session runs, and a command had time to change folders.
+    #[cfg(unix)]
     #[test]
-    fn a_walk_finds_the_nearest_first_and_says_where_it_stopped() {
+    fn a_folder_is_resolved_once() {
+        use std::os::unix::fs::symlink;
         let folder = tempfile::tempdir().unwrap();
-        let top = folder.path().to_path_buf();
-        for file in
-            ["a/.env", "a/b/c/.env", "target/.env", "node_modules/x/.env", ".git/.env", "a/n1", "a/n2"]
-        {
-            let path = top.join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "x").unwrap();
+        let top = real(folder.path());
+        let at = |name: &str| top.join(name);
+        for name in ["project/sub", "project/new", "mine", "private", "elsewhere"] {
+            fs::create_dir_all(at(name)).unwrap();
         }
-        let walked = |most: usize| walk(std::slice::from_ref(&top), most, |path| path.ends_with(".env"));
-        let all = ["a/.env", "a/b/c/.env", "target/.env"].map(|file| top.join(file));
-        assert_eq!(walked(100), (all.to_vec(), None));
-        // Four at the top, four in `a`, one in `a/b` and one in `a/b/c`: `target` comes last.
-        assert_eq!(walked(10), (all[..2].to_vec(), Some(top.join("target"))));
-        assert_eq!(walked(4), (Vec::new(), Some(top.join("a"))));
+        symlink(at("mine"), at("by-hand")).unwrap();
+        // The folders of a test lie where commands can write, so this has only one such place.
+        let first = Places { temp: Vec::new(), ..Places::new(at("project"), None) };
+        let first = first.with_folder(at("project/sub")).with_readable(at("by-hand"));
+        assert_eq!(first.readable, [at("mine")]);
+
+        fs::remove_dir(at("project/sub")).unwrap();
+        symlink(at("private"), at("project/sub")).unwrap();
+        symlink(at("private"), at("project/link")).unwrap();
+        symlink(at("project/link"), at("two-steps")).unwrap();
+        fs::remove_file(at("by-hand")).unwrap();
+        symlink(at("private"), at("by-hand")).unwrap();
+        symlink(at("elsewhere"), at("later")).unwrap();
+        let again = Places { led: first.led.clone(), changeable: first.roots.clone(), ..Places::default() }
+            .with_folder(at("project"))
+            .with_folder(at("project/sub"))
+            .with_readable(at("by-hand"));
+        assert_eq!((&again.roots, &again.readable), (&first.roots, &first.readable));
+
+        let more = ["project/new", "project/link", "project/link/below", "two-steps", "later", "not-there"];
+        let again = more.iter().fold(again, |places, name| places.with_folder(at(name)));
+        assert_eq!(again.roots[2..], [at("project/new"), at("elsewhere"), at("not-there")]);
+        assert_eq!(again.left_out(), [at("project/link"), at("project/link/below"), at("two-steps")]);
     }
 
     /// SAFE-038: `..` and links are followed as the system does.

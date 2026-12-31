@@ -422,6 +422,21 @@ fn a_refused_file_deep_in_the_project() {
     assert_eq!(world.run(&engine, Default, "grep -r needle packages/web/keys").action, Allow);
 }
 
+/// A project in the folder for temporary files is a project.
+#[test]
+fn a_project_among_temporary_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("app");
+    std::fs::create_dir(&root).unwrap();
+    let places = blinkcode_permissions::Places::new(&root, None);
+    let engine = PermissionEngine::new(RuleSet::new(), places)
+        .with_sandbox(Sandbox { works: true, ..Sandbox::default() });
+    for (path, wanted) in [(root.join("a.txt"), Ask), (folder.path().join("b.txt"), Allow)] {
+        assert_eq!(touch(&engine, "Write", Default, &path).action, wanted, "{}", path.display());
+        assert_eq!(touch(&engine, "Write", AcceptEdits, &path).action, Allow);
+    }
+}
+
 #[test]
 fn web_pages() {
     let world = World::new();

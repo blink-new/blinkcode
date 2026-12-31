@@ -18,7 +18,9 @@ pub mod secret;
 pub mod swarm;
 pub mod usage;
 
-pub use access::{Access, Decision, Keep, PermissionMode, PlanAnswer, Reach, RuleScope, SecretUse};
+pub use access::{
+    Access, AnsweredBy, Decision, Keep, PermissionMode, PlanAnswer, Reach, RuleScope, SecretUse,
+};
 pub use command::Command;
 pub use event::{
     ErrorKind, Event, EventBody, HookOutcome, Question, QuestionOption, Todo, TodoStatus, TurnOutcome,
