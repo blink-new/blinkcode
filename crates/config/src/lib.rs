@@ -44,6 +44,8 @@ mod settings;
 mod shape;
 mod start;
 mod text;
+#[allow(dead_code, reason = "the heads of skills will read the rest of it")]
+mod tool_names;
 mod trust;
 
 pub use config::{Config, Options, WriteError};
@@ -69,4 +71,5 @@ pub use secrets::{find_secrets, has_secret, hide_secrets};
 pub use settings::*;
 pub use shape::settings_schema;
 pub use start::{Cleared, NotStarted, Program, Refusal, RunFile, Start};
+pub use tool_names::{TOOLS, with_our_name};
 pub use trust::Trust;

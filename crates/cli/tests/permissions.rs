@@ -619,3 +619,71 @@ async fn a_question_with_nobody_there_is_a_no() {
     assert_eq!(denied[0]["tool_name"], "Bash", "{denied}");
     assert!(!stage.home.path().join("made").exists());
 }
+
+/// CC-370, F-0418: a refusal of a whole tool holds in every way people write its name: in any case, by
+/// the name Claude Code has for it, and with a wrong letter.
+#[tokio::test]
+async fn a_refused_tool_is_refused_under_every_name() {
+    let calls = |file: &Path| {
+        [
+            ("Bash", json!({"command": "touch made"})),
+            ("Task", json!({"description": "d", "prompt": "p", "subagent_type": "explore"})),
+            ("Edit", json!({"file_path": file, "old_string": "one", "new_string": "two"})),
+            ("TodoWrite", json!({"todos": [{"content": "a", "status": "pending", "activeForm": "a"}]})),
+            ("KillShell", json!({"shell_id": "x"})),
+            ("BashOutput", json!({"bash_id": "x"})),
+        ]
+    };
+    let mut open = Vec::new();
+    for (written, ours) in [
+        ("Bash", "Bash"),
+        ("bash", "Bash"),
+        ("Bsh", "Bash"),
+        ("Task", "Task"),
+        ("Agent", "Task"),
+        ("agent", "Task"),
+        ("Edit", "Edit"),
+        ("MultiEdit", "Edit"),
+        ("multiedit", "Edit"),
+        ("TodoWrite", "TodoWrite"),
+        ("TaskCreate", "TodoWrite"),
+        ("TaskUpdate", "TodoWrite"),
+        ("KillShell", "KillShell"),
+        ("TaskStop", "KillShell"),
+        ("BashOutput", "BashOutput"),
+        ("TaskOutput", "BashOutput"),
+    ] {
+        let stage = Stage::apart().await;
+        let file = stage.write("a.txt", "one");
+        my_settings(&stage, &json!({"permissions": {"deny": [written]}}));
+        let call = calls(&file).into_iter().find(|(name, _)| *name == ours).unwrap();
+        for reply in [Reply::tool_calls(&[("c", call.0, call.1)]), Reply::text("x"), Reply::text("x")] {
+            stage.model.push(reply);
+        }
+        let ended = stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+        let asked = stage.asked();
+        let result = asked.iter().rev().find_map(|request| {
+            let messages = request["messages"].as_array()?;
+            messages.iter().find(|message| message["role"] == "tool").map(text_of)
+        });
+        let result = result.unwrap_or_default();
+        // The last one is what a missing `Task` says.
+        let refusals =
+            ["Not allowed", "is refused by", "There is no tool named", "Agents may start agents only"];
+        let is_refused = refusals.iter().any(|start| result.contains(start));
+        if !is_refused {
+            open.push(written);
+        }
+    }
+    assert_eq!(open, [""; 0], "these take nothing away");
+
+    // One that nobody has takes nothing away, and that is said. As a permission it harms nobody.
+    for (list, is_said) in [("deny", true), ("ask", true), ("allow", false)] {
+        let stage = Stage::apart().await;
+        my_settings(&stage, &json!({"permissions": {list: ["LS"]}}));
+        stage.model.push(Reply::text("x"));
+        let ended = stage.run(&["-p", "go"]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        assert_eq!(ended.stderr.contains("There is no tool `LS` here"), is_said, "{list}: {}", ended.stderr);
+    }
+}

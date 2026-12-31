@@ -320,8 +320,8 @@ impl PermissionEngine {
     pub fn allow(&mut self, text: &str, origin: Origin) -> Result<(), String> {
         let mut set = RuleSet::new();
         set.add(Behavior::Allow, text, origin);
-        if let Some(problem) = set.problems().first() {
-            return Err(problem.message.clone());
+        if set.rules.is_empty() {
+            return Err(set.problems().first().map(|problem| problem.message.clone()).unwrap_or_default());
         }
         self.rules.extend(set.rules.into_iter().map(|rule| Ready::given_here(rule, &self.places)));
         Ok(())
@@ -341,8 +341,12 @@ impl PermissionEngine {
     /// Whether a rule speaks about this call, for the condition of a hook. One that nobody can
     /// read does, so that a guard with a mistake in it still guards.
     pub fn speaks_about(&self, rule: &str, call: &Call<'_>) -> bool {
+        // A misspelled one would count as a refusal, and gives no permission.
+        if RuleSet::new().with(Behavior::Allow, rule).rules().is_empty() {
+            return true;
+        }
         let set = RuleSet::new().with(Behavior::Deny, rule);
-        let ([found], []) = (set.rules(), set.problems()) else { return true };
+        let [found] = set.rules() else { return true };
         let same_kind = match (&found.covers, call.access) {
             (Covers::File { changes, .. }, Access::Read { .. }) => !changes,
             (Covers::File { changes, .. }, Access::Write { .. }) => *changes,

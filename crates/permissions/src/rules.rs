@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_config::{Behavior, Config, Level, Origin};
+use blinkcode_config::{Behavior, Config, Level, Origin, Severity, TOOLS, with_our_name};
 use serde_json::Value;
 
 use crate::{
@@ -95,6 +95,8 @@ pub struct RuleProblem {
     /// What is wrong, what was done about it, and the nearest correct rule.
     pub message: String,
     pub suggestion: Option<String>,
+    /// `Unsafe` when every call is asked about because of it.
+    pub severity: Severity,
 }
 
 /// All rules. The order they were added in makes no difference: a refusal beats a question,
@@ -126,6 +128,21 @@ impl RuleSet {
     pub fn add(&mut self, behavior: Behavior, text: &str, origin: Origin) {
         let wrong = match read(text) {
             Ok(covers) => {
+                if let Some(name) = names_nothing(&covers) {
+                    let (does, severity) = match behavior {
+                        Behavior::Deny => ("refuses", Severity::Warning),
+                        Behavior::Ask => ("asks about", Severity::Warning),
+                        Behavior::Allow => ("allows", Severity::Hint),
+                    };
+                    self.problems.push(RuleProblem {
+                        behavior,
+                        text: text.to_owned(),
+                        origin: origin.clone(),
+                        message: format!("There is no tool `{name}` here, so this rule {does} nothing."),
+                        suggestion: None,
+                        severity,
+                    });
+                }
                 self.rules.push(Rule { behavior, text: text.trim().to_owned(), origin, covers });
                 return;
             }
@@ -140,13 +157,15 @@ impl RuleSet {
             (_, Some(_)) => "It counts as that one.",
             (_, None) => "Every call is asked about until it is corrected.",
         };
-        self.careful |= meant.is_none() && behavior != Behavior::Allow;
+        let is_unsafe = meant.is_none() && behavior != Behavior::Allow;
+        self.careful |= is_unsafe;
         self.problems.push(RuleProblem {
             behavior,
             text: text.to_owned(),
             origin: origin.clone(),
             message: format!("The rule `{}` can't be read: {}.{instead} {done}", text.trim(), wrong.why),
             suggestion: wrong.meant,
+            severity: if is_unsafe { Severity::Unsafe } else { Severity::Warning },
         });
         if let Some(covers) = meant {
             self.rules.push(Rule { behavior, text: text.trim().to_owned(), origin, covers });
@@ -164,7 +183,7 @@ impl RuleSet {
         &self.rules
     }
 
-    /// Rules that can't be read, to show at the start.
+    /// Rules that can't be read or that do nothing, to show at the start.
     pub fn problems(&self) -> &[RuleProblem] {
         &self.problems
     }
@@ -184,32 +203,12 @@ fn wrong<T>(why: impl Into<String>, meant: Option<String>) -> Result<T, Wrong> {
     Err(Wrong { why: why.into(), meant })
 }
 
-const TOOLS: [&str; 24] = [
-    "Bash",
-    "Read",
-    "Edit",
-    "Write",
-    "MultiEdit",
-    "NotebookEdit",
-    "Glob",
-    "Grep",
-    "LS",
-    "WebFetch",
-    "WebSearch",
-    "Task",
-    "Agent",
-    "Skill",
-    "TodoWrite",
-    "BashOutput",
-    "KillShell",
-    "AskUserQuestion",
-    "ExitPlanMode",
-    "ToolSearch",
-    "ApplyPatch",
-    "PowerShell",
-    "ListMcpResources",
-    "ReadMcpResource",
-];
+/// Names that a rule can have beside those of our tools. What two of them read, `Read` reads here.
+const ALSO: [&str; 4] = ["LS", "NotebookRead", "PowerShell", "apply_patch"];
+
+fn is_known(tool: &str) -> bool {
+    TOOLS.contains(&tool) || ALSO.contains(&tool)
+}
 
 fn read(text: &str) -> Result<Covers, Wrong> {
     let text = text.trim();
@@ -226,6 +225,9 @@ fn read(text: &str) -> Result<Covers, Wrong> {
             }
         },
     };
+    // `bash`, and what other programs call the same tool. The rest of the rule stays as it is.
+    let ours = if tool == "ApplyPatch" { "apply_patch".into() } else { with_our_name(tool) };
+    let tool = ours.as_str();
     let named_right =
         |tool: &str| inside.map_or_else(|| tool.to_owned(), |inside| format!("{tool}({inside})"));
     if tool.starts_with("mcp__") {
@@ -234,7 +236,7 @@ fn read(text: &str) -> Result<Covers, Wrong> {
             Some(_) => wrong("a rule for an MCP tool has no brackets", Some(tool.to_owned())),
         };
     }
-    if !TOOLS.contains(&tool) && !tool.contains('*') {
+    if !is_known(tool) && !tool.contains('*') {
         // A name far from every tool of ours may be one we don't have. It harms nobody alone.
         return match near(tool) {
             Some(near) => wrong(format!("there is no tool `{tool}`"), Some(named_right(near))),
@@ -259,13 +261,16 @@ fn read(text: &str) -> Result<Covers, Wrong> {
             changes: tool == "Edit",
             path: PathRule { start: Start::Disk, path: "**".into(), except: false },
         }),
-        ("Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "Glob" | "Grep" | "LS", Some(inside)) => {
-            let changes = matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit");
+        (
+            "Read" | "Edit" | "Write" | "NotebookEdit" | "apply_patch" | "Glob" | "Grep" | "LS"
+            | "NotebookRead",
+            Some(inside),
+        ) => {
+            let changes = matches!(tool, "Edit" | "Write" | "NotebookEdit" | "apply_patch");
             Ok(Covers::File { changes, path: path(inside)? })
         }
         ("WebFetch" | "WebSearch", Some(inside)) if inside != "*" => site(tool, inside),
-        ("Task" | "Agent" | "Skill", Some(inside)) if inside != "*" => {
-            let tool = if tool == "Skill" { "Skill" } else { "Task" };
+        ("Task" | "Skill", Some(inside)) if inside != "*" => {
             let name = inside.strip_suffix(":*").or(inside.strip_suffix(" *")).unwrap_or(inside);
             Ok(Covers::Named { tool: tool.into(), name: Pattern::read(name) })
         }
@@ -277,8 +282,16 @@ fn read(text: &str) -> Result<Covers, Wrong> {
             }),
             _ => wrong(format!("`{tool}` takes no such rule"), Some(tool.to_owned())),
         },
-        _ => Ok(Covers::Tool(Pattern::read(if tool == "Agent" { "Task" } else { tool }))),
+        _ => Ok(Covers::Tool(Pattern::read(tool))),
     }
+}
+
+/// The name, when a rule is about a whole tool and there is none of that name.
+fn names_nothing(covers: &Covers) -> Option<String> {
+    let Covers::Tool(name) = covers else { return None };
+    let name = name.text()?;
+    let is_ours = TOOLS.contains(&name.as_str()) || name == "apply_patch";
+    (!is_ours && !name.starts_with("mcp__")).then_some(name)
 }
 
 fn mcp(tool: &str) -> Result<Covers, Wrong> {
@@ -436,6 +449,8 @@ fn near(name: &str) -> Option<&'static str> {
     let most = if lower.len() < 4 { 1 } else { 2 };
     TOOLS
         .into_iter()
+        .chain(ALSO)
+        .chain(["Agent"])
         .map(|tool| (distance(&lower, &tool.to_lowercase()), tool))
         .min()
         .filter(|(distance, _)| *distance <= most)
@@ -706,11 +721,11 @@ mod tests {
     fn a_misspelled_rule_names_the_nearest_one_and_stays_strict() {
         for (text, meant) in [
             ("Reed(.env)", "Read(.env)"),
-            ("bash(rm:*)", "Bash(rm:*)"),
             ("Bahs(rm:*)", "Bash(rm:*)"),
+            ("Agnet(x)", "Agent(x)"),
             ("Read(.env", "Read(.env)"),
             ("WebFetch(https://example.com/x)", "WebFetch(domain:example.com)"),
-            ("Webfetch(domain:example.com)", "WebFetch(domain:example.com)"),
+            ("Webfech(domain:example.com)", "WebFetch(domain:example.com)"),
             ("mcp__a__b(x)", "mcp__a__b"),
             ("Bash()", "Bash"),
         ] {
@@ -752,9 +767,32 @@ mod tests {
             "TodoWrite",
             "mcp__*",
             "Bash(echo \"a b\":*)",
-            "SomeToolOfTomorrow",
+            "bash(rm:*)",
+            "webfetch(domain:example.com)",
+            "Notes",
+            "ApplyPatch",
+            "LS(docs/**)",
         ] {
             assert_eq!(problem(Behavior::Deny, text), (None, false, 1), "{text}");
+            assert_eq!(RuleSet::new().with(Behavior::Deny, text).problems(), [], "{text}");
+        }
+    }
+
+    /// A refusal that refuses nothing is said. A permission of that kind gives nothing, and harms nobody.
+    #[test]
+    fn a_rule_for_a_tool_that_nobody_has_is_said() {
+        for (behavior, severity, does) in [
+            (Behavior::Deny, Severity::Warning, "refuses"),
+            (Behavior::Ask, Severity::Warning, "asks about"),
+            (Behavior::Allow, Severity::Hint, "allows"),
+        ] {
+            for name in ["LS", "ToolOfTomorrow"] {
+                let set = RuleSet::new().with(behavior, name);
+                let [told] = set.problems() else { panic!("{behavior:?} {name}: {:?}", set.problems()) };
+                let wanted = format!("There is no tool `{name}` here, so this rule {does} nothing.");
+                assert_eq!((told.message.as_str(), told.severity), (wanted.as_str(), severity));
+                assert!(!set.careful(), "{name} makes no other call a question");
+            }
         }
     }
 }
