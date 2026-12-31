@@ -370,7 +370,7 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     let terminal = open(&stage, ASKS, &[]);
     let trust = |words: &str| {
         terminal.type_text("/trust").unwrap();
-        terminal.wait_for("› /trust").unwrap();
+        terminal.wait_for_marked("/trust").unwrap();
         terminal.press(Key::Enter).unwrap();
         let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
         let screen = terminal.wait_until("the question", is_open).unwrap();
@@ -396,7 +396,7 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     let screen = read("c2");
     assert_eq!(stage.read("ran"), "one\n", "nobody has looked at it yet");
     assert!(screen.contains("/trust shows it and asks you"), "{screen}");
-    trust("+ echo two >> ran");
+    trust("+  echo two >> ran");
     read("c3");
     assert_eq!(stage.read("ran"), "one\ntwo\n");
 
@@ -530,7 +530,7 @@ async fn effort_and_thinking_change_with_the_next_request() {
     // Text that follows Enter at once is a paste, so each command has to be gone first.
     let command = |text: &str| {
         say(&terminal, text);
-        terminal.wait_until("the command to be taken", |screen| !screen.marks(text)).unwrap();
+        terminal.wait_until("the command to be taken", is_idle).unwrap();
     };
     command("/effort medium");
     say(&terminal, "one");

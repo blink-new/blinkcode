@@ -210,7 +210,10 @@ async fn a_question_mark_shows_the_keys() {
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("?").unwrap();
-    terminal.wait_for("Search earlier prompts").unwrap();
+    terminal.wait_for("Write the prompt in your own editor").unwrap();
+    // They are more than one screen of 40 rows.
+    terminal.press(Key::PageDown).unwrap();
+    terminal.wait_for("Draw the screen again").unwrap();
     terminal.type_text("a").unwrap();
     terminal.wait_for_marked("a").unwrap();
     terminal.type_text("?").unwrap();
