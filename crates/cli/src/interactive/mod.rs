@@ -510,6 +510,7 @@ async fn relay(
                 let begins_work = matches!(
                     command,
                     Command::Prompt { .. }
+                        | Command::RunOwn(_)
                         | Command::Goal { .. }
                         | Command::Loop { .. }
                         | Command::Schedule { .. }
@@ -568,7 +569,10 @@ impl Current {
         let is_use = |body: &EventBody| {
             matches!(
                 body,
-                EventBody::MessageAdded { .. } | EventBody::Goal { .. } | EventBody::Scheduled { .. }
+                EventBody::MessageAdded { .. }
+                    | EventBody::OwnStarted { .. }
+                    | EventBody::Goal { .. }
+                    | EventBody::Scheduled { .. }
             )
         };
         let was_used = before.iter().any(|event| is_use(&event.body));

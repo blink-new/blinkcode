@@ -338,7 +338,13 @@ async fn resume_goes_only_to_a_session_that_is_there() {
     let screen = terminal.wait_for("No session is called “zzz nothing like this”").unwrap();
     assert!(screen.contains("Pears are green."), "{screen}");
 
-    say(&terminal, &format!("/resume {id}"));
+    // The list has the other one and not the one on the screen, and says nothing about money.
+    terminal.type_text("/resume ").unwrap();
+    let screen = terminal.wait_for("just now").unwrap();
+    assert!(screen.marks("about apples") && screen.contains("just now   1 prompt"), "{screen}");
+    assert!(!screen.contains('$'), "{screen}");
+    assert_eq!(screen.matches("just now").count(), 1, "{screen}");
+    terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("Apples are red.").unwrap();
     assert!(screen.marks("about apples") && !screen.contains("Pears"), "{screen}");
     terminal.wait_until("the session to begin", has_begun).unwrap();
