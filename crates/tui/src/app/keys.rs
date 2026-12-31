@@ -2104,7 +2104,11 @@ mod tests {
             app.draft.clear();
             typed(&mut app, &letters(text));
             let menu = app.menu.take().unwrap();
-            menu.rows(80).0.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>()
+            menu.rows(80, crate::menu::MOST_ROWS)
+                .0
+                .iter()
+                .map(|line| line.text.trim_end().to_owned())
+                .collect::<Vec<_>>()
         };
         assert_eq!(rows("/undo").len(), 1, "{:?}", rows("/undo"));
         assert_eq!(rows("/qqqq").len(), 1);
@@ -2118,7 +2122,7 @@ mod tests {
     fn a_list_without_sessions_says_so() {
         let mut app = App::new(Options::default());
         typed(&mut app, &letters("/resume "));
-        let said = |app: &App| app.menu.as_ref().unwrap().rows(80).0[0].text.clone();
+        let said = |app: &App| app.menu.as_ref().unwrap().rows(80, crate::menu::MOST_ROWS).0[0].text.clone();
         app.found_sessions(app.asked, Vec::new());
         assert_eq!(said(&app), "No earlier sessions in this folder");
         typed(&mut app, &[Code::Enter]);

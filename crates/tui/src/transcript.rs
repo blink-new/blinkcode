@@ -32,6 +32,8 @@ use crate::{
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
+/// So much of the end of a thought is looked at for its last sentence.
+const LAST_OF_THOUGHT: usize = 4 * 1024;
 /// Changed lines up to which a change stays open when its turn is over.
 const STAY_OPEN: usize = 20;
 /// Changed lines that stay of all changes of a turn: the beginnings of three large ones, or a few small ones.
@@ -556,7 +558,10 @@ impl Transcript {
         let item =
             self.items[self.live_from..].last().filter(|item| item.is_hidden && self.view == View::Normal)?;
         let Body::Thinking { text, took: None, .. } = &item.body else { return None };
-        let text = text::prose(text);
+        // Asked for with every frame, and some models think for hundreds of KB.
+        let from = text.len().saturating_sub(LAST_OF_THOUGHT);
+        let from = (from..text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
+        let text = text::prose(&text[from..]);
         let last = text.trim().rsplit(". ").next().unwrap_or_default();
         Some(last.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|last| !last.is_empty())
     }

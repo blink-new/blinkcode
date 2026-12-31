@@ -290,6 +290,25 @@ fn a_long_answer_streams_at_the_same_speed_to_its_end() {
     }
 }
 
+/// The last sentence of a thought stands on the screen while it is thought, and some models think for a megabyte.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_long_thought_streams_at_the_same_speed_to_its_end() {
+    let mut stage = Stage::new();
+    stage.send(EventBody::TurnStarted { turn: 1 });
+    let mut times = Vec::new();
+    for number in 0..2_000 {
+        // Few sentences, so that the last one is long, and letters of several bytes.
+        let end = if number % 100 == 0 { "Dann über die Brücke. " } else { "" };
+        stage.send(EventBody::ReasoningDelta {
+            text: format!("{}{end}", "noch ein Wort für später ".repeat(20)),
+        });
+        times.push(stage.frame());
+    }
+    println!("early {:?}, late {:?}", slowest(times[..200].to_vec()), slowest(times[1_800..].to_vec()));
+    within("a frame while it thinks", slowest(times[1_800..].to_vec()), 2);
+}
+
 /// TUI-071
 #[test]
 #[ignore = "a limit: run with --release"]

@@ -12,6 +12,8 @@ use crate::{
 const HEIGHT: usize = 8;
 /// With the row that says how many more there are.
 pub const MOST_ROWS: usize = HEIGHT + 1;
+/// In fewer rows nobody finds anything.
+pub const LEAST_ROWS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -55,6 +57,8 @@ pub struct Menu {
     pub is_searching: bool,
     /// More items are on their way.
     grows: bool,
+    /// The most items it has had since it was opened, so that nothing around it moves while it gets shorter.
+    peak: usize,
     /// What an empty list says, where that is more than that nothing fits.
     pub nothing: Option<&'static str>,
 }
@@ -102,6 +106,7 @@ impl Menu {
             asked: 0,
             is_searching: false,
             grows: false,
+            peak: 0,
             nothing: None,
         }
     }
@@ -172,6 +177,7 @@ impl Menu {
     pub fn show(&mut self, items: Vec<Item>, is_new_query: bool) {
         let keeps = self.has_moved && !is_new_query;
         let marked = self.items.get(self.selected).filter(|_| keeps).map(|item| item.label.clone());
+        self.peak = self.peak.max(items.len());
         self.items = items;
         self.selected =
             marked.and_then(|label| self.items.iter().position(|item| item.label == label)).unwrap_or(0);
@@ -179,11 +185,25 @@ impl Menu {
         self.is_searching = false;
     }
 
+    /// Rows for its keys in `room`: all there is to choose from goes first. With `2` a blank row stands above them.
+    pub fn rows_for_keys(&self, room: usize) -> usize {
+        let is_long = self.grows || self.peak > HEIGHT;
+        let all = self.peak.clamp(1, HEIGHT) + usize::from(is_long);
+        match room.checked_sub(all) {
+            Some(left) => left.min(2),
+            // Not all of it can be seen anyway.
+            None => usize::from(room > LEAST_ROWS),
+        }
+    }
+
     /// As many rows as there is something to say, and which one is marked.
-    pub fn rows(&self, width: usize) -> (Vec<Line>, Option<usize>) {
-        let first = (self.selected + 1).saturating_sub(HEIGHT);
+    /// In a low window that is less than usual: at most `most` rows, with the one that counts.
+    pub fn rows(&self, width: usize, most: usize) -> (Vec<Line>, Option<usize>) {
+        let is_all = self.items.len() <= most && !self.grows;
+        let height = HEIGHT.min(if is_all { most } else { most.saturating_sub(1) }).max(1);
+        let first = (self.selected + 1).saturating_sub(height);
         let mut rows: Vec<Line> = Vec::new();
-        let shown = self.items.iter().enumerate().skip(first).take(HEIGHT);
+        let shown = self.items.iter().enumerate().skip(first).take(height);
         let widest =
             shown.clone().map(|(_, item)| text::width(&item.label)).max().unwrap_or(0).min(width / 2);
         for (index, item) in shown {
@@ -219,14 +239,14 @@ impl Menu {
             };
             rows.push(Line::new(what, SOFT));
         }
-        rows.extend((self.grows || self.items.len() > HEIGHT).then(|| self.foot(first)));
+        rows.extend((self.grows || self.items.len() > height).then(|| self.foot(first, height)));
         let mark = (!self.items.is_empty()).then(|| self.selected - first);
         (rows, mark)
     }
 
     /// `12 more ↓`, counted from the first one that is shown.
-    fn foot(&self, first: usize) -> Line {
-        let below = self.items.len().saturating_sub(first + HEIGHT);
+    fn foot(&self, first: usize, height: usize) -> Line {
+        let below = self.items.len().saturating_sub(first + height);
         let mut parts = Vec::new();
         parts.extend((first > 0).then(|| format!("{first} more ↑")));
         parts.extend((below > 0).then(|| format!("{below} more ↓")));

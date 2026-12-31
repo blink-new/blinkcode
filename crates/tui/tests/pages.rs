@@ -489,3 +489,27 @@ fn a_server_that_started_before_the_report_was_there_is_counted() {
     person.sees(None, report);
     assert_eq!(person.sent(), []);
 }
+
+/// 2K15: a page says in every window that there is more below, as long as there is, also where its keys fill their row.
+#[test]
+fn a_page_says_that_there_is_more_below() {
+    for command in ["/usage", "/status", "/help"] {
+        for width in [44, 60, 80, 120] {
+            let mut person = Person::with_agents(0);
+            person.turn_ends();
+            person.size = (width, 24);
+            person.types(command);
+            let mut before = person.press(Code::Enter);
+            loop {
+                let now = person.press(Code::Down);
+                if now == before {
+                    break;
+                }
+                // Something came into view at the foot, so there was more before.
+                assert!(before.contains("more ↓"), "{command} at {width}\n{before}");
+                before = now;
+            }
+            assert!(!before.contains("more ↓"), "{command} at {width}: it is the end\n{before}");
+        }
+    }
+}

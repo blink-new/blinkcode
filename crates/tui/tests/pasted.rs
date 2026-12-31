@@ -259,3 +259,21 @@ fn a_paste_says_how_it_is_read() {
         "{open}"
     );
 }
+
+/// While it works, the end of that row says what Enter and Tab do. Beside a paste it says how that is read, and never
+/// both on top of each other.
+#[test]
+fn two_hints_never_share_the_end_of_a_row() {
+    let mut person = Person::with_agents(0);
+    person.app.input(Input::Paste((1..=12).map(|n| format!("line {n}\n")).collect()));
+    let end = |screen: &str| {
+        let row = screen.lines().find(|row| row.contains("[pasted 12 lines]")).unwrap();
+        row.split_once(" lines]").unwrap().1.trim().to_owned()
+    };
+    let screen = person.screen();
+    assert_eq!(end(&screen), "ctrl+o to read", "{screen}");
+    let screen = person.types(" and now?");
+    let end = end(&screen);
+    assert!(end.starts_with("and now?") && end.ends_with("enter send now    tab after this"), "{screen}");
+    assert!(!end.contains("ctrl+o"), "{screen}");
+}

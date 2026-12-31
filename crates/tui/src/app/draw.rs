@@ -15,6 +15,7 @@ use crate::{
         start::{self, Head, Start},
         wordmark,
     },
+    menu::{LEAST_ROWS, MOST_ROWS},
     quiet::QUIET_MS,
     receipt,
     style::Ink,
@@ -33,6 +34,8 @@ const START: usize = 14;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
 
+/// What the two keys do with a prompt while the model works.
+const NOW_OR_LATER: &str = "enter send now    tab after this";
 /// Cells for what the model thinks right now.
 const LEAST_THOUGHT: usize = 16;
 
@@ -380,6 +383,11 @@ impl App {
             mode: self.mode_is_known.then_some(self.mode),
             model: self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
+            view: match self.look.view {
+                View::Normal => None,
+                View::Verbose => Some("verbose view"),
+                View::Focus => Some("focus view"),
+            },
             has_no_walls: self.sandbox == Some(false),
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
@@ -522,12 +530,24 @@ impl App {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
             }
         }
+        // Both would stand at the end of the first row, and the paste says it only while the cursor is beside it.
+        let mut is_taken = false;
         if self.draft.is_beside_paste() && self.menu.is_none() {
             let (from, at) = (place.right.saturating_sub(2 + text::width(TO_READ)), top + row - skipped);
             if place.left + rows[row].line.width() + 3 < from {
                 let end = screen.put(from, at, place.right, TO_READ, SOFT.on(Paper::Field));
                 let key = Key { ctrl: true, ..Key::new(Code::Char('o')) };
                 screen.areas.push(Area::new(at, from..end, Hit::Key(key)));
+                is_taken = at == top;
+            }
+        }
+        let has_room = place.left + col + text::width(NOW_OR_LATER) + 5 < place.right;
+        if self.has_two_ways() && has_room && !is_taken {
+            let mut from = place.right - text::width(NOW_OR_LATER) - 2;
+            for part in NOW_OR_LATER.split_inclusive(' ') {
+                let is_key = matches!(part.trim(), "enter" | "tab");
+                let style = if is_key { ACCENT.bold() } else { SOFT };
+                from = screen.put(from, top, place.right, part, style.on(Paper::Field));
             }
         }
         self.places.prompt = (top, count, place.left);
@@ -535,6 +555,13 @@ impl App {
         let above = self.draw_pictures(screen, place, first);
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
         above
+    }
+
+    /// While it works a prompt can go out at once or wait for the end, and nothing else has the end of its first row.
+    fn has_two_ways(&self) -> bool {
+        let is_prompt = !self.draft.is_blank() && !self.draft.is_own() && !self.is_command;
+        let is_free = self.menu.is_none() && self.panel.is_none() && !self.has_covered_draft();
+        self.turn.is_some() && self.shown_agent.is_none() && is_prompt && is_free
     }
 
     /// The next key is for `/keys` and writes nothing, so there is no prompt and no cursor.
@@ -668,18 +695,20 @@ impl App {
     /// above the row `above`. So the field never moves.
     fn draw_menu(&self, screen: &mut Screen, place: &Place, above: usize, below: std::ops::Range<usize>) {
         let Some(menu) = self.menu.as_ref().filter(|_| self.list_has_keyboard()) else { return };
-        let (rows, mark) = menu.rows(place.width.saturating_sub(2));
-        // By the most it can have: it never changes sides while it gets shorter.
-        let is_below = crate::menu::MOST_ROWS + 1 < below.len();
-        // The title and the keys, each with a blank row, where there is room for them.
-        let has_room = |around: &usize| {
-            crate::menu::MOST_ROWS + 2 * around < if is_below { below.len() - 1 } else { above }
-        };
-        let around = menu.title().map(|_| 2).filter(has_room).unwrap_or(0);
+        // By the window alone: it never changes sides while it gets shorter.
+        let is_below = LEAST_ROWS + 1 < below.len();
+        let room = if is_below { below.len() - 1 } else { above };
+        // The title and the keys, each with a blank row, where there is room for them. What completes a word in a
+        // sentence has neither: there Tab and Enter mean what they mean everywhere.
+        let has_title = menu.title().is_some() && MOST_ROWS + 4 < room;
+        let around = if has_title { 2 } else { 0 };
+        let keys = if menu.is_search() { menu.rows_for_keys(room - around) } else { 0 };
+        let most = if is_below || keys > 0 { room - around - keys } else { MOST_ROWS };
+        let (rows, mark) = menu.rows(place.width.saturating_sub(2), most.min(MOST_ROWS));
         let (top, end) = if is_below {
             (below.start + 1, below.end)
         } else {
-            (above.saturating_sub(rows.len() + 2 * around + 1), above)
+            (above.saturating_sub(rows.len() + around + keys + 1), above)
         };
         let skipped = if is_below { 0 } else { rows.len().saturating_sub(above) };
         for row in top.saturating_sub(1)..end {
@@ -688,9 +717,11 @@ impl App {
         }
         if let Some(title) = menu.title().filter(|_| around > 0) {
             put_row(screen, place, top, &Line::new(&text::shorten(title, place.width), TEXT.bold()));
+        }
+        if keys > 0 {
             let choose = [("↑↓", "move"), ("enter", "choose"), ("esc", "back")];
-            let keys = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
-            put_row(screen, place, top + around + rows.len() + 1, &keys);
+            let words = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
+            put_row(screen, place, top + around + rows.len() + keys - 1, &words);
         }
         let top = top + around;
         frame::put_rows(screen, place, top, rows.get(skipped..).unwrap_or_default());

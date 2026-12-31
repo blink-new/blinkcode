@@ -530,7 +530,10 @@ impl Questions {
 
         // The choices and the title always fit; then the command, then the reasons, then the keys.
         let fixed = head.len() + choices.iter().map(Vec::len).sum::<usize>() + 2;
-        let has_keys = fixed + subject.len() + facts.len() + 3 <= height;
+        // One that is read in pages gives them their row in every window that isn't low.
+        let is_whole = fixed + subject.len() < height;
+        let has_keys = fixed + subject.len() + facts.len() + 3 <= height
+            || !is_whole && height >= choices::FOR_KEYS && fixed + LEAST + 3 <= height;
         let spare = height.saturating_sub(fixed + 1 + 2 * usize::from(has_keys));
         // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
         let left = spare.saturating_sub(subject.len() + 1);
@@ -713,12 +716,16 @@ pub fn fold(rows: Vec<Line>, room: usize, page: usize, width: usize) -> Vec<Line
     let window = room.saturating_sub(tail + 1).max(1);
     let most = rows.len() - tail - window;
     let scroll = page.saturating_mul(window).min(most);
-    let hidden = rows.len() - tail - window;
-    let mut line = Line::new(
-        &text::shorten(&format!("⋯ {} hidden", format::plural(hidden, "row", "rows")), width),
-        WARN,
-    );
-    let hint = "PgDn to read them";
+    // What is still to come counts down with every page, and at the end there is only what was read.
+    let below = most - scroll;
+    let (words, hint) = match (below, scroll) {
+        (0, above) => (format!("⋯ {} above", format::plural(above, "row", "rows")), "PgUp to go back"),
+        (below, 0) => (format!("⋯ {} hidden", format::plural(below, "row", "rows")), "PgDn to read them"),
+        (below, above) => {
+            (format!("⋯ {} hidden, {above} above", format::plural(below, "row", "rows")), "PgDn, PgUp")
+        }
+    };
+    let mut line = Line::new(&text::shorten(&words, width), WARN);
     let spare = width.saturating_sub(line.width() + hint.len());
     if spare > 2 {
         line.push(&" ".repeat(spare), TEXT);
