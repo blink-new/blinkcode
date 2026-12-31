@@ -36,6 +36,12 @@ pub(crate) enum Covers {
     },
     /// Other computers that commands may reach, and ports of this one: `Bash(network:example.com)`.
     Hosts(Vec<String>),
+    /// A command, as long as the files that decide what it starts are the same:
+    /// `Bash(unchanged:compose.yaml=1a2b… docker compose up:*)`.
+    Unchanged {
+        files: Vec<Unchanged>,
+        command: CommandRule,
+    },
     /// Web pages by domain.
     Site {
         tool: String,
@@ -64,6 +70,20 @@ pub(crate) struct CommandRule {
     pub more: bool,
     /// For a star that isn't at the end.
     pub pattern: Option<Pattern>,
+}
+
+/// A file and the sum it had when somebody said yes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unchanged {
+    /// From the project, or in full for one outside.
+    pub name: String,
+    pub sum: String,
+}
+
+/// The rule that lasts as long as these files are the same.
+pub(crate) fn while_unchanged(files: &[Unchanged], command: &str) -> String {
+    let files: Vec<String> = files.iter().map(|file| format!("{}={}", file.name, file.sum)).collect();
+    format!("Bash(unchanged:{} {command})", files.join(","))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,9 +356,32 @@ fn hosts(tool: &str, inside: &str) -> Result<Covers, Wrong> {
     Ok(Covers::Hosts(names))
 }
 
+/// `compose.yaml=1a2b…,.env=3c4d… docker compose up:*`
+fn unchanged(tool: &str, inside: &str) -> Result<Covers, Wrong> {
+    let read = |file: &str| {
+        let (name, sum) = file.split_once('=')?;
+        let is_sum = sum.len() == 32 && sum.chars().all(|c| c.is_ascii_hexdigit());
+        (is_sum && !name.is_empty()).then(|| Unchanged { name: name.to_owned(), sum: sum.to_owned() })
+    };
+    let found = inside.split_once(' ').and_then(|(files, line)| {
+        let files: Option<Vec<Unchanged>> = files.split(',').map(read).collect();
+        match command(tool, line).ok()? {
+            Covers::Command(command) if !command.everything && command.pattern.is_none() => {
+                Some(Covers::Unchanged { files: files?, command })
+            }
+            _ => None,
+        }
+    });
+    let why = "after `unchanged:` come files with their sums and a command. We write such rules ourselves";
+    found.map_or_else(|| wrong(why, None), Ok)
+}
+
 fn command(tool: &str, inside: &str) -> Result<Covers, Wrong> {
     if let Some(names) = inside.strip_prefix("network:") {
         return hosts(tool, names);
+    }
+    if let Some(rest) = inside.strip_prefix("unchanged:") {
+        return unchanged(tool, rest);
     }
     if let Some((key, value)) = inside.split_once(':')
         && matches!(

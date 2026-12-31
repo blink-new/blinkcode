@@ -48,6 +48,8 @@ pub(crate) enum Starts {
     Nothing,
     /// The hooks that this command of Git starts.
     Hooks(&'static str),
+    /// What a compose file says.
+    Compose,
     /// In words that go on after "it would also run".
     This(&'static str),
 }
@@ -294,6 +296,7 @@ impl Table {
         let starts = match what.strip_prefix("hooks of git ") {
             Some(command) => Starts::Hooks(command),
             None if what == "nothing" => Starts::Nothing,
+            None if what == "compose" => Starts::Compose,
             None => Starts::This(what),
         };
         for name in names.split(',') {

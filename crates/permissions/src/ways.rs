@@ -100,6 +100,10 @@ fn needs(part: &Judged, places: &Places) -> Needs {
     };
     let path: Vec<&str> = part.path.iter().map(String::as_str).collect();
     let program = path.first().map_or("", |program| program.rsplit('/').next().unwrap_or(program));
+    // It needs no login, and the walls hold the hooks of that repository, too.
+    if path.starts_with(&["git", "push"]) && project::pushes_only_here(&part.path[1..], folder, places) {
+        return needs;
+    }
     let way = table().way(&path);
     let is_wide = matches!(program, "npm" | "pnpm" | "bun") && has(part, &["-g", "--global"])
         || path.starts_with(&["yarn", "global"]);

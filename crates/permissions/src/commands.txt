@@ -487,7 +487,7 @@ psql, pg_dump, pg_restore, pg_isready, createdb, dropdb, vacuumdb, mysql, mysqld
 + npm whoami, npm login, npm logout, npm adduser, npm token, npm access, npm owner, npm team, npm org, npm dist-tag, npm profile, npm unpublish, npm deprecate, npm view, npm info, npm show, npm search, npm ping, npm outdated | nothing
 + cargo yank, cargo owner, cargo login, cargo logout, cargo search, cargo fetch, cargo add, cargo remove, cargo update, cargo generate-lockfile, cargo vendor | nothing
 + brew bundle | what the project's `Brewfile` says
-+ docker compose up, docker compose run, docker compose create, docker compose build, docker compose watch, docker-compose up, docker-compose run, docker-compose create, docker-compose build, podman compose, podman-compose, nerdctl compose, docker stack deploy, docker buildx bake | what the project's compose file says
++ docker compose up, docker compose run, docker compose create, docker compose build, docker compose watch, docker-compose up, docker-compose run, docker-compose create, docker-compose build, podman compose, podman-compose, nerdctl compose, docker stack deploy, docker buildx bake | compose
 + vercel, netlify, wrangler, firebase, fly, flyctl, railway, supabase, heroku, render | the project's own build
 + vercel ls, vercel list, vercel logs, vercel inspect, vercel whoami, vercel login, vercel logout, vercel env, vercel domains, vercel dns, vercel alias, vercel certs, vercel project, vercel projects, vercel teams, vercel link, vercel promote, vercel rollback, vercel remove, vercel rm | nothing
 + netlify status, netlify login, netlify logout, netlify sites, netlify sites:list, netlify env, netlify env:list, netlify env:get, netlify env:set, netlify logs, netlify link, netlify unlink | nothing

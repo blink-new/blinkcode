@@ -459,9 +459,11 @@ impl Questions {
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
         let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
+        // The sums of files say nothing to a person.
+        let shown = if while_unchanged(&rule).is_some() { in_words(&rule) } else { rule.clone() };
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
-                choices::Choice::new(format!("Yes, always allow {rule} in this project"), ""),
+                choices::Choice::new(format!("Yes, always allow {shown} in this project"), ""),
                 choices::Choice::new("Back", "esc"),
             ]
         } else {
@@ -497,8 +499,9 @@ fn covers(rule: &str, access: &Access) -> bool {
             let is_one_command =
                 !command.trim().contains(['|', '&', ';', '\n', '<', '>', '(', ')', '$', '`']);
             let command = command.trim();
-            // Which hosts it goes to, only the permission engine knows, and it offers no others.
+            // Which hosts it goes to, and which files decide what it starts, only the permission engine knows.
             hosts_of(rule).is_some()
+                || while_unchanged(rule).is_some_and(|(_, rule)| covers(&rule, access))
                 || inside("Bash").is_some_and(|rule| match rule.strip_suffix(":*") {
                     Some(prefix) => {
                         let rest = command.strip_prefix(prefix);
@@ -542,11 +545,10 @@ fn in_words(rule: &str) -> String {
             Some(port) => format!("port {port} on this computer"),
             None => (*host).to_owned(),
         };
-        let names: Vec<String> = hosts.iter().map(name).collect();
-        return match names.split_last() {
-            Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
-            _ => names.concat(),
-        };
+        return listed(&hosts.iter().map(name).collect::<Vec<_>>());
+    }
+    if let Some((files, rule)) = while_unchanged(rule) {
+        return format!("{}, while {} stay as they are", in_words(&rule), listed(&files));
     }
     if let Some(prefix) = inside("Bash").and_then(|rule| rule.strip_suffix(":*")) {
         return format!("commands that start with {prefix}");
@@ -569,6 +571,21 @@ fn in_words(rule: &str) -> String {
 /// `//x` in a rule starts at the root of the disk, `/x` in the project.
 fn place_of(path: &str) -> &str {
     path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path)
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn listed(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, first)) if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// `Bash(unchanged:compose.yaml=1a2b… docker compose up:*)`: the names of the files, and the rule for the command.
+fn while_unchanged(rule: &str) -> Option<(Vec<String>, String)> {
+    let (files, command) = rule.strip_prefix("Bash(unchanged:")?.split_once(' ')?;
+    let name = |file: &str| file.split_once('=').map(|(name, _)| name.to_owned());
+    Some((files.split(',').map(name).collect::<Option<_>>()?, format!("Bash({command}")))
 }
 
 /// The hosts that `Bash(network:a b)` opens for commands.
@@ -1091,6 +1108,11 @@ mod tests {
             ("Bash(network:pypi.org files.pythonhosted.org)", "pypi.org and files.pythonhosted.org"),
             ("Bash(network:a.example localhost:5432)", "a.example and port 5432 on this computer"),
         ] {
+            let compose = "Bash(unchanged:.env=1a,compose.yaml=2b docker compose up:*)";
+            assert_eq!(
+                in_words(compose),
+                "commands that start with docker compose up, while .env and compose.yaml stay as they are"
+            );
             assert_eq!(in_words(rule), words);
             let mut questions = Questions::default();
             questions.ask(Permission { rule: Some(rule.into()), ..run("1", "npm ci") });
@@ -1120,6 +1142,8 @@ mod tests {
             ("Bash(make:*)", run("make\nrm -rf ~"), false),
             ("Bash(npm ci)", run("npm ci"), true),
             ("Bash(network:registry.npmjs.org)", run("npm ci && npm test"), true),
+            ("Bash(unchanged:compose.yaml=1a docker compose up:*)", run("docker compose up -d"), true),
+            ("Bash(unchanged:compose.yaml=1a docker compose up:*)", run("docker compose down -v"), false),
             ("Bash(network:docs.rs)", open("https://docs.rs/x"), false),
             ("WebFetch(domain:docs.rs)", open("https://docs.rs/x"), true),
             ("WebFetch(domain:docs.rs)", open("https://docs.rs.evil.example/x"), false),
