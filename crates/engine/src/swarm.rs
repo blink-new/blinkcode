@@ -15,7 +15,7 @@ use blinkcode_protocol::{
 };
 use blinkcode_swarm::{
     Crew, Delivered, Done, Hire, Kept, Place as Copy, Price, Ran, Role, Settings, Words, Working, run_to_end,
-    summary, unrepaired,
+    summary,
 };
 use serde_json::json;
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -306,7 +306,7 @@ impl Crew for Team {
         // Nobody is woken for this. It goes with the person's next message.
         match (&step, state) {
             (SwarmStep::Finished { .. }, Some(state)) => {
-                let open = match unrepaired(&state) {
+                let open = match state.unrepaired() {
                     [] => String::new(),
                     open => format!(" This is still wrong, and no agent could repair it:\n- {}\n", open.join("\n- ")),
                 };

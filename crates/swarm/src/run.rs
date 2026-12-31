@@ -12,7 +12,7 @@ use blinkcode_api::Tool;
 use blinkcode_protocol::{
     Effort, Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask, TurnOutcome,
     report::{Check, FileCount, Review},
-    swarm::{Attempt, PauseReason, SwarmNote, SwarmOptions, SwarmPhase, TaskProgress, TaskState},
+    swarm::{Attempt, PauseReason, REPAIRS, SwarmNote, SwarmOptions, SwarmPhase, TaskState},
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -32,8 +32,6 @@ use crate::{
     words,
 };
 
-/// The one task that is not part of the plan: it repairs what the review found.
-pub const REPAIRS: &str = "repairs";
 /// Copies that belong to no task.
 const RESULT: &str = "result";
 const READERS: &str = "readers";
@@ -1258,18 +1256,11 @@ async fn check_whole(
     ran.map_err(|why| format!("The check of the whole, `{command}`, can't run: {why}"))
 }
 
-/// What the look or the check of the whole found and nobody could repair. Empty while somebody may
-/// still do it.
-pub fn unrepaired(state: &Swarm) -> &[String] {
-    let is_over = |now: &TaskProgress| matches!(now.state, TaskState::Failed | TaskState::Stopped);
-    if state.progress_of(REPAIRS).is_some_and(is_over) { &state.findings } else { &[] }
-}
-
 /// What became of a swarm, in one line: what landed, what didn't and why, and what it cost.
 pub fn summary(state: &Swarm) -> String {
     let landed = state.count(TaskState::Landed);
     let mut text = format!("{landed} of {} landed", state.plan.tasks.len());
-    if !unrepaired(state).is_empty() {
+    if !state.unrepaired().is_empty() {
         text.insert_str(0, "Not finished: ");
     }
     let named = |wanted: TaskState| -> Vec<String> {

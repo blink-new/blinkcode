@@ -354,7 +354,7 @@ impl Run<'_> {
         };
         out::line(&prose(&blinkcode_swarm::summary(state)));
         state.tasks().for_each(|(task, now)| out::line(&cost_line(&task.name, now)));
-        let open = blinkcode_swarm::unrepaired(state);
+        let open = state.unrepaired();
         if !open.is_empty() {
             out::line(&prose(&format!(
                 "\nThis is still wrong, and no agent could repair it:\n- {}\n\nThe parts that landed passed their own \
@@ -400,7 +400,7 @@ impl Run<'_> {
             "tasks": tasks,
             "check": state.and_then(|state| state.check.clone()),
             "review": state.and_then(|state| state.review.clone()),
-            "unrepaired": state.map(blinkcode_swarm::unrepaired).unwrap_or_default(),
+            "unrepaired": state.map(Swarm::unrepaired).unwrap_or_default(),
             "cost_usd": state.map_or(0.0, |state| state.usd),
             "budget_usd": state.map(|state| state.plan.budget_usd),
             "applied": self.applied,
@@ -445,7 +445,7 @@ fn described(plan: &SwarmPlan) -> String {
         plan.lead, plan.worker, plan.writers, plan.budget_usd
     ));
     if let Some(both) = &plan.estimate {
-        text.push_str(&format!("\n  Roughly: {}", blinkcode_swarm::advice(both)));
+        text.push_str(&format!("\n  Roughly: {}", both.advice()));
     }
     text
 }
