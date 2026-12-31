@@ -1,6 +1,7 @@
 //! All sessions of this person.
 
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -8,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use crate::{
@@ -143,6 +144,57 @@ impl Store {
         Ok(self.list(&query)?.sessions.pop())
     }
 
+    /// The same by the files alone, for numbers that have to be right. The index may lack a session,
+    /// or know only its beginning, when a program was killed or another one was busy with it.
+    pub fn latest_file(&self, project: &ProjectId) -> Option<SessionSummary> {
+        let mut query = ListQuery { project: Some(project.clone()), ..ListQuery::default() };
+        loop {
+            let mut page = self.index.list_files(&query, 1);
+            let last = page.sessions.pop()?;
+            // A list names one that can't be read. Its numbers are not zero but unknown.
+            if !(last.damaged && last.events == 0) {
+                return Some(last);
+            }
+            query.after = Some(page.next?);
+        }
+    }
+
+    /// Every session whose file changed since then, the archived and deleted ones too. By the files
+    /// alone, like [`latest_file`](Self::latest_file). What can't be read is an error in its place:
+    /// a session, or a folder with who knows how many.
+    pub fn changed_since(
+        &self,
+        since: u64,
+    ) -> Result<impl Iterator<Item = Result<(ProjectId, SessionReader)>>> {
+        let sessions = self.sessions();
+        entries(&sessions)?;
+        // A disk may keep a time in steps of two seconds, and only whole files are left out here.
+        let since = UNIX_EPOCH + Duration::from_millis(since.saturating_sub(60_000));
+        let files = project::folders(&sessions).into_iter().flat_map(move |project| {
+            let folder = sessions.join(project.as_str());
+            let (names, unread) = match entries(&folder) {
+                Ok(names) => (names, None),
+                Err(error) => (Vec::new(), Some(Err(error))),
+            };
+            let ids = names.into_iter().filter_map(move |entry| {
+                let id: SessionId = entry.file_name().to_str()?.strip_suffix(".jsonl")?.parse().ok()?;
+                let changed = entry.metadata().and_then(|meta| meta.modified());
+                let wanted = changed.map_or(true, |changed| changed >= since);
+                wanted.then(|| Ok((project.clone(), Paths::new(folder.clone(), id))))
+            });
+            ids.chain(unread)
+        });
+        // Somebody may have copied a whole folder. That is still one session.
+        let mut seen = HashSet::new();
+        Ok(files.filter_map(move |file| {
+            let read = file.and_then(|(project, paths)| Ok((project, SessionReader::open(paths)?)));
+            match &read {
+                Ok((_, reader)) if !seen.insert(reader.id().clone()) => None,
+                _ => Some(read),
+            }
+        }))
+    }
+
     /// Find a session by its id, the beginning of its id, its name, or the path of its file.
     ///
     /// A name is looked for in `project` first, then everywhere.
@@ -234,6 +286,47 @@ impl Store {
     /// Take a session out of lists and search now, and remove its files after 30 days.
     pub fn delete(&self, id: &SessionId) -> Result<()> {
         self.change(id, |meta| meta.deleted_at = meta.deleted_at.or(Some(fsio::now_ms())))
+    }
+
+    /// Every folder that has sessions, with the place it was in when it was last used.
+    pub fn projects(&self) -> Vec<(ProjectId, PathBuf)> {
+        let all = project::folders(&self.sessions()).into_iter();
+        all.filter_map(|id| Some((id.clone(), self.project_path(&id)?))).collect()
+    }
+
+    /// The sessions of a project, the archived and deleted ones too, by their files.
+    pub fn sessions_of(&self, project: &ProjectId) -> Vec<SessionId> {
+        let entries = fs::read_dir(self.sessions().join(project.as_str())).into_iter().flatten().flatten();
+        let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+        names.filter_map(|name| name.strip_suffix(".jsonl")?.parse().ok()).collect()
+    }
+
+    /// The folders that hold something of a project now: its sessions, and what undo knows.
+    pub fn files_of(&self, project: &ProjectId) -> Vec<PathBuf> {
+        self.folders_of(project).into_iter().filter(|folder| folder.exists()).collect()
+    }
+
+    fn folders_of(&self, project: &ProjectId) -> [PathBuf; 2] {
+        [self.sessions().join(project.as_str()), self.data.join("changes").join(project.as_str())]
+    }
+
+    /// Remove every session of a project and what undo knows about it, now and for good. A session
+    /// that is open somewhere stops it before anything is removed.
+    pub fn erase_project(&self, project: &ProjectId) -> Result<()> {
+        let all = self.sessions_of(project);
+        for id in &all {
+            drop(Lock::take(&self.locate(id)?.lock())?);
+        }
+        for id in &all {
+            self.erase(id)?;
+        }
+        for folder in self.folders_of(project) {
+            match fs::remove_dir_all(&folder) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(StoreError::io(folder)(e)),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Bring a deleted session back.
@@ -429,6 +522,14 @@ impl Store {
     /// bytes that are free now. Run it in the background.
     pub fn clean_changes(&self, journal: &ChangeJournal) -> Result<u64> {
         journal.clean(&|id| id.parse().is_ok_and(|id| self.locate(&id).is_ok()))
+    }
+}
+
+/// What is in a folder. One that isn't there is empty.
+fn entries(folder: &Path) -> Result<Vec<fs::DirEntry>> {
+    match fs::read_dir(folder).and_then(Iterator::collect) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        found => found.map_err(StoreError::io(folder)),
     }
 }
 

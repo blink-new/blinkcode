@@ -210,6 +210,11 @@ impl SessionReader {
         self.paths.id()
     }
 
+    /// The last event that was copied from another session. What it cost was counted there.
+    pub fn copied(&self) -> u64 {
+        self.header.copied()
+    }
+
     pub(crate) fn header(&self) -> &Header {
         &self.header
     }
