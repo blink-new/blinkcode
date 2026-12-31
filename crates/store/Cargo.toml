@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 blinkcode-api.workspace = true
+blinkcode-config.workspace = true
 blinkcode-protocol.workspace = true
 blake3 = "1.8"
 getrandom = "0.4"

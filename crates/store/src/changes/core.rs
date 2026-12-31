@@ -1,6 +1,7 @@
 //! Knowing the project before a command runs, and taking back what was done to it.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fs,
@@ -279,12 +280,15 @@ impl Core {
         // Known before and not met now: gone, or in a folder that is left out from now on.
         let mut gone = Vec::new();
         let mut dropped = Vec::new();
+        let links = Links::below(self.roots());
         for name in catalog.files.keys().filter(|name| !seen.contains(*name)) {
             let path = self.path(name);
             // On a disk that ignores case, `README` is found under the name `Readme`. The list
             // of its folder is what counts.
             let folder = path.parent().map(|parent| self.name(parent)).unwrap_or_default();
-            if seen.contains(&folder) && !left_out.contains_key(&folder) && !left_out.contains_key(name) {
+            let was_looked_for =
+                seen.contains(&folder) && !left_out.contains_key(&folder) && !left_out.contains_key(name);
+            if was_looked_for || links.lead_away(&path) {
                 gone.push(name.clone());
                 continue;
             }
@@ -388,7 +392,7 @@ impl Core {
             catalog.left_out.iter().filter(|(name, _)| !now_left_out.contains_key(*name))
         {
             let path = self.path(name);
-            if fs::symlink_metadata(&path).is_err() {
+            if fs::symlink_metadata(&path).is_err() || links.lead_away(&path) {
                 uncovered.push(Uncovered { path, reason: *reason, changed: true });
             }
         }
@@ -1042,8 +1046,9 @@ impl Core {
         let paths: Vec<(&str, &Vec<&Row>)> = by_path.iter().map(|(path, rows)| (*path, rows)).collect();
         // One by one this would take seconds for a folder of 50,000 files.
         let plans = in_parallel(&paths, |chunk| {
-            let contents = self.contents()?;
-            chunk.iter().map(|(name, rows)| self.plan_one(name, rows, &contents)).collect::<Result<Vec<_>>>()
+            let (contents, links) = (self.contents()?, Links::below(self.roots()));
+            let plan = |(name, rows): &(&str, &Vec<&Row>)| self.plan_one(name, rows, &contents, &links);
+            chunk.iter().map(plan).collect::<Result<Vec<_>>>()
         })?;
         let mut plan = RewindPlan { to_event, scope, ..RewindPlan::default() };
         let mut restores = Vec::new();
@@ -1096,11 +1101,12 @@ impl Core {
         name: &str,
         rows: &[&Row],
         contents: &Contents,
+        links: &Links,
     ) -> Result<Option<(Restore, Option<Conflict>)>> {
         let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return Ok(None) };
         let path = self.path(name);
         let to = first.before.clone();
-        let now = self.now(&path, &last.after, contents)?;
+        let now = self.now(&path, &last.after, contents, links)?;
         if same_state(&now, &to, contents)? {
             return Ok(None);
         }
@@ -1129,7 +1135,10 @@ impl Core {
     }
 
     /// What is at a path. It is `expected` itself when it is the same.
-    fn now(&self, path: &Path, expected: &Kept, contents: &Contents) -> Result<Kept> {
+    fn now(&self, path: &Path, expected: &Kept, contents: &Contents, links: &Links) -> Result<Kept> {
+        if links.lead_away(path) {
+            return Ok(Kept::ABSENT);
+        }
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -1295,10 +1304,12 @@ impl Core {
         let is_folder = |kept: &Kept| matches!(kept.state, FileState::Folder { .. });
         let mut folders: Vec<&(PathBuf, Kept)> = targets.iter().filter(|(_, to)| is_folder(to)).collect();
         folders.sort_by_key(|(path, _)| path.components().count());
+        // What lies behind a link isn't ours. The link itself goes when a folder was there.
+        let links = Links::below(self.roots());
         // A folder that is closed to us is opened first, and gets its own mode at the end.
         for (path, to) in &folders {
             if let (FileState::Folder { mode }, true) =
-                (&to.state, path.symlink_metadata().is_ok_and(|m| m.is_dir()))
+                (&to.state, path.symlink_metadata().is_ok_and(|m| m.is_dir()) && !links.lead_away(path))
             {
                 let (parent, name) = open_parent(path).map_err(|e| failed(path, e))?;
                 parent.set_mode(&name, mode | 0o700).map_err(|e| failed(path, e))?;
@@ -1307,6 +1318,7 @@ impl Core {
         // What has to go, from the inside out.
         let mut going: Vec<&(PathBuf, Kept)> = targets
             .iter()
+            .filter(|(path, _)| !links.lead_away(path))
             .filter(|(path, to)| match (&to.state, fs::symlink_metadata(path)) {
                 (_, Err(_)) => false,
                 (FileState::Absent, Ok(_)) => true,
@@ -1375,15 +1387,18 @@ impl Core {
         for (change, source) in unfinished {
             let rows = locked(&self.db).rows_of(change)?;
             let contents = self.contents()?;
+            let links = Links::below(self.roots());
             let mut targets = Vec::new();
             for row in &rows {
                 let path = self.path(&row.path);
-                remove_temporaries(&path);
+                if !links.lead_away(&path) {
+                    remove_temporaries(&path);
+                }
                 let (from, to) = match source {
                     ChangeSource::Rewind => (&row.before, &row.after),
                     _ => (&row.after, &row.before),
                 };
-                let now = self.now(&path, from, &contents)?;
+                let now = self.now(&path, from, &contents, &links)?;
                 // Anything else there was made by somebody else since, or is a file we were
                 // writing over when it happened.
                 if row.written_over
@@ -1404,7 +1419,7 @@ impl Core {
         }
         let owed = locked(&self.db).owed()?;
         for (change, run) in owed {
-            let contents = self.contents()?;
+            let (contents, links) = (self.contents()?, Links::below(self.roots()));
             let mut lost = Vec::new();
             // As long as the machine runs, what was written is there, on the disk or not. A
             // file that is missing then was deleted by somebody.
@@ -1421,7 +1436,9 @@ impl Core {
                     Ok(meta) => meta.is_file() && meta.len() == 0,
                     Err(_) => true,
                 };
-                if nothing && !same_state(&self.now(&path, &row.after, &contents)?, &row.after, &contents)? {
+                if nothing
+                    && !same_state(&self.now(&path, &row.after, &contents, &links)?, &row.after, &contents)?
+                {
                     lost.push((path, row.after));
                 }
             }
@@ -1580,6 +1597,34 @@ fn put_in(folder: &Folder, name: &OsStr, to: &Kept, contents: &Contents, sync: b
 }
 
 /// Whether two states are the same to the person. A clone is only read when all else agrees.
+/// Which folders are links now. A command can put one where a folder was, and what is seen through
+/// it is somewhere else, even when it looks the same.
+struct Links {
+    roots: Vec<PathBuf>,
+    known: RefCell<HashMap<PathBuf, bool>>,
+}
+
+impl Links {
+    fn below(roots: Vec<PathBuf>) -> Self {
+        Self { roots, known: RefCell::default() }
+    }
+
+    /// Whether a folder above this path, inside the project, is a link.
+    fn lead_away(&self, path: &Path) -> bool {
+        let Some(folder) = path.parent().filter(|folder| !self.roots.iter().any(|root| root == folder))
+        else {
+            return false;
+        };
+        if let Some(known) = self.known.borrow().get(folder) {
+            return *known;
+        }
+        let is_link = fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_symlink());
+        let leads_away = is_link || self.lead_away(folder);
+        self.known.borrow_mut().insert(folder.to_owned(), leads_away);
+        leads_away
+    }
+}
+
 fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
     let (
         FileState::File { content: x, bytes: n, mode: p },
