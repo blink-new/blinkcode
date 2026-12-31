@@ -653,6 +653,6 @@ async fn every_start_is_asked_about() {
     *bench.settings.swapped.lock().unwrap() = Some(json!({"command": "sh", "args": ["run.sh"]}));
     bench.run(&crash, json!({})).await.unwrap_err();
     let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
-    assert!(error.contains("`sh run.sh` waits for your yes"), "{error}");
+    assert!(error.contains("`sh run.sh` is off until trusted"), "{error}");
     assert_eq!(bench.starts("good"), 2, "the model can't start it by calling it again");
 }
