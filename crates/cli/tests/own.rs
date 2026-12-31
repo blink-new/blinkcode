@@ -78,7 +78,7 @@ async fn a_very_long_output_says_how_much_there_is() {
     let terminal = begin(&stage);
     run(&terminal, "seq 1 20000");
     let screen = terminal.wait_for("19984 more lines").unwrap();
-    assert!(screen.contains("19985") && !screen.contains("19984\n"), "{screen}");
+    assert!(screen.contains("19990") && !screen.contains("19989\n"), "{screen}");
     terminal.press(Key::Ctrl('o')).unwrap();
     terminal.wait_for("esc back").unwrap();
     // To the end, and up again to where the middle is missing.

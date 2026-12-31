@@ -23,6 +23,10 @@ pub const FAILURE_PREVIEW: usize = 6;
 pub const LIVE_PREVIEW: usize = 3;
 /// Of a command that the person ran.
 pub const OWN_PREVIEW: usize = 16;
+/// So many of them are its first ones: `git log` has the newest at the top.
+const OWN_FIRST: usize = 5;
+/// Changed lines that stay of a large change when its turn is over.
+const FOLDED_PREVIEW: usize = 8;
 /// Rows of an opened block. Longer output has its own view.
 pub const MAX_OPEN: usize = 400;
 
@@ -181,9 +185,15 @@ impl Tool {
         }
         if let (State::Running { .. }, Detail::Output(printed)) = (self.state, &self.detail) {
             let limit = self.limit(LIVE_PREVIEW, all);
-            return output_rows(printed, (width, self.margin(width)), limit, false, out);
+            return output_rows(printed, (width, self.margin(width)), (0, limit), false, out);
         }
         if !self.is_open(all) {
+            if let Detail::Diff(diff) = &self.detail
+                && self.is_folded
+                && self.open.is_none()
+            {
+                diff.beginning(FOLDED_PREVIEW, width, out);
+            }
             return;
         }
         match &self.detail {
@@ -194,7 +204,9 @@ impl Tool {
             }
             Detail::Output(printed) => {
                 let limit = self.limit(FAILURE_PREVIEW, all);
-                output_rows(printed, (width, self.margin(width)), limit, true, out);
+                // Somebody who opened it wants its end, as before.
+                let first = if self.is_own && self.open.is_none() && !all { OWN_FIRST } else { 0 };
+                output_rows(printed, (width, self.margin(width)), (first, limit), true, out);
             }
         }
     }
@@ -241,21 +253,42 @@ fn to_read(what: &str, width: usize) -> Line {
     line
 }
 
-/// The end of what a command printed: that is where it says what went wrong.
+/// What one types or clicks to see the changes of a file.
+pub const DIFF: &str = "/diff";
+
+/// `… 18 more lines    /diff`
+pub fn more_of_a_change(count: usize) -> Line {
+    let mut line = Line::new(&format!("… {}    ", format::plural(count, "more line", "more lines")), SOFT);
+    line.push(DIFF, ACCENT.bold());
+    line
+}
+
+/// The end of what a command printed, because that is where it says what went wrong, and before it the `first`
+/// lines. Both together are `limit` rows.
 fn output_rows(
     printed: &Printed,
     (width, indent): (usize, Line),
-    limit: usize,
+    (first, limit): (usize, usize),
     say_more: bool,
     out: &mut Vec<Line>,
 ) {
     let room = width.saturating_sub(indent.width());
     // Instead of saying that one line is hidden, it can stand there itself.
     let limit = if printed.before(limit) == Hidden::Lines(1) { limit + 1 } else { limit };
-    let kept: Vec<_> = printed.text.trim_end().rsplit('\n').take(limit).collect();
+    let row = |line: &str, out: &mut Vec<Line>| {
+        // No row shows more of a line than this, whatever is hidden in it.
+        let most = width * 16;
+        let end = (0..=most.min(line.len())).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0);
+        let line = text::output(&line[..end]);
+        let line = Line::new(&text::shorten(&line, room), SOFT);
+        wrap(&line, width, &indent, &indent, out);
+    };
+    let first = if printed.before(limit) == Hidden::Nothing { Vec::new() } else { printed.first(first) };
+    first.iter().for_each(|line| row(line, out));
+    let kept: Vec<_> = printed.text.trim_end().rsplit('\n').take(limit - first.len()).collect();
     let more = match printed.before(kept.len()) {
         Hidden::Nothing => None,
-        Hidden::Lines(count) => Some(more_lines(count, room)),
+        Hidden::Lines(count) => Some(more_lines(count.saturating_sub(first.len()), room)),
         Hidden::Many => Some(to_read("More lines", room)),
     };
     if let Some(more) = more.filter(|_| say_more) {
@@ -263,17 +296,7 @@ fn output_rows(
         line.push_line(&more);
         out.push(line);
     }
-    for line in kept.into_iter().rev() {
-        let mut line = line;
-        // No row shows more of a line than this, whatever is hidden in it.
-        let most = width * 16;
-        if line.len() > most {
-            line = &line[..(0..=most).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0)];
-        }
-        let line = text::output(line);
-        let line = Line::new(&text::shorten(&line, room), SOFT);
-        wrap(&line, width, &indent, &indent, out);
-    }
+    kept.into_iter().rev().for_each(|line| row(line, out));
 }
 
 /// `41,208 files are back`
