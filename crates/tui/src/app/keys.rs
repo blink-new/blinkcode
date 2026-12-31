@@ -1118,29 +1118,21 @@ impl App {
             menu.grows(more_come);
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
             if !menu.has_moved() {
-                menu.selected = in_use.flatten().unwrap_or(0);
+                // A name that stands there whole is the one that is meant, also when a longer one begins like it.
+                let whole = || {
+                    menu.items.iter().position(|item| kind == Kind::Command && item.sought_name() == query)
+                };
+                menu.selected = in_use.flatten().or_else(whole).unwrap_or(0);
             }
         }
     }
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            let is_mcp = builtin.name == "mcp" && !self.servers.is_empty();
-            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(
-                is_mcp
-                    || matches!(
-                        builtin.name,
-                        "model"
-                            | "effort"
-                            | "mode"
-                            | "resume"
-                            | "theme"
-                            | "view"
-                            | "diff"
-                            | "keys"
-                            | "statusline"
-                    ),
-            )
+            // Without servers there is none to name.
+            let takes_words =
+                !builtin.argument.is_empty() && (builtin.name != "mcp" || !self.servers.is_empty());
+            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(takes_words)
         });
         builtin.chain(self.custom_commands()).collect()
     }
@@ -1152,7 +1144,7 @@ impl App {
             } else {
                 "  "
             });
-            Item::new(format!("/{}", custom.name), what).that_wants_more(!custom.argument.is_empty())
+            Item::new(format!("/{}", custom.name), what).that_wants_more(true)
         })
     }
 
@@ -1260,8 +1252,12 @@ impl App {
                 self.draft.complete(menu.from, &format!("{} ", item.label.trim_start_matches('/')));
             }
             Kind::Command => {
-                self.draft.complete(menu.from, item.label.trim_start_matches('/'));
-                if may_run && !item.wants_more {
+                // Whatever can take words after it waits for them, unless its whole name was typed by hand
+                // and says enough.
+                let is_whole = menu.query == item.sought_name()
+                    && !matches!(commands::read(&item.label), Asked::Wrong(_));
+                self.draft.complete(menu.from, item.sought_name());
+                if may_run && (!item.wants_more || is_whole) {
                     self.send();
                 } else {
                     // The list of what may follow opens at once.

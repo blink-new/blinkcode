@@ -395,6 +395,9 @@ impl App {
         }
         if self.draft.is_empty() {
             self.draw_hint(screen, place, top, is_start);
+        } else if let Some(hint) = self.what_may_follow().filter(|_| place.width > col + 1) {
+            let hint = text::shorten(&hint, place.width - col - 1);
+            screen.put(place.left + col + 1, top + row - skipped, place.right, &hint, SOFT.on(Paper::Field));
         }
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
@@ -415,6 +418,26 @@ impl App {
         let away = (away > 0).then(|| format!("{away} more rows of it are above or below"));
         let facts = folder.into_iter().chain(away).collect::<Vec<_>>().join("   ");
         text::shorten(&facts, width).into_owned()
+    }
+
+    /// Behind the name of a command that takes words, as long as none are there.
+    fn what_may_follow(&self) -> Option<String> {
+        let text = self.draft.text();
+        let name = text.strip_prefix('/').filter(|_| self.is_command)?.strip_suffix(' ')?;
+        if name.contains(char::is_whitespace) || self.draft.cursor() != text.len() {
+            return None;
+        }
+        if let Some(custom) = self.custom.iter().find(|custom| custom.name == name) {
+            let has_own = !custom.argument.is_empty();
+            return Some(if has_own {
+                text::prose(&custom.argument).into_owned()
+            } else {
+                "say more, or enter".into()
+            });
+        }
+        commands::find(name)
+            .map(|builtin| builtin.argument.to_owned())
+            .filter(|argument| !argument.is_empty())
     }
 
     /// What can be written in the empty field, and at its end how to find everything else.

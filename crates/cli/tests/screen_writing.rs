@@ -548,6 +548,89 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Enter in a list completes, and sends only what can have nothing behind it: the choice of a skill is not
+/// yet what it should do. Also while the agent works, and with a click.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_in_the_list_completes_and_the_next_one_sends() {
+    let stage = Stage::new([]).await;
+    let skill = |name: &str| {
+        let folder = stage.home.path().join(".claude/skills").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!("---\nname: {name}\ndescription: About {name}.\n---\nDo it with care.");
+        std::fs::write(folder.join("SKILL.md"), text).unwrap();
+    };
+    skill("make-page");
+    skill("make-page-new");
+    stage.write("notes.txt", "one\n");
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let is_there = |name: &'static str| {
+        move |screen: &str| {
+            screen.marks(name) && screen.contains("say more, or enter") && !screen.contains("About")
+        }
+    };
+
+    // The beginning of a name: Enter completes it, and the words after it go along.
+    terminal.type_text("/make-page-n").unwrap();
+    terminal.wait_for("About make-page-new.").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the whole name", is_there("/make-page-new")).unwrap();
+    assert!(stage.asked().is_empty(), "nothing was sent");
+    stage.model.push(Reply::text("Made.").with_pause(Duration::from_millis(300)));
+    terminal.type_text("about cats").unwrap();
+    terminal.wait_for_marked("/make-page-new about cats").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("esc to stop").unwrap();
+
+    // While it works the same, with a click.
+    terminal.type_text("/make-page-n").unwrap();
+    terminal.wait_for("About make-page-new.").unwrap();
+    click(&terminal, "About make-page-new.");
+    terminal.wait_until("the whole name", is_there("/make-page-new")).unwrap();
+    terminal.wait_for("Made.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(stage.asked().len(), 1);
+    assert!(stage.asked()[0].to_string().contains("about cats"), "{}", stage.asked()[0]);
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+
+    // Tab completes, and a second Enter sends the name alone.
+    terminal.type_text("/make-page-n").unwrap();
+    terminal.wait_for("About make-page-new.").unwrap();
+    terminal.press(Key::Tab).unwrap();
+    terminal.wait_until("the whole name", is_there("/make-page-new")).unwrap();
+    stage.model.push(Reply::text("Alone."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Alone.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    // The whole name typed by hand is sent, and it is that one and not the longer one.
+    stage.model.push(Reply::text("The short one."));
+    say(&terminal, "/make-page");
+    terminal.wait_for("The short one.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    let last = stage.asked().last().unwrap()["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(!last.contains("make-page-new"), "{last}");
+
+    // A file is completed and never sent. What a command chooses from is its end, and one that takes nothing
+    // runs at once.
+    terminal.type_text("@not").unwrap();
+    terminal.wait_for_marked("notes.txt").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for_marked("@notes.txt").unwrap();
+    assert_eq!(stage.asked().len(), 3);
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/mode pl").unwrap();
+    terminal.wait_for_marked("Plan mode").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the mode", |screen| screen.contains("Plan mode") && is_idle(screen)).unwrap();
+    terminal.type_text("/usa").unwrap();
+    terminal.wait_for_marked("/usage").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("in this session").unwrap();
+}
+
 /// A picture is named in the prompt and can be taken away. In the very first session, a
 /// model that can't see pictures says so before anything is sent, and then gets only the words.
 #[tokio::test(flavor = "multi_thread")]
