@@ -64,8 +64,8 @@ fn with_cargo() -> Ground {
     ground
 }
 
-/// They would wait for 8 to 12 seconds. What they say stays, so that everybody knows what was
-/// missing, and nothing is written that would be different with a network.
+/// They would wait for 8 to 12 seconds. Not all of them say which host was missing, but the command
+/// knows. And nothing is written that would be different with a network.
 #[tokio::test]
 async fn tools_without_a_network_give_up_at_once_and_say_why() {
     let ground = with_cargo();
@@ -75,9 +75,15 @@ async fn tools_without_a_network_give_up_at_once_and_say_why() {
          [dependencies]\nno-such-crate-of-ours = \"1\"\n",
     );
     ground.write("src/lib.rs", "");
-    for (tool, version, command, says) in [
-        ("cargo", &["--version"][..], "cargo build", "index.crates.io"),
-        ("python3", &["-m", "pip", "--version"], "python3 -m pip install --target t six", "onnection broken"),
+    for (tool, version, command, says, host) in [
+        ("cargo", &["--version"][..], "cargo build", "response 403", "index.crates.io"),
+        (
+            "python3",
+            &["-m", "pip", "--version"],
+            "python3 -m pip install --target t six",
+            "onnection broken",
+            "pypi.org",
+        ),
     ] {
         if !has(tool, version) {
             continue;
@@ -85,7 +91,7 @@ async fn tools_without_a_network_give_up_at_once_and_say_why() {
         let start = std::time::Instant::now();
         let done = ground.inside(command).await;
         let time = start.elapsed();
-        assert!(done.code != 0 && done.err.contains(says), "{done:?}");
+        assert!(done.code != 0 && done.err.contains(says) && done.refused == [host], "{done:?}");
         assert!(time < std::time::Duration::from_secs(6), "{command} took {time:?}");
     }
     assert!(!ground.project.join("Cargo.lock").exists());

@@ -17,14 +17,13 @@ use std::{
 use tokio::{io::AsyncReadExt, net::unix::pipe, time::timeout};
 
 use crate::{
-    proxy::{Policy, Proxy},
+    proxy::Proxy,
     spawn::{self, Launch, STATUS},
 };
 
 const LONGEST_SETUP: Duration = Duration::from_secs(30);
 
-/// Commands that may use the network are in another namespace than those that may not, because
-/// `localhost` leads to the proxy there.
+/// Commands that may use the network are in another namespace than those that may not.
 #[derive(Debug, Default)]
 pub struct Session {
     closed: tokio::sync::Mutex<Option<Arc<Net>>>,
@@ -40,25 +39,25 @@ pub struct Net {
 }
 
 impl Session {
-    /// `policy` is there for a command that may use the network. `alone` is for one that shares it with
-    /// nobody.
-    pub async fn net(&self, bwrap: &str, policy: Option<&Policy>, alone: bool) -> Result<Arc<Net>, String> {
-        // One with hosts of its own is alone in a network, so nobody uses its way out, and it
-        // finds no other. The network goes with it.
-        if alone || policy.is_some_and(Policy::is_for_one) {
-            return Net::new(bwrap, policy).await.map(Arc::new);
+    /// `open`: for a command that may use the network. `apart`: for one that shares it with nobody. Then
+    /// nobody finds a server of it, and it finds none. The network goes with it.
+    pub async fn net(&self, bwrap: &str, open: bool, apart: bool) -> Result<Arc<Net>, String> {
+        if apart {
+            return Net::new(bwrap, open).await.map(Arc::new);
         }
-        let mut place = if policy.is_some() { &self.open } else { &self.closed }.lock().await;
+        let mut place = if open { &self.open } else { &self.closed }.lock().await;
         if let Some(net) = &*place {
             return Ok(Arc::clone(net));
         }
-        let net = Arc::new(Net::new(bwrap, policy).await?);
+        let net = Arc::new(Net::new(bwrap, open).await?);
         Ok(Arc::clone(place.insert(net)))
     }
 }
 
 impl Net {
-    async fn new(bwrap: &str, policy: Option<&Policy>) -> Result<Self, String> {
+    /// `open`: it has to have a proxy. Without a network a command does without one, if it must. Then only
+    /// the names of the hosts are missing that it asks for.
+    async fn new(bwrap: &str, open: bool) -> Result<Self, String> {
         let system = |error: Error| error.to_string();
         let (info, info_theirs) = spawn::pipe().map_err(system)?;
         let (ready, ready_theirs) = spawn::pipe().map_err(system)?;
@@ -91,12 +90,12 @@ impl Net {
             let _ = timeout(Duration::from_secs(1), said.read_to_end(&mut words)).await;
             return Err(super::explain(&String::from_utf8_lossy(&words)));
         };
-        let open = |kind: &str| File::open(format!("/proc/{pid}/ns/{kind}")).map_err(system);
-        let mut net = Self { user: open("user")?, net: open("net")?, proxy: None };
-        if let Some(policy) = policy {
-            let listener = net.listener().map_err(system)?;
-            net.proxy = Some(Proxy::start(listener, policy.clone()).map_err(system)?);
-        }
+        let space = |kind: &str| File::open(format!("/proc/{pid}/ns/{kind}")).map_err(system);
+        let mut net = Self { user: space("user")?, net: space("net")?, proxy: None };
+        net.proxy = match net.listener().and_then(Proxy::start) {
+            Err(error) if open => return Err(system(error)),
+            proxy => proxy.ok(),
+        };
         drop(go);
         child.wait().await.map_err(system)?;
         Ok(net)

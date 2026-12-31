@@ -27,6 +27,12 @@ impl NetworkPolicy {
         !domain.is_empty() && any(&self.allowed) && !any(&self.denied)
     }
 
+    /// Whether a rule closes it. Then no yes opens it.
+    #[cfg(unix)]
+    pub(crate) fn denies(&self, domain: &str) -> bool {
+        self.denied.iter().any(|rule| covers(rule, &plain(domain)))
+    }
+
     /// Whether `*` can be meant to allow it, or a rule of its own does. A single word, and an
     /// ending that the internet doesn't have, belong to the network of a company or a home.
     #[cfg(unix)]

@@ -2,7 +2,7 @@
 //! host.
 
 use std::{
-    collections::BTreeSet,
+    collections::HashMap,
     io::{self, Error},
     net::SocketAddr,
     sync::{Arc, Mutex, OnceLock, PoisonError},
@@ -40,17 +40,23 @@ const LONGEST_CONNECT: Duration = Duration::from_secs(30);
 const LONGEST_LOOK: Duration = Duration::from_secs(5);
 
 /// More different hosts than anyone would be asked about.
-const MOST_REFUSED: usize = 100;
+const MOST_REFUSED: usize = 20;
+/// Of a host, by the rules of the internet.
+const LONGEST_NAME: usize = 253;
 
-/// Shared, so that a yes of the person counts at once for commands that already run, and a no
-/// for connections that are open.
+/// What one command may reach, and what it asked for in vain. The rules are those of the session, so a
+/// yes of the person counts at once for commands that already run, and a no for connections that are
+/// open.
 #[derive(Debug, Clone, Default)]
-pub struct Policy(Arc<Inner>, Option<Arc<OnlyHosts>>);
+pub struct Policy {
+    session: Arc<Inner>,
+    only: Option<Arc<OnlyHosts>>,
+    refused: Arc<Mutex<Vec<String>>>,
+}
 
 #[derive(Debug, Default)]
 struct Inner {
     rules: watch::Sender<NetworkPolicy>,
-    refused: Mutex<BTreeSet<String>>,
     /// How the rest of the program reaches the internet. Read when it is first needed.
     outside: OnceLock<Settings>,
     /// Hosts of a test, which are on this computer and pass for others.
@@ -68,53 +74,51 @@ struct Inner {
 
 impl Policy {
     pub fn set(&self, rules: NetworkPolicy) {
-        self.0.rules.send_replace(rules);
+        self.session.rules.send_replace(rules);
     }
 
-    /// The same for one command that may reach only these hosts. What is closed to the session
-    /// stays closed to it, also later.
-    pub fn for_one(&self, hosts: &[String]) -> Self {
-        Self(Arc::clone(&self.0), Some(Arc::new(OnlyHosts::new(hosts))))
+    /// For one command. `only`: it may reach no others than these. What is closed to the session stays
+    /// closed to it, also later.
+    pub fn for_one(&self, only: Option<&[String]>) -> Self {
+        let only = only.map(|hosts| Arc::new(OnlyHosts::new(hosts)));
+        Self { session: Arc::clone(&self.session), only, refused: Arc::default() }
     }
 
-    /// Then nobody else may use its way out.
-    pub fn is_for_one(&self) -> bool {
-        self.1.is_some()
+    /// Whether it has hosts of its own.
+    pub fn has_own(&self) -> bool {
+        self.only.is_some()
     }
 
     #[cfg(test)]
     pub fn reach_through(&self, outside: Settings) {
-        let _ = self.0.outside.set(outside);
+        let _ = self.session.outside.set(outside);
     }
 
     fn upstream(&self, request: &Request) -> Result<Option<Upstream>, String> {
-        let settings = self.0.outside.get_or_init(Settings::from_env);
+        let settings = self.session.outside.get_or_init(Settings::from_env);
         Upstream::find(settings, &request.host, request.page.is_some())
     }
 
     /// Comes back when one of these hosts isn't allowed any more.
     async fn ends(&self, hosts: &[String]) {
-        let mut rules = self.0.rules.subscribe();
+        let mut rules = self.session.rules.subscribe();
         // It fails when nobody can change them any more, which is no reason to end anything.
         if rules.wait_for(|rules| !hosts.iter().all(|host| rules.allows_domain(host))).await.is_err() {
             std::future::pending().await
         }
     }
 
-    /// Hosts that commands asked for and didn't get since the last call.
-    pub fn take_refused(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.refused.lock().unwrap_or_else(PoisonError::into_inner))
-            .into_iter()
-            .collect()
+    /// The hosts it asked for and didn't get, where a yes could open them.
+    pub fn refused(&self) -> Vec<String> {
+        self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Why it can't be reached. The person is asked about a host that only the session is missing.
-    /// For one that isn't meant for this command, their yes would change nothing.
+    /// Why it can't be reached. The person is asked about a host that nobody has closed.
     fn refusal(&self, host: &str) -> Option<String> {
-        if self.1.as_ref().is_some_and(|only| !only.allows(host)) {
-            return Some(format!("{host} is not one of the hosts that this command may reach"));
+        if self.session.rules.borrow().denies(host) {
+            return Some(format!("the settings of the sandbox close {host}"));
         }
-        if self.0.rules.borrow().allows_domain(host) {
+        if self.goes_by(host) {
             return None;
         }
         self.refuse(host);
@@ -123,40 +127,47 @@ impl Policy {
 
     /// Without asking anybody.
     fn goes_by(&self, name: &str) -> bool {
-        self.1.as_ref().is_none_or(|only| only.allows(name)) && self.0.rules.borrow().allows_domain(name)
+        self.only.as_ref().is_none_or(|only| only.allows(name))
+            && self.session.rules.borrow().allows_domain(name)
     }
 
-    /// The person is asked about it.
+    /// The person is asked about it. The command chooses the name, and it is shown on a screen, so it
+    /// has to look like one.
     fn refuse(&self, host: &str) {
-        let mut refused = self.0.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        if refused.len() < MOST_REFUSED {
-            refused.insert(host.to_ascii_lowercase());
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let is_name = |letter: char| letter.is_ascii_alphanumeric() || "-._:".contains(letter);
+        if host.is_empty() || host.len() > LONGEST_NAME || !host.chars().all(is_name) {
+            return;
+        }
+        let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        if refused.len() < MOST_REFUSED && !refused.contains(&host) {
+            refused.push(host);
         }
     }
 
     #[cfg(test)]
     pub fn stand_in(&self, host: &str, address: SocketAddr) {
-        self.0.stand_ins.lock().unwrap().insert(host.into(), address);
+        self.session.stand_ins.lock().unwrap().insert(host.into(), address);
     }
 
     #[cfg(test)]
     fn stand_in_of(&self, host: &str) -> Option<SocketAddr> {
-        self.0.stand_ins.lock().unwrap().get(host).copied()
+        self.session.stand_ins.lock().unwrap().get(host).copied()
     }
 
     #[cfg(test)]
     pub fn answer(&self, host: &str, addresses: &[SocketAddr]) {
-        self.0.answers.lock().unwrap().push((host.into(), addresses.into()));
+        self.session.answers.lock().unwrap().push((host.into(), addresses.into()));
     }
 
     #[cfg(test)]
     pub fn live_in(&self, own: &str, shared: u32) {
-        self.0.near.lock().unwrap().push((own.parse().unwrap(), shared));
+        self.session.near.lock().unwrap().push((own.parse().unwrap(), shared));
     }
 
     #[cfg(test)]
     pub fn looked_up(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.looked_up.lock().unwrap())
+        std::mem::take(&mut *self.session.looked_up.lock().unwrap())
     }
 
     /// The networks of this computer. Without them nobody can tell what is private.
@@ -165,7 +176,7 @@ impl Policy {
         let mut near = neighbours::networks()?;
         #[cfg(test)]
         {
-            let mine = self.0.near.lock().unwrap();
+            let mine = self.session.near.lock().unwrap();
             // A test takes them away with one that shares all of nothing.
             if mine.iter().any(|(_, shared)| *shared == u32::MAX) {
                 return Err(Error::other("the networks are not known"));
@@ -192,8 +203,8 @@ impl Policy {
     async fn look_up(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         #[cfg(test)]
         {
-            self.0.looked_up.lock().unwrap().push(host.into());
-            let mut answers = self.0.answers.lock().unwrap();
+            self.session.looked_up.lock().unwrap().push(host.into());
+            let mut answers = self.session.answers.lock().unwrap();
             if let Some(at) = answers.iter().position(|(name, _)| name == host) {
                 return Ok(answers.remove(at).1);
             }
@@ -202,13 +213,16 @@ impl Policy {
     }
 }
 
-/// Runs as long as this is there.
+/// Runs as long as this is there. It serves only commands, each by a password of its own.
 #[derive(Debug)]
 pub struct Proxy {
     task: JoinHandle<()>,
     port: u16,
-    password: Secret,
+    callers: Callers,
 }
+
+/// What each may reach, by what it sends as its login.
+pub type Callers = Arc<Mutex<HashMap<String, Policy>>>;
 
 impl Drop for Proxy {
     fn drop(&mut self) {
@@ -217,14 +231,10 @@ impl Drop for Proxy {
 }
 
 impl Proxy {
-    /// It serves only who knows its password. On macOS a server that has outlived another session
-    /// may still connect to this port, and must not reach what is allowed here.
-    pub fn start(listener: TcpListener, policy: Policy) -> io::Result<Self> {
+    pub fn start(listener: TcpListener) -> io::Result<Self> {
         let port = listener.local_addr()?.port();
-        let mut random = [0; 16];
-        io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut random)?;
-        let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let login: Arc<str> = login(&password).into();
+        let callers = Callers::default();
+        let known = Arc::clone(&callers);
         let task = tokio::spawn(async move {
             // Dropped with this task, which ends them all.
             let mut open = tokio::task::JoinSet::new();
@@ -234,11 +244,11 @@ impl Proxy {
                 let Ok(place) = Arc::clone(&room).acquire_owned().await else { return };
                 match listener.accept().await {
                     Ok((client, _)) => {
-                        let (policy, login) = (policy.clone(), Arc::clone(&login));
+                        let callers = Arc::clone(&known);
                         open.spawn(async move {
                             let _place = place;
                             // What went wrong was told to the program that asked.
-                            let _ = http(client, &policy, &login).await;
+                            let _ = http(client, &callers).await;
                         });
                     }
                     // Out of files, most likely. Some will be closed soon.
@@ -246,17 +256,64 @@ impl Proxy {
                 }
             }
         });
-        Ok(Self { task, port, password: Secret::new(password) })
+        Ok(Self { task, port, callers })
+    }
+
+    /// Lets one command in, for as long as it has its pass. So a password that it leaves in a file is
+    /// of no use to anybody afterwards.
+    pub fn admit(&self, policy: Policy) -> io::Result<Pass> {
+        let mut random = [0; 16];
+        io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut random)?;
+        let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let login = login(&password);
+        let mut callers = self.callers.lock().unwrap_or_else(PoisonError::into_inner);
+        callers.insert(login.clone(), policy.clone());
+        drop(callers);
+        let (callers, login) = (Arc::clone(&self.callers), Secret::new(login));
+        Ok(Pass { callers, policy, port: self.port, password: Secret::new(password), login })
     }
 
     #[cfg(target_os = "macos")]
     pub fn port(&self) -> u16 {
         self.port
     }
+}
 
-    /// For the variables of a command.
+/// What a command needs to get through the proxy.
+#[derive(Debug)]
+pub struct Pass {
+    callers: Callers,
+    policy: Policy,
+    port: u16,
+    password: Secret,
+    login: Secret,
+}
+
+impl Pass {
+    /// For its variables.
     pub fn address(&self) -> String {
         format!("http://{USER}:{}@127.0.0.1:{}", self.password.expose(), self.port)
+    }
+
+    pub fn refused(&self) -> Vec<String> {
+        self.policy.refused()
+    }
+
+    /// The password as it stands in the address, and as programs send it.
+    pub fn secrets(&self) -> Vec<Secret> {
+        let sent = self.login.expose().trim_start_matches("Basic ");
+        vec![self.password.clone(), Secret::new(sent)]
+    }
+
+    /// It counts no more. What was refused can still be asked for.
+    pub fn end(&self) {
+        self.callers.lock().unwrap_or_else(PoisonError::into_inner).remove(self.login.expose());
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -293,7 +350,7 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
             Ok(Ok((public, count))) if public.len() < count => return Err(private()),
             Ok(Ok((_, 1..))) => {}
             // The proxy may know it inside the company.
-            _ if !policy.0.rules.borrow().means(host) => {
+            _ if !policy.session.rules.borrow().means(host) => {
                 policy.refuse(host);
                 return Err(format!(
                     "{host} is not a name of the internet, which is all that `*` allows. Ask the person to \
@@ -317,7 +374,7 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
     Ok((connected.unwrap_or_else(|late| Err(late.into())).map_err(failed)?, head))
 }
 
-pub async fn http(mut client: TcpStream, policy: &Policy, login: &str) -> io::Result<()> {
+pub async fn http(mut client: TcpStream, callers: &Callers) -> io::Result<()> {
     client.set_nodelay(true)?;
     let mut head = Vec::new();
     let end = loop {
@@ -332,11 +389,15 @@ pub async fn http(mut client: TcpStream, policy: &Policy, login: &str) -> io::Re
     let Some(request) = Request::parse(&head) else {
         return refuse(&mut client, "400 Bad Request", "this is not a request to a proxy").await;
     };
-    if request.login.as_deref() != Some(login) {
+    let caller = request
+        .login
+        .as_ref()
+        .and_then(|login| callers.lock().unwrap_or_else(PoisonError::into_inner).get(login).cloned());
+    let Some(policy) = caller else {
         let why = "this proxy wants the name and the password that stand in http_proxy";
         return refuse(&mut client, "407 Proxy Authentication Required", why).await;
-    }
-    let (mut server, head) = match connect(&request, policy).await {
+    };
+    let (mut server, head) = match connect(&request, &policy).await {
         Ok(found) => found,
         Err(why) => return refuse(&mut client, "403 Forbidden", &why).await,
     };
