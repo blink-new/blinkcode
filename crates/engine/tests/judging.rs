@@ -351,6 +351,91 @@ async fn a_yes_for_a_stopped_call_never_runs_another_one_with_its_id() {
     assert_eq!(events.iter().filter_map(ran).collect::<Vec<_>>(), [r#"{"command":"npm ci"}"#]);
 }
 
+/// F-0411: the person picks one call from those that were stopped. Looking at it runs nothing, a no
+/// changes nothing, and a yes is for exactly that call, one time.
+#[tokio::test]
+async fn a_stopped_call_runs_once_after_a_yes_and_only_unchanged() {
+    let first = [runs("a", "deploy a"), runs("b", "deploy b"), say("both were stopped")];
+    let changed = [runs("c", "ls"), runs("d", "deploy a --force")];
+    let second = changed.into_iter().chain([runs("e", "deploy a"), runs("f", "deploy a"), say("done")]);
+    // A call that is let through in between, because after three stops in a row the person is asked.
+    let judged = [stop("No a."), stop("No b."), Ruling::Run, stop("Not with force."), stop("Not twice.")];
+    let (stage, judge) = judged_by(bash(first.into_iter().chain(second)), judged);
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let events = until_turn_ends(&session).await;
+    let commands = |session: &Session| {
+        let command = |stopped: blinkcode_engine::StoppedCall| {
+            serde_json::from_str::<Value>(&stopped.call.arguments).unwrap()["command"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        session.stopped_calls().into_iter().map(command).collect::<Vec<_>>()
+    };
+    assert_eq!(commands(&session), ["deploy b", "deploy a"], "the newest first");
+
+    let look = Command::AskAgain { event: Some(stopped(&events)[0]) };
+    for decision in [Decision::Deny { feedback: None }, Decision::Allow] {
+        session.send(look.clone()).await;
+        let question = wait_for(&session, "the question", is_question).await;
+        let EventBody::PermissionRequested { call, reason, suggested_rule, .. } = &question.body else {
+            panic!()
+        };
+        assert!(call.arguments.contains("deploy a") && reason.contains("No a."), "{reason}");
+        assert_eq!(*suggested_rule, None, "a rule for always would let other calls run too");
+        assert_eq!(stage.tools[0].count(), 0, "looking at it runs nothing");
+        answer(&session, &question, decision).await;
+    }
+    let events = until_turn_ends(&session).await;
+    let ran = |event: &Event| match &event.body {
+        EventBody::ToolStarted { call, .. } => Some(call.arguments.clone()),
+        _ => None,
+    };
+    assert_eq!(
+        events.iter().filter_map(ran).collect::<Vec<_>>(),
+        [r#"{"command":"ls"}"#, r#"{"command":"deploy a"}"#]
+    );
+    assert_eq!(count(&events, is_question), 0, "the yes was given before");
+    let asked =
+        judge.asked.lock().unwrap().iter().map(|call| call.input["command"].clone()).collect::<Vec<_>>();
+    assert_eq!(
+        asked,
+        ["deploy a", "deploy b", "ls", "deploy a --force", "deploy a"],
+        "all but the one with the yes"
+    );
+    assert_eq!(commands(&session), ["deploy a", "deploy a --force", "deploy b"]);
+}
+
+/// Without a number it is the latest one, for a screen without lists. What a rule refuses is final
+/// and never in the list.
+#[tokio::test]
+async fn only_what_the_judge_stopped_can_be_asked_about_again() {
+    let scripts = [runs("a", "1"), runs("b", "2"), say("done"), runs("c", "2"), say("done")];
+    let (stage, _) = judged_by(bash(scripts), [stop("No 1."), stop("No 2.")]);
+    let session = stage.start();
+    session.send(Command::AskAgain { event: None }).await;
+    let nothing =
+        |body: &EventBody| matches!(body, EventBody::Notice { text } if text.contains("stopped no call"));
+    wait_for(&session, "that there is nothing", nothing).await;
+    session.send(prompt_of("go")).await;
+    until_turn_ends(&session).await;
+    session.send(Command::AskAgain { event: None }).await;
+    let question = wait_for(&session, "the question", is_question).await;
+    let EventBody::PermissionRequested { call, .. } = &question.body else { panic!() };
+    assert_eq!(call.arguments, r#"{"command":"2"}"#);
+    answer(&session, &question, Decision::Allow).await;
+    until_turn_ends(&session).await;
+    assert_eq!(stage.tools[0].count(), 1);
+
+    let (mut stage, _) = judged_by(bash([runs("a", "1"), say("done")]), [Ruling::Run]);
+    Arc::get_mut(&mut stage.rules).unwrap().denies.push("Bash".into());
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    until_turn_ends(&session).await;
+    assert_eq!(session.stopped_calls(), []);
+}
+
 /// A refusal of the rules is no question. The judge never hears of it.
 #[tokio::test]
 async fn what_the_rules_refuse_never_reaches_the_judge() {

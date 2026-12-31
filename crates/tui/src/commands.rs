@@ -59,6 +59,7 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
+    builtin("approve", &[], "call", "Look at a call that auto stopped, and let it run once"),
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
@@ -173,6 +174,12 @@ pub fn read(line: &str) -> Asked {
             let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();
             Asked::Wrong(format!("Which theme? {}", names.join(", ")))
         }
+        // Looking at one asks about it like about any other call. Nothing runs before a yes.
+        "approve" if rest.is_empty() => Asked::Engine(Command::AskAgain { event: None }),
+        "approve" => rest.parse().map_or_else(
+            |_| Asked::Wrong("Which call? /approve and a space lists those that auto stopped".into()),
+            |event| Asked::Engine(Command::AskAgain { event: Some(event) }),
+        ),
         "new" => Asked::Switch(None),
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
         "resume" => Asked::Switch(Some(rest.to_owned())),

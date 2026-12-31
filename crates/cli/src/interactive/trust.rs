@@ -2,11 +2,12 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
 use blinkcode_config::{Config, HeldBack, RunFile};
+use blinkcode_engine::{Session, StoppedCall};
 use blinkcode_tui::{self as tui, Trusted};
 use serde_json::Value;
 use similar::TextDiff;
@@ -22,6 +23,8 @@ pub struct Waiting(Arc<(Mutex<Option<Held>>, Condvar)>);
 
 struct Held {
     config: Config,
+    /// The session itself. It ends when the screen has gone, whoever still knows of it.
+    session: Weak<Session>,
     things: Vec<HeldBack>,
     /// The first line of the session.
     start: Value,
@@ -29,9 +32,16 @@ struct Held {
 
 impl Waiting {
     /// Remember what waits, and say it as the screen shows it.
-    pub fn hold(&self, config: Config, things: Vec<HeldBack>, start: Value) -> tui::HeldBack {
+    pub fn hold(
+        &self,
+        config: Config,
+        session: &Arc<Session>,
+        things: Vec<HeldBack>,
+        start: Value,
+    ) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, start });
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Held { config, session: Arc::downgrade(session), things, start });
         self.0.1.notify_all();
         shown
     }
@@ -44,6 +54,13 @@ impl Waiting {
         let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
         let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
         held.as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
+    }
+
+    /// The calls that the judge of `auto` stopped, the newest first.
+    pub fn stopped_calls(&self) -> Vec<StoppedCall> {
+        let held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = held.as_ref().and_then(|held| held.session.upgrade());
+        session.map(|session| session.stopped_calls()).unwrap_or_default()
     }
 
     /// The person said yes to these, by their place in what the screen was given.

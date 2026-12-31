@@ -61,6 +61,7 @@ pub use change::NOT_SHOWN;
 pub use compaction::Compaction;
 pub use crew::{AgentDefinition, CrewLimits};
 pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
+pub use judging::StoppedCall;
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{

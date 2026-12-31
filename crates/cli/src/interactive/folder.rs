@@ -7,7 +7,9 @@ use std::{
 };
 
 use blinkcode_config::Paths;
+use blinkcode_engine::StoppedCall;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
+use blinkcode_protocol::Access;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{Choice, Host, Since, Trusted};
 use ignore::WalkBuilder;
@@ -111,6 +113,22 @@ impl Host for Folder {
         changes::of(&self.path, since)
     }
 
+    fn stopped(&self, query: &str) -> Vec<Choice> {
+        let words = query.to_lowercase();
+        let row = |stopped: StoppedCall| Choice {
+            value: stopped.event.to_string(),
+            label: Some(in_a_line(&stopped)),
+            detail: stopped.why,
+            is_blind: false,
+        };
+        let fits = |choice: &Choice| {
+            let text =
+                format!("{} {}", choice.label.as_deref().unwrap_or_default(), choice.detail).to_lowercase();
+            words.split_whitespace().all(|word| text.contains(word))
+        };
+        self.waiting.stopped_calls().into_iter().map(row).filter(fits).collect()
+    }
+
     fn shortcuts(&self) -> String {
         look::shortcuts().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
     }
@@ -168,6 +186,14 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
 /// the program knows by itself are all there are.
 const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// A call as the list shows it: enough to know it again. All of it stands in the question.
+fn in_a_line(stopped: &StoppedCall) -> String {
+    match &stopped.access {
+        Access::Execute { command, .. } => command.clone(),
+        _ => format!("{} {}", stopped.call.name, stopped.call.arguments),
+    }
+}
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {

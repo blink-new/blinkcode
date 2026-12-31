@@ -33,6 +33,7 @@ use crate::{
     goal::{After, Pursuit},
     hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
+    judging::StoppedCall,
     lock,
     meter::Meter,
     outbox::Outbox,
@@ -304,6 +305,7 @@ impl Session {
             goal_rests: true,
             beside: JoinSet::new(),
             own: JoinSet::new(),
+            asked: JoinSet::new(),
         };
         desk.tell(Ok(changes));
         Self { orders, shared, task: tokio::spawn(desk.run()) }
@@ -345,6 +347,11 @@ impl Session {
     /// The next event, if one is waiting to be read.
     pub fn try_next_event(&self) -> Option<Event> {
         self.shared.outbox.take()
+    }
+
+    /// The latest calls that the judge stopped, the newest first, for [`Command::AskAgain`].
+    pub fn stopped_calls(&self) -> Vec<StoppedCall> {
+        lock(&self.shared.held).latest()
     }
 
     /// What the session has used, over all agents and helper calls.
@@ -412,6 +419,8 @@ struct Desk {
     beside: JoinSet<()>,
     /// Commands the person runs.
     own: JoinSet<()>,
+    /// Questions about calls that the judge stopped. They end with the session.
+    asked: JoinSet<()>,
 }
 
 struct Running {
@@ -525,6 +534,10 @@ impl Desk {
                 None => self.host.deliver(Input::Look),
             },
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
+            Command::AskAgain { event } => {
+                while self.asked.try_join_next().is_some() {}
+                self.asked.spawn(Arc::clone(&self.host).ask_again(event));
+            }
             Command::LetRun { event } => self.host.let_run(event),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),

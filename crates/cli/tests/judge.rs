@@ -414,3 +414,36 @@ async fn a_long_prompt_is_a_yes_when_it_was_typed_and_none_when_it_was_pasted() 
         }
     }
 }
+
+/// F-0411: a person lets one stopped call run once. They pick it, see all of it with what the judge had
+/// against it, and only their yes there counts, for this call and not for the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_lets_a_stopped_call_run_once() {
+    let stage = Stage::apart().await;
+    let letter = letter(&stage);
+    stage.model.route(DECISIONS, scores(&["destroys"]));
+    stage.model.answer_to(SECOND_LOOK, opinion("destroys", "none", ""));
+    plan(&stage, &[delete(&letter)]);
+    let terminal = open(&stage, &["--permission-mode", "auto", "--settings", NO_SANDBOX], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.type_text("tidy up").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Done.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert!(letter.exists(), "the judge stopped it");
+
+    terminal.type_text("/approve ").unwrap();
+    let screen = terminal.wait_for("› rm ").unwrap();
+    let row = screen.lines().find(|line| line.contains("› rm ")).unwrap();
+    assert!(row.contains("Ask first."), "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("The judge stopped it: Ask first.").unwrap();
+    assert!(screen.contains("letter.txt") && letter.exists(), "looking at it runs nothing: {screen}");
+    // The agent hears of the yes, and makes the same call again. Then it wants to do it twice.
+    plan(&stage, &[delete(&letter), delete(&letter)]);
+    terminal.wait_for("› 1").unwrap();
+    terminal.type_text("1").unwrap();
+    terminal.wait_until("the second no", |screen| screen.matches("not allowed").count() == 2).unwrap();
+    assert!(!letter.exists());
+    assert_eq!(cases(&stage).len(), 2, "the judge was asked about the first and the third");
+}

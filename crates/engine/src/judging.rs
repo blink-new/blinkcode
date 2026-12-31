@@ -9,8 +9,8 @@ use std::{
 use blinkcode_api::Confinement;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
-    Access, AnsweredBy, EventBody, JudgeRuling, Masker, Message, Part, PermissionMode, ToolCall, Usage,
-    cut::is_cut,
+    Access, AnsweredBy, Decision, EventBody, JudgeRuling, Masker, Message, Part, PermissionMode, ToolCall,
+    Usage, cut::is_cut,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -74,6 +74,20 @@ pub(crate) enum Judged {
 
 /// So many stopped calls are kept for the person to look at.
 const MOST_KEPT: usize = 50;
+/// And so many different ones are in the list they choose from.
+const MOST_LISTED: usize = 10;
+
+/// A call that didn't run because the judge stopped it. What a rule, the company or the sandbox
+/// refuses never gets to the judge, so it is none of these.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoppedCall {
+    /// The number of the event that says so.
+    pub event: u64,
+    pub call: ToolCall,
+    pub access: Access,
+    /// What the judge had against it.
+    pub why: String,
+}
 
 /// What the judge stopped in this session, and what the person lets run all the same.
 #[derive(Default)]
@@ -86,6 +100,9 @@ pub(crate) struct Kept {
     /// The number of the event that says so.
     pub event: u64,
     pub call: ToolCall,
+    pub input: Value,
+    pub access: Access,
+    pub why: String,
     /// The tool and its arguments, letter by letter.
     pub same: String,
     /// The question it was. A yes is for exactly that: what was known, and what it would open.
@@ -93,12 +110,29 @@ pub(crate) struct Kept {
     pub agent: Weak<AgentHost>,
 }
 
+const NOT_THERE: &str = "That call is not in the list of what was stopped any more.";
+
 impl Held {
     pub fn add(&mut self, kept: Kept) {
         self.stopped.push_back(kept);
         if self.stopped.len() > MOST_KEPT {
             self.stopped.pop_front();
         }
+    }
+
+    /// The newest first, and each call only once, however often it was stopped.
+    pub fn latest(&self) -> Vec<StoppedCall> {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut found = Vec::new();
+        for kept in self.stopped.iter().rev() {
+            if seen.contains(&&*kept.same) || found.len() == MOST_LISTED {
+                continue;
+            }
+            seen.push(&kept.same);
+            let (call, access, why) = (kept.call.clone(), kept.access.clone(), kept.why.clone());
+            found.push(StoppedCall { event: kept.event, call, access, why });
+        }
+        found
     }
 
     /// Whether the person said yes to this call. It counts once.
@@ -123,6 +157,39 @@ fn together(models: &[ModelInfo]) -> ModelInfo {
 }
 
 impl AgentHost {
+    /// Asks the person about a call that the judge stopped, with all of it to see. Looking at it lets
+    /// nothing run: only the yes to this question does.
+    pub(crate) async fn ask_again(self: Arc<Self>, event: Option<u64>) {
+        let found = {
+            let held = lock(&self.shared.held);
+            let is_it = |kept: &&Kept| event.is_none_or(|event| kept.event == event);
+            held.stopped.iter().rev().find(is_it).map(|kept| {
+                let destructive = matches!(kept.question, Verdict::Ask { destructive: true, .. });
+                let of = (kept.call.clone(), kept.input.clone(), kept.access.clone());
+                (kept.event, of, kept.why.clone(), destructive, kept.agent.upgrade())
+            })
+        };
+        let Some((event, (call, input, access), why, destructive, agent)) = found else {
+            let nothing = "The judge has stopped no call in this session.";
+            let text = if event.is_some() { NOT_THERE } else { nothing };
+            return self.emit(EventBody::Notice { text: text.into() });
+        };
+        let question = PermissionQuestion {
+            call: &call,
+            input: &input,
+            access: &access,
+            reason: format!("The judge stopped it: {why} A yes lets exactly this call run once."),
+            // A rule for always would let other calls run too.
+            suggested_rule: None,
+            destructive,
+        };
+        let agent = agent.unwrap_or_else(|| Arc::clone(&self));
+        let answered = self.shared.ask_permission(&agent, question, &CancellationToken::new()).await;
+        if answered.is_some_and(|answered| !matches!(answered.decision, Decision::Deny { .. })) {
+            self.let_run(event);
+        }
+    }
+
     /// The person lets a stopped call run once. Its agent has to make it again, because by now the
     /// work may be past it.
     pub(crate) fn let_run(&self, event: u64) {
@@ -130,8 +197,7 @@ impl AgentHost {
         let at = held.stopped.iter().position(|kept| kept.event == event);
         let Some(Kept { call, same, question, agent, .. }) = at.and_then(|at| held.stopped.remove(at)) else {
             drop(held);
-            let text = "That call is not in the list of what was stopped any more.".into();
-            self.emit(EventBody::Notice { text });
+            self.emit(EventBody::Notice { text: NOT_THERE.into() });
             return;
         };
         held.may_run.push((same, question));

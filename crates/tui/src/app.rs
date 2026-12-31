@@ -242,6 +242,11 @@ pub enum Effect {
         asked: u64,
         query: String,
     },
+    /// Find the calls that the judge stopped; answer with [`App::found_sessions`].
+    FindStopped {
+        asked: u64,
+        query: String,
+    },
     /// Close this session and open that one, or a new one.
     Switch(Option<String>),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].

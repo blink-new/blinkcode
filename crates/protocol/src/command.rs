@@ -44,6 +44,13 @@ pub enum Command {
         request_id: String,
         decision: Decision,
     },
+    /// The person looks at a call that the judge of `auto` stopped. It is asked about like any other,
+    /// and a yes lets exactly this one run once.
+    AskAgain {
+        /// The number of the `Judged` event that stopped it. Absent, it is the latest one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        event: Option<u64>,
+    },
     /// The person lets a call run once that the judge of `auto` stopped. The agent hears of it, and
     /// has to make the same call again.
     LetRun {
