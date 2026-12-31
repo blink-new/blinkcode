@@ -22,7 +22,6 @@ use std::{
 
 pub use net::Session;
 use placeholders::Placeholders;
-pub use placeholders::is_placeholder;
 use space::Space;
 use tokio::{io::AsyncReadExt, net::unix::pipe};
 
@@ -52,18 +51,8 @@ pub struct Setup {
 /// What stands around a command that runs.
 pub struct Walls {
     space: Space,
-    /// They are needed until the space is empty.
-    placeholders: Option<Placeholders>,
-}
-
-impl Drop for Walls {
-    fn drop(&mut self) {
-        if !self.space.is_alive()
-            && let Some(placeholders) = &self.placeholders
-        {
-            placeholders.sandbox_has_ended();
-        }
-    }
+    /// Last, because they are needed until the space is empty.
+    _placeholders: Option<Placeholders>,
 }
 
 impl Walls {
@@ -133,7 +122,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     })?;
     let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));
     let make: Vec<_> = plan.missing.iter().cloned().chain(around).chain(plan.opened.clone()).collect();
-    let mut placeholders = match turn {
+    let placeholders = match turn {
         Some(turn) => turn.hold(&make)?,
         None if make.is_empty() => Placeholders::default(),
         None => return Err("a place has to be kept from being made, and nothing is writable".into()),
@@ -192,13 +181,9 @@ impl Setup {
     /// Takes hold of the sandbox before anything runs in it. `None` when bubblewrap gave up.
     pub async fn enter(&mut self, _: Option<i32>) -> io::Result<Option<Walls>> {
         let Some(pid) = read_pid(&mut self.status).await? else { return Ok(None) };
-        let space = match Space::open(pid) {
-            // It gave up in between, and its own words say why.
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
-            space => space?,
-        };
+        let space = Space::open(pid)?;
         drop(self.hold.take());
-        Ok(Some(Walls { space, placeholders: self.placeholders.take() }))
+        Ok(Some(Walls { space, _placeholders: self.placeholders.take() }))
     }
 }
 
