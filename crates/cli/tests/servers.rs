@@ -119,6 +119,11 @@ async fn a_server_of_the_project_waits() {
     assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("held_back")), "{all:?}");
     assert!(all[0]["target"].as_str().unwrap().contains("mcp_test_server"), "what it would run is shown");
     assert!(done(&stage, &["mcp", "get", "team"]).await.stdout.contains("off until you trust it"));
+    let reset = done(&stage, &["mcp", "reset"]).await;
+    assert_eq!(
+        reset.stdout.trim(),
+        "This project is no longer trusted. Its settings, commands, skills, agents, hooks and servers are off until you trust it again."
+    );
     assert!(!log.exists(), "it never started");
     let removed = stage.run(&["mcp", "remove", "team"]).await;
     assert_eq!(removed.code, Some(2));
