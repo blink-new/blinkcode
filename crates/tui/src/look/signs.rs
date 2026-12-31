@@ -57,7 +57,15 @@ const fn steps(ink: Ink) -> Sign {
 /// The number of a choice, which is also its key.
 pub fn number(at: usize, is_chosen: bool) -> Sign {
     const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
-    let digit = DIGITS.get(at).copied().unwrap_or(" ");
+    digit(DIGITS.get(at).copied().unwrap_or(" "), is_chosen)
+}
+
+/// The tenth choice, where its key is 0.
+pub fn tenth(is_chosen: bool) -> Sign {
+    digit("0", is_chosen)
+}
+
+fn digit(digit: &'static str, is_chosen: bool) -> Sign {
     badge(digit, if is_chosen { tag(Paper::Brand) } else { SOFT })
 }
 
@@ -95,5 +103,8 @@ pub const HANG: usize = 6;
 pub const SMALL_HANG: usize = 4;
 /// The column that says what something is or does, with the space after it.
 pub const VERBS: usize = 12;
+/// From this width of the text on, in a window of 100 columns, what a call printed keeps that column free. In a
+/// narrower one it begins at the left, so that the lines of a log can be read.
+pub const WIDE_OUTPUT: usize = 86;
 /// Between two things in one row that have nothing to do with each other.
 pub const GAP: &str = "   ";

@@ -10,7 +10,10 @@ use std::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::{Error, Scope, ServerConfig, Settings, add_json, text::one_line};
+use crate::{
+    Added, Error, Kept, Keys, Scope, ServerConfig, Settings, add_json, find_keys::replace_keys,
+    text::one_line,
+};
 
 /// Where to look.
 #[derive(Debug, Clone)]
@@ -20,6 +23,8 @@ pub struct Places {
     /// `~/.config`.
     pub app_settings: PathBuf,
     pub project: Option<PathBuf>,
+    /// Where the person is, in the project or below it.
+    pub folder: Option<PathBuf>,
 }
 
 /// A server found in the settings of another tool.
@@ -45,6 +50,8 @@ pub struct Found {
 pub enum Imported {
     Added {
         file: PathBuf,
+        /// Where its key is, when the other tool had one in its settings.
+        kept: Option<Kept>,
     },
     /// The same server is there already.
     AlreadyThere,
@@ -53,15 +60,45 @@ pub enum Imported {
     },
 }
 
+impl Found {
+    /// One we propose ourselves, by its address.
+    pub fn suggested(name: &str, address: &str) -> Self {
+        Self {
+            tool: "",
+            file: PathBuf::new(),
+            name: name.into(),
+            scope: Scope::User,
+            target: address.into(),
+            definition: json!({"type": "http", "url": address}),
+            problem: None,
+        }
+    }
+}
+
 /// Every server of every tool we know, in a fixed order. A file that can't be read is reported
 /// as an entry with a problem.
 pub fn find_foreign(places: &Places) -> Vec<Found> {
-    let Places { home, app_settings, project } = places;
+    let Places { home, app_settings, project, folder } = places;
     let mut found = Vec::new();
-    let mut look = |tool, file: PathBuf, scope, form: Form| found.extend(read(tool, file, scope, form));
+    // In the home folder a file of the project can be one of the person's, which was read already.
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut look = |tool, file: PathBuf, scope, form: Form| {
+        if !matches!(form, Form::ClaudeProject(_)) {
+            // The home folder can have two names: by a link, or a short one on Windows.
+            let real = file.canonicalize().unwrap_or_else(|_| file.clone());
+            if seen.contains(&real) {
+                return;
+            }
+            seen.push(real);
+        }
+        found.extend(read(tool, file, scope, form));
+    };
     look("Claude Code", home.join(".claude.json"), Scope::User, Form::Keyed("mcpServers"));
-    if let Some(project) = project {
-        look("Claude Code", home.join(".claude.json"), Scope::Local, Form::ClaudeProject(project.clone()));
+    // Claude Code knows a project by the folder in which it was started.
+    let mut folders: Vec<&PathBuf> = project.iter().chain(folder).collect();
+    folders.dedup();
+    for folder in folders {
+        look("Claude Code", home.join(".claude.json"), Scope::Local, Form::ClaudeProject(folder.clone()));
     }
     look(
         "Claude Desktop",
@@ -93,32 +130,34 @@ pub fn find_foreign(places: &Places) -> Vec<Found> {
 }
 
 /// Add what was found and picked. Running it twice adds nothing twice, and a server that is
-/// there under the same name is never replaced.
-pub fn import(settings: &dyn Settings, picked: &[Found]) -> Vec<Imported> {
-    picked
-        .iter()
-        .map(|found| {
-            if let Some(problem) = &found.problem {
-                return Imported::Skipped { reason: problem.clone() };
-            }
-            let known = settings.servers().into_iter().find(|entry| entry.name == found.name);
-            match known {
-                Some(entry) if same(&entry.definition, &found.definition, &found.name) => {
-                    Imported::AlreadyThere
-                }
-                Some(_) => {
-                    Imported::Skipped { reason: "another server with this name is there already".into() }
-                }
-                None => match add_json(settings, found.scope, &found.name, &found.definition) {
-                    Ok(file) => Imported::Added { file },
-                    Err(error) => Imported::Skipped { reason: error.to_string() },
-                },
-            }
-        })
-        .collect()
+/// there under the same name is never replaced. A key goes where [`Keys`] keeps it.
+pub async fn import(settings: &dyn Settings, keys: &Keys, picked: &[Found]) -> Vec<Imported> {
+    let mut results = Vec::with_capacity(picked.len());
+    for found in picked {
+        results.push(import_one(settings, keys, found).await);
+    }
+    results
 }
 
-fn same(one: &Value, other: &Value, name: &str) -> bool {
+async fn import_one(settings: &dyn Settings, keys: &Keys, found: &Found) -> Imported {
+    if let Some(problem) = &found.problem {
+        return Imported::Skipped { reason: problem.clone() };
+    }
+    if let Some(entry) = settings.servers().into_iter().find(|entry| entry.name == found.name) {
+        let there = keys.put_back(&entry).await;
+        return if same(&there, &found.definition, &found.name) {
+            Imported::AlreadyThere
+        } else {
+            Imported::Skipped { reason: "Another server already uses this name".into() }
+        };
+    }
+    match add_json(settings, keys, found.scope, &found.name, &found.definition).await {
+        Ok(Added { file, kept }) => Imported::Added { file, kept },
+        Err(error) => Imported::Skipped { reason: error.to_string() },
+    }
+}
+
+pub(crate) fn same(one: &Value, other: &Value, name: &str) -> bool {
     let read = |definition: &Value| ServerConfig::parse(name, definition).ok().map(|config| config.transport);
     read(one).is_some() && read(one) == read(other)
 }
@@ -146,7 +185,11 @@ fn read(tool: &'static str, file: PathBuf, scope: Scope, form: Form) -> Vec<Foun
         let name = fitting_name(&original);
         let read = common_form(&entry, &form).and_then(|definition| {
             let config = ServerConfig::parse(&name, &definition).map_err(|error: Error| error.to_string())?;
-            Ok((config.target(), definition))
+            // More is hidden than in a list of our own, because the person hasn't said yes to it yet.
+            let shown = replace_keys(&definition, &mut |_, _| "…".into());
+            let target =
+                ServerConfig::parse(&name, &shown).map_or_else(|_| config.target(), |shown| shown.target());
+            Ok((target, definition))
         });
         let (target, definition, problem) = match read {
             Ok((target, definition)) => (target, definition, None),
@@ -176,10 +219,10 @@ fn servers_in(text: &str, form: &Form) -> Result<Map<String, Value>, String> {
 
 /// The entry in the form of `.mcp.json`.
 fn common_form(entry: &Value, form: &Form) -> Result<Value, String> {
-    let entry = entry.as_object().ok_or("its entry is not an object")?;
+    let entry = entry.as_object().ok_or("The server entry must be an object")?;
     let off = |key: &str, off: bool| entry.get(key) == Some(&Value::Bool(off));
     if off("disabled", true) || off("enabled", false) {
-        return Err("it is switched off there".into());
+        return Err("Disabled in the source app".into());
     }
     let mut out = Map::new();
     let mut take = |from: &str, to: &str| {
@@ -208,7 +251,7 @@ fn common_form(entry: &Value, form: &Form) -> Result<Value, String> {
     match entry.get("command") {
         // OpenCode has the command and its arguments in one list.
         Some(Value::Array(words)) => {
-            let (command, args) = words.split_first().ok_or("its command is empty")?;
+            let (command, args) = words.split_first().ok_or("The server command is empty")?;
             out.insert("command".into(), command.clone());
             out.insert("args".into(), json!(args));
         }
@@ -222,6 +265,14 @@ fn common_form(entry: &Value, form: &Form) -> Result<Value, String> {
             // Some tools mean the old transport by a plain `url`. Without a type both are tried.
             _ if entry.contains_key("url") && kind.is_none() => {}
             _ => drop(out.insert("type".into(), json!("http"))),
+        }
+    }
+    if matches!(form, Form::Keyed(_) | Form::ClaudeProject(_)) {
+        // Another tool can write a yes or no there.
+        for name in ["headersHelper", "oauth"] {
+            if let Some(value) = entry.get(name).filter(|value| value.is_string() || value.is_object()) {
+                out.insert(name.into(), value.clone());
+            }
         }
     }
     if matches!(form, Form::Codex) {
@@ -267,7 +318,8 @@ fn with_our_variables(value: Value, problem: &mut Option<String>) -> Value {
             if let Some(at) = text.find("${input:").or_else(|| text.find("{file:")) {
                 let end = text[at..].find('}').map_or(text.len(), |end| at + end + 1);
                 let asked = one_line(&text[at..end], 80);
-                *problem = Some(format!("it asks for a value when it starts ({asked}). Add it by hand"));
+                *problem =
+                    Some(format!("This server needs a value for {asked} at startup. Add it manually."));
             }
             Value::String(text)
         }
@@ -341,7 +393,7 @@ impl Places {
         } else {
             environment("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from)
         };
-        Self { home: home.to_owned(), app_settings, project }
+        Self { home: home.to_owned(), app_settings, project, folder: std::env::current_dir().ok() }
     }
 }
 

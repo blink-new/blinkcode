@@ -19,7 +19,8 @@ use std::{
 use blinkcode_protocol::{Command, Effort, Event};
 use blinkcode_tui::{
     App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Model, Options,
-    Price, Screen, ServerOrder, Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
+    Price, Screen, ServerOrder, SessionReply, SessionWish, Setup, Since, Theme, Trusted, end_by, picture,
+    run, run_plain,
 };
 
 struct Arguments {
@@ -45,6 +46,8 @@ struct Arguments {
     changes: Option<String>,
     /// Servers for `/mcp`, from a file.
     servers: Option<String>,
+    /// Those of other tools, from a file.
+    more_servers: Option<String>,
     /// Lines in words instead of a screen.
     plain: bool,
     /// In the terminal's own scrollback.
@@ -96,6 +99,7 @@ fn arguments() -> Result<Arguments, String> {
         held: None,
         changes: None,
         servers: None,
+        more_servers: None,
         plain: false,
         inline: false,
         history: None,
@@ -112,6 +116,7 @@ fn arguments() -> Result<Arguments, String> {
             "--inline" => out.inline = true,
             "--agents" => out.agents = true,
             "--servers" => out.servers = Some(value()?),
+            "--more-servers" => out.more_servers = Some(value()?),
             "--page" => out.page = Some(value()?),
             "--held" => out.held = Some(value()?),
             "--changes" => out.changes = Some(value()?),
@@ -166,12 +171,17 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
     ThisFolder.models(&mut |models, more_come| app.set_models(models, more_come));
+    app.set_payer(Some("Blink Max".to_owned()));
+    app.suggest("how does src/orders.rs work?");
     if let Some(path) = &arguments.changes {
-        app.show_changes(&Since::Commit, Ok(read(path)?));
+        app.show_changes(&Since::Commit, Ok(Some(read(path)?)));
     }
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
         app.input(Input::Key(Key::new(code)));
+    }
+    if let Some(path) = &arguments.more_servers {
+        app.set_more_servers(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
     }
     let mut screen = Screen::new(arguments.size.0, arguments.size.1);
     app.settle_for_picture(&mut screen);
@@ -202,7 +212,8 @@ fn write_picture(screen: &Screen, arguments: &Arguments) -> Result<(), String> {
 fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode, String> {
     let inbox = Inbox::new();
     let (feed, speed) = (inbox.clone(), arguments.speed);
-    thread::spawn(move || {
+    // Without a thread nothing is played, and the screen says itself what is wrong.
+    let _ = thread::Builder::new().spawn(move || {
         let offset = now().saturating_sub(events.last().map_or(0, |event| event.at));
         let mut before = events.first().map_or(0, |event| event.at);
         for mut event in events {
@@ -258,6 +269,13 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        match wish {
+            SessionWish::Open(session) => Ok(SessionReply::Go(session.clone())),
+            _ => Err("There is only a recording here".into()),
+        }
+    }
+
     fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
         Ok(format!("{name}: {order:?}"))
     }
@@ -296,8 +314,8 @@ impl Host for ThisFolder {
                 price: Some(Price { read: price[0], cached: price[1], written: price[2] }),
                 efforts: efforts.into(),
                 about: "sees pictures".into(),
-                host: "core.blink.new".into(),
                 unavailable: None,
+                ..Model::default()
             }),
             ..Choice::default()
         };
@@ -316,7 +334,7 @@ impl Host for ThisFolder {
         show(known, false);
     }
 
-    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) -> Vec<String> {
         let mut folders = vec![Path::new(".").to_path_buf()];
         while let Some(folder) = folders.pop() {
             let mut piece = Vec::new();
@@ -331,9 +349,10 @@ impl Host for ThisFolder {
                 }
             }
             if !found(piece) {
-                return;
+                break;
             }
         }
+        Vec::new()
     }
 }
 

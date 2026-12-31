@@ -20,7 +20,7 @@ fn raw(terminal: &Terminal) -> String {
 }
 
 fn wait_for_the_end(terminal: &Terminal) {
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 fn run(id: &str, command: &str) -> Reply {
@@ -181,7 +181,7 @@ async fn the_last_words_are_there_while_the_line_is_open() {
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
     let screen = terminal.wait_for("the very last words of it").unwrap();
-    assert!(screen.contains("esc to stop"), "it still waits\n{screen}");
+    assert!(screen.contains("esc stop"), "it still waits\n{screen}");
 }
 
 /// TUI-174, TUI-210: the terminal's own cursor stands where one writes, in every field. Magnifiers and
@@ -342,5 +342,64 @@ async fn the_shell_has_the_terminal_in_between() {
     let all = terminal.scrollback();
     for words in ["It is done.", "said by the shell", "half a prompt", "On again.", "Ask a follow-up"] {
         assert_eq!(all.matches(words).count(), 1, "{words:?} in\n{all}");
+    }
+}
+
+/// A modern terminal also says when a key goes up. After Ctrl+Z that comes while the shell begins to read, and it
+/// would stand in front of the next command.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_never_reads_what_the_terminal_says_to_us() {
+    let stage = Stage::new([]).await;
+    let script = "set -m; \"$BLINKCODE\"; echo said by the shell; IFS= read -r line; echo \"it read <$line>\"; sleep 0.5; fg";
+    let shell = if cfg!(target_os = "macos") { "/bin/dash" } else { "/bin/sh" };
+    // The key goes up just before the reports are switched off, and all it says is on its way for a while.
+    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")
+        .also("\x1b[<u", "\x1b[122;1:3u")
+        .after(Duration::from_millis(80));
+    let terminal = open_shell_in(answers, &stage, &format!("exec {shell} -c '{script}'"), &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.press(Key::Ctrl('z')).unwrap();
+    terminal.wait_for("said by the shell").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    terminal.type_text("ls\r").unwrap();
+    terminal.wait_for("it read <").unwrap();
+    assert!(raw(&terminal).contains("it read <ls>"), "{}", terminal.screen());
+    // Back again, the keys can be told apart as before.
+    terminal.wait_until("the program to come back", is_idle).unwrap();
+    terminal.type_text("on with it").unwrap();
+    terminal.wait_for_marked("on with it").unwrap();
+    assert_eq!(raw(&terminal).matches("\x1b[>7u").count(), 2, "switched on again");
+}
+
+/// Every way out leaves the shell a clean line, and one that says how to go on. Also over a slow link, where the last
+/// key goes up when we have left.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_leaves_reads_how_to_go_on() {
+    let ways: [&dyn Fn(&Terminal); 3] =
+        [&|terminal| say(terminal, "/exit"), &|terminal| say(terminal, "/quit"), &|terminal| {
+            terminal.press(Key::Ctrl('c')).unwrap();
+            terminal.wait_for("ctrl+c again leaves").unwrap();
+            terminal.press(Key::Ctrl('c')).unwrap();
+        }];
+    for leave in ways {
+        let stage = Stage::new([Reply::text("Hello.")]).await;
+        let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")
+            .also("\x1b[<u", "\x1b[99;5:3u")
+            .after(Duration::from_millis(200));
+        let script = "\"$BLINKCODE\"; printf \"$ \"; IFS= read -r line; echo \"it read <$line>\"";
+        let terminal = open_shell_in(answers, &stage, script, &[]);
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        say(&terminal, "hi");
+        terminal.wait_for("Hello.").unwrap();
+        wait_for_the_end(&terminal);
+        leave(&terminal);
+        terminal.wait_for("$ ").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let screen = terminal.screen();
+        let rows: Vec<&str> = screen.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+        assert!(rows.len() == 2 && rows[0].starts_with("To go on: blinkcode --resume "), "{screen}");
+        assert_eq!(rows[1], "$", "{screen}");
+        terminal.type_text("ls\r").unwrap();
+        terminal.wait_for("it read <ls>").unwrap();
     }
 }

@@ -4,12 +4,11 @@ use blinkcode_protocol::{Cost, Usage};
 
 use crate::{
     format::{self, Spent},
+    look::bar::{NEARLY, percent},
     style::{BAD, SOFT, Style, TEXT, WARN},
-    text::{self, Line},
+    text::Line,
 };
 
-/// From this share on the conversation is about to be compacted, or the budget to run out.
-const NEARLY_FULL: f64 = 0.85;
 /// With this much room the share of the context has its name.
 const WITH_NAMES: usize = 12;
 
@@ -26,11 +25,20 @@ pub struct Meter {
     pub budget: Option<f64>,
     /// The same total by who used it: the agent, or `None` for the main one, and the model.
     parts: Vec<(Option<String>, String, Usage, Spent)>,
+    /// Turns that have ended, and how long they took together.
+    pub prompts: usize,
+    pub worked_ms: u64,
 }
 
 impl Meter {
     pub fn new(budget: Option<f64>) -> Self {
         Self { budget, ..Self::default() }
+    }
+
+    /// Nothing was used yet, and the conversation is as full as it is.
+    pub fn begin_anew(&mut self) {
+        let Self { context, window, budget, .. } = *self;
+        *self = Self { context, window, budget, ..Self::default() };
     }
 
     pub fn add(&mut self, agent: Option<&str>, model: &str, usage: Usage, cost: Option<Cost>) {
@@ -52,41 +60,14 @@ impl Meter {
         self.spent.add(cost);
     }
 
-    /// `/usage`: where the tokens and the money went.
-    pub fn page(&self) -> String {
-        let Usage { input, cache_read, cache_write, output, reasoning } = self.total;
-        let fresh = input.saturating_sub(cache_read);
-        let row = |name: &str, tokens: u64| format!("| {name} | {} |\n", format::count(tokens));
-        let mut page = format!(
-            "**{}** in this session{}\n\n| Tokens | |\n|---|--:|\n",
-            self.spent.text(),
-            if self.reported || self.spent.usd == 0.0 { "" } else { ", partly our own estimate" }
-        );
-        page.push_str(&row("Read from the cache", cache_read));
-        page.push_str(&row("Read at the full price", fresh));
-        if cache_write > 0 {
-            page.push_str(&row("Written to the cache", cache_write));
-        }
-        page.push_str(&row("Written by the model", output));
-        if reasoning > 0 {
-            page.push_str(&row("of that, thinking", reasoning));
-        }
-        if self.parts.len() > 1 {
-            let mut parts: Vec<_> = self.parts.iter().collect();
-            parts.sort_by(|a, b| b.3.usd.total_cmp(&a.3.usd));
-            page.push_str("\n| Who | Model | Read | Written | |\n|---|---|--:|--:|--:|\n");
-            for (agent, model, usage, spent) in parts {
-                page.push_str(&format!(
-                    "| {} | {} | {} | {} | {} |\n",
-                    text::exact(agent.as_deref().unwrap_or("you and the main agent")),
-                    text::exact(model.rsplit('/').next().unwrap_or(model)),
-                    format::count(usage.input),
-                    format::count(usage.output),
-                    spent.text()
-                ));
-            }
-        }
-        page
+    /// Who used how much, with which model. Whoever cost the most comes first.
+    pub fn parts(&self) -> Vec<(Option<&str>, &str, &Usage, Spent)> {
+        let mut parts: Vec<_> = self.parts.iter().collect();
+        parts.sort_by(|a, b| b.3.usd.total_cmp(&a.3.usd));
+        parts
+            .into_iter()
+            .map(|(who, model, usage, spent)| (who.as_deref(), &**model, usage, *spent))
+            .collect()
     }
 
     fn share_of_context(&self) -> f64 {
@@ -102,7 +83,7 @@ impl Meter {
                 money.push(&of_budget, SOFT);
             }
             let share = self.spent.usd / budget.max(f64::EPSILON);
-            if share >= NEARLY_FULL {
+            if share >= NEARLY {
                 let end = money.text.len();
                 money.restyle(0, end, |_| if share >= 1.0 { BAD.bold() } else { WARN.bold() });
             }
@@ -112,14 +93,14 @@ impl Meter {
 
     /// Soon the conversation will be summarized, and then this is no longer quiet.
     fn context_style(&self) -> Style {
-        if self.share_of_context() >= NEARLY_FULL { WARN.bold() } else { SOFT }
+        if self.share_of_context() >= NEARLY { WARN.bold() } else { SOFT }
     }
 
     /// `2% context`: how full the conversation is.
     fn used(&self, has_name: bool) -> Line {
-        let percent = (self.share_of_context() * 100.0).ceil();
+        let percent = percent(self.share_of_context());
         let name = if has_name { " context" } else { "" };
-        Line::new(&format!("{percent}%{name}"), self.context_style())
+        Line::new(&format!("{percent}{name}"), self.context_style())
     }
 
     /// Money is on the screen where somebody has set a limit, or wants to see it all the time.
@@ -159,7 +140,7 @@ mod tests {
     fn meter() -> Meter {
         let mut meter = Meter { context: 38_400, window: 200_000, budget: Some(2.0), ..Meter::default() };
         let usage = Usage { input: 1_000, cache_read: 910, output: 50, ..Usage::default() };
-        meter.add(None, "a/one", usage, Some(Cost { usd: 0.041, reported: true }));
+        meter.add(None, "a/one", usage, Some(Cost::reported(0.041)));
         meter
     }
 
@@ -178,20 +159,12 @@ mod tests {
     }
 
     #[test]
-    fn usage_says_who_spent_what() {
-        let mut meter = meter();
-        let usage = Usage { input: 5_000, output: 200, ..Usage::default() };
-        meter.add(Some("reviewer"), "b/two", usage, Some(Cost { usd: 0.5, reported: false }));
-        insta::assert_snapshot!(meter.page());
-    }
-
-    #[test]
     fn an_estimate_stays_an_estimate() {
         let mut meter = meter();
         assert!(meter.reported);
         meter.add(Some("reviewer"), "b/two", Usage::default(), None);
         assert!(!meter.reported);
-        meter.add(None, "a/one", Usage::default(), Some(Cost { usd: 1.0, reported: true }));
+        meter.add(None, "a/one", Usage::default(), Some(Cost::reported(1.0)));
         assert!(!meter.reported);
     }
 }

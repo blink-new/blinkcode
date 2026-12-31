@@ -1,6 +1,7 @@
 //! The agents that work beside the main one, up to hundreds of them.
 
 use crate::{
+    app::Prompt,
     composer::Composer,
     format,
     look::signs::{self, Mark},
@@ -16,6 +17,7 @@ pub enum Group {
     NeedsYou,
     Working,
     Failed,
+    Stopped,
     Done,
 }
 
@@ -25,6 +27,7 @@ impl Group {
             Self::NeedsYou => "Needs you",
             Self::Working => "Working",
             Self::Failed => "Failed",
+            Self::Stopped => "Stopped",
             Self::Done => "Done",
         }
     }
@@ -34,6 +37,7 @@ impl Group {
             Self::NeedsYou => signs::NEEDS_YOU,
             Self::Working => signs::DOING,
             Self::Failed => signs::FAILED,
+            Self::Stopped => signs::TO_DO,
             Self::Done => signs::DONE,
         }
     }
@@ -49,17 +53,22 @@ pub struct Agent {
     pub model: String,
     pub task: String,
     pub started: u64,
+    /// The number of the event in which somebody asked for it, as far as that is known.
+    pub called_at: Option<u64>,
     /// When it ended, whether it went well, and what it said.
     pub ended: Option<(u64, bool, String)>,
+    pub was_stopped: bool,
     /// What it used, and how full its own conversation is.
     pub meter: Meter,
     /// When it last sent something.
     pub heard: u64,
+    /// When it asked the person, while they haven't answered.
+    pub needs_you_since: u64,
     /// The name it was given. With a number behind it when another one had it before, it is `name`.
     called: String,
     pub transcript: Transcript,
     /// What was typed for it and not sent.
-    pub draft: Composer,
+    pub prompt: Prompt,
 }
 
 #[derive(Debug, Default)]
@@ -93,7 +102,12 @@ impl Agents {
                 (known.name, known.model, known.task) = (agent.name, agent.model, agent.task);
                 known.called = agent.called;
             }
-            None => self.all.push(agent),
+            // Agents that are asked for together start in any order. Here they stand as in the conversation.
+            None => {
+                let is_later = |other: &Agent| agent.called_at.is_some() && other.called_at > agent.called_at;
+                let at = self.all.iter().position(is_later).unwrap_or(self.all.len());
+                self.all.insert(at, agent);
+            }
         }
     }
 
@@ -115,11 +129,15 @@ impl Agents {
         self.all.iter().filter(|agent| agent.ended.is_none()).count()
     }
 
+    pub fn count(&self) -> usize {
+        self.all.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
 
-    /// All of them, by when they started, so that none moves when another ends.
+    /// All of them, by when somebody asked for them, so that none moves when another ends.
     pub fn in_order(&self) -> &[Agent] {
         &self.all
     }
@@ -134,7 +152,7 @@ impl Agents {
     /// `3 agents   2 working   1 done`
     pub fn totals(&self, waiting: &[String]) -> Line {
         let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
-        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
+        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Stopped, Group::Done] {
             let count = self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
             if count > 0 {
                 let name = group.name().to_lowercase();
@@ -149,6 +167,7 @@ impl Agents {
         match &agent.ended {
             _ if waiting.contains(&agent.id) => Group::NeedsYou,
             None => Group::Working,
+            Some((_, false, _)) if agent.was_stopped => Group::Stopped,
             Some((_, false, _)) => Group::Failed,
             Some((_, true, _)) => Group::Done,
         }
@@ -243,11 +262,14 @@ impl Agent {
             model,
             task,
             started: now,
+            called_at: None,
             ended: None,
+            was_stopped: false,
             meter: Meter::default(),
             heard: now,
+            needs_you_since: now,
             transcript: Transcript::default(),
-            draft: Composer::default(),
+            prompt: Prompt::default(),
         }
     }
 
@@ -265,10 +287,19 @@ impl Agent {
         self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started)
     }
 
+    /// For the rows: how long it has waited for the person, or else worked.
+    pub fn time(&self, waiting: &[String], now: u64) -> u64 {
+        if Agents::group(self, waiting) == Group::NeedsYou {
+            now.saturating_sub(self.needs_you_since)
+        } else {
+            self.took(now)
+        }
+    }
+
     /// Name, what it does or did, and how long.
     /// `names` is as wide as the longest name on the list, as far as there is room.
     fn line(&self, waiting: &[String], names: usize, (width, has_cost): (usize, bool), now: u64) -> Line {
-        let took = self.took(now);
+        let took = self.time(waiting, now);
         let right = if width < 40 || !has_cost {
             format!("{:>7}", format::elapsed(took))
         } else {

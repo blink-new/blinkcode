@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS changes_session ON changes(session, event);
 CREATE TABLE IF NOT EXISTS files(
   change INTEGER NOT NULL, path TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL,
   before_content TEXT, after_content TEXT, written_over INTEGER NOT NULL DEFAULT 0,
-  maybe_theirs INTEGER NOT NULL DEFAULT 0, -- a command left it so, or the person did meanwhile
+  maybe_theirs INTEGER NOT NULL DEFAULT 0, -- a command left it so, or the person did meanwhile; 2: rather they did
   PRIMARY KEY(change, path)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS files_path ON files(path, change);
@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS left_out(
 CREATE TABLE IF NOT EXISTS forgotten(session TEXT PRIMARY KEY, event INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS watches(
   id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, event INTEGER NOT NULL,
-  call TEXT NOT NULL, agent TEXT, command TEXT NOT NULL DEFAULT '', began INTEGER NOT NULL DEFAULT 0
+  call TEXT NOT NULL, agent TEXT, command TEXT NOT NULL DEFAULT '', began INTEGER NOT NULL DEFAULT 0,
+  behind INTEGER NOT NULL DEFAULT 0 -- it goes on in the background; 2: it began there
 );
 CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 ";
@@ -58,6 +59,7 @@ fn add_missing_columns(db: &Connection) -> rusqlite::Result<()> {
         ("files", "maybe_theirs", "INTEGER NOT NULL DEFAULT 0"),
         ("watches", "command", "TEXT NOT NULL DEFAULT ''"),
         ("watches", "began", "INTEGER NOT NULL DEFAULT 0"),
+        ("watches", "behind", "INTEGER NOT NULL DEFAULT 0"),
     ];
     for (table, column, kind) in columns {
         let query = "SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2";
@@ -104,6 +106,9 @@ pub(crate) struct Row {
     pub written_over: bool,
     /// Nothing speaks for the command, so it may be the work of the person.
     pub maybe_theirs: bool,
+    /// More speaks for the person than for the command, which only ran in the background. Undo asks about it,
+    /// and it doesn't count as the work of the session.
+    pub rather_theirs: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -165,12 +170,17 @@ impl Db {
         db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(super::belongs::SCHEMA)?;
         add_missing_columns(&db)?;
         Ok(Self { db, dir: dir.into() })
     }
 
     pub fn never_wait_for_the_disk(&self) -> Result<()> {
         Ok(self.db.pragma_update(None, "synchronous", "OFF")?)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn clones(&self) -> PathBuf {
@@ -268,7 +278,8 @@ impl Db {
                 source: source_of(text(4)?),
                 ours: ours(text(5)?, row.get::<_, i64>(6)? as u64),
                 written_over: row.get(7)?,
-                maybe_theirs: row.get(8)?,
+                maybe_theirs: row.get::<_, i64>(8)? > 0,
+                rather_theirs: row.get::<_, i64>(8)? > 1,
             });
         }
         Ok(all)
@@ -485,6 +496,8 @@ pub(crate) fn reason_name(reason: UncoveredReason) -> &'static str {
         Forgotten => "forgotten",
         OnlyOnline => "only_online",
         TooWide => "too_wide",
+        Elsewhere => "elsewhere",
+        Replaced => "replaced",
     }
 }
 
@@ -502,6 +515,8 @@ fn reason_of(name: &str) -> UncoveredReason {
         Forgotten,
         OnlyOnline,
         TooWide,
+        Elsewhere,
+        Replaced,
     ]
     .into_iter()
     .find(|reason| reason_name(*reason) == name)
@@ -585,7 +600,7 @@ impl Contents {
         // Rather nothing than something else than what was there.
         if hash(&content) != id.0 {
             return Err(StoreError::Changes(
-                "the undo history is damaged: a saved content is not what it was".into(),
+                "the undo history is damaged because a saved copy has changed".into(),
             ));
         }
         Ok(Held::Bytes(content))
@@ -616,5 +631,5 @@ pub(crate) fn hash_file(file: &File) -> std::io::Result<String> {
 }
 
 fn gone() -> StoreError {
-    StoreError::Changes("a saved content was cleaned up and can't be brought back".into())
+    StoreError::Changes("a saved copy was removed during cleanup and can't be restored".into())
 }

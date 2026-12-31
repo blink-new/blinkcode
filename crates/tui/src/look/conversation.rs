@@ -2,7 +2,7 @@
 
 use super::{
     frame::{Place, put_row, put_sign},
-    rows::counted,
+    rows::{BEFORE_DIFF, DIFF, TO_READ, counted},
     signs,
 };
 use crate::{
@@ -22,6 +22,8 @@ pub struct Reader<'a> {
     /// The block that is marked, and the word that is searched for.
     pub marked: Option<usize>,
     pub wanted: &'a str,
+    /// The item and its row with the place that the search is at.
+    pub place: Option<(usize, usize)>,
     /// Text marked with the mouse, both ends included.
     pub selected: Option<(Point, Point)>,
 }
@@ -39,8 +41,18 @@ pub fn draw(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], vi
             }
         }
         for (from, to) in find_words(&row.line.text, view.wanted) {
-            let paper = if view.marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
+            let is_shown = view.place == Some((row.item, row.row));
+            let paper = if is_shown { Paper::CurrentMatch } else { Paper::Match };
             screen.highlight(start + from, top + at, start + to, paper);
+        }
+        if let Some(byte) = row.line.text.find(TO_READ) {
+            let from = place.left + text::width(&row.line.text[..byte]);
+            screen.areas.push(Area::new(top + at, from..place.left + row.line.width(), Hit::Call(row.item)));
+        }
+        if let Some(before) = row.line.text.strip_suffix(DIFF).filter(|before| before.ends_with(BEFORE_DIFF))
+        {
+            let from = place.left + text::width(before);
+            screen.areas.push(Area::new(top + at, from..from + DIFF.len(), Hit::Run(DIFF)));
         }
         if let Some(cols) = &row.undo {
             let cols = place.left + cols.start..place.left + cols.end;

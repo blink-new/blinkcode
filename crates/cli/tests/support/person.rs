@@ -26,8 +26,13 @@ pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &s
 /// A shell of the person's, in which `$BLINKCODE` is the program.
 #[cfg(unix)]
 pub fn open_shell(stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {
+    open_shell_in(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), stage, script, more)
+}
+
+/// The same in a terminal that gives these answers.
+#[cfg(unix)]
+pub fn open_shell_in(answers: Answers, stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {
     let more = [more, &[("BLINKCODE", env!("CARGO_BIN_EXE_blinkcode"))]].concat();
-    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15");
     start("/bin/sh", answers, stage, &["-c", script], &more)
 }
 
@@ -67,6 +72,12 @@ pub fn until_looked(stage: &Stage, terminal: &Terminal) {
     terminal.wait_until("the account to be asked", |_| paths.iter().all(|path| is_asked(path))).unwrap();
 }
 
+/// Nothing that is typed on a page reaches the prompt.
+pub fn close_the_page(terminal: &Terminal) {
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the prompt again", |screen| !screen.contains("esc back")).unwrap();
+}
+
 /// The last message of a request holds these words of the person and nothing else, apart from
 /// what the program puts in front of the first ones: the state of the computer and what is at hand.
 #[track_caller]
@@ -84,7 +95,7 @@ pub fn pasted(text: &str) -> String {
 
 pub fn leave(mut terminal: Terminal) -> u32 {
     // While it works, Ctrl+C stops the work and doesn't leave.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     // A window that is drawn in pieces shows that too early now and then. The key has only stopped
     // the turn then, and has to come again.
     let pressed = Cell::new(None::<Instant>);

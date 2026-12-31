@@ -1,7 +1,7 @@
 //! The end of a turn: what was proved, what wasn't, and the price at the bottom right, where
 //! a receipt has it.
 
-use blinkcode_protocol::{Receipt, report::FileCount};
+use blinkcode_protocol::{Cost, Receipt, report::FileCount};
 
 use crate::{
     format,
@@ -9,7 +9,7 @@ use crate::{
         frame,
         signs::{self, GAP, VERBS},
     },
-    style::{ACCENT, BAD, GOOD, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, GOOD, Ink, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line},
     transcript::one_line,
 };
@@ -22,10 +22,12 @@ pub fn hides(receipt: &Receipt) -> bool {
 
 /// When the head of the window says what changed (`is_told`), the receipt doesn't say it again.
 pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width: usize, out: &mut Vec<Line>) {
-    let has_work = receipt.files != FileCount::default();
     let has_proof = !receipt.checks.is_empty() || !receipt.unproved.is_empty() || receipt.review.is_some();
-    if !(has_work || has_proof) {
-        return out.push(files(receipt, facts(receipt, ms), width));
+    let told = Receipt { files: FileCount::default(), ..receipt.clone() };
+    let rest = if is_told { &told } else { receipt };
+    if !has_proof {
+        // Nobody claimed a check and none ran. That is how most turns end, and nothing to warn of.
+        return out.push(files(rest, facts(receipt, ms), width));
     }
     let first = out.len();
     let folds = !is_open && hides(receipt);
@@ -44,19 +46,23 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
             end.push(if end.is_empty() { "" } else { GAP }, TEXT);
             end.push(&summary, SOFT);
         }
-        out.push(proof(word, style, &one_line(&check.command), &end, width));
+        let price = receipt.cost.filter(|_| out.len() == first);
+        let beside = beside(check.duration_ms, price, width);
+        out.push(proof(word, style, &one_line(&check.command), (&end, &beside), width));
     }
     if folds {
         let passed: Vec<_> = receipt.checks.iter().filter(|check| check.exit_code == 0).collect();
         // The last one saw the most of the work.
         let last = passed.last().map(|check| one_line(&check.command)).unwrap_or_default();
         let more = Line::new(&format!("and {} more", passed.len() - 1), SOFT);
-        out.push(proof("Passed", GOOD, &last, &more, width));
+        let price = receipt.cost.filter(|_| out.len() == first);
+        let took = passed.iter().map(|check| check.duration_ms).sum();
+        out.push(proof("Passed", GOOD, &last, (&more, &beside(took, price, width)), width));
     }
     let mut say = |verb: &str, style: Style, words: &str| {
         // What a reviewer is content with can be passed over.
         let words =
-            Line::new(&text::prose(words).replace('\n', " "), if style == SOFT { SOFT } else { TEXT });
+            with_code(&text::prose(words).replace('\n', " "), if style == SOFT { SOFT } else { TEXT });
         frame::fact(verb, style, &words, width, out);
     };
     if let Some(review) = &receipt.review {
@@ -65,24 +71,20 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
     for claim in &receipt.unproved {
         say("Unchecked", WARN, claim);
     }
-    if has_work && receipt.checks.is_empty() && receipt.unproved.is_empty() {
-        say("Unchecked", WARN, "Nothing was run to check this");
-    }
     let has_failed = receipt.checks.iter().any(|check| check.exit_code != 0);
     out[first].sign = Some(match receipt.checks.is_empty() {
         _ if has_failed => signs::NOT_PROVED,
         true => signs::UNCHECKED,
         false => signs::PROVED,
     });
-    // How long it took and what it cost stand beside what was proved, or else in the last row.
-    let mut facts = facts(receipt, ms);
+    // A check has its own time beside it, and everything else that of the turn, or else the last row has it.
+    let mut facts = if receipt.checks.is_empty() { facts(receipt, ms) } else { Line::default() };
     let fits = |facts: &Line| out[first].width() + facts.width() + 4 <= width;
     if !fits(&facts) {
-        let price = receipt.cost.map(|cost| format!("  ·  {}", format::dollars(cost.usd)));
-        let brief = Line::new(&format!("{}{}", format::took(ms), price.unwrap_or_default()), SOFT);
+        let brief = beside(Some(ms), receipt.cost, 0);
         facts = if fits(&brief) { brief } else { facts };
     }
-    if fits(&facts) {
+    if !facts.is_empty() && fits(&facts) {
         push_right(&mut out[first], &std::mem::take(&mut facts), width - 1);
     }
     if !receipt.checks.is_empty() {
@@ -93,20 +95,48 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
         first.fill = TEXT.on(paper);
     }
     if !(is_told && facts.is_empty()) {
-        let receipt =
-            if is_told { &Receipt { files: FileCount::default(), ..receipt.clone() } } else { receipt };
-        out.push(files(receipt, facts, width));
+        out.push(files(rest, facts, width));
     }
 }
 
-/// `5 passed   pytest -q`
-fn proof(word: &str, style: Style, command: &str, end: &Line, width: usize) -> Line {
+/// Words with code between backticks, which get the color of code instead of the signs.
+fn with_code(words: &str, style: Style) -> Line {
+    let mut line = Line::default();
+    let mut rest = words;
+    while let Some((before, (code, after))) =
+        rest.split_once('`').and_then(|(before, rest)| Some((before, rest.split_once('`')?)))
+    {
+        line.push(before, style);
+        line.push(code, Style { ink: Ink::Type, ..style });
+        rest = after;
+    }
+    line.push(rest, style);
+    line
+}
+
+/// `5 passed   pytest -q                    0.3s`
+fn proof(word: &str, style: Style, command: &str, (end, beside): (&Line, &Line), width: usize) -> Line {
     let mut line = frame::label(word, if style == BAD { style.bold() } else { style });
-    let room = width.saturating_sub(line.width() + end.width() + GAP.len());
+    let taken = end.width() + if beside.is_empty() { 0 } else { beside.width() + GAP.len() };
+    let room = width.saturating_sub(line.width() + taken + GAP.len());
     line.push(&text::shorten(command, room), TEXT);
     if !end.is_empty() {
         line.push(GAP, TEXT);
         line.push_line(end);
+    }
+    if !beside.is_empty() {
+        push_right(&mut line, beside, width - 1);
+    }
+    line
+}
+
+/// How long a check took, and beside the first one the price of the turn.
+fn beside(ms: Option<u64>, price: Option<Cost>, width: usize) -> Line {
+    let mut line = Line::new(&ms.map(format::took).unwrap_or_default(), SOFT);
+    if let Some(cost) = price {
+        let (gap, words) = if width < 80 { ("  ·  ", "") } else { ("   ·   ", " this turn") };
+        let gap = if line.is_empty() { "" } else { gap };
+        line.push(&format!("{gap}{}{words}", format::dollars(cost.usd)), SOFT);
     }
     line
 }

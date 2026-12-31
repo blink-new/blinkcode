@@ -140,7 +140,10 @@ async fn hidden_folders_are_not_searched() {
     assert!(!bench.ok("Grep", json!({"pattern": "run"})).await.contains("secrets"));
     assert!(!bench.ok("Glob", json!({"pattern": "*.rs"})).await.contains("secrets"));
     assert!(
-        bench.err("Grep", json!({"pattern": "run", "path": "secrets"})).await.contains("may not be read")
+        bench
+            .err("Grep", json!({"pattern": "run", "path": "secrets"}))
+            .await
+            .contains("Read access denied for")
     );
 }
 

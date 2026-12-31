@@ -95,15 +95,15 @@ impl Question {
         let leaves = self.leaves();
         let choice = |(at, answer): (usize, &Answer)| {
             let label = match answer {
-                Answer::SignIn => "Sign in with Blink, and go on",
-                Answer::OpenAndWait => "Open the page, and go on by itself after that",
+                Answer::SignIn => "Sign in with Blink to continue",
+                Answer::OpenAndWait => "Open the page and resume automatically when you're done",
                 Answer::OwnKey => "Use my own API key: OpenAI, Anthropic, OpenRouter and others",
                 Answer::Local => "Run a model on this computer: Ollama or LM Studio",
                 Answer::TryAgain => "Try again",
                 Answer::Open => "Open the page",
-                Answer::Accept => "Go on, and let this workspace pay",
-                Answer::Leave if matches!(self, Self::Other(_)) => "Leave it as it was",
-                Answer::Leave => "Leave it",
+                Answer::Accept => "Continue and let this workspace pay",
+                Answer::Leave if matches!(self, Self::Other(_)) => "Keep current settings",
+                Answer::Leave => "Cancel",
             };
             Choice::new(label, if at == leaves { "esc" } else { "" })
         };
@@ -115,7 +115,7 @@ impl Question {
 
 /// `Waiting for the page, 9 min left`
 pub fn waiting(left_ms: u64) -> Line {
-    let mut line = Line::new("Waiting for what you do on the page", TEXT);
+    let mut line = Line::new("Waiting for you to finish in the browser", TEXT);
     line.push(&format!("  {} min left", left_ms.div_ceil(60_000)), SOFT);
     line
 }

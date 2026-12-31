@@ -15,13 +15,13 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    Error, Host, ServerStatus, Settings, SignIn, ToolSearch, Toolset, Vault,
+    Error, Host, SecretPlace, ServerStatus, Settings, SignIn, ToolSearch, Toolset,
     connection::{CallError, Context, Limits},
     content::Shelf,
     names::{full_name, server_parts},
     offer::{PromptDef, ToolDef},
     server::{Server, Shared},
-    tokens::{NoVault, TokenPlace},
+    tokens::TokenPlace,
     variables::Variables,
 };
 
@@ -60,9 +60,8 @@ pub struct Options {
     pub sampling: bool,
     /// How servers with an address are reached.
     pub net: Net,
-    /// The system's keychain, for tokens. Where it doesn't work, and without one, tokens go to
-    /// files only this person can read.
-    pub vault: Option<Arc<dyn Vault>>,
+    /// Where sign-ins and keys are. Without it they go to private files in the data folder.
+    pub secrets: Option<SecretPlace>,
     /// Where our client document is published. Sign-in servers that support it then need no
     /// registration.
     pub client_document: Option<String>,
@@ -86,7 +85,7 @@ impl Options {
             tool_search: ToolSearch::default(),
             sampling: true,
             net: Net::new(blinkcode_net::Settings::from_env()),
-            vault: None,
+            secrets: None,
             client_document: None,
         }
     }
@@ -124,14 +123,15 @@ impl Mcp {
     /// Reads nothing and starts nothing.
     pub fn new(settings: Arc<dyn Settings>, host: Arc<dyn Host>, options: Options) -> Self {
         let place = options.data_dir.join("mcp");
-        let vault = options.vault.unwrap_or_else(|| Arc::new(NoVault));
+        let secrets = options.secrets.unwrap_or_else(|| SecretPlace::new(None, &options.data_dir));
         let context = Context {
             client: options.client,
-            tokens: TokenPlace::new(vault, place.join("tokens"), Arc::clone(&host)),
+            tokens: TokenPlace::new(secrets, Arc::clone(&host)),
             host,
             variables: Arc::new(Variables {
                 environment: options.environment,
                 project: options.roots.first().cloned(),
+                keys: BTreeMap::new(),
             }),
             roots: Arc::new(RwLock::new(options.roots)),
             sampling: options.sampling,
@@ -268,7 +268,7 @@ impl Mcp {
         if found.fingerprint != fingerprint {
             return Err(Error::NotAllowed {
                 server: found.entry.name.clone(),
-                reason: "its entry changed while you were reading. Please look at it again".into(),
+                reason: "the server entry changed during review. Review it again in `/mcp`.".into(),
             });
         }
         let name = found.entry.name.clone();

@@ -6,7 +6,7 @@ expression: of_any_version(&screen.text())
 
 
 
-                    Blink Code   v0.1.2
+                    Blink Code   vvvvvv
 
                     ~/code
 
@@ -19,9 +19,9 @@ expression: of_any_version(&screen.text())
 
           @ files    / commands    ? help    alt+p model    esc esc go back
 
-          3 notes about your set-up · /doctor
+          3 setup notes · /doctor
 
 
 
 
-          ▸▸ Ask first on (shift+tab to change)                   0% context
+          ▸▸ Ask first on (shift+tab change)                      0% context

@@ -148,7 +148,8 @@ async fn a_hook_whose_script_was_changed_does_not_run() {
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     assert_eq!(stage.read("count.txt"), "ran\n", "{}", ended.stderr);
     assert!(
-        ended.stderr.contains("waits for your yes") && ended.stderr.contains("check.sh"),
+        ended.stderr.contains("is new or has changed and needs to be trusted")
+            && ended.stderr.contains("check.sh"),
         "{}",
         ended.stderr
     );

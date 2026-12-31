@@ -67,11 +67,16 @@ pub fn has_secret(text: &str) -> bool {
 
 /// The text with `[hidden]` in place of each key or password.
 pub fn hide_secrets(text: &str) -> String {
+    replace_secrets(text, |_| "[hidden]".into())
+}
+
+/// The text with something else in place of each key or password.
+pub fn replace_secrets(text: &str, mut other: impl FnMut(&str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for range in find(text) {
         out.push_str(&text[from..range.start]);
-        out.push_str("[hidden]");
+        out.push_str(&other(&text[range.clone()]));
         from = range.end;
     }
     out.push_str(&text[from..]);

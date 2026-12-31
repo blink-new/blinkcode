@@ -318,7 +318,10 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     talk.say(&said("count")).await;
     let asked = talk.until("question_asked").await;
     let words = asked["questions"][0]["question"].as_str().unwrap();
-    assert!(words.contains("Let 3 agents work") && words.contains("test/cheap, which costs $1"), "{words}");
+    assert!(
+        words.contains("Let 3 agents work") && words.contains("test/cheap at $1 per million input tokens"),
+        "{words}"
+    );
     assert_eq!(cheap(), 0, "nothing started before the yes");
     let answer = |asked: &Value, words: &str| {
         json!({"type": "answer", "request_id": asked["request_id"], "answers": [words]}).to_string()
@@ -334,13 +337,13 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     talk.say(&said("count more")).await;
     let asked = talk.until("question_asked").await;
     let words = asked["questions"][0]["question"].as_str().unwrap();
-    assert!(words.contains("Let 4 agents work") && words.contains("The agents so far cost $"), "{words}");
+    assert!(words.contains("Let 4 agents work") && words.contains("Agents have averaged $"), "{words}");
     assert_eq!(cheap(), 6);
     talk.say(&answer(&asked, "At most 2")).await;
     assert_eq!(talk.until("result").await["result"], "Some.");
     assert_eq!(cheap(), 8);
     assert!(
-        stage.asked().last().unwrap()["messages"].to_string().contains("The person wants at most 2 agents")
+        stage.asked().last().unwrap()["messages"].to_string().contains("This session is limited to 2 agents")
     );
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));
@@ -350,7 +353,7 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     stage.model.push(Reply::text("Two of three."));
     let ended = stage.run(&["-p", "count", "--settings", &settings]).await;
     assert_eq!((ended.stdout.as_str(), cheap()), ("Two of three.\n", 10), "{}", ended.stderr);
-    assert!(stage.asked().last().unwrap()["messages"].to_string().contains("nobody is here to give it"));
+    assert!(stage.asked().last().unwrap()["messages"].to_string().contains("this run can't ask for it"));
 }
 
 /// AGENT-039: an agent can say what it likes. What it changed, and what it could not, is told by us.
@@ -403,14 +406,20 @@ async fn agents_of_a_killed_program_can_be_gone_on_with() {
     let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
     let mut talk = Talk::with(&mut child);
     let id = talk.until("session_started").await["session_id"].as_str().unwrap().to_owned();
-    // They get their names in the order in which they happen to begin.
-    let mut names = BTreeMap::new();
-    for _ in 0..20 {
-        let begun = talk.until("agent_started").await;
-        names.insert(begun["name"].as_str().unwrap().to_owned(), begun["id"].as_str().unwrap().to_owned());
+    // They get their names in the order in which they happen to begin, and the first can be done before the last
+    // one starts.
+    let (mut names, mut done) = (BTreeMap::new(), Vec::new());
+    while names.len() < 20 || done.is_empty() {
+        let event = talk.either(&["agent_started", "agent_finished"]).await;
+        let id = event["id"].as_str().unwrap().to_owned();
+        if event["type"] == "agent_started" {
+            names.insert(event["name"].as_str().unwrap().to_owned(), id);
+        } else {
+            done.push(id);
+        }
     }
-    let done = talk.until("agent_finished").await["id"].clone();
-    assert_eq!(done, names["basket 0"].as_str());
+    assert_eq!(done, [names["basket 0"].clone()]);
+    let done = done.remove(0);
     // The main one, twenty agents, and basket 1 after it has read.
     stage.until_asked(1 + 20 + 1).await;
     child.kill().await.unwrap();
@@ -468,7 +477,7 @@ async fn agents_at_work_end_with_the_session_and_the_person_hears_it() {
     terminal.wait_for("They count.").unwrap();
     stage.until_asked(5).await;
     // While a turn runs, the same keys stop it.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();

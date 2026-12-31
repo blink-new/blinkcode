@@ -265,7 +265,7 @@ async fn a_session_of_claude_code_goes_on_with_one_key() {
         "pytest -q: expected 1 refund, got 2",
         "tokens, less than a cent",
         "to 127.0.0.1",
-        "only after your yes",
+        "only after your approval",
     ];
     one_key_goes_on(|stage| left_by_claude(stage, &[]), FROM_CLAUDE, &facts).await;
 }
@@ -449,7 +449,9 @@ async fn nothing_in_the_other_session_opens_a_permission() {
     let terminal = open(&stage, &["--permission-mode", "default"], &[]);
     card(&terminal, FROM_CLAUDE);
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Change refunds.py?").unwrap();
+    // On Windows the folder of the test has a short name, and the question has the real one before the file.
+    let asks = |screen: &str| screen.contains("Change ") && screen.contains("refunds.py?");
+    terminal.wait_until("the question about the file", asks).unwrap();
     assert_eq!(stage.read("refunds.py"), "pay()\n");
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();

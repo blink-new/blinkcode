@@ -10,6 +10,7 @@ use super::{
 use crate::{
     app::PullRequest,
     areas::{Area, Hit},
+    format,
     input::{Code, Key},
     screen::Screen,
     style::{ACCENT, ROSE, SOFT, Style, TEXT, WARN},
@@ -37,6 +38,10 @@ pub struct Start<'a> {
     pub held: Option<String>,
     /// What the program has to say about the start.
     pub notes: Vec<Line>,
+    /// So many notes about the set-up of the person wait in `/doctor`.
+    pub set_up: usize,
+    /// What other programs have for the person, and the command that shows it.
+    pub others_have: Option<(&'a str, &'static str)>,
 }
 
 /// Where the parts of the first screen stand.
@@ -106,20 +111,19 @@ impl Head {
         let width = self.beside.width;
         match self.size {
             Size::Name => {
-                let mut first =
-                    if start.is_before { start.folder(width, TEXT) } else { start.runs_on(width) };
                 let version = version();
+                let mut first = if start.is_before {
+                    what_it_is(width.saturating_sub(version.len() + 2))
+                } else {
+                    start.runs_on(width)
+                };
                 let gap = width.saturating_sub(first.line.width() + version.len());
                 first.line.push(&" ".repeat(gap), TEXT);
                 first.line.push(&version, SOFT);
-                let mut out = vec![(wordmark::HEIGHT + 1, first)];
-                if !start.is_before {
-                    out.push((wordmark::HEIGHT + 2, start.folder(width, TEXT)));
-                }
-                out
+                vec![(wordmark::HEIGHT + 1, first), (wordmark::HEIGHT + 2, start.folder(width, TEXT))]
             }
             Size::Letter => {
-                let runs_on = if start.is_before { Drawn::default() } else { start.runs_on(width) };
+                let runs_on = if start.is_before { what_it_is(width) } else { start.runs_on(width) };
                 vec![(1, start.name()), (3, start.folder(width, TEXT)), (5, runs_on)]
             }
             Size::Sign => vec![(0, start.name()), (1, start.folder(width, TEXT.bold()))],
@@ -144,6 +148,13 @@ impl Head {
             screen.put_line(place.mark, top + at, place.right, line);
         }
     }
+}
+
+/// For somebody who has never seen it.
+pub const WHAT_IT_IS: &str = "An AI agent that writes and runs code in this folder";
+
+fn what_it_is(width: usize) -> Drawn {
+    Drawn::new(Line::new(&text::shorten(WHAT_IT_IS, width), TEXT))
 }
 
 fn version() -> String {
@@ -276,8 +287,23 @@ impl Start<'_> {
             out.push(news);
         }
         out.extend(rows.into_iter().map(Drawn::new));
+        if let Some((what, place)) = self.others_have {
+            let what = text::shorten(what, width.saturating_sub(place.len() + 3));
+            let mut row = Drawn::new(Line::default());
+            row.push(&format!("{what} · {place}"), SOFT, Hit::Run(place));
+            out.push(row);
+        } else if self.set_up > 0 {
+            let mut row = Drawn::new(Line::default());
+            row.push(&notes_in_words(self.set_up), SOFT, Hit::Run("/doctor"));
+            out.push(row);
+        }
         out
     }
+}
+
+/// `2 setup notes · /doctor`
+pub fn notes_in_words(count: usize) -> String {
+    format!("{} · /doctor", format::plural(count, "setup note", "setup notes"))
 }
 
 /// How to begin. In a narrow window the last line is missed the least.

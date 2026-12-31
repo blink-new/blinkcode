@@ -60,6 +60,9 @@ pub struct RewindPlan {
     /// Files that go back, in the order to show them. May be cut short; `file_count` is not.
     pub files: Vec<FileRewind>,
     pub file_count: u64,
+    /// How many of them are ignored files, which stand last in `files`.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub ignored: u64,
     /// Files somebody else changed since. They stay as they are unless named in `overwrite`.
     pub conflicts: Vec<String>,
     /// Those of `conflicts` that changed while a command ran. Nothing shows that the command
@@ -68,6 +71,12 @@ pub struct RewindPlan {
     pub maybe_yours: Vec<String>,
     /// What can't come back, and why.
     pub uncovered: Vec<Uncovered>,
+    /// What else undo doesn't cover, in a sentence each. No file is known to be lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// There is no other prompt to go back to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +89,13 @@ pub struct FileRewind {
     /// Git could not have brought it back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_in_git: bool,
+    /// An ignore file names it, or it lies in a folder that programs fill by themselves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_ignored: bool,
+}
+
+fn is_none(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,8 +126,14 @@ pub struct ContextReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_at: Option<u64>,
     pub used: u64,
+    /// No provider has counted this conversation yet, so all numbers are our own estimate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_estimate: bool,
     /// The largest first.
     pub parts: Vec<ContextPart>,
+    /// MCP servers that are still starting. Nobody knows yet what they add.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starting: Vec<String>,
     /// What would make room, the most useful first. Empty when nothing stands out.
     pub advice: Vec<String>,
 }
@@ -276,8 +298,7 @@ pub struct Receipt {
     pub unproved: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
-    /// Why there is no review, when there would have been one: nobody else looked at the change,
-    /// or whoever did came to no end.
+    /// Why a review that was begun came to no end. Without one the receipt says nothing about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_reviewed: Option<String>,
     pub files: FileCount,
@@ -294,6 +315,8 @@ pub struct Check {
     /// Such as `12 passed`, read from its output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 /// What the fresh reviewer said.

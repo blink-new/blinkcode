@@ -31,10 +31,10 @@ pub async fn run(files: &Arc<ServerFiles>, name: &str, no_browser: bool) -> Resu
         && Place::detect(&environment) == Place::Here
         && sign_in.url().parse().is_ok_and(|address| open_browser(&address, &environment));
     let words = if opened {
-        "Your browser should open now."
+        "Your browser should open now"
     } else {
-        "If the browser is on another computer, its last page will not load. That is fine: copy the address \
-         of that page and paste it here."
+        "If the browser is on another computer, the final page won't load. Copy the URL from the address bar \
+         and paste it here."
     };
     let kept = if io::stdin().is_terminal() && io::stderr().is_terminal() {
         in_terminal(&sign_in, words).await?
@@ -44,13 +44,13 @@ pub async fn run(files: &Arc<ServerFiles>, name: &str, no_browser: bool) -> Resu
     };
     servers.mcp.shutdown().await;
     let Some(kept) = kept else {
-        out::error("Cancelled. Nothing was changed.");
+        out::error("Canceled. No changes made.");
         return Ok(Exit::Interrupted);
     };
-    out::line(&format!("Signed in to {name}."));
+    out::line(&format!("Signed in to {name}"));
     if let Kept::File(file) = kept {
         out::note(&format!(
-            "This computer has no keychain, so the sign-in is kept in {}, which only you can read.",
+            "This computer has no keychain, so the sign-in is saved in {}, which only you can read",
             file.display()
         ));
     }

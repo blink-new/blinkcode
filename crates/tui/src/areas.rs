@@ -20,6 +20,10 @@ pub enum Hit {
     Agents,
     /// Open this address.
     Address(String),
+    /// Down to the newest of the conversation.
+    Newest,
+    /// All of the call that is this item of the conversation.
+    Call(usize),
     /// Take back the last turn, after a look at what that would do.
     Undo,
     /// Run this command.

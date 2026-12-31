@@ -24,12 +24,12 @@ impl App {
         let Some(list) = &mut self.agent_list else { return };
         let stopping = list.stopping.take();
         match key.code {
-            // First the filter goes, then the list.
-            Code::Escape if !list.filter.is_empty() => {
-                list.filter.clear();
-                self.agents.step(list, &waiting, 0, self.now);
-            }
             Code::Escape => self.agent_list = None,
+            // No name begins like that. It is a command, so it goes where commands are written.
+            Code::Char('/') if list.filter.is_empty() && !(key.ctrl || key.alt) => {
+                self.agent_list = None;
+                self.known_key(key);
+            }
             Code::Left | Code::Up if self.places.has_columns => self.agents.step_aside(list, -1),
             Code::Right | Code::Down if self.places.has_columns => self.agents.step_aside(list, 1),
             Code::Char(number @ '1'..='9') if self.places.has_columns && !(key.ctrl || key.alt) => {
@@ -69,6 +69,12 @@ impl App {
         }
     }
 
+    /// The marked one is at work.
+    pub(super) fn can_stop_marked(&self) -> bool {
+        let marked = self.agent_list.as_ref().and_then(|list| list.marked.as_deref());
+        marked.and_then(|id| self.agents.find(id)).is_some_and(|agent| agent.ended.is_none())
+    }
+
     /// A paste looks for an agent as typing does. The prompt behind the list isn't there to be seen.
     pub(super) fn look_for_agents(&mut self, text: &str) {
         let waiting = self.questions.agents();
@@ -95,28 +101,32 @@ impl App {
         }
     }
 
-    /// Put another conversation on the screen. Each keeps its place and its draft.
+    /// Put another conversation on the screen. Each keeps its place and its prompt.
     pub(super) fn show_agent(&mut self, id: Option<String>) {
         if id == self.shown_agent {
             return;
         }
         self.selecting.clear();
+        self.transcript.close_peeked();
+        self.close_list();
         // The one on screen goes back to where it is kept.
-        let (transcript, draft) = (std::mem::take(&mut self.transcript), std::mem::take(&mut self.draft));
+        let (transcript, prompt) =
+            (std::mem::take(&mut self.transcript), self.change_prompt(Prompt::default()));
         match self.shown_agent.take().and_then(|id| self.agents.get(&id)) {
-            Some(agent) => (agent.transcript, agent.draft) = (transcript, draft),
-            None => self.parked = (transcript, draft),
+            Some(agent) => (agent.transcript, agent.prompt) = (transcript, prompt),
+            None => self.parked = (transcript, prompt),
         }
         let next = match id.as_deref().and_then(|id| self.agents.get(id)) {
             Some(agent) => {
                 self.shown_agent = id;
-                (std::mem::take(&mut agent.transcript), std::mem::take(&mut agent.draft))
+                (std::mem::take(&mut agent.transcript), std::mem::take(&mut agent.prompt))
             }
             None => std::mem::take(&mut self.parked),
         };
-        (self.transcript, self.draft) = next;
+        self.transcript = next.0;
+        self.change_prompt(next.1);
         self.transcript.set_view(self.look.view);
-        (self.menu, self.reading, self.is_command) = (None, None, false);
+        self.reading = None;
     }
 
     /// A few of them, with what each does. False when there are more, or no room for it.
@@ -150,16 +160,19 @@ impl App {
         let marked = marked.unwrap_or(0);
         let id = columns[marked].id.clone();
         let (rows, _) = side::arrange(height);
-        let transcript = if shown.as_ref() == Some(&id) {
-            &mut self.transcript
-        } else {
-            match self.agents.get(&id) {
-                Some(agent) => &mut agent.transcript,
-                None => return false,
-            }
+        let wanted = if rows > 0 { rows + side::BEGAN } else { 0 };
+        let can_stop = self.can_stop_marked();
+        let below = match self.agents.get(&id) {
+            Some(agent) if shown.as_ref() != Some(&id) => agent.transcript.tail(place.width, wanted),
+            _ => self.transcript.tail(place.width, wanted),
         };
-        let below = transcript.tail(place.width, if rows > 0 { rows + side::BEGAN } else { 0 });
-        side::Side { totals, columns, marked, began, below }.draw(screen, place, first, height);
+        side::Side { totals, columns, marked, began, below, can_stop }.draw(screen, place, first, height);
+        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+            // It covers the keys, and one of them may be what it speaks of.
+            let line = Line::new(&text::shorten(&text::prose(said).replace('\n', " "), place.width), SOFT);
+            screen.paint(place.mark, bottom - 1, place.right, TEXT);
+            screen.put_line(place.left, bottom - 1, place.right, &line);
+        }
         self.places.has_columns = true;
         true
     }
@@ -189,6 +202,7 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
         Group::NeedsYou => (words("Needs you"), WARN),
         Group::Done => (words("Done"), GOOD),
         Group::Failed => (words("Failed"), BAD),
+        Group::Stopped => (words("Stopped"), WARN),
         Group::Working => match (agent.silence(waiting, now), transcript.at_work()) {
             (Some(silence), _) => (silence, WARN),
             (None, Some(work)) => (words(work), ACCENT),
@@ -199,13 +213,18 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
     };
     let said = match &agent.ended {
         Some((_, _, said)) if !said.trim().is_empty() => Some(said.clone()),
-        _ => transcript.last_answer().map(|(said, _)| said),
+        // The end of a long thought is what it thinks now. Its task stands above its rows already.
+        _ => transcript.last_answer().map(|(said, _)| said).or_else(|| {
+            transcript
+                .last_thought()
+                .map(|thought| thought.rsplit("\n\n").next().unwrap_or(thought).to_owned())
+        }),
     };
     side::Column {
         id: agent.id.clone(),
         name: text::exact(&agent.name).replace('\n', " "),
         state,
-        took: format::elapsed(agent.took(now)),
+        took: format::elapsed(agent.time(waiting, now)),
         says: said.unwrap_or_else(|| agent.task.clone()),
         files: transcript.files_in_hand(2),
     }

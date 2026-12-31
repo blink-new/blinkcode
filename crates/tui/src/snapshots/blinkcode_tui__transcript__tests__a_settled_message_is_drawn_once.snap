@@ -2,8 +2,6 @@
 source: crates/tui/src/transcript.rs
 expression: text(&mut transcript)
 ---
-Thought     Then act                                    2.0s
-
 Done well.
 
 Read        a.rs                                     2 lines

@@ -95,7 +95,7 @@ async fn a_key_is_tied_to_its_own_address() {
     assert_eq!(sent("https://evil.example/v1/chat"), None);
     assert_eq!(sent("http://api.openai.example/v1/chat"), None);
     let blink = keys.get("openai", &ProviderKeySource::Variable("WRONG".into()), &home()).await.unwrap_err();
-    assert_eq!(blink.to_string(), "That is a Blink key. It is never sent to api.openai.example.");
+    assert_eq!(blink.to_string(), "That's a Blink key. Blink Code never sends it to api.openai.example.");
 }
 
 #[tokio::test]
@@ -119,7 +119,7 @@ async fn a_keychain_that_never_answers_holds_nobody_up() {
     let key = keys.get("openai", &ProviderKeySource::Keychain, &home()).await.unwrap();
     assert!(start.elapsed() < Duration::from_secs(10));
     assert_eq!(key.source, "OPENAI_API_KEY");
-    assert!(key.note.unwrap().contains("did not answer"));
+    assert!(key.note.unwrap().contains("no response"));
     let error = keys.get("other", &ProviderKeySource::Keychain, &home()).await.unwrap_err();
     assert!(matches!(error, ProviderKeyError::Keychain(_)), "{error}");
 }
@@ -203,8 +203,8 @@ async fn a_command_that_fails_says_so_without_its_output() {
     let (_folder, keys) = keys(&[], Memory::default());
     for (run, reason) in [
         ("echo secret-output && exit 3", "it ended with code 3"),
-        ("exit 0", "it printed nothing"),
-        ("echo two words", "it printed more than a key"),
+        ("exit 0", "no output"),
+        ("echo two words", "the output includes more than a key"),
     ] {
         let error = keys.get("openai", &command(run), &home()).await.unwrap_err().to_string();
         assert!(error.contains(reason) && !error.contains("secret-output"), "{error}");
@@ -221,11 +221,26 @@ fn sources_read_well_in_settings() {
     assert_eq!(usual_variable("moonshotai"), "MOONSHOT_API_KEY");
 }
 
-/// The real store, on the CI machines that have one. Never on a person's own computer.
+/// Runs this test in a program of its own, which may go to the system's keychain. True in there.
+fn may_reach_the_system(test: &str, more: &[(&str, &str)]) -> bool {
+    const KEYCHAIN: &str = "BLINKCODE_TEST_KEYCHAIN";
+    if std::env::var_os(KEYCHAIN).is_some() {
+        return true;
+    }
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    again.args(["--exact", test]).env(KEYCHAIN, "system").envs(more.iter().copied());
+    let ended = again.output().unwrap();
+    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stdout));
+    false
+}
+
+/// The real store, on the machines of CI that have one and are thrown away. Never on a person's own computer.
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn the_real_keychain_keeps_a_key() {
-    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none()
+        || !may_reach_the_system("the_real_keychain_keeps_a_key", &[])
+    {
         return;
     }
     let account = format!("test-{}", std::process::id());
@@ -243,10 +258,15 @@ fn the_real_keychain_keeps_a_key() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn without_a_secret_service_there_is_an_answer() {
+    let nobody = [("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")];
+    if !may_reach_the_system("without_a_secret_service_there_is_an_answer", &nobody) {
+        return;
+    }
     let folder = tempfile::tempdir().unwrap();
     let keys = ProviderKeys::new(Environment::default(), folder.path().join("keys.json"));
     let start = Instant::now();
     assert!(keys.get("blinkcode-test-nobody", &AUTO, &home()).await.is_err());
     assert!(start.elapsed() < Duration::from_secs(10));
-    let _ = SystemKeychain;
+    // It blocks, which no thread of the runtime may.
+    assert!(!std::thread::spawn(|| SystemKeychain.is_there()).join().unwrap());
 }

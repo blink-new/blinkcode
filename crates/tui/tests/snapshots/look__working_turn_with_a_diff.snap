@@ -8,7 +8,6 @@ expression: "screen(\"working-turn\", 110, 44)"
 
       ›   The client ignores Retry-After when the server sends a date. Fix it and prove it with a test.
 
-          Thought     Find where it is parsed first                                                   2.4s
           Search      RETRY_AFTER                                                                3 matches
           Read        src/http/retry.rs                                                          214 lines
 
@@ -38,7 +37,8 @@ expression: "screen(\"working-turn\", 110, 44)"
                       running 4 tests
 
 
-     ▂▄▆  Working    18s    esc to stop
+
+     ▂▄▆  Working    18s    esc stop
 
 
       ›    Say more while it works                                       @ files    / commands    ? help

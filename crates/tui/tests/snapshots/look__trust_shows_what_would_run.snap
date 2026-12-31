@@ -9,11 +9,11 @@ expression: of_any_version(&shown)
 
 
 
-      ?   This project brings 2 things that would run
-          They are off. Everything else works meanwhile
+      ?   This project has 2 hooks or servers that run on their own
+          They're off until you trust them. Everything else still works.
 
           Hook        ./scripts/format.sh                    after each edit
-                      scripts/format.sh           changed since your yes  +1
+                      scripts/format.sh     changed since you trusted it  +1
            1     #!/bin/sh
            2     set -e
            3     npx prettier --write "$1"
@@ -28,6 +28,6 @@ expression: of_any_version(&shown)
       2   Trust both from now on
       3   Decide one by one
 
-          ↑↓ move    enter choose    esc leave off
+          ↑↓ move    enter choose    esc leave
 
-          ▸▸ Ask first on (shift+tab to change)                   0% context
+          ▸▸ Ask first on (shift+tab change)                      0% context

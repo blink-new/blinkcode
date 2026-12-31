@@ -18,6 +18,10 @@ use crate::{
 const ROOM_FOR_ALL: usize = 44;
 /// Room for both, without the word that says what the tokens are.
 const BRIEF: usize = 33;
+/// `12%`, the least that says how full the window is.
+const LEAST_METER: usize = 4;
+/// Less of a name than this says nothing.
+const LEAST_MODEL: usize = 8;
 /// Below this width everything stands closer together, so that the model has a place.
 const TIGHT: usize = 60;
 
@@ -69,7 +73,23 @@ impl Foot<'_> {
         let next_mode = Key { shift: true, ..Key::new(Code::Tab) };
         let is_tight = width < TIGHT;
         let wide = if is_tight { 2 } else { GAP.len() + 1 };
-        let model = text::exact(if is_tight { without_maker(&self.model) } else { &self.model });
+        // An amount that is cut off is a wrong amount, so all others make room for it.
+        let meter = self.meter(width, if width < ROOM_FOR_ALL { 0 } else { BRIEF });
+        let mut room = width.saturating_sub(meter.width() + GAP.len());
+        let mode = self.mode.map(|mode| format!("▸▸ {} on", mode_name(mode)));
+        // Every name begins with what it is, so one that is too long loses its end, and takes no room from the rest:
+        // how many are at work, and how full the window is.
+        let beside_mode = room.saturating_sub(mode.as_ref().map_or(0, |mode| text::width(mode) + wide));
+        let model = text::exact(&self.model);
+        let is_whole = text::width(&model) <= beside_mode && width >= ROOM_FOR_ALL;
+        let agents = self.agents().map_or(0, |(agents, _)| text::width(&agents) + wide);
+        let least = if width < ROOM_FOR_ALL { LEAST_METER } else { 0 };
+        // Where there is no room for the agents as well, how full the window is still keeps its place.
+        let rooms = [agents + least, least].map(|taken| beside_mode.saturating_sub(taken));
+        let model = match rooms.into_iter().find(|room| *room >= LEAST_MODEL) {
+            Some(room) if !is_whole => text::shorten(&model, room).into_owned().into(),
+            _ => model,
+        };
         let address = self.pull_request.map(|pull| Hit::Address(pull.url.clone()));
         let words = |words: &str, style: Style| Some((words.to_owned(), style));
         // As they stand from left to right, each with how much it matters.
@@ -78,36 +98,29 @@ impl Foot<'_> {
             (
                 2,
                 2,
-                self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_name(effort), SOFT)),
+                self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_beside(effort), SOFT)),
                 list("/effort "),
             ),
-            (
-                0,
-                wide,
-                self.mode.map(|mode| (format!("▸▸ {} on", mode_name(mode)), mode_style(mode))),
-                list("/mode "),
-            ),
+            (0, wide, mode.zip(self.mode.map(mode_style)), list("/mode ")),
             (
                 3,
                 1,
                 self.mode
                     .filter(|_| self.is_start && self.can_change)
-                    .and_then(|_| words("(shift+tab to change)", SOFT)),
+                    .and_then(|_| words("(shift+tab change)", SOFT)),
                 Some(Hit::Key(next_mode)),
             ),
             (4, wide, words("No sandbox", SOFT).filter(|_| self.has_no_walls), None),
             (5, wide, self.agents(), Some(Hit::Agents)),
+            (7, 1, words("(ctrl+t)", SOFT).filter(|_| self.agents > 0), Some(Hit::Agents)),
             (6, wide, self.pull_request.map(in_short), address),
         ];
-        // An amount that is cut off is a wrong amount, so all others make room for it.
-        let meter = self.meter(width, if width < ROOM_FOR_ALL { 0 } else { BRIEF });
-        let mut room = width.saturating_sub(meter.width() + GAP.len());
-        let mut fits = [false; 7];
+        let mut fits = [false; 8];
         for matters in 0..parts.len() {
             for (at, (_, gap, part, _)) in parts.iter().enumerate().filter(|(_, part)| part.0 == matters) {
                 let needs = part.as_ref().map_or(usize::MAX, |(words, _)| text::width(words) + gap);
-                // How long it thinks says nothing without who does, and how to change the mode nothing without it.
-                if needs <= room && (at != 1 || fits[0]) && (at != 3 || fits[2]) {
+                // How long it thinks says nothing without who does, and a key nothing without what it is for.
+                if needs <= room && (at != 1 || fits[0]) && (at != 3 || fits[2]) && (at != 6 || fits[5]) {
                     (fits[at], room) = (true, room - needs);
                 }
             }
@@ -126,11 +139,6 @@ impl Foot<'_> {
     fn agents(&self) -> Option<(String, Style)> {
         (self.agents > 0).then(|| (format::plural(self.agents, "agent", "agents"), TEXT))
     }
-}
-
-/// `V4.1 Flash`: its maker is what one knows best. A name of two words stays whole.
-fn without_maker(name: &str) -> &str {
-    name.split_once(' ').filter(|(_, rest)| rest.contains(' ')).map_or(name, |(_, rest)| rest)
 }
 
 /// What matters most comes first: a check that failed doesn't get better by waiting.
@@ -161,14 +169,20 @@ pub fn mode_name(mode: PermissionMode) -> &'static str {
     }
 }
 
+/// Beside the name of a model, where `off` alone would say something else.
+pub fn effort_beside(effort: Effort) -> &'static str {
+    if effort == Effort::Off { "thinking off" } else { effort_name(effort) }
+}
+
+/// As it is typed after `/effort`.
 pub fn effort_name(effort: Effort) -> &'static str {
     match effort {
-        Effort::Off => "no thinking",
+        Effort::Off => "off",
         Effort::Minimal => "minimal",
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",
-        Effort::Xhigh => "extra high",
+        Effort::Xhigh => "xhigh",
         Effort::Max => "max",
     }
 }

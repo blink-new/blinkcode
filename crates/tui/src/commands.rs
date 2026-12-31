@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, shortcuts, theme, transcript::View};
+use crate::{changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +13,9 @@ pub struct CustomCommand {
     pub argument: String,
     pub description: String,
 }
+
+/// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
+pub const REVIEW: &str = "review";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Builtin {
@@ -35,59 +38,183 @@ const fn builtin(
 
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
-    builtin("undo", &["rewind", "checkpoint"], "", "Take back the last turn, files and conversation"),
+    builtin("undo", &["rewind", "checkpoint"], "", "Undo the last turn, including file changes"),
+    builtin("diff", &["changes"], "since", "Show changes since the last commit, branch or turn"),
+    builtin("redo", &[], "", "Redo the last undo"),
     builtin(
-        "diff",
-        &["changes", "review"],
-        "since",
-        "What changed: since the last commit, on the branch, in a turn",
+        "agents",
+        &["tasks", "subagents", "list-agents", "bashes", "ps"],
+        "",
+        "List available agents    ctrl+t running agents",
     ),
-    builtin("redo", &[], "", "Return to where you were before the last undo"),
-    builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
-    builtin("steps", &["todos", "todo"], "", "The steps of the work above the prompt, or away"),
-    builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
-    builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
-    builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
-    builtin("context", &[], "", "What fills the window of the model, and what your own set-up adds"),
-    builtin("changelog", &["release-notes", "news"], "", "What is new in this version and those before"),
-    builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
-    builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
-    builtin("model", &["models"], "name", "Go on with another model"),
+    builtin("steps", &["todos", "todo"], "", "Show or hide steps"),
+    builtin("view", &["focus", "verbose"], "how much", "Choose how much detail to show"),
     builtin(
-        "effort",
-        &["thinking"],
-        "level",
-        "How long the model thinks: off, minimal, low, medium, high, xhigh, max",
+        "status",
+        &["doctor", "checkup", "debug-config", "warnings", "pwd", "cwd"],
+        "",
+        "Show session settings and where they come from",
     ),
+    builtin(
+        "usage",
+        &["cost", "stats", "credits", "usage-credits", "rate-limit-options", "upgrade"],
+        "",
+        "Show token usage and costs",
+    ),
+    builtin("context", &[], "", "See what uses context and how much your setup adds"),
+    builtin("changelog", &["release-notes", "news"], "", "Read release notes"),
+    builtin("login", &["signin"], "", "Sign in again or switch Blink accounts"),
+    builtin("logout", &["signout"], "", "Sign out of Blink on this computer"),
+    builtin("model", &["models"], "name", "Switch models"),
+    builtin("effort", &["thinking"], "level", "Change thinking effort"),
     builtin(
         "mode",
-        &["permissions"],
+        &["permissions", "allowed-tools", "approvals"],
         "mode",
-        "What it may do without asking: default, accept-edits, plan, auto",
+        "Choose when Blink Code asks for approval",
     ),
-    builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
-    builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
-    builtin(
-        "mcp",
-        &["servers"],
-        "server",
-        "The servers that bring more tools: their state, on and off, sign in",
-    ),
-    builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
-    builtin(
-        "statusline",
-        &["status-line"],
-        "part, or words",
-        "Build the line under the prompt, or have one written",
-    ),
-    builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
-    builtin("plan", &[], "", "The plan of the agent, as you approved it"),
-    builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
+    builtin("hooks", &[], "", "Show when hooks run and what they tell the model"),
+    builtin("skills", &["skill-doctor"], "", "List skills and commands"),
+    builtin("trust", &[], "", "Review project settings that need your trust"),
+    builtin("mcp", &["servers"], "", "Manage MCP servers and import them from elsewhere"),
+    builtin("config", &["settings"], "key=value", "Change settings or find the settings file"),
+    builtin("theme", &["themes", "colors", "color"], "name", "Change the color theme"),
+    builtin("statusline", &["status-line"], "part, or words", "Customize the status line under the prompt"),
+    builtin("keys", &["keybindings", "shortcuts", "keymap"], "action", "Change a keyboard shortcut"),
+    builtin("plan", &[], "", "Show the last plan"),
+    builtin("goal", &[], "for 2h max $3 what", "Work toward a goal and verify it with a command"),
+    builtin("loop", &["proactive"], "5m what", "Repeat a prompt at an interval or stop a loop"),
+    builtin("schedule", &[], "17:30 what", "Schedule a prompt once or daily, or list them"),
+    builtin("compact", &[], "what to keep", "Summarize the conversation to free up context"),
     builtin("copy", &[], "", "Copy the last answer"),
-    builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
-    builtin("new", &["clear"], "", "Begin a new session. This one is kept"),
-    builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
+    builtin("search", &["find"], "words", "Search and copy from the conversation"),
+    builtin("resume", &["sessions", "continue"], "words", "Resume a session"),
+    builtin("fork", &["branch"], "", "Continue in a copy of this session"),
+    builtin("rename", &["name"], "name", "Rename this session"),
+    builtin("new", &["clear", "reset"], "", "Start a new session and keep this one"),
+    builtin("exit", &["quit"], "", "Exit and keep this session for later"),
 ];
+
+/// Names that people know from Claude Code and Codex and that are no command here, with what to use. One of
+/// ours, or of the person's own, that has such a name goes before it. Without words there is nothing like it.
+pub const ELSEWHERE: &[(&[&str], &str)] = &[
+    (&["experimental", "update-config"], "Use /config to change settings"),
+    (&["sandbox", "setup-default-sandbox"], "On unless sandbox.enabled is false"),
+    (&["vim"], "Vim shortcuts aren't available    ctrl+g open editor"),
+    (&["add-dir"], "Start with blinkcode --add-dir ../other"),
+    (&["cd"], "Start with blinkcode -C ../other to work in another folder"),
+    (&["memory", "memories"], "Say \"remember that ...\", or write it to AGENTS.md"),
+    (&["init"], "Ask the agent to write an AGENTS.md for this project"),
+    (&["plugin", "plugins"], "Run blinkcode plugin in your shell to manage plugins"),
+    (&["reload-plugins", "reload-skills"], "Use /new to load them again in a new session"),
+    (&["export"], "Use /copy for the last answer or ctrl+o for the rest"),
+    (&["archive", "delete"], "Run blinkcode purge in your shell to delete sessions"),
+    (&["feedback", "bug", "share"], "Run blinkcode report in your shell to preview one"),
+    (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode -c"),
+    (&["import"], "Run blinkcode import in your shell to copy settings"),
+    (&["btw", "side"], "enter add to the current task    tab queue a follow-up"),
+    (&["background", "bg"], "ctrl+b run in background"),
+    (&["stop", "clean"], "esc stop    alt+x twice stop all agents"),
+    (&["ultraplan"], "shift+tab switch to Plan mode"),
+    (&["code-review", "ultrareview"], "Use /review"),
+    (&["fast"], "/effort low answers sooner, /model has quicker models"),
+    (&["autocompact"], "Long conversations are summarized automatically"),
+    (&["output-style"], "Set outputStyle in your settings"),
+    (&["mention"], "Type @ followed by a file or folder name"),
+    (&["terminal-setup"], "shift+enter or ctrl+j begins a new line"),
+    (&["tui", "raw", "scroll-speed"], "Start with blinkcode --inline to use scrollback"),
+    (&["setup-bedrock", "setup-vertex"], "Run blinkcode login in your shell to use a key"),
+    // Skills of theirs. Words do the same.
+    (
+        &[
+            "artifact-capabilities",
+            "artifact-diagramming",
+            "auto-mode-setup",
+            "autofix-pr",
+            "batch",
+            "big-bets",
+            "claude-api",
+            "claude-approvals",
+            "claude-in-chrome",
+            "dataviz",
+            "debug",
+            "deep-research",
+            "design",
+            "design-sync",
+            "eval-builder",
+            "fewer-permission-prompts",
+            "insights",
+            "motion",
+            "plugin-authoring",
+            "pr-comments",
+            "recap",
+            "run",
+            "run-skill-generator",
+            "security-review",
+            "ship",
+            "simplify",
+            "slides",
+            "steward",
+            "subtask",
+            "team-onboarding",
+            "verify",
+            "whiteboard",
+            "workflow-authoring",
+        ],
+        "Describe the task in your own words",
+    ),
+    (
+        &[
+            "access",
+            "advisor",
+            "android",
+            "app",
+            "approve",
+            "apps",
+            "artifacts",
+            "buddy",
+            "chrome",
+            "daemon",
+            "daybreak",
+            "design-login",
+            "desktop",
+            "heapdump",
+            "ide",
+            "install-github-app",
+            "install-slack-app",
+            "ios",
+            "mobile",
+            "notifications",
+            "passes",
+            "pet",
+            "pets",
+            "powerup",
+            "presets",
+            "privacy-settings",
+            "project",
+            "radio",
+            "rc",
+            "remote-control",
+            "remote-env",
+            "stickers",
+            "tags",
+            "teleport",
+            "title",
+            "tp",
+            "voice",
+            "web-setup",
+            "workflows",
+            "worktree",
+        ],
+        "Blink Code doesn't support this command",
+    ),
+];
+
+/// What to use in place of a command that is none here. `None` when nobody would expect one of this name.
+pub fn elsewhere(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    ELSEWHERE.iter().find(|(names, _)| names.contains(&&*name) && find(&name).is_none()).map(|(_, why)| *why)
+}
 
 /// A choice that may follow a command.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -115,8 +242,12 @@ pub struct Model {
     pub efforts: Vec<Effort>,
     /// In a few words, such as what it can look at.
     pub about: String,
-    /// The computer that gets what is sent to it.
+    /// Who else gets what is sent to it. Empty for Blink.
     pub host: String,
+    /// In a word or two. Only the recommended ones have it.
+    pub good_for: String,
+    /// It was used in one of the last sessions.
+    pub is_known: bool,
     /// Why it can't be used right now.
     pub unavailable: Option<String>,
 }
@@ -132,18 +263,18 @@ pub struct Price {
 
 /// The ready parts of the line under the prompt.
 pub const LINE_PARTS: &[(&str, &str)] = &[
-    ("folder", "The folder, short"),
+    ("folder", "Short folder path"),
     ("branch", "The Git branch"),
     ("model", "The model"),
-    ("effort", "How long it thinks"),
-    ("mode", "What it may do without asking"),
-    ("context", "How full the conversation is"),
-    ("left", "How much of it is left"),
-    ("cost", "What this session has cost"),
+    ("effort", "Thinking effort"),
+    ("mode", "Choose when Blink Code asks for approval"),
+    ("context", "Context used"),
+    ("left", "Context remaining"),
+    ("cost", "Session cost"),
     ("tokens", "Tokens read and written"),
-    ("time", "How long it has worked"),
-    ("turns", "How many turns there were"),
-    ("session", "The id that `--resume` takes"),
+    ("time", "Elapsed time"),
+    ("turns", "Turn count"),
+    ("session", "Session ID for `--resume`"),
 ];
 
 /// What may follow, where that is known here. Models come from outside.
@@ -151,15 +282,15 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     match find(name).map(|builtin| builtin.name) {
         Some("theme") => theme::THEMES,
         Some("view") => &[
-            ("normal", "Each call is a row, with changes and failures open"),
-            ("verbose", "The whole output of every call, and what the model thought"),
-            ("focus", "Only prompts and what came of them"),
+            ("normal", "Show one row per call and expand changes and failures"),
+            ("verbose", "Show full tool output and model reasoning"),
+            ("focus", "Show only prompts and answers"),
         ],
         Some("statusline") => LINE_PARTS,
         Some("diff") => &[
-            ("commit", "Since the last commit, with new files"),
-            ("branch", "Since the branch began, with what isn't committed"),
-            ("turn", "In the last turn that changed files. A number names another one"),
+            ("commit", "Since the last commit, including new files"),
+            ("branch", "On this branch, including uncommitted changes"),
+            ("turn", "Show the last edit or specify a turn number"),
         ],
         Some("effort") => &[
             ("off", "Answers at once"),
@@ -171,20 +302,75 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("max", "As long as it takes"),
         ],
         Some("mode") => &[
-            ("default", "Asks before it writes, runs or reaches the network"),
-            ("accept-edits", "Edits inside the project go through, the rest asks"),
-            ("plan", "Reads and thinks, and ends with a plan"),
-            ("auto", "Works in the sandbox by itself, asks to leave it"),
-            ("dont-ask", "Runs what your rules allow, and refuses the rest"),
+            ("default", "Asks before edits, commands run sandboxed"),
+            ("accept-edits", "Edits the project, commands run sandboxed"),
+            ("plan", "Proposes a plan without making changes"),
+            ("auto", "Works in the sandbox, asks to leave it"),
+            ("dont-ask", "Commands run sandboxed, edits need a rule"),
+            // Shown only to who started with it. For anybody else the engine refuses it.
+            ("bypass", "Doesn't ask, even to leave the sandbox"),
         ],
         _ => &[],
     }
+}
+
+/// The same about a mode where commands have no sandbox around them: then most of them ask as well.
+pub fn without_sandbox(mode: &str) -> Option<&'static str> {
+    Some(match mode {
+        "default" => "Asks before edits and commands",
+        "accept-edits" | "auto" => "Edits project files and asks before commands",
+        "plan" => "Proposes a plan without making changes",
+        "dont-ask" => "Only what your rules allow",
+        "bypass" => "Runs without approval or a sandbox",
+        _ => return None,
+    })
+}
+
+/// It only opens a page, so nobody looks for it among the earlier prompts.
+pub fn only_shows(text: &str) -> bool {
+    match read(text) {
+        Asked::Help
+        | Asked::Skills
+        | Asked::Status
+        | Asked::Changelog
+        | Asked::Usage
+        | Asked::Hooks
+        | Asked::Changes(_)
+        | Asked::Server(_)
+        | Asked::Plan
+        | Asked::Agents
+        | Asked::Kinds
+        | Asked::Goal
+        | Asked::Planned { .. }
+        | Asked::Engine(Command::Context) => true,
+        Asked::Config(words) | Asked::Search(words) => words.is_empty(),
+        _ => false,
+    }
+}
+
+/// What a person can want of the session as a whole. The program around the screen does it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionWish {
+    /// Go on with another one: its id, the beginning of its id, its name, or its file.
+    Open(String),
+    /// Go on in a copy.
+    Fork,
+    Rename(String),
+}
+
+/// What came of a [`SessionWish`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionReply {
+    /// Leave this session for that one.
+    Go(String),
+    Said(String),
 }
 
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
     Help,
+    Skills,
     Status,
     Changelog,
     Usage,
@@ -192,6 +378,8 @@ pub enum Asked {
     Logout,
     Trust,
     Hooks,
+    /// The page of settings, or change this one: `key=value`.
+    Config(String),
     Theme(String),
     Changes(Since),
     /// Look at this server.
@@ -200,18 +388,32 @@ pub enum Asked {
     Line(String),
     /// The next key is for this action.
     Keys(&'static str),
-    /// Leave this session for that one, or for a new one.
-    Switch(Option<String>),
+    /// Leave this session for a new one.
+    New,
+    /// Something about this session that is done outside of it.
+    Session(SessionWish),
     Copy,
+    /// Look for these words in the conversation.
+    Search(String),
     Exit,
     Redo,
     Plan,
     Agents,
+    /// The kinds of agents that can be started.
+    Kinds,
     Steps,
     View(View),
+    /// How far the goal is.
+    Goal,
+    /// What will come by itself.
+    Planned {
+        only_loops: bool,
+    },
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
+    /// Known from other agents and no command here, unless the person has made one. Says what to use.
+    Elsewhere(&'static str),
     /// Not a command of ours.
     Unknown,
 }
@@ -230,9 +432,12 @@ pub fn read(line: &str) -> Asked {
     let line = line.trim().trim_start_matches('/');
     let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim();
-    let Some(builtin) = find(name) else { return Asked::Unknown };
+    let Some(builtin) = find(name) else {
+        return elsewhere(name).map_or(Asked::Unknown, Asked::Elsewhere);
+    };
     match builtin.name {
         "help" => Asked::Help,
+        "skills" => Asked::Skills,
         "usage" => Asked::Usage,
         "login" => Asked::Login,
         "logout" => Asked::Logout,
@@ -240,10 +445,12 @@ pub fn read(line: &str) -> Asked {
         "status" => Asked::Status,
         "changelog" => Asked::Changelog,
         "copy" => Asked::Copy,
+        "search" => Asked::Search(rest.to_owned()),
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
         "statusline" => Asked::Line(rest.to_owned()),
-        "agents" => Asked::Agents,
+        "agents" if !matches!(name, "agents" | "subagents") => Asked::Agents,
+        "agents" => Asked::Kinds,
         "steps" => Asked::Steps,
         // Its other names are the views themselves.
         "view" => {
@@ -251,6 +458,7 @@ pub fn read(line: &str) -> Asked {
         }
         "trust" => Asked::Trust,
         "hooks" => Asked::Hooks,
+        "config" => Asked::Config(rest.to_owned()),
         "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
@@ -267,26 +475,44 @@ pub fn read(line: &str) -> Asked {
             let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();
             Asked::Wrong(format!("Which theme? {}", names.join(", ")))
         }
-        "new" => Asked::Switch(None),
+        "new" => Asked::New,
+        "fork" => Asked::Session(SessionWish::Fork),
+        "rename" if rest.is_empty() => Asked::Wrong("Which name? /rename the refund bug".into()),
+        "rename" => Asked::Session(SessionWish::Rename(rest.to_owned())),
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
-        "resume" => Asked::Switch(Some(rest.to_owned())),
+        "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
+        "goal" if rest.is_empty() => Asked::Goal,
+        "goal" => Asked::Engine(Command::Goal { words: rest.to_owned() }),
+        "loop" | "schedule" if rest.is_empty() => Asked::Planned { only_loops: builtin.name == "loop" },
+        "loop" => Asked::Engine(Command::Loop { words: rest.to_owned() }),
+        "schedule" => Asked::Engine(Command::Schedule { words: rest.to_owned() }),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })
         }
-        "model" if rest.is_empty() => {
-            Asked::Wrong("Which model? /model deepseek/deepseek-v4.1-flash-1214".into())
-        }
+        "model" if rest.is_empty() => Asked::Wrong("Which model? /model and a space lists them".into()),
         "model" => Asked::Engine(Command::SetModel { model: rest.to_owned() }),
         "effort" => read_word::<Effort>(rest)
             .map_or_else(|| wrong(builtin), |effort| Asked::Engine(Command::SetEffort { effort })),
-        "mode" => match read_word::<PermissionMode>(rest) {
-            // The mode that never asks isn't one word away.
-            Some(PermissionMode::Bypass) | None => wrong(builtin),
-            Some(mode) => Asked::Engine(Command::SetPermissionMode { mode }),
-        },
+        "mode" => mode_called(rest).map_or_else(
+            || Asked::Wrong(format!("Which mode? {}", mode_names().collect::<Vec<_>>().join(", "))),
+            |mode| Asked::Engine(Command::SetPermissionMode { mode }),
+        ),
         _ => Asked::Unknown,
     }
+}
+
+/// By the name on the screen, or by the word of the settings.
+fn mode_called(name: &str) -> Option<PermissionMode> {
+    let all = choices("mode").iter().filter_map(|(word, _)| read_word::<PermissionMode>(word));
+    let is_it = |mode: &PermissionMode| mode_name(*mode).eq_ignore_ascii_case(name);
+    all.into_iter().find(is_it).or_else(|| read_word(name))
+}
+
+/// Without the one that isn't there for everybody.
+fn mode_names() -> impl Iterator<Item = &'static str> {
+    let words = choices("mode").iter().filter_map(|(word, _)| read_word(word));
+    words.filter(|mode| *mode != PermissionMode::Bypass).map(mode_name)
 }
 
 fn wrong(builtin: &Builtin) -> Asked {
@@ -313,9 +539,24 @@ mod tests {
             read("/mode accept-edits"),
             Asked::Engine(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits })
         );
-        assert!(matches!(read("/mode bypass"), Asked::Wrong(_)), "TUI-275");
+        // By the name that stands on the screen too, and that is what is said when nobody knows it.
+        assert_eq!(read("/mode Ask first"), read("/mode default"));
+        assert_eq!(read("/mode full access"), read("/mode bypass"));
+        let names = "Which mode? Ask first, Accept edits, Plan mode, Auto mode, Allowed only";
+        assert_eq!(read("/mode yolo"), Asked::Wrong(names.into()));
         assert!(matches!(read("/effort"), Asked::Wrong(_)));
         assert_eq!(read("/etc/hosts is wrong"), Asked::Unknown, "TUI-240");
+    }
+
+    /// The words go to the engine as they are typed, so they mean the same as with `-p`.
+    #[test]
+    fn goals_loops_and_plans_are_read_by_the_engine() {
+        let goal = |words: &str| Asked::Engine(Command::Goal { words: words.into() });
+        assert_eq!(read("/goal for 2h max $3 all  tests pass"), goal("for 2h max $3 all  tests pass"));
+        assert_eq!((read("/goal"), read("/goal stop")), (Asked::Goal, goal("stop")));
+        assert_eq!(read("/loop 5m look"), Asked::Engine(Command::Loop { words: "5m look".into() }));
+        assert_eq!(read("/schedule"), Asked::Planned { only_loops: false });
+        assert_eq!(read("/loop"), Asked::Planned { only_loops: true });
     }
 
     #[test]
@@ -325,7 +566,44 @@ mod tests {
                 assert!(matches!(read(&format!("/{name} {value}")), Asked::Engine(_)), "/{name} {value}");
             }
         }
-        assert!(!choices("mode").iter().any(|(value, _)| *value == "bypass"), "TUI-275");
+    }
+
+    /// Every command in the public documentation of Claude Code and of Codex, on 31 December 2026:
+    /// code.claude.com/docs/en/commands and learn.chatgpt.com/docs/developer-commands.
+    const DOCUMENTED: &str = "access add-dir advisor agents artifact-capabilities artifact-diagramming artifacts \
+        auto-mode-setup autocompact autofix-pr background bg batch big-bets branch btw buddy bug share cd changelog \
+        release-notes chrome claude-api claude-approvals claude-in-chrome clear reset new code-review review color \
+        compact config settings context copy cost dataviz debug deep-research design design-login design-sync desktop \
+        app diff doctor checkup effort eval-builder exit quit export fast feedback fewer-permission-prompts focus fork \
+        heapdump help hooks ide import init insights install-github-app install-slack-app keybindings list-agents \
+        login logout mcp memory mobile ios android model motion notifications output-style passes permissions \
+        allowed-tools plan plugin plugin-authoring powerup pr-comments privacy-settings project radio \
+        rate-limit-options recap reload-plugins reload-skills remote-control rc remote-env rename restart update \
+        resume continue rewind checkpoint undo run run-skill-generator sandbox scroll-speed security-review \
+        setup-bedrock setup-vertex ship simplify skill-doctor skills slides stats status statusline steward stickers \
+        stop subtask tags tasks bashes team-onboarding teleport tp terminal-setup theme tui ultraplan ultrareview \
+        update-config upgrade usage usage-credits verify vim voice web-setup whiteboard workflow-authoring workflows \
+        keymap setup-default-sandbox subagents apps plugins archive delete experimental approve memories mention \
+        presets daybreak ps clean side raw debug-config title pets pet pwd cwd worktree daemon warnings";
+
+    /// F-0589: whoever comes from there finds what they type, or hears in one line what to use.
+    #[test]
+    fn every_name_people_know_does_something_or_says_what_to_use() {
+        for name in DOCUMENTED.split_whitespace().filter(|name| *name != REVIEW) {
+            assert_ne!(read(&format!("/{name}")), Asked::Unknown, "/{name}");
+        }
+        for (names, why) in ELSEWHERE {
+            // It has to fit on one row beside the name, and names no command that isn't there.
+            assert!(why.chars().count() <= 105, "{why}");
+            for word in why.split_whitespace().filter_map(|word| word.strip_prefix('/')) {
+                let word = word.trim_end_matches([',', '.', ':']);
+                assert!(word.is_empty() || word == REVIEW || find(word).is_some(), "/{word} in: {why}");
+            }
+            for name in *names {
+                assert!(DOCUMENTED.split_whitespace().any(|known| known == *name), "nobody knows /{name}");
+            }
+        }
+        assert!(matches!(read("/Vim"), Asked::Elsewhere(why) if why.contains("ctrl+g")));
     }
 
     #[test]

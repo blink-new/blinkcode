@@ -79,15 +79,17 @@ async fn answer(mut stream: TcpStream, port: u16, flow: &Flow) {
         Route::Callback(query) => match flow.take_callback(query).await {
             Callback::Finished(result) => (finished(&result), Some(*result)),
             Callback::AlreadyUsed => {
-                (page("200 OK", "You can close this page", "This sign-in is already done."), None)
+                (page("200 OK", "You can close this page", "This sign-in attempt has ended"), None)
             }
             Callback::WrongState => {
-                (page("403 Forbidden", "Not this sign-in", "Go back to the terminal and start again."), None)
+                (page("403 Forbidden", "Invalid sign-in link", "Return to the terminal and try again"), None)
             }
-            Callback::NoCode => (page("400 Bad Request", "Nothing here", "Go back to the terminal."), None),
+            Callback::NoCode => {
+                (page("400 Bad Request", "Missing sign-in code", "Return to the terminal"), None)
+            }
         },
-        Route::Refused => (page("403 Forbidden", "Not allowed", "Go back to the terminal."), None),
-        Route::Nothing => (page("404 Not Found", "Nothing here", "Go back to the terminal."), None),
+        Route::Refused => (page("403 Forbidden", "Not allowed", "Return to the terminal"), None),
+        Route::Nothing => (page("404 Not Found", "Page not found", "Return to the terminal"), None),
     };
     // The page first: reporting ends the sign-in, and with it this server.
     let _ = timeout(SLOWEST_BROWSER, async {
@@ -138,9 +140,9 @@ fn route(head: &str, port: u16) -> Route<'_> {
 
 fn finished(result: &Result<crate::SignedIn, SignInError>) -> String {
     match result {
-        Ok(_) => page("200 OK", "You are signed in", "You can close this page and go back to the terminal."),
-        Err(SignInError::Cancelled) => page("200 OK", "Sign-in cancelled", "You can close this page."),
-        Err(_) => page("200 OK", "That did not work", "Go back to the terminal to see why and start again."),
+        Ok(_) => page("200 OK", "You're signed in", "You can close this page and go back to the terminal."),
+        Err(SignInError::Cancelled) => page("200 OK", "Sign-in canceled", "You can close this page."),
+        Err(_) => page("200 OK", "Sign-in failed", "Return to the terminal to see the error and try again"),
     }
 }
 

@@ -23,6 +23,8 @@ pub(crate) struct Place {
     pub model: String,
     /// How to sign in there, as a whole sentence.
     pub sign_in: String,
+    /// How to start the server, for the ones people have on their own computer.
+    pub start: Option<&'static str>,
     pub masker: Masker,
 }
 
@@ -185,7 +187,7 @@ impl Place {
         let status = refusal.status.unwrap_or(200);
         let id = refusal.request_id.as_ref().map(|id| format!(", request {id}")).unwrap_or_default();
         let message = self.clean(&format!(
-            "A proxy or firewall answered instead of {} ({status}{id}). It may want a sign-in, or it blocks {}.",
+            "A proxy or firewall answered instead of {} ({status}{id}). Check whether it requires sign-in or blocks {}.",
             self.provider, self.url
         ));
         match status {
@@ -204,15 +206,19 @@ impl Place {
             FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName => {
                 ModelError::Unavailable { message, retry_after: None, status: None }
             }
-            FailureKind::Offline => {
-                ModelError::Offline { message: format!("{message} It goes on by itself once there is one.") }
-            }
+            FailureKind::Offline => ModelError::Offline { message },
+            FailureKind::NotRunning => ModelError::NotRunning {
+                message: self.start.map_or(message, |start| {
+                    let place = self.url.split('/').take(3).collect::<Vec<_>>().join("/");
+                    self.clean(&format!("{} isn't running at {place}. {start}", self.provider))
+                }),
+            },
             _ => ModelError::BadRequest { message },
         }
     }
 
     pub fn interrupted(&self, why: &str) -> ModelError {
-        let message = self.clean(&format!("The answer of {} broke off: {why}.", self.provider));
+        let message = self.clean(&format!("{} stopped before finishing the answer: {why}", self.provider));
         ModelError::Unavailable { message, retry_after: None, status: None }
     }
 
@@ -249,17 +255,17 @@ impl Place {
         let mut text = self.clean(&said.message);
         if text.is_empty() {
             text = match kind {
-                Kind::SignIn => format!("{} does not accept the key.", self.provider),
-                Kind::Payment | Kind::Limit => format!("{} wants a payment first.", self.provider),
+                Kind::SignIn => format!("{} rejected the key", self.provider),
+                Kind::Payment | Kind::Limit => format!("{} requires payment", self.provider),
                 Kind::DayLimit | Kind::RateLimited => {
-                    format!("{} has too many requests from you right now.", self.provider)
+                    format!("{} is rate-limiting you right now", self.provider)
                 }
-                Kind::Unavailable => format!("{} is not available right now.", self.provider),
-                _ => format!("{} refused the request without a reason.", self.provider),
+                Kind::Unavailable => format!("{} is unavailable right now", self.provider),
+                _ => format!("{} rejected the request without giving a reason", self.provider),
             };
         }
         if status == Some(404) {
-            text.push_str(&format!(" The address was {} and the model {}.", self.url, self.model));
+            text.push_str(&format!(" (address {}, model {})", self.url, self.model));
         }
         let mut facts = vec![self.provider.clone()];
         facts.extend(status.map(|status| status.to_string()));
@@ -269,7 +275,7 @@ impl Place {
         match self.next_step(said, status, kind, &text) {
             // Behind the cut, so that a long text never takes it away.
             Some(step) => format!("{told} {step}"),
-            None => told,
+            None => told.trim_end_matches('.').to_owned(),
         }
     }
 
@@ -280,26 +286,23 @@ impl Place {
             _ if first_link(text).is_some() => return None,
             Kind::SignIn => self.sign_in.as_str(),
             Kind::Payment => {
-                return Some(format!("Add money at {}, or use another model.", self.provider));
+                return Some(format!("Add funds at {}, or choose another model.", self.provider));
             }
-            Kind::Limit => "Only an owner of the workspace can raise this limit.",
-            Kind::DayLimit => {
-                "Waiting a little doesn't help. Go on with another model, or once the limit is over."
-            }
-            Kind::RateLimited => "Wait a little, or use another model.",
-            Kind::TooLong => "Make room with /compact, or begin a new session.",
+            Kind::Limit => "Only a workspace owner can raise this limit.",
+            Kind::DayLimit => "Choose another model or wait until the limit resets.",
+            Kind::RateLimited => "Wait a moment or choose another model.",
+            Kind::TooLong => "Use /compact to free up context or start a new session.",
             Kind::Refused if is("content_policy_blocked") || is("content_policy_violation") => {
-                "The same words will be refused again: change them, or take the last step back with /undo."
+                "The same request will be rejected again, so rephrase it or use /undo."
             }
-            Kind::Refused => "The key does not allow this. Ask whoever made it, or use another model.",
+            Kind::Refused => "This key doesn't allow that. Ask whoever issued it, or choose another model.",
             Kind::BadRequest if status == Some(404) => "Choose another model with /model or --model.",
             Kind::BadRequest => {
-                "Another model may take it. If you changed no setting of this one, the fault is ours: \
-                 please report it."
+                "Try another model or report this as a Blink Code bug if you haven't changed this model's settings."
             }
             Kind::Unavailable => {
                 return Some(format!(
-                    "The fault is at {}, not on your side. Another model may work now.",
+                    "The problem is at {}, not on your side. Another model may work now.",
                     self.provider
                 ));
             }
@@ -561,6 +564,7 @@ mod tests {
             url: "https://host/v1/chat/completions".into(),
             model: "zai/glm-5.4".into(),
             sign_in: "Sign in again.".into(),
+            start: None,
             masker: Masker::new([Secret::new("sk-other-provider")]),
         }
     }
@@ -584,6 +588,7 @@ mod tests {
             ModelError::BadRequest { .. } => "bad request",
             ModelError::Unavailable { .. } => "unavailable",
             ModelError::Offline { .. } => "offline",
+            ModelError::NotRunning { .. } => "not running",
         }
     }
 
@@ -602,7 +607,10 @@ mod tests {
         };
         for message in ["Limit of 50 requests per day reached.", "Your weekly quota is used up."] {
             let error = limited(message, None);
-            assert!(name(&error) == "payment" && error.to_string().contains("Waiting a little"), "{error}");
+            assert!(
+                name(&error) == "payment" && error.to_string().contains("wait until the limit resets"),
+                "{error}"
+            );
             assert_eq!(name(&limited(message, Some(Duration::from_secs(5)))), "rate");
         }
         for message in ["Too many requests per minute.", "10,000 requests per day. Please try again in 8.6s."]

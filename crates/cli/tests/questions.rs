@@ -118,7 +118,7 @@ async fn esc_sends_none_of_the_answers() {
     terminal.type_text("1").unwrap();
     terminal.wait_for("Which style?").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("esc again sends none of these answers").unwrap();
+    terminal.wait_for("esc again discard answers").unwrap();
     assert_eq!(stage.asked().len(), 1);
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Thank you.").unwrap();

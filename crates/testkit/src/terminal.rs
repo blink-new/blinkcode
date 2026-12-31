@@ -78,9 +78,9 @@ impl Answers {
         Self::default()
     }
 
-    /// Says only where the cursor is.
+    /// Says only where the cursor is, and that it is well.
     pub fn cursor() -> Self {
-        Self { cursor: true, ..Self::default() }
+        Self { cursor: true, ..Self::default() }.also("\x1b[5n", "\x1b[0n")
     }
 
     /// A modern terminal with these colors, written as `rgb:ffff/ffff/ffff`. It speaks the

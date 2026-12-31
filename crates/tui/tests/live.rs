@@ -85,6 +85,21 @@ fn a_prompt_goes_to_the_engine() {
     assert_eq!(commands[0]["parts"][0]["text"], "fix the bug");
 }
 
+/// S1: a paste that the terminal doesn't mark ends with a line break. That runs no command of the person's own, and
+/// says what does.
+#[test]
+fn a_paste_without_marks_runs_no_command() {
+    let played = play("first-start", &[], light());
+    played.terminal.wait_until("an empty prompt", is_idle).unwrap();
+    played.terminal.send(b"!echo demo\r").unwrap();
+    played.terminal.wait_for("Enter once more runs it").unwrap();
+    // A command of the person's own is written to no log, so all there is of it is that something came.
+    let log = || fs::read_to_string(played.home.path().join("commands")).unwrap_or_default();
+    assert_eq!(log(), "", "nothing ran");
+    played.terminal.press(Key::Enter).unwrap();
+    played.terminal.wait_until("the command", |_| log() == "\n").unwrap();
+}
+
 /// TUI-157, TUI-162, TUI-087
 #[test]
 #[cfg(unix)]
@@ -150,7 +165,7 @@ fn commands_are_typed_and_never_pasted() {
 
     terminal.type_text("/nonsense now").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("There is no command /nonsense").unwrap();
+    terminal.wait_for("Unknown command /nonsense").unwrap();
     assert_eq!(played.commands(3).len(), 3, "not a paid message by accident");
 }
 
@@ -160,7 +175,7 @@ fn what_a_project_would_run_waits_for_a_yes() {
     let held = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions/held.json");
     let played = play("first-start", &["--held", held], light());
     let terminal = &played.terminal;
-    terminal.wait_for("2 things this project would run are off").unwrap();
+    terminal.wait_for("2 items from this project are off until you trust them").unwrap();
     terminal.type_text("/trust").unwrap();
     terminal.wait_for_marked("/trust").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -170,7 +185,7 @@ fn what_a_project_would_run_waits_for_a_yes() {
         let is_ready = |screen: &str| screen.contains(title) && screen.contains(choice) && takes_keys(screen);
         terminal.wait_until("the question to take answers", is_ready).unwrap();
     };
-    takes_answers("This project brings 2 things", "Leave them off");
+    takes_answers("This project has 2 hooks or servers", "Leave them off");
     terminal.type_text("3").unwrap();
     takes_answers("Trust this? 1 of 2", "Leave it off");
     terminal.type_text("y").unwrap();
@@ -197,17 +212,61 @@ fn a_theme_is_seen_before_it_is_chosen() {
     assert!(paints_dark(&terminal.raw_output()) > 0, "seen while it is only marked");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the list to close", |screen| !screen.marks("dark")).unwrap();
+    // Esc took it back, and it stays like that.
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     let before = paints_dark(&terminal.raw_output());
-    terminal.type_text("dark").unwrap();
+    terminal.type_text("x").unwrap();
+    terminal.wait_for_marked("x").unwrap();
+    assert_eq!(paints_dark(&terminal.raw_output()), before, "nothing is dark any more");
+    terminal.press(Key::Backspace).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/theme dark").unwrap();
     terminal.wait_for_marked("/theme dark").unwrap();
-    assert_eq!(paints_dark(&terminal.raw_output()), before, "Esc took it back");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("dark, from now on").unwrap();
     assert!(paints_dark(&terminal.raw_output()) > before);
 }
 
-/// The servers are a list with their state. One that is chosen shows its tools and what can be
-/// done, and Esc does nothing to it.
+/// 2K4: a theme with a ground of its own has a cursor that can be seen on it. The terminal's own was chosen for
+/// another ground, and it comes back with that and at the end. On Windows it stays as it is.
+#[cfg(not(windows))]
+#[test]
+fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
+    let mut played = play("first-start", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let last = |raw: &[u8]| {
+        let raw = String::from_utf8_lossy(raw).into_owned();
+        let (own, theirs) = (raw.rfind("\x1b]12;#"), raw.rfind("\x1b]112\x1b\\"));
+        (own.map(|at| raw[at + 5..at + 12].to_owned()), own > theirs)
+    };
+    assert_eq!(last(&terminal.raw_output()).0, None, "it is the person's own as long as the ground is");
+    terminal.type_text("/theme ").unwrap();
+    terminal.wait_for_marked("auto").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for_marked("dark").unwrap();
+    let (color, is_ours) = last(&terminal.raw_output());
+    let color = u32::from_str_radix(color.unwrap().trim_start_matches('#'), 16).unwrap();
+    assert!(is_ours && color.to_be_bytes()[1..].iter().all(|part| *part > 0xa0), "light on dark: {color:x}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.marks("dark")).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    assert!(!last(&terminal.raw_output()).1, "Esc brings theirs back");
+
+    terminal.type_text("/theme dark").unwrap();
+    terminal.wait_for_marked("/theme dark").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("dark, from now on").unwrap();
+    assert!(last(&terminal.raw_output()).1);
+    terminal.type_text("/exit").unwrap();
+    terminal.wait_for_marked("/exit").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    played.terminal.wait_for_exit().unwrap();
+    assert!(!last(&played.terminal.raw_output()).1, "and so does the end");
+}
+
+/// The servers stand on a page with their state. One that is chosen shows its tools and what can be
+/// done. Esc does nothing to it, and goes back to the page.
 #[test]
 fn a_server_is_looked_at_and_started_again() {
     let servers = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions/servers.json");
@@ -216,13 +275,14 @@ fn a_server_is_looked_at_and_started_again() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/mcp").unwrap();
     terminal.wait_for_marked("/mcp").unwrap();
-    terminal.press(Key::Tab).unwrap();
-    for state in ["needs a sign-in", "works, 3 tools", "doesn't work"] {
+    terminal.press(Key::Enter).unwrap();
+    for state in ["sign-in required", "connected, 3 tools", "It ended with code 1 right after its start"] {
         terminal.wait_for(state).unwrap();
     }
     let open = |name: &str| {
-        terminal.type_text(name).unwrap();
+        terminal.press(Key::Down).unwrap();
         terminal.wait_for_marked(name).unwrap();
+        terminal.wait_for("enter open").unwrap();
         terminal.press(Key::Enter).unwrap();
         // The key stands on the row once it counts.
         let is_ready = |screen: &str| is_chosen(screen, "1 ");
@@ -231,9 +291,7 @@ fn a_server_is_looked_at_and_started_again() {
     open("linear");
     terminal.wait_for("mcp__linear__create_issue").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for_marked("github").unwrap();
+    terminal.wait_for_marked("linear").unwrap();
     open("orders-db");
     terminal.wait_for("DATABASE_URL is not set").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -289,7 +347,7 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
     assert_eq!(played.commands(2)[1], serde_json::json!({"type": "set_effort", "effort": "max"}));
 
     terminal.type_text("/model my-own/model").unwrap();
-    terminal.wait_for("Nothing known fits").unwrap();
+    terminal.wait_for("No model fits").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(3)[2]["model"], "my-own/model");
 }
@@ -473,7 +531,7 @@ fn any_size_ends_in_the_same_screen_as_a_fresh_start() {
     for (rows, cols) in [(1, 1), (5, 20), (100, 300), (1, 200), (200, 1), (24, 80), (60, 130), (30, 100)] {
         played.terminal.resize(rows, cols).unwrap();
     }
-    let fresh = |screen: &str| screen.contains("esc to stop") && screen.contains("4% context");
+    let fresh = |screen: &str| screen.contains("esc stop") && screen.contains("4% context");
     let rows = played.terminal.wait_until("the last size", fresh).unwrap().lines().count();
     assert!(rows <= 30, "{rows}");
 }
@@ -669,6 +727,39 @@ mod leaving {
         }
     }
 
+    /// S25: the terminal is already ours when the threads begin that read and write it. When the system gives us none,
+    /// the shell gets its terminal back all the same. macOS counts no threads there, so this limit is only one on Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn by_a_start_that_fails_halfway() {
+        let home = tempfile::tempdir().unwrap();
+        // It runs in a shell of its own, because a limit can't be raised again.
+        let script = format!(
+            "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
+             /bin/bash -c 'ulimit -u 0; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
+             echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; echo \"line=[$line]\"",
+            program().display()
+        );
+        let options = TerminalOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: home.path().into(),
+            env: environment(),
+            rows: 30,
+            cols: 100,
+        };
+        let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
+        let terminal = &played.terminal;
+        terminal.wait_for("code=").unwrap();
+        let screen = terminal.screen();
+        assert!(screen.contains("code=2"), "it is an error, and no panic\n{screen}");
+        terminal.wait_for("same settings").unwrap();
+        terminal.type_text("ls\r").unwrap();
+        terminal.wait_for("line=[ls]").unwrap();
+        let raw = raw(terminal);
+        assert!(raw.rfind("?1049l") > raw.rfind("?1049h"), "{raw:?}");
+    }
+
     /// TUI-307: after SIGKILL nothing can clean up, so the next start does.
     #[test]
     fn a_start_after_a_kill_ends_clean() {
@@ -755,14 +846,14 @@ mod leaving {
         terminal.wait_for("shell>").unwrap();
         let command = format!("{} {SESSIONS}/working-turn.jsonl --speed 0\r", program().display());
         terminal.type_text(&command).unwrap();
-        terminal.wait_for("esc to stop").unwrap();
+        terminal.wait_for("esc stop").unwrap();
         terminal.press(Key::Ctrl('z')).unwrap();
         terminal.wait_for("Stopped").unwrap();
         terminal.type_text("echo $((6*7))\r").unwrap();
         terminal.wait_for("42").unwrap();
         terminal.resize(40, 120).unwrap();
         terminal.type_text("fg\r").unwrap();
-        terminal.wait_for("esc to stop").unwrap();
+        terminal.wait_for("esc stop").unwrap();
         terminal.wait_until("the new size", |screen| screen.lines().any(|line| line.len() > 100)).unwrap();
         terminal.type_text("still here").unwrap();
         terminal.wait_for_marked("still here").unwrap();

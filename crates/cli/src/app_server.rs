@@ -22,7 +22,7 @@ pub fn run() -> Exit {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
-            out::error(&format!("The program could not start its threads: {error}"));
+            out::error(&format!("Blink Code couldn't start its worker threads: {error}"));
             return Exit::Failed;
         }
     };

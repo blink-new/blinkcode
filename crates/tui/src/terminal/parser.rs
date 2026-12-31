@@ -97,7 +97,7 @@ impl Parser {
                 self.since = now;
                 return out;
             }
-            out.push(key(Code::Enter));
+            out.push(end_of_burst());
         }
         if let Some(reported) = self.escape_reported.take()
             && self.bytes.is_empty()
@@ -159,7 +159,7 @@ impl Parser {
         }
         if self.held_enter {
             self.held_enter = false;
-            out.push(key(Code::Enter));
+            out.push(end_of_burst());
         } else if let Some(text) = self.paste.take() {
             self.paste_ended = false;
             out.push(paste(&text));
@@ -355,6 +355,11 @@ fn with_alt(report: Report) -> Report {
 
 fn key(code: Code) -> Report {
     Report::Input(Input::Key(Key::new(code)))
+}
+
+/// The Enter that came with the text before it. It was held back, and is still a part of that.
+fn end_of_burst() -> Report {
+    Report::Input(Input::Key(Key { burst: true, ..Key::new(Code::Enter) }))
 }
 
 fn ctrl(letter: char) -> Key {
@@ -762,6 +767,37 @@ mod tests {
         }
     }
 
+    /// S1: the Enter that was held back came with the text before it, however it is let go.
+    #[test]
+    fn an_enter_that_was_held_back_still_belongs_to_its_burst() {
+        let is_burst = |reports: &[Report]| {
+            let enter =
+                |report: &&Report| matches!(report, Report::Input(Input::Key(Key { code: Code::Enter, .. })));
+            let enters: Vec<_> = reports.iter().filter(enter).collect();
+            assert_eq!(enters.len(), 1, "{reports:?}");
+            matches!(enters[0], Report::Input(Input::Key(Key { burst: true, .. })))
+        };
+        assert!(is_burst(&read(b"!echo demo\r")), "by the clock");
+        let mut parser = Parser::default();
+        let mut out = parser.feed(b"!echo demo\r", 0);
+        out.extend(parser.feed(b"\x1b[A", 5));
+        assert!(is_burst(&out), "by the next key");
+        assert!(!is_burst(&read(b"\r")), "one by itself is a key");
+    }
+
+    /// Ctrl+_ as an old terminal writes it, and as one does that can tell keys apart.
+    #[test]
+    fn undo_in_the_prompt_is_heard_however_it_is_written() {
+        for bytes in [&b"\x1f"[..], b"\x1b[45:95;6u", b"\x1b[45;6u", b"\x1b[95;5u", b"\x1b[27;6;95~"] {
+            let mut composer = crate::composer::Composer::default();
+            composer.type_text("typed");
+            composer.key(one(bytes));
+            assert_eq!(composer.text(), "", "{:?}", String::from_utf8_lossy(bytes));
+            composer.key(one(b"\x1b[122;7u"));
+            assert_eq!(composer.text(), "typed", "ctrl+alt+z");
+        }
+    }
+
     const ANSWERS: [&[u8]; 10] = [
         b"\x1b[4;17R",
         b"\x1b[?62;4c",
@@ -945,6 +981,7 @@ mod tests {
         assert_eq!(typed(&read(b"\x1b[49:33;2u\x1b[47;2u\x1b[97;2;65u")), "!/A");
         assert_eq!(typed(&read(b"\x1b[0;;229u\x1b[0;;104:105u")), "åhi");
         assert_eq!(read(b"\x1b[118;9u"), [Report::Input(Input::PasteKey)]);
+        assert_eq!([one(b"\x16"), one(b"\x1b[118;5u")], [ctrl('v'); 2]);
         assert_eq!(one(b"\x1b[1;9D").code, Code::Home);
         assert_eq!(one(b"\x1b[127;9u"), ctrl('u'));
         assert_eq!([one(b"\x7f").code, one(b"\x08").code], [Code::Backspace; 2]);

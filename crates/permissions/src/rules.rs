@@ -534,9 +534,18 @@ impl CommandRule {
             return Applies::Yes;
         }
         let Some(program) = command.words.first() else { return Applies::No };
-        let unknown =
-            command.words.iter().position(|word| word.unknown().is_some_and(|unknown| !unknown.number));
-        let perhaps = |possible: bool| if possible { Applies::Perhaps } else { Applies::No };
+        let is_unknown = |word: &Word| word.unknown().is_some_and(|unknown| !unknown.number);
+        let has_unknown = command.words.iter().any(is_unknown);
+        // What stands before the first word that can become another one stays, unless the program does with its
+        // words what it likes. The shell makes a file name of `pu*h`.
+        let known = command.words.iter().take_while(|word| word.literal().is_some()).count();
+        let perhaps = |can_be: bool| {
+            if has_unknown && (command.uncovered.is_some() || can_be) {
+                Applies::Perhaps
+            } else {
+                Applies::No
+            }
+        };
         let base = program.literal().map(|program| file_name(program).to_owned());
         if let Some(pattern) = &self.pattern {
             let shown: Vec<String> = command.words.iter().map(Word::shown).collect();
@@ -547,7 +556,11 @@ impl CommandRule {
                 pattern.matches(&text, cfg!(windows))
                     || self.more && pattern.matches(&format!("{text} "), cfg!(windows))
             });
-            return if fits { Applies::Yes } else { perhaps(unknown.is_some()) };
+            let start =
+                |words: &[String]| words[..known].iter().map(|word| format!("{word} ")).collect::<String>();
+            let can_be =
+                [&shown, &with_base].iter().any(|words| pattern.can_begin_with(&start(words), cfg!(windows)));
+            return if fits { Applies::Yes } else { perhaps(can_be) };
         }
         let Some(wanted) = self.words.first() else { return Applies::No };
         let Some(base) = base else { return Applies::Perhaps };
@@ -585,7 +598,16 @@ impl CommandRule {
         if fits && exact && options.iter().all(has_option) {
             return Applies::Yes;
         }
-        perhaps(unknown.is_some())
+        // The names come in this order, whatever options stand between them.
+        let can_begin = |given: &[&str]| {
+            names.iter().zip(given).all(|(wanted, name)| wanted == name)
+                && (self.more || given.len() <= names.len())
+        };
+        let before = &command.words[..known];
+        let stands_before = |name: &&str| before.iter().any(|word| word.literal() == Some(*name));
+        let path: Vec<&str> = path.into_iter().take_while(stands_before).collect();
+        let given: Vec<&str> = given[..known - 1].iter().copied().filter(|word| !is_option(word)).collect();
+        perhaps(can_begin(&given) || can_begin(&path))
     }
 
     /// Whether the rule itself names what destroys something.

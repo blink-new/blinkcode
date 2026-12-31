@@ -9,8 +9,8 @@ use std::{
 
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
-use blinkcode_models::{Client, Endpoint};
-use blinkcode_protocol::{Event, EventBody, model::Effort};
+use blinkcode_models::{Catalog, Client, Endpoint};
+use blinkcode_protocol::{Command, Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 use tokio::{sync::OnceCell, time::timeout};
 
@@ -31,6 +31,48 @@ pub struct Models {
     pub provider: String,
     /// Prices were looked for because a limit needed them. Once is enough for a session.
     pub looked: OnceCell<()>,
+}
+
+/// The gateway has said which models there are, and this is none of them.
+fn is_not_listed(catalog: &Catalog, model: &str) -> bool {
+    catalog.age().is_some() && !catalog.list().iter().any(|known| known.id == model)
+}
+
+/// The provider of this session may have a model with this name. Of the gateway we know them all, unless nobody has
+/// looked yet, and of others only those it has named.
+pub fn may_be_there(client: &Client, model: &str) -> bool {
+    let catalog = client.catalog();
+    if client.endpoint().id == "blink" {
+        return !is_not_listed(catalog, model);
+    }
+    catalog.list().iter().any(|known| known.id == model)
+}
+
+/// A name that isn't on the list may be a model that came out since, so the list is fetched once more before
+/// [`Models::find`] refuses it. Without an answer the old one decides.
+pub async fn look_for_new(client: &Client, command: &Command) {
+    let Command::SetModel { model } = command else { return };
+    if client.endpoint().id == "blink" && is_not_listed(client.catalog(), &client.full_name(model)) {
+        timeout(LONGEST_FETCH, client.refresh_models()).await.ok();
+    }
+}
+
+/// Somebody waits for it.
+const LONGEST_FETCH: Duration = Duration::from_secs(3);
+
+/// The newest one with most of the words of a wrong name, else one that is spelled like it.
+fn nearest(catalog: &Catalog, wrong: &str) -> Option<String> {
+    let wrong = wrong.to_lowercase();
+    let words: Vec<&str> =
+        wrong.split(|letter: char| !letter.is_alphanumeric()).filter(|word| word.len() > 2).collect();
+    let mut models = catalog.list();
+    let is_other_form =
+        |id: &str| id.contains(':') || id.starts_with('~') || id.ends_with("-batch") || id.ends_with("-fast");
+    models.retain(|model| !is_other_form(&model.id));
+    models.sort_by_key(|model| model.released);
+    let shared = |id: &str| words.iter().filter(|word| id.contains(**word)).count();
+    let most = models.iter().max_by_key(|model| shared(&model.id)).filter(|model| shared(&model.id) > 0);
+    most.map(|model| model.id.clone()).or_else(|| catalog.similar(&wrong, 1).pop())
 }
 
 /// So long a budget waits for prices that are still on their way.
@@ -68,7 +110,23 @@ impl ModelCatalog for Models {
         }
         let endpoint = other_provider(&config, provider).unwrap_or_else(Endpoint::blink);
         company::keeps_nothing(&config, &endpoint, there)?;
+        let is_own = self.settings.contains_key(&model);
+        if endpoint.id == "blink" && !is_own && is_not_listed(self.client.catalog(), &model) {
+            let near = nearest(self.client.catalog(), &model);
+            let near = near.map(|near| format!(" Did you mean {near}?")).unwrap_or_default();
+            return Err(format!("There is no model {model}.{near}"));
+        }
         Ok(model)
+    }
+
+    fn dearest(&self, model: &str, input: u64) -> Option<Price> {
+        let known = self.client.model(model);
+        let rates = known.prices.as_ref()?.for_input(input);
+        Some(Price {
+            input: rates.cache_write.map_or(rates.input, |write| write.max(rates.input)),
+            cached_input: rates.cache_read.unwrap_or(rates.input),
+            output: rates.output,
+        })
     }
 
     fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
@@ -137,5 +195,25 @@ impl SessionLog for Log {
 
     fn unsaved(&self) -> Option<String> {
         self.0.unsaved().map(|problem| problem.reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_name_finds_the_one_that_was_meant() {
+        let catalog = Catalog::new("blink", None);
+        for (wrong, meant) in [
+            ("opus/status", "anthropic/claude-opus-5.6"),
+            ("Opus", "anthropic/claude-opus-5.6"),
+            ("claude-sonet-5.6", "anthropic/claude-sonnet-5.6"),
+            ("zai/glm-5.3", "zai/glm-5.4"),
+        ] {
+            assert_eq!(nearest(&catalog, wrong).as_deref(), Some(meant), "{wrong}");
+        }
+        assert_eq!(nearest(&catalog, "x"), None);
+        assert!(!is_not_listed(&catalog, "x/y"), "nobody has said yet which there are");
     }
 }

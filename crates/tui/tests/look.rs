@@ -22,7 +22,9 @@ fn screen(session: &str, cols: usize, rows: usize) -> String {
 
 /// The pictures hold a mark where our version stands, or each release would need new ones.
 fn of_any_version(text: &str) -> String {
-    text.replace(concat!("Blink Code   ", env!("CARGO_PKG_VERSION")), "Blink Code   (version)")
+    // As wide as it was, so that nothing else moves.
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    text.replace(version, &"v".repeat(version.len()))
 }
 
 #[test]
@@ -116,7 +118,7 @@ fn trust_shows_what_would_run() {
         screen.text()
     };
     let shown = text(&mut app);
-    assert!(shown.marks("n") && shown.contains("/trust asks again"), "{shown}");
+    assert!(shown.marks("n") && shown.contains("Use /trust to review"), "{shown}");
     let (mut app, _) = open();
     app.input(key(Code::Up));
     app.set_time(10_100);
@@ -131,86 +133,89 @@ fn trust_shows_what_would_run() {
     assert!(text(&mut app).contains("Trust this? 2 of 2"));
 }
 
+/// S3: a yes is a key by itself, here too.
+#[test]
+fn trust_takes_no_key_with_a_modifier() {
+    use blinkcode_tui::{Code, Effect, Input, Key};
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    for code in [Code::Char('y'), Code::Char('2'), Code::Enter] {
+        for (ctrl, alt) in [(true, false), (false, true)] {
+            let mut app = App::new(blinkcode_tui::Options::default());
+            app.set_time(10_000);
+            app.hold(
+                serde_json::from_str(&fs::read_to_string(format!("{folder}/held.json")).unwrap()).unwrap(),
+            );
+            app.ask_for_trust(None);
+            app.settle_for_picture(&mut Screen::new(80, 30));
+            app.input(Input::Key(Key::new(Code::Down)));
+            app.input(Input::Key(Key { ctrl, alt, ..Key::new(code) }));
+            let effects = app.take_effects();
+            assert!(
+                !effects.iter().any(|effect| matches!(effect, Effect::Trust(_))),
+                "{code:?} {ctrl} {alt}"
+            );
+        }
+    }
+}
+
 /// What the program has to say about the start stands under the first screen, not in its place.
 #[test]
 fn a_notice_leaves_the_first_screen_there() {
     let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
-    let notice = r#"{"seq":1,"at":1,"type":"notice","text":"3 notes about your set-up · /doctor"}"#;
-    app.event(serde_json::from_str::<Event>(notice).unwrap());
+    app.set_up(3);
     let mut screen = Screen::new(80, 24);
     app.settle_for_picture(&mut screen);
     insta::assert_snapshot!(of_any_version(&screen.text()));
 }
 
-/// F-0225, F-0208: what can be done stands above the parts, and names from outside are shown letter by
-/// letter.
+/// The page of hooks says what each of them does and where it comes from.
 #[test]
-fn the_context_is_a_page_with_what_can_be_done_first() {
+fn the_hooks_are_a_page() {
     let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
-    let context = r#"{"seq":1,"at":1,"type":"context","report":{"model":"m","window":100000,"used":21000,
-        "parts":[{"kind":"instructions","name":"CLAUDE.md","tokens":12000},{"kind":"server","name":"a|b","tokens":9000}],
-        "advice":["Your own set-up adds about 21000 tokens to every request: CLAUDE.md 12000, the MCP server a|b 9000."]}}"#;
-    app.event(serde_json::from_str::<Event>(context).unwrap());
     let page = |app: &mut App| {
         let mut screen = Screen::new(80, 40);
         app.settle_for_picture(&mut screen);
         screen.text()
     };
+    let hook = |from: &str, when: &str, off: Option<&str>| blinkcode_tui::HookRow {
+        from: from.into(),
+        when: when.into(),
+        what: "say a|b".into(),
+        off: off.map(Into::into),
+    };
+    let mine = "Yours, ~/.claude/settings.json";
+    let rows = [
+        hook(mine, "PreToolUse Edit|Write", None),
+        hook("The plugin x", "Stop", None),
+        hook(mine, "Stop", Some("not there")),
+    ];
+    app.show_hooks(&rows);
     let text = page(&mut app);
-    let at = |words: &str| text.find(words).unwrap_or_else(|| panic!("{words}: {text}"));
-    assert!(at("21k of 100k tokens are in use (21%)") < at("Your own set-up adds"), "{text}");
-    assert!(at("Your own set-up adds") < at("instructions CLAUDE.md"), "{text}");
-    assert!(text.contains("tools of the MCP server a|b"), "{text}");
-    app.show_hooks(&[("Stop".into(), "say done, from ~/.claude/settings.json".into())]);
-    let text = page(&mut app);
-    assert!(text.contains("say done, from ~/.claude/settings.json"), "{text}");
-    assert!(!text.contains("What the model was told") && !text.contains("tokens are in use"), "{text}");
+    let close = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let all = "Yours, ~/.claude/settings.json PreToolUse Edit|Write say a|b Stop say a|b not there The plugin x Stop say a|b";
+    assert!(close.contains(all), "those of one file stand together: {text}");
+    assert!(!text.contains("Additional context sent to the model"), "{text}");
 }
 
-/// The receipt says `u undo`: the key does it, and a word that begins with u is only a word.
+/// After a turn that changed files too, no letter and no number does anything in an empty prompt but begin a word.
 #[test]
-fn u_after_a_turn_undoes_and_words_stay_whole() {
-    use blinkcode_protocol::Command;
+fn a_word_is_only_a_word_whatever_it_begins_with() {
     use blinkcode_tui::{Code, Input, Key};
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
-    let play = |app: &mut App, session: &str, is_wanted: &dyn Fn(&str) -> bool| {
-        for line in fs::read_to_string(format!("{folder}/{session}.jsonl")).unwrap().lines() {
-            if is_wanted(line) {
-                app.event(serde_json::from_str::<Event>(line).unwrap());
-            }
-        }
-    };
-    let start = || {
+    for first in ('a'..='z').chain('A'..='Z').chain('0'..='9') {
         let mut app = App::new(blinkcode_tui::Options::default());
-        play(&mut app, "receipt", &|_| true);
+        for line in fs::read_to_string(format!("{folder}/receipt.jsonl")).unwrap().lines() {
+            app.event(serde_json::from_str::<Event>(line).unwrap());
+        }
         app.take_commands();
-        app
-    };
-    let press = |app: &mut App, letter: char| app.input(Input::Key(Key::new(Code::Char(letter))));
-    let shown = |app: &mut App| {
+        let word = format!("{first}pdate");
+        for letter in word.chars() {
+            app.input(Input::Key(Key::new(Code::Char(letter))));
+        }
+        assert_eq!(app.take_commands(), [], "{word}");
         let mut screen = Screen::new(80, 40);
         app.settle_for_picture(&mut screen);
-        screen.text()
-    };
-    let plan = |app: &mut App| play(app, "undo", &|line| line.contains("rewind_planned"));
-
-    let mut app = start();
-    press(&mut app, 'u');
-    assert_eq!(app.take_commands(), [Command::PlanRewind { to_event: None }]);
-    plan(&mut app);
-    assert!(shown(&mut app).contains("Undo files and conversation"));
-
-    // The plan comes in the middle of a word, or before its second letter.
-    for letters_before in [1, 3] {
-        let mut app = start();
-        for (at, letter) in "update".chars().enumerate() {
-            if at == letters_before {
-                plan(&mut app);
-            }
-            press(&mut app, letter);
-        }
-        let shown = shown(&mut app);
-        assert!(shown.marks("update") && !shown.contains("Undo files"), "{shown}");
+        assert!(screen.text().marks(&word), "{word}: {}", screen.text());
     }
 }
 
@@ -284,13 +289,13 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
     // What is known is shown at once, and that it isn't all.
     app.set_models(models(&["b/two", "c/three"]), true);
     let screen = shown(&mut app);
-    assert!(screen.marks("b/two") && screen.contains("are still coming"), "{screen}");
+    assert!(screen.marks("b/two") && screen.contains("Loading models"), "{screen}");
     // The mark stays on what somebody went to, wherever that is in the longer list.
     app.input(Input::Key(Key::new(Code::Down)));
     app.set_models(models(&["a/one", "c/three", "b/two", "d/four"]), false);
     let screen = shown(&mut app);
     assert!(screen.marks("c/three") && screen.contains("a/one"), "{screen}");
-    assert!(!screen.contains("are still coming"), "{screen}");
+    assert!(!screen.contains("Loading models"), "{screen}");
 }
 
 /// F-0593: Up right after the start, before the file with the earlier prompts was read.
@@ -394,10 +399,7 @@ mod several_agents {
         insta::assert_snapshot!(press(&mut app, Code::Char('t'), true));
         press(&mut app, Code::Down, false);
         let inside = press(&mut app, Code::Enter, false);
-        assert!(
-            inside.contains("I read invoices.rs") && inside.contains("Tell invoices something"),
-            "{inside}"
-        );
+        assert!(inside.contains("I read invoices.rs") && inside.contains("Message invoices"), "{inside}");
         for letter in "stop there".chars() {
             press(&mut app, Code::Char(letter), false);
         }
@@ -475,8 +477,7 @@ mod several_agents {
         for letter in "dq1/jx".chars() {
             press(&mut app, Code::Char(letter), false);
         }
-        assert!(draw(&mut app).marks("dq1/jx"));
-        press(&mut app, Code::Escape, false);
+        assert!(draw(&mut app).contains("Filter  dq1/jx"));
         press(&mut app, Code::Escape, false);
         for code in [Code::Left, Code::Left, Code::Right, Code::Up, Code::Down, Code::Delete, Code::Backspace]
         {
@@ -510,6 +511,11 @@ mod several_agents {
         };
         app.event(end("interrupted"));
         assert_eq!(app.take_commands(), [], "after a stop nothing goes out by itself");
+        app.event(end("done"));
+        assert_eq!(app.take_commands(), [], "and nothing does later");
+
+        let mut app = self::app();
+        queue(&mut app, "first");
         app.event(end("done"));
         assert!(
             matches!(&app.take_commands()[..], [Command::Prompt { parts }] if format!("{parts:?}").contains("first"))
@@ -580,7 +586,37 @@ mod moments {
             let field = rows.iter().rposition(|row| row.contains('›')).unwrap();
             let above = rows[..field].concat();
             assert_eq!(above.contains("clean up"), count % 2 == 0, "after {count} steps:\n{last}");
-            assert_eq!(last.matches("1 file is back").count(), 1, "{last}");
+            // Only what is undone now is told, and its prompt stands in the line.
+            assert_eq!(last.matches("1 file is back").count(), count % 2, "{last}");
+            assert_eq!(rows[field..].concat().contains("clean up"), count % 2 == 1, "{last}");
+        }
+    }
+
+    /// A session is opened again long after a step back: its prompt was changed and sent, and is no draft.
+    #[test]
+    fn a_prompt_that_was_answered_is_not_given_back_again() {
+        let next = PROMPT.replace("\"seq\":2", "\"seq\":10").replace("clean up", "clean up, please");
+        let (_, frames) = frames(&[EARLIER, PROMPT, REWOUND, &next], Options::default());
+        assert_eq!(frames.last().unwrap().matches("clean up").count(), 1, "{}", frames.last().unwrap());
+    }
+
+    /// What the context holds goes back with the conversation, and returns with it.
+    #[test]
+    fn the_context_goes_back_with_the_conversation() {
+        let used = |seq: u64, tokens: u64| {
+            format!(
+                r#"{{"seq":{seq},"at":{seq}000,"type":"usage_updated","model":"m","usage":{{"input":{tokens},"cache_read":0,"cache_write":0,"output":0,"reasoning":0}},"cost":{{"usd":0.0,"reported":true}},"context_window":100000}}"#
+            )
+        };
+        let (first, second, redo) = (
+            used(1, 10_000),
+            used(8, 40_000),
+            REWOUND.replace("\"seq\":9", "\"seq\":10").replace("\"to_event\":2", "\"to_event\":9"),
+        );
+        let events = [EARLIER, &first, PROMPT, &second, REWOUND, &redo];
+        for (count, says) in [(4, "40%"), (5, "10%"), (6, "40%")] {
+            let last = frames(&events[..count], Options::default()).1.pop().unwrap();
+            assert!(last.contains(says), "{count}: {last}");
         }
     }
 
@@ -759,8 +795,8 @@ fn known_models() -> Vec<blinkcode_tui::Choice> {
                 price: Some(Price { read, cached, written }),
                 efforts: efforts.into(),
                 about: "sees pictures".into(),
-                host: "core.blink.new".into(),
                 unavailable: None,
+                ..Model::default()
             }),
             ..Choice::default()
         };
@@ -782,39 +818,246 @@ fn ask_for_a_model(app: &mut App) {
     "/model ".chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
 }
 
-#[test]
-fn a_page_of_models() {
-    insta::assert_snapshot!(screen_after("receipt", (120, 36), ask_for_a_model));
-    insta::assert_snapshot!(screen_after("receipt", (60, 24), ask_for_a_model));
+/// A list as an account has it: two used lately, eight recommended, and many more.
+fn many_models() -> Vec<blinkcode_tui::Choice> {
+    use blinkcode_protocol::Effort::{High, Low, Max, Off};
+    use blinkcode_tui::{Choice, Model, Price};
+    let model = |id: &str, name: &str, good_for: &str, is_known: bool, [read, written]: [f64; 2]| Choice {
+        value: id.into(),
+        model: Some(Model {
+            name: name.into(),
+            id: id.into(),
+            window: Some(1_000_000),
+            price: Some(Price { read, cached: read / 10.0, written }),
+            efforts: vec![Off, Low, High, Max],
+            about: "sees pictures and PDFs".into(),
+            good_for: good_for.into(),
+            is_known,
+            ..Model::default()
+        }),
+        ..Choice::default()
+    };
+    let mut all = vec![
+        model("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "low cost", true, [0.25, 1.0]),
+        model("anthropic/claude-opus-4.8", "Claude Opus 4.8", "", true, [5.0, 25.0]),
+        model("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", "fast, low cost", false, [0.3, 1.2]),
+        model("zai/glm-5.4", "GLM 5.4", "coding", false, [1.4, 4.4]),
+        model("anthropic/claude-opus-5.6", "Claude Opus 5.6", "long tasks", false, [4.0, 20.0]),
+        model("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6", "everyday work", false, [2.0, 10.0]),
+        model("openai/gpt-6.3-astra", "GPT-6.3 Astra", "hard problems", false, [8.0, 40.0]),
+        model("google/gemini-4-neon", "Gemini 4 Neon", "fast answers", false, [3.0, 15.0]),
+        model("openai/gpt-6-luna", "GPT-6 Luna", "small tasks", false, [0.056, 0.2248]),
+        model("anthropic/claude-opus-5.5", "Claude Opus 5.5", "", false, [4.0, 20.0]),
+        model("anthropic/claude-opus-5", "Claude Opus 5", "", false, [5.0, 25.0]),
+    ];
+    all.extend(
+        (0..350).map(|n| model(&format!("a/other-{n}"), &format!("Other {n}"), "", false, [1.0, 2.0])),
+    );
+    all
 }
 
-/// One with a short name stands there once. The arrows choose how long it thinks, and Enter says both.
+fn typed(app: &mut App, text: &str) {
+    use blinkcode_tui::{Code, Input, Key};
+    text.chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
+}
+
+fn press(app: &mut App, code: blinkcode_tui::Code) {
+    app.input(blinkcode_tui::Input::Key(blinkcode_tui::Key::new(code)));
+}
+
+fn shown(app: &mut App, cols: usize, rows: usize) -> String {
+    let mut screen = Screen::new(cols, rows);
+    app.draw(&mut screen);
+    screen.text()
+}
+
+/// F11: a short list first, all others by typing, and enough of it in a small window.
+#[test]
+fn a_page_of_models() {
+    let ask = |app: &mut App| {
+        app.set_models(many_models(), false);
+        typed(app, "/model ");
+    };
+    insta::assert_snapshot!(screen_after("receipt", (120, 36), ask));
+    insta::assert_snapshot!(screen_after("receipt", (80, 24), ask));
+    insta::assert_snapshot!(screen_after("receipt", (50, 24), ask));
+    // Where there is little room the whole name is there, and "in use" stands below.
+    let long = |app: &mut App| {
+        let mut models = many_models();
+        models[0].model.as_mut().unwrap().name = "DeepSeek V4.1 Flash 1214".into();
+        app.set_models(models, false);
+        typed(app, "/model ");
+    };
+    let screen = screen_after("receipt", (50, 24), long);
+    assert!(screen.marks("DeepSeek V4.1 Flash 1214") && screen.contains("In use"), "{screen}");
+}
+
+/// F11: the best known first, then the newest, whatever is short to write. Words in any order.
+#[test]
+fn a_model_is_found_by_the_words_of_its_name() {
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    typed(&mut app, "/model opus");
+    let screen = shown(&mut app, 120, 36);
+    let places = ["Claude Opus 4.8", "Claude Opus 5.6", "Claude Opus 5.5", "Claude Opus 5 "]
+        .map(|name| screen.find(name));
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{screen}");
+    assert!(!screen.contains("GLM") && !screen.contains("Recommended"), "{screen}");
+    typed(&mut app, " 5.6 claude");
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.marks("Claude Opus 5.6") && !screen.contains("Opus 5.5"), "{screen}");
+    // A slip still finds it, and letters that only happen to be there find nothing.
+    for (slip, meant) in
+        [("opsu", Some("Claude Opus 4.8")), ("claud 5.6", Some("Claude Opus 5.6")), ("dmn", None)]
+    {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.set_models(many_models(), false);
+        typed(&mut app, &format!("/model {slip}"));
+        let screen = shown(&mut app, 120, 36);
+        match meant {
+            Some(name) => assert!(screen.marks(name), "{slip}: {screen}"),
+            None => assert!(screen.contains("No model fits"), "{slip}: {screen}"),
+        }
+    }
+}
+
+/// F5: Esc leaves nothing behind, and brings back what was being written.
+#[test]
+fn a_list_that_is_left_leaves_no_command() {
+    use blinkcode_tui::{Code, Input, Key};
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    for command in ["/model opus", "/effort h", "/theme li", "/keys a", "/mode p"] {
+        typed(&mut app, command);
+        press(&mut app, Code::Escape);
+        let screen = shown(&mut app, 120, 36);
+        assert!(!screen.contains(command.split(' ').next().unwrap()), "{command}: {screen}");
+    }
+    typed(&mut app, "my draft");
+    app.input(Input::Key(Key { alt: true, ..Key::new(Code::Char('p')) }));
+    assert!(shown(&mut app, 120, 36).contains("Choose a model"));
+    press(&mut app, Code::Escape);
+    assert!(shown(&mut app, 120, 36).marks("my draft"));
+    assert_eq!(app.take_commands(), []);
+}
+
+/// L2: somebody types faster than the models come. The list is there at once, and Enter waits for them.
+#[test]
+fn a_model_named_before_the_list_came_is_found() {
+    use blinkcode_protocol::Command;
+    use blinkcode_tui::Code;
+    let asked = |then: &[Code]| {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.set_models(Vec::new(), true);
+        typed(&mut app, "/model opus 5.6");
+        assert!(shown(&mut app, 120, 36).contains("Loading models"));
+        then.iter().for_each(|code| press(&mut app, *code));
+        assert_eq!(app.take_commands(), [], "nobody knows yet what is meant");
+        app
+    };
+    let opus = Command::SetModel { model: "anthropic/claude-opus-5.6".into() };
+    let mut app = asked(&[Code::Enter]);
+    app.set_models(many_models(), false);
+    assert_eq!(app.take_commands(), [opus]);
+    // Whoever went on after Enter hasn't decided yet.
+    let mut app = asked(&[Code::Enter, Code::Backspace]);
+    app.set_models(many_models(), false);
+    assert_eq!(app.take_commands(), []);
+    assert!(shown(&mut app, 120, 36).contains("Claude Opus 5.6"));
+    // Where there is no list at all the name counts as it is.
+    let mut app = asked(&[Code::Enter]);
+    app.set_models(Vec::new(), false);
+    assert_eq!(app.take_commands(), [Command::SetModel { model: "opus 5.6".into() }]);
+}
+
+/// F10: the arrows move in what is typed, up to its beginning, and tab says how long it thinks.
 #[test]
 fn a_model_is_chosen_with_its_level() {
     use blinkcode_protocol::{Command, Effort};
-    use blinkcode_tui::{Code, Input, Key};
+    use blinkcode_tui::Code;
     let mut app = App::new(blinkcode_tui::Options::default());
     ask_for_a_model(&mut app);
-    let shown = |app: &mut App| {
-        let mut screen = Screen::new(120, 36);
-        app.draw(&mut screen);
-        screen.text()
-    };
-    assert_eq!(shown(&mut app).matches("Kimi K3.2 Flash  ").count(), 2, "in the table, and below it");
-    let press = |app: &mut App, code: Code| app.input(Input::Key(Key::new(code)));
-    // Found by the name of its maker, too.
-    "moonshot".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
-    assert!(!shown(&mut app).contains("GLM"));
-    (0..5).for_each(|_| press(&mut app, Code::Right));
-    shown(&mut app);
-    press(&mut app, Code::Left);
+    assert_eq!(shown(&mut app, 120, 36).matches("Kimi K3.2 Flash").count(), 1, "it is there once");
+    // Found by the name of its maker, too, and a wrong letter in the middle is put right.
+    typed(&mut app, "moonhot");
+    (0..3).for_each(|_| press(&mut app, Code::Left));
+    typed(&mut app, "s");
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.contains("moonshot") && !screen.contains("GLM"), "{screen}");
+    (0..20).for_each(|_| press(&mut app, Code::Left));
+    assert!(shown(&mut app, 120, 36).contains("Choose a model"), "the cursor stops at the first letter");
+    (0..2).for_each(|_| press(&mut app, Code::Tab));
+    shown(&mut app, 120, 36);
     app.take_commands();
     press(&mut app, Code::Enter);
-    let sent = app.take_commands();
     assert_eq!(
-        sent,
+        app.take_commands(),
         [Command::SetModel { model: "kimi".into() }, Command::SetEffort { effort: Effort::High }]
     );
+}
+
+fn says(mut body: serde_json::Value) -> Event {
+    body["seq"] = 1.into();
+    body["at"] = 0.into();
+    serde_json::from_value(body).unwrap()
+}
+
+/// 2F6: whoever looks at the levels of a model comes back to where they began, and then nothing was chosen.
+#[test]
+fn tab_comes_back_to_the_level_of_the_model_itself() {
+    use blinkcode_protocol::Command;
+    use blinkcode_tui::Code;
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    typed(&mut app, "/model glm-5.4");
+    let begins = shown(&mut app, 120, 36);
+    assert!(begins.contains("Thinking   default  off  low  high  max"), "{begins}");
+    for _ in 0..5 {
+        press(&mut app, Code::Tab);
+        let screen = shown(&mut app, 120, 36);
+        assert!(screen.contains("Thinking   default  off  low  high  max"), "{screen}");
+    }
+    app.take_commands();
+    press(&mut app, Code::Enter);
+    assert_eq!(app.take_commands(), [Command::SetModel { model: "zai/glm-5.4".into() }]);
+}
+
+/// Where nobody has chosen a level, Enter in the list right away leaves it at that.
+#[test]
+fn the_level_of_the_model_itself_can_stay() {
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    typed(&mut app, "/effort ");
+    press(&mut app, blinkcode_tui::Code::Enter);
+    assert_eq!(app.take_commands(), []);
+    assert!(!shown(&mut app, 120, 36).contains("/effort"));
+}
+
+/// F19: both lists have the same levels under the same names, and say which one is on.
+#[test]
+fn the_levels_have_one_set_of_names() {
+    use serde_json::json;
+    let in_use = |list: &str, effort: Option<&str>| {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.event(says(json!({"type": "model_changed", "model": "zai/glm-5.4"})));
+        if let Some(effort) = effort {
+            app.event(says(json!({"type": "effort_changed", "effort": effort})));
+        }
+        app.set_models(many_models(), false);
+        typed(&mut app, list);
+        shown(&mut app, 120, 36)
+    };
+    let screen = in_use("/effort ", Some("high"));
+    assert!(screen.marks("high") && screen.contains("in use"), "{screen}");
+    assert!(
+        !screen.contains("minimal") && !screen.contains("medium"),
+        "this model has no such level: {screen}"
+    );
+    let screen = in_use("/effort ", None);
+    assert!(screen.marks("default") && screen.contains("in use"), "Enter changes nothing: {screen}");
+    let screen = in_use("/model ", Some("off"));
+    assert!(screen.contains("Thinking   off  low  high  max") && !screen.contains("default"), "{screen}");
+    assert!(in_use("/model ", None).contains("Thinking   default  off  low  high  max"));
 }
 
 #[test]
@@ -841,5 +1084,5 @@ fn agents_side_by_side() {
         app.draw(&mut Screen::new(120, 36));
         app.input(Input::Key(Key::new(Code::Char('3'))));
     };
-    assert!(screen_after("side", (120, 36), opened).contains("Tell Check the opening hours something"));
+    assert!(screen_after("side", (120, 36), opened).contains("Message Check the opening hours"));
 }

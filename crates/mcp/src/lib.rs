@@ -20,9 +20,12 @@ mod client;
 mod config;
 mod connection;
 mod content;
+mod elsewhere;
 mod error;
+mod find_keys;
 mod host;
 mod import;
+mod keys;
 mod manager;
 mod memory;
 mod names;
@@ -44,18 +47,22 @@ mod toolset;
 mod variables;
 mod wire;
 
-pub use admin::{NewServer, add, add_json, remove, reset};
+pub use admin::{Added, NewServer, add, add_json, remove, reset};
+pub use blinkcode_account::{Kept, SecretPlace, Vault, VaultError};
 pub use blinkcode_config::Refusal;
 pub use config::{Launch, OAuthConfig, Remote, ServerConfig, ToolFilter, Transport};
+pub use elsewhere::{Elsewhere, find_elsewhere};
 pub use error::Error;
+pub use find_keys::has_keys;
 pub use host::{
     Address, Answer, Choice, Field, FieldKind, Form, Host, LogLevel, NoHost, Sample, SampleRequest,
 };
 pub use import::{Found, Imported, Places, find_foreign, import};
+pub use keys::Keys;
 pub use manager::{Mcp, Options, Prompt, PromptArgument, Resource};
 pub use serve::{Offered, Toolbox, serve, serve_stdio};
 pub use settings::{Choices, Scope, ServerEntry, Settings};
 pub use sign_in::SignIn;
 pub use status::{ServerReview, ServerState, ServerStatus, ToolChange, ToolStatus};
-pub use tokens::{Kept, Vault, VaultError};
 pub use toolset::{ToolSearch, Toolset};
+pub use variables::without_key_names;

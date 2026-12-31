@@ -15,7 +15,8 @@ use url::Url;
 
 use crate::{
     Environment, Keychain, SECRET_VARIABLES, SystemKeychain,
-    keychain::ask,
+    keychain::{ask, keep},
+    long_secret::DAMAGED,
     profiles::{lock, save_private},
 };
 
@@ -50,26 +51,22 @@ pub enum ProviderKeySource {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ProviderKeyError {
-    #[error(
-        "There is no key for {provider}. Set {variable}, or save a key with `blinkcode login {provider}`."
-    )]
+    #[error("No key for {provider}. Set {variable} or save a key with `blinkcode login {provider}`.")]
     Missing { provider: String, variable: String },
-    #[error("The variable {0} is not set.")]
+    #[error("Environment variable {0} isn't set")]
     NoVariable(String),
-    #[error(
-        "The system keychain can't be used: {0}. You can use a variable, a command or a private file instead."
-    )]
+    #[error("System keychain unavailable: {0}. Use an environment variable, a command or a private file.")]
     Keychain(String),
-    #[error("The system keychain can't hold this key; it gave back something else. Nothing was kept.")]
+    #[error("The system keychain returned a different value. Nothing was saved.")]
     NotKept,
-    #[error("The command for the {provider} key failed: {reason}. Run it yourself to see why.")]
+    #[error("The {provider} key command failed: {reason}. Run the command directly to see why.")]
     Command { provider: String, reason: String },
     /// Show the question; after the yes the command runs.
-    #[error("The command for the {provider} key may not run: {question}.")]
+    #[error("The {provider} key command is blocked: {question}")]
     Held { provider: String, question: Box<HeldBack> },
-    #[error("Could not use {}: {reason}", path.display())]
+    #[error("Couldn't use {}: {reason}", path.display())]
     File { path: PathBuf, reason: String },
-    #[error("That is a Blink key. It is never sent to {0}.")]
+    #[error("That's a Blink key. Blink Code never sends it to {0}.")]
     BlinkKey(String),
     #[error("\"{0}\" can't be the name of a provider. Use letters, digits, - and _.")]
     Name(String),
@@ -194,27 +191,26 @@ impl ProviderKeys {
                     matches!(source, ProviderKeySource::Auto).then(|| self.variable(&variable)).flatten();
                 match first {
                     Some(secret) => (secret, variable),
-                    None => {
-                        match self.in_keychain(provider).await {
-                            Ok(Some(secret)) => (secret, "keychain".to_owned()),
-                            found => {
-                                let trouble = found.err();
-                                let (secret, name) = match (self.variable(&variable), self.in_file(provider)?)
+                    None => match self.in_keychain(provider).await {
+                        Ok(Some(secret)) => (secret, "keychain".to_owned()),
+                        found => {
+                            let trouble = found.err();
+                            let (secret, name) = match (self.variable(&variable), self.in_file(provider)?) {
+                                (Some(secret), _) => (secret, variable),
+                                (None, Some(secret)) => (secret, "file".to_owned()),
+                                (None, None)
+                                    if *source == ProviderKeySource::Keychain && trouble.is_some() =>
                                 {
-                                    (Some(secret), _) => (secret, variable),
-                                    (None, Some(secret)) => (secret, "file".to_owned()),
-                                    (None, None)
-                                        if *source == ProviderKeySource::Keychain && trouble.is_some() =>
-                                    {
-                                        return Err(ProviderKeyError::Keychain(trouble.unwrap_or_default()));
-                                    }
-                                    (None, None) => return Err(missing(provider, &variable)),
-                                };
-                                note = trouble.map(|why| format!("The system keychain can't be used: {why}. Using {name} for {provider}."));
-                                (secret, name)
-                            }
+                                    return Err(ProviderKeyError::Keychain(trouble.unwrap_or_default()));
+                                }
+                                (None, None) => return Err(missing(provider, &variable)),
+                            };
+                            note = trouble.map(|why| {
+                                format!("System keychain unavailable: {why}. Using {name} for {provider}.")
+                            });
+                            (secret, name)
                         }
-                    }
+                    },
                 }
             }
         };
@@ -239,12 +235,14 @@ impl ProviderKeys {
         check_name(provider)?;
         let (account, secret) = (provider.to_owned(), secret.clone());
         let kept = ask(&self.keychain, WRITE_PATIENCE, move |keychain| {
-            keychain.write(&account, &secret)?;
-            let same = keychain.read(&account)?.as_ref() == Some(&secret);
-            if !same {
-                keychain.delete(&account)?;
-            }
-            Ok(same)
+            let write = || keychain.write(&account, &secret);
+            keep(
+                &secret,
+                write,
+                || keychain.read(&account),
+                || keychain.delete(&account),
+                |why| why == DAMAGED,
+            )
         });
         if kept.await.map_err(ProviderKeyError::Keychain)? { Ok(()) } else { Err(ProviderKeyError::NotKept) }
     }
@@ -411,17 +409,16 @@ async fn print_key(run: &str) -> Result<Secret, String> {
                 .code()
                 .map_or("it was stopped".into(), |code| format!("it ended with code {code}")));
         }
-        let text =
-            String::from_utf8(bytes).map_err(|_| "it printed something that is not text".to_owned())?;
+        let text = String::from_utf8(bytes).map_err(|_| "the output isn't text".to_owned())?;
         match text.trim() {
-            "" => Err("it printed nothing".into()),
+            "" => Err("no output".into()),
             key if key.contains(|c: char| c.is_whitespace() || c.is_control()) => {
-                Err("it printed more than a key".into())
+                Err("the output includes more than a key".into())
             }
             key => Ok(Secret::new(key)),
         }
     };
     tokio::time::timeout(COMMAND_PATIENCE, work)
         .await
-        .unwrap_or_else(|_| Err(format!("it took longer than {} seconds", COMMAND_PATIENCE.as_secs())))
+        .unwrap_or_else(|_| Err(format!("the command timed out after {} s", COMMAND_PATIENCE.as_secs())))
 }

@@ -229,7 +229,7 @@ async fn only_what_leaves_the_sandbox_needs_a_person() {
     assert_eq!(got[0], "(no output)");
     assert_eq!(stage.read("a"), "ran\n");
     assert!(
-        got[1].contains("nobody is here to give it") && got[1].contains("outside the sandbox"),
+        got[1].contains("this run can't ask for it") && got[1].contains("outside the sandbox"),
         "{}",
         got[1]
     );
@@ -262,7 +262,7 @@ async fn a_plan_only_looks() {
     let calls = [hidden(&stage, "touch made"), outside("touch ~/made")];
     let got = call_with(&stage, &["-p", "go", "--permission-mode", "dontAsk"], &calls).await;
     assert!(stage.project.path().join("made").exists());
-    assert!(got[1].contains("in this mode nobody is asked"), "{}", got[1]);
+    assert!(got[1].contains("Allowed only doesn't ask for approval"), "{}", got[1]);
     assert!(!stage.home.path().join("made").exists());
 }
 
@@ -360,7 +360,7 @@ async fn without_a_sandbox_a_person_decides() {
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
         let said = results(&stage).remove(0);
         assert_eq!(stage.project.path().join("made").exists(), runs, "{args:?}: {said}");
-        assert!(runs || said.contains("can't be confined on this computer"), "{said}");
+        assert!(runs || said.contains("sandbox is unavailable on this computer"), "{said}");
         let _ = std::fs::remove_file(stage.project.path().join("made"));
     }
 }
@@ -375,10 +375,14 @@ async fn a_run_says_what_holds_its_commands() {
     let asks = ["-p", "go", "--output-format", "stream-json"];
     let cases = [
         (stage.command(&json), "sandbox", ""),
-        (where_nothing_is_confined(&stage, &json), "outside", "can't be confined on this computer"),
-        (where_nothing_is_confined(&stage, &required), "none", "none run without the sandbox"),
+        (where_nothing_is_confined(&stage, &json), "outside", "sandbox is unavailable on this computer"),
+        (
+            where_nothing_is_confined(&stage, &required),
+            "none",
+            "Settings block all commands without a sandbox",
+        ),
         // Nobody is there to say yes to a change, and what only reads still runs.
-        (where_nothing_is_confined(&stage, &asks), "outside", "can't be confined on this computer"),
+        (where_nothing_is_confined(&stage, &asks), "outside", "sandbox is unavailable on this computer"),
     ];
     for (index, (command, held, because)) in cases.into_iter().enumerate() {
         let is_asked = index == 3;
@@ -480,7 +484,7 @@ async fn a_remembered_sandbox_that_is_gone_is_noticed() {
             .map(|line| &line["mode"])
             .collect();
         let says_why = lines.iter().any(|line| {
-            line["type"] == "notice" && line["text"].as_str().unwrap().contains("asked about edits too")
+            line["type"] == "notice" && line["text"].as_str().unwrap().contains("Edits now need approval too")
         });
         seen.push((lines[0]["permission_mode"].as_str().unwrap().to_owned(), json!(changed), says_why));
         let made = stage.project.path().join("made");
@@ -730,7 +734,7 @@ async fn a_stop_ends_everything_a_command_started() {
         let all_beat = || names.iter().all(|name| stage.project.path().join(name).exists());
         terminal.wait_until("all four to run", |_| all_beat()).unwrap();
         terminal.press(Key::Escape).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
         let beats = || names.map(|name| stage.read(name));
         // The hint on the screen can go before the last of them has ended.
         let silent = async {

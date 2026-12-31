@@ -207,7 +207,7 @@ async fn the_screen_says_who_forbids_it() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.wait_until("the session to begin", has_begun).unwrap();
     for (line, why) in
-        [("/mode accept-edits", "This mode isn't allowed here"), ("/model secret/plan", "The model stays")]
+        [("/mode accept-edits", "This mode is blocked"), ("/model secret/plan", "The model stays")]
     {
         person::say(&terminal, line);
         terminal.wait_for(why).unwrap();

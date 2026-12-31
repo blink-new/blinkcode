@@ -16,29 +16,32 @@ use serde_json::Value;
 use crate::{
     changes::Changed,
     diff::Diff,
-    format,
-    look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
+    find, format,
+    look::rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, OWN_PREVIEW},
     markdown::Document,
+    own_folder::without_cd,
+    printed::{Hidden, Printed},
     receipt, search,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
-    terminal::keep_end,
     text::{self, Line},
     words::Words,
 };
 
-/// Bytes of a running command's output that are kept. Its result has the whole.
-const MAX_LIVE: usize = 64 * 1024;
 /// Bytes of output that all commands together may keep. After that the oldest keep only what
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
+/// Changed lines up to which a change stays open when its turn is over.
+const STAY_OPEN: usize = 20;
+/// Changed lines that stay of all changes of a turn: the beginnings of three large ones, or a few small ones.
+const STAY_IN_ALL: usize = 30;
 /// Changed lines up to which a view of changes shows all of them at once.
 const MOST_OPEN: usize = 80;
 
 /// How much of the conversation is shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum View {
-    /// Each call is a row. Changes and what failed are open.
+    /// Each call is a row. Changes and what failed are open. A thought is there while it is thought.
     #[default]
     Normal,
     /// The whole output of every call, and what the model thought.
@@ -85,6 +88,16 @@ pub struct Transcript {
     undone: Option<Undone>,
     /// What the model was told before the first prompt, which it will stand with.
     told_before: Vec<String>,
+    /// What a search has opened to show a place in it.
+    peeked: Option<Peeked>,
+}
+
+/// How an item was before a search opened it.
+#[derive(Debug)]
+struct Peeked {
+    item: usize,
+    open: Option<bool>,
+    is_hidden: bool,
 }
 
 /// What the last step back took away, for the step that returns to it.
@@ -137,7 +150,8 @@ pub enum Body {
         /// Where it came from elsewhere, in bytes.
         brought: Vec<Range<usize>>,
         images: usize,
-        /// What the program told the model with it and after it. Shown when the person opens it.
+        /// What the program told the model with it and after it. Shown when the person opens it in the view
+        /// with all details: between the program and the model there is nothing for anybody else.
         told: Vec<String>,
         open: bool,
     },
@@ -169,6 +183,14 @@ pub enum Body {
     Todos(Vec<Todo>),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Fold {
+    #[default]
+    Not,
+    ToItsBeginning,
+    ToARow,
+}
+
 #[derive(Debug)]
 pub struct Tool {
     pub call_id: String,
@@ -179,10 +201,14 @@ pub struct Tool {
     pub detail: Detail,
     /// Why it wasn't allowed to run.
     pub refused: Option<String>,
+    /// The person said no to it. Nothing went wrong then.
+    pub is_declined: bool,
+    /// It shows something to the person and waits. This is what came of that until now.
+    pub answer: Option<&'static str>,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
-    /// A change of a turn that is over is one row.
-    pub is_folded: bool,
+    /// What is left of a change when its turn is over.
+    pub fold: Fold,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
 }
@@ -201,11 +227,7 @@ pub enum State {
 #[derive(Debug)]
 pub enum Detail {
     None,
-    /// The end of what was printed, and how many lines there were in all.
-    Output {
-        text: String,
-        lines: usize,
-    },
+    Output(Printed),
     Diff(Diff),
 }
 
@@ -233,7 +255,7 @@ pub struct Row<'a> {
     /// The item it belongs to, which row of it this is, blank ones before it included.
     pub item: usize,
     pub row: usize,
-    /// Where `u undo` stands, while that is what the key does.
+    /// Where `/undo` stands, while a click on it takes something back.
     pub undo: Option<std::ops::Range<usize>>,
     pub moment: Option<Moment>,
 }
@@ -298,6 +320,7 @@ impl Transcript {
         self.view = view;
         for item in &mut self.items {
             (item.rows, item.is_hidden, item.calls) = (None, false, None);
+            item.hide_thought(view);
         }
         if let Some(anchor) = &mut self.anchor {
             anchor.row = 0;
@@ -330,17 +353,31 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
-    /// The turn is over: its changes are a row each, and `/diff turn` shows them. Not under the eyes of
+    /// The turn is over. Its last changes stay, a large one with its first lines, as long as they are few together.
+    /// Those before them are a row each: many changes would be a wall in front of the answer. Not under the eyes of
     /// somebody who reads above.
     pub fn fold_changes(&mut self) {
         if self.anchor.is_some() {
             return;
         }
+        let mut left = Some(STAY_IN_ALL);
         for item in self.items.iter_mut().rev().take_while(|item| !item.body.is_prompt()) {
             let Body::Tool(tool) = &mut item.body else { continue };
-            if !tool.is_own && !tool.call_id.is_empty() && matches!(tool.detail, Detail::Diff(_)) {
-                (tool.is_folded, item.rows) = (true, None);
+            let Detail::Diff(diff) = &tool.detail else { continue };
+            if tool.is_own || tool.call_id.is_empty() {
+                continue;
             }
+            let changed = diff.added + diff.removed;
+            let is_large = changed > STAY_OPEN;
+            let takes = if is_large { FOLDED_PREVIEW } else { changed };
+            // Nothing before one that doesn't fit is shown, so that what stays is the end of the work.
+            left = left.and_then(|left: usize| left.checked_sub(takes));
+            tool.fold = match left {
+                None => Fold::ToARow,
+                Some(_) if is_large => Fold::ToItsBeginning,
+                Some(_) => Fold::Not,
+            };
+            item.rows = None;
         }
     }
 
@@ -348,7 +385,10 @@ impl Transcript {
         self.add(Body::Note { text: text.to_owned(), style });
     }
 
-    pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
+    pub fn receipt(&mut self, mut receipt: Receipt, ms: u64, now: u64) {
+        for check in &mut receipt.checks {
+            check.command = without_cd(&check.command, &self.folder).to_owned();
+        }
         self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None, is_told: false });
     }
 
@@ -374,7 +414,7 @@ impl Transcript {
     }
 
     fn new_tool(&self, call: &ToolCall, title: &str) -> Tool {
-        let mut tool = Tool::new(call, title);
+        let mut tool = Tool::new(call, title, &self.folder);
         let inside = tool.object.strip_prefix(self.folder.as_str()).filter(|_| !self.folder.is_empty());
         if let Some(path) =
             inside.and_then(|rest| rest.strip_prefix(['/', '\\'])).filter(|path| !path.is_empty())
@@ -457,6 +497,45 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
+    /// The person said no to this call.
+    pub fn declined(&mut self, call_id: &str) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id) {
+            tool.is_declined = true;
+            *rows = None;
+        }
+    }
+
+    /// The newest call with this verb shows something to the person, and `answer` is what came of it until now.
+    pub fn waits_for_the_person(&mut self, verb: &str, answer: &'static str) -> Option<usize> {
+        let waits =
+            |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.verb == verb && tool.is_running());
+        let at = self.items.iter().rposition(waits)?;
+        if let Item { body: Body::Tool(tool), rows, .. } = &mut self.items[at] {
+            (tool.answer, *rows) = (Some(answer), None);
+        }
+        Some(at)
+    }
+
+    /// The person said something to a plan, or nothing. The whole of it stays, above the call that showed it, also
+    /// where only prompts and results are shown.
+    pub fn plan_answered(&mut self, plan: &str, approved: bool) {
+        let answer = if approved { "approved" } else { "not approved" };
+        let call = self.waits_for_the_person("Plan", answer);
+        let at = call.unwrap_or(self.live_from).clamp(self.printed.min(self.items.len()), self.items.len());
+        let seq = call.map_or(self.seq, |at| self.items[at].seq);
+        if let Some(Item { body: Body::Tool(tool), .. }) = call.map(|at| &mut self.items[at]) {
+            // Nothing more comes when the program ended here.
+            (tool.state, tool.result) = (State::Done, Line::new(answer, SOFT));
+        }
+        let mut item = Item::new(seq, Body::Answer(Document::new(plan)));
+        item.is_asked_for = true;
+        self.items.insert(at, item);
+        self.live_from += usize::from(at <= self.live_from);
+        if let Some(anchor) = self.anchor.as_mut().filter(|anchor| anchor.item >= at) {
+            anchor.item += 1;
+        }
+    }
+
     pub fn reasoning_delta(&mut self, text: &str, now: u64) {
         if let Some(Item { body: Body::Thinking { text: thought, .. }, rows, .. }) = self.live().last_mut() {
             thought.push_str(text);
@@ -467,10 +546,12 @@ impl Transcript {
     }
 
     fn end_thinking(&mut self, now: u64) {
+        let view = self.view;
         for item in self.live() {
             if let Body::Thinking { since, took: took @ None, .. } = &mut item.body {
                 *took = Some(now.saturating_sub(*since));
                 item.rows = None;
+                item.hide_thought(view);
             }
         }
     }
@@ -542,7 +623,7 @@ impl Transcript {
             Role::Assistant => {
                 self.settle(message, now);
                 if message.plain_text().trim().is_empty() && message.tool_calls().next().is_none() {
-                    self.push(Body::Note { text: "The model answered with nothing".to_owned(), style: SOFT });
+                    self.push(Body::Note { text: "The model returned no answer".to_owned(), style: SOFT });
                 }
             }
             Role::System | Role::Tool => return,
@@ -577,7 +658,9 @@ impl Transcript {
                     let item = take(&|body| matches!(body, Body::Thinking { .. }));
                     settled.push(item.unwrap_or_else(|| {
                         let (text, took) = (text.clone(), Some(0));
-                        Item::new(seq, Body::Thinking { text, since: now, took, open: None })
+                        let mut item = Item::new(seq, Body::Thinking { text, since: now, took, open: None });
+                        item.hide_thought(self.view);
+                        item
                     }));
                 }
                 Part::ToolCall(call) => {
@@ -595,9 +678,10 @@ impl Transcript {
     }
 
     pub fn tool_started(&mut self, call: &ToolCall, access: &Access, title: &str, now: u64) {
+        self.end_thinking(now);
         let mut tool = self.new_tool(call, title);
         if let Access::Execute { command, .. } = access {
-            tool.object = one_line(command);
+            tool.object = one_line(without_cd(command, &self.folder));
         }
         tool.state = State::Running { since: now };
         let body = Body::Tool(Box::new(tool));
@@ -613,12 +697,8 @@ impl Transcript {
             && let Body::Tool(tool) = &mut item.body
         {
             match &mut tool.detail {
-                Detail::Output { text, lines } => {
-                    *lines += output.matches('\n').count();
-                    text.push_str(output);
-                    keep_end(text, MAX_LIVE);
-                }
-                detail => *detail = Detail::output(output),
+                Detail::Output(printed) => printed.push(output),
+                detail => *detail = Detail::output(output, None),
             }
             item.rows = None;
         }
@@ -634,19 +714,27 @@ impl Transcript {
             result: Line::default(),
             detail: Detail::None,
             refused: None,
+            is_declined: false,
+            answer: None,
             open: None,
-            is_folded: false,
+            fold: Fold::Not,
             is_own: true,
         })));
     }
 
-    pub fn own_finished(&mut self, id: &str, how: OwnEnd, code: Option<i32>, output: &str, ms: u64) {
+    pub fn own_finished(
+        &mut self,
+        id: &str,
+        (how, code): (OwnEnd, Option<i32>),
+        (output, display): (&str, Option<&Value>),
+        ms: u64,
+    ) {
         let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(id) else { return };
         let before = tool.detail.size();
         tool.state = State::Done;
         tool.result = match (how, code) {
             (OwnEnd::InBackground, _) => Line::new("in the background", SOFT),
-            (OwnEnd::Stopped, _) => Line::new(&format!("stopped after {}", format::took(ms)), WARN),
+            (OwnEnd::Stopped, _) => stopped(Some(ms)),
             (OwnEnd::Ended, Some(0)) => Line::new(&format::took(ms), SOFT),
             (OwnEnd::Ended, Some(code)) => {
                 let mut line = Line::new(&format!("exit {code}"), BAD);
@@ -656,9 +744,16 @@ impl Transcript {
             (OwnEnd::Ended, None) => Line::new("could not start", BAD),
         };
         // What the row says already isn't said again below it.
+        let words = display.and_then(|display| display.get("words")).and_then(Value::as_str);
+        let output = words.unwrap_or(output);
         let is_said = |line: &&str| !(line.starts_with("[exit code ") || *line == "(no output)");
-        let output = output.lines().filter(is_said).collect::<Vec<_>>().join("\n");
-        tool.detail = if output.trim().is_empty() { Detail::None } else { Detail::output(&output) };
+        let before_that = output.lines().count();
+        let output: Vec<&str> = output.lines().filter(is_said).collect();
+        let (taken, output) = (before_that - output.len(), output.join("\n"));
+        tool.detail = match output.trim().is_empty() {
+            true => Detail::None,
+            false => Detail::Output(Printed::new(&output, display).without_last(taken)),
+        };
         let after = tool.detail.size();
         *rows = None;
         self.output.0 = (self.output.0 + after).saturating_sub(before);
@@ -681,6 +776,16 @@ impl Transcript {
     }
 
     pub fn tool_finished(&mut self, call_id: &str, result: &ToolResult, ms: u64, display: Option<&Value>) {
+        let told = display.and_then(|display| display.get("told")?.as_u64()).unwrap_or(0) as usize;
+        let (content, told) = result.content.split_at(result.content.len().saturating_sub(told));
+        let result = &ToolResult { content: content.to_vec(), ..result.clone() };
+        if !told.is_empty() {
+            let words = told.iter().filter_map(|content| match content {
+                ToolContent::Text { text } => Some(without_marks(text)),
+                ToolContent::Image { .. } => None,
+            });
+            self.tell(words.collect());
+        }
         if let Some(item) = self.tool(call_id)
             && let Body::Tool(tool) = &mut item.body
         {
@@ -693,17 +798,28 @@ impl Transcript {
         self.forget_old_output();
     }
 
+    /// The file of an output isn't there any more, so its row promises less.
+    pub fn output_is_gone(&mut self, call_id: &str) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id)
+            && let Detail::Output(printed) = &mut tool.detail
+        {
+            printed.file_is_gone();
+            *rows = None;
+        }
+    }
+
     fn forget_old_output(&mut self) {
         while self.output.0 > MAX_OUTPUT
             && let Some(item) = self.items.get_mut(self.output.1)
         {
             self.output.1 += 1;
             if let Body::Tool(tool) = &mut item.body
-                && let Detail::Output { text, .. } = &mut tool.detail
-                && text.len() > GLANCE
+                && let Detail::Output(printed) = &mut tool.detail
+                && printed.text.len() > GLANCE
             {
-                self.output.0 -= text.len() - end_of(text, GLANCE).len();
-                *text = end_of(text, GLANCE).to_owned();
+                let before = printed.text.len();
+                printed.forget(GLANCE);
+                self.output.0 -= before - printed.text.len();
             }
         }
     }
@@ -954,12 +1070,41 @@ impl Transcript {
         next.or(from.filter(shown))
     }
 
+    /// A call that printed or changed something.
+    pub fn call(&self, item: usize) -> Option<&Tool> {
+        match &self.items.get(item)?.body {
+            Body::Tool(tool) if !matches!(tool.detail, Detail::None) => Some(tool),
+            _ => None,
+        }
+    }
+
+    pub fn call_beside(&self, from: usize, to: Direction) -> Option<usize> {
+        let is_one = |index: &usize| self.call(*index).is_some();
+        match to {
+            Direction::Up => (0..from.min(self.items.len())).rev().find(is_one),
+            Direction::Down => (from + 1..self.items.len()).find(is_one),
+        }
+    }
+
+    /// The call to show when somebody wants to read more: of those before their eyes (`seen`) the last that
+    /// says there is more, or else the newest that doesn't show all it has.
+    pub fn call_to_read(&self, seen: &[usize]) -> Option<usize> {
+        let all = self.view == View::Verbose;
+        let is_cut = |item: &&usize| self.call(**item).is_some_and(|tool| tool.is_cut(all));
+        let has_more = |item: &usize| self.call(*item).is_some_and(|tool| tool.has_more(all, self.size.0));
+        seen.iter().filter(is_cut).max().copied().or_else(|| (0..self.items.len()).rev().find(has_more))
+    }
+
     pub fn prompt(&self, from: usize, to: Direction) -> Option<usize> {
         let is_prompt = |index: &usize| self.items[*index].body.is_prompt();
         match to {
             Direction::Up => (0..from.min(self.items.len())).rev().find(is_prompt),
             Direction::Down => (from + 1..self.items.len()).find(is_prompt),
         }
+    }
+
+    pub fn is_prompt(&self, item: usize) -> bool {
+        self.items.get(item).is_some_and(|item| item.body.is_prompt())
     }
 
     /// The prompt of the turn that `item` belongs to, when `item` comes after it, and how many parts of the
@@ -1041,7 +1186,12 @@ impl Transcript {
                 (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
                     if let Detail::Diff(diff) = &tool.detail {
                         let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
-                        turn.push(Changed { verb, diff: diff.clone(), is_binary: false });
+                        // One file is one row, however often it was edited.
+                        match turn.iter_mut().find(|file| file.diff.path == diff.path) {
+                            Some(file) if !file.is_private => file.diff.follow(diff),
+                            Some(_) => {}
+                            None => turn.push(Changed::new(verb, diff.clone(), false)),
+                        }
                     }
                 }
                 _ => {}
@@ -1110,27 +1260,30 @@ impl Transcript {
     /// Open or close an item. False when it has nothing more to show.
     pub fn toggle(&mut self, item: usize) -> bool {
         let all = self.view == View::Verbose;
+        // From here on it is as the person wants it.
+        self.peeked.take_if(|peeked| peeked.item == item);
         let Some(Item { body, rows, calls, is_unfolded, .. }) = self.items.get_mut(item) else {
             return false;
         };
         match body {
             Body::Prompt { open, .. } if calls.is_some() => {
                 *is_unfolded = !*is_unfolded;
-                // All that the turn hides, so also what the model was told with it.
                 (*open, *rows) = (*is_unfolded, None);
                 self.fold();
                 return true;
             }
             Body::Tool(tool) if !matches!(tool.detail, Detail::None) => {
                 tool.open = Some(match tool.detail {
-                    _ if all || tool.is_folded => !tool.is_open(all),
+                    _ if all || tool.fold != Fold::Not => !tool.is_open(all),
                     // A change that is shown in part opens all the way first.
                     Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
-                    Detail::Output { lines, .. } if tool.open.is_none() && tool.is_own => lines > OWN_PREVIEW,
+                    Detail::Output(ref printed) if tool.open.is_none() && tool.is_own => {
+                        printed.before(OWN_PREVIEW) != Hidden::Nothing
+                    }
                     _ => !tool.is_open(all),
                 });
             }
-            Body::Prompt { told, open, .. } if !told.is_empty() => *open = !*open,
+            Body::Prompt { told, open, .. } if all && !told.is_empty() => *open = !*open,
             Body::Thinking { open, .. } => *open = Some(!open.unwrap_or(all)),
             Body::Receipt { receipt, open, .. } if receipt::hides(receipt) => {
                 *open = Some(!open.unwrap_or(all));
@@ -1141,46 +1294,92 @@ impl Transcript {
         true
     }
 
-    /// Show the row of an item that holds a word, opening the item when it hides there.
-    pub fn show_word(&mut self, item: usize, wanted: &str) {
-        let (width, _) = self.size;
-        if self.items.get(item).is_some_and(|item| item.is_hidden)
-            && let Some(prompt) = self.prompt(item, Direction::Up)
-        {
-            self.toggle(prompt);
-        }
-        for is_second_try in [false, true] {
-            self.height(item);
-            let row =
-                self.items[item].rows().position(|line| !search::fold(&line.text).find(wanted).is_empty());
-            if let Some(row) = row {
-                return self.show_row(item, row);
+    /// Open an item for as long as a search shows a place in it. False when there is no more of it.
+    fn peek(&mut self, item: usize) -> bool {
+        let Some(Item { body, rows, is_hidden, .. }) = self.items.get_mut(item) else { return false };
+        let open = match body {
+            Body::Tool(tool) if !matches!(tool.detail, Detail::None) && tool.open != Some(true) => {
+                tool.open.replace(true)
             }
-            if is_second_try || !self.toggle(item) {
-                break;
+            Body::Thinking { open, .. } if *open != Some(true) => open.replace(true),
+            Body::Prompt { told, open, .. } if !told.is_empty() && !*open => {
+                *open = true;
+                Some(false)
             }
-            self.items[item].layout(width, self.view == View::Verbose);
-        }
-        self.show(item);
+            _ => return false,
+        };
+        *rows = None;
+        self.peeked = Some(Peeked { item, open, is_hidden: std::mem::take(is_hidden) });
+        true
     }
 
-    pub fn holds(&self, item: usize, wanted: &str) -> bool {
-        self.items.get(item).is_some_and(|item| match &item.body {
+    /// The search goes on or is over, so what it has opened is as it was before.
+    pub fn close_peeked(&mut self) {
+        let Some(peeked) = self.peeked.take() else { return };
+        let Some(Item { body, rows, is_hidden, .. }) = self.items.get_mut(peeked.item) else { return };
+        match body {
+            Body::Tool(tool) => tool.open = peeked.open,
+            Body::Thinking { open, .. } => *open = peeked.open,
+            Body::Prompt { open, .. } => *open = false,
+            _ => return,
+        }
+        (*rows, *is_hidden) = (None, peeked.is_hidden);
+    }
+
+    /// Show the place number `nth` of a word in an item, opening the item when it hides there. Gives its row.
+    pub fn show_word(&mut self, item: usize, wanted: &str, nth: usize) -> Option<usize> {
+        if self.peeked.as_ref().is_some_and(|peeked| peeked.item != item) {
+            self.close_peeked();
+        }
+        let is_folded = self.view == View::Focus && self.items.get(item).is_some_and(|item| item.is_hidden);
+        if let Some(prompt) = self.prompt(item, Direction::Up).filter(|_| is_folded) {
+            self.toggle(prompt);
+        }
+        let place = |transcript: &mut Self| {
+            transcript.height(item);
+            let rows: Vec<Line> = transcript.items.get(item)?.rows().cloned().collect();
+            Some(find::places(&rows, wanted)).filter(|places| !places.is_empty())
+        };
+        let mut places = place(self);
+        // Some of it may be left out of its rows.
+        if places.as_ref().is_none_or(|places| places.len() < self.places(item, wanted)) && self.peek(item) {
+            places = place(self);
+        }
+        let Some(places) = places else {
+            self.show(item);
+            return None;
+        };
+        let row = places[nth.min(places.len() - 1)][0].0;
+        self.show_row(item, row);
+        Some(self.gap_before(item) + row)
+    }
+
+    #[cfg(test)]
+    fn holds(&self, item: usize, wanted: &str) -> bool {
+        self.places(item, wanted) > 0
+    }
+
+    /// How often this stands in an item, also where the item doesn't show it.
+    pub fn places(&self, item: usize, wanted: &str) -> usize {
+        let count = |text: &str| search::count(text, wanted);
+        self.items.get(item).map_or(0, |item| match &item.body {
             Body::Prompt { text, told, .. } => {
-                search::contains(text, wanted) || told.iter().any(|told| search::contains(told, wanted))
+                // Words between the program and the model are shown only in this view.
+                let is_shown = self.view == View::Verbose;
+                count(text) + told.iter().filter(|_| is_shown).map(|told| count(told)).sum::<usize>()
             }
-            Body::Thinking { text, .. } | Body::Note { text, .. } => search::contains(text, wanted),
-            Body::Answer(document) => search::contains(document.source(), wanted),
+            Body::Thinking { text, .. } | Body::Note { text, .. } => count(text),
+            Body::Answer(document) => count(document.source()),
             Body::Tool(tool) => {
-                search::contains(&tool.object, wanted)
-                    || match &tool.detail {
-                        Detail::None => false,
-                        Detail::Output { text, .. } => search::contains(text, wanted),
-                        Detail::Diff(diff) => diff.holds(wanted),
+                count(&tool.object)
+                    + match &tool.detail {
+                        Detail::None => 0,
+                        Detail::Output(printed) => count(&printed.text),
+                        Detail::Diff(diff) => diff.places(wanted),
                     }
             }
-            Body::Receipt { .. } | Body::Counted { .. } => false,
-            Body::Todos(todos) => todos.iter().any(|todo| search::contains(&todo.text, wanted)),
+            Body::Receipt { .. } | Body::Counted { .. } => 0,
+            Body::Todos(todos) => todos.iter().map(|todo| count(&todo.text)).sum(),
         })
     }
 
@@ -1193,7 +1392,7 @@ impl Transcript {
             Body::Note { text, .. } => ("the line", text.clone()),
             Body::Tool(tool) => match &tool.detail {
                 Detail::None => ("the line", tool.object.clone()),
-                Detail::Output { text, .. } => ("the output", text::output(text).into_owned()),
+                Detail::Output(printed) => ("the output", text::output(&printed.text).into_owned()),
                 Detail::Diff(diff) => ("the change", diff.to_text()),
             },
             Body::Todos(todos) => {
@@ -1263,6 +1462,22 @@ impl Transcript {
             out.push_str("\n\n");
         }
         out
+    }
+
+    /// What it thinks right now, or thought last.
+    pub fn last_thought(&self) -> Option<&str> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Thinking { text, .. } => Some(text.trim()).filter(|text| !text.is_empty()),
+            _ => None,
+        })
+    }
+
+    /// When the main agent asked for a helper with this name, as the number of the event.
+    pub fn asked_for_agent(&self, name: &str) -> Option<u64> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => Some(item.seq),
+            _ => None,
+        })
     }
 
     /// The last answer with text, and whether it is complete.
@@ -1401,6 +1616,11 @@ impl Item {
         Self { seq, body, rows: None, is_hidden, is_asked_for, calls: None, is_unfolded }
     }
 
+    /// What was thought is over when the next step comes, so the usual view leaves it out from then on.
+    fn hide_thought(&mut self, view: View) {
+        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { took: Some(_), .. });
+    }
+
     /// Lay out if needed, with `all` there is to see; returns the height.
     fn layout(&mut self, width: usize, all: bool) -> usize {
         if let Body::Answer(document) = &mut self.body {
@@ -1438,10 +1658,7 @@ impl Item {
 
     fn running_since(&self) -> Option<u64> {
         match &self.body {
-            Body::Tool(tool) => match tool.state {
-                State::Running { since } => Some(since),
-                _ => None,
-            },
+            Body::Tool(tool) => tool.clock(),
             _ => None,
         }
     }
@@ -1464,7 +1681,7 @@ impl Body {
 }
 
 /// The parts of a prompt that the person wrote, without those the program puts beside them.
-fn own_parts(parts: &[Part]) -> Vec<&Part> {
+pub(crate) fn own_parts(parts: &[Part]) -> Vec<&Part> {
     let is_ours = |part: &&Part| match part {
         Part::Text { text } => PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)),
         _ => false,
@@ -1491,15 +1708,44 @@ fn is_note(part: &Part) -> bool {
 /// What the program told the model by itself.
 fn told(parts: &[Part]) -> Vec<String> {
     let notes = parts.iter().filter(|part| is_note(part)).filter_map(|part| match part {
-        Part::Text { text } => Some(text.trim_start_matches(PROGRAM_NOTE)),
+        Part::Text { text } => Some(without_marks(text)),
         _ => None,
     });
-    notes.map(|text| text.trim().trim_end_matches("</program-note>").trim().to_owned()).collect()
+    notes.collect()
+}
+
+fn without_marks(text: &str) -> String {
+    let text = text.trim_start_matches(PROGRAM_NOTE).trim();
+    let text = text.trim_end_matches("</program-note>").trim();
+    let note = text.lines().filter(|line| !is_mark(line)).collect::<Vec<_>>().join("\n");
+    match note.strip_prefix("From a hook of the person: ") {
+        Some(body) => format!("From a hook: {body}"),
+        None => note,
+    }
+}
+
+const REPORT: (&str, &str) = ("<agent-report", "</agent-report>");
+
+/// A line of ours around what an agent reported.
+fn is_mark(line: &str) -> bool {
+    line == REPORT.1 || line.starts_with(REPORT.0) && line.ends_with('>')
+}
+
+/// What an agent reported. The facts, the marks and the advice around it are for the model.
+pub fn report_of(text: &str) -> &str {
+    let report = text.split_once(REPORT.0).and_then(|(_, rest)| Some(rest.split_once(">\n")?.1));
+    match report {
+        Some(report) => report.split_once(REPORT.1).map_or(report, |(report, _)| report).trim_end(),
+        None => match text.rsplit_once("\n\nTo ") {
+            Some((facts, advice)) if advice.contains("call Task") => facts,
+            _ => text,
+        },
+    }
 }
 
 impl Tool {
-    fn new(call: &ToolCall, title: &str) -> Self {
-        let (verb, object) = describe(call, title);
+    fn new(call: &ToolCall, title: &str, folder: &str) -> Self {
+        let (verb, object) = describe(call, title, folder);
         Self {
             call_id: call.id.clone(),
             verb,
@@ -1508,9 +1754,19 @@ impl Tool {
             result: Line::default(),
             detail: Detail::None,
             refused: None,
+            is_declined: false,
+            answer: None,
             open: None,
-            is_folded: false,
+            fold: Fold::Not,
             is_own: false,
+        }
+    }
+
+    /// Since when it has been working. While it waits for the person it isn't.
+    pub fn clock(&self) -> Option<u64> {
+        match self.state {
+            State::Running { since } if self.answer.is_none() => Some(since),
+            _ => None,
         }
     }
 
@@ -1519,12 +1775,41 @@ impl Tool {
     }
 
     pub fn is_open(&self, all: bool) -> bool {
-        let is_change = matches!(self.detail, Detail::Diff(_)) && !self.is_folded;
-        let is_usually = self.is_own || is_change || self.state == State::Failed;
+        let is_change = matches!(self.detail, Detail::Diff(_)) && self.fold == Fold::Not;
+        // With a no only what the person wrote is there.
+        let is_no = self.is_declined || self.answer.is_some_and(|answer| answer != "answered");
+        let is_usually = self.is_own || is_change || is_no || self.state == State::Failed;
         self.open.unwrap_or(all || is_usually)
     }
 
+    /// Not all that it printed or changed is in the conversation, or not all of each line.
+    fn has_more(&self, all: bool, width: usize) -> bool {
+        let margin = self.margin(width).width();
+        let is_wide = |text: &str| {
+            text.trim_end().rsplit('\n').take(OWN_PREVIEW).any(|line| text::width(line) + margin > width)
+        };
+        !self.is_open(all)
+            || self.is_cut(all)
+            || self.is_running()
+            || matches!(&self.detail, Detail::Output(printed) if is_wide(&printed.text))
+    }
+
+    /// `Run cargo test`, or only the command when the person ran it.
+    pub fn title(&self) -> String {
+        if self.is_own { self.object.clone() } else { format!("{} {}", self.verb, self.object) }
+    }
+
+    /// Lines and bytes of what was printed or changed.
+    pub fn size(&self) -> (usize, usize) {
+        match &self.detail {
+            Detail::None => (0, 0),
+            Detail::Output(printed) => (printed.lines(), printed.text.len()),
+            Detail::Diff(diff) => (diff.len(), 0),
+        }
+    }
+
     fn finish(&mut self, result: &ToolResult, ms: u64, display: Option<&Value>) {
+        let has_begun = self.state != State::Waiting;
         self.state = if result.is_error { State::Failed } else { State::Done };
         let output: String = result
             .content
@@ -1535,7 +1820,11 @@ impl Tool {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let output = if self.verb == "Agent" { report_of(&output).to_owned() } else { output };
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
+        // What the model reads there also says how it goes on, and that is nothing for a person.
+        let words = shown("words").map(str::to_owned);
+        let output = words.unwrap_or(output);
         self.result = match shown("summary") {
             Some(summary) => {
                 let is_new = summary.starts_with('+') && !summary.contains(' ');
@@ -1548,11 +1837,22 @@ impl Tool {
             self.result = diff.summary();
             self.detail = Detail::Diff(diff);
         } else if !output.trim().is_empty() {
-            self.detail = Detail::output(&output);
+            self.detail = Detail::output(&output, display);
         }
-        if let Some(reason) = &self.refused {
+        let answer = self.answer.or((self.is_declined && result.is_error).then_some("declined"));
+        if let Some(answer) = answer {
+            (self.state, self.result) = (State::Done, Line::new(answer, SOFT));
+            // What the model is told isn't for the person. Their own words are.
+            let words = output.split_once("They said: ").filter(|_| result.is_error).map(|(_, words)| words);
+            if answer != "answered" {
+                self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
+            }
+        } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
-            self.detail = Detail::output(reason);
+            self.detail = Detail::output(reason, None);
+        } else if display.and_then(|display| display.get("stopped")).is_some_and(|stopped| stopped == true) {
+            // Somebody wanted that, so nothing went wrong.
+            (self.state, self.result) = (State::Done, stopped(has_begun.then_some(ms)));
         } else if result.is_error {
             let what = shown("summary").map_or_else(|| "failed".to_owned(), one_line);
             self.result = Line::new(&what, BAD);
@@ -1572,21 +1872,27 @@ impl Tool {
 }
 
 impl Detail {
-    fn output(output: &str) -> Self {
-        let lines = output.trim_end().matches('\n').count() + 1;
-        Self::Output { text: end_of(output, MAX_LIVE).to_owned(), lines }
+    fn output(output: &str, display: Option<&Value>) -> Self {
+        Self::Output(Printed::new(output, display))
     }
 
     fn size(&self) -> usize {
         match self {
-            Self::Output { text, .. } => text.len(),
+            Self::Output(printed) => printed.text.len(),
             Self::None | Self::Diff(_) => 0,
         }
     }
 }
 
+/// What the person stopped, whoever had begun it. Without a time it hadn't begun.
+fn stopped(ms: Option<u64>) -> Line {
+    let words =
+        ms.map_or("stopped before it ran".to_owned(), |ms| format!("stopped after {}", format::took(ms)));
+    Line::new(&words, WARN)
+}
+
 /// The last `most` bytes, or a few less.
-fn end_of(text: &str, most: usize) -> &str {
+pub fn end_of(text: &str, most: usize) -> &str {
     let from = (text.len().saturating_sub(most)..=text.len()).find(|at| text.is_char_boundary(*at));
     &text[from.unwrap_or(0)..]
 }
@@ -1607,16 +1913,22 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
     let count = format::plural(files.len(), "file", "files");
     // A few lines are read at once. Many are a list to choose from.
     let is_open = added + removed <= MOST_OPEN;
-    let row = |Changed { verb, diff, is_binary }: Changed| Tool {
+    let row = |Changed { verb, diff, is_binary, is_private }: Changed| Tool {
         call_id: String::new(),
         verb: verb.to_owned(),
         object: diff.path.clone(),
         state: State::Done,
-        result: if is_binary { Line::new("not text", SOFT) } else { diff.summary() },
+        result: match (is_private, is_binary) {
+            (true, _) => Line::new("may hold secrets, not shown", SOFT),
+            (_, true) => Line::new("not text", SOFT),
+            _ => diff.summary(),
+        },
         detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
         refused: None,
+        is_declined: false,
+        answer: None,
         open: Some(is_open),
-        is_folded: false,
+        fold: Fold::Not,
         is_own: false,
     };
     (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
@@ -1628,7 +1940,8 @@ fn heading(plan: &str) -> String {
     one_line(line.unwrap_or_default())
 }
 
-pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
+/// In a session that works in `folder`.
+pub fn describe(call: &ToolCall, title: &str, folder: &str) -> (String, String) {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let argument = |names: &[&str]| {
         names.iter().find_map(|name| arguments.get(name).and_then(Value::as_str)).map(one_line)
@@ -1639,7 +1952,10 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
         "Edit" => ("Edit", argument(&["file_path", "path"])),
         "Glob" => ("Find", argument(&["pattern"])),
         "Grep" => ("Search", argument(&["pattern"])),
-        "Bash" => ("Run", argument(&["command"])),
+        "Bash" => {
+            let command = arguments.get("command").and_then(Value::as_str);
+            ("Run", command.map(|command| one_line(without_cd(command, folder))))
+        }
         "BashOutput" => ("Check", argument(&["shell_id"])),
         "KillShell" => ("Stop", argument(&["shell_id"])),
         "WebFetch" => ("Fetch", argument(&["url"])),
@@ -1661,6 +1977,8 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use blinkcode_protocol::report::Check;
+
     use super::*;
 
     fn text(transcript: &mut Transcript) -> String {
@@ -1687,12 +2005,31 @@ mod tests {
     }
 
     #[test]
+    fn a_row_and_a_receipt_leave_out_the_way_into_the_folder_of_the_session() {
+        let mut transcript = Transcript::default();
+        transcript.set_folder("/work/shop");
+        let command = "cd /work/shop && make test";
+        let arguments = serde_json::json!({"command": command}).to_string();
+        let call = ToolCall { id: "c".into(), name: "Bash".into(), arguments };
+        let access =
+            Access::Execute { command: command.into(), cwd: "/work/shop".into(), unconfined_reason: None };
+        transcript.tool_started(&call, &access, command, 1);
+        let check =
+            |command: &str| Check { command: command.into(), exit_code: 0, summary: None, duration_ms: None };
+        let checks = vec![check(command), check("cd /work/other && make")];
+        transcript.receipt(Receipt { checks, ..Receipt::default() }, 5, 6);
+        let shown = text(&mut transcript);
+        assert_eq!(shown.matches("make test").count(), 2, "{shown}");
+        assert!(!shown.contains("/work/shop") && shown.contains("cd /work/other && make"), "{shown}");
+    }
+
+    #[test]
     fn an_empty_answer_says_so() {
         for answer in ["", "\n\n\n", "   "] {
             let mut transcript = Transcript::default();
             transcript.text_delta(answer, 0);
             transcript.message(&Message::assistant(answer), 1);
-            assert_eq!(text(&mut transcript), "The model answered with nothing\n");
+            assert_eq!(text(&mut transcript), "The model returned no answer\n");
         }
     }
 
@@ -1744,7 +2081,7 @@ mod tests {
         }
         transcript.view(40, 10);
         assert!(transcript.holds(60, "line 250") && !transcript.holds(61, "line 250"));
-        transcript.show_word(60, "line 250");
+        transcript.show_word(60, "line 250", 0);
         assert!(text(&mut transcript).contains("line 250"));
         transcript.view(40, 10);
         assert_eq!(transcript.source(60).unwrap().1, output);
@@ -1774,32 +2111,31 @@ mod tests {
         transcript.message(&Message { role: Role::User, parts: vec![note(), part("go on")] }, 0);
         transcript.message(&Message { role: Role::User, parts: vec![note()] }, 0);
         let shown = text(&mut transcript);
-        assert!(!shown.contains("Told the model") && !shown.contains("The hook said no"), "{shown}");
+        assert!(!shown.contains("Sent to the model") && !shown.contains("The hook said no"), "{shown}");
         assert_eq!(transcript.told().collect::<Vec<_>>(), ["The hook said no\nand more"; 2]);
         let last = transcript.items.len() - 1;
+        assert!(!transcript.holds(last, "hook said") && !transcript.toggle(last), "nothing to open");
+        transcript.set_view(View::Verbose);
         assert!(transcript.holds(last, "hook said") && transcript.toggle(last));
         let opened = text(&mut transcript);
         assert_eq!(
-            opened.matches("Told the model:\n  The hook said no\n  and more\n").count(),
+            opened.matches("Sent to the model\n  The hook said no\n  and more\n").count(),
             2,
             "{opened}"
         );
         assert!(shown.contains("\ngo on\n") && !shown.contains("program-note"), "{shown}");
-        // A view that leaves out the calls opens both with one key.
+        // A view that leaves out the calls opens them with the same key.
         let call =
             ToolCall { id: "c".into(), name: "Read".into(), arguments: r#"{"file_path":"c.rs"}"#.into() };
         transcript.tool_started(&call, &Access::None, "", 0);
         transcript.toggle(last);
         transcript.set_view(View::Focus);
-        assert!(!text(&mut transcript).contains("Told the model"));
+        assert!(!text(&mut transcript).contains("Sent to the model"));
         for is_open in [true, false] {
             assert!(transcript.toggle(last));
             let shown = text(&mut transcript);
-            assert_eq!(
-                (shown.contains("Told the model"), shown.contains("c.rs")),
-                (is_open, is_open),
-                "{shown}"
-            );
+            assert_eq!(shown.contains("c.rs"), is_open, "{shown}");
+            assert!(!shown.contains("Sent to the model"), "{shown}");
         }
         transcript.set_view(View::Normal);
         assert!(!shown.contains("Be careful"), "{shown}");

@@ -71,11 +71,30 @@ pub struct ToolOutput {
     /// How the command ended that this call ran to its end. Set only by a tool that ran one:
     /// the receipt of a turn is made from it, and never from what the model says.
     pub exit_code: Option<i32>,
+    /// The command goes on after this call.
+    pub goes_on: Option<GoesOn>,
+}
+
+/// A command in the background.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoesOn {
+    /// As in [`SessionHost::background_event`](crate::SessionHost::background_event).
+    pub id: String,
+    /// The model wanted it there from the start. Otherwise it took too long, or the person sent it there.
+    pub began_there: bool,
 }
 
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
         Self { content: vec![ToolContent::Text { text: text.into() }], ..Self::default() }
+    }
+
+    fn words(&self) -> String {
+        let texts = self.content.iter().filter_map(|content| match content {
+            ToolContent::Text { text } => Some(text.as_str()),
+            ToolContent::Image { .. } => None,
+        });
+        texts.collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -86,4 +105,7 @@ pub enum ToolError {
     Failed(String),
     #[error("interrupted: {0}")]
     Interrupted(String),
+    /// The same, with what the call had done until then and what the screen shows of it.
+    #[error("interrupted: {}", .0.words())]
+    Stopped(Box<ToolOutput>),
 }

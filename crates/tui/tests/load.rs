@@ -206,6 +206,25 @@ fn one_line_of_10_mb_is_no_different() {
     within("a key", slowest((0..200).map(|_| stage.key(Code::Char('x')))), 2);
 }
 
+/// A letter that stands a million times in one line, looked for on the page of its call. That page has all that was
+/// printed.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_search_in_one_long_line_is_quick() {
+    let mut stage = Stage::new();
+    stage.exchange(1, &"x".repeat(1_000_000));
+    stage.frame();
+    let begun = Instant::now();
+    stage.app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('o')) }));
+    stage.frame();
+    within("the page of the call", begun.elapsed(), 500);
+    stage.key(Code::Char('/'));
+    // On the machine that checks this it takes 140 ms for the megabyte. Nobody waits for that, and nothing longer is
+    // searched. Measured from the beginning of the line for every place, 64 KB of it took 180 ms, and all of it would
+    // take most of a minute.
+    within("a letter that is everywhere", stage.key(Code::Char('x')), 250);
+}
+
 /// TUI-091: what a frame costs when only a clock moves, and when nothing does.
 #[test]
 #[ignore = "a limit: run with --release"]
@@ -237,7 +256,7 @@ fn a_frame_allocates_and_writes_little() {
 mod live {
     use std::{fs, thread};
 
-    use blinkcode_testkit::{Answers, Key as TerminalKey, Terminal, TerminalOptions, look::is_idle};
+    use blinkcode_testkit::{Answers, Terminal, TerminalOptions, look::is_idle};
 
     use super::*;
 
@@ -347,7 +366,7 @@ mod live {
         let held = line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1_000;
         println!("memory, idle: {held} MB, limit 40 MB");
         assert!(held < 40, "{line}");
-        terminal.press(TerminalKey::Ctrl('c')).unwrap();
+        terminal.press(blinkcode_testkit::Key::Ctrl('c')).unwrap();
         terminal.wait_for("ctrl+c again leaves").unwrap();
     }
 }

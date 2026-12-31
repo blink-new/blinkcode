@@ -49,7 +49,7 @@ async fn the_persons_own_files_need_no_yes_wherever_they_start() {
         terminal.wait_for("Ask first").unwrap();
         say(&terminal, "hello");
         let screen = terminal.wait_for("Good morning.").unwrap();
-        for words in ["would run", "/trust", "/doctor", "notes about"] {
+        for words in ["off until you trust", "/trust", "/doctor", "setup notes"] {
             assert!(!screen.contains(words), "{words} in {place}: {screen}");
         }
         assert_has_all(&stage.asked()[at], place);
@@ -61,7 +61,7 @@ async fn the_persons_own_files_need_no_yes_wherever_they_start() {
     stage.write("work/shop/.claude/settings.json", &stage.read(".claude/settings.json"));
     let script = "cd work/shop && exec \"$BLINKCODE\" --permission-mode default";
     let terminal = open_shell(&stage, script, &[("HOME", &home)]);
-    terminal.wait_for("2 things this project would run are off. /trust shows them").unwrap();
+    terminal.wait_for("2 items from this project are off until you trust them · /trust").unwrap();
 }
 
 /// The server and the rule of the home folder, without a screen.
@@ -78,9 +78,36 @@ async fn servers_and_rules_of_the_home_folder_count_there() {
     command.env("HOME", stage.project.path());
     let ended = stage.end(command, None).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-    for words in ["refused", "would run", "waits"] {
+    for words in ["refused", "off until you trust", "waits"] {
         assert!(!ended.stderr.contains(words), "{}", ended.stderr);
     }
     assert!(stage.project.path().join("made").exists());
     assert!(stage.asked()[0]["tools"].to_string().contains("mcp__notes__echo"));
+}
+
+/// 2K6: `@` alone looks into no folder of the home folder, for which the system of a Mac would ask the person.
+/// Whoever types one with `/` sees what is in it, as deep as they type.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_in_the_home_folder_is_looked_into_once_it_was_typed() {
+    let stage = Stage::new([]).await;
+    for name in ["projects/express/lib/x.js", "projects/django/a.py", "notes.txt", "Documents/letter.txt"] {
+        stage.write(name, "x");
+    }
+    // Whoever opens this one waits for ever.
+    let pipe = stage.project.path().join("Documents/.ignore");
+    assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+    let home = stage.project.path().to_str().unwrap().to_owned();
+    let script = "exec \"$BLINKCODE\" --permission-mode default";
+    let terminal = open_shell(&stage, script, &[("HOME", &home)]);
+    terminal.wait_for("Ask first").unwrap();
+    for (typed, there, elsewhere) in [
+        ("@", "notes.txt", "letter.txt"),
+        ("projects/ex", "projects/express/", "django"),
+        ("press/", "projects/express/lib/", "x.js"),
+        ("\u{15}@Documents/", "Documents/letter.txt", ".ignore"),
+    ] {
+        terminal.type_text(typed).unwrap();
+        let screen = terminal.wait_for(there).unwrap();
+        assert!(!screen.contains(elsewhere), "{typed}: {screen}");
+    }
 }
