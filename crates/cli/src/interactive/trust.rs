@@ -2,7 +2,8 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError},
+    time::Duration,
 };
 
 use blinkcode_config::{Config, HeldBack, RunFile};
@@ -12,9 +13,12 @@ use similar::TextDiff;
 
 use super::status;
 
+/// Longer than any session takes to start. It only keeps a thread from waiting for ever.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 /// What waits for a yes, and the settings to write it to. Empty until the session has started.
 #[derive(Clone, Default)]
-pub struct Waiting(Arc<Mutex<Option<Held>>>);
+pub struct Waiting(Arc<(Mutex<Option<Held>>, Condvar)>);
 
 struct Held {
     config: Config,
@@ -27,25 +31,30 @@ impl Waiting {
     /// Remember what waits, and say it as the screen shows it.
     pub fn hold(&self, config: Config, things: Vec<HeldBack>, start: Value) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, start });
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, start });
+        self.0.1.notify_all();
         shown
     }
 
     /// The session on the screen. Nothing before it has started.
     pub fn session_id(&self) -> Option<String> {
-        let waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         waiting.as_ref()?.start["session_id"].as_str().map(str::to_owned)
     }
 
-    /// What `/status` says. Nothing before the session has started.
+    /// What `/status` says. Somebody who asks while the session starts gets the answer once it has,
+    /// so this belongs on a thread of its own.
     pub fn status(&self) -> Vec<(String, String)> {
-        let waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        waiting.as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
+        let (held, started) = &*self.0;
+        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
+        let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
     }
 
     /// The person said yes to these, by their place in what the screen was given.
     pub fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
-        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(Held { config, things, .. }) = waiting.as_mut() else {
             return Err("the session hasn't started yet".into());
         };

@@ -7,7 +7,9 @@
 
 mod around;
 mod before;
+mod cash_desk;
 mod changes;
+pub mod company;
 mod draft;
 mod extensions;
 mod facts;
@@ -43,6 +45,7 @@ use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
 use before::Before;
+pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 pub use facts::{brings_filters, run_git};
 use ground::Ground;

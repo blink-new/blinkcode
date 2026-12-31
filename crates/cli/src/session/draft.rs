@@ -13,7 +13,7 @@ use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
-    Failure, Ground, around, before, extensions, facts, failed,
+    Failure, Ground, around, before, cash_desk, extensions, facts, failed,
     files::{ProjectFiles, change_limits, clean_in_background},
     own_models,
     parts::{Log, Models},
@@ -55,6 +55,7 @@ pub struct Handles {
 /// its own with a function `add`, and one line here.
 pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     stand_ins::add(ground, draft).await;
+    cash_desk::add(ground, draft);
     servers::add(ground, draft);
     rules::add(ground, draft)?;
     tools::add(ground, draft);
