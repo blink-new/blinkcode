@@ -1,5 +1,7 @@
 //! All of one call on a page: everything it printed or changed, with a search in it.
 
+use std::ops::Range;
+
 use super::*;
 use crate::{
     all_output::AllOutput,
@@ -23,6 +25,20 @@ pub enum Rest {
     Here(AllOutput),
     /// The file `is gone`, or what else is wrong with it.
     Gone(String),
+}
+
+/// Where the calls stand in the conversation, and after which change of it that was so.
+#[derive(Debug, Default)]
+pub struct CallPlaces {
+    made_at: Option<u64>,
+    items: Vec<usize>,
+}
+
+impl CallPlaces {
+    /// Which of them it is, counted from 0.
+    fn number_of(&self, item: usize) -> usize {
+        self.items.partition_point(|at| *at < item)
+    }
 }
 
 /// The call that a page is about, and its rows for the width they were made for.
@@ -153,7 +169,6 @@ impl App {
     pub(super) fn call_sheet(&self, call: &mut Call, width: usize) -> Sheet {
         let Some(tool) = self.transcript.call(call.item) else { return Sheet::default() };
         call.lay(tool, width);
-        let count = self.transcript.calls().count();
         let result = &tool.result.text;
         let mut sheet = Sheet {
             rows: std::mem::take(&mut call.rows),
@@ -161,8 +176,9 @@ impl App {
             keys: vec![('/', "search"), ('c', "copy")],
             ..Sheet::default()
         };
+        let count = self.call_places.items.len();
         if count > 1 {
-            let at = self.transcript.calls().take_while(|(item, _)| *item <= call.item).count();
+            let at = self.call_places.number_of(call.item) + 1;
             sheet.aside = format!("{at} of {count}{}{result}", if result.is_empty() { "" } else { GAP });
             sheet.beside = "other calls";
             sheet.keys.insert(0, ('l', "list"));
@@ -170,18 +186,40 @@ impl App {
         sheet
     }
 
-    /// A row for each call, as in the conversation.
-    pub(super) fn calls_sheet(&self, width: usize) -> Sheet {
-        let rows: Vec<Line> = self.transcript.calls().map(|(_, tool)| tool.row(width, false)).collect();
-        Sheet { choices: (0..rows.len()).collect(), rows, enter: "open", ..Sheet::default() }
+    /// Goes through the conversation, and only when something has happened in it since the last time.
+    pub(super) fn look_for_calls(&mut self) {
+        if self.call_places.made_at != Some(self.changes) {
+            let items = self.transcript.calls().collect();
+            self.call_places = CallPlaces { made_at: Some(self.changes), items };
+        }
+    }
+
+    /// A row for each call. There can be tens of thousands.
+    pub(super) fn calls_sheet(&self) -> Sheet {
+        let count = self.call_places.items.len();
+        Sheet { long: Some(count), choices: (0..count).collect(), enter: "open", ..Sheet::default() }
+    }
+
+    /// Of the list of calls, as in the conversation.
+    pub(super) fn rows_in_sight(&self, rows: Range<usize>, width: usize) -> impl Iterator<Item = Line> {
+        let seen = self.call_places.items.iter().skip(rows.start).take(rows.len());
+        seen.map(move |item| {
+            self.transcript.call(*item).map_or_else(Line::default, |tool| tool.row(width, false))
+        })
     }
 
     /// The list of all calls, with the mark on the one that was read.
     fn open_calls(&mut self, item: usize) {
+        self.look_for_calls();
         let mut page = Page::new("Calls", About::Calls);
-        page.selected = self.transcript.calls().position(|(at, _)| at == item).unwrap_or(0);
+        page.selected = self.call_places.number_of(item);
         self.page = None;
         self.open_page(page);
+    }
+
+    /// The call in this row of the list, as it was on the screen.
+    pub(super) fn listed_call(&self, row: usize) -> Option<usize> {
+        self.call_places.items.get(row).copied()
     }
 
     pub(super) fn call_does(&mut self, did: Did) {

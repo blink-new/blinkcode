@@ -1,7 +1,11 @@
 //! The state of the screen. Events and keys go in; frames and commands come out. Nothing
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
@@ -28,10 +32,11 @@ mod waiting;
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
 use reading::Reading;
+use reading_page::CallPlaces;
 pub use reading_page::{Call, Rest};
 
 use crate::{
-    agents::{Agent, AgentList, Agents},
+    agents::{Agent, AgentList, Agents, Worker},
     ansi,
     areas::Area,
     ask::Ask,
@@ -328,6 +333,10 @@ pub struct App {
     waits: waiting::Waits,
     /// Since when somebody is asked something.
     asked_since: Option<u64>,
+    /// How often the conversation on the screen can have changed. It counts, so that nobody compares.
+    changes: u64,
+    /// Where its calls stand, for the pages about them.
+    call_places: CallPlaces,
     /// Something to look at, over the conversation.
     page: Option<Page>,
     receipt: Option<Receipt>,
@@ -644,6 +653,8 @@ impl App {
             reading: None,
             waits: waiting::Waits::default(),
             asked_since: None,
+            changes: 0,
+            call_places: CallPlaces::default(),
             page: None,
             receipt: None,
             redo: None,
@@ -706,6 +717,7 @@ impl App {
     }
 
     pub fn event(&mut self, event: Event) {
+        self.changes += 1;
         if !self.has_clock {
             self.now = self.now.max(event.at);
         }
@@ -838,12 +850,15 @@ impl App {
                 let mut agent = Agent::new(id, name, model, task, happened);
                 agent.kind = kind;
                 agent.transcript.set_folder(&self.folder);
-                let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
-                let is_taken =
-                    |call: &str| self.agents.in_order().iter().any(|a| a.call.as_deref() == Some(call));
-                (agent.called_at, agent.call) = main.asked_for_agent(&agent.name, is_taken).unzip();
+                let worker = Worker {
+                    kind: agent.kind.clone().unwrap_or_default(),
+                    model: agent.model.clone(),
+                    title: self.model_title(&agent.model),
+                };
+                // The call stands in the conversation of whoever asked, which can be another agent.
+                let asked = self.transcript_of(event.agent_id.as_deref()).agent_began(&agent.name, worker);
+                agent.called_at = asked.filter(|_| is_main);
                 self.agents.add(agent);
-                self.name_workers();
             }
             EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
                 if let Some(agent) = self.agents.get(&id) {
@@ -1498,15 +1513,17 @@ impl App {
         self.open_page(Page::new(&title, About::Changes(files)));
     }
 
-    /// The rows of the calls that started an agent say who works there.
-    pub(crate) fn name_workers(&mut self) {
-        let named = |agent: &Agent| {
-            let model = self.model_title(&agent.model);
-            Some((agent.call.clone()?, agent.worker(&model, false)))
-        };
-        let named: Vec<_> = self.agents.in_order().iter().filter_map(named).collect();
-        let main = self.transcript_of(None);
-        named.into_iter().for_each(|(call, worker)| main.name_worker(&call, worker));
+    /// The models have names now, so the rows of the calls that started an agent say them, in all conversations.
+    fn name_models(&mut self) {
+        let ids: HashSet<&String> = self.agents.in_order().iter().map(|agent| &agent.model).collect();
+        let titles: HashMap<String, String> =
+            ids.into_iter().map(|id| (id.clone(), self.model_title(id))).collect();
+        if titles.is_empty() {
+            return;
+        }
+        self.agents.transcripts().chain([&mut self.transcript, &mut self.parked.0]).for_each(|transcript| {
+            transcript.name_models(&titles);
+        });
     }
 
     /// The kinds of agents for the list behind `@`: those of the person with what they are for, then ours.

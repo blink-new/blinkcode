@@ -144,6 +144,35 @@ fn everybody_sees_which_agent_and_which_model_worked() {
     assert!(!list.contains("explore · Flash 4 Turbo  explore") && list.contains("explore 3"), "{list}");
 }
 
+/// The same in the conversation of an agent that starts another one, and when the models get their names later.
+#[test]
+fn an_agent_says_who_works_for_it() {
+    let mut person = Person::with_agents(0);
+    person.size = (110, 36);
+    begins(&mut person, "a1", "read the parser", "critic");
+    let arguments = json!({"description": "find the tests"}).to_string();
+    let call = json!({"id": "deep", "name": "Task", "arguments": arguments});
+    let access = json!({"kind": "none"});
+    person.sees(Some("a1"), json!({"type": "tool_started", "call": call, "access": access, "title": ""}));
+    person.sees(
+        Some("a1"),
+        json!({"type": "agent_started", "id": "a2", "name": "find the tests", "model": "deep/flash-4",
+            "task": "Find them.", "kind": "explore"}),
+    );
+    assert!(!person.screen().contains("explore"), "it is the business of the other one");
+    person.ctrl('t');
+    person.press(Code::Enter);
+    let inside = person.screen();
+    assert!(row_with(&inside, "find the tests").contains("explore · flash-4"), "{inside}");
+    let model = Model { id: "deep/flash-4".into(), name: "Flash 4 Turbo".into(), ..Model::default() };
+    person.app.set_models(vec![Choice { model: Some(model), ..Choice::default() }], false);
+    let inside = person.screen();
+    assert!(row_with(&inside, "find the tests").contains("explore · Flash 4 Turbo"), "{inside}");
+    person.press(Code::Escape);
+    let main = person.screen();
+    assert!(row_with(&main, "critic").contains("critic · Flash 4 Turbo"), "{main}");
+}
+
 /// 2C10: `@` offers the person's own agents before the files, and ours to whoever types their name.
 #[test]
 fn an_agent_is_named_like_a_file() {

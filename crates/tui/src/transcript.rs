@@ -3,7 +3,7 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use blinkcode_protocol::{
     Access, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
@@ -14,6 +14,7 @@ use blinkcode_protocol::{
 use serde_json::Value;
 
 use crate::{
+    agents::Worker,
     changes::Changed,
     diff::Diff,
     find, format,
@@ -211,8 +212,8 @@ pub struct Tool {
     pub fold: Fold,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
-    /// Of a call that started an agent: which kind of agent, and which model works for it.
-    pub worker: String,
+    /// Of a call that started an agent: who works there.
+    pub worker: Option<Worker>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -721,7 +722,7 @@ impl Transcript {
             open: None,
             fold: Fold::Not,
             is_own: true,
-            worker: String::new(),
+            worker: None,
         })));
     }
 
@@ -1081,9 +1082,9 @@ impl Transcript {
         }
     }
 
-    /// All of them, with where they stand.
-    pub fn calls(&self) -> impl Iterator<Item = (usize, &Tool)> {
-        (0..self.items.len()).filter_map(|item| Some((item, self.call(item)?)))
+    /// Where all of them stand.
+    pub fn calls(&self) -> impl Iterator<Item = usize> {
+        (0..self.items.len()).filter(|item| self.call(*item).is_some())
     }
 
     pub fn call_beside(&self, from: usize, to: Direction) -> Option<usize> {
@@ -1482,24 +1483,35 @@ impl Transcript {
         })
     }
 
-    /// Say in the row of a call who works on it.
-    pub fn name_worker(&mut self, call_id: &str, worker: String) {
-        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id) {
-            (tool.worker, *rows) = (worker, None);
+    /// An agent has begun. The row of the call that asked for one with this name says who works on it. Of several with
+    /// one name each is taken once, in their order. Gives the number of the event that the call came with.
+    pub fn agent_began(&mut self, name: &str, worker: Worker) -> Option<u64> {
+        let asks = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.verb == "Agent" && tool.object == name);
+        let is_free = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.is_running() && tool.worker.is_none());
+        // Those that were asked for together stand near the end.
+        let near = self.items.len().saturating_sub(256);
+        let next = self.items[near..].iter().position(|item| asks(item) && is_free(item)).map(|at| near + at);
+        let at = next.or_else(|| self.items.iter().rposition(asks))?;
+        let item = &mut self.items[at];
+        if let Body::Tool(tool) = &mut item.body
+            && tool.worker.is_none()
+        {
+            (tool.worker, item.rows) = (Some(worker), None);
         }
+        Some(item.seq)
     }
 
-    /// The call that asked for an agent with this name, and the event it came with. Of several with one name each
-    /// is taken once, in their order.
-    pub fn asked_for_agent(&self, name: &str, is_taken: impl Fn(&str) -> bool) -> Option<(u64, String)> {
-        let of = |item: &Item| match &item.body {
-            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => {
-                Some((item.seq, tool.call_id.clone(), tool.is_running() && !is_taken(&tool.call_id)))
+    /// The names of the models are known now, by what requests call them.
+    pub fn name_models(&mut self, titles: &HashMap<String, String>) {
+        for item in &mut self.items {
+            if let Body::Tool(tool) = &mut item.body
+                && let Some(worker) = &mut tool.worker
+                && let Some(title) = titles.get(&worker.model).filter(|title| **title != worker.title)
+            {
+                worker.title.clone_from(title);
+                item.rows = None;
             }
-            _ => None,
-        };
-        let next = self.items.iter().filter_map(of).find(|(.., is_next)| *is_next);
-        next.or_else(|| self.items.iter().rev().find_map(of)).map(|(seq, call, _)| (seq, call))
+        }
     }
 
     /// The last answer with text, and whether it is complete.
@@ -1781,7 +1793,7 @@ impl Tool {
             open: None,
             fold: Fold::Not,
             is_own: false,
-            worker: String::new(),
+            worker: None,
         }
     }
 
@@ -1953,7 +1965,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         open: Some(is_open),
         fold: Fold::Not,
         is_own: false,
-        worker: String::new(),
+        worker: None,
     };
     (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }

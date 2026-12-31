@@ -106,6 +106,7 @@ impl App {
         if id == self.shown_agent {
             return;
         }
+        self.changes += 1;
         self.selecting.clear();
         self.transcript.close_peeked();
         self.close_list();
@@ -151,7 +152,7 @@ impl App {
         let column = |agent: &Agent| {
             let is_shown = shown.as_ref() == Some(&agent.id);
             let transcript = if is_shown { &self.transcript } else { &agent.transcript };
-            let worker = agent.worker(&self.model_title(&agent.model), true);
+            let worker = agent.worker(self.model_title(&agent.model)).in_words();
             side::Column { worker, ..column(agent, transcript, &waiting, self.now) }
         };
         let columns: Vec<side::Column> = self.agents.in_order().iter().map(column).collect();

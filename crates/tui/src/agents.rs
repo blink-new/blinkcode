@@ -47,6 +47,25 @@ impl Group {
 const WORKERS_FROM: usize = 90;
 const MOST_OF_WORKER: usize = 36;
 
+/// Which kind of agent does the work, and with which model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Worker {
+    /// Such as `explore`. Empty in sessions of earlier versions.
+    pub kind: String,
+    /// What requests call the model.
+    pub model: String,
+    /// What people call it, as far as that is known by now.
+    pub title: String,
+}
+
+impl Worker {
+    /// `explore · DeepSeek V4.1 Flash`
+    pub fn in_words(&self) -> String {
+        let parts = [&*text::exact(&self.kind), &*self.title];
+        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
+}
+
 /// A model that says nothing for this long may be stuck.
 const SILENT_MS: u64 = 60_000;
 
@@ -61,8 +80,6 @@ pub struct Agent {
     pub started: u64,
     /// The number of the event in which somebody asked for it, as far as that is known.
     pub called_at: Option<u64>,
-    /// The call that asked for it.
-    pub call: Option<String>,
     /// When it ended, whether it went well, and what it said.
     pub ended: Option<(u64, bool, String)>,
     pub was_stopped: bool,
@@ -124,6 +141,10 @@ impl Agents {
     pub fn get(&mut self, id: &str) -> Option<&mut Agent> {
         // The newest agents say the most.
         self.all.iter_mut().rev().find(|agent| agent.id == id)
+    }
+
+    pub fn transcripts(&mut self) -> impl Iterator<Item = &mut Transcript> {
+        self.all.iter_mut().map(|agent| &mut agent.transcript)
     }
 
     pub fn find(&self, id: &str) -> Option<&Agent> {
@@ -216,9 +237,11 @@ impl Agents {
     ) -> Rows {
         let listed = self.listed(list, waiting, now);
         // Who works there has a column of its own where there is room for it.
-        let worker = |agent: &Agent| agent.worker(&model(&agent.model), true);
-        let widest = listed.iter().map(|(_, agent)| text::width(&worker(agent))).max().unwrap_or(0);
-        let workers = if width < WORKERS_FROM { 0 } else { widest.min(MOST_OF_WORKER) };
+        let has_workers = width >= WORKERS_FROM;
+        let worker = |agent: &Agent| agent.worker(model(&agent.model)).in_words();
+        let named: Vec<String> =
+            listed.iter().filter(|_| has_workers).map(|(_, agent)| worker(agent)).collect();
+        let workers = named.iter().map(|worker| text::width(worker)).max().unwrap_or(0).min(MOST_OF_WORKER);
         let longest = listed.iter().map(|(_, agent)| text::width(&agent.name)).max().unwrap_or(0);
         let names = longest.clamp(10, (width / 3).saturating_sub(2).max(10));
         let mut rows = vec![self.totals(waiting), Line::default()];
@@ -226,7 +249,7 @@ impl Agents {
         type Row<'a> = (Line, Option<&'a Agent>, Option<(&'static str, Style)>);
         let mut body: Vec<Row<'_>> = Vec::new();
         let mut last = None;
-        for (group, agent) in &listed {
+        for (at, (group, agent)) in listed.iter().enumerate() {
             if last != Some(*group) {
                 if last.is_some() {
                     body.push((Line::default(), None, None));
@@ -235,7 +258,12 @@ impl Agents {
                 last = Some(*group);
             }
             body.push((
-                agent.line(waiting, (names, workers, &worker(agent)), (width, self.has_cost), now),
+                agent.line(
+                    waiting,
+                    (names, workers, named.get(at).map_or("", String::as_str)),
+                    (width, self.has_cost),
+                    now,
+                ),
                 Some(agent),
                 Some(group.mark()),
             ));
@@ -286,7 +314,6 @@ impl Agent {
             task,
             started: now,
             called_at: None,
-            call: None,
             ended: None,
             was_stopped: false,
             meter: Meter::default(),
@@ -306,13 +333,11 @@ impl Agent {
         (waits_for_model && silent >= SILENT_MS).then(|| format!("no answer for {}", format::elapsed(silent)))
     }
 
-    /// `explore · DeepSeek V4.1 Flash`, with the model in the words of the lists. Beside its name the kind stands
-    /// only where that doesn't say it already.
-    pub fn worker(&self, model: &str, is_beside_name: bool) -> String {
-        let is_said = |kind: &str| is_beside_name && kind == self.called;
-        let kind = self.kind.as_deref().filter(|kind| !is_said(kind)).map(text::exact);
-        let parts = [kind.as_deref().unwrap_or(""), model];
-        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+    /// Who works, beside its name: the kind stands there only where that doesn't say it already. `model` is the name
+    /// that people know it by.
+    pub fn worker(&self, model: String) -> Worker {
+        let kind = self.kind.clone().filter(|kind| *kind != self.called);
+        Worker { kind: kind.unwrap_or_default(), model: self.model.clone(), title: model }
     }
 
     /// How long it has worked, or did.

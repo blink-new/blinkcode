@@ -234,7 +234,7 @@ impl App {
                 ..Sheet::default()
             },
             About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
-            About::Calls => self.calls_sheet(width),
+            About::Calls => self.calls_sheet(),
             About::Call(call) => self.call_sheet(call, width),
             About::Skills(filter) => self.skills_sheet(filter, width),
         }
@@ -273,8 +273,7 @@ impl App {
         page.was_scrolled &= !matches!(did, Did::Choice(_));
         match (&mut page.about, did) {
             (About::Calls, Did::Choice(at)) => {
-                let item = self.transcript.calls().nth(at).map(|(item, _)| item);
-                if let Some(item) = item {
+                if let Some(item) = self.listed_call(at) {
                     self.open_call(item, Find::default());
                 }
             }
@@ -636,6 +635,9 @@ impl App {
             self.page = None;
             return false;
         }
+        if has_call || matches!(&self.page, Some(Page { about: About::Calls, .. })) {
+            self.look_for_calls();
+        }
         let Some(mut page) = self.page.take() else { return false };
         // Whoever reads the end of what is being printed goes on reading its end.
         let is_first = page.height == 0;
@@ -685,6 +687,10 @@ impl App {
         for (at, line) in sheet.rows.iter().skip(page.scroll).take(room).enumerate() {
             put_row(screen, place, first + at, line);
         }
+        if sheet.long.is_some() {
+            let rows = self.rows_in_sight(page.scroll..page.scroll + room, place.width);
+            rows.enumerate().for_each(|(at, line)| put_row(screen, place, first + at, &line));
+        }
         if let About::Call(call) = &page.about {
             let shown = page.scroll..page.scroll + room;
             for (row, cols, is_shown) in call.find.marks().filter(|(row, ..)| shown.contains(row)) {
@@ -693,7 +699,10 @@ impl App {
                 screen.highlight(cols.start, row, cols.end, paper);
             }
         }
-        for (at, row) in sheet.choices.iter().enumerate() {
+        // The one that begins above the window can reach into it.
+        let above = sheet.choices.partition_point(|row| *row <= page.scroll).saturating_sub(1);
+        let in_sight = |(_, row): &(usize, &usize)| **row < page.scroll + room;
+        for (at, row) in sheet.choices.iter().enumerate().skip(above).take_while(in_sight) {
             let end = sheet.choices.get(at + 1).copied().unwrap_or(page.height);
             let its_own = (*row..end).filter(|row| !sheet.apart.contains(row));
             for row in its_own.filter_map(|row| row.checked_sub(page.scroll)).filter(|row| *row < room) {

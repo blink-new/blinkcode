@@ -9,6 +9,7 @@ use super::{
     signs::{self, GAP, VERBS, WIDE_OUTPUT},
 };
 use crate::{
+    agents::Worker,
     all_output::AllOutput,
     app::Rest,
     format,
@@ -124,12 +125,12 @@ impl Tool {
         let room = width.saturating_sub(VERBS + result);
         // Two blank ones stand between them.
         let about = text::width(&self.object).min(LEAST_ABOUT) + 2;
-        let kind = self.worker.split(" · ").next().unwrap_or_default();
-        let fits = |worker: &&str| !worker.is_empty() && about + text::width(worker) <= room;
-        let Some(worker) = [&*self.worker, kind].into_iter().find(fits) else {
+        let fits = |worker: &String| !worker.is_empty() && about + text::width(worker) <= room;
+        let in_words = |worker: &Worker| [worker.in_words(), text::exact(&worker.kind).into_owned()];
+        let Some(worker) = self.worker.as_ref().and_then(|who| in_words(who).into_iter().find(fits)) else {
             return Cow::Borrowed(&self.result);
         };
-        let mut line = Line::new(worker, SOFT);
+        let mut line = Line::new(&worker, SOFT);
         if result > 0 {
             line.push(GAP, TEXT);
             line.push_line(&self.result);
