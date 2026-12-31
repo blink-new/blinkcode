@@ -333,7 +333,7 @@ impl Store {
     pub fn erase_project(&self, project: &ProjectId) -> Result<()> {
         let all = self.sessions_of(project);
         for id in &all {
-            drop(Lock::take(&self.locate(id)?.lock())?);
+            drop(Lock::take_after_a_moment(&self.locate(id)?.lock())?);
         }
         for id in &all {
             self.erase(id)?;
@@ -355,7 +355,7 @@ impl Store {
     /// Remove a session's files now. There is no way back.
     pub fn erase(&self, id: &SessionId) -> Result<()> {
         let paths = self.locate(id)?;
-        let _ours = Lock::take(&paths.lock())?;
+        let _ours = Lock::take_after_a_moment(&paths.lock())?;
         session::remove(&paths, Some(&self.index))?;
         // An open file can't be removed on Windows; `clean` takes the empty lock later.
         let _ = fs::remove_file(paths.lock());

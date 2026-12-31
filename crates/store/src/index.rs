@@ -1082,8 +1082,12 @@ mod tests {
     fn what_was_read_before_a_change_is_not_stored_after_it() {
         let place = tempfile::tempdir().unwrap();
         let store = Store::open(place.path().join("data")).unwrap();
+        let folder = place.path().join("data/sessions");
+        // Without the folder there is no index yet, and lists would come from the files.
+        fs::create_dir_all(&folder).unwrap();
         store.refresh_index().unwrap();
-        let index = Index::new(place.path().join("data/sessions"));
+        assert_eq!(store.index_state(), IndexState::Ready);
+        let index = Index::new(folder);
         let titles = |query: &ListQuery| {
             let page = store.list(query).unwrap().sessions;
             page.into_iter().map(|session| session.title).collect::<Vec<_>>()
