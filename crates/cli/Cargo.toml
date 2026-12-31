@@ -17,6 +17,7 @@ blinkcode-engine.workspace = true
 blinkcode-mcp.workspace = true
 blinkcode-models.workspace = true
 blinkcode-net.workspace = true
+blinkcode-permissions.workspace = true
 blinkcode-protocol.workspace = true
 blinkcode-sandbox.workspace = true
 blinkcode-store.workspace = true
