@@ -2,7 +2,8 @@
 
 use std::io::{self, IsTerminal, Read};
 
-use blinkcode_account::{ProviderKeyError, ProviderKeys, usual_variable};
+use blinkcode_account::{Environment, ProviderKeyError, ProviderKeys, usual_variable};
+use blinkcode_config::Paths;
 use blinkcode_protocol::Secret;
 
 use crate::{
@@ -14,8 +15,21 @@ use crate::{
 
 const NOT_A_KEY: &str = "A key is one word without spaces. Copy it again.";
 
+/// The name of the file for people without a keychain.
+pub const FILE: &str = "provider-keys.json";
+
+/// The saved keys. Their file lies in the data folder, which no command of a model can see. It was
+/// beside the settings before, and is moved from there. The words say why that did not work.
+pub fn saved(environment: &Environment, paths: &Paths) -> (ProviderKeys, Option<String>) {
+    let keys = ProviderKeys::new(environment.clone(), paths.data.join(FILE));
+    let trouble = keys.take_over(&paths.config.join(FILE)).err();
+    (keys, trouble.map(|error| format!("Saved keys could not be moved to {}: {error}", paths.data.display())))
+}
+
 fn keys(here: &Here) -> ProviderKeys {
-    ProviderKeys::new(here.environment.clone(), here.config.paths().config.join("provider-keys.json"))
+    let (keys, trouble) = saved(&here.environment, here.config.paths());
+    trouble.iter().for_each(|words| out::note(words));
+    keys
 }
 
 pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -> Result<Exit, Failure> {
@@ -70,8 +84,7 @@ async fn typed(provider: &str) -> Result<Option<Secret>, Failure> {
             format!("Give the key through a pipe: printenv KEY | blinkcode login {provider} --with-key");
         return Err(Failure::new(words, Exit::Usage));
     }
-    out::note(&format!("Paste your {provider} key. It is not shown."));
-    let mut field = SecretField::open()?;
+    let mut field = SecretField::open(&format!("Paste your {provider} key. It is not shown."))?;
     loop {
         match field.next().await {
             Input::Cancel => return Ok(None),

@@ -286,8 +286,9 @@ impl Replay {
             match body {
                 EventBody::TodosChanged { todos } => self.todos = todos,
                 EventBody::PlanProposed { request_id, plan } => drop(shown.insert(request_id, plan)),
-                EventBody::PlanAnswered { request_id, approved: true } => {
-                    self.plan = shown.remove(&request_id).or(self.plan.take());
+                EventBody::PlanAnswered { request_id, approved: true, plan } => {
+                    // What the person changed in it is what holds.
+                    self.plan = plan.or(shown.remove(&request_id)).or(self.plan.take());
                 }
                 _ => {}
             }

@@ -32,6 +32,8 @@ from harbor.models.trajectories import (
     Trajectory,
 )
 
+from .variants import merged
+
 #: What Blink Code calls the provider of its settings, and the variable with the key.
 PROVIDER, KEY = "bench", "BLINKCODE_BENCH_KEY"
 _PROTOCOLS = {
@@ -61,6 +63,8 @@ class BlinkCode(BaseInstalledAgent):
         effort: str | None = None,
         context_window: int | None = None,
         max_output_tokens: int | None = None,
+        settings: dict[str, Any] | None = None,
+        measure: str = "",
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -68,6 +72,8 @@ class BlinkCode(BaseInstalledAgent):
         self._sha256 = sha256
         self._effort = effort
         self._sizes = {"contextWindow": context_window, "maxOutputTokens": max_output_tokens}
+        self._more = settings or {}
+        self._measure = measure
 
     @staticmethod
     @override
@@ -100,7 +106,7 @@ class BlinkCode(BaseInstalledAgent):
         protocol = _PROTOCOLS[access.model_api_format or ModelApiFormat.OPENAI_CHAT_COMPLETIONS]
         provider = {"baseUrl": access.execution_base_url, "protocol": protocol, "apiKeyEnv": KEY}
         sizes = {name: size for name, size in self._sizes.items() if size}
-        return {"providers": {PROVIDER: provider}, "models": {self._model(): sizes}}
+        return merged({"providers": {PROVIDER: provider}, "models": {self._model(): sizes}}, self._more)
 
     def _model(self) -> str:
         return self.model_connection.model_id or ""
@@ -121,7 +127,8 @@ class BlinkCode(BaseInstalledAgent):
         output = shlex.quote(str(self.environment_logs_dir / self._OUTPUT))
         # The exit code of the program counts, not that of `tee`. Errors stay out of the JSON.
         command = f"set -o pipefail; {shlex.join(words)} <{task} | tee {output}"
-        await self.exec_as_agent(environment, command=command, env=dict(self.model_connection.env))
+        env = {**self.model_connection.env, **({"BLINKCODE_MEASURE": self._measure} if self._measure else {})}
+        await self.exec_as_agent(environment, command=command, env=env)
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
