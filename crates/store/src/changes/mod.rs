@@ -11,6 +11,9 @@ mod repository;
 mod text;
 mod walk;
 
+#[cfg(test)]
+pub(crate) use db::Db;
+
 use std::{
     collections::HashMap,
     fs::File,
