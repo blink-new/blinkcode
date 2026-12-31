@@ -17,6 +17,7 @@ use tokio::net::TcpSocket;
 
 use crate::{
     doors::{self, Note},
+    guard::Ticket,
     plan::{Lookup, Plan, Rule, Wanted},
     proxy::{Pass, Policy as Hosts, Proxy},
     runner::{Confined, View},
@@ -135,7 +136,7 @@ pub struct Walls {
 }
 
 impl Setup {
-    pub async fn enter(&mut self, first: Option<i32>) -> io::Result<Option<Walls>> {
+    pub async fn enter(&mut self, first: Option<i32>, _: Option<&Ticket>) -> io::Result<Option<Walls>> {
         let Some(group) = first else { return Ok(None) };
         let note = self.port.map(|port| Note::new(&notes()?, port, group)).transpose()?;
         self.groups.get().insert(group);
@@ -232,6 +233,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         folder: confined.cwd.to_owned(),
         keep: vec![],
         terminal: confined.terminal.map(|_| STATUS + 1),
+        noted: None,
     };
     Ok((launch, Setup { groups, door, port: known }))
 }
