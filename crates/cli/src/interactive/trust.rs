@@ -13,7 +13,7 @@ use similar::TextDiff;
 use tokio::sync::Notify;
 
 use super::{
-    hooks,
+    hooks, rules_page,
     servers::Desk,
     status::{self, About},
 };
@@ -92,6 +92,14 @@ impl Waiting {
     /// The hooks as they are now, and which of them can't run.
     pub fn hooks(&self) -> Vec<tui::HookRow> {
         self.ask(|held| hooks::rows(&held.about.live.now(), held.about.is_bare))
+    }
+
+    /// The rules as they count now, those that were given in this session, too.
+    pub fn rules(&self) -> Vec<tui::RuleRow> {
+        self.ask(|held| {
+            let rules = held.about.rules.as_ref().map(|look| look()).unwrap_or_default();
+            rules_page::rows(&held.about.live.now(), rules)
+        })
     }
 
     /// The kinds of agents, those of the person and ours.
@@ -243,6 +251,7 @@ mod tests {
             kinds: Default::default(),
             is_bare: false,
             masker: Masker::default(),
+            rules: None,
         };
         waiting.hold(config, Vec::new(), about, None, Arc::default());
         (waiting, live)

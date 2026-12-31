@@ -17,6 +17,7 @@ mod own_line;
 mod paying;
 mod preview;
 mod pull_request;
+mod rules_page;
 mod servers;
 mod settings;
 mod status;
@@ -278,6 +279,7 @@ struct Started {
     id: Option<String>,
     before: Vec<Event>,
     held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
+    rules: Option<crate::session::Look>,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
     /// What the project would run, and may not yet.
@@ -331,6 +333,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         id,
         before,
         held_by: handles.held_by,
+        rules: handles.rules,
         payer: handles.payer,
         held,
         commands: commands::of(skills),
@@ -662,6 +665,7 @@ impl Current {
             kinds: started.kinds.clone(),
             is_bare: started.is_bare,
             masker: started.session.masker(),
+            rules: started.rules.clone(),
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));

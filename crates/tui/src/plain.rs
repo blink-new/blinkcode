@@ -490,7 +490,7 @@ impl Plain {
                 }
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
-                asked @ (Asked::Status | Asked::Hooks | Asked::Usage) => {
+                asked @ (Asked::Status | Asked::Hooks | Asked::Rules | Asked::Usage) => {
                     self.wants = Some(asked);
                     return;
                 }
@@ -632,6 +632,14 @@ pub fn run_plain(
             Some(Asked::Status) => host.status(),
             Some(Asked::Hooks) => {
                 host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
+                Vec::new()
+            }
+            Some(Asked::Rules) => {
+                let rows = host.rules();
+                if rows.is_empty() {
+                    plain.say("No rules yet.");
+                }
+                rows.iter().for_each(|row| plain.say(text::exact(&sentence(&row.in_words()))));
                 Vec::new()
             }
             Some(Asked::Usage) => {

@@ -580,6 +580,10 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
                     }
+                    Effect::Rules => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Rules(host.rules())));
+                    }
                     Effect::Trust(which) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         // It reads and writes files, and may start what was off.
@@ -830,6 +834,10 @@ impl Window<'_> {
                 }
                 Message::Hooks(hooks) => {
                     app.show_hooks(&hooks);
+                    self.is_dirty = true;
+                }
+                Message::Rules(rules) => {
+                    app.show_rules(&rules);
                     self.is_dirty = true;
                 }
                 Message::Held(held) => {

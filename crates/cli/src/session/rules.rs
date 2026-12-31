@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
+use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
@@ -47,6 +47,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.refuses = rules.refuses();
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
+    let listed = Arc::clone(&rules);
+    draft.handles.rules = Some(Arc::new(move || listed.list()));
     draft.parts.permissions = rules;
     Ok(())
 }
@@ -97,7 +99,53 @@ struct Now {
     made: Arc<Made>,
 }
 
+/// A rule for whoever wants to know what counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub behavior: Behavior,
+    pub rule: String,
+    /// `None`: the person said it in this session.
+    pub origin: Option<Origin>,
+    /// Why it doesn't do what it says.
+    pub problem: Option<String>,
+}
+
+/// Looks at the rules of a session.
+pub type Look = Arc<dyn Fn() -> Vec<Listed> + Send + Sync>;
+
 impl Rules {
+    /// Refusals first, then questions, then permissions: that is how they win.
+    fn list(&self) -> Vec<Listed> {
+        let config = self.live.now();
+        let read = RuleSet::from_config(&config);
+        let of_files = config.permission_rules().into_iter().map(|rule| {
+            let about_it = read.problems().iter().find(|problem| {
+                (problem.behavior, &problem.text, &problem.origin)
+                    == (rule.behavior, &rule.rule, &rule.origin)
+            });
+            let problem = about_it.map(|problem| problem.message.clone());
+            Listed { behavior: rule.behavior, rule: rule.rule, origin: Some(rule.origin), problem }
+        });
+        let waits =
+            config.held_back().iter().filter(|held| held.kind == "permissions" && held.name == "allow");
+        let waits = waits.map(|held| Listed {
+            behavior: Behavior::Allow,
+            rule: held.what.clone(),
+            origin: Some(held.origin.clone()),
+            problem: Some("off until trusted · /trust".to_owned()),
+        });
+        let problem =
+            config.policy().company_rules_only().then(|| "Only your company's rules count".to_owned());
+        let given = self.now().given.clone();
+        let given = given.into_iter().map(|rule| Listed {
+            behavior: Behavior::Allow,
+            rule,
+            origin: None,
+            problem: problem.clone(),
+        });
+        of_files.chain(waits).chain(given).collect()
+    }
+
     /// Looks through the project at once for files that rules refuse, beside whatever comes next,
     /// so that the first command doesn't wait for it.
     fn new(live: Arc<Live>, walls: Both, found: Arc<Extensions>, outputs: &Path) -> Arc<Self> {
@@ -445,6 +493,39 @@ mod tests {
 
     fn is_allowed(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Allow { .. })
+    }
+
+    /// What `/permissions` lists: refusals first, then questions, then permissions, and at the end a yes for this
+    /// session, which no file has. When only the company's rules count, that yes says so.
+    #[test]
+    fn the_rules_that_count_are_listed() {
+        let settings =
+            json!({"permissions": {"allow": ["Bash(ninja:*)"], "ask": ["Bash(git push:*)"], "deny": ["LS"]}});
+        let desk = Desk::new(without_a_sandbox(walls()), &settings);
+        desk.rules.remember("Bash(cargo run:*)", RuleScope::Session).unwrap();
+        let listed = || -> Vec<(String, bool, Option<String>)> {
+            desk.rules.list().into_iter().map(|one| (one.rule, one.origin.is_some(), one.problem)).collect()
+        };
+        let before = listed();
+        let names: Vec<(&str, bool)> =
+            before.iter().map(|(rule, in_a_file, _)| (&**rule, *in_a_file)).collect();
+        assert_eq!(
+            names,
+            [("LS", true), ("Bash(git push:*)", true), ("Bash(ninja:*)", true), ("Bash(cargo run:*)", false)]
+        );
+        assert!(
+            before[0].2.as_ref().unwrap().contains("refuses nothing") && before[3].2.is_none(),
+            "{before:?}"
+        );
+
+        desk.write("company/managed.json", r#"{"policy": {"companyRulesOnly": true}}"#);
+        let after = listed();
+        assert!(!is_allowed(&desk.command("cargo run x")));
+        let (rule, _, problem) = after.last().unwrap();
+        assert!(
+            rule == "Bash(cargo run:*)" && problem.as_ref().unwrap().contains("Only your company's"),
+            "{after:?}"
+        );
     }
 
     /// F-0095: what the person allowed for the session survives a change of the settings, and a

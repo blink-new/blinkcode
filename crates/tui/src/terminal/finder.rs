@@ -22,6 +22,7 @@ use crate::{
     names,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
+    rules_page::RuleRow,
     servers::{MoreServers, OtherServer, ServerOrder},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
@@ -100,6 +101,11 @@ pub trait Host: Send + Sync {
 
     /// The hooks as they are now, for `/hooks`.
     fn hooks(&self) -> Vec<HookRow> {
+        Vec::new()
+    }
+
+    /// The rules as they count now, for `/permissions`.
+    fn rules(&self) -> Vec<RuleRow> {
         Vec::new()
     }
 

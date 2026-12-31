@@ -279,7 +279,7 @@ fn pages_are_no_earlier_prompts() {
     let prompt = |text: &str| blinkcode_tui::Words::from(text).into();
     let past = ["fix the loader", "/diff", "/config", "/goal all tests pass"].map(prompt).to_vec();
     person.app.set_history(blinkcode_tui::Earlier { past, ..Default::default() });
-    for page in ["/usage", "/hooks", "/diff turn 1", "/context"] {
+    for page in ["/usage", "/hooks", "/permissions", "/diff turn 1", "/context"] {
         person.types(page);
         person.press(Code::Enter);
         person.press(Code::Escape);
@@ -288,7 +288,7 @@ fn pages_are_no_earlier_prompts() {
     assert_eq!(kept.count(), 0);
     let screen = person.ctrl('r');
     assert!(screen.contains("fix the loader") && screen.contains("/goal all tests pass"), "{screen}");
-    for page in ["/diff", "/config", "/usage", "/hooks", "/context"] {
+    for page in ["/diff", "/config", "/usage", "/hooks", "/permissions", "/context"] {
         assert!(!screen.contains(page), "{page}: {screen}");
     }
 }
@@ -572,4 +572,36 @@ fn what_was_never_sent_is_no_earlier_prompt() {
     goes_to_agent(&mut person);
     person.types("too late");
     assert!(person.press(Code::Enter).contains("has stopped") && !is_kept(&mut person));
+}
+
+/// Somebody reads this page to decide whether to trust a project, so what can't be seen in a rule, in the name of its
+/// file or in what is wrong with it is written out, and nothing in them becomes a sign of Markdown.
+#[test]
+fn the_page_of_the_rules_hides_nothing() {
+    let mut person = Person::new();
+    person.size = (150, 40);
+    let row = |from: &str, rule: &str, problem: Option<&str>| blinkcode_tui::RuleRow {
+        from: from.into(),
+        line: 3,
+        does: "allows",
+        rule: rule.into(),
+        problem: problem.map(str::to_owned),
+    };
+    let from = "This project's, a\u{200b}b/**x**_y_<b>[1](2).json";
+    person.app.show_rules(&[
+        row(from, "Bash(rm\u{200b} *:*)\u{202e}", None),
+        row(from, "Bash(``x` | <i>y</i>)", Some("off\u{2067} for *now* `z`")),
+        row(from, "Bash(grep 'a\\|b')", None),
+    ]);
+    let screen = person.screen();
+    for shown in [
+        "This project's, a<U+200B>b/**x**_y_<b>[1](2).json",
+        "Bash(rm<U+200B> *:*)<U+202E>",
+        "Bash(``x` | <i>y</i>)",
+        "off<U+2067> for *now* `z`",
+        "Bash(grep 'a\\|b')",
+    ] {
+        assert!(screen.contains(shown), "{shown} is missing: {screen}");
+    }
+    assert!(!screen.contains(['\u{200b}', '\u{202e}', '\u{2067}']), "{screen}");
 }

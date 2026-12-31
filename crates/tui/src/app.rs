@@ -61,6 +61,7 @@ use crate::{
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
+    rules_page::{self, RuleRow},
     screen::Screen,
     servers::{OtherServer, Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
@@ -481,6 +482,8 @@ pub enum Effect {
     Configure(String),
     /// Collect the hooks that count; answer with [`App::show_hooks`].
     Hooks,
+    /// Collect the rules that count; answer with [`App::show_rules`].
+    Rules,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
@@ -1575,6 +1578,11 @@ impl App {
             );
         }
         self.open_words("Agents", &page);
+    }
+
+    pub fn show_rules(&mut self, rows: &[RuleRow]) {
+        let does = commands::about_mode(self.mode, self.sandbox != Some(false));
+        self.open_words("Permissions", &rules_page::page(foot::mode_name(self.mode), does, rows));
     }
 
     /// The hooks that count, and all that the model was told beside the words of the person.

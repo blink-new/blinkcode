@@ -23,6 +23,7 @@ use crate::{
     hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
+    rules_page::RuleRow,
     servers::{MoreServers, Server},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
@@ -105,6 +106,7 @@ pub enum Message {
     /// For the page of `/usage`.
     Usage(News),
     Hooks(Vec<HookRow>),
+    Rules(Vec<RuleRow>),
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The kinds of agents, those of the person and ours.

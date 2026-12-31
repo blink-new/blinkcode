@@ -60,7 +60,7 @@ pub use live::{Live, said as problems};
 pub use own_providers::{complaint, other_provider};
 pub use parts::{look_for_new, may_be_there};
 use provider::connect;
-pub use rules::refuses;
+pub use rules::{Listed, Look, refuses};
 pub use servers::PATIENCE;
 pub use walls::Held;
 

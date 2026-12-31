@@ -67,12 +67,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("logout", &["signout"], "", "Sign out of Blink on this computer"),
     builtin("model", &["models"], "name", "Switch models"),
     builtin("effort", &["thinking"], "level", "Change thinking effort"),
-    builtin(
-        "mode",
-        &["permissions", "allowed-tools", "approvals"],
-        "mode",
-        "Choose when Blink Code asks for approval",
-    ),
+    builtin("mode", &["approvals"], "mode", "Choose when Blink Code asks for approval"),
+    builtin("permissions", &["allowed-tools", "rules"], "", "Show the rules and what needs approval"),
     builtin("hooks", &[], "", "Show when hooks run and what they tell the model"),
     builtin("skills", &["skill-doctor"], "", "List skills and commands"),
     builtin("trust", &[], "", "Review project settings that need your trust"),
@@ -314,6 +310,14 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// What a mode does by itself.
+pub fn about_mode(mode: PermissionMode, has_sandbox: bool) -> &'static str {
+    let is_it = |name: &str| mode_called(name) == Some(mode);
+    let known = choices("mode").iter().find(|(name, _)| is_it(name));
+    let (name, does) = known.copied().unwrap_or_default();
+    without_sandbox(name).filter(|_| !has_sandbox).unwrap_or(does)
+}
+
 /// The same about a mode where commands have no sandbox around them: then most of them ask as well.
 pub fn without_sandbox(mode: &str) -> Option<&'static str> {
     Some(match mode {
@@ -335,6 +339,7 @@ pub fn only_shows(text: &str) -> bool {
         | Asked::Changelog
         | Asked::Usage
         | Asked::Hooks
+        | Asked::Rules
         | Asked::Changes(_)
         | Asked::Server(_)
         | Asked::Plan
@@ -378,6 +383,7 @@ pub enum Asked {
     Logout,
     Trust,
     Hooks,
+    Rules,
     /// The page of settings, or change this one: `key=value`.
     Config(String),
     Theme(String),
@@ -494,7 +500,8 @@ pub fn read(line: &str) -> Asked {
         "model" => Asked::Engine(Command::SetModel { model: rest.to_owned() }),
         "effort" => read_word::<Effort>(rest)
             .map_or_else(|| wrong(builtin), |effort| Asked::Engine(Command::SetEffort { effort })),
-        "mode" => mode_called(rest).map_or_else(
+        "permissions" if rest.is_empty() => Asked::Rules,
+        "mode" | "permissions" => mode_called(rest).map_or_else(
             || Asked::Wrong(format!("Which mode? {}", mode_names().collect::<Vec<_>>().join(", "))),
             |mode| Asked::Engine(Command::SetPermissionMode { mode }),
         ),
