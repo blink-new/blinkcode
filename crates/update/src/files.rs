@@ -96,7 +96,7 @@ impl NewProgram {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Ok(Err(error)) => return Err(UpdateError::DoesNotRun(error.to_string())),
-                Err(_) => return Err(UpdateError::DoesNotRun("it did not answer".into())),
+                Err(_) => return Err(UpdateError::DoesNotRun("no response after 30 s".into())),
             }
         };
         let said = String::from_utf8_lossy(&output.stdout);
@@ -104,7 +104,7 @@ impl NewProgram {
             return Ok(());
         }
         let said: String = said.trim().chars().filter(|c| !c.is_control()).take(80).collect();
-        Err(UpdateError::DoesNotRun(format!("it should be {version} and says \"{said}\"")))
+        Err(UpdateError::DoesNotRun(format!("expected version {version}, got \"{said}\"")))
     }
 
     /// From here on the next start uses the new program. The one that runs keeps its own file.
@@ -159,13 +159,13 @@ pub(crate) async fn unpack_beside(program: &Path, packed: Vec<u8>) -> Result<New
                 let (new, mut file) = NewProgram::beside(&program)?;
                 let copied = io::copy(&mut entry.take(LARGEST_PROGRAM), &mut file).map_err(damaged)?;
                 if copied == LARGEST_PROGRAM {
-                    return Err(UpdateError::Unreadable("the program is far larger than it can be".into()));
+                    return Err(UpdateError::Unreadable("the executable exceeds the size limit".into()));
                 }
                 file.sync_all().map_err(|error| file_error(&new.path, error))?;
                 return Ok(new);
             }
         }
-        Err(UpdateError::Unreadable("there is no program in the package".into()))
+        Err(UpdateError::Unreadable("the package doesn't contain the executable".into()))
     };
     tokio::task::spawn_blocking(work).await.map_err(|error| UpdateError::Unreadable(error.to_string()))?
 }
