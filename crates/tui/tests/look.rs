@@ -34,6 +34,18 @@ fn permission_question() {
     insta::assert_snapshot!(screen("permission", 110, 44));
 }
 
+/// F-0558
+#[test]
+fn plan_that_waits() {
+    insta::assert_snapshot!(screen("plan", 100, 40));
+}
+
+/// In a small window its end is out of sight, and so is the yes.
+#[test]
+fn plan_in_a_small_window() {
+    insta::assert_snapshot!(screen("plan", 60, 24));
+}
+
 #[test]
 fn takeover_offer() {
     insta::assert_snapshot!(screen("takeover", 80, 24));
@@ -113,7 +125,7 @@ fn a_notice_leaves_the_first_screen_there() {
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {
-    for session in ["first-start", "working-turn", "permission", "takeover", "undo", "receipt"] {
+    for session in ["first-start", "working-turn", "permission", "plan", "takeover", "undo", "receipt"] {
         for (cols, rows) in [(80, 24), (60, 16), (40, 12), (20, 10), (5, 3), (1, 1), (200, 1), (1, 200)] {
             let text = screen(session, cols, rows);
             assert!(text.lines().count() <= rows, "{session} at {cols}x{rows}\n{text}");
