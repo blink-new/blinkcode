@@ -406,6 +406,10 @@ fn covers(rule: &str, access: &Access) -> bool {
                     is_one_command && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
                 }
                 None => rule == command,
+            }) || ["Edit", "Read"].iter().any(|name| {
+                // `mkdir made` is allowed with the one file it changes.
+                let file = inside(name).and_then(|path| path.rsplit('/').next());
+                file.is_some_and(|file| !file.is_empty() && !file.contains('*') && command.contains(file))
             })
         }
         Access::Network { url } => {
@@ -436,11 +440,14 @@ fn in_words(rule: &str) -> String {
     if let Some(domain) = inside("WebFetch").and_then(|rule| rule.strip_prefix("domain:")) {
         return format!("pages on {domain}");
     }
-    if let Some(paths) = inside("Edit") {
-        return format!("changes to {paths}");
+    // `//x` starts at the root of the disk, `/x` in the project.
+    let place =
+        |path: &str| path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path).to_owned();
+    if let Some(path) = inside("Edit") {
+        return format!("changes to {}", place(path));
     }
-    if let Some(paths) = inside("Read") {
-        return format!("reading {paths}");
+    if let Some(path) = inside("Read") {
+        return format!("reading {}", place(path));
     }
     rule.to_owned()
 }
@@ -838,6 +845,8 @@ mod tests {
             ("mcp__linear__list", tool.clone(), true),
             ("mcp__linear__delete", tool, false),
             ("Edit(src/**)", run("make"), false),
+            ("Edit(//work/made)", run("mkdir made"), true),
+            ("Edit(//work/other)", run("mkdir made"), false),
         ] {
             assert_eq!(covers(rule, &access), covered, "{rule} for {access:?}");
         }

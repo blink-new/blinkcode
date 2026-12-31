@@ -202,7 +202,8 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     }
     let rules = RuleSet::from_config(&config);
     for problem in rules.problems() {
-        found.add("settings", State::Problem, format!("{}: {}", problem.origin, problem.message));
+        let state = if problem.severity == Severity::Hint { State::Note } else { State::Problem };
+        found.add("settings", state, format!("{}: {}", problem.origin, problem.message));
     }
     if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "every file can be read");
