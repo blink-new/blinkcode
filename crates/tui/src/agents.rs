@@ -308,7 +308,7 @@ impl Agent {
         let right = if width < 40 {
             format!(" {}", format::elapsed(took))
         } else {
-            format!("{:>8}{:>9}", format::elapsed(took), format::dollars(self.meter.dollars))
+            format!("{:>8}  {:>7}", format::elapsed(took), self.meter.spent.text())
         };
         let name = if width < 40 { width.saturating_sub(right.len()) } else { column.saturating_sub(2) };
         let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);

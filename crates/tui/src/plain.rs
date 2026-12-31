@@ -18,7 +18,8 @@ use blinkcode_protocol::{
 
 use crate::{
     commands::{self, Asked, BUILTINS},
-    format, plan,
+    format::{self, Spent},
+    plan,
     question::{Asker, Permission},
     takeover,
     terminal::{Arrived, Ended, Inbox},
@@ -54,7 +55,7 @@ pub struct Plain {
     titles: Vec<(String, String)>,
     out: Vec<String>,
     commands: Vec<Command>,
-    dollars: f64,
+    spent: Spent,
     last_answer: String,
     is_done: bool,
     /// How many commands the person ran.
@@ -148,7 +149,7 @@ impl Plain {
                     self.ask_first(now, self.waiting.len());
                 }
             }
-            EventBody::UsageUpdated { cost, .. } => self.dollars += cost.map_or(0.0, |cost| cost.usd),
+            EventBody::UsageUpdated { cost, .. } => self.spent.add(*cost),
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
                 self.say(format!("Trying again, {attempt} of {max_attempts}: {}", text::exact(reason)));
             }
@@ -210,7 +211,7 @@ impl Plain {
                     TurnOutcome::TurnLimit => "Stopped at the turn limit",
                     TurnOutcome::BudgetLimit => "Stopped at the budget",
                 };
-                let (took, spent) = (format::took(*duration_ms), format::dollars(self.dollars));
+                let (took, spent) = (format::took(*duration_ms), self.spent.text());
                 self.say(format!("{how} after {took}. {spent} so far. Your turn."));
             }
             _ => {}
@@ -368,7 +369,7 @@ impl Plain {
                     }
                     return;
                 }
-                Asked::Usage => return self.say(format!("{} so far.", format::dollars(self.dollars))),
+                Asked::Usage => return self.say(format!("{} so far.", self.spent.text())),
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Copy
                 | Asked::Redo

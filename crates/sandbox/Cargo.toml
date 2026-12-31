@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 blinkcode-api.workspace = true
+blinkcode-config.workspace = true
 blinkcode-protocol.workspace = true
 tokio.workspace = true
 

@@ -1,14 +1,16 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 use blinkcode_protocol::Secret;
 
-use crate::Grant;
+use crate::{Grant, NetworkPolicy};
 
 /// What the person's settings open in the sandbox.
 #[derive(Debug, Clone, Default)]
 pub struct SandboxOptions {
     pub grants: BTreeSet<Grant>,
+    /// The hosts for commands that may use the network. Without any, each host is refused.
+    pub network_policy: Option<NetworkPolicy>,
 }
 
 /// Runs the commands of one session. Copies share what belongs to it, such as the temporary
@@ -27,6 +29,8 @@ struct Session {
     temporary: std::sync::OnceLock<Arc<crate::folders::Temporary>>,
     #[cfg(unix)]
     here: crate::system::Session,
+    #[cfg(unix)]
+    network: crate::proxy::Policy,
 }
 
 impl SandboxRunner {
@@ -37,7 +41,42 @@ impl SandboxRunner {
     pub fn with_options(options: SandboxOptions) -> Self {
         #[cfg_attr(not(unix), allow(clippy::needless_update, reason = "it has more fields elsewhere"))]
         let session = Session { options, ..Session::default() };
+        #[cfg(unix)]
+        session.network.set(session.options.network_policy.clone().unwrap_or_default());
         Self { session: Arc::new(session) }
+    }
+
+    /// Counts from now on, for commands that run already too. Nothing holds to it on Windows,
+    /// where no command is confined.
+    #[cfg_attr(not(unix), allow(unused_variables, reason = "no command is confined there"))]
+    pub fn set_network_policy(&self, policy: NetworkPolicy) {
+        #[cfg(unix)]
+        self.session.network.set(policy);
+    }
+
+    /// Hosts that commands asked for and the policy refused, since the last call. This is what
+    /// to ask the person about.
+    pub fn take_refused_hosts(&self) -> Vec<String> {
+        #[cfg(unix)]
+        return self.session.network.take_refused();
+        #[cfg(not(unix))]
+        Vec::new()
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn hosts(&self) -> &crate::proxy::Policy {
+        &self.session.network
+    }
+
+    /// The names that a command sees as empty folders in this project although they aren't there. On
+    /// Linux they keep others from putting something in these places, which programs would run.
+    /// Tell the model, or it looks into each. Git and what copies a project leave them alone.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables, reason = "nothing stands there"))]
+    pub fn empty_folders(&self, project: &Path) -> Vec<&'static str> {
+        #[cfg(target_os = "linux")]
+        return crate::plan::missing_in(project);
+        #[cfg(not(target_os = "linux"))]
+        Vec::new()
     }
 
     /// Why no command can be confined on this computer, as one sentence for the person. `None`
@@ -93,7 +132,7 @@ pub(crate) use unix::Confined;
 #[cfg(unix)]
 mod unix {
     use std::{
-        ffi::OsString,
+        ffi::{OsStr, OsString},
         fs::File,
         os::{fd::OwnedFd, unix::fs::FileTypeExt},
         path::{Path, PathBuf},
@@ -110,6 +149,7 @@ mod unix {
         folders::{self, Temporary},
         plan::{self, real},
         private,
+        proxy::Policy,
         running::{Ends, Running},
         spawn::{self, Launch, STATUS},
         system,
@@ -140,6 +180,30 @@ mod unix {
         pub temporary: &'a Temporary,
         #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "mounts and namespaces do it there"))]
         pub session: &'a system::Session,
+        /// The hosts it may reach, if it may reach any.
+        pub network: Option<&'a Policy>,
+    }
+
+    impl Confined<'_> {
+        /// Programs find the proxy through these. One that doesn't look finds no way out. Its own
+        /// servers are on this side of it.
+        pub fn reach_through(&mut self, port: u16) {
+            let proxy = OsString::from(format!("http://127.0.0.1:{port}"));
+            let local = OsString::from("localhost,127.0.0.1,::1");
+            self.environment.retain(|(name, _)| !is_about_proxies(name));
+            for name in ["http_proxy", "https_proxy", "all_proxy"] {
+                self.environment.push((name.into(), proxy.clone()));
+                self.environment.push((name.to_uppercase().into(), proxy.clone()));
+            }
+            self.environment.extend(["no_proxy", "NO_PROXY"].map(|name| (name.into(), local.clone())));
+            // Node looks at the others only when it is told to.
+            self.environment.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
+        }
+    }
+
+    fn is_about_proxies(name: &OsStr) -> bool {
+        let name = name.to_string_lossy().to_lowercase();
+        ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "node_use_env_proxy"].contains(&&*name)
     }
 
     pub fn why_unconfined() -> Option<&'static str> {
@@ -190,9 +254,6 @@ mod unix {
         pub(super) async fn run(&self, request: CommandRequest) -> Result<Running, CommandError> {
             match &request.confinement {
                 Confinement::None => plain(&request).map_err(|error| CommandError::Start(error.to_string())),
-                Confinement::Sandbox { network: true, .. } => {
-                    Err(CommandError::Sandbox("this version can't open the network for a command yet".into()))
-                }
                 Confinement::Sandbox { .. } => {
                     if let Some(why) = why_unconfined() {
                         return Err(CommandError::Sandbox(why.into()));
@@ -203,7 +264,7 @@ mod unix {
         }
 
         async fn confine(&self, request: &CommandRequest) -> Result<Running, String> {
-            let Confinement::Sandbox { writable, read_only, unreadable, readable, unix_sockets, .. } =
+            let Confinement::Sandbox { writable, read_only, unreadable, readable, unix_sockets, network } =
                 &request.confinement
             else {
                 return Err("it was to run without a sandbox".into());
@@ -257,7 +318,7 @@ mod unix {
             let mut why = String::new();
             for _ in 0..TRIES {
                 let (ends, theirs) = Ends::new(request.terminal).map_err(|error| error.to_string())?;
-                let confined = Confined {
+                let mut confined = Confined {
                     command: shell_command(&request.command),
                     environment: environment.clone(),
                     cwd: &request.cwd,
@@ -272,8 +333,9 @@ mod unix {
                     terminal: request.terminal.is_some().then_some(&theirs[0]),
                     temporary: &temporary,
                     session: &self.session.here,
+                    network: network.then_some(&self.session.network),
                 };
-                let (launch, setup) = system::launch(&confined)?;
+                let (launch, setup) = system::launch(&mut confined).await?;
                 match enter(launch, setup, theirs).await {
                     Ok((child, walls)) => return Ok(Running::new(child, ends, Some((walls, temporary)))),
                     Err(error) => why = error,
@@ -306,8 +368,8 @@ mod unix {
             args: command.collect(),
             environment: environment(&request.env, &request.cwd, None),
             folder: request.cwd.clone(),
-            keep: vec![],
             terminal: request.terminal.map(|_| 0),
+            ..Launch::default()
         };
         Ok(Running::new(launch.start(theirs)?, ends, None))
     }

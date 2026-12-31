@@ -8,11 +8,12 @@ use std::{
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_protocol::{Keep, Secret};
 use blinkcode_store::{ListQuery, LiveList, LiveSession, SearchQuery, SessionState, SessionSummary, Store};
 use blinkcode_tui::{
-    Beside, Choice, Group, Host, ServerOrder, SessionReply, SessionWish, Since, ThemeFile, Trusted, Who,
+    Beside, Choice, Group, Host, ServerOrder, SessionReply, SessionWish, Since, Spent, ThemeFile, Trusted,
+    Who, dollars,
 };
 use ignore::WalkBuilder;
 
@@ -198,7 +199,13 @@ impl Host for Folder {
         let mut models = catalog.list();
         // The newest are what people look for.
         models.sort_by_key(|model| std::cmp::Reverse(model.released));
-        models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
+        let short = short_names().map(|(short, full)| {
+            let Choice { detail, .. } = choice(&catalog.get(full));
+            let detail = format!("{full}   {detail}");
+            Choice { value: short.to_owned(), label: None, detail, is_blind: false }
+        });
+        let all = models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model));
+        short.chain(all).collect()
     }
 }
 
@@ -222,7 +229,7 @@ fn beside(session: LiveSession) -> Beside {
         },
         line,
         since: since.filter(|_| is_open).unwrap_or(summary.used_at),
-        dollars: summary.usd,
+        spent: Spent { usd: summary.usd, has_unknown: false },
         is_new: false,
         is_elsewhere: is_open,
     }
@@ -233,7 +240,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     let mut detail = ago(now.saturating_sub(session.used_at));
     match said.filter(|said| !said.trim().is_empty()) {
         Some(said) => detail.push_str(&format!("   {said}")),
-        None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
+        None if session.usd > 0.0 => detail.push_str(&format!("   {}", dollars(session.usd))),
         None => {}
     }
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }

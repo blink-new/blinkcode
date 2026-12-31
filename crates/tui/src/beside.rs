@@ -2,7 +2,7 @@
 
 use crate::{
     agents::Group,
-    format,
+    format::{self, Spent},
     style::{SOFT, TEXT, WARN},
     text::{self, Line},
 };
@@ -31,7 +31,7 @@ pub struct Beside {
     pub line: String,
     /// Since when it is like that, in milliseconds since 1970.
     pub since: u64,
-    pub dollars: f64,
+    pub spent: Spent,
     /// It ended, and nobody has looked since.
     pub is_new: bool,
     /// Another window has it open.
@@ -53,7 +53,7 @@ impl Beside {
         let right = if width < 60 {
             format!(" {ago:>8}")
         } else {
-            format!("  session{ago:>9}{:>9}", format::dollars(self.dollars))
+            format!("  session{ago:>9}{:>9}", self.spent.text())
         };
         let room = width.saturating_sub(right.len());
         let name = if width < 60 { room } else { name };
@@ -100,7 +100,7 @@ mod tests {
             state,
             line: "said so".into(),
             since: 0,
-            dollars: 0.1,
+            spent: Spent { usd: 0.1, has_unknown: false },
             is_new,
             is_elsewhere: false,
         }

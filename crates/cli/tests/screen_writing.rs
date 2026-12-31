@@ -211,8 +211,7 @@ async fn a_question_mark_shows_the_keys() {
 async fn a_click_places_the_cursor() {
     let (stage, terminal) = ready([Reply::text("Done.")]).await;
     terminal.type_text("one three").unwrap();
-    terminal.wait_for("› one three").unwrap();
-    let screen = terminal.screen();
+    let screen = terminal.wait_for("› one three").unwrap();
     let (row, line) = screen.lines().enumerate().find(|(_, line)| line.contains("› one three")).unwrap();
     let before = &line[..line.find("three").unwrap()];
     let col = before.chars().count();
@@ -249,9 +248,11 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.press(Key::Up).unwrap();
     terminal.wait_for("› medium").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model medium").unwrap();
+    // This one knows low and high only, and the screen has what is really used.
+    terminal.wait_for("model low").unwrap();
     terminal.wait_for("› half a tho").unwrap();
 
+    // The models of the account, also in the first session, which has to fetch them.
     alt(&terminal, 'p');
     terminal.wait_for("200k context").unwrap();
     terminal.press(Key::Escape).unwrap();

@@ -10,7 +10,9 @@ use std::{
 };
 
 use blinkcode_api::{ModelClient, ModelError};
-use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Format, Key, ModelInfo};
+use blinkcode_models::{
+    Client, ClientOptions, DecisionRequest, Endpoint, Fallback, Format, Key, ModelInfo, Question,
+};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Effort, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolCall, ToolContent,
@@ -623,18 +625,32 @@ async fn silence_ends_with_an_error_that_names_it() {
     assert!(started.elapsed() < NO_HANG);
 }
 
-/// MODEL-011, MODEL-035, MODEL-037
+/// MODEL-011, MODEL-035, MODEL-037, MODEL-038: a server that hands a call over whole says nothing
+/// but comments for longer than a stream may be silent, and then everything at once.
 #[tokio::test]
 async fn comments_count_as_life() {
-    let mut bytes = ": still working\n\n".repeat(8);
-    bytes.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
-    let reply = Reply::recorded(bytes).split_every(17).with_pause(Duration::from_secs(1));
+    let call = |function: Value| {
+        let delta = json!({"tool_calls": [{"index": 0, "id": "c1", "function": function}]});
+        format!("data: {}\n\n", json!({"choices": [{"index": 0, "delta": delta}]}))
+    };
+    let whole = json!({"path": "a.rs", "text": "x".repeat(80_000)}).to_string();
+    let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]});
+    let mut pieces = vec![call(json!({"name": "Read"}))];
+    pieces.extend(vec![": still working\n\n".to_owned(); 11]);
+    pieces.push(format!("{}data: {end}\n\ndata: [DONE]\n\n", call(json!({"arguments": whole}))));
+    let reply = Reply::raw_pieces(pieces).with_pause(Duration::from_secs(1));
     let server = FakeModel::start([reply]).await.unwrap();
     let mut endpoint = preset("blink", server.url());
     // Ten times what the server takes between two pieces, so that a busy machine is no failure.
     endpoint.idle_seconds = 10;
     let started = Instant::now();
-    assert_eq!(ask(&client(endpoint), hello("m")).await.into_message().plain_text(), "late");
+    let request = ModelRequest { effort: None, ..hello("m") };
+    let (events, error) = collect(&client(endpoint), request).await;
+    assert_eq!(error, None);
+    assert!(!events.iter().any(|event| matches!(event, ModelEvent::Notice { .. })), "nobody is alarmed");
+    let mut answer = Answer::default();
+    events.iter().for_each(|event| answer.push(event));
+    assert_eq!(answer.into_message().tool_calls().next().unwrap().arguments, whole);
     assert!(started.elapsed() > Duration::from_secs(10), "longer than the limit, and still alive");
 }
 
@@ -840,6 +856,8 @@ async fn settings_fit_the_model_they_go_to() {
         (kimi.get("temperature"), kimi.get("thinking"), &kimi["reasoning_effort"]),
         (None, None, &json!("max"))
     );
+    // Its maker asks for the same value during a whole session, for a better use of its cache.
+    assert_eq!((&kimi["prompt_cache_key"], kimi.get("session_id")), (&json!("talk-1"), None));
     assert!(noticed, "the person set a temperature that is not used");
     let (glm, _) = body("zai", "glm-5.4", |request| request.effort = Some(Effort::Medium)).await;
     assert_eq!(glm["thinking"], json!({"type": "enabled", "clear_thinking": false}));
@@ -1041,4 +1059,31 @@ async fn a_long_wait_goes_to_the_stand_in_and_a_missing_payment_does_not() {
     let next = request("m", vec![Message::user("hi"), Message::assistant("theirs"), Message::user("more")]);
     assert!(matches!(fallback.stream(next).await, Err(ModelError::Payment { .. })));
     assert_eq!(other.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn yes_or_no_questions_are_answered_with_probabilities() {
+    let answers = json!({"answers": [{"type": "predicate", "name": "red", "probability": 0.75}]});
+    let busy = Reply::error(429, json!({"error": {"message": "slow down"}}));
+    let server = FakeModel::start([Reply::json(answers), busy]).await.unwrap();
+    let request = DecisionRequest {
+        model: "acme/yes".into(),
+        input: "a rose".into(),
+        questions: vec![Question { name: "red".into(), instructions: "Is it red?".into() }],
+        keep_nothing: false,
+    };
+    let client = client(preset("vercel", server.url()));
+    let patience = Duration::from_secs(20);
+    assert_eq!(client.decide(&request, patience).await.unwrap().answers[0].yes, Some(0.75));
+    assert!(matches!(client.decide(&request, patience).await, Err(ModelError::RateLimited { .. })));
+    let sent = &server.requests()[0];
+    assert_eq!(sent.path, "/v1/decisions");
+    assert_eq!(sent.header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+    assert_eq!(sent.body["questions"][0]["instructions"], "Is it red?");
+
+    // One that has no such models isn't sent anything.
+    let other = FakeModel::start([]).await.unwrap();
+    let client = self::client(preset("deepseek", other.url()));
+    assert!(matches!(client.decide(&request, patience).await, Err(ModelError::BadRequest { .. })));
+    assert!(other.requests().is_empty());
 }

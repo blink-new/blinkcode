@@ -6,7 +6,9 @@
     "formats": ["chat", "responses", "messages"],
     "key": { "env": ["BLINK_API_KEY"] },
     "headers": { "X-Title": "Blink Code" },
+    "key_url": "https://core.blink.new/api/v1/ai/key",
     "generation_url": "https://core.blink.new/api/v1/ai/generation?id={id}",
+    "decisions": true,
     "dialect": {
       "reasoning": "object",
       "reasoning_field": "reasoning",
@@ -30,6 +32,7 @@
     "base_url": "https://api.openai.com/v1",
     "formats": ["responses", "chat"],
     "key": { "env": ["OPENAI_API_KEY"] },
+    "decisions": true,
     "dialect": {
       "reasoning": "effort",
       "conversation_field": "prompt_cache_key",
@@ -43,6 +46,7 @@
     "base_url": "https://openrouter.ai/api/v1",
     "formats": ["chat", "messages"],
     "key": { "env": ["OPENROUTER_API_KEY"] },
+    "key_url": "https://openrouter.ai/api/v1/key",
     "generation_url": "https://openrouter.ai/api/v1/generation?id={id}",
     "headers": { "X-Title": "Blink Code" },
     "dialect": {
@@ -51,6 +55,15 @@
       "conversation_field": "session_id",
       "body": { "usage": { "include": true } }
     }
+  },
+  {
+    "id": "vercel",
+    "name": "Vercel AI Gateway",
+    "base_url": "https://ai-gateway.vercel.sh/v1",
+    "formats": ["chat", "responses"],
+    "key": { "env": ["AI_GATEWAY_API_KEY"] },
+    "decisions": true,
+    "dialect": { "reasoning": "object", "reasoning_field": "reasoning" }
   },
   {
     "id": "deepseek",
@@ -68,7 +81,7 @@
     "base_url": "https://api.moonshot.ai/v1",
     "formats": ["chat"],
     "key": { "env": ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
-    "dialect": { "reasoning": "effort" }
+    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key" }
   },
   {
     "id": "zai",

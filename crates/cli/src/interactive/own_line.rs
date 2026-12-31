@@ -35,6 +35,8 @@ pub struct Facts {
     effort: Option<String>,
     mode: PermissionMode,
     dollars: f64,
+    /// Nobody knows what some call cost.
+    has_unknown: bool,
     input: u64,
     output: u64,
     /// Tokens of the last call of the main agent, which is what the next one starts from.
@@ -55,6 +57,7 @@ impl Facts {
             effort: start["effort"].as_str().map(str::to_owned),
             mode: serde_json::from_value(start["permission_mode"].clone()).unwrap_or_default(),
             dollars: 0.0,
+            has_unknown: false,
             input: 0,
             output: 0,
             context: 0,
@@ -67,7 +70,11 @@ impl Facts {
     /// Take in what happened. True when the command should hear of it.
     pub fn event(&mut self, event: &Event) -> bool {
         match &event.body {
-            EventBody::ModelChanged { model } => self.model.clone_from(model),
+            EventBody::ModelChanged { model } => {
+                self.model.clone_from(model);
+                // That of the new one comes right behind, if it has such a setting.
+                self.effort = None;
+            }
             EventBody::EffortChanged { effort } => {
                 self.effort =
                     serde_json::to_value(effort).ok().and_then(|name| Some(name.as_str()?.to_owned()));
@@ -75,6 +82,7 @@ impl Facts {
             EventBody::PermissionModeChanged { mode } => self.mode = *mode,
             EventBody::UsageUpdated { usage, cost, context_window, .. } => {
                 self.dollars += cost.as_ref().map_or(0.0, |cost| cost.usd);
+                self.has_unknown |= cost.is_none();
                 self.input += usage.input;
                 self.output += usage.output;
                 if event.agent_id.is_none() {
@@ -114,6 +122,8 @@ impl Facts {
     }
 
     fn to_json(&self) -> Value {
+        // Zero would say that it was free.
+        let dollars = Some(self.dollars).filter(|usd| *usd > 0.0 || !self.has_unknown);
         let used = if self.window == 0 { 0.0 } else { self.context as f64 / self.window as f64 * 100.0 };
         json!({
             "hook_event_name": "Status",
@@ -131,7 +141,7 @@ impl Facts {
                 "project_dir": self.project,
                 "branch": folder::branch(Path::new(&self.folder)),
             },
-            "cost": {"total_cost_usd": self.dollars, "total_duration_ms": self.worked_ms},
+            "cost": {"total_cost_usd": dollars, "total_duration_ms": self.worked_ms},
             "context_window": {
                 "total_input_tokens": self.input,
                 "total_output_tokens": self.output,

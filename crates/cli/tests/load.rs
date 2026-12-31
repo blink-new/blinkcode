@@ -139,7 +139,8 @@ fn the_first_frame_is_there_within_50_ms() {
                     cols: 120,
                 };
                 let terminal = Terminal::start_with(options, answers.clone()).unwrap();
-                terminal.wait_for("Ask for anything").unwrap()
+                terminal.wait_for("Ask for anything").unwrap();
+                terminal.elapsed()
             })
             .collect();
         times.sort();
@@ -263,7 +264,8 @@ mod typing {
         keys(&terminal, "while a million files are looked through", "@needleinthehay");
         terminal.wait_for("Ask for anything").unwrap();
         terminal.type_text("@needleinthehay").unwrap();
-        let took = terminal.wait_for("d42/f0850/needle_in_the_hay.rs").unwrap();
+        terminal.wait_for("d42/f0850/needle_in_the_hay.rs").unwrap();
+        let took = terminal.elapsed();
         println!("found among a million files after another {took:?}");
         terminal.press(Key::Ctrl('u')).unwrap();
         terminal.wait_for("Ask for anything").unwrap();
@@ -373,4 +375,34 @@ async fn a_gigabyte_of_output_stays_out_of_memory() {
     assert!(got.contains("The whole output is in "), "{got:.300}");
     let whole = last_text(&stage.asked()[2]);
     assert_eq!(whole.trim(), (1_000_000_000 + "first\n\nlast\n".len()).to_string());
+}
+
+/// MODEL-041: a server says nothing for ten seconds in the middle of its answer. The limit is 1% of
+/// a core.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn waiting_for_a_silent_server_takes_no_processor() {
+    let stage = Stage::new([Reply::text("one two three").hangs_after(1)]).await;
+    let mut child = stage.command(&["-p", "go"]).spawn().unwrap();
+    while stage.asked().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // What the start itself took is not what is measured.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let stat = format!("/proc/{}/stat", child.id().unwrap());
+    let used = || {
+        let stat = std::fs::read_to_string(&stat).unwrap();
+        // Behind the name of the program, which can hold anything: user and system time are fields
+        // 14 and 15 of all, in hundredths of a second.
+        let rest = stat.rsplit_once(") ").unwrap().1;
+        rest.split(' ').skip(11).take(2).map(|field| field.parse::<u64>().unwrap()).sum::<u64>()
+    };
+    let before = used();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let hundredths = used() - before;
+    println!("silent server: {hundredths} hundredths of a second in ten seconds");
+    assert!(child.try_wait().unwrap().is_none(), "it still waits");
+    child.kill().await.unwrap();
+    assert!(hundredths <= 10, "{hundredths}");
 }

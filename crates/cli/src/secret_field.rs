@@ -32,10 +32,13 @@ pub struct SecretField {
 }
 
 impl SecretField {
-    pub fn open() -> io::Result<Self> {
+    /// `words` ask for the secret. They come from here and not from the caller, because until the
+    /// terminal has stopped to echo, whatever somebody pastes stands readable on the screen.
+    pub fn open(words: &str) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         // Older Windows consoles have no such marks; there a paste arrives as keys.
         let _ = execute!(io::stderr(), EnableBracketedPaste);
+        above(words);
         let (send, inputs) = mpsc::unbounded_channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
@@ -54,10 +57,14 @@ impl SecretField {
 
     /// Says something above a fresh, empty line.
     pub fn say(&self, text: &str) {
-        // Raw mode moves down without going back to the left.
-        let _ = write!(io::stderr(), "\r\x1b[K{}\r\n", text.replace('\n', "\r\n"));
+        above(text);
         show(0);
     }
+}
+
+fn above(text: &str) {
+    // Raw mode moves down without going back to the left.
+    let _ = write!(io::stderr(), "\r\x1b[K{}\r\n", text.replace('\n', "\r\n"));
 }
 
 impl Drop for SecretField {

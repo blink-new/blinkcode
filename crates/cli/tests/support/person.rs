@@ -98,3 +98,11 @@ pub fn click(terminal: &Terminal, words: &str) {
         terminal.send(format!("\x1b[<0;{};{}{end}", col + 1, row + 1).as_bytes()).unwrap();
     }
 }
+
+/// Waits until the line at the very bottom has these words, such as the model of the moment.
+pub fn wait_for_bottom(terminal: &Terminal, words: &str) {
+    let is_there = |screen: &str| {
+        screen.lines().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| line.contains(words))
+    };
+    terminal.wait_until(&format!("{words:?} at the bottom"), is_there).unwrap();
+}

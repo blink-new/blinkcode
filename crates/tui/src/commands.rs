@@ -50,7 +50,7 @@ pub const BUILTINS: &[Builtin] = &[
         "Agents, commands and sessions that run: open one, stop it",
     ),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
-    builtin("usage", &["cost", "stats"], "", "Where the tokens and the money went"),
+    builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
     builtin("model", &["models"], "name", "Go on with another model"),
     builtin(
         "effort",

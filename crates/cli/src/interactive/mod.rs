@@ -6,6 +6,7 @@
 mod changes;
 mod commands;
 mod earlier;
+mod effort;
 mod first_start;
 mod folder;
 mod look;
@@ -26,6 +27,7 @@ use blinkcode_tui::{
     App, CustomCommand, Ended, Inbox, Input, Look, Opened, Opener, Options, Setup, end_by, run_plain,
 };
 use clap::Args;
+use effort::RealEffort;
 use folder::Folder;
 pub use folder::{ago, branch};
 use serde_json::Value;
@@ -261,6 +263,7 @@ struct Started {
     held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// The first line of the session, with what it has at hand.
     start: Value,
+    effort: RealEffort,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
@@ -291,6 +294,7 @@ async fn start(args: &RunArgs, can_hide: bool) -> Result<Started, Failure> {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
+    let effort = RealEffort::new(handles.client, &model, handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -316,6 +320,7 @@ async fn start(args: &RunArgs, can_hide: bool) -> Result<Started, Failure> {
         servers: handles.servers,
         held_by: handles.held_by,
         start,
+        effort,
         facts,
         config,
         client,
@@ -367,13 +372,15 @@ async fn relay(
         tokio::select! {
             event = now.started.session.next_event() => match event {
                 Some(event) => {
-                    if now.started.facts.event(&event) {
-                        now.tell.send_replace(now.started.facts.clone());
+                    for event in now.started.effort.of(event).into_iter().flatten() {
+                        if now.started.facts.event(&event) {
+                            now.tell.send_replace(now.started.facts.clone());
+                        }
+                        if let Some((request_id, path, change)) = preview::of(&event.body).await {
+                            inbox.preview(request_id, path, change);
+                        }
+                        inbox.send(event);
                     }
-                    if let Some((request_id, path, change)) = preview::of(&event.body).await {
-                        inbox.preview(request_id, path, change);
-                    }
-                    inbox.send(event);
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                 }
                 None => break,

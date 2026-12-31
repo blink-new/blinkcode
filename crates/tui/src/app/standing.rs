@@ -32,7 +32,7 @@ impl App {
             state,
             line: waits.or_else(|| transcript.last_line()).unwrap_or_default(),
             since: since.unwrap_or(ended),
-            dollars: self.meter.dollars,
+            spent: self.meter.spent,
             is_new: false,
             is_elsewhere: false,
         }

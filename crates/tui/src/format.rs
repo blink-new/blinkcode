@@ -1,5 +1,7 @@
 //! Numbers and times the way a person reads them, never wider than they need to be.
 
+use blinkcode_protocol::Cost;
+
 /// `950`, `38k`, `1.2M`.
 pub fn count(number: u64) -> String {
     match number {
@@ -57,6 +59,30 @@ pub fn dollars(amount: f64) -> String {
         500..100_000 => rounded(3),
         100_000..100_000_000 => rounded(2),
         _ => format!("${}", (millionths + 500_000) / 1_000_000),
+    }
+}
+
+/// What several calls cost together. One whose price nobody knows is never counted as free.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Spent {
+    pub usd: f64,
+    pub has_unknown: bool,
+}
+
+impl Spent {
+    pub fn add(&mut self, cost: Option<Cost>) {
+        match cost {
+            Some(cost) => self.usd += cost.usd,
+            None => self.has_unknown = true,
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Self { has_unknown: false, usd } => dollars(usd),
+            Self { usd: 0.0, .. } => "no price".to_owned(),
+            Self { usd, .. } => format!("over {}", dollars(usd)),
+        }
     }
 }
 
