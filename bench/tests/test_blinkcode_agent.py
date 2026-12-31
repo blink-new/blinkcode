@@ -113,7 +113,7 @@ def test_a_swarm_is_started_with_both_models_and_ends_with_its_own_exit_code(tmp
     done = subprocess.run(["bash", "-c", agent.command(str(task))], env=environment, check=False)
     assert done.returncode == 6, "what comes after it changes nothing about how it ended"
     called = (tmp_path / "swarm.json").read_text()
-    assert called.startswith("swarm\n--yes\n--json\n--apply\n--permission-mode\nbypass\n")
+    assert called.startswith("swarm\n--yes\n--anyway\n--json\n--apply\n--permission-mode\nbypass\n")
     assert "--model\nbench:strong\n--worker-model\nbench:cheap\n" in called
     assert called.endswith('--\n--do it\nand "that" $HOME\n')
     assert json.loads((home / ".config/blinkcode/settings.json").read_text()) == {"models": {"it's": {}}}
