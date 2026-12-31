@@ -605,3 +605,26 @@ fn the_page_of_the_rules_hides_nothing() {
     }
     assert!(!screen.contains(['\u{200b}', '\u{202e}', '\u{2067}']), "{screen}");
 }
+
+/// The same on the page of the hooks: a command stands there as it runs.
+#[test]
+fn the_page_of_the_hooks_hides_nothing() {
+    let mut person = Person::new();
+    person.size = (150, 40);
+    person.app.show_hooks(&[blinkcode_tui::HookRow {
+        from: "This project's, a\u{200b}b/**x**_y_<b>.json".into(),
+        when: "PreToolUse *_Edit_*|`Write`".into(),
+        what: "rm **/*.o _tmp_ `cat <i>x</i>` \\| sh\u{202e}".into(),
+        off: Some("not *there*".into()),
+    }]);
+    let screen = person.screen();
+    for shown in [
+        "This project's, a<U+200B>b/**x**_y_<b>.json",
+        "PreToolUse *_Edit_*|`Write`",
+        "rm **/*.o _tmp_ `cat <i>x</i>` \\| sh<U+202E>",
+        "not *there*",
+    ] {
+        assert!(screen.contains(shown), "{shown} is missing: {screen}");
+    }
+    assert!(!screen.contains(['\u{200b}', '\u{202e}']), "{screen}");
+}
