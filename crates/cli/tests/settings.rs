@@ -488,7 +488,7 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     let wished = json!({"baseUrl": elsewhere, "compatibility": {"zeroRetention": true}});
     let own = json!({"providers": {
         "here": here, "there": looks_like_it, "claimed": claimed, "wished": wished,
-        "blink": {"keepsNothing": true}}});
+        "blink": {"keepsNothing": true}, "openrouter": {"keepsNothing": true}}});
     office.put("blinkcode/settings.json", own.to_string());
     office.put("company/managed.json", r#"{"policy": {"zeroDataRetentionOnly": true, "offlineHours": 5}}"#);
     // The word of the person for a provider doesn't count here, however they put it.
@@ -497,6 +497,10 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
         assert_eq!(ended.code, Some(2), "{model}: {}", ended.stderr);
         assert!(ended.stderr.contains("only providers that keep nothing"), "{model}: {}", ended.stderr);
     }
+    let key = [("OPENROUTER_API_KEY", Path::new("sk-or-test-0123456789"))];
+    let ended = office.run_with(&["-p", "hi", "--model", "openrouter:a/b"], &key).await;
+    assert_eq!(ended.code, Some(2), "{}", ended.stderr);
+    assert!(ended.stderr.contains("OpenRouter doesn't promise to keep nothing"), "{}", ended.stderr);
     assert!(office.stage.asked().is_empty());
     let ended = office.run(&["-p", "hi", "--model", "here:m"]).await;
     assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "from here"), "{}", ended.stderr);
