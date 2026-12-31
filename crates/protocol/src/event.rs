@@ -294,6 +294,9 @@ pub enum EventBody {
         /// It was at work when the session ended, and nobody has read that yet.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cut_off: bool,
+        /// Somebody stopped it. That it isn't done is no mistake then.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     /// A step of the swarm. [`Swarm`](crate::Swarm) is made from them.
     Swarm(SwarmStep),

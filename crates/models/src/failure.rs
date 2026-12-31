@@ -204,9 +204,7 @@ impl Place {
             FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName => {
                 ModelError::Unavailable { message, retry_after: None, status: None }
             }
-            FailureKind::Offline => {
-                ModelError::Offline { message: format!("{message} It goes on by itself once there is one.") }
-            }
+            FailureKind::Offline => ModelError::Offline { message },
             _ => ModelError::BadRequest { message },
         }
     }

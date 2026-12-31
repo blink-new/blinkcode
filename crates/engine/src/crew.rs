@@ -890,14 +890,15 @@ impl AgentHost {
     }
 
     fn tell_finished(&self, id: &str, report: &Report) {
-        self.tell_end(id, report.ok(), &report.shown);
+        self.tell_end(id, report.outcome, &report.shown);
     }
 
-    fn tell_end(&self, id: &str, ok: bool, words: &str) {
+    fn tell_end(&self, id: &str, outcome: TurnOutcome, words: &str) {
+        let (ok, stopped) = (outcome == TurnOutcome::Done, outcome == TurnOutcome::Interrupted);
         let crew = &self.shared.crew;
         let summary: String = words.chars().take(SUMMARY).collect();
         let cut_off = !ok && crew.is_ending.load(Ordering::Relaxed);
-        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok, summary, cut_off });
+        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok, summary, cut_off, stopped });
         if let Some(member) = lock(&crew.members).get_mut(id) {
             member.owes_report = false;
         }
@@ -988,7 +989,12 @@ impl AgentHost {
             TurnOutcome::Failed => "failed",
         };
         let mut text = format!("Agent {id} {state}. {used}");
-        let mut shown = if outcome == TurnOutcome::Done { String::new() } else { format!("It {state}.") };
+        let mut shown = match outcome {
+            TurnOutcome::Done => String::new(),
+            TurnOutcome::Interrupted if by_person => "You stopped it.".into(),
+            TurnOutcome::Interrupted => "It was stopped.".into(),
+            _ => format!("It {state}."),
+        };
         if let Some(error) = agent.last_error.as_ref().filter(|_| outcome == TurnOutcome::Failed) {
             text.push_str(&format!(" The reason: {error}"));
             shown.push_str(&format!(" {error}"));
@@ -996,7 +1002,9 @@ impl AgentHost {
         let words = agent.history.last_answer();
         if words.trim().is_empty() {
             text.push_str(" It gave no report.");
-            shown.push_str(" It gave no report.");
+            if outcome != TurnOutcome::Interrupted {
+                shown.push_str(" It gave no report.");
+            }
         } else {
             let report = self.fit_report(id, &words);
             text.push_str(&format!("\n\n<agent-report id=\"{id}\">\n{report}\n</agent-report>"));

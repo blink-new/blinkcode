@@ -69,7 +69,13 @@ impl AgentHost {
         let cut_off: Vec<&EarlierAgent> = crew.iter().filter(|agent| !agent.is_done).collect();
         for agent in &cut_off {
             let summary = "It was cut off when the program ended.".to_owned();
-            self.emit(EventBody::AgentFinished { id: agent.id.clone(), ok: false, summary, cut_off: false });
+            self.emit(EventBody::AgentFinished {
+                id: agent.id.clone(),
+                ok: false,
+                summary,
+                cut_off: false,
+                stopped: true,
+            });
         }
         if !cut_off.is_empty() {
             let names = |are_apart: bool| {

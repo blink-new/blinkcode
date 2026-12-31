@@ -149,11 +149,13 @@ impl Evidence {
         }
         let check =
             Checked { command: command.into(), exit_code, found, summary, said: end_of(output), began, took };
+        // One that came as far as its tests, however they ended, says more than one that did not.
         let has_passed = exit_code == 0 && check.is_proof();
+        let has_run = matches!(check.summary, Some(Some(_))) && check.is_proof();
         state.checks.retain(|old| {
             let has_counts = matches!(old.summary, Some(Some(_)));
             old.command != command
-                && !(has_passed
+                && !((has_passed || has_run && !has_counts)
                     && old.exit_code != 0
                     && old.began < began
                     && runs_again(command, &old.command, has_counts))
@@ -390,6 +392,8 @@ mod tests {
         let script = "python3 -c \"import doctest, a.more as m; print(doctest.testmod(m))\"";
         run(script, 0, "TestResults(failed=1, attempted=585)");
         assert_eq!(shown(), ["1 None"], "its exit code hides what failed");
+        run(script, 1, "TestResults(failed=1, attempted=585)");
+        assert_eq!(shown(), ["1 Some(\"584 passed, 1 failed\")"], "one red row is enough");
         run(script, 0, "TestResults(failed=0, attempted=585)");
         assert_eq!(shown(), ["0 Some(\"585 passed\")"]);
         run("pytest tests/test_b.py", 1, "==== 1 failed, 2 passed in 0.1s ====");
