@@ -60,11 +60,13 @@ async fn a_tool_that_comes_later_makes_the_history_read_again_once() {
     assert!(kept.iter().filter(|kept| !**kept).count() <= MOST_BREAKS, "{kept:?}");
 }
 
-/// Somebody with many skills: the model has to learn that they are there, and what some are for.
+/// Somebody with many skills: the model has to learn that they are there, and with few of them what
+/// each is for.
 #[tokio::test]
 async fn many_skills_stay_known_and_cheap() {
-    // WANTED: words for at least 50 of 1,000 too. All of them vanish at once there.
-    for (count, least_described, most_bytes) in [(100, 100, 23_500), (300, 300, 23_500), (1_000, 0, 23_500)] {
+    // Nobody used one here. What was used is described, see `hundreds_of_skills_stay_a_short_list`, and
+    // `Skill` finds the others by words.
+    for (count, least_described, most_bytes) in [(40, 40, 23_500), (100, 0, 9_000), (1_000, 0, 23_500)] {
         let stage = Stage::new([Reply::text("Hello.")]).await;
         for n in 0..count {
             let folder = stage.home.path().join(format!(".claude/skills/skill-{n:04}"));

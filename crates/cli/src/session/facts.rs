@@ -10,9 +10,11 @@ use blinkcode_engine::Opening;
 use blinkcode_protocol::cut::cut;
 use tokio::task::spawn_blocking;
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, used_skills};
 
 const GIT_LINES: usize = 20;
+/// In tokens.
+const MOST_FOR_SKILLS: u64 = 4_000;
 /// A subject line that is longer is no example to follow.
 const SUBJECT: usize = 100;
 const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blinkcode)";
@@ -60,10 +62,20 @@ impl Beginning {
     pub fn of(ground: &Ground<'_>) -> Self {
         let mut opening = opening(&ground.cwd, ground.attended);
         opening.added_folders = ground.roots[2..].iter().map(|root| root.display().to_string()).collect();
-        // Two of a hundred tokens for the list, however many skills there are.
+        // Two of a hundred tokens for the list, however many skills there are, and never more than a
+        // person would wait for: it is read again with every session.
         let window = ground.provider.client.model(&ground.provider.model).window().0;
-        let room = usize::try_from(window / 50 * 4).unwrap_or(usize::MAX);
-        Self { opening, skills: ground.found.skill_list(room).0 }
+        let room = usize::try_from((window / 50).min(MOST_FOR_SKILLS) * 4).unwrap_or(usize::MAX);
+        let used = used_skills::last(&ground.config.paths().data);
+        let (mut skills, named) = ground.found.skill_list(room, &used);
+        if named > 0 {
+            skills.insert_str(
+                0,
+                "If only a name fits, give Skill words of the task instead of a name, and it says \
+                 what the skills for that do.\n",
+            );
+        }
+        Self { opening, skills }
     }
 
     /// For a model that reads `window` tokens at once. Also gives the instruction files that had
