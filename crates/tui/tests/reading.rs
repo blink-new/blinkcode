@@ -299,3 +299,33 @@ fn a_click_on_the_rest_opens_it() {
     }
     assert!(person.screen().contains("esc back"));
 }
+
+/// A paste goes to the line that has the keyboard: the search in the conversation, and that in the earlier
+/// prompts. What was being written stays as it was, and a `!` in front makes no command of it.
+#[test]
+fn a_paste_in_a_search_is_looked_for() {
+    let mut person = Person::with_agents(0);
+    person.sees(None, message("assistant", "Here is the needle!"));
+    person.turn_ends();
+    person.types("/search");
+    person.press(Code::Enter);
+    person.app.input(Input::Paste("needle!\nand more\n".into()));
+    let screen = person.screen();
+    assert!(screen.contains("/needle!") && screen.contains("1 of 1"), "{screen}");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    person.app.input(Input::Paste("!make".into()));
+    assert!(person.screen().contains("!   make"), "{}", person.screen());
+
+    let mut person = Person::with_agents(0);
+    for earlier in ["the first one", "the second one"] {
+        person.types(earlier);
+        person.press(Code::Enter);
+    }
+    person.types("half a tho");
+    person.ctrl('r');
+    person.app.input(Input::Paste("first\n".into()));
+    let screen = person.screen();
+    assert!(screen.contains("the first one") && !screen.contains("the second one"), "{screen}");
+    assert!(person.press(Code::Escape).contains("half a tho"), "{}", person.screen());
+}
