@@ -53,6 +53,11 @@ use own_providers::other_provider;
 use provider::connect;
 pub use walls::Held;
 
+/// What `/review` can look at.
+pub mod reviews {
+    pub use super::changes::{Subject, base, commits, subject};
+}
+
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
 pub struct Failure {

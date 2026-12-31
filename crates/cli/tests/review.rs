@@ -3,9 +3,9 @@
 
 mod support;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply};
 use serde_json::{Value, json};
-use support::*;
+use support::{person::open, *};
 
 const FOUND: &str = "A date in the past gives a negative number.\n\n1. `dates.py:2`: days(3, 1) gives -2. Use abs().\n\nVERDICT: problems";
 const FINE: &str = "The change does what it says.\n\nVERDICT: ok";
@@ -150,4 +150,71 @@ async fn nothing_to_review_costs_nothing() {
         assert!(ended.stderr.contains(why), "{}", ended.stderr);
     }
     assert!(stage.asked().is_empty() && plain.asked().is_empty());
+}
+
+/// Prices for the model of these tests, so that a review costs more than a cent.
+fn priced() -> String {
+    json!({"models": {MODEL: {"price": {"input": 1.0, "output": 5.0}}}}).to_string()
+}
+
+/// F-0279: typed at the screen, `/review` lets the person choose, says how much there is and about what
+/// it costs, and Enter on the row starts the reviewer. `/diff` still shows the change itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_chooses_at_the_screen_what_is_reviewed() {
+    let stage = repository([Reply::text(FOUND), Reply::text(FINE)]).await;
+    git(&stage, &["switch", "-q", "-c", "days"]);
+    stage.write("dates.py", BUG);
+    let terminal = open(&stage, &["--settings", &priced()], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.type_text("/review").unwrap();
+    terminal.wait_for("looks for mistakes in a change").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    // 6 requests that read 9,000 tokens and more, and 16,000 tokens written.
+    let screen = terminal.wait_for("1 file, +1 −1   about $0.").unwrap();
+    assert!(screen.contains("What isn't committed") && screen.contains("One commit"), "{screen}");
+    assert!(!screen.contains("This branch against"), "it has nothing of its own yet: {screen}");
+    assert!(stage.asked().is_empty(), "nothing is sent before the yes");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("dates.py:2").unwrap();
+    let reviewer = &stage.asked()[0];
+    assert!(last_text(reviewer).contains("+    return b - a"), "{reviewer}");
+    assert!(!tools(reviewer).iter().any(|name| name == "Edit" || name == "Write"));
+    assert_eq!(stage.read("dates.py"), BUG, "it changes nothing");
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    terminal.type_text("/diff commit").unwrap();
+    terminal.wait_for("› /diff commit").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("+     return b - a").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(stage.asked().len(), 1, "to look at it costs nothing");
+
+    commit(&stage, "count the days between two dates");
+    terminal.wait_until("the prompt again", |screen| screen.contains("› Ask for anything")).unwrap();
+    terminal.type_text("/review ").unwrap();
+    terminal.wait_for("This branch against main").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("count the days between two dates").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("The change does what it says.").unwrap();
+    let text = last_text(stage.asked().last().unwrap());
+    assert!(
+        text.contains("count the days between two dates") && text.contains("+    return b - a"),
+        "{text}"
+    );
+}
+
+/// The plain screen has no list, so it says before the review starts what it is and what it costs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plain_screen_says_the_price_of_a_review_first() {
+    let stage = repository([Reply::text(FOUND)]).await;
+    stage.write("dates.py", BUG);
+    let terminal = open(&stage, &["--plain", "--settings", &priced()], &[]);
+    terminal.wait_for("/help lists the commands").unwrap();
+    terminal.send(b"/review\r").unwrap();
+    let screen = terminal.wait_for("dates.py:2").unwrap();
+    let said = "A reviewer looks at this: What isn't committed (1 file, +1 −1, about $0.";
+    let (first, found) = (screen.find(said), screen.find("dates.py:2"));
+    assert!(first.is_some_and(|first| Some(first) < found), "{screen}");
 }

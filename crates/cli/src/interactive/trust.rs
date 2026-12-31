@@ -7,6 +7,7 @@ use std::{
 };
 
 use blinkcode_config::{Config, HeldBack, RunFile};
+use blinkcode_models::{Client, Prices};
 use blinkcode_tui::{self as tui, Trusted};
 use serde_json::Value;
 use similar::TextDiff;
@@ -22,6 +23,7 @@ pub struct Waiting(Arc<(Mutex<Option<Held>>, Condvar)>);
 
 struct Held {
     config: Config,
+    client: Client,
     things: Vec<HeldBack>,
     /// The first line of the session.
     start: Value,
@@ -29,9 +31,10 @@ struct Held {
 
 impl Waiting {
     /// Remember what waits, and say it as the screen shows it.
-    pub fn hold(&self, config: Config, things: Vec<HeldBack>, start: Value) -> tui::HeldBack {
+    pub fn hold(&self, config: Config, client: Client, things: Vec<HeldBack>, start: Value) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, start });
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Held { config, client, things, start });
         self.0.1.notify_all();
         shown
     }
@@ -44,6 +47,21 @@ impl Waiting {
         let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
         let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
         held.as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
+    }
+
+    /// Whether the person trusts all of this folder. Not before the session has started.
+    pub fn is_trusted(&self) -> bool {
+        let held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().is_some_and(|held| held.config.trust().trusted)
+    }
+
+    /// What the model costs that reviews when the session runs on this one.
+    pub fn prices_of_reviewer(&self, model: &str) -> Option<Prices> {
+        let held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Held { config, client, .. } = held.as_ref()?;
+        let settings = config.settings();
+        let own = settings.review.model.as_deref().or(settings.agents.model.as_deref());
+        client.model(own.unwrap_or(model)).prices.clone()
     }
 
     /// The person said yes to these, by their place in what the screen was given.

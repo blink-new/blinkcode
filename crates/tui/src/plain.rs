@@ -406,7 +406,7 @@ impl Plain {
                 | Asked::Keys(_) => {
                     return self.say("This needs the full screen.");
                 }
-                Asked::Unknown => {}
+                Asked::Message | Asked::Unknown => {}
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });

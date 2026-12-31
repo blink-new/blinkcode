@@ -12,7 +12,7 @@ use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{Choice, Host, Since, Trusted};
 use ignore::WalkBuilder;
 
-use super::{changes, look, trust::Waiting};
+use super::{changes, look, reviews, trust::Waiting};
 use crate::{models, presence};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -111,6 +111,11 @@ impl Host for Folder {
         changes::of(&self.path, since)
     }
 
+    fn reviews(&self, query: &str, model: &str) -> Vec<Choice> {
+        let prices = self.waiting.prices_of_reviewer(model);
+        reviews::list(&self.path, query, self.waiting.is_trusted(), prices.as_ref())
+    }
+
     fn shortcuts(&self) -> String {
         look::shortcuts().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
     }
@@ -181,7 +186,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
 }
 
-fn ago(ms: u64) -> String {
+pub fn ago(ms: u64) -> String {
     let minutes = ms / 60_000;
     let (count, what) = match minutes {
         0 => return "just now".into(),

@@ -5,6 +5,7 @@ use std::{path::Path, process::Stdio, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::git::{self, DIFF};
+use blinkcode_models::estimate_tokens;
 use tokio::process::Command;
 
 use super::facts::needs_trust;
@@ -15,6 +16,12 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const LONGEST: usize = 400_000;
 /// A new file longer than this is only named.
 const LONGEST_NEW: u64 = 100_000;
+/// To choose from. Older ones are found by the words of their subject.
+const MOST_COMMITS: usize = 20;
+/// For the size of a commit that is only counted and not read: lines that stand around each change,
+/// and tokens for a line of code.
+const LINES_AROUND: usize = 12;
+const TOKENS_A_LINE: u64 = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
@@ -25,45 +32,11 @@ enum Target {
 }
 
 /// The text for the reviewer. `asked` is what stands behind `/review`: a branch, a commit,
-/// `#12`, one of `--base`, `--commit` and `--pr`, and words for the reviewer.
+/// `#12`, one of `--uncommitted`, `--base`, `--commit` and `--pr`, and words for the reviewer.
 pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<String, String> {
     let git = Git { folder, is_trusted };
-    if git.run(&["rev-parse", "--is-inside-work-tree"]).await.is_err() {
-        return Err("There is nothing to review: this folder is not in a Git repository.".into());
-    }
     let (target, words) = git.understand(asked).await?;
-    let (task, change) = match &target {
-        Target::Uncommitted => (String::new(), git.uncommitted().await?),
-        Target::Against(base) => {
-            let task =
-                git.run(&["log", "--format=- %s", "--end-of-options", &format!("{base}..HEAD")]).await?;
-            (task, git.diff(&["--end-of-options", &format!("{base}...HEAD")]).await?)
-        }
-        Target::Commit(commit) => {
-            let task = git.run(&["show", "--no-patch", "--format=%B", "--end-of-options", commit]).await?;
-            let change = [&["show", "--format="], &DIFF[..], &["--end-of-options", commit]].concat();
-            (task, git.run(&change).await?)
-        }
-        Target::PullRequest(number) => {
-            let about = ["pr", "view", number, "--json", "title,body", "--jq", ".title + \"\\n\\n\" + .body"];
-            (gh(folder, &about).await?, gh(folder, &["pr", "diff", number]).await?)
-        }
-    };
-    if change.trim().is_empty() {
-        return Err(match target {
-            Target::Uncommitted => {
-                "There is nothing to review: nothing changed since the last commit. `/review main` compares \
-                 this branch with main."
-                    .into()
-            }
-            Target::Against(base) => {
-                format!("There is nothing to review: this branch has nothing that {base} doesn't have.")
-            }
-            Target::Commit(_) | Target::PullRequest(_) => {
-                "There is nothing to review: it changes no file.".into()
-            }
-        });
-    }
+    let (task, change) = git.change(&target).await?;
     let task = if task.trim().is_empty() {
         "Nobody said what it is for. Judge the change by itself."
     } else {
@@ -80,12 +53,145 @@ pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<S
     Ok(text)
 }
 
+/// What somebody can have reviewed, before they say yes to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subject {
+    /// What stands behind `/review` for it.
+    pub asked: String,
+    pub name: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    /// What the reviewer gets to read at once, in tokens. `None` when only a server knows.
+    pub tokens: Option<u64>,
+}
+
+/// What a review of this would look at, or why there is nothing. Asks no server.
+pub async fn subject(folder: &Path, asked: &str, is_trusted: bool) -> Result<Subject, String> {
+    let git = Git { folder, is_trusted };
+    let (target, words) = git.understand(asked).await?;
+    let mut name = match &target {
+        Target::Uncommitted => "What isn't committed".to_owned(),
+        Target::Against(base) => format!("This branch against {base}"),
+        Target::Commit(commit) => format!("The commit {commit}"),
+        Target::PullRequest(number) => format!("The pull request {number}"),
+    };
+    if !words.is_empty() {
+        name.push_str(", with your words");
+    }
+    let subject = Subject { asked: asked.to_owned(), name, files: 0, added: 0, removed: 0, tokens: None };
+    if matches!(target, Target::PullRequest(_)) {
+        return Ok(subject);
+    }
+    let (_, change) = git.change(&target).await?;
+    let count = |sign: &str, head: &str| {
+        change.lines().filter(|line| line.starts_with(sign) && !line.starts_with(head)).count()
+    };
+    Ok(Subject {
+        files: change.lines().filter(|line| line.starts_with("diff --git ")).count(),
+        added: count("+", "+++ "),
+        removed: count("-", "--- "),
+        tokens: Some(estimate_tokens(&cut(&change))),
+        ..subject
+    })
+}
+
+/// The branch this one is compared with: the main one, when this one has something it doesn't have.
+pub async fn base(folder: &Path) -> Option<String> {
+    let git = Git { folder, is_trusted: false };
+    let head = git.run(&["rev-parse", "--abbrev-ref", "origin/HEAD"]).await.unwrap_or_default();
+    for name in [head.trim(), "origin/main", "origin/master", "main", "master"] {
+        if !name.is_empty() && git.is_commit(name).await {
+            let ahead = git.run(&["rev-list", "--count", "--end-of-options", &format!("{name}..HEAD")]).await;
+            return ahead.is_ok_and(|count| count.trim() != "0").then(|| name.to_owned());
+        }
+    }
+    None
+}
+
+/// The latest commits with these words in their subject, each with its time in seconds since 1970.
+pub async fn commits(folder: &Path, words: &str) -> Vec<(Subject, u64)> {
+    let git = Git { folder, is_trusted: false };
+    let log = ["log", "-n", "200", "--no-merges", "--shortstat", "--format=%x1e%h%x1f%s%x1f%ct"];
+    let all = git.run(&[&log[..], &DIFF[..]].concat()).await.unwrap_or_default();
+    let words = words.to_lowercase();
+    let has_words = |(subject, _): &(Subject, u64)| {
+        let name = subject.name.to_lowercase();
+        words.split_whitespace().all(|word| name.contains(word))
+    };
+    all.split('\u{1e}').filter_map(commit).filter(has_words).take(MOST_COMMITS).collect()
+}
+
+/// `1a2b3c4<sep>Retry payments<sep>1735600000`, and below it `2 files changed, 7 insertions(+)`.
+fn commit(entry: &str) -> Option<(Subject, u64)> {
+    let (head, counts) = entry.split_once('\n').unwrap_or((entry, ""));
+    let [hash, subject, time] = head.split('\u{1f}').collect::<Vec<_>>()[..] else { return None };
+    let count = |what: &str| {
+        let part = counts.split(',').find(|part| part.contains(what))?;
+        part.split_whitespace().next()?.parse::<usize>().ok()
+    };
+    let (files, added, removed) =
+        (count("file")?, count("insertion").unwrap_or(0), count("deletion").unwrap_or(0));
+    let lines = (added + removed + files * LINES_AROUND) as u64;
+    Some((
+        Subject {
+            asked: format!("--commit {hash}"),
+            name: format!("{hash} {subject}"),
+            files,
+            added,
+            removed,
+            tokens: Some(lines * TOKENS_A_LINE),
+        },
+        time.trim().parse().ok()?,
+    ))
+}
+
 struct Git<'a> {
     folder: &'a Path,
     is_trusted: bool,
 }
 
 impl Git<'_> {
+    /// What it is for, as far as its author said so, and the difference. An error when it is empty.
+    async fn change(&self, target: &Target) -> Result<(String, String), String> {
+        let git = self;
+        let (task, change) = match target {
+            Target::Uncommitted => (String::new(), git.uncommitted().await?),
+            Target::Against(base) => {
+                let task =
+                    git.run(&["log", "--format=- %s", "--end-of-options", &format!("{base}..HEAD")]).await?;
+                (task, git.diff(&["--end-of-options", &format!("{base}...HEAD")]).await?)
+            }
+            Target::Commit(commit) => {
+                let task =
+                    git.run(&["show", "--no-patch", "--format=%B", "--end-of-options", commit]).await?;
+                let change = [&["show", "--format="], &DIFF[..], &["--end-of-options", commit]].concat();
+                (task, git.run(&change).await?)
+            }
+            Target::PullRequest(number) => {
+                let about =
+                    ["pr", "view", number, "--json", "title,body", "--jq", ".title + \"\\n\\n\" + .body"];
+                (gh(self.folder, &about).await?, gh(self.folder, &["pr", "diff", number]).await?)
+            }
+        };
+        if change.trim().is_empty() {
+            return Err(match target {
+                Target::Uncommitted => {
+                    "There is nothing to review: nothing changed since the last commit. `/review main` compares \
+                     this branch with main."
+                        .into()
+                }
+                Target::Against(base) => {
+                    format!("There is nothing to review: this branch has nothing that {base} doesn't have.")
+                }
+                Target::Commit(_) | Target::PullRequest(_) => {
+                    "There is nothing to review: it changes no file.".into()
+                }
+            });
+        }
+        Ok((task, change))
+    }
+
     async fn run(&self, arguments: &[&str]) -> Result<String, String> {
         // Only a folder the person trusts may fetch what a partial clone lacks.
         let start = if self.is_trusted { git::careful } else { git::reading };
@@ -105,8 +211,14 @@ impl Git<'_> {
     }
 
     async fn understand(&self, asked: &str) -> Result<(Target, String), String> {
+        if self.run(&["rev-parse", "--is-inside-work-tree"]).await.is_err() {
+            return Err("There is nothing to review: this folder is not in a Git repository.".into());
+        }
         let mut words = asked.split_whitespace();
         let first = words.next().unwrap_or_default();
+        if first == "--uncommitted" {
+            return Ok((Target::Uncommitted, words.collect::<Vec<_>>().join(" ")));
+        }
         let option = ["--base", "--commit", "--pr"].contains(&first);
         let name = if option { words.next().unwrap_or_default() } else { first };
         let rest = words.collect::<Vec<_>>().join(" ");

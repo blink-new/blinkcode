@@ -47,6 +47,11 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// The model that answers now.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
     pub fn new(start: &Value, config: &Config) -> Self {
         let text = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
         Self {

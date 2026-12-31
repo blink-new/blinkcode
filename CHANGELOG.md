@@ -6,6 +6,7 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ### Added
 
+- `/review` starts a review: somebody who hasn't seen the work looks for mistakes in what isn't committed, in your branch, or in one commit. You see how much it is and about what it costs before you say yes. `/diff` shows the change itself, as before.
 - `!` in an empty prompt runs a command of your own. The agent sees the command and its output with your next prompt. Tab completes it, and Ctrl+B lets it go on in the background.
 - Several questions of the agent are one form: go back and forth, choose or write, and send all answers together.
 - The mouse: click whatever a key can choose, and mark text to copy it as it was written. `screen.mouse: false` leaves the mouse to the terminal.

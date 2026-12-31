@@ -317,7 +317,7 @@ They are named before the command runs and on the undo screen. Nothing can take 
 
 **A run can do without** search, agents or notes (`--without`), and with `--bare` without everything the person or the project added. Settings, sign-in and the company's rules and hooks still count.
 
-**A review** (`blinkcode review`, or `/review` in a session) hands what isn't committed, a branch, a commit or a pull request to a fresh agent that can't change files. It gets the difference and, where there is one, what the author said it is for. Git and `gh` only read, and programs a repository names in its own configuration don't run before the folder is trusted. Findings end the run with exit code 11. Nothing is posted. In a session the report is an answer like any other, so the next prompt can speak of it.
+**A review** (`blinkcode review`, or `/review` in a session) hands what isn't committed, a branch, a commit or a pull request to a fresh agent that can't change files. It gets the difference and, where there is one, what the author said it is for. Git and `gh` only read, and programs a repository names in its own configuration don't run before the folder is trusted. Findings end the run with exit code 11. Nothing is posted. In a session the report is an answer like any other, so the next prompt can speak of it. There `/review` lists what can be reviewed, each with its size and, above a cent, about what it costs; Enter on one is the yes. Words behind the command are for the reviewer.
 
 **`/context`** takes the next request apart: our instructions, each tool, each server, each instruction file, and each tool call with its result. The parts add up to the count of the provider.
 

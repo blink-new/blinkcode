@@ -36,12 +36,8 @@ const fn builtin(
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
     builtin("undo", &["rewind", "checkpoint"], "", "Take back the last turn, files and conversation"),
-    builtin(
-        "diff",
-        &["changes", "review"],
-        "since",
-        "What changed: since the last commit, on the branch, in a turn",
-    ),
+    builtin("diff", &["changes"], "since", "What changed: since the last commit, on the branch, in a turn"),
+    builtin("review", &[], "what", "Somebody who hasn't seen the work looks for mistakes in a change"),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
@@ -129,15 +125,18 @@ pub enum Asked {
     Plan,
     Agents,
     Engine(Command),
+    /// Ours, and the engine does it: it goes out as it is written, like a message.
+    Message,
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
     /// Not a command of ours.
     Unknown,
 }
 
-/// One of ours by its real name. Our other names give way to a command the person made.
+/// One of ours by its real name. Our other names give way to a command the person made, and so does
+/// what the engine does: there a skill of theirs comes first.
 pub fn is_builtin(name: &str) -> bool {
-    BUILTINS.iter().any(|builtin| builtin.name == name)
+    BUILTINS.iter().any(|builtin| builtin.name == name) && read(name) != Asked::Message
 }
 
 pub fn find(name: &str) -> Option<&'static Builtin> {
@@ -152,6 +151,7 @@ pub fn read(line: &str) -> Asked {
     let Some(builtin) = find(name) else { return Asked::Unknown };
     match builtin.name {
         "help" => Asked::Help,
+        "review" => Asked::Message,
         "usage" => Asked::Usage,
         "plan" => Asked::Plan,
         "status" => Asked::Status,

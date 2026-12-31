@@ -45,6 +45,12 @@ pub trait Host: Send + Sync {
         Err("There is no repository here".into())
     }
 
+    /// What `/review` can look at, for what stands behind it so far, with its size and about what it
+    /// costs when the session runs on this model. A value that ends with a space opens the next list.
+    fn reviews(&self, _query: &str, _model: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
     /// The file with the person's own keys. Empty when there is none.
     fn shortcuts(&self) -> String {
         String::new()

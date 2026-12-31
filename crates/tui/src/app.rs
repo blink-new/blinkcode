@@ -242,6 +242,13 @@ pub enum Effect {
         asked: u64,
         query: String,
     },
+    /// Find what can be reviewed; answer with [`App::found_sessions`].
+    FindReviews {
+        asked: u64,
+        query: String,
+        /// The model the session runs on, for the price.
+        model: String,
+    },
     /// Close this session and open that one, or a new one.
     Switch(Option<String>),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].

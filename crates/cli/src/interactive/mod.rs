@@ -12,6 +12,7 @@ mod folder;
 mod look;
 mod own_line;
 mod preview;
+mod reviews;
 mod status;
 mod takeover;
 mod trust;
@@ -256,7 +257,8 @@ fn show(
         let _ = commands.try_send(Command::Prompt { parts: vec![Part::Text { text }] });
     }
     let background = OnScreen::default();
-    let relayed = relay(args, waiting, has_task, inbox.clone(), received, background.clone());
+    let is_plain = plain.is_some();
+    let relayed = relay(args, waiting, has_task, is_plain, inbox.clone(), received, background.clone());
     let session = runtime.spawn(relayed);
 
     let send = move |command: Command| {
@@ -324,6 +326,7 @@ async fn relay(
     args: RunArgs,
     waiting: Waiting,
     has_task: bool,
+    is_plain: bool,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
     background: OnScreen,
@@ -392,6 +395,9 @@ async fn relay(
                         if matches!(command, Command::Prompt { .. } | Command::RunOwn(_)) {
                             takeover.too_late();
                         }
+                        if is_plain && let Some(text) = now.announce(&command, &waiting).await {
+                            inbox.send(notice(text));
+                        }
                         now.started.session.send(command).await;
                     }
                 }
@@ -409,6 +415,8 @@ struct Current {
     started: Started,
     /// Something was said in it.
     was_used: bool,
+    /// The person has a skill of their own with the name of our review.
+    has_own_review: bool,
     /// The facts for the person's own status line.
     tell: watch::Sender<own_line::Facts>,
 }
@@ -419,7 +427,8 @@ impl Current {
         let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
         before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
-        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone()));
+        inbox.hold(waiting.hold(started.config.clone(), started.client.clone(), held, started.start.clone()));
+        let has_own_review = started.commands.iter().any(|command| command.name == "review");
         inbox.commands(std::mem::take(&mut started.commands));
         if let Some(held_by) = started.held_by.take() {
             let unheld = inbox.clone();
@@ -432,6 +441,15 @@ impl Current {
         }
         let (tell, told) = watch::channel(started.facts.clone());
         tokio::spawn(own_line::keep(started.config.clone(), told, inbox.clone()));
-        Self { started, was_used, tell }
+        Self { started, was_used, has_own_review, tell }
+    }
+
+    /// What to say before a review that nobody chose from a list.
+    async fn announce(&self, command: &Command, waiting: &Waiting) -> Option<String> {
+        let Command::Prompt { parts } = command else { return None };
+        let Some(Part::Text { text }) = parts.first().filter(|_| !self.has_own_review) else { return None };
+        let folder = std::env::current_dir().ok()?;
+        let prices = waiting.prices_of_reviewer(self.started.facts.model());
+        reviews::announce(&folder, text, waiting.is_trusted(), prices.as_ref()).await
     }
 }

@@ -553,12 +553,13 @@ impl App {
     fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
-        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
+        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Message | Asked::Redo) {
             self.say(&format!("/{name} is for the main conversation. esc goes there"));
             return true;
         }
         match asked {
             _ if self.custom.iter().any(|custom| custom.name == name) => return false,
+            Asked::Message => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 // Not a paid message by accident.
@@ -633,7 +634,7 @@ impl App {
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
             Asked::Status => self.effects.push(Effect::Status),
-            Asked::Wrong(_) | Asked::Unknown => {}
+            Asked::Message | Asked::Wrong(_) | Asked::Unknown => {}
         }
         true
     }
@@ -762,8 +763,15 @@ impl App {
         let is_known = !commands::choices(name).is_empty()
             || is("keys", name)
             || (is("model", name) && !self.models.is_empty());
-        // Sessions are found by what was said in them, so by any number of words.
-        ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
+        // Sessions are found by what was said in them, so by any number of words. A reviewer can be told
+        // in words what to look at.
+        let takes_words = is("resume", name) || self.is_review(name);
+        ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
+    }
+
+    /// Ours, and not a skill of the person with the same name.
+    fn is_review(&self, name: &str) -> bool {
+        is("review", name) && !self.custom.iter().any(|custom| custom.name == name)
     }
 
     fn arguments(&self) -> Vec<Item> {
@@ -855,6 +863,14 @@ impl App {
             self.effects.push(Effect::FindSessions { asked: self.asked, query });
             return;
         }
+        if kind == Kind::Argument && self.is_review(self.command_name()) {
+            if let Some(menu) = &mut self.menu {
+                menu.is_searching = true;
+            }
+            let model = self.model.clone();
+            self.effects.push(Effect::FindReviews { asked: self.asked, query, model });
+            return;
+        }
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
             Kind::Argument => self.arguments(),
@@ -892,10 +908,11 @@ impl App {
     }
 
     fn all_commands(&self) -> Vec<Item> {
-        let builtin = BUILTINS.iter().map(|builtin| {
+        let is_ours = |name: &str| !self.custom.iter().any(|custom| custom.name == name);
+        let builtin = BUILTINS.iter().filter(|builtin| is_ours(builtin.name)).map(|builtin| {
             Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
                 builtin.name,
-                "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
+                "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "review" | "keys"
             ))
         });
         let custom = self.custom.iter().map(|custom| {
@@ -917,14 +934,16 @@ impl App {
         }
     }
 
-    /// Sessions that fit, for the list that asked.
+    /// Sessions that fit, or what can be reviewed, for the list that asked.
     pub fn found_sessions(&mut self, asked: u64, sessions: Vec<commands::Choice>) {
         if let Some(menu) =
             self.menu.as_mut().filter(|menu| menu.asked == asked && menu.kind == Kind::Argument)
         {
             let item = |session: commands::Choice| {
                 let label = session.label.unwrap_or_else(|| session.value.clone());
+                let goes_on = session.value.ends_with(' ');
                 Item { value: Some(session.value), ..Item::new(label, session.detail) }
+                    .that_wants_more(goes_on)
             };
             menu.show(sessions.into_iter().map(item).collect(), true);
         }
@@ -932,6 +951,7 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     fn menu_key(&mut self, key: Key) -> bool {
+        let is_review = self.is_review(self.command_name());
         let Some(menu) = &mut self.menu else { return false };
         let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
         match key.code {
@@ -947,6 +967,8 @@ impl App {
                 self.uncover_draft();
             }
             Code::Tab => self.take_item(false),
+            // The yes to a review is for the size and the price in its row, and they are on their way.
+            Code::Enter if is_review && menu.kind == Kind::Argument && menu.is_searching => {}
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 if menu.marked().is_none() {
                     // Nothing fits, so there is nothing to take, and Enter means what it always
@@ -1013,8 +1035,13 @@ impl App {
                 }
             }
             Kind::Argument => {
-                self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
-                if may_run {
+                let value = item.value.as_ref().unwrap_or(&item.label);
+                self.draft.complete(menu.from, value);
+                if item.wants_more {
+                    // The next list, with what it can be.
+                    self.menu = Some(Menu::new(Kind::Argument, menu.from));
+                    self.search(value.clone());
+                } else if may_run {
                     self.send();
                 }
             }
