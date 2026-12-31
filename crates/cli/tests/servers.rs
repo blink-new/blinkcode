@@ -745,3 +745,23 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     look(&terminal);
     assert!(terminal.screen().contains("› 1  Switch it on from now on"), "{}", terminal.screen());
 }
+
+/// Somebody with servers elsewhere and none here hears once that `/mcp` takes them over.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_start_says_once_that_servers_can_come_over() {
+    use support::person::{leave, open};
+
+    let stage = Stage::new([]).await;
+    let entry = json!({"mcpServers": {"a": {"command": "/no/such/a"}, "b": {"type": "http", "url": "https://b.example"}}});
+    std::fs::write(stage.home.path().join(".claude.json"), entry.to_string()).unwrap();
+    let line = "/mcp takes over your 2 servers from Claude Code";
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for(line).unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_for("Model    model").unwrap();
+    assert!(!terminal.screen().contains("/mcp takes over"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+    assert!(servers(&stage).await.is_empty(), "nothing comes over by itself");
+}

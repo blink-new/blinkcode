@@ -170,7 +170,7 @@ fn ids_in(definition: &Value) -> Vec<String> {
     ids
 }
 
-fn change_texts(value: &Value, change: &mut impl FnMut(&str) -> String) -> Value {
+pub(crate) fn change_texts(value: &Value, change: &mut impl FnMut(&str) -> String) -> Value {
     match value {
         Value::String(text) => Value::String(change(text)),
         Value::Array(items) => Value::Array(items.iter().map(|item| change_texts(item, change)).collect()),

@@ -5,7 +5,9 @@ mod support;
 
 use std::path::Path;
 
-use blinkcode_mcp::{Found, Imported, Places, Scope, Settings, find_foreign, import};
+use blinkcode_mcp::{
+    Elsewhere, Found, Imported, Places, Scope, Settings, find_elsewhere, find_foreign, import,
+};
 use serde_json::json;
 use support::Bench;
 
@@ -120,4 +122,104 @@ async fn an_imported_server_works_and_never_replaces_one() {
     bench.mcp.start();
     bench.connected("good").await;
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
+}
+
+fn elsewhere(bench: &Bench, taken: &[String]) -> Vec<Elsewhere> {
+    let environment = [("SET".to_owned(), "x".to_owned())].into();
+    find_elsewhere(&places(bench), &bench.settings.servers(), taken, &environment)
+}
+
+fn row<'a>(all: &'a [Elsewhere], name: &str) -> &'a Elsewhere {
+    all.iter().find(|row| row.server.name == name).unwrap_or_else(|| panic!("no {name} in {all:#?}"))
+}
+
+/// Forty servers of eight programs are a handful of rows.
+#[tokio::test]
+async fn each_server_is_offered_once_and_the_tool_used_most_comes_first() {
+    let bench = Bench::idle(|_| {});
+    let home = bench.path("home");
+    let claude = json!({"mcpServers": {
+        "docs": {"type": "http", "url": "https://d.example/mcp", "headers": {"Authorization": "Bearer hunter2"}},
+        "Resend": {"type": "http", "url": "https://r.example/mcp/"},
+        "files": {"command": "npx", "args": ["files", "--token", "hunter2"]},
+        "db": {"command": "db-server"},
+        "used": {"url": "https://u.example"},
+    }});
+    write(&home, ".claude.json", &claude.to_string());
+    write(
+        &home,
+        ".codex/config.toml",
+        "[mcp_servers.docs]\nurl = 'https://d.example/mcp'\nhttp_headers = { Authorization = 'Bearer other' }\n\
+         [mcp_servers.resend]\nurl = 'https://r.example/mcp'\n\
+         [mcp_servers.db]\ncommand = 'another-db'\n\
+         [mcp_servers.files]\ncommand = 'npx'\nenabled = false\n",
+    );
+    write(
+        &home,
+        ".cursor/mcp.json",
+        r#"{"mcpServers": {"docs": {"url": "https://d.example/mcp"}, "held": {"command": "h"}}}"#,
+    );
+    write(&home, ".claude/history.jsonl", "one\n");
+    write(&home, ".codex/history.jsonl", "one\ntwo\n");
+    bench.settings.set(Scope::User, "used", Some(json!({"url": "https://u.example"})));
+
+    let all = elsewhere(&bench, &["held".into()]);
+    let names: Vec<_> = all.iter().map(|row| &*row.server.name).collect();
+    assert_eq!(names, ["db", "docs", "resend", "db-claude-code", "files", "held-cursor"]);
+    assert_eq!(row(&all, "docs").tools, ["Codex", "Claude Code", "Cursor"]);
+    assert_eq!(row(&all, "resend").tools, ["Codex", "Claude Code"]);
+    assert_eq!(row(&all, "files").tools, ["Claude Code"], "Codex has it switched off");
+    assert_eq!(row(&all, "db-claude-code").server.target, "db-server");
+    assert!(row(&all, "db-claude-code").about[0].contains("Another one is called db"));
+
+    // Taken over, also with its key put away and under a longer name, it isn't offered again.
+    let picked: Vec<_> = all.into_iter().map(|row| row.server).collect();
+    let results = import(&*bench.settings, &bench.keys(), &picked).await;
+    assert!(results.iter().all(|result| matches!(result, Imported::Added { .. })), "{results:?}");
+    let left = elsewhere(&bench, &["held".into()]);
+    assert!(left.is_empty(), "{left:#?}");
+}
+
+/// Only what runs nothing here, and what the person set up themselves, is ticked at first.
+#[tokio::test]
+async fn what_needs_thought_says_why() {
+    let bench = Bench::idle(|_| {});
+    let (home, project) = (bench.path("home"), bench.path("project"));
+    let claude = json!({
+        "mcpServers": {
+            "plain": {"type": "http", "url": "https://p.example"},
+            "key": {"type": "http", "url": "https://k.example?key=hunter2", "headers": {"X-Api-Key": "${SET}"}},
+            "here": {"type": "http", "url": "http://localhost:3000/mcp"},
+            "open": {"type": "http", "url": "http://o.example"},
+            "program": {"command": "npx", "args": ["x", "sk-ant-api03-hunter2hunter2hunter2hunter2"], "env": {"LOG": "1"}},
+            "missing": {"type": "http", "url": "https://m.example", "headers": {"X-Api-Key": "${NOT_SET}"}},
+            "helper": {"type": "http", "url": "https://h.example", "headersHelper": "./get-headers.sh"},
+        },
+        "projects": {project.to_str().unwrap(): {"mcpServers": {"own": {"type": "http", "url": "https://a.example"}}}},
+    });
+    write(&home, ".claude.json", &claude.to_string());
+    write(&project, ".cursor/mcp.json", r#"{"mcpServers": {"theirs": {"url": "https://t.example"}}}"#);
+    write(&project, ".vscode/mcp.json", "{broken");
+
+    let all = elsewhere(&bench, &[]);
+    for (name, is_plain, has_key, says) in [
+        ("plain", true, false, ""),
+        ("key", true, true, ""),
+        ("here", true, false, ""),
+        ("own", true, false, "Only for this project"),
+        ("open", false, false, "Others on the way"),
+        ("program", false, true, "It gets LOG"),
+        ("missing", false, false, "NOT_SET is not set"),
+        ("helper", false, false, "it runs this here: ./get-headers.sh"),
+        ("theirs", false, false, "The folder of this project brings it"),
+    ] {
+        let row = row(&all, name);
+        assert_eq!((row.is_plain, row.has_key), (is_plain, has_key), "{row:?}");
+        assert!(row.about.join(". ").contains(says) && row.about.is_empty() == says.is_empty(), "{row:?}");
+        assert_eq!(row.is_program, name == "program");
+        let shown = format!("{}{}", row.server.target, row.about.join(" "));
+        assert!(!shown.contains("hunter2"), "a page to show holds no key: {shown}");
+    }
+    let broken = row(&all, "mcp.json");
+    assert!(broken.server.problem.is_some() && !broken.is_plain, "a broken file is told, not hidden");
 }

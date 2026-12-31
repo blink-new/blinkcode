@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use blinkcode_config::{HeldBack, Kind, Level, Switch};
-use blinkcode_mcp::{Error, Mcp, ServerState, ServerStatus, SignIn};
+use blinkcode_mcp::{Error, Found, Imported, Mcp, ServerState, ServerStatus, SignIn};
 use tokio::sync::watch;
 
 use super::{ServerFiles, scope};
@@ -69,6 +69,14 @@ impl Servers {
     pub async fn sign_out(&self, name: &str) -> Result<(), Error> {
         self.known(name)?;
         self.mcp.sign_out(name).await
+    }
+
+    /// Takes over what a person picked. They start at once.
+    pub async fn import(&self, picked: &[Found]) -> Vec<Imported> {
+        let keys = super::keys::keys(&self.files.read().config);
+        let done = blinkcode_mcp::import(&*self.files, &keys, picked).await;
+        self.mcp.reload();
+        done
     }
 
     fn known(&self, name: &str) -> Result<(), Error> {

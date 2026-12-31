@@ -483,6 +483,12 @@ impl Current {
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();
         let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
+        if let Some(desk) = desk.clone().filter(|_| !was_used && started.id.is_some()) {
+            let (inbox, told) = (inbox.clone(), started.config.paths().data.join("told-mcp-servers"));
+            tokio::task::spawn_blocking(move || {
+                desk.hint(&told).into_iter().for_each(|text| inbox.send(notice(text)));
+            });
+        }
         // Rings when the settings were written from the screen.
         let saved = Arc::new(Notify::new());
         let (config, start) = (started.config.clone(), started.start.clone());

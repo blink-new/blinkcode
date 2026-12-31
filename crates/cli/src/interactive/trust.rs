@@ -2,12 +2,12 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use blinkcode_config::{Config, HeldBack, RunFile};
-use blinkcode_tui::{self as tui, ServerOrder, Trusted};
+use blinkcode_tui::{self as tui, Trusted};
 use serde_json::Value;
 use similar::TextDiff;
 use tokio::sync::Notify;
@@ -48,13 +48,23 @@ impl Waiting {
         shown
     }
 
-    /// What the person wants with a server. A sign-in takes as long as it takes, and nothing else
-    /// waits for it.
-    pub fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
-        let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let desk = waiting.as_ref().and_then(|held| held.servers.clone());
-        drop(waiting);
-        desk.ok_or("There are no servers in this session")?.do_this(name, order)
+    /// The servers of the session, once it has started. What is done with them can take long, such as
+    /// a sign-in, and nothing else waits for that.
+    pub fn desk(&self) -> Result<Desk, String> {
+        let held = self.started();
+        held.as_ref()
+            .and_then(|held| held.servers.clone())
+            .ok_or("There are no servers in this session".into())
+    }
+
+    /// Belongs on a thread of its own: somebody who asks while the session starts waits until it has.
+    fn started(&self) -> MutexGuard<'_, Option<Held>> {
+        let (held, started) = &*self.0;
+        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        started
+            .wait_timeout_while(held, PATIENCE, |held| held.is_none())
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
     }
 
     /// The settings were written, and count at once.
@@ -64,14 +74,9 @@ impl Waiting {
         }
     }
 
-    /// What `/status` says. Somebody who asks while the session starts gets the answer once it has,
-    /// so this belongs on a thread of its own.
+    /// What `/status` says.
     pub fn status(&self) -> Vec<(String, String)> {
-        let (held, started) = &*self.0;
-        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
-        let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
-        held.as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
+        self.started().as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
     }
 
     /// The person said yes to these, by their place in what the screen was given.

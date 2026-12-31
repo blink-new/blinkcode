@@ -10,7 +10,10 @@ use std::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::{Added, Error, Kept, Keys, Scope, ServerConfig, Settings, add_json, text::one_line};
+use crate::{
+    Added, Error, Kept, Keys, Scope, ServerConfig, Settings, add_json, find_keys::replace_keys,
+    text::one_line,
+};
 
 /// Where to look.
 #[derive(Debug, Clone)]
@@ -55,6 +58,21 @@ pub enum Imported {
     },
 }
 
+impl Found {
+    /// One we propose ourselves, by its address.
+    pub fn suggested(name: &str, address: &str) -> Self {
+        Self {
+            tool: "",
+            file: PathBuf::new(),
+            name: name.into(),
+            scope: Scope::User,
+            target: address.into(),
+            definition: json!({"type": "http", "url": address}),
+            problem: None,
+        }
+    }
+}
+
 /// Every server of every tool we know, in a fixed order. A file that can't be read is reported
 /// as an entry with a problem.
 pub fn find_foreign(places: &Places) -> Vec<Found> {
@@ -76,13 +94,17 @@ pub fn find_foreign(places: &Places) -> Vec<Found> {
     look("Gemini CLI", home.join(".gemini/settings.json"), Scope::User, Form::Keyed("mcpServers"));
     look("Antigravity", home.join(".gemini/config/mcp_config.json"), Scope::User, Form::Keyed("mcpServers"));
     look("Windsurf", home.join(".codeium/windsurf/mcp_config.json"), Scope::User, Form::Keyed("mcpServers"));
-    look("OpenCode", home.join(".config/opencode/opencode.json"), Scope::User, Form::OpenCode);
+    for name in ["opencode.json", "opencode.jsonc"] {
+        look("OpenCode", home.join(".config/opencode").join(name), Scope::User, Form::OpenCode);
+    }
     look("VS Code", app_settings.join("Code/User/mcp.json"), Scope::User, Form::Keyed("servers"));
     if let Some(project) = project {
         look("Codex", project.join(".codex/config.toml"), Scope::Local, Form::Codex);
         look("Cursor", project.join(".cursor/mcp.json"), Scope::Local, Form::Keyed("mcpServers"));
         look("Gemini CLI", project.join(".gemini/settings.json"), Scope::Local, Form::Keyed("mcpServers"));
-        look("OpenCode", project.join("opencode.json"), Scope::Local, Form::OpenCode);
+        for name in ["opencode.json", "opencode.jsonc"] {
+            look("OpenCode", project.join(name), Scope::Local, Form::OpenCode);
+        }
         look("VS Code", project.join(".vscode/mcp.json"), Scope::Local, Form::Keyed("servers"));
     }
     found
@@ -116,7 +138,7 @@ async fn import_one(settings: &dyn Settings, keys: &Keys, found: &Found) -> Impo
     }
 }
 
-fn same(one: &Value, other: &Value, name: &str) -> bool {
+pub(crate) fn same(one: &Value, other: &Value, name: &str) -> bool {
     let read = |definition: &Value| ServerConfig::parse(name, definition).ok().map(|config| config.transport);
     read(one).is_some() && read(one) == read(other)
 }
@@ -144,7 +166,11 @@ fn read(tool: &'static str, file: PathBuf, scope: Scope, form: Form) -> Vec<Foun
         let name = fitting_name(&original);
         let read = common_form(&entry, &form).and_then(|definition| {
             let config = ServerConfig::parse(&name, &definition).map_err(|error: Error| error.to_string())?;
-            Ok((config.target(), definition))
+            // More is hidden than in a list of our own, because the person hasn't said yes to it yet.
+            let shown = replace_keys(&definition, &mut |_, _| "…".into());
+            let target =
+                ServerConfig::parse(&name, &shown).map_or_else(|_| config.target(), |shown| shown.target());
+            Ok((target, definition))
         });
         let (target, definition, problem) = match read {
             Ok((target, definition)) => (target, definition, None),
@@ -220,6 +246,14 @@ fn common_form(entry: &Value, form: &Form) -> Result<Value, String> {
             // Some tools mean the old transport by a plain `url`. Without a type both are tried.
             _ if entry.contains_key("url") && kind.is_none() => {}
             _ => drop(out.insert("type".into(), json!("http"))),
+        }
+    }
+    if matches!(form, Form::Keyed(_) | Form::ClaudeProject(_)) {
+        // Another tool can write a yes or no there.
+        for name in ["headersHelper", "oauth"] {
+            if let Some(value) = entry.get(name).filter(|value| value.is_string() || value.is_object()) {
+                out.insert(name.into(), value.clone());
+            }
         }
     }
     if matches!(form, Form::Codex) {

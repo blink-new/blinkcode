@@ -16,7 +16,10 @@ use blinkcode_account::{SECRET_VARIABLES, SecretPlace};
 use blinkcode_config::{
     Candidate, Cleared, Config, Edit, HeldBack, Kind, Level, McpServer, Start, State, Switch, WriteError,
 };
-use blinkcode_mcp::{Choices, Error, Mcp, NoHost, Options, Refusal, Scope, ServerEntry, Settings};
+use blinkcode_mcp::{
+    Choices, Elsewhere, Error, Mcp, NoHost, Options, Places, Refusal, Scope, ServerEntry, Settings,
+    find_elsewhere,
+};
 pub use live::Servers;
 use serde_json::Value;
 
@@ -81,6 +84,16 @@ impl ServerFiles {
     /// Each entry of this name in the settings files, strongest first.
     fn places(&self, name: &str) -> Vec<Candidate> {
         self.read().config.explain_at(&["mcpServers", name])
+    }
+
+    /// What other tools on this computer have, without what is here.
+    pub fn elsewhere(&self) -> Vec<Elsewhere> {
+        let here = self.servers();
+        let taken: Vec<String> = self.waiting().into_iter().map(|question| question.name).collect();
+        let config = self.read().config.clone();
+        let Some(home) = &config.paths().home else { return Vec::new() };
+        let places = Places::new(home, Some(config.project().root.clone()), |name| std::env::var(name).ok());
+        find_elsewhere(&places, &here, &taken, &options(&config).environment)
     }
 
     fn change(&self, change: impl FnOnce(&Config) -> Result<Config, WriteError>) -> Result<(), Error> {

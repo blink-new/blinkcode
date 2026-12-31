@@ -59,6 +59,37 @@ pub enum ServerState {
     Held(Box<Held>),
 }
 
+/// Servers that aren't here yet, for the page of `/mcp`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct MoreServers {
+    /// What other tools on this computer are set up with, without those that are here already.
+    pub found: Vec<OtherServer>,
+    /// A few useful ones. Filled only when there are no servers here and none in `found`.
+    pub suggested: Vec<OtherServer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct OtherServer {
+    /// The name it gets here.
+    pub name: String,
+    /// `Claude Code`, `Codex`: every tool that has it, the one used most first. Empty for a
+    /// suggested one.
+    pub from: Vec<String>,
+    /// The whole command line or the address. Keys in it are hidden already.
+    pub target: String,
+    /// It is a program that runs on this computer, and not an address.
+    pub is_program: bool,
+    /// Ticked when the page opens.
+    pub is_ticked: bool,
+    /// What to read before the yes, such as what happens with its key. For a suggested one: what it
+    /// does.
+    pub about: String,
+    /// Why it can't be taken. Show it, and let nobody tick it.
+    pub problem: Option<String>,
+}
+
 /// What the person wants with a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerOrder {

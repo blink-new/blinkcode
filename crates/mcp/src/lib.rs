@@ -20,6 +20,7 @@ mod client;
 mod config;
 mod connection;
 mod content;
+mod elsewhere;
 mod error;
 mod find_keys;
 mod host;
@@ -50,6 +51,7 @@ pub use admin::{Added, NewServer, add, add_json, remove, reset};
 pub use blinkcode_account::{Kept, SecretPlace, Vault, VaultError};
 pub use blinkcode_config::Refusal;
 pub use config::{Launch, OAuthConfig, Remote, ServerConfig, ToolFilter, Transport};
+pub use elsewhere::{Elsewhere, find_elsewhere};
 pub use error::Error;
 pub use find_keys::has_keys;
 pub use host::{

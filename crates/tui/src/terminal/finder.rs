@@ -19,7 +19,7 @@ use crate::{
     fuzzy,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
-    servers::ServerOrder,
+    servers::{MoreServers, OtherServer, ServerOrder},
     trust::Trusted,
 };
 
@@ -83,6 +83,18 @@ pub trait Host: Send + Sync {
 
     /// Do this with a server of the session. Says what came of it.
     fn server(&self, _name: &str, _order: ServerOrder) -> Result<String, String> {
+        Err("There are no servers here".into())
+    }
+
+    /// The servers of other tools, and some to begin with. Reads files and never the network. Ask again
+    /// whenever the page opens.
+    fn more_servers(&self) -> MoreServers {
+        MoreServers::default()
+    }
+
+    /// Take these, as the person saw them: one that has changed since is refused by its name. Says what
+    /// came of it, in both cases.
+    fn take_servers(&self, _which: &[OtherServer]) -> Result<String, String> {
         Err("There are no servers here".into())
     }
 
