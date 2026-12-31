@@ -12,7 +12,7 @@ use blinkcode_api::{
     AgentRequest, CommandRunner, Confinement, FileChange, FileJournal, SessionHost, Tool, ToolContext,
     ToolError, ToolOutput,
 };
-use blinkcode_protocol::{Access, Question, Todo, ToolContent, ToolSpec};
+use blinkcode_protocol::{Access, Masker, Question, Todo, ToolContent, ToolSpec};
 use blinkcode_sandbox::SandboxRunner;
 use blinkcode_tools::{ToolOptions, builtin};
 use serde_json::Value;
@@ -181,6 +181,7 @@ pub struct Host {
     pub started: Mutex<Vec<(String, String)>>,
     pub events: Mutex<Vec<(String, String, bool)>>,
     pub changed: tokio::sync::Notify,
+    pub masker: Masker,
 }
 
 impl Host {
@@ -203,6 +204,9 @@ impl Host {
 
 #[async_trait::async_trait]
 impl SessionHost for Host {
+    fn masker(&self) -> Masker {
+        self.masker.clone()
+    }
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
         *self.questions.lock().unwrap() = questions;
         Ok(self.answers.lock().unwrap().clone())

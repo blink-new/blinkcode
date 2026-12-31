@@ -95,6 +95,11 @@ pub trait RunningCommand: Send {
     fn is_alive(&mut self) -> bool {
         true
     }
+    /// The hosts it asked our proxy for and was refused so far, each once and in this order. The command
+    /// chooses the names.
+    fn refused_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Let go of it without ending it, for a server that must outlive the program.
     fn detach(self: Box<Self>);
     /// The same for one that prints to us. Its pipes stay open, for somebody else to read. `None`

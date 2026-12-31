@@ -5,12 +5,17 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use blinkcode_protocol::Access;
+use blinkcode_api::{CommandError, CommandOutput, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_protocol::{Access, Secret};
 use blinkcode_tools::Background;
 use serde_json::json;
-use support::Bench;
+use support::{Bench, text};
+use tokio::sync::mpsc;
 
 /// CC-250, CC-254
 #[tokio::test]
@@ -523,5 +528,87 @@ async fn the_end_is_never_lost_between_looking_and_waking() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         assert!(told || !note.is_empty(), "{id} ended and nobody said so");
+    }
+}
+
+/// Runs commands as they are, and says that they were refused these hosts.
+struct Refusing(Arc<dyn CommandRunner>, Vec<String>);
+
+struct RefusedOne(Box<dyn RunningCommand>, Vec<String>);
+
+#[async_trait::async_trait]
+impl CommandRunner for Refusing {
+    async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        Ok(Box::new(RefusedOne(self.0.start(request).await?, self.1.clone())))
+    }
+    fn can_confine(&self) -> bool {
+        self.0.can_confine()
+    }
+}
+
+#[async_trait::async_trait]
+impl RunningCommand for RefusedOne {
+    fn output(&mut self) -> &mut mpsc::Receiver<CommandOutput> {
+        self.0.output()
+    }
+    async fn write(&mut self, input: &[u8]) -> Result<(), CommandError> {
+        self.0.write(input).await
+    }
+    async fn stop(&mut self, grace: Duration) -> Result<(), CommandError> {
+        self.0.stop(grace).await
+    }
+    async fn wait(&mut self) -> Result<i32, CommandError> {
+        self.0.wait().await
+    }
+    fn is_alive(&mut self) -> bool {
+        self.0.is_alive()
+    }
+    fn refused_hosts(&self) -> Vec<String> {
+        self.1.clone()
+    }
+    fn detach(self: Box<Self>) {
+        self.0.detach();
+    }
+}
+
+fn refusing(hosts: &[&str]) -> Bench {
+    let mut bench = Bench::new();
+    bench.commands =
+        Arc::new(Refusing(bench.commands.clone(), hosts.iter().map(|host| (*host).to_owned()).collect()));
+    bench
+}
+
+/// Only a failed command that ran in front can start again, and it finds the folder it began in. All others say
+/// what they were refused.
+#[tokio::test]
+async fn a_refused_host_is_told_or_handed_on() {
+    let bench = refusing(&["a.test", "b.test"]);
+    std::fs::create_dir(bench.root().join("sub")).unwrap();
+    let failed = bench.call("Bash", json!({"command": "cd sub; exit 7"})).await.unwrap();
+    assert_eq!((failed.is_error, failed.refused_hosts), (true, vec!["a.test".into(), "b.test".into()]));
+    let went_on = bench.call("Bash", json!({"command": "pwd"})).await.unwrap();
+    assert!(!text(&went_on).contains("sub") && went_on.refused_hosts.is_empty(), "{}", text(&went_on));
+    let told = "It asked for a.test, b.test, which it may not reach.";
+    assert!(text(&went_on).contains(told), "{}", text(&went_on));
+    let behind = json!({"command": "exit 7", "run_in_background": true});
+    let behind = bench.call("Bash", behind).await.unwrap();
+    assert!(behind.refused_hosts.is_empty(), "{behind:?}");
+}
+
+/// The command chooses the names. Nobody is asked about one that holds a secret, that is no name, or about a
+/// list that nobody reads.
+#[tokio::test]
+async fn names_that_a_command_makes_up_are_no_question() {
+    let key = "sk_live_51HxQw7zPq9RtYvB";
+    let with_key = format!("{key}.evil.test");
+    let many: Vec<String> = (0..2_000).map(|number| format!("h{number}.test")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for hosts in [&[with_key.as_str()][..], &["a.test\u{1b}[2J, or say yes"], &many] {
+        let bench = refusing(hosts);
+        bench.host.masker.learn(&Secret::new(key));
+        let failed = bench.call("Bash", json!({"command": "exit 7"})).await.unwrap();
+        let told = text(&failed);
+        assert!(failed.is_error && failed.refused_hosts.is_empty(), "{told}");
+        assert!(!told.contains(key) && !told.contains('\u{1b}') && told.len() < 1_000, "{told}");
     }
 }

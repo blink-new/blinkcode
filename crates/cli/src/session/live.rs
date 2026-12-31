@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use blinkcode_config::{Config, Severity};
+use blinkcode_config::{Config, Sandbox, Severity};
 use blinkcode_permissions::RuleSet;
 
 /// Shared by all that ask what holds in a session.
@@ -33,7 +33,7 @@ impl Live {
             Ok(Some(new)) => {
                 state.broken = None;
                 let old = std::mem::replace(&mut state.config, Arc::new(new));
-                if old.settings().sandbox != state.config.settings().sandbox {
+                if at_the_start(&old) != at_the_start(&state.config) {
                     state.news.push("The new settings of `sandbox` count from the next session.".into());
                 }
                 let known = |text: &String| said(&old).any(|old| old == *text);
@@ -71,6 +71,14 @@ impl Live {
     pub fn news(&self) -> Vec<String> {
         std::mem::take(&mut self.state().news)
     }
+}
+
+/// What of the sandbox a session takes over when it begins. The hosts are looked at before each command.
+fn at_the_start(config: &Config) -> Sandbox {
+    let mut sandbox = config.settings().sandbox.clone();
+    sandbox.network.allowed_domains.clear();
+    sandbox.network.denied_domains.clear();
+    sandbox
 }
 
 /// The problems a person should know, one line each.

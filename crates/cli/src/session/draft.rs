@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::{
     Failure, Ground, around, cash_desk, extensions, facts, failed,
     files::ProjectFiles,
-    own_models,
+    hosts, own_models,
     parts::{Log, Models},
     prompt, rules, secrets, servers, stand_ins, start, swarm, tools,
     walls::Held,
@@ -89,7 +89,7 @@ impl Draft {
                 provider: provider.name.clone(),
                 learned: std::sync::Mutex::default(),
             }),
-            Arc::new(ground.trial.runner()),
+            Arc::new(hosts::Runner::new(ground.trial.runner(), Arc::clone(&ground.live))),
             Arc::new(ProjectFiles {
                 journal,
                 session: saved.writer.clone(),

@@ -114,6 +114,9 @@ pub struct ToolOutput {
     /// How the command ended that this call ran to its end. Set only by a tool that ran one:
     /// the receipt of a turn is made from it, and never from what the model says.
     pub exit_code: Option<i32>,
+    /// Hosts the command was refused before it failed. After a yes to them it can run again, from the
+    /// beginning. Empty when that makes no sense, for example for one in the background.
+    pub refused_hosts: Vec<String>,
 }
 
 impl ToolOutput {

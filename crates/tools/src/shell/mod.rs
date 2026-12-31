@@ -367,7 +367,7 @@ impl Bash {
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
         if let Some(code) = running.to_background(Arc::clone(&context.session), wake, true) {
-            return Ok(finished(running, code, "", &context.confinement));
+            return Ok(finished(running, code, "", &context.confinement, false));
         }
         running.take_fresh();
         let said = running.text();
@@ -380,7 +380,11 @@ impl Bash {
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
-        let mut notes = self.moved(running, folder, context);
+        // The engine can run it again after a yes to the hosts it was refused, from where it began.
+        let may_run_again = matches!(running.phase(), Phase::Ended(_))
+            && failed(running, code)
+            && !running.refused().hosts.is_empty();
+        let mut notes = if may_run_again { String::new() } else { self.moved(running, folder, context) };
         if matches!(running.phase(), Phase::LeftRunning(_))
             && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
@@ -393,7 +397,7 @@ impl Bash {
                 alone(&context.confinement)
             ));
         }
-        finished(running, code, &notes, &context.confinement)
+        finished(running, code, &notes, &context.confinement, may_run_again)
     }
 
     fn goes_on(
@@ -463,14 +467,26 @@ async fn interrupted(running: &Running) -> ToolError {
     ToolError::Interrupted(format!("stopped after {} s. {said}", running.started.elapsed().as_secs()))
 }
 
-fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement) -> ToolOutput {
+fn finished(
+    running: &Running,
+    code: i32,
+    notes: &str,
+    confinement: &Confinement,
+    may_run_again: bool,
+) -> ToolOutput {
     let said = running.text();
+    let refused = running.refused();
+    // Whoever can run it again says what was refused, together with what came of it.
+    let told =
+        refused.told().filter(|_| !may_run_again).map(|told| format!("[{told}]\n")).unwrap_or_default();
+    let mut notes = format!("{notes}{told}");
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return output(join(said, notes), Some(code), running);
+        return output(join(said, &notes), Some(code), running);
     }
-    let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
-    if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
+    notes.push_str(&format!("[exit code {code}{}]", meaning(code)));
+    // What a program prints counts only for one that doesn't know of our proxy.
+    if matches!(confinement, Confinement::Sandbox { .. }) && refused.all.is_empty() && looks_confined(&said) {
         let hosts = wanted::hosts(&said);
         let wanted = if hosts.is_empty() {
             String::new()
@@ -482,8 +498,13 @@ fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement
              the command needs more, run it again with unconfined_reason.]",
         ));
     }
-    let is_no = code == 1 && says_no_with_one(&running.command);
-    ToolOutput { is_error: !is_no, ..output(join(&said, &notes), Some(code), running) }
+    let refused_hosts = if may_run_again { refused.hosts } else { Vec::new() };
+    let is_error = failed(running, code);
+    ToolOutput { is_error, refused_hosts, ..output(join(&said, &notes), Some(code), running) }
+}
+
+fn failed(running: &Running, code: i32) -> bool {
+    code != 0 && !(code == 1 && says_no_with_one(&running.command))
 }
 
 /// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
@@ -718,7 +739,10 @@ impl Tool for BashOutput {
         text.push_str(&open_line);
         let seconds = running.started.elapsed().as_secs();
         let state = match phase {
-            Phase::Ended(code) => format!("[ended with exit code {code}{}]", meaning(code)),
+            Phase::Ended(code) => {
+                let refused = running.refused().told().map(|told| format!("[{told}]\n")).unwrap_or_default();
+                format!("{refused}[ended with exit code {code}{}]", meaning(code))
+            }
             Phase::LeftRunning(_) | Phase::Running if text.is_empty() => {
                 format!("[nothing new; it runs since {seconds} s, and you are told when it ends]")
             }

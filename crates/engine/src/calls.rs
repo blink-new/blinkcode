@@ -24,7 +24,7 @@ use crate::{
     arguments::parse_arguments,
     crew::TASK,
     hooks::{Moment, Permission, Said},
-    host::{AgentHost, PermissionQuestion},
+    host::{AgentHost, Answered, PermissionQuestion},
     lock,
     loop_guard::LoopGuard,
     ports::opens_no_more,
@@ -49,6 +49,13 @@ struct Open<'a> {
     /// Whether that verdict needs no answer any more.
     may_run: bool,
     secret: Option<SecretUse>,
+}
+
+/// What a call that may run is held to.
+struct Permitted {
+    confinement: Confinement,
+    /// The person themselves said yes to it just now.
+    by_a_person: bool,
 }
 
 pub(crate) enum Plan {
@@ -206,7 +213,7 @@ impl AgentHost {
         }
         let secrets = ready.tool.secrets(&ready.input);
         match self.permit(&ready, &access, before.permission, secrets.as_ref(), &cancel).await {
-            Ok(confinement) => context.confinement = confinement,
+            Ok(permitted) => context.confinement = permitted.confinement,
             Err(refusal) => return self.finish(&id, refusal, Duration::ZERO, None),
         }
         // The question may have been open for an hour, and Esc may have come with the answer.
@@ -220,27 +227,111 @@ impl AgentHost {
             Access::Read { paths } | Access::Write { paths } => paths.clone(),
             _ => Vec::new(),
         };
-        let watch = self.watch(&id, &access, &context.confinement).await;
-        let began = self.shared.evidence.now();
-        let started = Instant::now();
-        let handed = secrets.filter(|want| !want.has_them).map(|want| self.shared.secrets.hand_over(&want));
-        if let Some(handed) = &handed {
-            context.secrets = handed.for_call();
-        }
-        let of_call = context.secrets.clone();
-        let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
-        if let Some(handed) = handed.filter(|_| !of_call.were_taken()) {
-            self.shared.secrets.put_back(handed);
-        }
-        let took = started.elapsed();
-        self.note_evidence(&access, &outcome, began, watch).await;
-        let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
+        let mut took = Duration::ZERO;
+        let mut opened = Vec::new();
+        let (mut result, display) = loop {
+            let started = Instant::now();
+            let outcome = self
+                .run_allowed(&ready, &access, secrets.as_ref(), context.clone(), &mut pieces, &cancel)
+                .await;
+            took += started.elapsed();
+            let refused = refused_hosts(&outcome, &access);
+            let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
+            if !opened.is_empty() {
+                let text = format!(
+                    "[It ran again from the beginning, because the person opened {} for it. What the run before \
+                     did is still done.]",
+                    opened.join(", ")
+                );
+                result.content.push(ToolContent::Text { text });
+            }
+            if refused.is_empty() || cancel.is_cancelled() {
+                break (result, display);
+            }
+            match self.open_hosts(&ready, &access, &refused, secrets.as_ref(), &cancel).await {
+                Ok((wider, confinement)) => {
+                    (access, context.confinement) = (wider, confinement);
+                    opened.extend(refused);
+                    let _ = context.live.send("\n[it starts again from the beginning]\n".into());
+                }
+                Err(why) => {
+                    result.content.push(ToolContent::Text { text: why });
+                    break (result, display);
+                }
+            }
+        };
         let after = self.after_call(&ready, &result, took, &cancel).await;
         if !result.is_error {
             self.tell_instructions(&touched, &mut result).await;
         }
         add_words(&mut result, before.context, after);
         self.finish(&id, result, took, display)
+    }
+
+    /// One run of a call that was let through.
+    async fn run_allowed(
+        self: &Arc<Self>,
+        ready: &Ready,
+        access: &Access,
+        secrets: Option<&SecretWant>,
+        mut context: ToolContext,
+        pieces: &mut mpsc::UnboundedReceiver<String>,
+        cancel: &CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        let watch = self.watch(&ready.call.id, access, &context.confinement).await;
+        let began = self.shared.evidence.now();
+        let handed = secrets.filter(|want| !want.has_them).map(|want| self.shared.secrets.hand_over(want));
+        if let Some(handed) = &handed {
+            context.secrets = handed.for_call();
+        }
+        let of_call = context.secrets.clone();
+        let outcome = self.drive(ready, context, pieces, cancel).await;
+        if let Some(handed) = handed.filter(|_| !of_call.were_taken()) {
+            self.shared.secrets.put_back(handed);
+        }
+        self.note_evidence(access, &outcome, began, watch).await;
+        outcome
+    }
+
+    /// Asks for the hosts that a command was refused before it failed. It starts again from the beginning
+    /// then, and what it did before it does twice. So only a yes to that very question does it: no rule, no
+    /// mode and no hook. Else gives what to tell the model.
+    async fn open_hosts(
+        self: &Arc<Self>,
+        ready: &Ready,
+        access: &Access,
+        refused: &[String],
+        secrets: Option<&SecretWant>,
+        cancel: &CancellationToken,
+    ) -> Result<(Access, Confinement), String> {
+        let told = format!("[It asked for {}, which it may not reach.", refused.join(", "));
+        let mut wider = access.clone();
+        if let Access::Execute { hosts, .. } = &mut wider {
+            hosts.extend_from_slice(refused);
+        }
+        let check = PermissionCheck {
+            secrets: secrets.map(|want| &*want.names).unwrap_or_default(),
+            ..self.check(&ready.call.name, &ready.input, &wider)
+        };
+        let is_open = format!(
+            "{told} It may now. It did not run again by itself, so run it again if it can start over.]"
+        );
+        match self.verdict(&check) {
+            Verdict::Deny { reason } => return Err(format!("{told} It did not run again. {reason}]")),
+            Verdict::Allow { .. } => return Err(is_open),
+            Verdict::Ask { .. } if !self.shared.is_attended() => {
+                return Err(format!(
+                    "{told} Nobody is here to allow that. The person can, with `sandbox.network.allowedDomains` \
+                     in their settings.]"
+                ));
+            }
+            Verdict::Ask { .. } => {}
+        }
+        match self.permit(ready, &wider, None, secrets, cancel).await {
+            Ok(permitted) if permitted.by_a_person => Ok((wider, permitted.confinement)),
+            Ok(_) => Err(is_open),
+            Err(no) => Err(format!("{told} {}]", text_of(&no))),
+        }
     }
 
     /// Instructions of a folder count from the moment work gets there. They go into the result,
@@ -479,7 +570,8 @@ impl AgentHost {
         hook: Option<Permission>,
         secrets: Option<&SecretWant>,
         cancel: &CancellationToken,
-    ) -> Result<Confinement, ToolResult> {
+    ) -> Result<Permitted, ToolResult> {
+        let mut by_a_person = false;
         let names = secrets.map(|want| &*want.names).unwrap_or_default();
         // What was said yes to so far: the verdict, and the walls a secret was shown with.
         let mut agreed: Option<Verdict> = None;
@@ -522,7 +614,7 @@ impl AgentHost {
                 _ => agreed.is_some() || hook != Some(Permission::Ask),
             };
             if secret.is_none() && may_run {
-                return Ok(confinement);
+                return Ok(Permitted { confinement, by_a_person });
             }
             if secret.is_some() && check.mode == PermissionMode::DontAsk {
                 let reason = "In this mode nobody is asked, and the person has not said yes to exactly this \
@@ -530,7 +622,7 @@ impl AgentHost {
                 return Err(self.deny(ready, access, reason.into()));
             }
             let open = Open { verdict: &verdict, may_run, secret };
-            self.ask(ready, access, &open, cancel).await?;
+            by_a_person = self.ask(ready, access, &open, cancel).await?;
             if open.secret.is_some() {
                 shown = Some(confinement);
             }
@@ -538,18 +630,19 @@ impl AgentHost {
         }
     }
 
-    /// Returns when the person, or a hook in their place, has said yes.
+    /// Returns when the person, or a hook in their place, has said yes, and whether it was the person.
     async fn ask(
         self: &Arc<Self>,
         ready: &Ready,
         access: &Access,
         open: &Open<'_>,
         cancel: &CancellationToken,
-    ) -> Result<(), ToolResult> {
+    ) -> Result<bool, ToolResult> {
         let id = &ready.call.id;
         // What the person refused holds for every agent below, without a new question. The main one
         // may ask again, and then only the person answers.
-        let same = format!("{} {}", ready.call.name, ready.call.arguments);
+        let hosts = hosts_of(access);
+        let same = format!("{} {} {}", ready.call.name, ready.call.arguments, hosts.join(" "));
         let was_refused = lock(&self.shared.refused).contains(&same);
         let Open { verdict, may_run, secret } = open;
         let (reason, mut suggested_rule, destructive, mut answered_by) = match (*verdict).clone() {
@@ -571,7 +664,7 @@ impl AgentHost {
                 return Err(self.deny(ready, access, format!("A hook of the person said no. {reason}")));
             }
             if said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::Hook {
-                return Ok(());
+                return Ok(false);
             }
         }
         if !self.shared.is_attended() {
@@ -594,10 +687,15 @@ impl AgentHost {
             destructive,
             secret: secret.clone(),
         };
-        match self.shared.ask_permission(self, question, cancel).await {
+        let answered = self.shared.ask_permission(self, question, cancel).await;
+        let by_a_person = answered.as_ref().is_some_and(Answered::by_a_person);
+        match answered {
+            None if !hosts.is_empty() => {
+                Err(ToolResult::error(id, "The user interrupted the work before it ran again."))
+            }
             None => Err(not_run(id)),
             Some(answered) => match answered.decision {
-                Decision::Allow => Ok(()),
+                Decision::Allow => Ok(by_a_person),
                 Decision::AllowAlways { scope, .. } => {
                     if let (
                         Some(secret),
@@ -608,11 +706,11 @@ impl AgentHost {
                     {
                         self.emit(EventBody::Notice { text: problem });
                     }
-                    Ok(())
+                    Ok(by_a_person)
                 }
                 Decision::Deny { feedback } => {
                     lock(&self.shared.refused).insert(same);
-                    Err(ToolResult::error(id, words_of_refusal(feedback)))
+                    Err(ToolResult::error(id, words_of_refusal(feedback, !hosts.is_empty())))
                 }
             },
         }
@@ -633,7 +731,8 @@ impl AgentHost {
             access: access.clone(),
             reason: reason.clone(),
         });
-        ToolResult::error(&ready.call.id, format!("Not allowed, so it was not run. {reason}"))
+        let again = if hosts_of(access).is_empty() { "" } else { " again" };
+        ToolResult::error(&ready.call.id, format!("Not allowed, so it was not run{again}. {reason}"))
     }
 
     fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
@@ -698,7 +797,24 @@ fn text_in(content: &[ToolContent]) -> String {
     texts.collect::<Vec<_>>().join("\n")
 }
 
-fn words_of_refusal(feedback: Option<String>) -> String {
+/// Those that the call was refused in the run before.
+fn hosts_of(access: &Access) -> &[String] {
+    if let Access::Execute { hosts, .. } = access { hosts } else { &[] }
+}
+
+/// New ones only: whoever has a yes for a host and still doesn't reach it isn't asked again.
+fn refused_hosts(outcome: &Result<ToolOutput, ToolError>, access: &Access) -> Vec<String> {
+    let known = hosts_of(access);
+    let refused = outcome.iter().filter(|output| output.is_error).flat_map(|output| &output.refused_hosts);
+    refused.filter(|host| !known.contains(host)).cloned().collect()
+}
+
+fn words_of_refusal(feedback: Option<String>, is_again: bool) -> String {
+    if is_again {
+        let words = feedback.filter(|text| !text.trim().is_empty());
+        let words = words.map(|words| format!(" They said: {words}")).unwrap_or_default();
+        return format!("The person said no to that, so it did not run again.{words}");
+    }
     match feedback.filter(|text| !text.trim().is_empty()) {
         Some(words) => format!("The person said no to this call, so it was not run. They said: {words}"),
         None => {

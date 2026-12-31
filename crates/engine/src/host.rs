@@ -117,6 +117,15 @@ pub(crate) struct Answered {
     pub by: String,
 }
 
+const PERSON: &str = "person";
+
+impl Answered {
+    /// And not a rule or a mode that came meanwhile.
+    pub fn by_a_person(&self) -> bool {
+        self.by == PERSON
+    }
+}
+
 impl Shared {
     /// Whether a question would reach somebody now.
     pub fn is_attended(&self) -> bool {
@@ -204,7 +213,7 @@ impl Shared {
             Decision::AllowAlways { rule, scope } if !only_person => Some((rule.clone(), *scope)),
             _ => None,
         };
-        answer.send(Answered { decision, by: "person".into() }).ok();
+        answer.send(Answered { decision, by: PERSON.into() }).ok();
         if let Some((rule, scope)) = rule {
             self.remember(&rule, scope);
         }

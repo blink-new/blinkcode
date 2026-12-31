@@ -111,6 +111,7 @@ struct Facts {
     open_line: String,
     last_output: Option<Instant>,
     folder: Option<PathBuf>,
+    refused: Refused,
     /// Someone returns the end of this command as a result, so no note is needed.
     watched: usize,
     host: Option<Arc<dyn SessionHost>>,
@@ -142,6 +143,51 @@ pub struct Start {
     /// Takes them out of all it prints, before anything is shown or saved.
     pub hidden: Vec<Masker>,
     pub place: Place,
+}
+
+/// The hosts a command was refused. It chose their names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refused {
+    /// Those a person can be asked about.
+    pub hosts: Vec<String>,
+    /// With what only the model hears: a name with a secret in it, hidden there, or one too many.
+    pub all: Vec<String>,
+}
+
+impl Refused {
+    /// More than these nobody reads in a question.
+    const MOST: usize = 5;
+
+    fn new(names: Vec<String>, hidden: &[Masker]) -> Self {
+        let mut refused = Self::default();
+        for name in names {
+            // The longest name that DNS knows, and what a name or an address is made of.
+            let is_name = |c: char| c.is_ascii_alphanumeric() || ".-_:[]".contains(c);
+            if name.is_empty() || name.len() > 253 || !name.chars().all(is_name) {
+                continue;
+            }
+            if refused.all.len() == Self::MOST {
+                refused.all.push("others".into());
+                break;
+            }
+            let shown = hidden.iter().fold(name.clone(), |name, masker| masker.mask(&name).into_owned());
+            if shown == name {
+                refused.hosts.push(name);
+            }
+            refused.all.push(shown);
+        }
+        // To open only some of what it needs would run it again for nothing.
+        if refused.hosts != refused.all {
+            refused.hosts.clear();
+        }
+        refused
+    }
+
+    /// `None` when nothing was refused.
+    pub fn told(&self) -> Option<String> {
+        (!self.all.is_empty())
+            .then(|| format!("It asked for {}, which it may not reach.", self.all.join(", ")))
+    }
 }
 
 /// Keep fresh text for a reader small: what is older is in the file.
@@ -247,6 +293,11 @@ impl Running {
     /// The folder the shell was in when it ended.
     pub fn folder(&self) -> Option<PathBuf> {
         lock(&self.facts).folder.clone()
+    }
+
+    /// Known when the shell has ended.
+    pub fn refused(&self) -> Refused {
+        lock(&self.facts).refused.clone()
     }
 
     /// How long nothing has come, and the unfinished line at the end.
@@ -425,12 +476,14 @@ impl Driver {
         };
         self.last_words(&mut output, &mut open).await;
         self.settle();
+        self.note_refused();
         if !stop.is_cancelled() && (open || self.left_something().await) {
             self.running.phase.send_replace(Phase::LeftRunning(code));
             let Some(output) = self.follow_the_rest(output, open).await else { return };
             drop(output);
             self.settle();
         }
+        self.note_refused();
         // Before anyone hears of the end: whoever does may ask for the port or the lock.
         drop((self.command.take(), self.place.take()));
         let told = {
@@ -441,6 +494,12 @@ impl Driver {
         if let Some((host, note)) = told {
             host.background_event(&self.running.id, note, true);
         }
+    }
+
+    fn note_refused(&self) {
+        let names = self.command.as_ref().map(|command| command.refused_hosts()).unwrap_or_default();
+        let hidden: Vec<Masker> = self.hidden.iter().map(|hidden| hidden.masker().clone()).collect();
+        lock(&self.running.facts).refused = Refused::new(names, &hidden);
     }
 
     fn is_alive(&mut self) -> bool {
@@ -695,8 +754,9 @@ impl Driver {
                 format!("ended with exit code {code} after {} s", self.running.started.elapsed().as_secs())
             }
         };
+        let refused = facts.refused.told().map(|told| format!(" {told}")).unwrap_or_default();
         format!(
-            "{} ({}) {why}. Its last lines:\n{}",
+            "{} ({}) {why}.{refused} Its last lines:\n{}",
             self.running.id,
             short(&self.running.command),
             last_lines(&facts.fresh, "")

@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Config, Level, ProjectFiles, SandboxNetwork};
+use blinkcode_config::{Config, Level, ProjectFiles};
 use blinkcode_permissions::Hold;
 use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{Formatters, Helper, lsp::Servers};
@@ -299,10 +299,9 @@ fn is_below(path: &Path, places: &[PathBuf]) -> bool {
 
 /// Settings that only open something, and don't. The person must not count on them.
 pub fn without_effect(config: &Config) -> Vec<String> {
-    let network = &config.settings().sandbox.network;
     let mut told = Vec::new();
-    if (SandboxNetwork { unix_sockets: Vec::new(), ..network.clone() }) != SandboxNetwork::default() {
-        told.push("sandbox.network has no effect in this version, except for unixSockets.".to_owned());
+    if config.settings().sandbox.network.local.is_some() {
+        told.push("sandbox.network.local has no effect in this version.".to_owned());
     }
     for name in ["readable", "network.unixSockets"] {
         let of_project = places_of(config, name, |level| !is_own(level), &|text| text.into());
