@@ -189,6 +189,8 @@ struct Member {
     counted: bool,
     stop: CancellationToken,
     stopped_by_person: bool,
+    /// The person wants nobody to wait for it.
+    behind: CancellationToken,
 }
 
 impl Member {
@@ -200,6 +202,7 @@ impl Member {
         self.busy = true;
         self.stop = stop;
         self.stopped_by_person = false;
+        self.behind = CancellationToken::new();
         true
     }
 }
@@ -315,6 +318,21 @@ impl Crew {
         lock(&self.members).clear();
     }
 
+    pub fn send_behind(&self, id: &str) -> bool {
+        let members = lock(&self.members);
+        let member = members.get(id).filter(|member| member.busy);
+        member.map(|member| member.behind.cancel()).is_some()
+    }
+
+    /// Until the person sends this agent to the background, by its own id or by that of its call.
+    async fn sent_behind(&self, id: &str, by_call: impl Future<Output = ()>) {
+        let behind = lock(&self.members).get(id).map(|member| member.behind.clone()).unwrap_or_default();
+        tokio::select! {
+            () = behind.cancelled() => {}
+            () = by_call => {}
+        }
+    }
+
     pub fn no_agent(&self, id: &str) -> String {
         let known = lock(&self.members).keys().cloned().collect::<Vec<_>>().join(", ");
         let known =
@@ -382,21 +400,50 @@ impl AgentHost {
         let background = request.background || self.is_background(&id);
         if background {
             let (host, name) = (Arc::clone(self), id.clone());
-            let title = format!("agent {id}: {}", request.description);
-            lock(&self.background).insert(id.clone(), title);
-            tokio::spawn(async move {
-                let report = host.run_member(&name, None).await;
-                host.take_report(&name, report);
-            });
+            self.leave_behind(&id, &request.description, async move { host.run_member(&name, None).await });
             return Ok(ToolOutput::text(format!(
                 "Agent {id} works in the background. You are told when it is done. Don't wait for it by asking; go \
                  on with other work, or end your answer."
             )));
         }
         let turn = lock(&self.turn).clone();
-        let report = self.run_member(&id, Some(turn)).await;
+        // It ends with the turn, or with its call, for as long as somebody waits for it.
+        let tie = CancellationToken::new();
+        let mut work = Box::pin({
+            let (host, name, tie) = (Arc::clone(self), id.clone(), tie.clone());
+            async move { host.run_member(&name, Some(tie)).await }
+        });
+        let (switches, call) = (&self.shared.switches, request.call_id.as_str());
+        let report = tokio::select! {
+            biased;
+            report = &mut work => report,
+            () = turn.cancelled() => { tie.cancel(); work.await }
+            () = switches.stopped(call) => { tie.cancel(); work.await }
+            () = self.shared.crew.sent_behind(&id, switches.sent_behind(call)) => {
+                self.leave_behind(&id, &request.description, work);
+                return Ok(ToolOutput::text(format!(
+                    "Agent {id} is not done. The person sent it to the background, where it goes on. You are told \
+                     when it is done. Don't wait for it by asking; go on with other work, or end your answer."
+                )));
+            }
+        };
         self.tell_finished(&id, &report);
         if report.ok() { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
+    }
+
+    /// Nobody waits for this agent any more. Its report wakes the one who started it.
+    fn leave_behind(
+        self: &Arc<Self>,
+        id: &str,
+        about: &str,
+        work: impl Future<Output = Report> + Send + 'static,
+    ) {
+        lock(&self.background).insert(id.to_owned(), format!("agent {id}: {about}"));
+        let (host, id) = (Arc::clone(self), id.to_owned());
+        tokio::spawn(async move {
+            let report = work.await;
+            host.take_report(&id, report);
+        });
     }
 
     /// The order for a skill or command that wants an agent of its own.
@@ -549,6 +596,7 @@ impl AgentHost {
             counted,
             stop: stop.child_token(),
             stopped_by_person: false,
+            behind: CancellationToken::new(),
         };
         lock(&crew.members).insert(id.clone(), member);
         let name = if title.is_empty() { kind.name } else { title };
