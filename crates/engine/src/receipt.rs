@@ -14,7 +14,9 @@ use blinkcode_protocol::{
 };
 
 use crate::{
-    checks::{Found, Kind, checks_in, claims, is_missing, is_script, runs_again, summary},
+    checks::{
+        Found, Kind, checks_in, claims, goes_on_after_checks, is_missing, is_script, runs_again, summary,
+    },
     lock,
     meter::Reading,
 };
@@ -124,10 +126,10 @@ impl Evidence {
         took: Duration,
     ) {
         let mut found = checks_in(command);
+        if changed_files && (found.is_empty() || goes_on_after_checks(command)) {
+            return self.changed();
+        }
         if found.is_empty() {
-            if changed_files {
-                self.changed();
-            }
             return;
         }
         // A check may leave files behind, such as reports. It still saw the work as it is.
@@ -349,6 +351,10 @@ mod tests {
         assert_eq!(proof(&evidence, "Tests pass.").len(), 1);
         evidence.ran("cargo test", 0, "", evidence.now(), true, TOOK);
         assert!(proof(&evidence, "Tests pass.").is_empty(), "its own files don't count");
+        evidence.ran("cargo test && sed -i s/a/b/ x", 0, "", evidence.now(), true, TOOK);
+        assert_eq!(proof(&evidence, "Tests pass.").len(), 1, "the change came after them");
+        evidence.ran("cargo test && echo ok", 0, "", evidence.now(), true, TOOK);
+        assert!(proof(&evidence, "Tests pass.").is_empty());
         evidence.ran("sed -i s/a/b/ x", 0, "", evidence.now(), true, TOOK);
         assert_eq!(proof(&evidence, "Tests pass.").len(), 1);
     }

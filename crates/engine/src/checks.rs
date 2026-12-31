@@ -492,6 +492,39 @@ pub(crate) fn runs_again(later: &str, failed: &str, has_counts: bool) -> bool {
     !failed.is_empty() && failed.iter().all(covers)
 }
 
+/// Whether something behind the last check of a line may have changed what the check saw.
+pub(crate) fn goes_on_after_checks(line: &str) -> bool {
+    const ONLY_SAY: [&str; 14] = [
+        "echo", "printf", "true", "false", ":", "exit", "cat", "head", "tail", "grep", "ls", "wc", "test",
+        "[",
+    ];
+    let parts = split(line).unwrap_or_default();
+    let is_check = |(part, _): &(String, Joint)| !checks_of(&words_of(part)).is_empty();
+    let Some(last) = parts.iter().rposition(is_check) else { return false };
+    let may_change = |at: usize| {
+        // What a check prints is often kept in a file. That is a report, and none of the work.
+        if parts[last..at].iter().all(|(_, joint)| *joint == Joint::Pipe) {
+            return false;
+        }
+        let part = parts[at].0.replace("2>&1", "").replace(">/dev/null", "").replace("> /dev/null", "");
+        let words = words_of(&part);
+        let name = unwrapped(&words).map(|words| program(words[0]).to_owned()).unwrap_or_default();
+        part.contains('>') || !ONLY_SAY.contains(&name.as_str())
+    };
+    (last + 1..parts.len()).any(may_change)
+}
+
+/// Whether a line only tells Git about files. A hook of the project may still change some.
+pub(crate) fn only_tells_git(line: &str) -> bool {
+    let parts = split(line).unwrap_or_default();
+    let tells = |(part, _): &(String, Joint)| {
+        let words = words_of(part);
+        let words = unwrapped(&words).unwrap_or_default();
+        matches!(words[..], ["git", "add" | "commit" | "push" | "fetch" | "tag", ..])
+    };
+    !parts.is_empty() && parts.iter().all(tells)
+}
+
 /// Whether the program that runs the tests isn't there at all.
 pub(crate) fn is_missing(line: &str, output: &str) -> bool {
     tests_in(line).iter().any(|run| {
@@ -1007,6 +1040,32 @@ mod tests {
         assert!(is_missing("python3 -m pytest", "/usr/bin/python3: No module named pytest"));
         assert!(!is_missing("python3 -m pytest", "ModuleNotFoundError: No module named 'pytest'"));
         assert!(!is_missing("./run_tests.sh", "./run_tests.sh: line 3: coverage: command not found"));
+    }
+
+    #[test]
+    fn what_comes_behind_a_check_can_change_what_it_saw() {
+        for line in [
+            "pytest && sed -i s/a/b/ src/x.py",
+            "cargo test; ./generate.sh",
+            "pytest && echo 'x = 1' > src/x.py",
+            "pytest | tail -5 && mv a.py b.py",
+        ] {
+            assert!(goes_on_after_checks(line), "{line}");
+        }
+        for line in [
+            "pytest",
+            "sed -i s/a/b/ src/x.py && pytest",
+            "pytest 2>&1 | tee report.txt",
+            "pytest > out.txt; tail -3 out.txt",
+            "cargo test 2>&1 && echo ok",
+            "ls",
+        ] {
+            assert!(!goes_on_after_checks(line), "{line}");
+        }
+        assert!(only_tells_git("git add src/x.py && git commit -m 'It works'"));
+        for line in ["git commit -m x && rm a", "git checkout main", "rm a", ""] {
+            assert!(!only_tells_git(line), "{line}");
+        }
     }
 
     /// AGENT-038
