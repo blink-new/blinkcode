@@ -9,7 +9,7 @@ use std::{
 
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
-use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
+use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
@@ -24,7 +24,7 @@ use super::{
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    walls::without_effect(config).into_iter().for_each(|text| notes.add(text));
+    walls::without_effect(config).into_iter().for_each(|note| notes.take(note));
     let build = |cautious| {
         Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())
@@ -234,6 +234,17 @@ impl Permissions for Rules {
         verdict
     }
 
+    fn does(&self, command: &str, cwd: &Path) -> Does {
+        let engine = self.engine();
+        if engine.only_reads(command, cwd) {
+            Does::OnlyReads
+        } else if engine.destroys(command, cwd) {
+            Does::Destroys
+        } else {
+            Does::Anything
+        }
+    }
+
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
         self.engine().speaks_about(rule, &call(request))
     }
@@ -405,7 +416,7 @@ mod tests {
                 company: vec![at("company")],
                 managed: Vec::new(),
             };
-            let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap());
+            let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap(), false);
             let rules = Rules::new(
                 Arc::clone(&live),
                 Both { usual: walls.clone(), careful: walls },

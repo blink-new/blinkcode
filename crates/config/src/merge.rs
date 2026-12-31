@@ -88,7 +88,6 @@ const CLAUDE: &[(&str, &str)] = &[
     ("enabledPlugins", "enabled.plugins"),
     ("skillOverrides", "enabled.skills"),
     ("extraKnownMarketplaces", "marketplaces"),
-    ("plansDirectory", "plansDirectory"),
     ("companyAnnouncements", "announcements"),
     ("worktree.symlinkDirectories", "worktree.link"),
     ("worktree.sparsePaths", "worktree.only"),

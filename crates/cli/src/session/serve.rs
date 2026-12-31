@@ -11,7 +11,6 @@ use blinkcode_engine::{Compaction, ModelCatalog, ModelInfo, Parts, Session, Sess
 use blinkcode_mcp::{Offered, Toolbox};
 use blinkcode_net::Net;
 use blinkcode_protocol::{EventBody, ModelRequest, PermissionMode, ToolCall, ToolResult};
-use blinkcode_store::ChangeLimits;
 use blinkcode_tools::ToolOptions;
 use serde_json::json;
 use tempfile::TempDir;
@@ -24,7 +23,7 @@ use super::{
     ground::roots,
     live::Live,
     rules,
-    saved::open_session,
+    saved::{open_session, undo_limits},
     settings::{Loaded, load, load_config},
     tools::choose_tools,
     trial::Trial,
@@ -71,16 +70,16 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     let saved = open_session(&unsaved, &config.paths().data, cwd.clone())?;
     let roots = roots(&config, &cwd);
     let work = Work::new(&roots);
-    let journal = saved.store.journal(&saved.writer, roots, ChangeLimits::default()).map_err(failed)?;
+    let journal = saved.store.journal(&saved.writer, roots, undo_limits(config.paths())).map_err(failed)?;
     let outputs = saved.writer.output_folder();
     let build = |cautious| Walls::new(&config, &trial, &cwd, &outputs, cautious);
     if let Some(why) = build(false).needs_questions().filter(|_| mode == PermissionMode::Bypass) {
         return Err(usage(why));
     }
-    let live = Live::new(config.clone());
+    let live = Live::new(config.clone(), false);
     let net = Net::new(blinkcode_net::Settings::from_env());
     let own = extensions::variables(&config, &notes).own;
-    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, &notes);
+    let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, (&notes, &live));
     let (permissions, passes_over) = rules::for_others(&live, found, &outputs, build);
     let mut options = ToolOptions::new(&outputs);
     options.passes_over = passes_over;

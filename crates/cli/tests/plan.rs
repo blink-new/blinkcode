@@ -4,7 +4,10 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{
+    Key, Reply, Terminal,
+    look::{has_choice, is_chosen, is_idle},
+};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -14,12 +17,12 @@ fn propose(id: &str, plan: &str) -> Reply {
 
 /// Its first yes is marked, and a key counts now.
 fn takes_a_yes(terminal: &Terminal) {
-    let is_marked = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    let is_marked = |screen: &str| is_chosen(screen, "1 ");
     terminal.wait_until("the plan to take a yes", is_marked).unwrap();
 }
 
 fn turn_ends(terminal: &Terminal) {
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 /// F-0558, AGENT-243, AGENT-245: words are a remark and no yes, the mode changes with the yes, and
@@ -35,24 +38,26 @@ async fn a_plan_is_read_sent_back_and_approved() {
     stage.model.push(Reply::tool_calls(&[("e", "Edit", edit)]));
     stage.model.push(Reply::text("Renamed."));
     let terminal = open(&stage, &["--permission-mode", "plan"], &[]);
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
     say(&terminal, "rename the table");
     terminal.wait_for("1. Change a.txt.").unwrap();
     takes_a_yes(&terminal);
     terminal.type_text("looks good, but keep the old name").unwrap();
-    let screen = terminal.wait_for("3  looks good, but keep the old name").unwrap();
-    assert!(screen.contains("Plans only"), "words approve nothing: {screen}");
+    let screen = terminal
+        .wait_until("the choice", |screen| has_choice(screen, "3 looks good, but keep the old name"))
+        .unwrap();
+    assert!(screen.contains("Plan mode"), "words approve nothing: {screen}");
     terminal.press(Key::Enter).unwrap();
 
     terminal.wait_for("2. Keep the old name.").unwrap();
     assert!(last_text(stage.asked().last().unwrap()).contains("looks good, but keep the old name"));
     takes_a_yes(&terminal);
     terminal.press(Key::Down).unwrap();
-    let screen = terminal.wait_for("› 2").unwrap();
-    assert!(screen.contains("Plans only"), "the mode waits for the yes: {screen}");
+    let screen = terminal.wait_until("the mark", |screen| is_chosen(screen, "2 ")).unwrap();
+    assert!(screen.contains("Plan mode"), "the mode waits for the yes: {screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Renamed.").unwrap();
-    terminal.wait_for("Edits freely").unwrap();
+    terminal.wait_for("Accept edits").unwrap();
     turn_ends(&terminal);
     assert_eq!(stage.read("a.txt"), "two\n", "without another question");
 
@@ -69,7 +74,7 @@ async fn a_long_plan_needs_to_be_read_and_esc_approves_nothing() {
     let stage = Stage::new([propose("p1", &plan), Reply::text("What else?")]).await;
     let terminal = open(&stage, &["--permission-mode", "plan"], &[]);
     terminal.resize(24, 60).unwrap();
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
     say(&terminal, "do it");
     terminal.wait_for("Step number 1.").unwrap();
     let first = terminal.wait_for("enter reads on").unwrap();
@@ -100,7 +105,7 @@ async fn a_long_plan_needs_to_be_read_and_esc_approves_nothing() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Nothing was approved").unwrap();
     turn_ends(&terminal);
-    assert!(terminal.screen().contains("Plans only"), "{}", terminal.screen());
+    assert!(terminal.screen().contains("Plan mode"), "{}", terminal.screen());
     // A small window has no room to say that it works, and leaving waits for the end of that.
     terminal.resize(40, 100).unwrap();
     say(&terminal, "in two steps please");
@@ -121,7 +126,7 @@ async fn a_plan_is_changed_in_the_editor_and_found_again() {
     let editor = editor.to_str().unwrap();
     let args = ["--permission-mode", "plan", "--session-id", id];
     let terminal = open(&stage, &args, &[("EDITOR", editor), ("VISUAL", "")]);
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
     say(&terminal, "clean up");
     terminal.wait_for("1. Drop the table.").unwrap();
     takes_a_yes(&terminal);
@@ -131,7 +136,7 @@ async fn a_plan_is_changed_in_the_editor_and_found_again() {
     takes_a_yes(&terminal);
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("I kept it.").unwrap();
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     let told = last_text(stage.asked().last().unwrap());
     assert!(told.contains("changed the plan") && told.contains("1. Keep the table."), "{told}");
     turn_ends(&terminal);
@@ -151,7 +156,7 @@ async fn a_plan_nobody_answered_is_not_asked_about_again() {
     let stage = Stage::new([propose("p1", "1. Change it."), Reply::text("Where were we?")]).await;
     let id = "0198f0a0-0000-7000-8000-000000000002";
     let terminal = open(&stage, &["--permission-mode", "plan", "--session-id", id], &[]);
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
     say(&terminal, "change it");
     terminal.wait_for("Yes, and ask before each change").unwrap();
     #[cfg(unix)]
@@ -162,8 +167,8 @@ async fn a_plan_nobody_answered_is_not_asked_about_again() {
     drop(terminal);
 
     let terminal = open(&stage, &["--permission-mode", "plan", "--resume", id], &[]);
-    terminal.wait_for("› change it").unwrap();
-    let screen = terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_for_marked("change it").unwrap();
+    let screen = terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert!(!screen.contains("Yes, and ask"), "{screen}");
     say(&terminal, "hello");
     terminal.wait_for("Where were we?").unwrap();
@@ -179,23 +184,23 @@ async fn a_forbidden_mode_is_not_offered() {
     std::fs::write(company.join("managed.json"), r#"{"policy": {"deniedModes": ["accept-edits"]}}"#).unwrap();
     let company = company.to_str().unwrap();
     let terminal = open(&stage, &["--permission-mode", "plan"], &[("BLINKCODE_TEST_SYSTEM_FOLDER", company)]);
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
     say(&terminal, "change it");
     let screen = terminal.wait_for("Yes, and ask before each change").unwrap();
     assert!(!screen.contains("without asking"), "{screen}");
     takes_a_yes(&terminal);
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Changed.").unwrap();
-    terminal.wait_for("Asks first").unwrap();
+    terminal.wait_for("Ask first").unwrap();
     turn_ends(&terminal);
     terminal.type_text("/mode ").unwrap();
     let screen = terminal.wait_for("plan").unwrap();
     assert!(!screen.contains("accept-edits"), "{screen}");
     terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     // Shift+Tab leaves it out too: after asking first come the plans.
     terminal.send(b"\x1b[Z").unwrap();
-    terminal.wait_for("Plans only").unwrap();
+    terminal.wait_for("Plan mode").unwrap();
     assert_eq!(leave(terminal), 0);
 }
 

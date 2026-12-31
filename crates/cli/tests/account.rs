@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use blinkcode_testkit::{FakeModel, Key, Reply, Terminal, TerminalOptions};
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal, TerminalOptions, look::is_idle};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -248,7 +248,7 @@ async fn nothing_asks_for_a_key_before_it_is_hidden() {
     let computer = Computer::new("pro").await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4")];
     for (arguments, words) in [
-        (["login", "--no-browser"].as_slice(), "You can also paste a key"),
+        (["login", "--no-browser"].as_slice(), "You can also paste a Blink key (blnk_ak_"),
         (&["login", "openrouter"], "Paste your openrouter key"),
     ] {
         let mut terminal = computer.terminal(arguments, &ssh);
@@ -400,15 +400,12 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     let computer = Computer::new("pro").await;
     let ssh = [("SSH_CONNECTION", "1 2 3 4"), ("TERM", "xterm-256color")];
     let mut first = computer.terminal_of(&[], &ssh, 110);
-    first.wait_for("Where should the models come from?").unwrap();
+    first.wait_for("How do you want to connect?").unwrap();
     first.wait_for("paste a key").unwrap();
     first.paste(KEY).unwrap();
-    // A Windows console puts no marks around what is pasted, so somebody has to say where it ends.
-    if cfg!(windows) {
-        first.wait_for(&format!("{} characters, not shown", KEY.len())).unwrap();
-        first.press(Key::Enter).unwrap();
-    }
-    let screen = first.wait_for("Ask for anything").unwrap();
+    first.wait_for(&format!("{} characters, not shown", KEY.len())).unwrap();
+    first.press(Key::Enter).unwrap();
+    let screen = first.wait_until("an empty prompt", is_idle).unwrap();
     let raw = String::from_utf8_lossy(&first.raw_output()).into_owned();
     assert!(!raw.contains(KEY), "pasted at the first word that asks for it, and not shown even so");
     assert!(!screen.contains("Sign in"), "{screen}");
@@ -419,6 +416,6 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     assert_eq!(first.wait_for_exit().unwrap(), 0);
 
     let second = computer.terminal_of(&[], &ssh, 110);
-    second.wait_for("Ask for anything").unwrap();
+    second.wait_until("an empty prompt", is_idle).unwrap();
     assert!(!String::from_utf8_lossy(&second.raw_output()).contains("Welcome to Blink Code."));
 }

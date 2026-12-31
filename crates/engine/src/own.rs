@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    calls::Ready,
+    calls::{Ready, masked},
     host::{AgentHost, Input},
 };
 
@@ -43,13 +43,14 @@ impl AgentHost {
         let outcome = self.drive_own(&id, &command, &held.stop).await;
         let was_stopped = held.stop.is_cancelled();
         drop(held);
-        let (output, exit_code, goes_on) = match outcome {
+        let (output, display, exit_code, goes_on) = match outcome {
             Ok(output) => {
                 let goes_on = output.exit_code.is_none();
-                (text_of(output.content), output.exit_code, goes_on)
+                (text_of(output.content), output.display, output.exit_code, goes_on)
             }
-            Err(ToolError::Failed(text) | ToolError::Interrupted(text)) => (text, None, false),
+            Err(ToolError::Failed(text) | ToolError::Interrupted(text)) => (text, None, None, false),
         };
+        let display = display.map(|display| masked(display, &self.shared.masker));
         let output = self.shared.masker.mask(&output).into_owned();
         let how = match (was_stopped, goes_on) {
             (true, _) => OwnEnd::Stopped,
@@ -58,11 +59,11 @@ impl AgentHost {
         };
         if let Some(code) = exit_code {
             // Tests the person ran prove as much as those of the model.
-            self.shared.evidence.ran(&command, code, &output, began, false);
+            self.shared.evidence.ran(&command, code, &output, began, false, started.elapsed());
         }
         self.deliver(Input::Own(told(&self.shared.masker.mask(&command), &output)));
         let duration_ms = started.elapsed().as_millis() as u64;
-        self.emit(EventBody::OwnFinished { id, how, exit_code, output, duration_ms });
+        self.emit(EventBody::OwnFinished { id, how, exit_code, output, duration_ms, display });
     }
 
     async fn drive_own(

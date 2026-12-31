@@ -5,6 +5,7 @@
 mod support;
 
 use blinkcode_protocol::{Command, PermissionMode};
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Effect, Input, Key, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
@@ -89,7 +90,7 @@ fn what_was_said_before_a_question_can_be_read() {
     person.asks(None, "p", "make");
     let mut seen = person.screen();
     assert!(seen.contains("finding 40"));
-    for _ in 0..12 {
+    for _ in 0..45 {
         let screen = person.press(shift(Code::PageUp));
         assert!(screen.contains("Run this command?"), "{screen}");
         seen += &screen;
@@ -234,6 +235,8 @@ fn commands_during_a_turn_are_never_messages() {
         ("/exit", None),
     ] {
         let mut person = working();
+        // Otherwise Enter waits for the models.
+        person.app.set_models(Vec::new(), false);
         person.screen();
         let before = person.screen();
         person.types(line);
@@ -250,14 +253,16 @@ fn the_state_line_says_what_it_waits_for() {
     let mut person = working();
     person.waits(45_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for  45s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for    45s"), "{screen}");
     person.sees(
         None,
         json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529). The fault is at the provider, not here"}),
     );
     let screen = person.screen();
-    assert!(screen.contains("Trying again in 8s, 3 of 10: The service"), "{screen}");
-    assert!(screen.contains("enter to try now   esc to stop"), "{screen}");
+    assert!(screen.contains("Trying again in 8s, 3 of 10    esc"), "{screen}");
+    let words = |screen: &str| screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words(&screen).contains("(529). The fault is at the provider, not here"), "{screen}");
+    assert!(screen.contains("esc stop    enter retry now"), "{screen}");
     person.sent();
     let screen = person.press(Code::Enter);
     assert_eq!(person.sent(), [Command::RetryNow]);
@@ -267,7 +272,7 @@ fn the_state_line_says_what_it_waits_for() {
     assert!(person.sent().is_empty(), "once is enough");
     person.waits(12_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for  12s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for    12s"), "{screen}");
     let call = json!({"id": "c", "name": "Bash", "arguments": "{\"command\":\"make all\"}"});
     person.sees(
         None,
@@ -276,6 +281,88 @@ fn the_state_line_says_what_it_waits_for() {
     person.waits(300_000);
     let screen = person.screen();
     assert!(screen.contains("Working") && screen.contains("make all") && screen.contains("5m"), "{screen}");
+}
+
+/// TUI-278: whoever waits for something else than the model reads that, and never that the model is silent.
+#[test]
+fn the_state_line_names_what_isnt_the_model() {
+    let hook = |status: Option<&str>| json!({"type": "hook_started", "event": "Stop", "name": "scripts/check-all.sh --slow", "status": status});
+    let agent = |id: &str, kind: &str| json!({"type": "agent_started", "id": id, "name": id, "model": "b/small", "task": "Look", "kind": kind});
+    for (begins, says) in [
+        (vec![agent("a1", "review")], "Waiting for the review"),
+        (vec![agent("explorer", "explore")], "Waiting for 1 agent"),
+        (vec![agent("a1", "explore"), agent("a2", "explore")], "Waiting for 2 agents"),
+        (vec![hook(None)], "Waiting for the hook scripts/check-all.sh --slow"),
+        (vec![hook(Some("Checking the style"))], "Checking the style"),
+        (vec![json!({"type": "compaction_started"})], "Summarising the conversation"),
+    ] {
+        let mut person = working();
+        person.sees(None, message("assistant", "It is done."));
+        person.waits(3_000);
+        begins.into_iter().for_each(|event| person.sees(None, event));
+        person.waits(43_000);
+        let screen = person.screen();
+        assert!(screen.contains(&format!("{says}    43s    esc stop")), "{says}: {screen}");
+        assert!(!screen.contains("Nothing from the model"), "{says}: {screen}");
+    }
+}
+
+/// What the model has gone on beside is no reason to wait: an agent or a hook in the background.
+#[test]
+fn nobody_waits_for_what_runs_in_the_background() {
+    let mut person = working();
+    person.starts("a1", "explorer", "Look around");
+    person.sees(None, json!({"type": "hook_started", "event": "PostToolUse", "name": "lint"}));
+    person.sees(None, message("user", "The agent has begun."));
+    person.waits(20_000);
+    let screen = person.screen();
+    assert!(screen.contains("Nothing from the model for    20s"), "{screen}");
+
+    // Once it is over, the model has the word again.
+    person.sees(None, json!({"type": "compaction_started"}));
+    person.waits(5_000);
+    assert!(person.screen().contains("Summarising"));
+    person.sees(None, json!({"type": "compaction_failed", "reason": "no room"}));
+    let screen = person.screen();
+    assert!(!screen.contains("Summarising") && screen.contains("Thinking"), "{screen}");
+}
+
+/// MODEL-057, TUI-278: without a network two quick tries are nothing to speak of. Then the whole reason stands in
+/// the conversation, once, and there it stays when somebody stops.
+#[test]
+fn the_reason_to_wait_is_whole_and_stays() {
+    let reason = "This computer has no network, so api.example.com can't be reached.";
+    let words = |screen: &str| screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    let fails = |person: &mut Person, delay: u64| {
+        person.sees(
+            None,
+            json!({"type": "retrying", "attempt": 1, "max_attempts": 0, "delay_ms": delay, "reason": reason}),
+        );
+        let screen = person.screen();
+        person.waits(delay);
+        screen
+    };
+    let mut person = working();
+    for delay in [500, 1_000] {
+        let screen = fails(&mut person, delay);
+        assert!(screen.contains("Trying again in 1s    esc") && !screen.contains("no network"), "{screen}");
+    }
+    for delay in [2_000, 4_000, 8_000] {
+        let screen = fails(&mut person, delay);
+        assert_eq!(words(&screen).matches(reason).count(), 1, "{screen}");
+    }
+    let mut quick = working();
+    fails(&mut quick, 500);
+    for person in [&mut person, &mut quick] {
+        person.press(Code::Escape);
+        person.sees(
+            None,
+            json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 26_000}),
+        );
+        let screen = person.screen();
+        assert_eq!(words(&screen).matches(reason).count(), 1, "{screen}");
+        assert!(screen.contains("Stopped after 26s"), "{screen}");
+    }
 }
 
 /// TUI-325, TUI-326: titles of any kind take one row each.
@@ -301,6 +388,82 @@ fn odd_titles_take_one_row_each() {
         assert_eq!(screen.matches(&format!("{n} days ago")).count(), 1, "{n}:\n{screen}");
     }
     assert!(!screen.contains('\x1b') && screen.contains("two lines"), "{screen}");
+}
+
+/// TUI-268: nobody would send it any more, so it doesn't stay above the prompt.
+#[test]
+fn a_stop_gives_back_what_was_queued() {
+    let stopped = |person: &mut Person| {
+        person.press(Code::Escape);
+        assert_eq!(person.sent(), [Command::Interrupt]);
+        person.sees(
+            None,
+            json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 900}),
+        );
+        person.screen()
+    };
+    let queue = |person: &mut Person, text: &str| {
+        person.types(text);
+        person.press(Code::Tab)
+    };
+    let mut person = working();
+    queue(&mut person, "then run the tests");
+    assert!(queue(&mut person, "and say how it went").contains("up takes it back"));
+    let screen = stopped(&mut person);
+    assert!(!screen.contains("takes it back") && !screen.contains("Next   "), "{screen}");
+    assert!(screen.marks("then run the tests") && screen.contains("and say how it went"), "{screen}");
+    person.press(Code::Enter);
+    let sent = format!("{:?}", person.sent());
+    assert!(sent.contains(r"then run the tests\nand say how it went"), "one message, in their order: {sent}");
+
+    // What is being written stays as it is. The next Esc on an empty prompt takes the other one back.
+    let mut person = working();
+    queue(&mut person, "later");
+    person.types("half a tho");
+    let screen = stopped(&mut person);
+    assert!(screen.marks("half a tho") && screen.contains("Next        later"), "{screen}");
+    person.ctrl('u');
+    let screen = person.press(Code::Escape);
+    assert!(screen.marks("later") && !screen.contains("Next   "), "{screen}");
+    assert_eq!(person.sent(), []);
+}
+
+/// A list with the prompt to itself says what it is and what the keys do, and never opens empty.
+#[test]
+fn the_lists_of_prompts_have_a_title_and_keys() {
+    let mut person = Person::new();
+    let screen = person.ctrl('r');
+    assert!(screen.contains("Nothing in the history yet") && !screen.contains("Type to search"), "{screen}");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let screen = person.types("/usa");
+    assert!(screen.marks("/usage"), "nothing swallows it: {screen}");
+
+    let mut person = working();
+    person.turn_ends();
+    person.types("a second question");
+    person.press(Code::Enter);
+    let mut opens = |keys: &[Key], title: &str| {
+        keys.iter().for_each(|key| drop(person.press(*key)));
+        let screen = person.screen();
+        let row = |words: &str| screen.lines().position(|row| row.contains(words));
+        let (title, keys, field) =
+            (row(title), row("↑↓ move    enter choose    esc back"), row("Type to search"));
+        assert!(title.is_some() && title < keys && keys < field, "{screen}");
+        assert!(!screen.contains("@ files"), "they would be searched for: {screen}");
+        let screen = person.types("zzz");
+        assert!(screen.contains("esc back") && !screen.contains("enter choose"), "nothing fits: {screen}");
+        person.ctrl('u');
+        // In a low window the prompts themselves come first.
+        person.size = (90, 9);
+        let screen = person.screen();
+        assert!(screen.marks("split the work") || screen.marks("a second question"), "{screen}");
+        person.size = (90, 24);
+        assert!(person.press(Code::Escape).contains("@ files"));
+        person.waits(10_000);
+    };
+    opens(&[Key { ctrl: true, ..Key::new(Code::Char('r')) }], "History");
+    opens(&[Code::Escape.into(), Code::Escape.into()], "Go back to before a prompt");
 }
 
 /// SAFE-070: the question is whole in a tiny window, and one answer counts once.
@@ -382,7 +545,7 @@ fn reading_above_is_left_alone_while_lines_arrive() {
         }
     }
     let screen = person.types("still here");
-    assert!(screen.contains("› still here"), "{screen}");
+    assert!(screen.marks("still here"), "{screen}");
     assert!(person.press(Code::Escape).contains("late9999"));
 }
 
@@ -392,7 +555,7 @@ fn reading_above_is_left_alone_while_lines_arrive() {
 fn errors_stay_and_do_not_move_the_prompt() {
     let mut person = working();
     person.types("my words");
-    let place = |screen: &str| screen.lines().position(|row| row.contains("› my words")).unwrap();
+    let place = |screen: &str| screen.lines().position(|row| row.marks("my words")).unwrap();
     let before = place(&person.screen());
     let long = "The disk is full. ".repeat(17);
     for n in 0..10 {
@@ -447,16 +610,52 @@ fn an_open_list_follows_what_it_lists() {
     let mut person = Person::new();
     person.app.set_servers(servers(json!("starting")));
     person.types("/mcp ");
-    assert!(person.press(Code::Down).contains("› second   starts"), "{}", person.screen());
+    assert!(person.press(Code::Down).marks("second   starting"), "{}", person.screen());
     person.app.set_servers(servers(json!({"failed": "It ended"})));
-    assert!(person.screen().contains("› second   doesn't work"), "{}", person.screen());
+    assert!(person.screen().marks("second   failed"), "{}", person.screen());
 
     let mut person = Person::new();
     person.types("/theme ");
-    assert!(person.press(Code::Down).contains("› dark"), "{}", person.screen());
+    assert!(person.press(Code::Down).marks("dark"), "{}", person.screen());
     let mine =
         |name: &str| blinkcode_tui::ThemeFile { name: name.into(), place: "yours".into(), text: "{}".into() };
     person.app.set_themes(&[mine("night"), mine("fog")]);
     let screen = person.screen();
-    assert!(screen.contains("› dark") && screen.contains("night"), "{screen}");
+    assert!(screen.marks("dark") && screen.contains("night"), "{screen}");
+}
+
+/// The models come a moment after the start. The page is there for whoever is quicker, and says so; they come
+/// into it without another key.
+#[test]
+fn models_that_come_late_show_without_another_key() {
+    let model = |name: &str| blinkcode_tui::Choice { value: name.into(), ..blinkcode_tui::Choice::default() };
+    let mut person = Person::new();
+    let screen = person.types("/model dee");
+    assert!(screen.contains("Choose a model") && screen.contains("Loading models"), "{screen}");
+    assert!(!screen.contains("Nothing known fits"), "{screen}");
+    person.app.set_models(vec![model("glm-5.4"), model("deepseek-v4.1")], false);
+    let screen = person.screen();
+    assert!(screen.marks("deepseek-v4.1") && !screen.contains("Loading models"), "{screen}");
+    person.press(Code::Escape);
+    person.app.set_models(vec![model("deepseek-v4.1"), model("deepseek-v5")], false);
+    assert!(!person.screen().contains("Choose a model"), "closed is closed: {}", person.screen());
+}
+
+/// The answer to a command stays until the next key, whether somebody looks at the screen at once or later.
+#[test]
+fn an_answer_to_a_command_waits_for_whoever_asked() {
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    person.types("/mcp nowhere");
+    let answer = person.press(Code::Enter);
+    let said = "No servers configured";
+    assert!(answer.contains(said), "{answer}");
+    person.waits(600_000);
+    assert!(person.screen().contains(said));
+    assert!(!person.press(Code::Left).contains(said));
+    // What nobody asked for goes by itself.
+    person.press(Code::Char('x'));
+    assert!(person.press(Code::Escape).contains("esc again clear prompt"));
+    person.waits(60_000);
+    assert!(!person.screen().contains("esc again"));
 }

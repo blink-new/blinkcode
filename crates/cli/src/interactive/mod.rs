@@ -8,13 +8,17 @@ mod commands;
 mod earlier;
 mod effort;
 mod folder;
-mod look;
+mod hooks;
+mod ideas;
+pub mod look;
+mod news;
 mod own_line;
 mod paying;
 mod preview;
 mod pull_request;
 mod reviews;
 mod servers;
+mod settings;
 mod status;
 mod takeover;
 mod trust;
@@ -32,7 +36,7 @@ use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
-use blinkcode_tui::{App, CustomCommand, Ended, Inbox, Look, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{App, CustomCommand, Ended, Entrance, Inbox, Options, Setup, Words, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
@@ -50,7 +54,7 @@ use crate::{
     headless::{args::RunArgs, stdin::read_pipe},
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, assemble, payer::Payer},
+    session::{Assembled, Failure, Held, Live, Request, assemble, look_for_new, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -72,6 +76,10 @@ pub struct ScreenArgs {
     /// Nothing on the screen moves by itself
     #[arg(long, conflicts_with = "print")]
     pub no_motion: bool,
+
+    /// The prompt is a single word, which can be a command that somebody expects. It waits for Enter.
+    #[arg(skip)]
+    pub word_waits: bool,
 }
 
 pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
@@ -82,21 +90,46 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     // Read before the first frame, which needs the colors. A mistake in the settings is reported
     // with the session.
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // A screen without a session is of no use to anybody.
+    let missing = match &args.resume {
+        Some(text) => folder::session_named(text, &here).err(),
+        None if args.continue_last && !folder::has_sessions(&here) => {
+            Some("There is no session in this folder to go on with".to_owned())
+        }
+        None => None,
+    };
+    if let Some(why) = missing {
+        out::error(&format!("{why}. `blinkcode` begins a new one."));
+        return Exit::Usage;
+    }
     let config = look::load(&here).ok();
+    let mut setup = Setup::from_environment();
+    setup.inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
+    setup.no_mouse = config.as_ref().is_some_and(look::is_without_mouse);
+    let wanted = Wanted {
+        entrance: Entrance {
+            folder: folder::name(&here),
+            branch: folder::branch(&here),
+            look: config.as_ref().map(look::of).unwrap_or_default(),
+            setup,
+            // Who asks for the scrollback by hand looks at a screen this time.
+            plain: screen.plain || !screen.inline && config.as_ref().is_some_and(look::is_plain),
+        },
+        forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
+    };
     if let Some(config) = &config
-        && let Some(exit) = first::at_the_start(&mut args, config)
+        && let Some(exit) = first::at_the_start(&mut args, config, &wanted.entrance)
     {
         return exit;
     }
-    let wanted = Wanted {
-        inline: screen.inline || config.as_ref().is_some_and(look::is_inline),
-        no_mouse: config.as_ref().is_some_and(look::is_without_mouse),
-        look: config.as_ref().map(look::of).unwrap_or_default(),
-        forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
-    };
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
-    let mut waits = piped.filter(|text| !text.trim().is_empty());
+    let mut waits = piped.filter(|text| !text.trim().is_empty()).map(|text| Words::brought(&text));
+    // Lines without a screen have no prompt in which it could wait.
+    let has_prompt = !screen.plain && wanted.entrance.setup.term != "dumb";
+    if screen.word_waits && has_prompt && waits.is_none() {
+        waits = args.prompt.take().map(|word| Words::with(word, Vec::new()));
+    }
     let mut goes_on = false;
     loop {
         match one_session(&args, screen, &wanted, waits.take(), std::mem::take(&mut goes_on)) {
@@ -107,9 +140,10 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 (args.prompt, args.session_id, args.name) = (None, None, None);
                 (args.continue_last, args.fork_session) = (false, false);
                 goes_on = waits_for_answer && args.resume.is_some();
-                waits = Some(draft).filter(|text| !text.is_empty());
+                waits = Some(draft);
             }
-            Next::Session(session) => {
+            Next::Session { session, draft } => {
+                waits = Some(draft);
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
                 (args.continue_last, args.fork_session) = (false, false);
@@ -122,12 +156,15 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
 enum Next {
     Leave(Exit),
     /// That one, or a new one.
-    Session(Option<String>),
+    Session {
+        session: Option<String>,
+        draft: Words,
+    },
     /// The same one, if anything was said in it, with another model.
     Elsewhere {
         session: Option<String>,
         model: Option<String>,
-        draft: String,
+        draft: Words,
         /// The last prompt got no answer, and is sent again.
         waits_for_answer: bool,
     },
@@ -135,9 +172,7 @@ enum Next {
 
 /// What the settings say about the screen, read once.
 struct Wanted {
-    inline: bool,
-    no_mouse: bool,
-    look: Look,
+    entrance: Entrance,
     /// Modes that are not allowed here.
     forbidden: Vec<PermissionMode>,
 }
@@ -146,16 +181,15 @@ fn one_session(
     args: &RunArgs,
     screen: &ScreenArgs,
     wanted: &Wanted,
-    waits: Option<String>,
+    waits: Option<Words>,
     goes_on: bool,
 ) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
-    let (waiting, paying) = (Waiting::default(), Paying::default());
-    let folder = Folder::new(here, waiting.clone(), paying.clone());
+    let (waiting, paying) = (Waiting::default(), Paying::new(wanted.entrance.clone()));
     let mut app = App::new(Options {
-        folder: folder.name(),
-        branch: folder.branch(),
+        folder: folder::name(&here),
+        branch: folder::branch(&here),
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
@@ -163,23 +197,23 @@ fn one_session(
         mode_comes: true,
         ..Options::default()
     });
-    app.set_look(wanted.look.clone());
-    if let Some(text) = waits {
-        app.begin_with(&text);
+    app.set_look(wanted.entrance.look.clone());
+    if let Some(words) = waits {
+        app.begin_with(&words);
     }
-    let mut setup = Setup::from_environment();
+    let mut setup = wanted.entrance.setup.clone();
     if let Ok(paths) = Paths::from_env()
         && !args.no_session_persistence
     {
         setup.history = Some(paths.data.join("history.jsonl"));
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
+        news::once(&paths.data).into_iter().for_each(|news| inbox.news(news));
     }
-    setup.host = Arc::new(folder);
-    (setup.inline, setup.no_mouse) = (wanted.inline, wanted.no_mouse);
+    setup.host = Arc::new(Folder::new(here, waiting.clone(), paying.clone()));
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     // Without words, the prompt that waits in the session goes out again.
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
-    let plain = screen.plain || setup.term == "dumb";
+    let plain = wanted.entrance.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
     show(app, &setup, &inbox, plain, first, args.clone(), (waiting, paying))
 }
@@ -203,6 +237,9 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
+    /// The kinds of agents, those of the person and ours.
+    kinds: [Vec<(String, String)>; 2],
+    is_bare: bool,
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
     effort: RealEffort,
@@ -220,7 +257,7 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, model, live, held, skills, handles } =
+    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, kinds, handles } =
         assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -241,7 +278,6 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
     for event in &before {
         facts.event(event);
     }
-    before.extend(notes.into_iter().map(notice));
     Ok(Started {
         session: Arc::new(session),
         live,
@@ -253,6 +289,8 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         commands: commands::of(skills),
         effort,
         start,
+        kinds,
+        is_bare: args.bare,
         facts,
         config,
         client: handles.client,
@@ -267,6 +305,19 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
 /// Something the person should know, beside what the session says.
 fn notice(text: String) -> Event {
     Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } }
+}
+
+/// Nothing shows a long path where a short one does.
+fn shortened(mut event: Event) -> Event {
+    match &mut event.body {
+        EventBody::Notice { text } => *text = out::short(text),
+        EventBody::Context { report } => {
+            report.parts.iter_mut().for_each(|part| part.name = out::short(&part.name));
+            report.advice.iter_mut().for_each(|advice| *advice = out::short(advice));
+        }
+        _ => {}
+    }
+    event
 }
 
 /// Shows the session that `start` puts together, until the person leaves. In plain lines when
@@ -294,9 +345,8 @@ fn show(
         let _ = commands.try_send(Command::Prompt { parts });
     }
     let background = OnScreen::default();
-    let is_plain = plain.is_some();
-    let both = (waiting, paying.clone());
-    let relayed = relay(args, both, has_task, is_plain, inbox.clone(), received, background.clone());
+    let relayed =
+        relay(args, (waiting, paying.clone()), has_task, inbox.clone(), received, background.clone());
     let session = runtime.spawn(relayed);
 
     let send = move |command: Command| {
@@ -305,7 +355,7 @@ fn show(
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
     let ended = match plain {
-        Some(forbidden) => run_plain(inbox, forbidden, send),
+        Some(forbidden) => run_plain(inbox, setup.host.as_ref(), forbidden, send),
         None => blinkcode_tui::run(app, setup, inbox, send),
     };
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
@@ -330,7 +380,7 @@ fn show(
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
     Next::Leave(match ended {
-        Ok(Ended::Switched(session)) => return Next::Session(session),
+        Ok(Ended::Switched { session, draft }) => return Next::Session { session, draft },
         Ok(Ended::Elsewhere { draft, goes_on }) => {
             let model = paying.chosen();
             return Next::Elsewhere { session: again, model, draft, waits_for_answer: goes_on };
@@ -379,13 +429,13 @@ async fn relay(
     args: RunArgs,
     (waiting, paying): (Waiting, Paying),
     has_task: bool,
-    is_plain: bool,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
     background: OnScreen,
 ) -> Over {
     let mut now = match start(&args).await {
         Ok(mut started) => {
+            inbox.payer(Some(started.client.endpoint().title().to_owned()));
             paying.hold(started.payer.take());
             Current::show(started, &inbox, &waiting)
         }
@@ -393,6 +443,7 @@ async fn relay(
             let body = EventBody::Error { kind: ErrorKind::Internal, message: message.clone(), url: None };
             paying.hold(None);
             if exit == Exit::SignIn {
+                inbox.payer(None);
                 inbox.trouble(Paying::no_start(&message));
             }
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
@@ -404,7 +455,12 @@ async fn relay(
     background.is_now(&now.started);
     // Beside the first frames: nobody should find out by typing in vain.
     let (asked, answered) = (paying.clone(), inbox.clone());
-    tokio::spawn(async move { asked.trouble().await.into_iter().for_each(|help| answered.trouble(help)) });
+    tokio::spawn(async move {
+        let help = asked.trouble().await;
+        // The answer names the plan as well.
+        asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
+        help.into_iter().for_each(|help| answered.trouble(help));
+    });
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
@@ -413,6 +469,7 @@ async fn relay(
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     loop {
         tokio::select! {
+            () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
             _ = look_again.tick(), if now.started.effort.may_change() => {
                 if let Some(event) = now.started.effort.look_again() {
                     if now.started.facts.event(&event) {
@@ -424,23 +481,25 @@ async fn relay(
             event = now.started.session.next_event() => match event {
                 Some(event) => {
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
-                    for mut event in now.started.effort.of(event).into_iter().flatten() {
-                        if let EventBody::Notice { text } = &mut event.body {
-                            let Some(shown) = plan_credits::once(text, "/usage") else { continue };
-                            *text = shown;
-                        }
+                    for event in now.started.effort.of(event).into_iter().flatten() {
+                        let paid = plan_credits::first_time(&event.body, "/usage");
                         if matches!(event.body, EventBody::UsageUpdated { .. }) {
                             called.send_modify(|count| *count += 1);
                         }
                         if now.started.facts.event(&event) {
                             now.tell.send_replace(now.started.facts.clone());
                         }
-                        if let Some((request_id, path, change)) = preview::of(&event.body).await {
-                            inbox.preview(request_id, path, change);
+                        if now.changing.event(&event.body) {
+                            now.changed.send_replace(());
                         }
-                        inbox.send(event);
+                        if let Some((request_id, path, change)) = preview::of(&event.body).await {
+                            inbox.preview(request_id, path, change.text, change.is_new);
+                        }
+                        inbox.send(shortened(event));
+                        paid.into_iter().for_each(|text| inbox.send(notice(text)));
                     }
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+                    now.count_notes(&inbox);
                 }
                 None => break,
             },
@@ -449,10 +508,20 @@ async fn relay(
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
-                now.was_used |= matches!(command, Command::Prompt { .. });
+                let begins_work = matches!(
+                    command,
+                    Command::Prompt { .. }
+                        | Command::RunOwn(_)
+                        | Command::Goal { .. }
+                        | Command::Loop { .. }
+                        | Command::Schedule { .. }
+                );
+                now.was_used |= begins_work;
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
+                            // The same settings, so it was all said before.
+                            next.live.news();
                             paying.hold(next.payer.take());
                             let next = Current::show(next, &inbox, &waiting);
                             let old = std::mem::replace(&mut now, next).started;
@@ -467,12 +536,10 @@ async fn relay(
                     Command::DeclineTakeover { id } => takeover.decline(&id, &inbox),
                     command => {
                         // Work in this session, also a command of the person's own, isn't left behind.
-                        if matches!(command, Command::Prompt { .. } | Command::RunOwn(_)) {
+                        if begins_work || matches!(command, Command::RunOwn(_)) {
                             takeover.too_late();
                         }
-                        if is_plain && let Some(text) = now.announce(&command, &waiting).await {
-                            inbox.send(notice(text));
-                        }
+                        look_for_new(&now.started.client, &command).await;
                         now.started.session.send(command).await;
                     }
                 }
@@ -490,48 +557,70 @@ struct Current {
     started: Started,
     /// Something was said in it.
     was_used: bool,
-    /// The person has a skill of their own with the name of our review.
-    has_own_review: bool,
+    /// So many notes about the set-up the start page names.
+    notes: usize,
     /// The facts for the person's own status line.
     tell: watch::Sender<own_line::Facts>,
+    /// Rings when files may have changed.
+    changed: watch::Sender<()>,
+    changing: changes::Changing,
 }
 
 impl Current {
     fn show(mut started: Started, inbox: &Inbox, waiting: &Waiting) -> Self {
         let before = std::mem::take(&mut started.before);
-        let was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
+        let is_use = |body: &EventBody| {
+            matches!(
+                body,
+                EventBody::MessageAdded { .. }
+                    | EventBody::OwnStarted { .. }
+                    | EventBody::Goal { .. }
+                    | EventBody::Scheduled { .. }
+            )
+        };
+        let was_used = before.iter().any(|event| is_use(&event.body));
+        // An earlier conversation ends with what was said last, and not with what the start has to say.
+        started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
         before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();
         let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
         // Rings when the settings were written from the screen.
         let saved = Arc::new(Notify::new());
-        let (config, client, start) = (started.config.clone(), started.client.clone(), started.start.clone());
-        inbox.hold(waiting.hold(config, client, held, start, desk, Arc::clone(&saved)));
-        let has_own_review = started.commands.iter().any(|command| command.name == "review");
+        let about = status::About {
+            start: started.start.clone(),
+            live: Arc::clone(&started.live),
+            kinds: std::mem::take(&mut started.kinds),
+            is_bare: started.is_bare,
+        };
+        inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
         if let Some(held_by) = started.held_by.take() {
-            let unheld = inbox.clone();
-            tokio::task::spawn_blocking(move || {
-                // Whatever the mode is now: another one is one key away.
-                if held_by() != Held::Sandbox {
-                    unheld.without_sandbox();
-                }
-            });
+            let inbox = inbox.clone();
+            // Whatever the mode is now: another one is one key away.
+            tokio::task::spawn_blocking(move || inbox.sandbox(held_by() == Held::Sandbox));
         }
         let (tell, told) = watch::channel(started.facts.clone());
         let folder = started.facts.folder().to_owned();
-        tokio::spawn(pull_request::keep(folder, told.clone(), inbox.clone()));
+        tokio::spawn(pull_request::keep(folder.clone(), told.clone(), inbox.clone()));
+        let (changed, rings) = watch::channel(());
+        tokio::spawn(changes::keep(folder, rings, inbox.clone(), waiting.clone()));
+        if was_used {
+            changed.send_replace(());
+        }
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
-        Self { started, was_used, has_own_review, tell }
+        let mut current =
+            Self { started, was_used, notes: 0, tell, changed, changing: changes::Changing::default() };
+        current.count_notes(inbox);
+        current
     }
 
-    /// What to say before a review that nobody chose from a list.
-    async fn announce(&self, command: &Command, waiting: &Waiting) -> Option<String> {
-        let Command::Prompt { parts } = command else { return None };
-        let Some(Part::Text { text }) = parts.first().filter(|_| !self.has_own_review) else { return None };
-        let folder = std::env::current_dir().ok()?;
-        let prices = waiting.prices_of_reviewer(self.started.facts.model());
-        reviews::announce(&folder, text, waiting.is_trusted(), prices.as_ref()).await
+    /// The start page says how many notes about the set-up there are. A conversation that goes on doesn't.
+    fn count_notes(&mut self, inbox: &Inbox) {
+        let count = self.started.live.count_of_notes();
+        if !self.was_used && count != self.notes {
+            self.notes = count;
+            inbox.set_up(count);
+        }
     }
 }

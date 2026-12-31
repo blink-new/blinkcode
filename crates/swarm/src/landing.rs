@@ -144,7 +144,12 @@ impl Try<'_> {
                     Err(why) => Landing::Trouble(format!("The check `{command}` can't run: {why}")),
                     Ok(ran) => match ran.exit_code {
                         Some(0) => {
-                            let check = Check { command: command.clone(), exit_code: 0, summary: None };
+                            let check = Check {
+                                command: command.clone(),
+                                exit_code: 0,
+                                summary: None,
+                                duration_ms: None,
+                            };
                             return self.keep(commit, files, Some(check)).await;
                         }
                         Some(code) if NOT_THERE.contains(&code) => Landing::Trouble(format!(

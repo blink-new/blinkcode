@@ -1,10 +1,16 @@
-//! What changed in the folder, from Git: for `/diff`.
+//! What changed in the folder, from Git: for `/diff`, and counted for the head of the window.
 
-use std::{fs, path::Path, time::Duration};
+use std::{collections::HashSet, fs, path::Path, time::Duration};
 
 use blinkcode_config::git::DIFF;
-use blinkcode_tui::Since;
+use blinkcode_protocol::{Access, EventBody};
+use blinkcode_tui::{Inbox, Since, count_changes};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep},
+};
 
+use super::trust::Waiting;
 use crate::session::{needs_trust, run_git};
 
 /// A person waits for it, and a large repository may take a moment.
@@ -14,6 +20,45 @@ const MOST_NEW: usize = 200;
 const LARGEST_NEW: u64 = 256 * 1024;
 /// The tree without any file, which every repository knows.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Calls and edits that end close together are one.
+const SETTLED: Duration = Duration::from_millis(50);
+/// Where Git takes long, it rests this many times as long before it is asked again.
+const REST: u32 = 4;
+
+/// Tells which events may have changed files: the end of every call that isn't only reading.
+#[derive(Debug, Default)]
+pub struct Changing(HashSet<String>);
+
+impl Changing {
+    pub fn event(&mut self, body: &EventBody) -> bool {
+        match body {
+            EventBody::ToolStarted { call, access, .. } => {
+                if !matches!(access, Access::Read { .. } | Access::Network { .. }) {
+                    self.0.insert(call.id.clone());
+                }
+                false
+            }
+            EventBody::ToolFinished { call_id, .. } => self.0.remove(call_id),
+            EventBody::OwnFinished { .. } | EventBody::Rewound { .. } | EventBody::TurnFinished { .. } => {
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Counts whenever `changed` rings, with the numbers of `/diff`, until the session is over.
+pub async fn keep(folder: String, mut changed: watch::Receiver<()>, inbox: Inbox, waiting: Waiting) {
+    while changed.changed().await.is_ok() {
+        sleep(SETTLED).await;
+        changed.borrow_and_update();
+        let began = Instant::now();
+        let found = find(Path::new(&folder), &Since::Commit, waiting.is_trusted()).await;
+        inbox.in_folder(found.ok().map(|unified| count_changes(&unified)));
+        sleep(began.elapsed() * REST).await;
+    }
+}
 
 /// A unified diff as Git writes it. In a folder the person trusts, Git may do what its settings say.
 pub fn of(folder: &Path, since: &Since, is_trusted: bool) -> Result<String, String> {

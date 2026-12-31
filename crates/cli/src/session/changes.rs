@@ -5,7 +5,6 @@ use std::{path::Path, process::Stdio, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::git::{self, DIFF};
-use blinkcode_models::estimate_tokens;
 use tokio::process::Command;
 
 use super::facts::needs_trust;
@@ -23,10 +22,6 @@ const OTHERS_BEGIN_FROM: [&str; 8] =
 const MOST_BASES: usize = 20;
 /// To choose from. Older ones are found by the words of their subject.
 const MOST_COMMITS: usize = 20;
-/// For the size of a commit that is only counted and not read: lines that stand around each change,
-/// and tokens for a line of code.
-const LINES_AROUND: usize = 12;
-const TOKENS_A_LINE: u64 = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
@@ -67,8 +62,6 @@ pub struct Subject {
     pub files: usize,
     pub added: usize,
     pub removed: usize,
-    /// What the reviewer gets to read at once, in tokens. `None` when only a server knows.
-    pub tokens: Option<u64>,
 }
 
 /// What a review of this would look at, or why there is nothing. Asks no server.
@@ -84,7 +77,7 @@ pub async fn subject(folder: &Path, asked: &str, is_trusted: bool) -> Result<Sub
     if !words.is_empty() {
         name.push_str(", with your words");
     }
-    let subject = Subject { asked: asked.to_owned(), name, files: 0, added: 0, removed: 0, tokens: None };
+    let subject = Subject { asked: asked.to_owned(), name, files: 0, added: 0, removed: 0 };
     if matches!(target, Target::PullRequest(_)) {
         return Ok(subject);
     }
@@ -96,7 +89,6 @@ pub async fn subject(folder: &Path, asked: &str, is_trusted: bool) -> Result<Sub
         files: change.lines().filter(|line| line.starts_with("diff --git ")).count(),
         added: count("+", "+++ "),
         removed: count("-", "--- "),
-        tokens: Some(estimate_tokens(&cut(&change))),
         ..subject
     })
 }
@@ -168,7 +160,6 @@ fn commit(entry: &str) -> Option<(Subject, u64)> {
     };
     let (files, added, removed) =
         (count("file")?, count("insertion").unwrap_or(0), count("deletion").unwrap_or(0));
-    let lines = (added + removed + files * LINES_AROUND) as u64;
     Some((
         Subject {
             asked: format!("--commit {hash}"),
@@ -176,7 +167,6 @@ fn commit(entry: &str) -> Option<(Subject, u64)> {
             files,
             added,
             removed,
-            tokens: Some(lines * TOKENS_A_LINE),
         },
         time.trim().parse().ok()?,
     ))

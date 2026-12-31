@@ -11,7 +11,9 @@
 //! # Ok(()) }
 //! ```
 
+mod body;
 mod failure;
+mod line;
 #[cfg(target_os = "linux")]
 mod mozilla;
 mod public;
@@ -19,14 +21,23 @@ mod settings;
 
 use std::{
     fs,
-    sync::Arc,
+    future::poll_fn,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant, SystemTime},
 };
 
+use body::Sending;
+pub use body::Sent;
 pub use failure::{FailureKind, NetError};
+use http_body::Body as _;
+use line::{Counts, Line};
 pub use public::is_public;
 pub use reqwest;
-use reqwest::{Certificate, Client, ClientBuilder, Identity, NoProxy, Proxy, redirect};
+use reqwest::{
+    Body, Certificate, Client, ClientBuilder, Identity, NoProxy, Proxy, Request, Response, redirect,
+};
 use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, pem::PemObject},
@@ -37,7 +48,17 @@ use tokio::sync::Mutex;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A connection unused for this long may be dead without us knowing, so a new one is made.
 const POOL_IDLE: Duration = Duration::from_secs(55);
+/// Shorter would be worse: when a line stands still for some seconds, what was sent still arrives,
+/// and whoever gave up asks, and pays, again.
 const PING_EVERY: Duration = Duration::from_secs(10);
+/// A good line opens a connection in less, and where the first packet was lost the system waits a
+/// whole second before it sends it again.
+const SECOND_AFTER: Duration = Duration::from_millis(600);
+/// No piece of a request left for this long, though its connection is open. A slow upload that goes on
+/// needs about half a second for a piece.
+const STUCK_AFTER: Duration = Duration::from_secs(2);
+/// How often a request goes out again that the server says it never looked at.
+const MOST_REFUSALS: usize = 2;
 
 /// Cheap to clone; clones share their connections.
 #[derive(Clone)]
@@ -50,6 +71,9 @@ struct Inner {
     direct: Held,
     /// For pages a model picked: never this machine or the network around it.
     public: Held,
+    /// For [`Net::send`], which puts another in its place when that one is quicker.
+    raced: Held,
+    counts: Arc<Counts>,
 }
 
 type Held = Mutex<Option<Ready>>;
@@ -57,6 +81,7 @@ type Held = Mutex<Option<Ready>>;
 /// A client with its open connections.
 struct Ready {
     client: Client,
+    line: Line,
     /// When it was last asked for, by both clocks.
     used: (Instant, SystemTime),
     /// The files it was made from. A company renews its certificates every few weeks or hours.
@@ -68,6 +93,7 @@ enum Route {
     Proxied,
     Direct,
     Public,
+    Raced,
 }
 
 impl Net {
@@ -78,6 +104,8 @@ impl Net {
             routed: Held::default(),
             direct: Held::default(),
             public: Held::default(),
+            raced: Held::default(),
+            counts: Arc::default(),
         }))
     }
 
@@ -85,17 +113,18 @@ impl Net {
     /// Needs a running Tokio runtime. A problem shows up at the first request.
     pub fn warm_up(&self) {
         let net = self.clone();
-        tokio::spawn(async move { net.get(Route::Proxied).await.map(drop).ok() });
+        tokio::spawn(async move { net.get(Route::Raced).await.map(drop).ok() });
     }
 
     /// The client for this address. It never follows a redirect: a key must not travel to a
     /// host nobody chose. See [`Net::redirected`].
     pub async fn client(&self, url: &str) -> Result<Client, NetError> {
-        let parsed = reqwest::Url::parse(url)
-            .map_err(|_| NetError::settings(format!("`{}` is not a web address.", failure::shown(url))))?;
+        let parsed = reqwest::Url::parse(url).map_err(|_| {
+            NetError::settings(format!("`{}` isn't a valid web address", failure::shown(url)))
+        })?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(NetError::settings(format!(
-                "`{}` must start with https:// or http://.",
+                "`{}` must start with https:// or http://",
                 failure::shown(url)
             )));
         }
@@ -115,16 +144,200 @@ impl Net {
     /// For after a connection that broke or went silent: with HTTP/2 the next request would
     /// go over the same one, which may lead to a network that is gone.
     pub async fn renew(&self) {
-        for held in [&self.0.routed, &self.0.direct, &self.0.public] {
+        for held in [&self.0.routed, &self.0.direct, &self.0.public, &self.0.raced] {
             *held.lock().await = None;
         }
     }
 
+    /// Sends a request and gives the answer when it begins. When its connection isn't ready soon, or
+    /// stands still before all of it was sent, a second one is opened beside it, and the one that is
+    /// quicker carries the request. The server gets it whole once in any case, see [`Sending`].
+    pub async fn send(&self, mut request: Request) -> Result<Response, NetError> {
+        let url = request.url().to_string();
+        let explain = |error: reqwest::Error| self.explain(&url, &error);
+        let route = if is_this_machine(request.url()) { Route::Direct } else { Route::Raced };
+        // One that is read from somewhere can't be sent on a second way.
+        if request.body().is_some_and(|body| body.as_bytes().is_none()) {
+            return self.get(route).await?.execute(request).await.map_err(explain);
+        }
+        let whole = match request.body_mut().take() {
+            Some(mut body) => poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await,
+            None => None,
+        };
+        let whole = whole.and_then(|frame| frame.ok()?.into_data().ok()).unwrap_or_default();
+        let mut refusals = 0;
+        loop {
+            let sending = Sending::new(whole.clone());
+            match self.race(route, &request, &sending).await? {
+                Err(error) if refusals < MOST_REFUSALS && failure::was_never_looked_at(&error) => {
+                    refusals += 1
+                }
+                Ok(mut answer) => {
+                    answer.extensions_mut().insert(sending.sent());
+                    return Ok(answer);
+                }
+                Err(error) => return Err(explain(error)),
+            }
+        }
+    }
+
+    async fn race(
+        &self,
+        route: Route,
+        request: &Request,
+        sending: &Sending,
+    ) -> Result<reqwest::Result<Response>, NetError> {
+        let is_empty = sending.is_empty();
+        let carried_by = |number| {
+            let mut copy = request.try_clone()?;
+            if !is_empty {
+                *copy.body_mut() = Some(Body::wrap(sending.for_carrier(number)));
+            }
+            Some(copy)
+        };
+        let not_copied = || NetError::settings("Couldn't prepare the request");
+        let (client, line) = self.ready(route).await?;
+        let first = client.execute(carried_by(1).ok_or_else(not_copied)?);
+        if matches!(route, Route::Direct) {
+            return Ok(first.await);
+        }
+        tokio::pin!(first);
+        let mut progress = sending.progress();
+        loop {
+            let has_begun = progress.borrow_and_update().pieces > 0;
+            let is_opening = !has_begun && line.is_opening();
+            let has_all = sending.carrier().is_some();
+            let patience = if is_opening { SECOND_AFTER } else { STUCK_AFTER };
+            tokio::select! {
+                sent = &mut first => return Ok(sent),
+                // It moves, so the clock starts again.
+                _ = progress.changed() => {}
+                () = tokio::time::sleep(patience) => {
+                    if has_all || (is_empty && !is_opening) {
+                        return Ok(first.await);
+                    }
+                    break;
+                }
+            }
+        }
+        // Another request may have found a quicker connection meanwhile.
+        let (now, its_line) = self.ready(Route::Raced).await?;
+        let (other, its_line) = match its_line.is(&line) {
+            true => {
+                let its_line = Line::counted_by(&self.0.counts);
+                (self.build(Route::Raced, &its_line).await?, its_line)
+            }
+            false => (now, its_line),
+        };
+        tracing::debug!(target: "net", "trying a second connection");
+        let second = other.execute(carried_by(2).ok_or_else(not_copied)?);
+        tokio::pin!(second);
+        let mut progress = sending.progress();
+        let carrier = async {
+            match progress.wait_for(|now| now.carrier.is_some()).await.map(|now| now.carrier) {
+                Ok(Some(carrier)) => carrier,
+                _ => std::future::pending().await,
+            }
+        };
+        // Whoever doesn't have the end of the request is let go. An error of one that never had it
+        // leaves the other.
+        let had_it = |number| sending.carrier() == Some(number);
+        let sent = tokio::select! {
+            biased;
+            carrier = carrier => match carrier {
+                1 => return Ok(first.await),
+                _ => second.await,
+            },
+            sent = &mut first => match sent {
+                Err(_) if !had_it(1) => second.await,
+                sent => return Ok(sent),
+            },
+            sent = &mut second => match sent {
+                Err(_) if !had_it(2) => return Ok(first.await),
+                sent => sent,
+            },
+        };
+        self.takes_over(&its_line, &other).await;
+        Ok(sent)
+    }
+
+    /// Whether a connection for [`Net::send`] is being opened right now.
+    pub fn is_opening(&self) -> bool {
+        // Somebody holds it only while a client is made, and then a connection comes next.
+        self.0
+            .raced
+            .try_lock()
+            .map_or(true, |held| held.as_ref().is_some_and(|ready| ready.line.is_opening()))
+    }
+
+    /// Somebody between here and the server may read what is sent: a proxy, or a company whose own certificate
+    /// has to be trusted. Not everybody there can read a packed request.
+    pub fn is_opened_on_the_way(&self) -> bool {
+        let settings = &self.0.settings;
+        settings.https_proxy.is_some()
+            || settings.http_proxy.is_some()
+            || !settings.extra_certificates.is_empty()
+    }
+
+    /// How many connections [`Net::send`] opened so far, or tried to.
+    pub fn connections(&self) -> u64 {
+        self.0.counts.opened.load(Ordering::Relaxed)
+    }
+
+    /// How long it took to open the last of them that got ready.
+    pub fn connected_in(&self) -> Duration {
+        Duration::from_millis(self.0.counts.took_ms.load(Ordering::Relaxed))
+    }
+
+    /// Opens the connection to where this address leads, so that the first request finds it ready.
+    /// Only the front page is asked for, without a key. Nothing is said about a failure: the request
+    /// that needs it will.
+    pub async fn open_early(&self, url: &str) {
+        let Ok(mut page) = reqwest::Url::parse(url) else { return };
+        page.set_path("/");
+        page.set_query(None);
+        if is_this_machine(&page) {
+            return;
+        }
+        {
+            let mut held = self.0.raced.lock().await;
+            match &*held {
+                Some(ready) if ready.used.0.elapsed() < POOL_IDLE => {
+                    if ready.line.had_one() || ready.line.is_opening() {
+                        return;
+                    }
+                }
+                // Its connection was closed for being idle, and it can't race any more. A new one can.
+                _ => *held = None,
+            }
+        }
+        self.send(Request::new(reqwest::Method::HEAD, page)).await.ok();
+    }
+
+    async fn takes_over(&self, line: &Line, client: &Client) {
+        let now = (Instant::now(), SystemTime::now());
+        let ready =
+            Ready { client: client.clone(), line: line.clone(), used: now, files: self.0.settings.dates() };
+        *self.0.raced.lock().await = Some(ready);
+    }
+
+    async fn build(&self, route: Route, line: &Line) -> Result<Client, NetError> {
+        let (settings, line) = (self.0.settings.clone(), line.clone());
+        tokio::task::spawn_blocking(move || build(&settings, route, line))
+            .await
+            .map_err(|_| NetError::settings("Couldn't set up the network connection"))?
+    }
+
     async fn get(&self, route: Route) -> Result<Client, NetError> {
+        self.ready(route).await.map(|(client, _)| client)
+    }
+
+    async fn ready(&self, route: Route) -> Result<(Client, Line), NetError> {
         let held = match route {
             Route::Proxied => &self.0.routed,
             Route::Direct => &self.0.direct,
             Route::Public => &self.0.public,
+            Route::Raced => &self.0.raced,
         };
         let mut held = held.lock().await;
         let now = (Instant::now(), SystemTime::now());
@@ -134,17 +347,15 @@ impl Net {
             let wall = now.1.duration_since(wall).unwrap_or_default();
             !slept(now.0.duration_since(clock), wall) && ready.files == files
         });
-        let client = match ready {
-            Some(ready) => ready.client,
+        let (client, line) = match ready {
+            Some(ready) => (ready.client, ready.line),
             None => {
-                let settings = self.0.settings.clone();
-                tokio::task::spawn_blocking(move || build(&settings, route))
-                    .await
-                    .map_err(|_| NetError::settings("The network could not be set up."))??
+                let line = Line::counted_by(&self.0.counts);
+                (self.build(route, &line).await?, line)
             }
         };
-        *held = Some(Ready { client: client.clone(), used: now, files });
-        Ok(client)
+        *held = Some(Ready { client: client.clone(), line: line.clone(), used: now, files });
+        Ok((client, line))
     }
 
     /// What went wrong, in words a person can act on. Never contains a key or a password.
@@ -184,9 +395,13 @@ fn is_this_machine(url: &reqwest::Url) -> bool {
         || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
-fn build(settings: &Settings, route: Route) -> Result<Client, NetError> {
-    builder(settings, route)?.build().map_err(|error| {
-        NetError::settings(format!("The network could not be set up: {}", failure::innermost(&error)))
+fn build(settings: &Settings, route: Route, line: Line) -> Result<Client, NetError> {
+    let mut builder = builder(settings, route)?;
+    if matches!(route, Route::Raced) {
+        builder = builder.connector_layer(line);
+    }
+    builder.build().map_err(|error| {
+        NetError::settings(format!("Couldn't set up the network connection: {}", failure::innermost(&error)))
     })
 }
 
@@ -220,15 +435,19 @@ fn builder(settings: &Settings, route: Route) -> Result<ClientBuilder, NetError>
     roots.extend(mozilla::roots_when_missing(&openssl_probe::probe()));
     builder = builder.tls_certs_merge(roots);
     if let Some(path) = &settings.client_certificate {
-        let pem = fs::read(path).map_err(|e| NetError::file("client certificate", path, &e))?;
-        builder = builder.identity(Identity::from_pem(&pem).map_err(|_| {
-            NetError::settings(format!(
-                "{} must hold a certificate and its private key, both as PEM.",
-                path.display()
-            ))
-        })?);
+        builder = builder.identity(identity(path)?);
     }
     Ok(builder)
+}
+
+fn identity(path: &Path) -> Result<Identity, NetError> {
+    let pem = fs::read(path).map_err(|e| NetError::file("client certificate", path, &e))?;
+    Identity::from_pem(&pem).map_err(|_| {
+        NetError::settings(format!(
+            "{} must contain both a certificate and its private key in PEM format",
+            path.display()
+        ))
+    })
 }
 
 /// None at all leaves the choice to the system's own proxy settings.
@@ -246,7 +465,7 @@ fn proxies(settings: &Settings) -> Result<Vec<Proxy>, NetError> {
 
 fn not_a_proxy(name: &str, address: &str) -> NetError {
     NetError::settings(format!(
-        "The proxy in {name} is not an address: `{}`. It looks like http://proxy.example:3128.",
+        "Invalid proxy address in {name}: `{}`. Use a URL like http://proxy.example:3128.",
         failure::shown(address)
     ))
 }
@@ -254,19 +473,19 @@ fn not_a_proxy(name: &str, address: &str) -> NetError {
 fn extra_roots(settings: &Settings) -> Result<Vec<Certificate>, NetError> {
     let mut roots = Vec::new();
     for path in &settings.extra_certificates {
-        let pem = fs::read(path).map_err(|e| NetError::file("certificate file", path, &e))?;
-        let before = roots.len();
-        for der in CertificateDer::pem_slice_iter(&pem).filter_map(Result::ok) {
-            // One odd certificate in a big bundle must not lock out the good ones.
-            if RootCertStore::empty().add(der.clone()).is_ok()
-                && let Ok(root) = Certificate::from_der(&der)
-            {
-                roots.push(root);
-            }
-        }
-        if roots.len() == before {
-            return Err(NetError::settings(format!("{} holds no certificate we can read.", path.display())));
-        }
+        roots.extend(roots_in(path)?);
+    }
+    Ok(roots)
+}
+
+fn roots_in(path: &Path) -> Result<Vec<Certificate>, NetError> {
+    let pem = fs::read(path).map_err(|e| NetError::file("certificate file", path, &e))?;
+    let all = CertificateDer::pem_slice_iter(&pem).filter_map(Result::ok);
+    // One odd certificate in a big bundle must not lock out the good ones.
+    let good = all.filter(|der| RootCertStore::empty().add(der.clone()).is_ok());
+    let roots: Vec<Certificate> = good.filter_map(|der| Certificate::from_der(&der).ok()).collect();
+    if roots.is_empty() {
+        return Err(NetError::settings(format!("Couldn't read a certificate from {}", path.display())));
     }
     Ok(roots)
 }
@@ -328,7 +547,7 @@ mod tests {
         let (without, with) =
             (failure::explain(url, &error, || false), failure::explain(url, &error, || true));
         assert_eq!((without.kind, with.kind), (FailureKind::Offline, FailureKind::UnknownName));
-        assert!(without.may_retry() && without.message.contains("no network"), "{without}");
+        assert!(without.may_retry() && without.message.contains("offline"), "{without}");
     }
 
     /// MODEL-069

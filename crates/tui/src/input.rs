@@ -5,6 +5,9 @@
 pub enum Input {
     Key(Key),
     Paste(String),
+    /// Lines that came at once, without the marks of a paste: pasted in an old terminal, or typed while a
+    /// slow line stood still.
+    Burst(String),
     /// The paste key, in a terminal that leaves the clipboard to the program.
     PasteKey,
     Mouse(Mouse),

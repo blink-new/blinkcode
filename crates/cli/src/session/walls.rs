@@ -13,6 +13,7 @@ use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{Formatters, Helper, lsp::Servers};
 
 use super::{
+    Note,
     extensions::is_own,
     trial::{SecondLook, Trial},
 };
@@ -297,19 +298,38 @@ fn is_below(path: &Path, places: &[PathBuf]) -> bool {
     places.iter().any(|place| path.starts_with(place) || known.starts_with(real(place)))
 }
 
-/// Settings that only open something, and don't. The person must not count on them.
-pub fn without_effect(config: &Config) -> Vec<String> {
+/// Settings that do nothing. Who wants to close something with one must hear that it stays open.
+/// One that only opens something can wait.
+pub fn without_effect(config: &Config) -> Vec<Note> {
     let network = &config.settings().sandbox.network;
     let mut told = Vec::new();
-    if (SandboxNetwork { unix_sockets: Vec::new(), ..network.clone() }) != SandboxNetwork::default() {
-        told.push("sandbox.network has no effect in this version, except for unixSockets.".to_owned());
+    let mut tell = |text: String, speaks_up| told.push(Note { text, speaks_up });
+    config.idle_settings().into_iter().for_each(|idle| tell(idle.says(), idle.is_relied_on));
+    let closes =
+        [("deniedDomains", !network.denied_domains.is_empty()), ("local", network.local == Some(false))];
+    for (name, _) in closes.into_iter().filter(|(_, is_set)| *is_set) {
+        tell(
+            format!(
+                "sandbox.network.{name} has no effect in this version. A command in the sandbox has no \
+                 network at all, and one that you let out of it reaches everything."
+            ),
+            true,
+        );
+    }
+    let opens = SandboxNetwork {
+        allowed_domains: network.allowed_domains.clone(),
+        local: network.local.filter(|is_open| *is_open),
+        ..SandboxNetwork::default()
+    };
+    if opens != SandboxNetwork::default() {
+        tell("sandbox.network has no effect in this version, except for unixSockets.".to_owned(), false);
     }
     for name in ["readable", "network.unixSockets"] {
         let of_project = places_of(config, name, |level| !is_own(level), &|text| text.into());
         if !of_project.is_empty() {
-            told.push(format!(
-                "sandbox.{name} counts only in your own settings, not in a file of the project."
-            ));
+            let text =
+                format!("sandbox.{name} counts only in your own settings, not in a file of the project.");
+            tell(text, false);
         }
     }
     told

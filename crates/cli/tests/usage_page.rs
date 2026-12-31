@@ -1,0 +1,161 @@
+//! `/usage` and `/status` in the real program: what somebody pays with, how much is left, and what is new.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use blinkcode_testkit::{Key, Reply, Terminal};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+/// An answer that credits of the plan paid for.
+fn paid_in_credits(text: &str) -> Reply {
+    let usage = json!({"prompt_tokens": 9_000, "completion_tokens": 40, "cost": 0.025,
+        "credits": 0.1, "paid_with": "plan_credits"});
+    let delta = json!({"content": text});
+    Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": delta, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": usage}),
+    ])
+}
+
+fn has_plan(stage: &Stage, plan: Value) {
+    stage.model.route("/api/v1/plan", Reply::json(json!({"plan": plan})));
+    stage
+        .model
+        .route("/api/v1/ai/credits", Reply::json(json!({"data": {"remaining": 0, "plan_credits": 970}})));
+}
+
+fn max() -> Value {
+    json!({"id": "max", "name": "Max", "credits": 1_000, "credits_every": "month", "credits_limit": 1_500,
+        "credits_used": 570, "credits_reset_at": "2027-01-14T12:00:00.000Z", "credits_extra": 40})
+}
+
+fn ask(stage: &Stage, terminal: &Terminal) {
+    stage.model.push(paid_in_credits("Hello."));
+    say(terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+}
+
+/// F-0013, F-0642: how much is left, when it is new, how full the conversation is and what it cost, in what the person
+/// pays with. Tokens are one key away.
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_shows_what_is_left_in_credits() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, max());
+    stage.write("AGENTS.md", "Be brief.");
+    let terminal = open(&stage, ASKS, &[]);
+    ask(&stage, &terminal);
+    say(&terminal, "/cost");
+    let screen = terminal.wait_for("38% used").unwrap();
+    for words in
+        ["Blink Max", "930 of 1,500 left, resets Jan 14, + 40 extra", "% full", "0.1 credits   1 prompt"]
+    {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+    assert!(!screen.contains('$') && !screen.contains("AI balance"), "nobody paid dollars: {screen}");
+    let screen = terminal.wait_for("Last 7 days").unwrap();
+    assert!(!screen.contains("Read from the cache"), "{screen}");
+    terminal.type_text("d").unwrap();
+    let screen = terminal.wait_for("Read at the full price").unwrap();
+    assert!(screen.contains("9,000") && !screen.contains("$0.00"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Hello.").unwrap();
+
+    say(&terminal, "/status");
+    let screen = terminal.wait_for("Acme, BLINK_API_KEY").unwrap();
+    for words in ["blinkcode --resume ", "AGENTS.md", "Ask first", "% full"] {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+    assert!(!screen.contains("Servers"), "there are none: {screen}");
+}
+
+/// An older service doesn't know the limit, so nothing is said about it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_account_does_not_say_is_left_out() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, json!({"id": "max", "name": "Max", "credits": 1_000, "credits_every": "month"}));
+    let terminal = open(&stage, ASKS, &[]);
+    ask(&stage, &terminal);
+    say(&terminal, "/usage");
+    let screen = terminal.wait_for("970 left").unwrap();
+    assert!(!screen.contains("used") && !screen.contains("resets") && !screen.contains("1,000"), "{screen}");
+}
+
+/// The same for somebody who hears the screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_lines_have_the_same_numbers() {
+    let stage = Stage::new([paid_in_credits("Hello.")]).await;
+    has_plan(&stage, max());
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.wait_for("/help lists the commands").unwrap();
+    terminal.type_text("hi\r").unwrap();
+    terminal.wait_for("Finished").unwrap();
+    terminal.type_text("/usage\r").unwrap();
+    let screen = terminal.wait_for("Last 7 days: 0.1 credits").unwrap();
+    for words in [
+        "Paid by: Blink Max",
+        "Plan credits: 38% used, 930 of 1,500 left, resets Jan 14",
+        "Extra: 40 credits",
+    ] {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+}
+
+/// Once in the life of an installation, and not in each session. `/usage` always has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn that_credits_pay_is_said_once_and_never_again() {
+    let explained = || {
+        let usage = json!({"prompt_tokens": 1, "completion_tokens": 1, "credits": 0.1, "paid_with": "plan_credits",
+            "cost": 0.025, "notice": "Plan credits paid for this, because the AI balance could not."});
+        let delta = json!({"content": "Hello."});
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": delta, "finish_reason": "stop"}]}),
+            json!({"choices": [], "usage": usage}),
+        ])
+    };
+    let stage = Stage::new([explained(), explained(), explained()]).await;
+    for is_first in [true, false, false] {
+        let terminal = open(&stage, ASKS, &[]);
+        say(&terminal, "hi");
+        terminal.wait_for("Hello.").unwrap();
+        let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+        assert_eq!(screen.contains("Paid from your plan credits · /usage"), is_first, "{screen}");
+        assert_eq!(leave(terminal), 0);
+    }
+}
+
+/// A session that goes on says nothing new about who pays, also when 0.1.2 has written the long text into it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_goes_on_does_not_explain_prices() {
+    let long = "Plan credits paid for this, because the AI balance could not. They pay 3.33 times the price.";
+    let stage = Stage::new([paid_in_credits("Hello."), paid_in_credits("Again.")]).await;
+    let ended = stage.run(&["-p", "hi"]).await;
+    assert!(ended.stderr.contains("Paid from your plan credits"), "{}", ended.stderr);
+    let mut folders = vec![stage.home.path().to_owned()];
+    let mut written = 0;
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|end| end == "jsonl") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("Paid from your plan"), "what is said once isn't kept: {text}");
+                let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+                let Some(seq) = last["seq"].as_u64() else { continue };
+                let note = json!({"seq": seq + 1, "at": last["at"], "type": "notice", "text": long});
+                std::fs::write(&path, format!("{text}{note}\n")).unwrap();
+                written += 1;
+            }
+        }
+    }
+    assert_eq!(written, 1, "the one session");
+
+    let terminal = open(&stage, &["--continue", "--permission-mode", "default"], &[]);
+    terminal.wait_for("Hello.").unwrap();
+    say(&terminal, "more");
+    terminal.wait_for("Again.").unwrap();
+    let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    assert!(!screen.contains("lan credits") && !screen.contains("3.33"), "{screen}");
+}

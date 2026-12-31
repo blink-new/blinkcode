@@ -56,7 +56,7 @@ pub(crate) fn fit_message(message: &mut Message, skip: usize, fit: Fit, log: &dy
             seen += tokens;
         }
     }
-    lost + fit_texts(&mut texts, room - seen, log)
+    lost + fit_texts(&mut texts, fit.texts.min(room - seen), log)
 }
 
 trait Droppable {
@@ -172,7 +172,7 @@ mod tests {
     use blinkcode_protocol::{Role, ToolResult};
 
     fn both(tokens: u64) -> Fit {
-        Fit { whole: tokens, shortened: tokens }
+        Fit { whole: tokens, shortened: tokens, texts: u64::MAX }
     }
 
     #[test]

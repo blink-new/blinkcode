@@ -1,6 +1,9 @@
 //! Walking a project the way a developer sees it: without what the ignore files name.
 
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 use blinkcode_api::Confinement;
 use ignore::WalkBuilder;
@@ -18,6 +21,9 @@ pub fn files(root: &Place, confinement: &Confinement, skips: Skips) -> WalkBuild
         Confinement::None => Vec::new(),
     };
     let (given_root, real_root) = (root.to_path_buf(), root.real().to_owned());
+    // Asked once: this goes for every file of the project.
+    let (is_real, is_in_proc) =
+        (given_root.as_os_str() == real_root.as_os_str(), real_root.starts_with("/proc"));
     let mut walk = WalkBuilder::new(&given_root);
     walk.hidden(false).require_git(false).filter_entry(move |entry| {
         if entry.depth() == 0 {
@@ -27,12 +33,15 @@ pub fn files(root: &Place, confinement: &Confinement, skips: Skips) -> WalkBuild
             return false;
         }
         // Not files anybody wrote, and some of them hold the keys of running programs.
-        if real_root.starts_with("/proc") || entry.path() == Path::new("/proc") {
+        if is_in_proc || (entry.file_name() == "proc" && entry.path() == Path::new("/proc")) {
             return false;
         }
         // Links are not followed, so below the root every path is real.
-        let inside = entry.path().strip_prefix(&given_root).unwrap_or(entry.path());
-        let path = real_root.join(inside);
+        let path = if is_real {
+            Cow::Borrowed(entry.path())
+        } else {
+            Cow::Owned(real_root.join(entry.path().strip_prefix(&given_root).unwrap_or(entry.path())))
+        };
         !hidden.iter().any(|hidden| path.starts_with(hidden)) && !skips(&path)
     });
     walk

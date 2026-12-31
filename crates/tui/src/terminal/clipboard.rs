@@ -8,6 +8,9 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+use crate::attach::is_picture;
+
 /// A large picture takes the other program a moment.
 const SLOWEST: Duration = Duration::from_secs(10);
 
@@ -122,28 +125,52 @@ pub enum Taken {
     Nothing(String),
 }
 
-/// Runs off the drawing thread. A picture goes first: a program that copies one often adds a
-/// text beside it, such as its address.
+/// Runs off the drawing thread.
 pub fn take() -> Taken {
     let variable = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    let (picture, text) = sources(&variable, std::env::consts::OS);
-    for (program, arguments) in picture {
-        if let Some(bytes) = answer(program, arguments).and_then(|bytes| decoded(program, bytes)) {
-            return Taken::Picture(bytes);
-        }
-    }
-    for (program, arguments) in text {
-        let text = answer(program, arguments).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
-            return Taken::Text(text.trim_end_matches(['\r', '\n']).to_owned());
-        }
-    }
-    Taken::Nothing(if variable("SSH_CONNECTION") {
-        "The clipboard is on your own computer, out of reach from here. Drag the file in, or name it with @"
-            .into()
-    } else {
-        "There is nothing in the clipboard that can be put in here".into()
+    choose(&sources(&variable, std::env::consts::OS), answer).unwrap_or_else(|| {
+        Taken::Nothing(if variable("SSH_CONNECTION") {
+            "The clipboard is on your own computer, out of reach from here. Drag the file in, or name it with @"
+                .into()
+        } else {
+            "There is nothing in the clipboard that can be put in here".into()
+        })
     })
+}
+
+/// `BM25` begins like a picture and is none, and not every program writes UTF-8.
+fn is_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0) && (std::str::from_utf8(bytes).is_ok() || !is_picture(bytes))
+}
+
+/// A browser that copies a picture puts its address beside it.
+fn is_one_address(text: &str) -> bool {
+    let begins = ["https://", "http://", "blob:", "data:image/"].iter().any(|start| text.starts_with(start));
+    begins && !text.contains(char::is_whitespace)
+}
+
+/// Text wins over a picture, unless it is only the address of one. What comes back counts and not what was asked for: a clipboard that
+/// `xclip` holds answers every question with what is in it, also the one for a picture with a text.
+fn choose(
+    (picture, text): &(Vec<Program>, Vec<Program>),
+    ask: impl Fn(&str, &[&str]) -> Option<Vec<u8>>,
+) -> Option<Taken> {
+    let text = text.iter().find_map(|(program, arguments)| {
+        let bytes = ask(program, arguments).filter(|bytes| is_text(bytes))?;
+        let text = String::from_utf8_lossy(&bytes);
+        (!text.trim().is_empty()).then(|| text.trim_end_matches(['\r', '\n']).to_owned())
+    });
+    let picture = || {
+        picture.iter().find_map(|(program, arguments)| {
+            let bytes = decoded(program, ask(program, arguments)?)?;
+            is_picture(&bytes).then_some(Taken::Picture(bytes))
+        })
+    };
+    match text {
+        Some(text) if is_one_address(text.trim()) => picture().or(Some(Taken::Text(text))),
+        Some(text) => Some(Taken::Text(text)),
+        None => picture(),
+    }
 }
 
 type Program = (&'static str, &'static [&'static str]);
@@ -286,6 +313,68 @@ mod tests {
             assert_eq!(decoded("osascript", nothing.into()), None);
         }
         assert_eq!(decoded("powershell.exe", b"\r\n".to_vec()), None);
+    }
+
+    /// TUI-202: text is put in as text, whoever holds it and whatever else is there.
+    #[test]
+    fn text_wins_over_a_picture_and_is_never_taken_for_one() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0".as_slice();
+        let linux = sources(&|name| name == "DISPLAY", "linux");
+        let take = |of_picture: Option<&[u8]>, of_text: Option<&[u8]>| {
+            choose(&linux, |_, arguments| {
+                let asks_for_picture = arguments.contains(&"image/png");
+                if asks_for_picture { of_picture } else { of_text }.map(<[u8]>::to_vec)
+            })
+        };
+        let text = |text: &str| Some(Taken::Text(text.into()));
+        let picture = || Some(Taken::Picture(png.to_vec()));
+        // `xclip` with a text in it, and with a picture in it.
+        assert_eq!(take(Some(b"one\ntwo\n"), Some(b"one\ntwo\n")), text("one\ntwo"));
+        assert_eq!(take(Some(png), Some(png)), picture());
+        assert_eq!(take(Some(b"BM25 ranks"), Some(b"BM25 ranks")), text("BM25 ranks"));
+        // Copied in a browser. An address alone stays text, and so do words around one.
+        let address = b"https://example.com/a.png?w=2".as_slice();
+        assert_eq!(take(Some(png), Some(address)), picture());
+        for alone in [None, Some(address)] {
+            assert_eq!(take(alone, Some(address)), text("https://example.com/a.png?w=2"));
+        }
+        assert_eq!(take(Some(png), Some(b"see https://a.b/c.png")), text("see https://a.b/c.png"));
+        // Cells of a table are both. A picture alone comes without a text, or with an empty one.
+        assert_eq!(take(Some(png), Some(b"1\t2")), text("1\t2"));
+        assert_eq!((take(Some(png), None), take(Some(png), Some(b" \n"))), (picture(), picture()));
+        assert_eq!((take(None, None), take(Some(b"?"), None)), (None, None));
+    }
+
+    /// The clipboard of the system itself, with what people put there. A person's own would be lost, so only CI
+    /// runs it. There is one for all tests: `.config/nextest.toml` says who else needs it.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_clipboard_of_a_mac_is_read_as_it_is() {
+        use crate::attach::{Dropped, picture};
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        const PNG: &str = "89504E470D0A1A0A0000000D49484452000000010000000108000000003A7E9B550000000A4944415478\
+                           9C636000000002000148AFA4710000000049454E44AE426082";
+        let put = |what: &str| {
+            let script = format!("set the clipboard to {what}");
+            let done = Command::new("osascript").args(["-e", &script]).output().unwrap();
+            assert!(done.status.success(), "{script}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        let both = |text: &str| format!("{{text:\"{text}\", «class PNGf»:«data PNGf{PNG}»}}");
+        let is_whole = |taken: Taken| match taken {
+            Taken::Picture(bytes) => matches!(picture("copied", &bytes, false), Dropped::Image(..)),
+            other => panic!("no picture: {other:?}"),
+        };
+
+        assert_eq!(copy("first line\nsecond line é", |_| Ok(())), Copied::Yes);
+        assert_eq!(take(), Taken::Text("first line\nsecond line é".into()));
+        put(&format!("«data PNGf{PNG}»"));
+        assert!(is_whole(take()));
+        put(&both("https://example.com/a.png"));
+        assert!(is_whole(take()));
+        put(&both("two words"));
+        assert_eq!(take(), Taken::Text("two words".into()));
     }
 
     fn first(set: &[&str], system: &str) -> Way {

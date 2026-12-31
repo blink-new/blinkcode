@@ -54,6 +54,7 @@ impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
         let Request { args: cli, attended, has_screen, folder } = request;
+        let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
         let cwd = folder.map_or_else(std::env::current_dir, Ok);
         let cwd = cwd.map_err(|error| usage(format!("This folder can't be read: {error}")))?;
@@ -70,7 +71,8 @@ impl<'a> Ground<'a> {
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
         let found = Arc::new(found);
-        let live = Live::new(config.clone());
+        // A program gets each note in its own words: `/doctor` is a page of the screen.
+        let live = Live::new(config.clone(), has_screen && !is_for_program);
         Ok(Self {
             cli,
             attended,
@@ -105,6 +107,8 @@ async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Pr
     let provider = connect(cli, config, &named, notes).await?;
     config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
     let client = &provider.client;
+    // While the rest of the session gets ready and the person still types.
+    client.open_early();
     let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
     if has_limit && client.model(&provider.model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.

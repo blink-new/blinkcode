@@ -18,13 +18,16 @@ use crate::{
     ask::Ask,
     choices,
     code::{self, Language, Open},
+    composer::Composer,
     diff::{Change, Diff, Hunk},
+    format,
     input::{Code, Key},
+    look::frame,
+    own_folder::without_cd,
     plan::Plan,
     quiet::Quiet,
-    style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
+    style::{Paper, SOFT, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::VERBS,
 };
 
 /// The end of a long command is always shown: that's where a second command hides.
@@ -52,6 +55,8 @@ pub struct Permission {
     pub may_free_edits: bool,
     /// The whole change with its place in the file, when somebody could work it out.
     pub preview: Option<Diff>,
+    /// The file isn't there yet.
+    pub is_new: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +67,8 @@ pub enum Choice {
     /// Shows what would be allowed from now on, and asks once more.
     Always,
     No,
+    /// No, and in their own words what to do instead.
+    Instead,
 }
 
 /// What the person decided.
@@ -102,7 +109,7 @@ pub struct Questions {
     /// The question in the last frame that was drawn.
     in_frame: Option<String>,
     /// Changes of questions that haven't come yet.
-    previews: Vec<(String, Diff)>,
+    previews: Vec<(String, Diff, bool)>,
     /// The page of a form with all its answers is in the last frame that was drawn. Each time it comes
     /// it has another number, because the answers on it may be others.
     last_page_in_frame: Option<u64>,
@@ -111,6 +118,13 @@ pub struct Questions {
     quiet: Quiet,
     /// Another one for everything that has to be read anew.
     number: u64,
+    /// A no in the person's own words, and whether they are writing it.
+    words: Composer,
+    is_writing: bool,
+    /// The folder that the head of the window names.
+    folder: Option<String>,
+    /// The folder of the project.
+    pub root: String,
 }
 
 /// What can be read in a frame. The same as before only when nothing about it has changed.
@@ -177,15 +191,15 @@ impl Questions {
     }
 
     /// The change that a waiting question is about. It may come before the question.
-    pub fn preview(&mut self, request_id: String, diff: Diff) {
+    pub fn preview(&mut self, request_id: String, diff: Diff, is_new: bool) {
         let is_first = self.permission().is_some_and(|first| first.request_id == request_id);
         let waiting = self.waiting.iter_mut().find_map(|question| match question {
             Pending::Permission(permission) if permission.request_id == request_id => Some(permission),
             _ => None,
         });
         match waiting {
-            Some(permission) => permission.preview = Some(diff),
-            None => self.previews.push((request_id, diff)),
+            Some(permission) => (permission.preview, permission.is_new) = (Some(diff), is_new),
+            None => self.previews.push((request_id, diff, is_new)),
         }
         if is_first {
             // It looks different now, so it has to be read again, and a frame that is still on its
@@ -195,8 +209,9 @@ impl Questions {
     }
 
     pub fn ask(&mut self, mut question: Permission) {
-        if let Some(at) = self.previews.iter().position(|(id, _)| *id == question.request_id) {
-            question.preview = Some(self.previews.swap_remove(at).1);
+        if let Some(at) = self.previews.iter().position(|(id, ..)| *id == question.request_id) {
+            let (_, diff, is_new) = self.previews.swap_remove(at);
+            (question.preview, question.is_new) = (Some(diff), is_new);
         }
         self.add(Pending::Permission(question));
     }
@@ -206,6 +221,10 @@ impl Questions {
         if self.waiting.len() == 1 {
             self.reset();
         }
+    }
+
+    pub fn set_folder(&mut self, folder: Option<String>) {
+        self.folder = folder;
     }
 
     /// Look at the next question first. This one waits behind the others. False when it is alone.
@@ -218,20 +237,42 @@ impl Questions {
         can
     }
 
-    /// Answered somewhere else, or no longer needed.
-    pub fn withdraw(&mut self, request_id: &str) {
+    /// Answered somewhere else, or no longer needed. Gives the words that somebody was writing to it.
+    pub fn withdraw(&mut self, request_id: &str) -> Option<String> {
         let was_current = self.waiting.front().is_some_and(|current| current.request_id() == request_id);
         self.waiting.retain(|question| question.request_id() != request_id);
-        if was_current {
-            self.reset();
+        if !was_current {
+            return None;
         }
+        let words = self.words.full_text();
+        self.reset();
+        Some(words).filter(|words| !words.trim().is_empty())
+    }
+
+    /// The line for a no in one's own words, while it is open.
+    pub fn words(&mut self) -> Option<&mut Composer> {
+        self.is_writing.then_some(&mut self.words)
+    }
+
+    /// Back among the choices, where the words stay for later.
+    pub fn leave_words(&mut self) {
+        self.is_writing = false;
+        self.select(-1);
+    }
+
+    /// Those words are the answer. An empty line says nothing about what to do.
+    pub fn send_words(&mut self) -> Option<Answered> {
+        let feedback = Some(self.words.full_text()).filter(|text| !text.trim().is_empty())?;
+        self.answer(Decision::Deny { feedback: Some(feedback) })
     }
 
     /// Begin with the question that is first now. A risky one begins on No.
     fn reset(&mut self) {
         let is_risky = self.permission().is_some_and(Permission::is_risky);
-        let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
+        let no = self.choices().iter().position(|choice| *choice == Choice::No).unwrap_or(0);
+        let selected = if is_risky { no } else { 0 };
         (self.selected, self.confirming, self.scroll) = (selected, false, 0);
+        (self.words, self.is_writing) = (Composer::default(), false);
         self.arrive();
     }
 
@@ -338,7 +379,7 @@ impl Questions {
         if question.lasting_rule().is_some() {
             out.push(Choice::Always);
         }
-        out.push(Choice::No);
+        out.extend([Choice::No, Choice::Instead]);
         out
     }
 
@@ -375,6 +416,10 @@ impl Questions {
                     return None;
                 }
                 Choice::No => Decision::Deny { feedback: None },
+                Choice::Instead => {
+                    self.is_writing = true;
+                    return None;
+                }
             }
         };
         self.answer(decision)
@@ -382,6 +427,9 @@ impl Questions {
 
     /// Esc: one step back, and from the question itself a no.
     pub fn step_back(&mut self) -> Option<Answered> {
+        if std::mem::take(&mut self.is_writing) {
+            return None;
+        }
         if self.confirming {
             self.leave_confirming();
             return None;
@@ -419,21 +467,48 @@ impl Questions {
         if let Some(plan) = self.planned() {
             return plan.rows(width, height, armed);
         }
+        let words = self.is_writing.then(|| {
+            let drawn = self.words.rows(width);
+            (self.words.place(&drawn), drawn)
+        });
         let Some(question) = self.permission() else { return Panel::default() };
-        let mut head = vec![question.title(width, self.len() - 1)];
+        let mut head = vec![question.title(&self.root, width, self.len() - 1)];
         question.places(width, &mut head);
         let mut facts = Vec::new();
-        question.facts(width, &mut facts);
-        let choices = self.choice_rows(question, width, armed);
+        question.facts(self.folder.as_deref(), width, &mut facts);
+        let mut choices: Vec<_> =
+            self.choice_rows(question, width, armed).into_iter().map(|row| vec![row]).collect();
+        let mut cursor = None;
+        if let (Some(((col, row), drawn)), Some(last)) = (words, choices.last_mut()) {
+            // What to do instead is written where the choice stands.
+            if self.words.is_empty() {
+                last[0] = Line::new(&text::shorten(" What should it do instead?", width), SOFT);
+            } else {
+                *last = drawn.into_iter().map(|row| row.line).collect();
+            }
+            choices::number(last, self.selected, true);
+            cursor = Some((col, row));
+        }
         let mut subject = Vec::new();
-        question.subject(width, &mut subject);
+        question.subject(self.folder.as_deref(), width, &mut subject);
+        let esc = if self.confirming || self.is_writing { "back" } else { "no" };
+        let keys = choices::keys(if self.is_writing { "send" } else { "choose" }, esc, armed, width);
 
-        // The choices and the title always fit; then the command, then the reasons.
-        let spare = height.saturating_sub(head.len() + choices.len() + 3);
+        // The choices and the title always fit; then the command, then the reasons, then the keys.
+        let fixed = head.len() + choices.iter().map(Vec::len).sum::<usize>() + 2;
+        let has_keys = fixed + subject.len() + facts.len() + 3 <= height;
+        let spare = height.saturating_sub(fixed + 1 + 2 * usize::from(has_keys));
         // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
         let left = spare.saturating_sub(subject.len() + 1);
         let facts_room = if subject.len() < spare { left } else { 2.min(spare.saturating_sub(TAIL + 3)) };
-        facts.truncate(facts_room);
+        if facts.len() > facts_room {
+            facts.truncate(facts_room);
+            if let Some(last) = facts.last_mut() {
+                let shown = text::shorten(&last.text, width.saturating_sub(2));
+                *last = last.slice(0, shown.trim_end_matches('…').len());
+                last.push(" …", WARN);
+            }
+        }
         let gap = usize::from(!facts.is_empty());
         let subject = fold(subject, spare.saturating_sub(facts.len() + gap).max(1), self.scroll, width);
 
@@ -444,15 +519,23 @@ impl Questions {
         if gap > 0 {
             head.push(Line::default());
         }
-        let first_choice = head.len();
-        let mut areas: Vec<_> =
-            (0..choices.len()).map(|at| Area::new(first_choice + at, 0..width, Hit::Choice(at))).collect();
+        let mut areas = Vec::new();
         if self.len() > 1 {
             areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
         }
-        head.extend(choices);
-        let mark = armed.then_some(first_choice + self.selected);
-        Panel { rows: head, mark, cursor: None, areas }
+        let mut mark = 0;
+        for (at, choice) in choices.into_iter().enumerate() {
+            if at == self.selected {
+                mark = head.len();
+            }
+            areas.extend((0..choice.len()).map(|row| Area::new(head.len() + row, 0..width, Hit::Choice(at))));
+            head.extend(choice);
+        }
+        if has_keys {
+            head.extend([Line::default(), keys]);
+        }
+        let cursor = cursor.map(|(col, row)| (col, mark + row));
+        Panel { rows: head, mark: armed.then_some(mark), cursor, areas }
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
@@ -465,15 +548,21 @@ impl Questions {
         } else {
             let label = |choice: &Choice| match choice {
                 Choice::Yes => {
-                    choices::Choice::new("Yes, this once", if question.is_risky() { "y" } else { "" })
+                    let yes = match question.access {
+                        Access::Execute { .. } => "Yes, run it once",
+                        _ => "Yes, this once",
+                    };
+                    choices::Choice::new(yes, if question.is_risky() { "y" } else { "" })
                 }
                 Choice::FreeEdits => {
                     choices::Choice::new("Yes, and don't ask again for edits in this session", "")
                 }
                 Choice::Always => {
-                    choices::Choice::new(format!("Yes, and don't ask again for {}", in_words(&rule)), "")
+                    let what = in_words(&rule, &self.root);
+                    choices::Choice::new(format!("Yes, and don't ask again for {what} in this project"), "")
                 }
                 Choice::No => choices::Choice::new("No", "esc"),
+                Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
             };
             self.choices().iter().map(label).collect()
         };
@@ -522,7 +611,7 @@ fn covers(rule: &str, access: &Access) -> bool {
 }
 
 /// A rule as a person would say it. What isn't known is shown as it is.
-fn in_words(rule: &str) -> String {
+fn in_words(rule: &str, root: &str) -> String {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
     if let Some(prefix) = inside("Bash").and_then(|rule| rule.strip_suffix(":*")) {
         return format!("commands that start with {prefix}");
@@ -531,8 +620,16 @@ fn in_words(rule: &str) -> String {
         return format!("pages on {domain}");
     }
     // `//x` starts at the root of the disk, `/x` in the project.
-    let place =
-        |path: &str| path.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(path).to_owned();
+    let place = |path: &str| {
+        let Some(absolute) = path.strip_prefix('/').filter(|rest| rest.starts_with('/')) else {
+            return path.to_owned();
+        };
+        Path::new(absolute)
+            .strip_prefix(root)
+            .ok()
+            .filter(|relative| !root.is_empty() && relative.file_name().is_some())
+            .map_or_else(|| absolute.to_owned(), |relative| relative.display().to_string())
+    };
     if let Some(path) = inside("Edit") {
         return format!("changes to {}", place(path));
     }
@@ -563,7 +660,10 @@ pub fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Li
     let most = rows.len() - tail - window;
     let scroll = scroll.min(most);
     let hidden = rows.len() - tail - window;
-    let mut line = Line::new(&text::shorten(&format!("⋯ {hidden} rows hidden"), width), WARN);
+    let mut line = Line::new(
+        &text::shorten(&format!("⋯ {} hidden", format::plural(hidden, "row", "rows")), width),
+        WARN,
+    );
     let hint = "PgDn to read them";
     let spare = width.saturating_sub(line.width() + hint.len());
     if spare > 2 {
@@ -610,11 +710,15 @@ impl Permission {
         }
     }
 
-    pub fn title(&self, width: usize, more: usize) -> Line {
+    /// `root` is the folder of the project, without which a file in it is named.
+    pub fn title(&self, root: &str, width: usize, more: usize) -> Line {
+        let named = |paths| name_files(self.named(paths).0, root, width);
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
-            Access::Read { paths } => format!("Read {}?", name_files(self.named(paths).0)),
-            Access::Write { paths } => format!("Change {}?", name_files(self.named(paths).0)),
+            Access::Read { paths } => format!("Read {}?", named(paths)),
+            Access::Write { paths } => {
+                format!("{} {}?", if self.is_new { "Create" } else { "Change" }, named(paths))
+            }
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
@@ -626,29 +730,44 @@ impl Permission {
             what = format!("{}: {what}", text::exact(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
-        if more > 0 {
-            let waiting = format!("{more} more waiting   tab");
-            let spare = width.saturating_sub(line.width() + waiting.len());
-            line.push(&" ".repeat(spare.max(1)), TEXT);
+        let waiting = match more {
+            0 => vec!["Waiting for you".to_owned()],
+            _ => {
+                vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")]
+            }
+        };
+        let room = width.saturating_sub(line.width() + 1);
+        if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
+            line.push(&" ".repeat(width - line.width() - waiting.len()), TEXT);
             line.push(&waiting, SOFT);
         }
         line
     }
 
-    /// Exactly what will run or change.
-    pub fn subject(&self, width: usize, out: &mut Vec<Line>) {
+    /// Behind what will run. One that can do harm looks different before a word is read.
+    fn paper(&self) -> Paper {
+        if self.is_risky() { Paper::Careful } else { Paper::Panel }
+    }
+
+    /// Exactly what will run or change. `known` is the folder that the window names already.
+    pub fn subject(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
         let quoted = |text: &str, language: Option<&'static Language>, out: &mut Vec<Line>| {
-            let fill = TEXT.on(Paper::Panel);
+            let paper = self.paper();
+            let fill = TEXT.on(paper);
             let mut open = Open::default();
-            let margin = Line::new("  ", fill);
+            let margin = Line::default();
             for source in text::exact(text).split('\n') {
                 let mut line = Line::default().with_fill(fill);
-                code::color(language, &mut open, source, Paper::Panel, &mut line);
-                wrap(&line, width.saturating_sub(2), &margin, &margin, out);
+                code::color(language, &mut open, source, paper, &mut line);
+                wrap(&line, width, &margin, &margin, out);
             }
         };
         match &self.access {
-            Access::Execute { command, .. } => quoted(command, Language::named("sh"), out),
+            Access::Execute { command, cwd, .. } => {
+                // Elsewhere the way back is part of what happens.
+                let known = known.filter(|known| cwd.as_os_str() == *known);
+                quoted(without_cd(command, known.unwrap_or_default()), Language::named("sh"), out);
+            }
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
                 let paths: Vec<_> =
@@ -700,20 +819,23 @@ impl Permission {
     }
 
     /// Why it is asked, and where it would happen.
-    pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
+    /// `known` is the folder that the window names already.
+    pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
         let mut fact = |name: &str, value: &str| {
-            let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
-            let indent = Line::new(&" ".repeat(VERBS), SOFT);
-            wrap(&Line::new(&text::exact(value).replace('\n', " "), TEXT), width, &label, &indent, out);
+            let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
+            frame::fact(name, TEXT.bold(), &value, width, out);
         };
         if !self.reason.trim().is_empty() {
-            fact("Why", self.reason.trim());
+            fact(if self.is_risky() { "Risk" } else { "Why" }, self.reason.trim());
         }
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
             if let Some(reason) = unconfined_reason {
-                fact("It says", reason.trim());
+                fact("Agent", reason.trim());
             }
-            fact("Folder", &cwd.display().to_string());
+            let folder = cwd.display().to_string();
+            if known != Some(folder.as_str()) {
+                fact("Folder", &folder);
+            }
         }
     }
 }
@@ -737,17 +859,27 @@ fn is_the_same_on_a_mac(name: &Path, place: &Path) -> bool {
     place.strip_prefix("/private").is_ok_and(|rest| name.strip_prefix("/").is_ok_and(|name| name == rest))
 }
 
-fn name_files(paths: &[PathBuf]) -> String {
+/// Cells of a title that aren't the name of the file, and how much of a name stays in a narrow window.
+const LEAST_BESIDE: usize = 28;
+const LEAST_NAME: usize = 16;
+
+/// With its folder, because many files have the same name. The path of one outside the project is there in full or
+/// not at all: all of it stands under the title.
+fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
     match paths {
         [only] => {
-            let name = only.file_name().unwrap_or(only.as_os_str()).to_string_lossy();
-            text::exact(&name).into_owned()
+            let inside =
+                only.strip_prefix(root).ok().filter(|rest| !root.is_empty() && rest.file_name().is_some());
+            let name = text::exact(&inside.unwrap_or(only).to_string_lossy()).into_owned();
+            let room = width.saturating_sub(LEAST_BESIDE).max(LEAST_NAME);
+            let is_shown = inside.is_some() || text::width(&name) <= room;
+            let last = only.file_name().filter(|_| !is_shown).map(|name| name.to_string_lossy());
+            let name = last.map_or(name, |last| text::exact(&last).into_owned());
+            text::shorten_middle(&name, room).into_owned()
         }
         many => format!("{} files", many.len()),
     }
 }
-
-pub const MARK: (&str, Style) = ("›", ACCENT);
 
 #[cfg(test)]
 mod tests {
@@ -767,6 +899,22 @@ mod tests {
             destructive: false,
             may_free_edits: false,
             preview: None,
+            is_new: false,
+        }
+    }
+
+    #[test]
+    fn a_question_leaves_out_the_way_into_the_folder_that_stands_above_it() {
+        let question = run("r", "cd /work && make");
+        let shown = |known| {
+            let mut out = Vec::new();
+            question.subject(known, 80, &mut out);
+            out.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>().join("\n")
+        };
+        assert_eq!(shown(Some("/work")), "make");
+        // The shell stands somewhere else, or nobody has said where: then it is part of what happens.
+        for known in [Some("/work/shop"), None] {
+            assert_eq!(shown(known), "cd /work && make");
         }
     }
 
@@ -777,10 +925,10 @@ mod tests {
         let title = |name: &str, access: &Access| {
             let mut question = run("r", "");
             (question.call.name, question.access) = (name.into(), access.clone());
-            question.title(80, 0).text
+            question.title("/work", 80, 0).text
         };
-        assert_eq!(title("Read", &Access::Read { paths: paths.clone() }), "Read a.rs?");
-        assert_eq!(title("Write", &Access::Write { paths: paths.clone() }), "Change a.rs?");
+        assert!(title("Read", &Access::Read { paths: paths.clone() }).starts_with("Read /tmp/a.rs? "));
+        assert!(title("Write", &Access::Write { paths: paths.clone() }).starts_with("Change /tmp/a.rs? "));
     }
 
     /// The person reads where a yes really leads, for reading and for changing, and nothing that helps nobody.
@@ -907,7 +1055,7 @@ mod tests {
                 let shown = text(&panel);
                 assert!(panel.rows.len() <= height, "{}\n{shown}", panel.rows.len());
                 assert!(shown.contains("rm -rf ~") && shown.contains("hidden"), "{shown}");
-                assert!(shown.contains("1  Yes") && shown.contains("2  No"), "{shown}");
+                assert!(shown.contains("\nYes, run") && shown.contains("\nNo"), "{shown}");
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{shown}");
             }
         }
@@ -923,8 +1071,8 @@ mod tests {
         let mut questions = Questions::default();
         questions.ask(question);
         let shown = text(&questions.rows(60, 30));
-        assert!(shown.contains("Change a.rs?"), "{shown}");
-        assert!(shown.contains("    − let a = 1;\n    + let a = 2;\n"), "{shown}");
+        assert!(shown.contains("Change /work/src/a.rs?"), "{shown}");
+        assert!(shown.contains("    −  let a = 1;\n    +  let a = 2;\n"), "{shown}");
     }
 
     /// One yes for all edits of the session, and only where the mode is what asks.
@@ -938,7 +1086,7 @@ mod tests {
         };
         let mut questions = Questions::default();
         questions.ask(edit.clone());
-        assert_eq!(questions.choices(), [Choice::Yes, Choice::FreeEdits, Choice::No]);
+        assert_eq!(questions.choices(), [Choice::Yes, Choice::FreeEdits, Choice::No, Choice::Instead]);
         questions.select(1);
         let answer = Answered { request_id: "1".into(), decision: Decision::Allow, frees_edits: true };
         assert_eq!(questions.choose(), Some(answer));
@@ -947,7 +1095,7 @@ mod tests {
         {
             let mut questions = Questions::default();
             questions.ask(other);
-            assert_eq!(questions.choices(), [Choice::Yes, Choice::No]);
+            assert_eq!(questions.choices(), [Choice::Yes, Choice::No, Choice::Instead]);
         }
     }
 
@@ -956,7 +1104,7 @@ mod tests {
     fn a_change_that_comes_later_has_to_be_read_again() {
         let mut questions = Questions::default();
         let diff = Diff::parse("a.rs", "@@ -7,3 +7,3 @@\n before\n-old\n+new\n after\n");
-        questions.preview("2".into(), diff.clone());
+        questions.preview("2".into(), diff.clone(), false);
         for id in ["1", "2"] {
             let access = Access::Write { paths: vec!["/work/a.rs".into()] };
             questions.ask(Permission { access, ..run(id, "") });
@@ -965,13 +1113,13 @@ mod tests {
         assert!(questions.is_armed());
         // A frame with the old text is still on its way to the terminal.
         questions.draw();
-        questions.preview("1".into(), diff);
+        questions.preview("1".into(), diff, false);
         questions.drawn(1_000);
         questions.settle(9_000);
         assert!(!questions.is_armed());
         for _ in 0..2 {
             let shown = text(&questions.rows(60, 30));
-            assert!(shown.contains("8 + new") && shown.contains("7   before"), "{shown}");
+            assert!(shown.contains("8  +  new") && shown.contains("7     before"), "{shown}");
             questions.answer(Decision::Allow);
         }
     }
@@ -1010,7 +1158,7 @@ mod tests {
             assert!(questions.takes_y());
             let shown = text(&questions.rows(60, 30));
             assert!(!shown.contains("don't ask again"), "{shown}");
-            assert!(shown.lines().any(|line| line.contains("1  Yes") && line.ends_with(" y")), "{shown}");
+            assert!(shown.lines().any(|line| line.contains("Yes, run it once")), "{shown}");
             let denied = Decision::Deny { feedback: None };
             assert_eq!(questions.choose(), answered(&risky.request_id, denied));
         }
@@ -1020,6 +1168,14 @@ mod tests {
         questions.ask(Permission { destructive: true, ..run("2", "make clean") });
         questions.choose();
         assert_eq!(questions.choose(), answered("2", Decision::Deny { feedback: None }));
+    }
+
+    #[test]
+    fn rule_labels_preserve_subfolders_and_outside_paths() {
+        assert_eq!(in_words("Edit(//work/shop/list.txt)", "/work/shop"), "changes to list.txt");
+        assert_eq!(in_words("Edit(//work/shop/docs/list.txt)", "/work/shop"), "changes to docs/list.txt");
+        assert_eq!(in_words("Edit(//work/shops/list.txt)", "/work/shop"), "changes to /work/shops/list.txt");
+        assert_eq!(in_words("Edit(//work/shop/list.txt)", ""), "changes to /work/shop/list.txt");
     }
 
     #[test]

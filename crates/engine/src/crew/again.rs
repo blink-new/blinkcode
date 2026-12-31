@@ -1,4 +1,4 @@
-//! Agents of an earlier program: what became of them, and going on with one.
+//! Agents and commands of an earlier program: what became of them, and going on with an agent.
 
 use std::sync::Arc;
 
@@ -7,9 +7,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::Order;
 use crate::{
-    EarlierAgent,
+    EarlierAgent, EarlierCommand,
+    agent::from_program,
     host::{AgentHost, Input},
 };
+
+/// It remembers its commands, and nothing of them is left.
+const ANEW: &str = "The program was started anew since you worked last. A command that you had running in the background \
+                    ended with it.";
 
 impl AgentHost {
     /// Makes an agent of an earlier program again: the same kind with the same rights, on its
@@ -45,7 +50,7 @@ impl AgentHost {
             messages.ok_or_else(|| format!("What agent {id} did can't be read any more. {new}"))?;
         let order = Order {
             kind: kind.clone(),
-            prompt: words.to_owned(),
+            prompt: format!("{words}\n\n{}", from_program(ANEW)),
             title: format!("{id}, continued"),
             model: Some(model.clone()),
             place: None,
@@ -64,7 +69,13 @@ impl AgentHost {
         let cut_off: Vec<&EarlierAgent> = crew.iter().filter(|agent| !agent.is_done).collect();
         for agent in &cut_off {
             let summary = "It was cut off when the program ended.".to_owned();
-            self.emit(EventBody::AgentFinished { id: agent.id.clone(), ok: false, summary, cut_off: false });
+            self.emit(EventBody::AgentFinished {
+                id: agent.id.clone(),
+                ok: false,
+                summary,
+                cut_off: false,
+                stopped: true,
+            });
         }
         if !cut_off.is_empty() {
             let names = |are_apart: bool| {
@@ -92,4 +103,35 @@ impl AgentHost {
             self.deliver(Input::Aside(text));
         }
     }
+}
+
+/// Commands that ran in the background when the last program ended, for the person. What was left running
+/// on purpose was said then.
+pub(crate) fn ended_with_the_program(commands: &[EarlierCommand]) -> Option<String> {
+    let names = named(commands, false)?;
+    Some(format!("These background commands ended with the program: {names}."))
+}
+
+/// The same for the model. The conversation still tells it that it hears of their end.
+pub(crate) fn nobody_watches(commands: &[EarlierCommand]) -> Option<String> {
+    let ended = named(commands, false).map(|names| {
+        format!(
+            "The program ended while commands ran in the background, and they ended with it: {names}. Nothing of them \
+             runs any more, so don't wait for them. Start again what is still needed."
+        )
+    });
+    let goes_on = named(commands, true).map(|names| {
+        format!(
+            "These background commands may still run, but nobody watches them any more: {names}. You are not told when \
+             they end, and BashOutput and KillShell don't know them."
+        )
+    });
+    let all: Vec<String> = ended.into_iter().chain(goes_on).collect();
+    (!all.is_empty()).then(|| all.join("\n"))
+}
+
+fn named(commands: &[EarlierCommand], goes_on: bool) -> Option<String> {
+    let some = commands.iter().filter(|command| command.goes_on == goes_on);
+    let names: Vec<_> = some.map(|command| format!("{} (`{}`)", command.id, command.title)).collect();
+    (!names.is_empty()).then(|| names.join(", "))
 }

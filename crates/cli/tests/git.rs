@@ -114,12 +114,15 @@ async fn a_repository_that_leads_to_the_home_folder_shows_nothing_of_it() {
     assert_eq!(stage.asked().len(), 1, "no reviewer was asked");
 }
 
+/// The beginning of what is said instead. The rest breaks where the window ends.
+const UNTRUSTED: &str = "own settings run programs on every file";
+
 /// What `/diff` shows, with or without trust.
 fn diff(stage: &Stage, args: &[&str], shows: &str) -> String {
     let terminal = open(stage, args, &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_for("▸▸ ").unwrap();
     terminal.type_text("/diff commit").unwrap();
-    terminal.wait_for("› /diff commit").unwrap();
+    terminal.wait_for_marked("/diff commit").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for(shows).unwrap()
 }
@@ -128,9 +131,9 @@ fn diff(stage: &Stage, args: &[&str], shows: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn diff_runs_a_filter_only_in_a_folder_that_is_trusted() {
     let stage = stage(true).await;
-    diff(&stage, &[], "start blinkcode with --trust");
+    diff(&stage, &[], UNTRUSTED);
     assert!(!ran(&stage).exists(), "nobody has said yes yet");
-    let screen = diff(&stage, &["--trust"], "+ two");
+    let screen = diff(&stage, &["--trust"], "+  two");
     assert!(screen.contains("a.txt") && ran(&stage).exists(), "{screen}");
 }
 
@@ -141,7 +144,7 @@ async fn diff_shows_another_folder_only_when_this_one_is_trusted() {
     let other = tempfile::tempdir().unwrap();
     fs::write(other.path().join("a.txt"), "private words\n").unwrap();
     git(stage.project.path(), &["config", "core.worktree", other.path().to_str().unwrap()]);
-    let screen = diff(&stage, &[], "start blinkcode with --trust");
+    let screen = diff(&stage, &[], UNTRUSTED);
     assert!(!screen.contains("private words"), "{screen}");
-    diff(&stage, &["--trust"], "+ private words");
+    diff(&stage, &["--trust"], "+  private words");
 }

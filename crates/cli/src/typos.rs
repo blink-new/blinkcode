@@ -2,6 +2,30 @@
 
 use std::ffi::OsString;
 
+/// What other agents call a thing that is an option here, or has another name.
+const ELSEWHERE: [(&str, &str); 10] = [
+    ("continue", "--continue"),
+    ("exec", "-p"),
+    ("print", "-p"),
+    ("resume", "--resume"),
+    ("run", "-p"),
+    ("sessions", "--resume"),
+    ("signin", "login"),
+    ("signout", "logout"),
+    ("status", "auth status"),
+    ("whoami", "auth status"),
+];
+
+/// Nothing but one word was typed. It can be a command that somebody expects, so the screen doesn't send
+/// it by itself.
+pub fn is_one_word(arguments: &[OsString]) -> bool {
+    let [only] = arguments else { return false };
+    only.to_str().is_some_and(|word| {
+        word.starts_with(|first: char| first.is_ascii_alphabetic())
+            && word.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    })
+}
+
 /// The command that was meant, when the first word is almost the name of one.
 pub fn meant<'a>(
     arguments: &[OsString],
@@ -14,6 +38,9 @@ pub fn meant<'a>(
         return None;
     }
     let typed = first.to_lowercase();
+    if let Some((_, ours)) = ELSEWHERE.iter().find(|(name, _)| *name == typed) {
+        return Some((first.to_owned(), (*ours).to_owned()));
+    }
     // Two mistakes in a long word, one in a short one.
     let most = if typed.len() > 5 { 2 } else { 1 };
     let nearest = commands.map(|name| (distance(&typed, name), name)).min()?;
@@ -50,14 +77,27 @@ mod tests {
             let arguments: Vec<OsString> = line.split(' ').map(OsString::from).collect();
             meant(&arguments, commands.into_iter()).map(|(_, meant)| meant)
         };
-        for (typed, wanted) in
-            [("udpate", "update"), ("updat", "update"), ("lgoin", "login"), ("Unistall --yes", "uninstall")]
-        {
+        for (typed, wanted) in [
+            ("udpate", "update"),
+            ("lgoin", "login"),
+            ("Unistall --yes", "uninstall"),
+            ("resume", "--resume"),
+        ] {
             assert_eq!(meant(typed).as_deref(), Some(wanted), "{typed}");
         }
         for fine in ["update", "hello", "fix", "-- udpate", "-p udpate", "udpate -p", "--model udpate", "ab"]
         {
             assert_eq!(meant(fine), None, "{fine}");
         }
+    }
+
+    #[test]
+    fn one_word_alone_can_be_a_command() {
+        let alone = |line: &str| is_one_word(&line.split(' ').map(OsString::from).collect::<Vec<_>>());
+        assert!(alone("hello") && alone("list-models") && alone("Setup"));
+        for line in ["fix it", "-- hello", "-c hello", "--help", "", "修复", "what?", "3"] {
+            assert!(!alone(line), "{line}");
+        }
+        assert!(!is_one_word(&["fix the tests".into()]));
     }
 }

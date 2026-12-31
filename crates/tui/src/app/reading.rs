@@ -1,7 +1,7 @@
 //! Reading: the keyboard moves through the conversation instead of the prompt.
 
-use super::{draw::Place, *};
-use crate::{composer::Composer, search, transcript::Direction};
+use super::*;
+use crate::{composer::Composer, find::Find, look::frame, search, transcript::Direction};
 
 /// Time a search may take from one frame.
 const SLICE_MS: u128 = 4;
@@ -15,11 +15,31 @@ pub struct Reading {
     pub is_typing: bool,
     /// What is searched for, folded.
     pub wanted: String,
-    /// Items that hold it, newest first, and which of them is marked.
-    hits: Vec<usize>,
+    /// Items that hold it, newest first, with how often. And which of all places is shown.
+    hits: Vec<(usize, usize)>,
     hit: usize,
+    /// The item and its row where that place is.
+    pub place: Option<(usize, usize)>,
     /// Items below this one are still to be searched.
     left: usize,
+}
+
+impl Reading {
+    /// All places that were found so far.
+    fn count(&self) -> usize {
+        self.hits.iter().map(|(_, count)| count).sum()
+    }
+
+    /// The item with the place that is shown, and which of its places it is. They are counted from the end of
+    /// the conversation, so the last one of an item comes first.
+    fn shown(&self) -> Option<(usize, usize)> {
+        let mut before = 0;
+        self.hits.iter().find_map(|(item, count)| {
+            let at = self.hit - before;
+            before += count;
+            (at < *count).then(|| (*item, count - 1 - at))
+        })
+    }
 }
 
 impl App {
@@ -30,9 +50,20 @@ impl App {
         self.reading = Some(Reading { item, ..Reading::default() });
     }
 
-    pub(super) fn read_from(&mut self, item: usize) {
-        self.reading = Some(Reading { item, ..Reading::default() });
-        self.transcript.show_top(item);
+    /// Back to the prompt, with everything as it was.
+    pub(super) fn stop_reading(&mut self) {
+        self.reading = None;
+        self.transcript.close_peeked();
+    }
+
+    /// `/search`: the line to search the conversation with is open, or the words are looked for already.
+    pub(super) fn search_conversation(&mut self, words: &str) {
+        self.start_reading();
+        if let Some(reading) = &mut self.reading {
+            reading.is_typing = words.is_empty();
+            reading.query.type_text(words);
+            self.look_for_query();
+        }
     }
 
     pub(super) fn is_searching(&self) -> bool {
@@ -47,11 +78,11 @@ impl App {
         let item = reading.item;
         match key.code {
             Code::Escape | Code::Char('q' | 'i') => {
-                self.reading = None;
+                self.stop_reading();
                 self.transcript.go_to_end();
             }
             Code::Char('o') if key.ctrl => {
-                self.reading = None;
+                self.stop_reading();
                 self.transcript.go_to_end();
             }
             Code::Up | Code::Char('k') => self.mark(self.transcript.step(Some(item), Direction::Up)),
@@ -60,6 +91,11 @@ impl App {
             Code::Char('}' | ']') => self.mark(self.transcript.prompt(item, Direction::Down)),
             Code::Home | Code::Char('g') => self.mark(self.transcript.step(None, Direction::Down)),
             Code::End | Code::Char('G') => self.mark(self.transcript.step(None, Direction::Up)),
+            // A call has a page of its own, so that nothing stays open in the conversation.
+            Code::Enter if self.transcript.call(item).is_some() => {
+                let words = if reading.wanted.is_empty() { String::new() } else { reading.query.full_text() };
+                self.open_call(item, Find::with(&words));
+            }
             Code::Enter | Code::Char(' ') => {
                 if !self.transcript.toggle(item) {
                     self.say("There is nothing more to show here");
@@ -97,7 +133,7 @@ impl App {
         }
     }
 
-    fn copy_item(&mut self, item: usize) {
+    pub(super) fn copy_item(&mut self, item: usize) {
         if let Some((what, text)) = self.transcript.source(item) {
             self.effects.push(Effect::Copy { text, what: what.to_owned() });
         }
@@ -109,20 +145,26 @@ impl App {
             Code::Escape => {
                 reading.is_typing = false;
                 (reading.wanted, reading.left) = (String::new(), 0);
-                reading.hits.clear();
+                (reading.hits, reading.place) = (Vec::new(), None);
+                self.transcript.close_peeked();
             }
             Code::Enter => reading.is_typing = false,
             Code::Up => self.next_hit(1),
             Code::Down => self.next_hit(-1),
             _ => {
                 reading.query.key(key);
-                let wanted = search::query(&reading.query.full_text());
-                if wanted != reading.wanted {
-                    (reading.wanted, reading.left) = (wanted, self.transcript.len());
-                    (reading.hits, reading.hit) = (Vec::new(), 0);
-                    self.go_on_searching();
-                }
+                self.look_for_query();
             }
+        }
+    }
+
+    fn look_for_query(&mut self) {
+        let Some(reading) = &mut self.reading else { return };
+        let wanted = search::query(&reading.query.full_text());
+        if wanted != reading.wanted {
+            (reading.wanted, reading.left) = (wanted, self.transcript.len());
+            (reading.hits, reading.hit, reading.place) = (Vec::new(), 0, None);
+            self.go_on_searching();
         }
     }
 
@@ -133,39 +175,43 @@ impl App {
         let had_none = reading.hits.is_empty();
         while reading.left > 0 && begun.elapsed().as_millis() < SLICE_MS {
             reading.left -= 1;
-            if self.transcript.holds(reading.left, &reading.wanted) {
-                reading.hits.push(reading.left);
+            let count = self.transcript.places(reading.left, &reading.wanted);
+            if count > 0 {
+                reading.hits.push((reading.left, count));
             }
         }
-        if had_none && let Some(first) = reading.hits.first().copied() {
-            self.show_hit(first);
+        if had_none && !reading.hits.is_empty() {
+            self.show_hit();
         }
     }
 
     fn next_hit(&mut self, by: isize) {
         let Some(reading) = &mut self.reading else { return };
-        let count = reading.hits.len() as isize;
+        let count = reading.count() as isize;
         if count == 0 {
             return self.say("Nothing found");
         }
         reading.hit = (reading.hit as isize + by).rem_euclid(count) as usize;
-        let item = reading.hits[reading.hit];
-        self.show_hit(item);
+        self.show_hit();
     }
 
-    fn show_hit(&mut self, item: usize) {
+    fn show_hit(&mut self) {
         let Some(reading) = &mut self.reading else { return };
+        let Some((item, nth)) = reading.shown() else { return };
         reading.item = item;
-        self.transcript.show_word(item, &reading.wanted);
+        let row = self.transcript.show_word(item, &reading.wanted, nth);
+        reading.place = row.map(|row| (item, row));
     }
 
     pub(super) fn draw_reading(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(reading) = &mut self.reading else { return bottom };
-        let top = bottom.saturating_sub(2);
+        let pad = usize::from(screen.rows() >= super::draw::HIGH);
+        let first = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
+        let top = first + pad;
         if !reading.is_typing && reading.wanted.is_empty() {
             let keys = "↑↓ move   enter open   { } prompts   / search   c copy   x code   o link   esc back";
-            screen.put(place.left, top, place.right, &text::shorten(keys, place.width), SOFT);
-            return top;
+            frame::put_in_field(screen, place, top, &Line::new(&text::shorten(keys, place.width), SOFT));
+            return first;
         }
         let end = screen.put(place.left, top, place.right, "/", SOFT);
         let rows = reading.query.rows(place.width.saturating_sub(24).max(1));
@@ -174,14 +220,15 @@ impl App {
         if reading.is_typing {
             screen.cursor = Some(((end + col).min(screen.cols() - 1), top));
         }
-        let found = match (reading.hits.len(), reading.left) {
+        let found = match (reading.count(), reading.left) {
             (0, 0) if reading.wanted.is_empty() => String::new(),
             (0, 0) => "not found".to_owned(),
             (0, _) => "searching …".to_owned(),
             (count, 0) => format!("{} of {count}   n next   N back", reading.hit + 1),
             (count, _) => format!("{} of {count} so far", reading.hit + 1),
         };
-        screen.put(place.right.saturating_sub(text::width(&found)), top, place.right, &found, SOFT);
-        top
+        screen.put(place.right.saturating_sub(text::width(&found) + 2), top, place.right, &found, SOFT);
+        screen.highlight(place.left, top, place.right, Paper::Field);
+        first
     }
 }
