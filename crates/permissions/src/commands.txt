@@ -15,13 +15,15 @@
 #   Words after the kind: `names` it shows names and sizes, never what is in a file;
 #   `outside` it can't work in the sandbox; `net` it needs the network.
 #
-# ARGUMENTS   text, num, read, write, rev (a Git revision or a path), none.
+# ARGUMENTS   text, num, read, write, rev (a Git revision or a path), none; from and to are like
+#             read and write, and `host:x` or `s3://x` is no file here; data is a text or `@file`,
+#             form is `name=text`, `name=@file` or `name=<file`.
 #             `*` any number, `?` one or none. `text/-e`: not there when -e is given.
 #             `read*+-c`: only with -c. `@name` is read by code in `judge.rs`, because it is a
 #             small language of its own.
 #
 # OPTIONS     -abc flags; _name is `-name`; -# is `-5`; -n= and --name= take a text;
-#             =num =read =write =cwd say what the value is; == two values, ==read the second a file;
+#             =num =read =write =cwd =data =form say what the value is; == two values, ==read the second a file;
 #             [=] a value only when joined; `!write` the arguments are now written; `!` starts another
 #             program or changes which one runs, so no rule for the command covers it.
 #             An option that isn't here is a question.
@@ -273,7 +275,7 @@ shred, srm | other | write* | -fuvxz -n=num -s= --remove[=]
 chmod, chown, chgrp, chflags | other | text write* | -RfvcHLPhNEx --recursive --verbose --changes --quiet --silent --reference=read --from= --no-dereference --preserve-root --no-preserve-root
 dd | other | @dd
 install, ditto | other | write* | -m= -o= -g=
-rsync | other | write* | -e=! --rsh=! --rsync-path=! --exclude= --include= --filter=
+rsync | other | from* to | -aAcCdDgHiIklLmnNoOprRStuUvVWxXzhqP -e=! --rsh=! --rsync-path=! -f= --filter= --exclude= --include= --exclude-from=read --include-from=read --files-from=read --password-file=read --link-dest=read --compare-dest=read --copy-dest=read --log-file=write --backup-dir=write --partial-dir=write --temp-dir=write -T=write --remove-source-files!write --bwlimit= --timeout= --port= --chmod= --chown= --info= --max-size= --min-size= --out-format= --suffix=
 patch | other | write* | -p=num -i=read -o=write
 
 ! rm, grm | -r -R --recursive | it deletes a folder and everything in it
@@ -300,7 +302,8 @@ sudo, doas | runs outside | @sudo | -AbEeHiKklnPSsVv -u= -g= -C= -h= -p= -r= -t=
 su, chroot, nsenter, unshare, runuser, setarch, script, flock, parallel, entr | other | text*
 sh, bash, zsh, dash, ksh, ash, fish | runs | @sh
 ssh, mosh | other net | text* | -46ACNTtvq -p= -i=read -l= -L= -R= -D= -o=! -F=! -J= -E=write -W= -b= -c= -m=
-scp, sftp | other net | text* | -o=! -S=! -F=! -D=! -i=read -P=num
+scp | other net | from* to | -346ABCOpqRrTv -o=! -S=! -F=! -D=! -i=read -P=num -c= -J= -l=
+sftp | other net | text* | -o=! -S=! -F=! -D=! -i=read -P=num
 docker, podman, nerdctl | sub outside | | -Dv --debug -H=! --host=! --context= -c= --config=! -l= --log-level= --version --help
 docker ps, docker images, docker logs, docker inspect, docker version, docker info, docker top, docker port, docker diff, docker history, docker stats, docker events | reads outside | text* | -aqlsft -n=num --all --quiet --latest --size --no-trunc --filter= --format= --last=num --tail= --since= --until= --timestamps --follow --type= --digests --no-stream --human --details
 podman ps, podman images, podman logs, podman inspect, podman version, podman info | reads outside | text* | -aqlsft -n=num --all --quiet --filter= --format= --tail= --since=
@@ -345,7 +348,7 @@ uv | sub | | --version -Vq --directory=cwd --project=cwd --quiet --offline
 uv pip, uv python, uv tool, uv cache | sub
 uv pip list, uv pip show, uv pip freeze, uv pip check, uv pip tree, uv python list, uv python find, uv tool list, uv cache dir, uv version | reads | none
 uv add, uv sync, uv lock, uv remove, uv pip install, uv pip sync, uv python install, uv tool install, uv tool run | network | text*
-uv run | other net | text* | --with= --python= -p= --with-requirements=read
+uv run | other net | text* | --with= --with-editable= --python= -p= --with-requirements=read --script --group= --extra= --package= --env-file=read --no-sync --frozen --locked --isolated --active --all-extras --all-groups --no-dev
 poetry | sub | | --version -V -C=cwd --directory=cwd
 poetry show, poetry env info, poetry env list, poetry check | reads | text* | -tTa --tree --top-level --all --path
 poetry env | sub
@@ -353,12 +356,12 @@ ruby, perl, php, lua, luajit, R, julia, java, javac, kotlin, kotlinc, scala, flu
 gem | sub | | -v --version
 gem list, gem env, gem which, gem contents, gem dependency | reads | text* | -dl --local --versions --details
 bundle | sub | | -v --version
-go | sub | | -C=cwd
+go | sub | | _C=cwd
 go version, go env, go list, go doc, go help, go mod graph, go mod why, go mod verify, go tool - | reads | text* | -emfcm -f= _json[=] _deps _test _find _versions _retracted _all _src _short _cmd _tags= _changed _mod=
 go mod, go work, go tool | sub
-%gobuild = _toolexec=! _exec=! _vettool=! _overlay=! _modfile=! _pkgdir=! _compiler=! -o=write _ldflags= _gcflags= _run= _tags= _count= _timeout= _bench=
-go install, go get, go mod tidy, go mod download, go mod vendor | other net | text* | %gobuild
-go build, go run, go test, go vet, go generate, go fmt, go clean, go fix | other | text* | %gobuild
+%gobuild = _toolexec=! _exec=! _vettool=! _overlay=! _modfile=! _pkgdir=! _compiler=! _o=write _outputdir=write _coverprofile=write _cpuprofile=write _memprofile=write _blockprofile=write _mutexprofile=write _trace=write _ldflags= _gcflags= _run= _tags= _count= _timeout= _bench=
+go install, go get, go mod download | other net | text* | %gobuild
+go mod tidy, go mod vendor, go build, go run, go test, go vet, go generate, go fmt, go clean, go fix | other | text* | %gobuild
 gofmt, goimports | reads | read* | -ldse -w!write
 cargo | sub | | -Vvq --version --list --verbose --quiet --offline --locked --frozen --color= --help -C=cwd --config=! -Z=!
 %cargo = -vqF -p= --package= --features= --all-features --no-default-features --manifest-path=read --locked --offline --frozen --color= --verbose --quiet --target= --config=! -Z=!
@@ -379,8 +382,15 @@ terraform fmt, tofu fmt | reads | read*+_check | _check _diff _recursive _list= 
 kubectl, helm, oc | sub net | | -n= --namespace= --context= --kubeconfig=! --cluster=
 kubectl get, kubectl describe, kubectl logs, kubectl top, kubectl explain, kubectl version, kubectl api-resources, helm list, helm status, helm search | network | text*
 gh, glab | sub net | | -R= --repo= --version --help
+gh gist, gh release, gh pr, gh issue | sub net
+gh gist create | other net | read* | -pw -d= -f= --desc= --filename= --public --web
+gh gist edit | other net | text read | -a=read --add=read -d= --desc= -f= --filename= -r= --remove=
+gh release create, gh release upload | other net | text read* | -dp -R= --draft --prerelease --clobber --generate-notes --verify-tag -F=read --notes-file=read -n= --notes= -t= --title= --target= --notes-start-tag= --discussion-category= --repo= --latest[=]
+gh pr create, gh pr edit, gh pr comment, gh pr review, gh issue create, gh issue edit, gh issue comment | other net | text* | -F=read --body-file=read -T=read --template=read
 heroku, fly, flyctl, vercel, netlify, wrangler, supabase, firebase, aws, gcloud, az, doctl, railway, render | sub net | | --profile= --region= --project= --version -v
-curl | network | text* | -fsSLkvIigGlnNOJ# -X= -H= -d= -o=write -T=read -K=! --config=! -F= -u= -A= -b= -c=write -m=num -w= --output=write --request= --header= --data= --data-raw= --data-binary= --upload-file=read --cookie-jar=write --dump-header=write -D=write --trace=write --trace-ascii=write --stderr=write --max-time=num --connect-timeout=num --retry=num --json= --url= --output-dir=write
+aws s3 | sub net
+aws s3 cp, aws s3 sync, aws s3 mv | network | from to | --recursive --quiet --dryrun --only-show-errors --no-progress --delete --exact-timestamps --size-only --follow-symlinks --no-follow-symlinks --exclude= --include= --acl= --profile= --region= --endpoint-url= --storage-class= --content-type= --cache-control= --content-encoding= --content-disposition= --metadata= --metadata-directive= --expires= --sse[=] --sse-kms-key-id= --request-payer[=] --page-size=
+curl | network | text* | -fsSLkvIigGlnNOJ# -X= -H=data -d=data -o=write -T=read -K=! --config=! -F=form -E=read -u= -A= -b= -c=write -m=num -w= --output=write --request= --header=data --data=data --data-ascii=data --data-binary=data --data-urlencode=data --data-raw= --json=data --form=form --form-string= --upload-file=read --cert=read --key=read --cacert=read --netrc-file=read --cookie-jar=write --dump-header=write -D=write --trace=write --trace-ascii=write --stderr=write --max-time=num --connect-timeout=num --retry=num --url= --output-dir=write
 wget | network | text* | -qcNrkpSv -O=write -P=write -o=write -a=write --output-document=write --directory-prefix=write --output-file=write --use-askpass=! -e=! --execute=! --config=! -i=read --post-file=read --timeout=num --tries=num
 http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute, mtr, dig, nslookup, host, whois, nmap | network | text*
 
