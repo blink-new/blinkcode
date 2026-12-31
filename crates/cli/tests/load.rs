@@ -139,7 +139,8 @@ fn the_first_frame_is_there_within_50_ms() {
                     cols: 120,
                 };
                 let terminal = Terminal::start_with(options, answers.clone()).unwrap();
-                terminal.wait_for("Ask for anything").unwrap()
+                terminal.wait_for("Ask for anything").unwrap();
+                terminal.elapsed()
             })
             .collect();
         times.sort();
@@ -263,7 +264,8 @@ mod typing {
         keys(&terminal, "while a million files are looked through", "@needleinthehay");
         terminal.wait_for("Ask for anything").unwrap();
         terminal.type_text("@needleinthehay").unwrap();
-        let took = terminal.wait_for("d42/f0850/needle_in_the_hay.rs").unwrap();
+        terminal.wait_for("d42/f0850/needle_in_the_hay.rs").unwrap();
+        let took = terminal.elapsed();
         println!("found among a million files after another {took:?}");
         terminal.press(Key::Ctrl('u')).unwrap();
         terminal.wait_for("Ask for anything").unwrap();

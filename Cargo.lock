@@ -302,6 +302,7 @@ dependencies = [
  "jiff",
  "jsonschema",
  "rcgen",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

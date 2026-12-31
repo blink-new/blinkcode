@@ -75,8 +75,8 @@ async fn the_page_opens_only_after_a_yes() {
             cols: 200,
         })
         .unwrap();
-        terminal.wait_for("[y/N]").unwrap();
-        assert!(terminal.screen().contains("SignIn: ") && !address.exists());
+        let screen = terminal.wait_for("[y/N]").unwrap();
+        assert!(screen.contains("SignIn: ") && !address.exists(), "{screen}");
         terminal.type_text(answer).unwrap();
         terminal.press(Key::Enter).unwrap();
         assert_eq!(terminal.wait_for_exit().unwrap(), 0);
