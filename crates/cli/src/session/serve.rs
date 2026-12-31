@@ -97,11 +97,12 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
         hook.in_background |= std::mem::take(&mut hook.wakes);
     }
     hooks.scratch.clone_from(&outputs);
+    let root = config.project().root.clone();
     let mut parts = Parts::new(
         Arc::new(NoModel),
         Arc::new(NoModel),
         Arc::new(NoCommands),
-        Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
+        Arc::new(ProjectFiles { journal, session: saved.writer.clone(), root }),
         permissions,
         Arc::new(Unrecorded::default()),
     );
