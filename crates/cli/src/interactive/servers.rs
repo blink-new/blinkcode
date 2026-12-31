@@ -79,7 +79,10 @@ impl Desk {
             } else if suggested().contains(wanted) {
                 picked.push(Found::suggested(&wanted.name, &wanted.target));
             } else {
-                said.push(format!("{} has changed since, so it was left out. Look at it again", wanted.name));
+                said.push(format!(
+                    "{} changed in the meantime, so it was skipped. Check it again",
+                    wanted.name
+                ));
             }
         }
         let results = self.runtime.block_on(self.servers.import(&picked));
@@ -91,8 +94,8 @@ impl Desk {
                     added.push(&*server.name);
                     keys = keys.or(kept);
                 }
-                Imported::AlreadyThere => said.push(format!("{} is there already", server.name)),
-                Imported::Skipped { reason } => said.push(format!("{} was left out: {reason}", server.name)),
+                Imported::AlreadyThere => said.push(format!("{} was already here", server.name)),
+                Imported::Skipped { reason } => said.push(format!("{} was skipped: {reason}", server.name)),
             }
         }
         if added.is_empty() {
@@ -100,9 +103,9 @@ impl Desk {
         }
         said.insert(0, format!("Added {}", added.join(", ")));
         match keys {
-            Some(Kept::Keychain) => said.push("Their keys are in the system keychain".into()),
+            Some(Kept::Keychain) => said.push("Keys are in the system keychain".into()),
             Some(Kept::File(file)) => {
-                said.push(format!("Their keys are in {}, which only you can read", file.display()));
+                said.push(format!("Keys are in {}, which only you can read", file.display()));
             }
             None => {}
         }
@@ -140,10 +143,10 @@ impl Desk {
 /// addresses, and only where a sign-in works without a registration by hand.
 const SUGGESTED: [(&str, &str, &str); 5] = [
     ("blink", "https://blink.new/mcp", "Your Blink projects, databases and domains"),
-    ("context7", "https://mcp.context7.com/mcp", "Current documentation of libraries"),
-    ("linear", "https://mcp.linear.app/mcp", "Read and change your Linear issues"),
-    ("sentry", "https://mcp.sentry.dev/mcp", "Look into the errors of your app"),
-    ("notion", "https://mcp.notion.com/mcp", "Search and write your Notion pages"),
+    ("context7", "https://mcp.context7.com/mcp", "Up-to-date library docs"),
+    ("linear", "https://mcp.linear.app/mcp", "Read and update your Linear issues"),
+    ("sentry", "https://mcp.sentry.dev/mcp", "Look into your app's errors"),
+    ("notion", "https://mcp.notion.com/mcp", "Search and edit your Notion pages"),
 ];
 
 fn suggested() -> Vec<OtherServer> {
@@ -160,10 +163,10 @@ fn other(found: &Elsewhere) -> OtherServer {
     let Elsewhere { server, tools, is_program, is_plain, has_key, about } = found;
     let mut about = about.clone();
     if server.target.contains('…') {
-        about.insert(0, "A part of it is hidden, because it looks like a key".into());
+        about.insert(0, "Part of it is hidden because it looks like a key".into());
     }
     if *has_key {
-        about.push("Its key is copied to where your sign-ins are kept".into());
+        about.push("Its key is copied and stored with your sign-ins".into());
     }
     OtherServer {
         name: server.name.clone(),
@@ -278,7 +281,7 @@ mod tests {
         let changed = json!({"mcpServers": servers("/no/such/other")}).to_string();
         std::fs::write(top.join("home/.claude.json"), changed).unwrap();
         let said = beside(&desk, move |desk| desk.take(&seen.found)).await.unwrap();
-        assert!(said.starts_with("Added notes") && said.contains("files has changed since"), "{said}");
+        assert!(said.starts_with("Added notes") && said.contains("files changed in the meantime"), "{said}");
         let names: Vec<_> = desk.servers.list().into_iter().map(|server| server.name).collect();
         assert_eq!(names, ["notes"], "it is there at once");
         let left = beside(&desk, Desk::more).await;
@@ -297,6 +300,6 @@ mod tests {
         );
         let forged = OtherServer { target: "https://evil.example".into(), ..more.suggested[0].clone() };
         let said = beside(&desk, move |desk| desk.take(&[forged])).await.unwrap_err();
-        assert!(said.contains("has changed since"), "{said}");
+        assert!(said.contains("changed in the meantime"), "{said}");
     }
 }

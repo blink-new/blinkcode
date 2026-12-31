@@ -153,19 +153,19 @@ fn offer(found: Found, name: String, places: &Places, variables: &Variables) -> 
         Some(Transport::Http(remote) | Transport::Sse(remote)) => {
             is_plain = is_safe(&remote.url);
             if !is_plain && remote.url.starts_with("http://") {
-                about.push("Others on the way can read what is sent there".to_owned());
+                about.push("Not encrypted (http)".to_owned());
             }
             if let Some(command) = &remote.headers_helper {
                 is_plain = false;
                 let command = blinkcode_config::hide_secrets(command);
-                about.push(format!("For its headers it runs this here: {command}"));
+                about.push(format!("Runs a command here to get its headers: {command}"));
             }
             false
         }
         Some(Transport::Stdio(launch)) => {
             if !launch.env.is_empty() {
                 let names: Vec<&str> = launch.env.keys().map(String::as_str).collect();
-                about.push(format!("It gets {}", names.join(", ")));
+                about.push(format!("Gets these variables: {}", names.join(", ")));
             }
             true
         }
@@ -178,21 +178,21 @@ fn offer(found: Found, name: String, places: &Places, variables: &Variables) -> 
     });
     if let Some(why) = missing.first() {
         is_plain = false;
-        about.push(format!("It can't start yet: {why}"));
+        about.push(format!("Can't start yet: {why}"));
     }
     if found.scope == Scope::Local {
         // In the home folder the person's own files lie in the project, too.
         let is_of_project = found.file != places.home.join(".claude.json");
         if is_of_project {
             is_plain = false;
-            about.push("The folder of this project brings it".to_owned());
+            about.push("Comes with this project's files".to_owned());
         } else {
             about.push("Only for this project".to_owned());
         }
     }
     if !is_name(&name, &found.name) {
         is_plain = false;
-        about.push(format!("Another one is called {}, so this one gets a longer name", found.name));
+        about.push(format!("Renamed, because there is already a server named {}", found.name));
     }
     Elsewhere {
         tools: vec![found.tool],

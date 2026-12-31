@@ -176,7 +176,7 @@ async fn each_server_is_offered_once_and_the_tool_used_most_comes_first() {
     assert!(row(&all, "resend").has_key, "Codex wasn't given its key, and Claude Code was");
     assert_eq!(row(&all, "files").tools, ["Claude Code"], "Codex has it switched off");
     assert_eq!(row(&all, "db-claude-code").server.target, "db-server");
-    assert!(row(&all, "db-claude-code").about[0].contains("Another one is called db"));
+    assert!(row(&all, "db-claude-code").about[0].contains("already a server named db"));
 
     // Taken over, also with its key put away and under a longer name, it isn't offered again.
     let picked: Vec<_> = all.into_iter().map(|row| row.server).collect();
@@ -218,11 +218,11 @@ async fn what_needs_thought_says_why() {
         ("key", true, true, ""),
         ("here", true, false, ""),
         ("own", true, false, "Only for this project"),
-        ("open", false, false, "Others on the way"),
-        ("program", false, true, "It gets LOG"),
+        ("open", false, false, "Not encrypted"),
+        ("program", false, true, "Gets these variables: LOG"),
         ("missing", false, false, "NOT_SET is not set"),
-        ("helper", false, false, "it runs this here: ./get-headers.sh"),
-        ("theirs", false, false, "The folder of this project brings it"),
+        ("helper", false, false, "to get its headers: ./get-headers.sh"),
+        ("theirs", false, false, "Comes with this project's files"),
     ] {
         let row = row(&all, name);
         assert_eq!((row.is_plain, row.has_key), (is_plain, has_key), "{row:?}");

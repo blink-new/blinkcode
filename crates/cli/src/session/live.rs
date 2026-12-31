@@ -41,11 +41,11 @@ impl Headline {
         let what = match (settings, servers) {
             ([], None) => return None,
             ([], Some(offer)) => offer.counted(),
-            (_, None) => "Settings".to_owned(),
-            (_, Some(offer)) => format!("Settings and {}", offer.counted()),
+            (_, None) => "settings".to_owned(),
+            (_, Some(offer)) => format!("settings and {}", offer.counted()),
         };
         Some(Self {
-            what: format!("{what} of {} can come over", names(&tools)),
+            what: format!("Found {what} from {}", names(&tools)),
             stands_for: usize::from(!settings.is_empty()) + usize::from(servers.is_some()),
             place: if settings.is_empty() { "/mcp" } else { "/doctor" },
         })
@@ -240,7 +240,7 @@ impl Live {
                 None => format!("{} · /doctor", notes_in_words(count)),
                 Some(Headline { what, stands_for, place }) => match count.saturating_sub(stands_for) {
                     0 => format!("{what} · {place}"),
-                    more => format!("{what}, and {} · /doctor", notes_in_words(more)),
+                    more => format!("{what}, plus {} · /doctor", notes_in_words(more)),
                 },
             });
         }
@@ -330,11 +330,11 @@ mod tests {
         };
         assert_eq!(first(&[], None, 1), "1 note about your set-up · /doctor");
         let servers = first(&[], Some(offer(&["Claude Code"])), 0);
-        assert_eq!(servers, "15 servers of Claude Code can come over · /mcp");
-        assert_eq!(first(&["Codex"], None, 0), "Settings of Codex can come over · /doctor");
+        assert_eq!(servers, "Found 15 MCP servers from Claude Code · /mcp");
+        assert_eq!(first(&["Codex"], None, 0), "Found settings from Codex · /doctor");
         let all = first(&["OpenCode", "Codex"], Some(offer(&["Claude Code", "Codex", "Cursor"])), 2);
-        let words = "Settings and 15 servers of Claude Code, Codex and 2 more can come over";
-        assert_eq!(all, format!("{words}, and 2 notes about your set-up · /doctor"));
+        let words = "Found settings and 15 MCP servers from Claude Code, Codex and 2 more";
+        assert_eq!(all, format!("{words}, plus 2 notes about your set-up · /doctor"));
 
         let ask = |sum: &str| live.waits_for_a_yes("hook a".into(), sum.into(), "a.sh");
         ask("1");

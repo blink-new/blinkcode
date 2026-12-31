@@ -748,14 +748,14 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
     let stage = Stage::new([]).await;
     let entry = json!({"mcpServers": {"a": {"command": "/no/such/a"}, "b": {"type": "http", "url": "https://b.example"}}});
     std::fs::write(stage.home.path().join(".claude.json"), entry.to_string()).unwrap();
-    let line = "2 servers of Claude Code can come over · /mcp";
+    let line = "Found 2 MCP servers from Claude Code · /mcp";
     let terminal = open(&stage, &[], &[]);
     terminal.wait_for(line).unwrap();
     assert_eq!(leave(terminal), 0);
     let terminal = open(&stage, &[], &[]);
     terminal.wait_for("Ask for anything").unwrap();
     terminal.wait_for("Model    model").unwrap();
-    assert!(!terminal.screen().contains("can come over"), "{}", terminal.screen());
+    assert!(!terminal.screen().contains("Found 2 MCP servers"), "{}", terminal.screen());
     assert_eq!(leave(terminal), 0);
     assert!(servers(&stage).await.is_empty(), "nothing comes over by itself");
 }

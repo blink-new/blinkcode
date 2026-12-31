@@ -252,12 +252,12 @@ pub fn elsewhere(config: &Config) -> Option<Offer> {
 
 impl Offer {
     pub fn counted(&self) -> String {
-        if self.count == 1 { "1 server".to_owned() } else { format!("{} servers", self.count) }
+        if self.count == 1 { "1 MCP server".to_owned() } else { format!("{} MCP servers", self.count) }
     }
 
     /// For `/doctor`.
     pub fn in_words(&self) -> String {
-        format!("{} of {} can come over. `/mcp` shows them.", self.counted(), names(&self.tools))
+        format!("{} from {} can be imported. Type `/mcp` to pick them.", self.counted(), names(&self.tools))
     }
 }
 
