@@ -481,6 +481,14 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Status(host.status())));
                     }
+                    Effect::Held => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::HeldNow(host.held())));
+                    }
+                    Effect::Hooks => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
+                    }
                     Effect::Trust(which) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         // It reads and writes files, and may start what was off.
@@ -666,12 +674,20 @@ impl Window<'_> {
                     app.show_status(&more);
                     self.is_dirty = true;
                 }
+                Message::Hooks(hooks) => {
+                    app.show_hooks(&hooks);
+                    self.is_dirty = true;
+                }
                 Message::Held(held) => {
                     app.hold(held);
                     self.is_dirty = true;
                 }
                 Message::Session(reply) => {
                     app.session_replied(reply);
+                    self.is_dirty = true;
+                }
+                Message::HeldNow(held) => {
+                    app.ask_for_trust(held);
                     self.is_dirty = true;
                 }
                 Message::Trusted(result) => {

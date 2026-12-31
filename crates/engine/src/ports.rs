@@ -90,9 +90,14 @@ impl Parts {
 }
 
 /// What is known about each model.
+#[async_trait::async_trait]
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
+    /// is in the next [`info`](Self::info).
+    async fn look_for_prices(&self) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
@@ -158,6 +163,12 @@ pub trait Files: Send + Sync {
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
 
+    /// A number for what the files hold that this session has changed. The same again when they hold the same
+    /// again. `None` when nobody can tell.
+    fn state(&self) -> Option<u64> {
+        None
+    }
+
     /// The names of all files this session has changed.
     fn changed_files(&self) -> Vec<String> {
         Vec::new()
@@ -222,9 +233,9 @@ pub trait Surroundings: Send + Sync {
         None
     }
 
-    /// Whether the person should hear that their own set-up adds so much to every request. It
-    /// remembers the answer: once is enough, until it has grown.
-    fn tells_setup(&self, _tokens: u64) -> bool {
+    /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
+    /// when they ask. False when nobody keeps it, and then it is told at once.
+    fn keeps_note(&self, _text: &str) -> bool {
         false
     }
 

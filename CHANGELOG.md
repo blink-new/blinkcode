@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes of Blink Code, for the people who use it. The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A version is published when it reaches `main`, and only with a section of its own here.
+All notable changes of Blink Code, for the people who use it. The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A version is published when it reaches `main`, and only with a section of its own here. What comes next is in [changes](https://github.com/blink-new/blinkcode/tree/main/changes).
 
 ## [Unreleased]
 
@@ -46,6 +46,10 @@ Every start leads to a model now. With a sign-in that no longer worked, 0.1.0 an
 ### Changed
 
 - That plan credits pay is said once, in one line. `blinkcode usage` has the numbers.
+
+### Changed
+
+- Whoever has many skills gets faster and cheaper answers: their list has at most 4,000 tokens in each request, where it could have 20,000. It has every name, and the descriptions of the skills used last. The model finds the others by words.
 
 ### Fixed
 

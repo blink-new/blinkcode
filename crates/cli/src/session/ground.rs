@@ -54,6 +54,7 @@ impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
         let Request { args: cli, attended, has_screen, folder } = request;
+        let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
         // Whoever has a program between them and us wouldn't read that they are in a copy.
         let may_copy = has_screen && folder.is_none();
@@ -85,7 +86,8 @@ impl<'a> Ground<'a> {
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
         let found = Arc::new(found);
-        let live = Live::new(config.clone());
+        // A program gets each note in its own words: `/doctor` is a page of the screen.
+        let live = Live::new(config.clone(), has_screen && !is_for_program);
         Ok(Self {
             cli,
             attended,
@@ -132,7 +134,7 @@ async fn who_answers(
             Ok(provider) => provider,
             Err(failure) => {
                 let provider = reach(cli, config, &named, notes).await?;
-                notes.add(format!("Not {earlier} as before, but {named}: {}", failure.message));
+                notes.speak_up(format!("Not {earlier} as before, but {named}: {}", failure.message));
                 provider
             }
         },

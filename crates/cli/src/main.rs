@@ -14,6 +14,7 @@ mod exit;
 mod first;
 mod headless;
 mod host;
+mod import;
 mod interactive;
 mod login;
 mod logout;
@@ -99,6 +100,8 @@ enum Command {
     Sessions(sessions::Arguments),
     /// What is open right now, in every window and script, and what it waits for
     Agents(agents::Arguments),
+    /// Bring over the settings of OpenCode and Codex; it shows them first
+    Import(import::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -158,6 +161,7 @@ fn main() -> Exit {
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Sessions(arguments)) => sessions::run(arguments),
         Some(Command::Agents(arguments)) => agents::run(arguments),
+        Some(Command::Import(arguments)) => import::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Purge(arguments)) => purge::run(&arguments),
         Some(Command::Report(arguments)) => report::run(&arguments),

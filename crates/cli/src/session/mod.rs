@@ -30,12 +30,12 @@ mod saved;
 pub mod serve;
 mod servers;
 mod settings;
-mod setup;
 mod stand_ins;
 mod start;
 mod swarm;
 mod tools;
 mod trial;
+mod used_skills;
 mod walls;
 
 use std::{
@@ -56,9 +56,10 @@ use draft::{Draft, Handles};
 pub use facts::{needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
-pub use live::Live;
+pub use live::{Live, said as problems};
 pub use own_providers::other_provider;
 use provider::connect;
+pub use rules::refuses;
 pub use walls::Held;
 
 /// Why a session can't start, in words for the person.
@@ -74,11 +75,21 @@ impl Failure {
     }
 }
 
-/// Things the person should know. A screen shows them itself; without one they go to standard
-/// error at once.
+/// Something the person can know about a session, beside the conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    /// It stops the work or changes what is allowed, so it is said by itself. The others are
+    /// about files and settings of the person: a screen counts them in one line, and `/doctor`
+    /// shows them.
+    pub speaks_up: bool,
+}
+
+/// What is found out while a session is put together. A screen shows it itself; without one it
+/// goes to standard error at once.
 struct Notes {
     has_screen: bool,
-    kept: Mutex<Vec<String>>,
+    kept: Mutex<Vec<Note>>,
 }
 
 impl Notes {
@@ -86,16 +97,25 @@ impl Notes {
         Self { has_screen, kept: Mutex::default() }
     }
 
-    fn add(&self, text: impl Into<String>) {
-        let text = text.into();
+    /// This stops the work or changes what is allowed.
+    fn speak_up(&self, text: impl Into<String>) {
+        self.take(Note { text: text.into(), speaks_up: true });
+    }
+
+    /// This is worth knowing for somebody who looks after their set-up.
+    fn set_up(&self, text: impl Into<String>) {
+        self.take(Note { text: text.into(), speaks_up: false });
+    }
+
+    fn take(&self, note: Note) {
         if self.has_screen {
-            self.kept.lock().unwrap_or_else(PoisonError::into_inner).push(text);
+            self.kept.lock().unwrap_or_else(PoisonError::into_inner).push(note);
         } else {
-            out::note(&text);
+            out::note(&out::short(&note.text));
         }
     }
 
-    fn into_kept(self) -> Vec<String> {
+    fn into_kept(self) -> Vec<Note> {
         self.kept.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -119,19 +139,20 @@ pub struct Assembled {
     pub session_id: String,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
-    /// What the person should know before they start. Without a screen it was printed already.
-    pub notes: Vec<String>,
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
     pub config: Config,
     /// Who answers, for what is worked out before a session goes on.
     pub model: String,
-    /// The same settings, as they are at any moment of the session.
+    /// The same settings, as they are at any moment of the session, and what there is to say
+    /// about them.
     pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
+    /// The hooks that count: the moment, and what runs then.
+    pub hooks: Vec<(String, String)>,
     pub handles: Handles,
 }
 
@@ -143,18 +164,20 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
+    let Ground { cli, notes, saved, config, live, waits, found, provider, .. } = ground;
+    notes.into_kept().into_iter().for_each(|note| live.take(note));
+    let hooks = extensions::in_words(&config, &found, cli.bare);
     Ok(Assembled {
         session: Session::start(parts, options),
         session_id,
         start,
-        notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
         model: provider.model,
         live,
         held: waits,
         skills: found.skills().to_vec(),
+        hooks,
         handles,
     })
 }

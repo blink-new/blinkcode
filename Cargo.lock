@@ -302,6 +302,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "toml",
  "tracing",
  "url",
 ]
@@ -5195,6 +5196,7 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "proc-macro2",
+ "tempfile",
 ]
 
 [[package]]

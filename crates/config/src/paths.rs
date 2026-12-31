@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::Managed;
+use crate::{Managed, files::canonical};
 
 /// The folders outside the project. Tests make their own; the program uses [`Paths::from_env`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +66,14 @@ impl Paths {
 
     pub fn user_settings(&self) -> PathBuf {
         self.config.join("settings.json")
+    }
+
+    /// The folders whose files are the person's own, whatever folder we work in, with links followed.
+    /// Only what lies right in them: somebody else's project can lie further below.
+    pub(crate) fn persons(&self) -> Vec<PathBuf> {
+        let home =
+            self.home.iter().flat_map(|home| [home.clone(), home.join(".claude"), home.join(".agents")]);
+        home.chain([self.config.clone()]).filter_map(|folder| canonical(&folder).ok()).collect()
     }
 
     pub(crate) fn trust(&self) -> PathBuf {

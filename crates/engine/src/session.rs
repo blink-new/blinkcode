@@ -29,8 +29,8 @@ use crate::{
     agent::{Agent, from_program},
     asides::RunLimits,
     compaction::ask_beside,
-    crew::{Crew, TASK},
-    goal::{After, Pursuit},
+    crew::{Crew, TASK, ended_with_the_program},
+    goal::{self, After, Pursuit},
     hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
     lock,
@@ -168,6 +168,8 @@ pub struct Resume {
     pub agents: u64,
     /// The same agents one by one.
     pub crew: Vec<EarlierAgent>,
+    /// Background commands that ran when the program ended, and nobody has heard of that yet.
+    pub commands: Vec<EarlierCommand>,
     /// Its last swarm, which can go on.
     pub swarm: Option<Swarm>,
     /// It was held in another program, so its model has not read `opening`. It goes in front of
@@ -193,6 +195,15 @@ pub struct EarlierAgent {
     pub model: String,
     /// False for one that was at work when the program ended.
     pub is_done: bool,
+}
+
+/// A background command that the program before this one started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierCommand {
+    pub id: String,
+    pub title: String,
+    /// It may still run, without anybody watching it. Any other ended with that program.
+    pub goes_on: bool,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -312,6 +323,10 @@ impl Session {
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
             host.tell_cut_off(&resume.crew);
+            if let Some(text) = ended_with_the_program(&resume.commands) {
+                host.emit(EventBody::Notice { text });
+            }
+            agent.earlier = resume.commands;
             agent.resume(resume.messages, resume.turn);
             agent.opening_due |= resume.needs_opening;
         }
@@ -366,6 +381,11 @@ impl Session {
         if self.orders.send(Order::TellWhenIdle(tell)).await.is_ok() {
             told.await.ok();
         }
+    }
+
+    /// Tells everybody something about the session that didn't happen in it.
+    pub fn tell(&self, body: EventBody) {
+        self.shared.outbox.emit(None, body);
     }
 
     /// The next event, or `None` after the session has ended. Can be dropped and called again
@@ -705,8 +725,16 @@ impl Desk {
                     matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Own(_) | Input::Look)
                 })
         };
+        let is_round = self.goal.as_ref().is_some_and(|goal| goal.is_running);
+        let shared = is_round.then(|| Arc::clone(&self.host.shared));
         let task = tokio::spawn(async move {
+            if let Some(shared) = &shared {
+                goal::look(shared).await;
+            }
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
+            if let Some(shared) = &shared {
+                goal::look(shared).await;
+            }
             (agent, outcome)
         });
         self.running = Some(Running { task });
@@ -718,11 +746,12 @@ impl Desk {
         if self.host.has_look() {
             agent.show_filling();
         }
-        let changes = self.schedules.turn_ended(outcome, &agent.history.last_answer());
+        let (answer, why) = (agent.history.last_answer(), agent.last_error.clone().unwrap_or_default());
+        let changes = self.schedules.turn_ended(outcome, &answer, &why);
         self.host.purses.limit_round(None);
         self.host.shared.is_alone.store(false, Ordering::Relaxed);
         self.tell(Ok(changes));
-        let next = self.after_goal_round(outcome, &agent.history.last_answer());
+        let next = self.after_goal_round(outcome, &answer, &why);
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
         self.take_in_own();
@@ -786,7 +815,7 @@ impl Desk {
 
     fn hear_goal(&mut self, words: &str) {
         let is_running = self.goal.as_ref().is_some_and(|goal| goal.is_running);
-        match (words, &mut self.goal) {
+        match (goal::wish(words), &mut self.goal) {
             ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
             ("", Some(goal)) => {
                 let goal = goal.goal.clone();
@@ -799,14 +828,14 @@ impl Desk {
             ("stop", Some(_)) => self.end_goal(GoalEnd::Stopped, "you stopped it".into(), false),
             ("go on", Some(_)) if !self.goal_rests => self.say("The work on the goal goes on already."),
             ("go on", Some(goal)) => {
-                goal.go_on();
+                goal.go_on(self.host.shared.evidence.now());
                 self.goal_rests = false;
                 self.begin_round();
             }
             (_, Some(_)) if !self.goal_rests => {
                 self.say("There is a goal already. End it first: /goal stop");
             }
-            (words, _) => match Pursuit::read(words) {
+            (words, _) => match Pursuit::read(words, self.host.shared.evidence.now()) {
                 Err(problem) => self.say(&problem),
                 Ok(goal) => {
                     (self.goal, self.goal_rests) = (Some(goal), false);
@@ -836,13 +865,29 @@ impl Desk {
     }
 
     /// The words for the next round, when a turn has ended and there is a goal to work on.
-    fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str) -> Option<String> {
+    fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str, why: &str) -> Option<String> {
         let goal = self.goal.as_mut().filter(|_| !self.goal_rests)?;
         if !goal.is_running {
-            // The person asked for something in between, and the goal goes on after it.
-            return (outcome == TurnOutcome::Done).then(|| goal.round(""));
+            // The person asked for something in between, and the goal goes on after it. When that didn't come to
+            // its end, neither does the goal go on by itself.
+            let (end, reason) = match outcome {
+                TurnOutcome::Done => return Some(goal.round("")),
+                TurnOutcome::Interrupted => (GoalEnd::Stopped, "you stopped it".into()),
+                TurnOutcome::Failed => {
+                    (GoalEnd::Failed, format!("the turn before its next round failed: {why}"))
+                }
+                TurnOutcome::BudgetLimit => {
+                    (GoalEnd::Limit, format!("the turn before its next round met a limit. {why}"))
+                }
+                TurnOutcome::TurnLimit => {
+                    (GoalEnd::Limit, "the turn before its next round reached its limit of steps".into())
+                }
+            };
+            self.end_goal(end, reason, false);
+            return None;
         }
-        let after = goal.after(outcome, answer, &self.host.shared.evidence.standing());
+        let now_known = self.host.shared.evidence.standing_since(goal.since);
+        let after = goal.after(outcome, answer, &now_known, why);
         match after {
             After::Round(words) => {
                 let goal = goal.goal.clone();

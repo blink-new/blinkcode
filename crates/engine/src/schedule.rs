@@ -255,8 +255,9 @@ impl Schedules {
         (Some(due), change)
     }
 
-    /// A turn has ended. `answer` says when a loop that sets its own pace comes again.
-    pub fn turn_ended(&mut self, outcome: TurnOutcome, answer: &str) -> Vec<Change> {
+    /// A turn has ended. `answer` says when a loop that sets its own pace comes again, and `why` what ended a
+    /// turn that failed or met a limit.
+    pub fn turn_ended(&mut self, outcome: TurnOutcome, answer: &str, why: &str) -> Vec<Change> {
         let Some(id) = self.running.take() else { return Vec::new() };
         let Some(planned) = self.list.iter_mut().find(|planned| planned.schedule.id == id) else {
             return Vec::new();
@@ -264,7 +265,8 @@ impl Schedules {
         planned.schedule.spent_usd = planned.purse.spent().usd;
         let schedule = &mut planned.schedule;
         if outcome == TurnOutcome::BudgetLimit {
-            let limit = format!("it reached its limit of {}", dollars(schedule.budget_usd));
+            let (limit, why) = (dollars(schedule.budget_usd), why.trim_end_matches('.'));
+            let limit = format!("its limit of {limit} doesn't allow the next call. {why}");
             return self.end(&id, &limit);
         }
         if !schedule.when.is_loop() {
@@ -517,7 +519,7 @@ mod tests {
                 .starts_with("This prompt comes by itself every 5 minutes, for the 1. time now.")
         );
         assert!(schedules.take_due().0.is_none(), "not before its time");
-        assert_eq!(one(schedules.turn_ended(TurnOutcome::Done, "ok")).rounds, 1);
+        assert_eq!(one(schedules.turn_ended(TurnOutcome::Done, "ok", "")).rounds, 1);
         (schedules.list[0].schedule.next, schedules.list[0].schedule.until) = (Some(1), Some(2));
         let (none, gone) = schedules.take_due();
         assert!(
@@ -529,17 +531,21 @@ mod tests {
         assert_eq!((made.budget_usd, made.prompt.as_str()), (BUDGET_USD, "wait for the build"));
         own.take_due();
         assert_eq!(own.next(), None);
-        let next = one(own.turn_ended(TurnOutcome::Done, "Not yet.\n\nNEXT: 20m"));
+        let next = one(own.turn_ended(TurnOutcome::Done, "Not yet.\n\nNEXT: 20m", ""));
         assert!(next.next.unwrap() > now() + 19 * 60_000);
         own.list[0].schedule.next = Some(1);
         own.take_due();
-        let gone = own.turn_ended(TurnOutcome::Done, "It passed.\n**NEXT: never**");
+        let gone = own.turn_ended(TurnOutcome::Done, "It passed.\n**NEXT: never**", "");
         assert!(matches!(&gone[0], Change::Gone { reason, .. } if reason.contains("nothing is left")));
 
         let mut failing = Schedules::default();
         failing.read_loop("1s x").unwrap();
         failing.take_due();
-        assert_eq!(failing.turn_ended(TurnOutcome::Failed, "").len(), 1, "it does not fail again and again");
+        assert_eq!(
+            failing.turn_ended(TurnOutcome::Failed, "", "").len(),
+            1,
+            "it does not fail again and again"
+        );
         assert!(failing.read_loop("5m max $0 x").is_err());
     }
 }

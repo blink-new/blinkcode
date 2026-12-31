@@ -24,7 +24,8 @@ pub(crate) struct Check<'a> {
     pub origin: Origin,
     /// Another tool's file: keys we don't know are none of our business.
     pub foreign: bool,
-    /// Front matter, where every value is text and a list may be written with commas.
+    /// Front matter, where every value is text, a list may be written with commas, and keys of
+    /// other programs are no mistake.
     pub loose: bool,
     pub trust: Option<&'a Trust>,
     pub problems: Vec<Problem>,
@@ -99,6 +100,7 @@ impl<'a> Check<'a> {
         let guarded = GUARDS.contains(&path.split('.').next().unwrap_or_default());
         let protects = |field: &Field| {
             path.starts_with("mcpServers.") && field.key.ends_with("abledTools")
+                || self.loose && field.key.starts_with("disallowed")
                 || field.who != Who::Trusted && (guarded || path.is_empty() && GUARDS.contains(&field.key))
         };
         let shown = clean(&key);
@@ -111,6 +113,13 @@ impl<'a> Check<'a> {
             return Some(field);
         }
         if self.foreign {
+            return None;
+        }
+        if self.loose {
+            // Heads of files are shared with other programs, which have keys of their own.
+            let hint = near
+                .map_or("It means nothing here.".into(), |field| format!("Did you mean `{}`?", field.key));
+            self.report(Severity::Hint, member.line, format!("`{shown}` isn't a key of ours. {hint}"));
             return None;
         }
         let elsewhere = path.is_empty().then(|| guard_with(&key)).flatten();
@@ -410,7 +419,7 @@ fn commands(node: &Node, out: &mut Vec<String>) {
 }
 
 /// Text from a file, made safe to show: no secrets, no control or hidden characters.
-pub(crate) fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     hide_secrets(text).chars().map(|letter| if is_hidden(letter) { '\u{fffd}' } else { letter }).collect()
 }
 

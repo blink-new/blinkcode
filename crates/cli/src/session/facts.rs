@@ -10,9 +10,11 @@ use blinkcode_engine::Opening;
 use blinkcode_protocol::cut::cut;
 use tokio::task::spawn_blocking;
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, Note, used_skills};
 
 const GIT_LINES: usize = 20;
+/// In tokens.
+const MOST_FOR_SKILLS: u64 = 4_000;
 /// A subject line that is longer is no example to follow.
 const SUBJECT: usize = 100;
 const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blinkcode)";
@@ -21,7 +23,12 @@ const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blin
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     // A bare run reads none on purpose, so there is nothing to say about them.
     if !ground.cli.bare {
-        ground.instructions.problems().into_iter().for_each(|text| ground.notes.add(text));
+        // The person counts on what they wrote, so they hear when the model doesn't get all of it.
+        let too_large = ground.instructions.too_large();
+        for text in ground.instructions.problems() {
+            let speaks_up = too_large.contains(&text);
+            ground.notes.take(Note { text, speaks_up });
+        }
     }
     let model = &ground.provider.model;
     let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
@@ -29,7 +36,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (opening, shortened) = Beginning::of(ground).text(&ground.instructions, &ground.config, window);
     for file in shortened {
         let file = file.display();
-        ground.notes.add(format!(
+        ground.notes.speak_up(format!(
             "{file} is too long for {model}. It gets the start and the end, and can open the file."
         ));
     }
@@ -60,10 +67,20 @@ impl Beginning {
     pub fn of(ground: &Ground<'_>) -> Self {
         let mut opening = opening(&ground.cwd, ground.attended);
         opening.added_folders = ground.roots[2..].iter().map(|root| root.display().to_string()).collect();
-        // Two of a hundred tokens for the list, however many skills there are.
+        // Two of a hundred tokens for the list, however many skills there are, and never more than a
+        // person would wait for: it is read again with every session.
         let window = ground.provider.client.model(&ground.provider.model).window().0;
-        let room = usize::try_from(window / 50 * 4).unwrap_or(usize::MAX);
-        Self { opening, skills: ground.found.skill_list(room).0 }
+        let room = usize::try_from((window / 50).min(MOST_FOR_SKILLS) * 4).unwrap_or(usize::MAX);
+        let used = used_skills::last(&ground.config.paths().data);
+        let (mut skills, named) = ground.found.skill_list(room, &used);
+        if named > 0 {
+            skills.insert_str(
+                0,
+                "If only a name fits, give Skill words of the task instead of a name, and it says \
+                 what the skills for that do.\n",
+            );
+        }
+        Self { opening, skills }
     }
 
     /// For a model that reads `window` tokens at once. Also gives the instruction files that had

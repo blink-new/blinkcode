@@ -11,7 +11,7 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_protocol::ErrorKind;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{
-    Choice, Help, Host, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
+    Choice, HeldBack, Help, Host, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
 };
 use ignore::WalkBuilder;
 
@@ -141,6 +141,10 @@ impl Host for Folder {
         self.waiting.status()
     }
 
+    fn hooks(&self) -> Vec<(String, String)> {
+        self.waiting.hooks()
+    }
+
     fn save_line(&self, parts: &[String]) -> Result<(), String> {
         look::save_line(&self.path, parts)?;
         self.waiting.saved();
@@ -189,6 +193,10 @@ impl Host for Folder {
 
     fn other_model(&self, is_local: bool) -> Result<bool, String> {
         self.paying.other_model(is_local)
+    }
+
+    fn held(&self) -> Option<HeldBack> {
+        self.waiting.now()
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {

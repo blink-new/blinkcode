@@ -60,18 +60,9 @@ pub(crate) struct Core {
     changing: Mutex<()>,
     no_clones: AtomicBool,
     repository: Mutex<Repository>,
-    /// Tells the places that programs of ours only hold for a moment.
-    is_held: Mutex<Option<IsHeld>>,
     /// Forces the files of the last undo to the disk.
     syncing: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
-
-/// What only holds a place is a folder or a file below this size.
-const SMALL: u64 = 1024;
-
-/// Places in the project that aren't part of it, such as those a sandbox puts there for as long as
-/// a command runs.
-pub type IsHeld = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 impl Drop for Core {
     fn drop(&mut self) {
@@ -134,7 +125,6 @@ impl Core {
             changing: Mutex::new(()),
             no_clones: AtomicBool::new(false),
             repository: Mutex::new(repository),
-            is_held: Mutex::default(),
             syncing: Mutex::new(None),
         };
         core.recover()?;
@@ -144,10 +134,6 @@ impl Core {
     pub fn set_roots(&self, roots: Vec<PathBuf>) -> Result<()> {
         *self.roots.write().unwrap_or_else(PoisonError::into_inner) = real_roots(roots)?;
         Ok(())
-    }
-
-    pub fn leave_out_held(&self, is_held: IsHeld) {
-        *locked(&self.is_held) = Some(is_held);
     }
 
     fn roots(&self) -> Vec<PathBuf> {
@@ -284,17 +270,9 @@ impl Core {
             .collect();
         let mut seen: HashSet<String> = HashSet::with_capacity(walked.found.len());
         let mut to_look: Vec<(String, Found)> = Vec::new();
-        let is_held = locked(&self.is_held).clone();
         for found in walked.found {
             let name = self.name(&found.path);
             let same = catalog.files.get(&name).is_some_and(|known| known.stat.same(&found.stat));
-            // Also at the first look: a killed run can have left one, and the next command would
-            // seem to remove it.
-            let may_be_held =
-                !same && (found.kind == Kind::Folder || found.kind == Kind::File && found.stat.size < SMALL);
-            if may_be_held && is_held.as_ref().is_some_and(|is_held| is_held(&found.path)) {
-                continue;
-            }
             // Reading again what had no room before would make every command slow.
             let hopeless = catalog.left_out.get(&name).filter(|(reason, at)| {
                 matches!(reason, UncoveredReason::NoSpace | UncoveredReason::TooLarge)
@@ -387,17 +365,6 @@ impl Core {
                 let folder = one.path.parent().map(|parent| self.name(parent)).unwrap_or_default();
                 let all_known =
                     catalog.files.contains_key(&folder) && !catalog.left_out.contains_key(&folder);
-                // A place that was held during the walk can be gone by now, and its mark with it.
-                let is_gone = || {
-                    matches!(
-                        file.kept.state,
-                        FileState::Folder { .. } | FileState::File { bytes: ..SMALL, .. }
-                    ) && fs::symlink_metadata(&one.path)
-                        .is_err_and(|error| error.kind() == ErrorKind::NotFound)
-                };
-                if (all_known || made.contains(&folder)) && is_gone() {
-                    continue;
-                }
                 if all_known || made.contains(&folder) {
                     made.insert(one.name.clone());
                     differences.push((one.name.clone(), Kept::ABSENT, file.kept.clone()));

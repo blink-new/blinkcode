@@ -1,6 +1,7 @@
 //! The change journal, in the form the engine asks for.
 
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -14,7 +15,8 @@ use blinkcode_protocol::{
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    ChangeJournal, ChangeLimits, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
+    ChangeJournal, ChangeLimits, ChangedFile, CommandWatch, FileState, OnConflict, RewindScope,
+    SessionWriter, StoreError,
 };
 use similar::TextDiff;
 
@@ -31,7 +33,7 @@ const LONGEST_DIFF: usize = 120_000;
 pub fn change_limits(sessions: &Sessions) -> ChangeLimits {
     let usual = ChangeLimits::default();
     let disk = sessions.undo_megabytes.map_or(usual.disk, |megabytes| megabytes.saturating_mul(1 << 20));
-    ChangeLimits { disk, ..usual }
+    ChangeLimits { disk, stands_in: blinkcode_sandbox::is_placeholder, ..usual }
 }
 
 /// How many files a plan lists.
@@ -146,11 +148,17 @@ impl Files for ProjectFiles {
         diff
     }
 
+    fn state(&self) -> Option<u64> {
+        let files = self.ours().ok()?;
+        let mut hold: Vec<_> = files.iter().map(|file| format!("{:?} {:?}", file.path, file.after)).collect();
+        hold.sort();
+        let mut hasher = DefaultHasher::new();
+        hold.hash(&mut hasher);
+        Some(hasher.finish())
+    }
+
     fn changed_files(&self) -> Vec<String> {
-        let files = self.journal.changed_since(0).unwrap_or_default();
-        let ours =
-            files.iter().filter(|file| !self.work.is_by_the_way(&file.path) && file.before != file.after);
-        ours.map(|file| self.name(&file.path)).collect()
+        self.ours().unwrap_or_default().iter().map(|file| self.name(&file.path)).collect()
     }
 
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
@@ -196,6 +204,13 @@ impl Files for ProjectFiles {
 }
 
 impl ProjectFiles {
+    /// What the session has changed and is still other than it was.
+    fn ours(&self) -> Result<Vec<ChangedFile>, StoreError> {
+        let mut files = self.journal.changed_since(0)?;
+        files.retain(|file| !self.work.is_by_the_way(&file.path) && file.before != file.after);
+        Ok(files)
+    }
+
     /// As the person would write it: from the project, or the whole path for a file elsewhere.
     fn name(&self, path: &Path) -> String {
         path.strip_prefix(&self.root).unwrap_or(path).display().to_string()

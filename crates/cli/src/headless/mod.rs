@@ -21,7 +21,7 @@ use tempfile::TempDir;
 
 use crate::{
     exit::Exit,
-    out::{error, note},
+    out::{self, error, note},
     plan_credits,
     session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
     streams::{Printer, Signals},
@@ -206,7 +206,7 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
         printer.line(run.start.to_string()).await;
     }
     let forced = drive(&session, input, &run, &mut report, &mut printer, (signals, began)).await;
-    leave(&run, &mut report, forced.is_none()).await;
+    leave(&session, &run, &mut report, forced.is_none()).await;
     session.send(Command::Shutdown).await;
     while let Some(event) = session.next_event().await {
         show(&event, &run, &mut report, &mut printer).await;
@@ -220,11 +220,12 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
 }
 
 /// What a shell would leave running, we leave running, and say so. The rest ends with this run.
-async fn leave(run: &Run, report: &mut Report, is_done: bool) {
+async fn leave(session: &Session, run: &Run, report: &mut Report, is_done: bool) {
     // A session that is not kept takes its files with it.
     report.left = run.background.leave(is_done, run._scratch.is_some()).await;
     for left in &report.left {
         report.late.remove(&left.id);
+        session.tell(EventBody::BackgroundLeft { id: left.id.clone() });
         let command = left.command.lines().next().unwrap_or_default();
         let end = end_of(left).map(|end| format!(" End it with `{end}`.")).unwrap_or_default();
         let file = left.file.as_ref().map_or_else(
@@ -542,7 +543,7 @@ impl Report {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
-            EventBody::Context { report } => self.answer = context::table(report),
+            EventBody::Context { report } => self.answer = out::short(&context::table(report)),
             EventBody::Usage { report } => self.answer = context::costs(report),
             EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
             EventBody::Beside { answer, .. } => {
@@ -617,7 +618,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
     }
     match &event.body {
         EventBody::Notice { text } => {
-            plan_credits::once(text, "blinkcode usage").iter().for_each(|text| note(text));
+            plan_credits::once(text, "blinkcode usage").iter().for_each(|text| note(&out::short(text)));
         }
         EventBody::Goal { goal } if goal.rounds == 0 => {
             note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));

@@ -1117,13 +1117,13 @@ fn what_lies_behind_a_link_that_stays_stays_too() {
 /// that a killed run left was never there either.
 #[test]
 fn places_that_are_only_held_for_a_moment_are_no_change() {
-    let work = Work::new();
-    work.put("a.txt", "one");
     // Whoever puts something in it makes it part of the project.
-    let is_held = |path: &Path| {
+    let stands_in = |path: &Path| {
         path.ends_with(".claude") && fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
     };
-    work.journal.leave_out_held(std::sync::Arc::new(is_held));
+    let work = Work::with(ChangeLimits { stands_in, ..ChangeLimits::default() }, |root| {
+        fs::write(root.join("a.txt"), "one").unwrap();
+    });
     let place = work.root.join(".claude");
     fs::create_dir(&place).unwrap();
     let prompt = work.prompt();

@@ -193,9 +193,8 @@ fn show(store: &Store, sessions: &[SessionSummary], as_json: bool) {
     }
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
     for one in sessions {
-        let price = if one.usd > 0.0 { format!("  ${:.2}", one.usd) } else { String::new() };
         let ago = crate::interactive::ago(now.saturating_sub(one.used_at));
-        out::line(&format!("{}  {:<14}  {}{price}", one.id, ago, one.title));
+        out::line(&format!("{}  {:<14}  {}", one.id, ago, one.title));
     }
     if sessions.is_empty() {
         out::note("No sessions here. --all shows those of every folder.");

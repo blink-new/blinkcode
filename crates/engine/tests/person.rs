@@ -631,7 +631,10 @@ async fn a_loop_ends_at_its_budget_and_asks_nobody() {
     })
     .await;
     let EventBody::Unscheduled { reason, .. } = gone.body else { unreachable!() };
-    assert_eq!(reason, "it reached its limit of $0.03");
+    assert!(
+        reason.starts_with("its limit of $0.03 doesn't allow the next call. The limit of $0.03 is reached"),
+        "{reason}"
+    );
     assert_eq!((stage.requests().len(), stage.tools[0].count()), (2, 0));
     let refused = text_of(&results(&stage.requests()[1])[0]);
     assert!(refused.contains("nobody is here to give it"), "{refused}");
