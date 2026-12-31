@@ -566,6 +566,10 @@ impl Permissions for Strict {
         }
     }
 
+    fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+        Ok(())
+    }
+
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
         panic!("nothing here is a rule")
     }
