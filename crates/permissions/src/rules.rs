@@ -208,13 +208,13 @@ fn wrong<T>(why: impl Into<String>, meant: Option<String>) -> Result<T, Wrong> {
 pub enum NotTaken {
     /// It can't be read, or is about nothing that is there.
     Wrong(String),
-    /// A permission that lets anything run, so nobody would be asked about anything any more.
+    /// A permission that lets anything run, or any file be changed, so nobody would be asked about anything any more.
     TooWide,
 }
 
-/// Whether this can be written into a file of settings as it stands. What is in one already is read with more
-/// patience: there a misspelled refusal counts as the one that was meant.
-pub fn may_be_written(behavior: Behavior, text: &str) -> Result<(), NotTaken> {
+/// A rule that can be written into a file of settings as it stands. What is in one already is read with more patience:
+/// there a misspelled refusal counts as the one that was meant.
+pub(crate) fn new_rule(behavior: Behavior, text: &str) -> Result<Rule, NotTaken> {
     let covers = read(text).map_err(|wrong| {
         let meant = wrong.meant.map(|meant| format!(" Did you mean {meant}?")).unwrap_or_default();
         NotTaken::Wrong(format!("This rule can't be read: {}.{meant}", wrong.why))
@@ -222,8 +222,7 @@ pub fn may_be_written(behavior: Behavior, text: &str) -> Result<(), NotTaken> {
     if let Some(name) = names_nothing(&covers) {
         return Err(NotTaken::Wrong(format!("There is no tool {name} here")));
     }
-    let rule = Rule { behavior, text: text.trim().to_owned(), origin: Origin::default(), covers };
-    if crate::engine::is_broad(&rule) { Err(NotTaken::TooWide) } else { Ok(()) }
+    Ok(Rule { behavior, text: text.trim().to_owned(), origin: Origin::default(), covers })
 }
 
 /// Names that a rule can have beside those of our tools. What two of them read, `Read` reads here.

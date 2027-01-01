@@ -12,7 +12,7 @@ use blinkcode_api::Confinement;
 use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
-    Action, Call, Evaluation, Hold, Made, NotTaken, PermissionEngine, Places, RuleSet, may_be_written,
+    Action, Call, Evaluation, Hold, Made, NotTaken, PermissionEngine, Places, RuleSet,
 };
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
@@ -184,7 +184,7 @@ impl Ledger {
     /// Writes a new one, as "don't ask again" does.
     pub fn add(&self, behavior: Behavior, rule: &str, level: Level) -> Result<(), NotTaken> {
         let rule = rule.trim();
-        may_be_written(behavior, rule)?;
+        self.0.engine().may_add(behavior, rule)?;
         let config = self.0.live.now();
         if behavior == Behavior::Allow && config.policy().company_rules_only() {
             return Err(NotTaken::Wrong("Your company lets only its own rules allow anything".into()));
@@ -232,8 +232,8 @@ impl Ledger {
         Err(format!("{} is still in {}", rule.rule, origin.file.display()))
     }
 
-    /// Back into the file where it was taken away, whatever it says: it was there before. Without a file for this
-    /// session.
+    /// Back into the file where it was taken away, whatever it says: it was there before. So this is no yes to a rule
+    /// that waited for one. Without a file for this session.
     pub fn put_back(&self, behavior: Behavior, rule: &str, file: Option<&str>) -> Result<(), String> {
         let config = self.0.live.now();
         let Some(file) = file else {
@@ -248,7 +248,8 @@ impl Ledger {
             |level: &Level| config.file_of(*level).is_some_and(|known| known.as_path() == Path::new(file));
         let level = [Level::ProjectLocal, Level::Project, Level::User].into_iter().find(is_it);
         let level = level.ok_or_else(|| format!("{file} can't be changed from here"))?;
-        write(&config, level, Edit::Add(list_of(behavior), rule.into()))
+        let edit = Edit::Add(list_of(behavior), rule.into());
+        config.write_back(level, &[edit]).map(|_| ()).map_err(|error| error.to_string())
     }
 }
 
@@ -763,6 +764,102 @@ mod tests {
         desk.write("company/managed.json", r#"{"policy": {"companyRulesOnly": true}}"#);
         let Err(NotTaken::Wrong(said)) = ledger.add(Allow, "Bash(tsc:*)", Level::User) else { panic!() };
         assert!(said.contains("company"), "{said}");
+    }
+
+    /// Whoever writes a permission for everybody in the project has said yes to it. To nothing else in that file: what
+    /// waits for a yes goes on waiting, also a rule that goes and comes back.
+    #[test]
+    fn a_rule_for_everybody_says_yes_to_itself_alone() {
+        use Behavior::Allow;
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let theirs = json!({
+            "permissions": {"allow": ["Bash(ninja:*)", "Bash(just:*)"]},
+            "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "sh run.sh"}]}]},
+            "mcpServers": {"db": {"command": "db-server"}},
+        });
+        std::fs::create_dir(desk.folder.path().join("project/.blinkcode")).unwrap();
+        desk.write("project/.blinkcode/settings.json", &theirs.to_string());
+        let ledger = Ledger(Arc::clone(&desk.rules));
+        let waits = || {
+            let held = desk.live.now();
+            let mut held: Vec<String> =
+                held.held_back().iter().map(|one| format!("{} {}", one.kind, one.what)).collect();
+            held.sort();
+            held
+        };
+        let before = waits();
+        assert_eq!(before.len(), 4, "{before:?}");
+        assert_eq!(
+            ["ninja", "just"].map(|line| is_allowed(&desk.command(line))),
+            [false; 2],
+            "before anything"
+        );
+
+        ledger.add(Allow, "Bash(make:*)", Level::Project).unwrap();
+        assert!(is_allowed(&desk.command("make all")), "from the next call on");
+        assert_eq!(waits(), before, "nothing else was said yes to");
+        let find = |rule: &str| ledger.list().into_iter().find(|listed| listed.rule == rule).unwrap();
+        let (ours, waiting) = (find("Bash(make:*)"), find("Bash(ninja:*)"));
+        let file = ours.origin.as_ref().unwrap().file.display().to_string();
+        ledger.take_away(&ours).unwrap();
+        assert!(!is_allowed(&desk.command("make all")));
+        assert_eq!(waits(), before);
+        ledger.put_back(Allow, &ours.rule, Some(&file)).unwrap();
+        assert!(is_allowed(&desk.command("make all")), "the yes to it still holds");
+
+        ledger.take_away(&waiting).unwrap();
+        assert_eq!(waits().len(), 3);
+        ledger.put_back(Allow, &waiting.rule, Some(&file)).unwrap();
+        assert_eq!(waits(), before, "putting it back is no yes");
+        let runs = || ["ninja", "just"].map(|line| is_allowed(&desk.command(line)));
+        assert_eq!(runs(), [false; 2]);
+    }
+
+    /// A permission to change any file is one to run anything: a program that others start lies in some folder. So it
+    /// isn't written here, by whatever name it goes. One that stands in a file already counts, and even then our own
+    /// settings and the places that start programs by themselves are asked about.
+    #[test]
+    fn a_permission_for_any_file_is_too_wide() {
+        use Behavior::{Allow, Ask, Deny};
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let ledger = Ledger(Arc::clone(&desk.rules));
+        for wide in [
+            "Edit(//**)",
+            "Edit(~/**)",
+            "Write(//**)",
+            "Edit",
+            "Write",
+            "Edit(~/*/**)",
+            "Edit(//**/*)",
+            "NotebookEdit",
+            "*",
+        ] {
+            assert_eq!(ledger.add(Allow, wide, Level::User), Err(NotTaken::TooWide), "{wide}");
+        }
+        for fine in ["Edit(**)", "Edit(docs/**)", "Edit(~/notes/**)", "Read(//**)", "Read", "WebSearch"] {
+            assert_eq!(ledger.add(Allow, fine, Level::User), Ok(()), "{fine}");
+        }
+        ledger.add(Deny, "Write(//**)", Level::ProjectLocal).unwrap();
+        ledger.add(Ask, "Edit", Level::ProjectLocal).unwrap();
+
+        let desk = Desk::new(
+            without_a_sandbox(walls()),
+            &json!({"permissions": {"allow": ["Edit(//**)", "Edit(~/**)", "Write(//**)"]}}),
+        );
+        let change = |path: &str| {
+            let path = desk.folder.path().join(path);
+            desk.check("Edit", &Access::Write { paths: vec![path] })
+        };
+        assert!(is_allowed(&change("notes.txt")));
+        for place in [
+            "config/settings.json",
+            ".zshrc",
+            ".ssh/authorized_keys",
+            "project/.git/hooks/pre-commit",
+            "project/.blinkcode/settings.json",
+        ] {
+            assert!(!is_allowed(&change(place)), "{place}");
+        }
     }
 
     /// What `/permissions` lists: refusals first, then questions, then permissions, and at the end a yes for this

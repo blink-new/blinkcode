@@ -94,10 +94,16 @@ impl App {
             RuleTrouble::Said(words) => words,
             RuleTrouble::TooWide => {
                 let more = if may_have_all { ", or use Full access for a while with shift+tab" } else { "" };
-                format!(
+                let is_about_files = matches!(&order, RuleOrder::Add { rule, .. }
+                    if ["Edit", "Write", "NotebookEdit", "apply_patch"].iter().any(|tool| rule.starts_with(tool)));
+                let what = if is_about_files {
+                    "This rule lets any file be changed, also programs that others start. Name the folder, as in \
+                     Edit(~/notes/**)"
+                } else {
                     "This rule lets anything run, so you wouldn't be asked about anything any more. Name the command \
-                     more closely, as in Bash(python3 build.py){more}"
-                )
+                     more closely, as in Bash(python3 build.py)"
+                };
+                format!("{what}{more}")
             }
         });
         match (order, trouble) {

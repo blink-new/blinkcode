@@ -178,6 +178,14 @@ fn a_rule_that_is_too_wide_says_what_to_do() {
         let screen = person.screen().split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(screen.contains("Name the command more closely, as in Bash(python3 build.py)"), "{screen}");
         assert_eq!(screen.contains("use Full access for a while with shift+tab"), began_with_all, "{screen}");
+        let order =
+            RuleOrder::Add { does: RuleDoes::Allows, rule: "Edit(//**)".into(), place: RulePlace::Mine };
+        person.app.rules_changed(order, rows(), Err(RuleTrouble::TooWide));
+        let screen = person.screen().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            screen.contains("lets any file be changed") && screen.contains("as in Edit(~/notes/**)"),
+            "{screen}"
+        );
     }
 }
 

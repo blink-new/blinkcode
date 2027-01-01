@@ -24,7 +24,7 @@ use crate::{
     },
     made::clock,
     paths::{self, Device, Guard, Spot},
-    rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
+    rules::{Applies, CommandRule, Covers, NotTaken, ReadyPath, Rule, name_in, new_rule},
     sums,
     syntax::Unreadable,
     table::table,
@@ -206,9 +206,12 @@ impl Ready {
     }
 }
 
+/// The tools that change files by their names.
+const CHANGE_FILES: [&str; 5] = ["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"];
+
 /// `Bash`, `Bash(python3 *)`: whoever has this needs no other permission. `Bash(python3 x.py)`
 /// names what runs.
-pub(crate) fn is_broad(rule: &Rule) -> bool {
+fn is_broad(rule: &Rule) -> bool {
     let Covers::Command(command) = &rule.covers else { return false };
     let starts = |name: &String| starts_anything(name.rsplit('/').next().unwrap_or(name));
     rule.behavior == Behavior::Allow
@@ -415,6 +418,29 @@ impl PermissionEngine {
             Shell::PowerShell => windows::powershell(line, cwd, &self.places),
             Shell::Cmd => windows::cmd(line, cwd, &self.places),
         }
+    }
+
+    /// Whether somebody may write this rule into their settings now.
+    pub fn may_add(&self, behavior: Behavior, text: &str) -> Result<(), NotTaken> {
+        let rule = new_rule(behavior, text)?;
+        let is_too_wide = behavior == Behavior::Allow && (is_broad(&rule) || self.opens_every_folder(rule));
+        if is_too_wide { Err(NotTaken::TooWide) } else { Ok(()) }
+    }
+
+    /// Whether with this rule alone a file can be changed in a folder that it doesn't name, of the disk or of the
+    /// person: then also where programs lie that others start.
+    fn opens_every_folder(&self, rule: Rule) -> bool {
+        const NOBODY_NAMES: &str = "a-folder-that-no-rule-names/x";
+        let alone =
+            Self { rules: vec![Ready::given_here(rule, &self.places)], careful: false, ..self.clone() };
+        let disk = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+        let folders = self.places.home.iter().chain([&disk]);
+        folders.map(|folder| Access::Write { paths: vec![folder.join(NOBODY_NAMES)] }).any(|access| {
+            CHANGE_FILES.iter().any(|tool| {
+                let call = Call { tool, input: &Value::Null, access: &access, mode: PermissionMode::Default };
+                alone.decide(&call).action == Action::Allow
+            })
+        })
     }
 
     /// Permissions that don't count in the mode `auto`, because they let anything run.
