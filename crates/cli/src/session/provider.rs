@@ -9,7 +9,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
-use super::{Failure, Notes, company, other_provider, own_models, own_providers, usage};
+use super::{BLINK, Failure, Notes, other_provider, own_models, own_providers, usage};
 use crate::{
     exit::Exit,
     first,
@@ -22,7 +22,6 @@ pub struct Provider {
     /// The name of the model at this provider.
     pub model: String,
     pub client: Client,
-    pub key: Option<Secret>,
     pub key_source: String,
     pub net: Net,
     /// The search that belongs to the account.
@@ -48,23 +47,25 @@ pub async fn connect(
     if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
         notes.set_up(trouble);
     }
-    if let Some((name, model)) = named.split_once(':')
+    let options = |provider: &str| {
+        let mut options = own_models::options(cli, config, provider);
+        options.masker = notes.masker.clone();
+        options
+    };
+    let of_blink = named.strip_prefix("blink:");
+    if of_blink.is_none()
+        && let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
-        let options = own_models::options(cli, config, name);
         config.policy().provider(name).map_err(usage)?;
-        let own = config.settings().providers.get(name).and_then(|own| own.models.get(model));
-        let there = own.and_then(|own| own.id.as_deref()).unwrap_or(model);
-        company::keeps_nothing(config, &endpoint, there).map_err(usage)?;
         let (key, key_source) = key_of(config, &environment, &endpoint, notes).await?;
-        if let Some(key) = &key {
-            endpoint = endpoint.with_key(key.clone());
+        if let Some(key) = key {
+            endpoint = endpoint.with_key(key);
         }
-        let client = Client::new(endpoint, net.clone(), options);
+        let client = Client::new(endpoint, net.clone(), options(name));
         let (name, model) = (name.into(), model.into());
-        return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
+        return Ok(Provider { name, model, client, key_source, net, search: Vec::new() });
     }
-    company::keeps_nothing(config, &Endpoint::blink(), named).map_err(usage)?;
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
     let active = ActiveProfile::at(config.paths().data.join("profile")).get().map_err(usage)?;
@@ -83,24 +84,17 @@ pub async fn connect(
         notes.set_up(chosen.explain());
     }
     config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
-    let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
-    let address = hosts.ai("").to_string().trim_end_matches('/').to_owned();
-    if address != endpoint.base_url {
-        // Whatever stands there may not unpack.
-        endpoint.dialect.gzip_up_to = None;
-        endpoint.base_url = address;
-    }
+    let mut endpoint = own_providers::blink(config, &hosts).with_key(chosen.key.clone());
     endpoint.account = chosen.workspace_id;
     let origin = hosts.ai("").origin().ascii_serialization();
-    let client = Client::new(endpoint, net.clone(), own_models::options(cli, config, "blink"));
+    let client = Client::new(endpoint, net.clone(), options(BLINK));
     // After another sign-in the search is on its account, too.
     let payer = client.clone();
     let search = BlinkSearch::new(net.clone(), &origin, move || payer.signed_in_key());
     Ok(Provider {
-        name: "blink".into(),
-        model: client.full_name(named),
+        name: BLINK.into(),
+        model: client.full_name(of_blink.unwrap_or(named)),
         client,
-        key: Some(chosen.key),
         key_source: chosen.source.to_string(),
         net,
         search: vec![Arc::new(search)],

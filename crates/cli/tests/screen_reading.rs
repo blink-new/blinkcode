@@ -354,6 +354,40 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.wait_for("esc stop").unwrap();
 }
 
+/// F-0402: a proxy without its password, and certificates. What can't be used says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_has_the_proxy_and_the_certificates() {
+    let stage = Stage::new([]).await;
+    let odd = stage.write("odd.pem", "nothing\n");
+    let env = [
+        ("HTTPS_PROXY", "http://me:hunter2@proxy.example:3128"),
+        ("NO_PROXY", "127.0.0.1,.corp.example"),
+        ("NODE_EXTRA_CA_CERTS", odd.to_str().unwrap()),
+        ("BLINKCODE_CLIENT_CERT", "/not/there.pem"),
+    ];
+    let terminal = ready(&stage, &env);
+    terminal.resize(60, 160).unwrap();
+    say(&terminal, "/status");
+    terminal.wait_for("This session").unwrap();
+    wait_for_words(&terminal, "Own certificate can't be used.");
+    let first = terminal.screen();
+    terminal.type_text("d").unwrap();
+    wait_for_words(&terminal, "Proxy http://proxy.example:3128");
+    let screen = first + &terminal.screen();
+    let joined: String = screen.split_whitespace().collect();
+    for part in [
+        "Proxyhttp://proxy.example:3128,butnotfor127.0.0.1,.corp.example",
+        "Certificatescan'tbeused.",
+        "Couldn'treadacertificatefrom",
+        "odd.pem",
+        "Owncertificatecan'tbeused.",
+        "/not/there.pem",
+    ] {
+        assert!(joined.contains(part), "{part} is missing\n{screen}");
+    }
+    assert!(!joined.contains("hunter2"), "{screen}");
+}
+
 /// F-0441: what would change, with its place in the file, and one yes for the whole session.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_yes_covers_the_edits_of_the_session() {

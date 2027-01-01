@@ -6,7 +6,7 @@
 mod support;
 
 use blinkcode_testkit::look::is_idle;
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -258,6 +258,46 @@ async fn logout_forgets_the_key_and_the_next_prompt_offers_to_sign_in() {
     assert_eq!(leave(terminal), 0);
     // Windows lets nobody read the files that a running program has locked, so they are read now.
     assert!(!files(stage.home.path()).iter().any(has_key));
+}
+
+/// F-0005, F-0358: a session that began with another provider and went over to Blink is signed out like
+/// any other. What goes wrong at the other provider is never put on the account.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_reaches_an_account_that_came_later() {
+    let stage = signed_in().await;
+    let here = FakeModel::start([Reply::text("From here.")]).await.unwrap();
+    here.route("/v1/models", Reply::json(json!({"data": [{"id": "heron-9", "context_length": 200_000}]})));
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = json!({"providers": {"here": {"baseUrl": format!("{}/v1", here.url())}}});
+    std::fs::write(folder.join("settings.json"), own.to_string()).unwrap();
+    stage.has_models(&[("zai/glm-5.4", 200_000)]);
+    stage.model.push(Reply::text("From Blink."));
+
+    let terminal = open(&stage, &["--model", "here:heron-9"], &OVER_SSH);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/model blink:zai/glm-5.4");
+    wait_for_model(&terminal, "glm-5.4");
+    say(&terminal, "first");
+    terminal.wait_for("From Blink.").unwrap();
+    assert_eq!(keys_of(&stage), [KEY]);
+    say(&terminal, "/logout");
+    terminal.wait_for("Signed out of").unwrap();
+    say(&terminal, "second");
+    terminal.wait_for("You are signed out.").unwrap();
+    assert_eq!(keys_of(&stage).len(), 1, "nothing goes out after the sign-out");
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    // The other provider has nothing to do with it.
+    say(&terminal, "/model here:heron-9");
+    wait_for_model(&terminal, "heron-9");
+    say(&terminal, "third");
+    terminal.wait_for("From here.").unwrap();
+    here.push(Reply::error(401, json!({"error": {"message": "wrong key over here"}})));
+    say(&terminal, "fourth");
+    terminal.wait_for("wrong key over here").unwrap();
+    assert!(!terminal.screen().contains("You are signed out."), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
 }
 
 /// F-0014: one line when the balance is nearly used up, once, and the turn goes on.

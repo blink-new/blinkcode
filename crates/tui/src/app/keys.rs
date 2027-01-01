@@ -1024,6 +1024,7 @@ impl App {
             self.level = None;
             if self.is_choosing_theme() {
                 self.effects.push(Effect::FindThemes);
+                self.themes_come = true;
             }
         }
         // The cursor may stand anywhere in what is looked for.
@@ -1197,6 +1198,12 @@ impl App {
         (self.models, self.more_models_come) = (models, more_come);
         if self.draft.has_pictures() {
             self.warn_of_blind_model();
+        }
+        if is("effort", self.command_name())
+            && self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument)
+        {
+            // Now it is known which levels the model has.
+            self.list_again();
         }
         if !is("model", self.command_name()) {
             return;
@@ -1383,13 +1390,16 @@ impl App {
             return true;
         }
         let has_no_models = self.is_choosing_model() && self.models.is_empty() && self.more_models_come;
+        // One of the person's own is found a moment after the list opens. Those of ours are there at once.
+        let has_none = self.menu.as_ref().is_some_and(|menu| menu.count() == 0);
+        let themes_come = self.themes_come && has_none && self.is_choosing_theme();
         // The second time it means what stands there, whatever is found.
         let is_too_early = self.key_waits.take().is_none()
-            && self.menu.as_ref().is_some_and(|menu| menu.is_searching)
+            && (themes_come || self.menu.as_ref().is_some_and(|menu| menu.is_searching))
             && !(key.shift || key.alt || key.ctrl);
         let waits = match key.code {
             Code::Enter => has_no_models || is_too_early,
-            Code::Tab => is_too_early,
+            Code::Tab => is_too_early && !themes_come,
             _ => false,
         };
         if waits {

@@ -122,7 +122,11 @@ impl Client {
             let message = format!("{provider} has no decision models.");
             return Err(ModelError::BadRequest { message });
         };
-        let body = request.body();
+        if let Some(message) = self.retention_problem(&request.model) {
+            return Err(ModelError::BadRequest { message });
+        }
+        let keep_nothing = request.keep_nothing || self.wants_zero_retention();
+        let body = DecisionRequest { keep_nothing, ..request.clone() }.body();
         let answer = tokio::time::timeout(patience, self.post_json(&url, &request.model, &body));
         let answer = answer.await.map_err(|_| ModelError::Unavailable {
             message: format!("{} did not answer in {} ms.", request.model, patience.as_millis()),

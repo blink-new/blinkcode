@@ -12,7 +12,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use blinkcode_protocol::{Message, Part, Role, ToolContent, ToolResult};
+use blinkcode_protocol::{Message, Part, Role, ToolContent, ToolResult, ToolSpec};
 use serde_json::{Value, json};
 
 use crate::{Format, json as text, names::Names, pictures};
@@ -70,6 +70,8 @@ pub(crate) struct Rules<'a> {
     pub reasoning_from: usize,
     /// Pictures that would make the provider refuse the request, by their place in memory.
     pub left_out: HashSet<usize>,
+    /// Tools that came late go in the way of the model's maker, and not as words.
+    pub late_tools: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -109,6 +111,8 @@ pub(crate) struct Outcome<'a> {
     pub name: String,
     pub content: Vec<Shown<'a>>,
     pub is_error: bool,
+    /// What this call loaded, for a model that gets it in its maker's own way.
+    pub loaded: &'a [ToolSpec],
 }
 
 pub(crate) fn tidy<'a, M: Borrow<Message>>(messages: &'a [M], rules: &Rules) -> Vec<Turn<'a>> {
@@ -211,7 +215,7 @@ fn pieces<'a>(message: &'a Message, reasoning: bool, rules: &Rules, ids: &mut Id
                 name: rules.names.send(if call.name.is_empty() { "unknown_tool" } else { &call.name }),
                 arguments: arguments(&call.arguments),
             }),
-            Part::Reasoning { .. } | Part::Image { .. } | Part::ToolResult(_) => {}
+            Part::Reasoning { .. } | Part::Image { .. } | Part::ToolResult(_) | Part::LateTools { .. } => {}
         }
     }
     pieces
@@ -219,11 +223,17 @@ fn pieces<'a>(message: &'a Message, reasoning: bool, rules: &Rules, ids: &mut Id
 
 /// The result of each call: the first one there is, before the model speaks again.
 fn results<'a, M: Borrow<Message>>(pieces: &[Piece], after: &'a [M], rules: &Rules) -> Vec<Outcome<'a>> {
-    let mut found: Vec<&ToolResult> = after
-        .iter()
-        .map(Borrow::borrow)
-        .take_while(|message: &&Message| message.role != Role::Assistant)
-        .flat_map(|message| &message.parts)
+    let parts = || {
+        let messages = after.iter().map(Borrow::borrow);
+        messages.take_while(|message: &&Message| message.role != Role::Assistant).flat_map(|it| &it.parts)
+    };
+    let loaded = |id: &str| {
+        parts().find_map(|part| match part {
+            Part::LateTools { call_id, tools } if rules.late_tools && call_id == id => Some(tools.as_slice()),
+            _ => None,
+        })
+    };
+    let mut found: Vec<&ToolResult> = parts()
         .filter_map(|part| match part {
             Part::ToolResult(result) => Some(result),
             _ => None,
@@ -242,7 +252,8 @@ fn results<'a, M: Borrow<Message>>(pieces: &[Piece], after: &'a [M], rules: &Rul
                 Some(result) => (outcome(result, rules), result.is_error),
                 None => (vec![Shown::Text(NO_RESULT)], true),
             };
-            Outcome { id: id.clone(), name: name.clone(), content, is_error }
+            let loaded = loaded(original_id).unwrap_or_default();
+            Outcome { id: id.clone(), name: name.clone(), content, is_error, loaded }
         })
         .collect()
 }
@@ -356,6 +367,7 @@ mod tests {
             system_midway: true,
             reasoning_from: 0,
             left_out: HashSet::new(),
+            late_tools: false,
         };
         tidy(messages, &rules)
     }
@@ -512,6 +524,7 @@ mod tests {
             system_midway: false,
             reasoning_from: 0,
             left_out: HashSet::new(),
+            late_tools: false,
         };
         assert_eq!(tidy(&messages, &rules), [Turn::User(vec![Shown::Text(NO_IMAGE)])]);
     }
