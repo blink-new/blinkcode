@@ -12,7 +12,7 @@ use blinkcode_models::Profile;
 
 use super::{
     BLINK, Before, Failure, GoesOn, Live, Notes, Request, other_provider, own_models, own_providers,
-    parts::{look_for_new, not_there},
+    parts::{look_for, look_for_new, not_there},
     provider::{Provider, connect},
     saved::{Saved, open_session},
     settings::{Loaded, load, load_config},
@@ -222,6 +222,31 @@ async fn as_before(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -
     }
 }
 
+/// A session of 0.1.3 or before has a model and doesn't say whose. So it goes on with whoever answers today, as it did
+/// then, and keeps its model when that provider has it. `None` when nobody can tell: then the one chosen today answers.
+/// It never goes to another provider because of its name.
+async fn still_there(config: &Config, provider: &Provider, model: &str) -> Result<Option<String>, Failure> {
+    let Provider { name, client, .. } = provider;
+    let model = if name == BLINK { client.full_name(model) } else { model.to_owned() };
+    if model == provider.model {
+        return Ok(None);
+    }
+    look_for(client, &model).await;
+    let is_own = own_models::settings(config, name).contains_key(&model);
+    if !is_own {
+        if client.catalog().age().is_none() {
+            return Ok(None);
+        }
+        if let Some(near) = not_there(client, &model) {
+            let (whose, help) = (client.endpoint().title(), "Use another model with `--model`.");
+            return Err(usage(format!("{whose} doesn't have it. {near}{help}")));
+        }
+    }
+    config.policy().model(name, client.name_there(&model)).map_err(usage)?;
+    client.retention_problem(&model).map_or(Ok(()), |problem| Err(usage(problem)))?;
+    Ok(Some(model))
+}
+
 async fn who_answers(
     cli: &RunArgs,
     config: &Config,
@@ -236,7 +261,7 @@ async fn who_answers(
     let is_company = config.origin("model").is_some_and(|origin| origin.level == Level::Company);
     let earlier =
         before.filter(|_| cli.model.is_none() && !is_company).and_then(|before| before.model(config));
-    let (earlier, lost) = match earlier.filter(|earlier| earlier != named) {
+    let (earlier, mut lost) = match earlier.filter(|earlier| earlier != named) {
         None => (None, None),
         Some(earlier) => match as_before(cli, config, &earlier, notes).await {
             Ok(provider) => (Some(provider), None),
@@ -248,10 +273,29 @@ async fn who_answers(
             Err(failure) => (None, Some((earlier, failure.message))),
         },
     };
-    let provider = match earlier {
+    let of_somebody = before
+        .filter(|_| cli.model.is_none() && !is_company)
+        .and_then(|before| before.model_of_somebody(config));
+    let mut provider = match earlier {
         Some(provider) => provider,
         None => connect_to_model(cli, config, reads_first, notes).await?,
     };
+    if let Some(model) = of_somebody.filter(|_| !provider.is_stand_in) {
+        match still_there(config, &provider, model).await {
+            Ok(Some(model)) => provider.model = model,
+            Ok(None) => {}
+            Err(Failure { exit, message }) if !reads_first => {
+                return Err(Failure {
+                    exit,
+                    message: format!("This session had the model {model}. {message}"),
+                });
+            }
+            Err(failure) => lost = Some((model.to_owned(), failure.message)),
+        }
+        if provider.name != BLINK && lost.is_none() && notes.has_screen {
+            notes.speak_up(format!("{} answers with {}", provider.client.endpoint().title(), provider.model));
+        }
+    }
     allowed(config, &provider)?;
     let is_stand_in = provider.is_stand_in || lost.is_some();
     let provider = Provider { is_stand_in, ..provider };

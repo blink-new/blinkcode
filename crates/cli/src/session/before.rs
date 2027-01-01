@@ -41,22 +41,33 @@ impl Before {
     }
 
     /// As `--model` takes it, also when its provider isn't set up any more: whoever connects to it says so. `None`
-    /// when it was held with another program, whose models have names of their own.
+    /// when it was held with another program, whose models have names of their own, and when the file doesn't say whose
+    /// model it is.
     pub fn model(&self, config: &Config) -> Option<String> {
         let model = self.model.as_ref()?;
         match &self.provider {
             _ if names_a_provider(config, model) => Some(model.clone()),
-            None => Some(model.clone()),
+            None => None,
+            Some(name) if name == BLINK => Some(model.clone()),
             Some(name) if Agent::ALL.iter().any(|agent| agent.to_string() == *name) => None,
             Some(name) => Some(format!("{name}:{model}")),
         }
+    }
+
+    /// The model of a session of 0.1.3 or before, whose file doesn't say who had it.
+    pub fn model_of_somebody(&self, config: &Config) -> Option<&str> {
+        let model = self.model.as_deref().filter(|_| self.provider.is_none())?;
+        (!names_a_provider(config, model)).then_some(model)
     }
 
     /// Whether its model can answer again.
     fn is_known(&self, config: &Config) -> bool {
         let Some(model) = &self.model else { return false };
         names_a_provider(config, model)
-            || self.provider.as_ref().is_none_or(|name| other_provider(config, name).is_some())
+            || self
+                .provider
+                .as_ref()
+                .is_none_or(|name| name == BLINK || other_provider(config, name).is_some())
     }
 
     pub fn effort(&self, config: &Config) -> Option<Effort> {

@@ -122,7 +122,7 @@ impl Draft {
         let had = had.and_then(|had| had.effort(&ground.config));
         let effort = ground.cli.effort.and(settings.effort).or(had);
         options.effort = effort;
-        options.provider = (provider.name != "blink").then(|| provider.name.clone());
+        options.provider = Some(provider.name.clone());
         options.retry = RetryPolicy::with_a_person(ground.attended);
         options.limits = Limits {
             turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
