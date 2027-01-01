@@ -1031,8 +1031,6 @@ fn the_sandbox_and_the_way_out_of_it() {
         "ln -s ~/Documents k",
         "docker ps; rm -r ~/Documents",
         "curl -O https://x.example; rm -r ~/Documents",
-        "docker ps; echo x > a.txt",
-        "docker ps; ./evil",
     ] {
         assert_eq!(got(&engine, Bypass, line), (Allow, inside()), "{line}");
     }
@@ -1040,14 +1038,15 @@ fn the_sandbox_and_the_way_out_of_it() {
         ("echo x >> ~/.zshrc", world.home.join(".zshrc")),
         ("echo x >> ~/.zshrc; rm -r ~/Documents", world.home.join(".zshrc")),
         ("echo x > .git/hooks/pre-commit", world.root.join(".git/hooks/pre-commit")),
-        ("curl -o HOME/.zshrc https://x.example", world.home.join(".zshrc")),
     ] {
         let Some(Hold::Sandbox { also_writable, .. }) = got(&engine, Bypass, line).1 else {
             panic!("{line}")
         };
         assert_eq!(also_writable, [place], "{line}");
     }
-    assert_eq!(got(&engine, Bypass, "docker ps | grep web"), (Allow, Some(Hold::Outside)));
+    for line in ["docker ps | grep web", "docker ps; echo x > a.txt", "docker ps; ./evil"] {
+        assert_eq!(got(&engine, Bypass, line), (Allow, Some(Hold::Outside)), "{line}");
+    }
     assert_eq!(leave(&engine, Bypass, "docker ps; ./evil").hold, Some(Hold::Outside));
     // Keys and logins stay shut there too, for a file tool as for a command.
     let key = world.home.join(".ssh/id_rsa");

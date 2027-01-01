@@ -2065,8 +2065,8 @@ impl<'e> View<'e> {
     }
 
     /// What this command may read although it was never said that it may, because the sandbox hides keys, logins and
-    /// what a rule refuses. This line runs outside, so there it would find them.
-    fn finds_it_open(self, part: &Judged) -> Option<Finding> {
+    /// what a rule refuses. This line runs outside, so there it would find them. `surely`: not what only may be one.
+    fn finds_it_open(self, part: &Judged, surely: bool) -> Option<Finding> {
         // Of the others nobody can say what they read, and a question for them says so.
         if !self.goes_out || self.leaves(part) || part.effect == Effect::Unsure {
             return None;
@@ -2075,6 +2075,7 @@ impl<'e> View<'e> {
             part.files.iter().filter(|file| !file.writes && !file.names && file.via != Via::Perhaps);
         read.find_map(|file| {
             let why = match &file.place {
+                Where::Unknown if surely => return None,
                 Where::Unknown => {
                     format!(
                         "it reads {}, and outside the sandbox that can be a file with keys or logins",
@@ -2137,12 +2138,10 @@ impl<'e> View<'e> {
             return Hold::Outside;
         }
         let closed: Vec<PathBuf> = judged.iter().flat_map(|part| self.closed(part)).collect();
-        // In `bypass` nobody saw the question. Without a reason a line stays in the sandbox,
-        // unless all it does has to be outside and changes no place that is closed.
+        // One part that has to is enough, and the whole line goes. In `bypass` nobody saw a question, so there it stays
+        // when another part would do what only the sandbox keeps it from.
         let goes_out = judged.iter().any(|part| self.leaves(part))
-            && (mode != PermissionMode::Bypass
-                || closed.is_empty()
-                    && !judged.iter().any(|part| self.goes_along(part) || self.moves_git(part)));
+            && (mode != PermissionMode::Bypass || !judged.iter().any(|part| self.is_a_slip_outside(part)));
         if goes_out {
             return Hold::Outside;
         }
@@ -2182,13 +2181,22 @@ impl<'e> View<'e> {
         closed
     }
 
+    /// Whether the sandbox alone saves from what this one does: it removes something where commands can't write, or reads
+    /// what is hidden from them. What nobody knows before it runs counts when it is removed, and not when it is read.
+    fn is_a_slip_outside(self, part: &Judged) -> bool {
+        let is_known = |file: &FileUse| !file.writes || matches!(file.place, Where::At(_));
+        part.destroys.is_some() && !(part.files.iter().all(is_known) && self.closed(part).is_empty())
+            || part.files.iter().any(|file| self.names_closed(file))
+            || self.finds_it_open(part, true).is_some()
+    }
+
     /// Whether this one would leave the sandbox only because another part of the line does,
     /// though it can do anything, changes files, or reads what the sandbox would hide from it.
     fn goes_along(self, part: &Judged) -> bool {
         !self.leaves(part)
             && (part.effect == Effect::Unsure
                 || part.files.iter().any(|file| file.writes)
-                || self.finds_it_open(part).is_some())
+                || self.finds_it_open(part, false).is_some())
     }
 
     /// Whether a command in the sandbox can write here in any case.
@@ -2289,7 +2297,7 @@ impl<'e> View<'e> {
                 .that_stays(rule.origin.level == Level::Company)
         });
         let careful = self.engine.careful.then(|| self.careful());
-        let found_open = self.finds_it_open(part).filter(|_| mode != PermissionMode::Bypass);
+        let found_open = self.finds_it_open(part, false).filter(|_| mode != PermissionMode::Bypass);
         let unkept = ((part.effect != Effect::Harmless || found_open.is_some())
             && self.nothing_keeps_closed_places(all))
         .then(|| {

@@ -12,7 +12,7 @@ use blinkcode_config::{
     Behavior::{self, Allow, Ask, Deny},
     Level, Origin,
 };
-use blinkcode_permissions::{Action, Call, Evaluation, PermissionEngine, RuleSet, Sandbox};
+use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, RuleSet, Sandbox};
 use blinkcode_protocol::{
     Access, AnsweredBy, McpName,
     PermissionMode::{self, AcceptEdits, Auto, Bypass, Default},
@@ -464,4 +464,62 @@ fn a_line_that_cannot_be_read_asks_only_for_what_stands_in_it() {
     // So many different ones that nobody looks at each.
     let many: String = (0..2_000).map(|at| format!("git log x{at}; ")).collect();
     assert_eq!(world.run(&engine, Bypass, &many).action, Action::Ask);
+}
+
+/// Nobody is asked there, so nobody hears that a push stayed in the sandbox because of what stands beside it. The whole
+/// line leaves as soon as one part has to. What only the sandbox saves from a slip doesn't go with it.
+#[test]
+fn a_line_leaves_the_sandbox_as_a_whole() {
+    let world = World::new();
+    std::fs::create_dir_all(world.home.join("Documents")).unwrap();
+    std::fs::create_dir_all(world.home.join(".ssh")).unwrap();
+    std::fs::write(world.home.join(".ssh/id_rsa"), "x").unwrap();
+    std::fs::write(world.root.join(".env"), "KEY=x").unwrap();
+    let refusing = RuleSet::new().with(Deny, "Read(./.env)").with(Deny, "Bash(npm publish:*)");
+    let hold = |engine: &PermissionEngine, line: &str| {
+        let got = decide(engine, "Bash", &Value::Null, &command(&world, line, None), Bypass);
+        assert_eq!(got.action, Action::Allow, "{line}: {}", got.reason);
+        got.hold.unwrap()
+    };
+    let mut wrong = Vec::new();
+    for (name, rules) in [("no rules", RuleSet::new()), ("rules", refusing.clone())] {
+        let engine = world.engine(rules, true);
+        for (leaves, line) in [
+            (true, "git push"),
+            (true, "git status -sb && git push"),
+            (true, "./check.sh && git push"),
+            (true, "npm test; git push"),
+            (true, "git add . && git commit -m two && git push"),
+            (true, "git add -A; git commit -qm two; git push origin HEAD"),
+            (true, "date +%N > b.txt && git add b.txt && git commit -qm two && git push"),
+            (true, "./check.sh; s=$?; if [ \"$s\" -ne 0 ]; then exit \"$s\"; fi; git push"),
+            (true, "rm -rf build && npm run build && git push"),
+            (true, "git reset --hard && git push --force"),
+            (true, "for f in *.md; do cat \"$f\"; done; git push"),
+            (true, "cat \"$f\"; git push"),
+            (true, "echo x >> ~/.zshrc; git push"),
+            (true, "curl -o ~/.zshrc https://x.example"),
+            (true, "docker ps | grep web"),
+            (true, "docker ps; ./evil"),
+            (true, "echo x > .git/commondir"),
+            (false, "./check.sh"),
+            (false, "rm -rf ~/Documents; git push"),
+            (false, "git push; rm -r ~/Documents"),
+            (false, "rm -rf \"$X\"; git push"),
+            (false, "grep -r x ~; git push"),
+            (false, "python3 -c 'print(open(\"HOME/.ssh/id_rsa\").read())'; git push"),
+        ] {
+            if (hold(&engine, line) == Hold::Outside) != leaves {
+                wrong.push(format!("{name}, {}: {line}", if leaves { "stays" } else { "leaves" }));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Refused files are hidden from `grep` by the sandbox alone.
+    let engine = world.engine(refusing, true);
+    assert_ne!(hold(&engine, "grep -r KEY .; git push"), Hold::Outside);
+    for line in ["git push && npm publish", "cat .env; git push"] {
+        let got = decide(&engine, "Bash", &Value::Null, &command(&world, line, None), Bypass);
+        assert_eq!(got.action, Action::Deny, "{line}");
+    }
 }
