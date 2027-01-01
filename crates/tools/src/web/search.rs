@@ -1,6 +1,6 @@
 //! `WebSearch`: through whichever provider answers.
 
-use std::{sync::Arc, time::Duration};
+use std::{pin::Pin, sync::Arc, time::Duration};
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_net::{
@@ -136,18 +136,26 @@ fn domain(given: &str) -> String {
     host.strip_prefix("www.").map_or(host.clone(), str::to_owned)
 }
 
+/// The key for a search, or why there is none. With `true` the last one was refused.
+type AskKey = Arc<dyn Fn(bool) -> Pin<Box<dyn Future<Output = Result<Secret, String>> + Send>> + Send + Sync>;
+
 /// The search that comes with a Blink account. It is paid from the same credits.
 pub struct BlinkSearch {
     net: Net,
     url: String,
-    key: Arc<dyn Fn() -> Option<Secret> + Send + Sync>,
+    key: AskKey,
 }
 
 impl BlinkSearch {
     /// `origin` is `https://core.blink.new`. `key` is asked before every search, because the
-    /// person may sign in or out in between.
-    pub fn new(net: Net, origin: &str, key: impl Fn() -> Option<Secret> + Send + Sync + 'static) -> Self {
-        Self { net, url: format!("{}/api/v1/search", origin.trim_end_matches('/')), key: Arc::new(key) }
+    /// person may sign in or out in between, and with `true` after one that was refused: some keys last only
+    /// for minutes.
+    pub fn new<F>(net: Net, origin: &str, key: impl Fn(bool) -> F + Send + Sync + 'static) -> Self
+    where
+        F: Future<Output = Result<Secret, String>> + Send + 'static,
+    {
+        let url = format!("{}/api/v1/search", origin.trim_end_matches('/'));
+        Self { net, url, key: Arc::new(move |was_refused| Box::pin(key(was_refused))) }
     }
 }
 
@@ -162,19 +170,41 @@ impl SearchProvider for BlinkSearch {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, ToolError> {
-        let Some(key) = (self.key)() else {
-            return Err(ToolError::Failed("not signed in".into()));
-        };
+        let key = (self.key)(false).await.map_err(ToolError::Failed)?;
         let body = json!({"query": with_sites(query), "count": 10}).to_string();
-        let request = |client: &Client| {
-            client
-                .post(&self.url)
-                .bearer_auth(key.expose())
-                .header("content-type", "application/json")
-                .body(body.clone())
+        let ask = async |key: &Secret| {
+            let request = |client: &Client| {
+                client
+                    .post(&self.url)
+                    .bearer_auth(key.expose())
+                    .header("content-type", "application/json")
+                    .body(body.clone())
+            };
+            ask_service(&self.net, &self.url, request).await
         };
-        let answer = ask_service(&self.net, &self.url, request).await?;
+        let answer = match ask(&key).await {
+            Err(refused) if refused.status == Some(401) => {
+                let new = (self.key)(true).await.map_err(ToolError::Failed)?;
+                if new == key {
+                    return Err(refused.into());
+                }
+                ask(&new).await?
+            }
+            answer => answer?,
+        };
         Ok(hits(&answer["results"], "description", "published"))
+    }
+}
+
+/// Why a service gave nothing. Without a status there was no answer.
+struct Refused {
+    status: Option<u16>,
+    why: String,
+}
+
+impl From<Refused> for ToolError {
+    fn from(refused: Refused) -> Self {
+        Self::Failed(refused.why)
     }
 }
 
@@ -183,8 +213,8 @@ async fn ask_service(
     net: &Net,
     url: &str,
     request: impl Fn(&Client) -> RequestBuilder,
-) -> Result<Value, ToolError> {
-    let failed = |text: String| ToolError::Failed(text);
+) -> Result<Value, Refused> {
+    let failed = |why: String| Refused { status: None, why };
     let broken = |error: &reqwest::Error| failed(net.explain(url, error).to_string());
     let client = net.client(url).await.map_err(|error| failed(error.to_string()))?;
     let response = request(&client).send().await.map_err(|error| broken(&error))?;
@@ -197,13 +227,14 @@ async fn ask_service(
     let answer = answer.unwrap_or_default();
     let said = ["/error", "/error/message", "/error/detail", "/detail/error"];
     let said = said.iter().find_map(|place| answer.pointer(place)?.as_str()).unwrap_or_default();
-    Err(failed(match status.as_u16() {
+    let why = match status.as_u16() {
         401 | 403 => "the key is not accepted".into(),
         // 432 and 433 are what Tavily says when a plan or a budget is used up.
         402 | 432 | 433 => "there is no credit left".into(),
         429 => "it is at its limit".into(),
         _ => format!("{status} {}", &said[..floor(said, 200)]),
-    }))
+    };
+    Err(Refused { status: Some(status.as_u16()), why })
 }
 
 /// Search services the person has a key for, in their usual variables. A second one answers

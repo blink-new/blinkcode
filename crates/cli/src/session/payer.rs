@@ -177,11 +177,23 @@ impl Payer {
         // Of a key in a variable nobody knows who paid, and whoever signs in now has chosen it.
         if before.is_none() || before == new.workspace_id {
             self.take(new);
-            return Ok(SignedIn::Same);
+            return Ok(SignedIn::Done(self.who_pays().await));
         }
         let name = self.account.workspace(&new.key).await.map(|workspace| workspace.name);
         *lock(&self.waiting) = Some(new);
         Ok(SignedIn::Other(name.unwrap_or_else(|_| "a workspace that can't be named".into())))
+    }
+
+    /// For the line after a sign-in.
+    async fn who_pays(&self) -> String {
+        let named = match self.key(false).await {
+            Ok(key) => self.account.workspace(&key).await.ok().map(|workspace| workspace.name),
+            Err(_) => None,
+        };
+        named.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| match self.now().source() {
+            KeySource::Helper => "the key from `apiKeyHelper`".into(),
+            source => source.to_string(),
+        })
     }
 
     /// The person said yes to the other workspace.
@@ -405,7 +417,7 @@ impl Payer {
             if matches!(self.choose(), Ok(Chosen::Helper)) {
                 self.take_printed();
                 if self.standing().await.is_ok() {
-                    return Ok(Some(SignedIn::Same));
+                    return Ok(Some(SignedIn::Done(self.who_pays().await)));
                 }
             }
         }

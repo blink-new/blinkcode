@@ -5,6 +5,7 @@
 
 ### Changed
 
+- After `/login` the line says who pays now: the workspace, or the saved sign-in when the workspace isn't known.
 - After `/login` passed over the key in `BLINK_API_KEY`, it stays passed over when you change to another model and back.
 
 ### Security

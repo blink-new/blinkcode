@@ -99,7 +99,13 @@ pub async fn connect(
     }
     // After another sign-in the search is on its account, too.
     let payer = client.clone();
-    let search = BlinkSearch::new(net.clone(), &origin, move || payer.signed_in_key());
+    let search = BlinkSearch::new(net.clone(), &origin, move |was_refused| {
+        let payer = payer.clone();
+        async move {
+            let key = payer.key_to_send(was_refused).await.map_err(|error| error.to_string())?;
+            key.ok_or_else(|| "not signed in".into())
+        }
+    });
     Ok(Provider {
         name: BLINK.into(),
         model: client.full_name(of_blink.unwrap_or(named)),

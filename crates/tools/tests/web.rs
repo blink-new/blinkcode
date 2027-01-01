@@ -186,6 +186,32 @@ async fn other_kinds_of_files_are_shown_or_named() {
     assert!(bench.call("WebFetch", get("/broken.png")).await.is_ok());
 }
 
+async fn signed_out(_: bool) -> Result<Secret, String> {
+    Err("not signed in".into())
+}
+
+/// A key that lasts only for minutes may be dead by now. Another one is asked for once, and the same one again
+/// helps nobody.
+#[tokio::test]
+async fn a_search_with_a_dead_key_goes_out_once_more_with_a_new_one() {
+    for (new, asked_twice) in [("blnk_ak_new", true), ("blnk_ak_old", false)] {
+        let refusal = "HTTP/1.1 401 X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_owned();
+        let site = site(vec![("/api/v1/search", refusal)]).await;
+        let origin = site.origin.clone();
+        let bench = Bench::with(|options| {
+            let key = move |was_refused| async move {
+                Ok(Secret::new(if was_refused { new } else { "blnk_ak_old" }))
+            };
+            options.search = vec![Arc::new(BlinkSearch::new(Net::new(Settings::default()), &origin, key))];
+        });
+        let error = bench.err("WebSearch", json!({"query": "x"})).await;
+        assert!(error.contains("the key is not accepted"), "{error}");
+        let asked = site.asked.lock().unwrap();
+        let keys: Vec<_> = asked.iter().map(|one| one.contains("blnk_ak_new")).collect();
+        assert_eq!(keys, if asked_twice { vec![false, true] } else { vec![false] });
+    }
+}
+
 /// CC-271, OC-069
 #[tokio::test]
 async fn a_search_goes_through_blink() {
@@ -199,8 +225,8 @@ async fn a_search_goes_through_blink() {
         let net = Net::new(Settings::default());
         // The first one is signed out, so the second one is asked.
         options.search = vec![
-            Arc::new(BlinkSearch::new(net.clone(), "http://127.0.0.1:9", || None)),
-            Arc::new(BlinkSearch::new(net, &origin, || Some(Secret::new("blnk_ak_test")))),
+            Arc::new(BlinkSearch::new(net.clone(), "http://127.0.0.1:9", signed_out)),
+            Arc::new(BlinkSearch::new(net, &origin, |_| async { Ok(Secret::new("blnk_ak_test")) })),
         ];
     });
     let text = bench.ok("WebSearch", json!({"q": "rust", "blocked_domains": "example.net"})).await;
@@ -218,7 +244,7 @@ async fn a_search_goes_through_blink() {
 async fn a_search_that_fails_says_why() {
     let bench = Bench::with(|options| {
         options.search =
-            vec![Arc::new(BlinkSearch::new(Net::new(Settings::default()), "http://127.0.0.1:9", || None))];
+            vec![Arc::new(BlinkSearch::new(Net::new(Settings::default()), "http://127.0.0.1:9", signed_out))];
     });
     let error = bench.err("WebSearch", json!({"query": "x"})).await;
     assert!(error.contains("Blink: not signed in"), "{error}");

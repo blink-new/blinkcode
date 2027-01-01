@@ -73,8 +73,8 @@ impl App {
     /// The program gave the terminal back after a sign-in. `None` when it was cancelled.
     pub fn signed_in(&mut self, result: Result<Option<SignedIn>, String>) {
         match result {
-            Ok(Some(SignedIn::Same)) => {
-                self.say("You are signed in");
+            Ok(Some(SignedIn::Done(who))) => {
+                self.say(&format!("You are signed in, and {who} pays"));
                 self.go_on();
             }
             Ok(Some(SignedIn::Other(name))) => self.open(What::Payer(Question::Other(name))),

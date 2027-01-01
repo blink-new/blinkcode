@@ -426,7 +426,7 @@ impl Client {
         *self.signed_in() = None;
     }
 
-    /// The key that pays now, for another service of the same account.
+    /// The key of now without asking for a new one. To send it somewhere, take [`Self::key_to_send`].
     pub fn signed_in_key(&self) -> Option<Secret> {
         self.signed_in().as_ref().and_then(|now| now.key.clone())
     }

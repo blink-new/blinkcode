@@ -163,6 +163,22 @@ async fn a_printed_key_for_blink_is_renewed_and_hidden() {
     }
 }
 
+/// A search goes out with a key that counts at that moment, and not with the one of the last request.
+#[tokio::test]
+async fn a_search_asks_for_the_key_like_a_request() {
+    let search = Reply::tool_calls(&[("s", "WebSearch", json!({"query": "herons"}))]);
+    let person = Person::new([search, Reply::text("Done.")]).await;
+    let hits = json!({"results": [{"title": "Herons", "url": "https://birds.example/", "description": "x"}]});
+    person.stage.model.route("/api/v1/search", Reply::json(hits));
+    person.settings(&json!({"apiKeyHelper": person.line(), "apiKeyHelperTtlMs": 0}));
+    let ended = person.run(&["-p", "go", "--permission-mode", "bypass"], &[]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Done."), "{}", ended.stderr);
+    let requests = person.stage.model.requests();
+    let searched = requests.iter().find(|request| request.path == "/api/v1/search").unwrap();
+    let key = searched.header("authorization").unwrap().replace("Bearer ", "");
+    assert!(key.starts_with(PRINTED) && !person.keys().contains(&key), "{key} {:?}", person.keys());
+}
+
 /// After a sign-out the command isn't asked again: not for the next prompt, and not when the session comes back
 /// to Blink from another provider.
 #[tokio::test(flavor = "multi_thread")]
@@ -219,8 +235,8 @@ async fn a_sign_in_passes_over_the_command() {
     terminal.wait_for("Blink Pro").unwrap();
     let runs = person.runs();
     say(&terminal, "/login");
+    wait_for_words(&terminal, "You are signed in, and Acme pays");
     person.stage.model.push(Reply::text("With the saved one."));
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "hello");
     terminal.wait_for("With the saved one.").unwrap();
     assert_eq!((person.keys(), person.runs()), (vec![KEY.to_owned()], runs));
@@ -237,8 +253,10 @@ async fn a_sign_in_after_the_sign_out_pays_with_the_saved_one() {
     say(&terminal, "/logout");
     terminal.wait_for("isn't asked again").unwrap();
     let runs = person.runs();
+    // Nobody can name the workspace now, so the line names the sign-in.
+    person.stage.model.route("/api/usage/summary", Reply::error(503, json!({})));
     say(&terminal, "/login");
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    wait_for_words(&terminal, "You are signed in, and the saved sign-in \"default\" pays");
     person.stage.model.push(Reply::text("With the saved one."));
     say(&terminal, "hello");
     terminal.wait_for("With the saved one.").unwrap();
