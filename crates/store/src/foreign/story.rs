@@ -348,6 +348,10 @@ impl Story {
             cwd: header.cwd.clone(),
             model,
             permission_mode: PermissionMode::Default,
+            mode_was_chosen: false,
+            effort: None,
+            // Its model has a name that only means something there.
+            provider: Some(from.agent.to_string()),
             version: env!("CARGO_PKG_VERSION").into(),
             forked_from: None,
         };

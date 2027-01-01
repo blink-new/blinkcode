@@ -15,7 +15,7 @@ mod walk;
 pub(crate) use db::Db;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -264,14 +264,15 @@ impl ChangeJournal {
             _ => None,
         };
         let shown = |path: &Path| self.core.name(path);
+        let is_folder = |state: &FileState| matches!(state, FileState::Folder { .. });
+        let single = plan.files.iter().filter(|file| !is_folder(&file.before) && !is_folder(&file.after));
+        let holds: HashSet<&Path> = single.flat_map(|file| file.path.ancestors().skip(1)).collect();
         let files = plan
             .files
             .iter()
-            // A folder comes back with its files. One whose rights changed stands for itself.
-            .filter(|file| {
-                !matches!(file.after, FileState::Folder { .. })
-                    || matches!(file.before, FileState::Folder { .. })
-            })
+            // A folder comes back with its files, and goes with them. One without any, or whose
+            // rights changed, stands for itself.
+            .filter(|file| is_folder(&file.before) == is_folder(&file.after) || !holds.contains(&*file.path))
             .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path));
         let root = self.core.path("");
         let mut ignores = walk::Ignores::new(&root);
@@ -306,6 +307,7 @@ impl ChangeJournal {
         report::RewindPlan {
             to_event: plan.to_event,
             prompt,
+            prompts: None,
             file_count: (files.len() + repository.len()) as u64,
             ignored: files.iter().filter(|(is_ignored, _)| *is_ignored).count() as u64,
             files: repository

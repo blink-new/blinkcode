@@ -129,6 +129,12 @@ impl Walls {
         Self { trusted: trust.can_be_kept && (trust.trusted || nothing_to_ask), ..self }
     }
 
+    /// Whether the folder counts as trusted now: the person said yes to it, or it brings nothing to say
+    /// yes to.
+    pub fn is_trusted(&self) -> bool {
+        self.trusted
+    }
+
     /// Why this computer can't confine a command, if it can't. Waits for the trial of this start.
     pub fn why_unconfined(&self) -> Option<&'static str> {
         self.sandbox.why_unconfined()

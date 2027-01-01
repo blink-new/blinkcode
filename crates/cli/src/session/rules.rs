@@ -16,7 +16,7 @@ use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
 
 use super::{
-    Draft, Failure, Ground, Live,
+    Before, Draft, Failure, Ground, Live,
     draft::Refuses,
     live, usage,
     walls::{self, Closed, Held, Refused, Walls},
@@ -31,7 +31,14 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     };
     let (usual, careful) = (build(false), build(true));
     let walls = if ground.live.is_careful() { &careful } else { &usual };
-    let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
+    let before = ground.saved.before.as_ref().filter(|_| ground.cli.mode().is_none());
+    if let Some(text) = before.and_then(Before::lost_mode) {
+        notes.speak_up(text);
+    }
+    let chosen = ground.cli.mode().or_else(|| before?.mode(config, &ground.cwd, walls.is_trusted()));
+    draft.options.mode_was_chosen =
+        ground.cli.mode().is_some() || chosen.is_some() && before.is_some_and(Before::mode_was_chosen);
+    let (mode, second_look) = chosen.map_or_else(|| walls.start_mode(config), |mode| (mode, None));
     if let Some(why) = walls.needs_questions().filter(|_| mode == PermissionMode::Bypass) {
         return Err(usage(why));
     }

@@ -56,11 +56,15 @@ pub struct SessionOptions {
     pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub model: String,
+    /// Whose model it is, when it isn't one of the Blink gateway. Only for the session file.
+    pub provider: Option<String>,
     /// Thinks in plan mode, in place of `model`. Agents and their limits still go by `model`.
     pub plan_model: Option<String>,
     /// `None` leaves the choice to the model's own default.
     pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
+    /// The person named this mode, now or in the session that goes on. Only for the session file.
+    pub mode_was_chosen: bool,
     /// The mode was chosen before everything was known. When this gives a sentence for the
     /// person, the session goes back to asking first, unless they have changed the mode by then.
     pub second_look: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
@@ -104,9 +108,11 @@ impl SessionOptions {
             session_id,
             cwd,
             model,
+            provider: None,
             plan_model: None,
             effort: None,
             permission_mode: PermissionMode::Default,
+            mode_was_chosen: false,
             second_look: None,
             system_prompt: String::new(),
             opening: None,
@@ -174,6 +180,11 @@ pub struct Resume {
     /// It was held in another program, so its model has not read `opening`. It goes in front of
     /// the next prompt.
     pub needs_opening: bool,
+    /// Another model, mode or folder than before, so the session file is told again.
+    pub is_changed: bool,
+    /// Another model answers than the one it had, and nobody chose that. So nothing starts by itself before the
+    /// person has sent something or chosen a model.
+    pub waits_for_person: bool,
     /// Prompts that were still to come by themselves.
     pub schedules: Vec<Schedule>,
     /// A goal that was not reached yet. It goes on when the person says so.
@@ -273,7 +284,7 @@ impl Session {
             last_request: AtomicU64::new(0),
             parts,
         });
-        if resume.is_none() {
+        if resume.as_ref().is_none_or(|resume| resume.is_changed) {
             shared.outbox.emit(
                 None,
                 EventBody::SessionStarted {
@@ -281,6 +292,9 @@ impl Session {
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
                     permission_mode: mode,
+                    mode_was_chosen: options.mode_was_chosen,
+                    effort: options.effort,
+                    provider: options.provider,
                     version: options.version,
                     forked_from: None,
                 },
@@ -306,6 +320,7 @@ impl Session {
         // A session that begins with a plan.
         agent.take_over_settings();
         agent.compaction = options.compaction;
+        let waits_for_person = resume.as_ref().is_some_and(|resume| resume.waits_for_person);
         let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
         let (schedules, changes) = Schedules::resume(earlier);
         let goal = resume.as_ref().and_then(|resume| resume.goal.clone()).map(Pursuit::new);
@@ -350,6 +365,7 @@ impl Session {
             resting: Some(agent),
             idle: Vec::new(),
             held: false,
+            waits_for_person,
             swarm,
             schedules,
             goal,
@@ -465,6 +481,8 @@ struct Desk {
     idle: Vec<oneshot::Sender<()>>,
     /// A turn was stopped or failed. Notices wait until the person says something.
     held: bool,
+    /// See [`Resume::waits_for_person`].
+    waits_for_person: bool,
     swarm: SwarmDesk,
     schedules: Schedules,
     goal: Option<Pursuit>,
@@ -498,7 +516,9 @@ impl Desk {
             tokio::select! {
                 order = self.received.recv() => match order {
                     None | Some(Order::Command(Command::Shutdown)) => break,
-                    Some(Order::Command(command @ (Command::PlanRewind { .. } | Command::Rewind { .. }))) => {
+                    Some(Order::Command(
+                        command @ (Command::PlanRewind { .. } | Command::Rewind { .. }),
+                    )) => {
                         self.rewind(command).await;
                     }
                     Some(Order::Command(command)) => self.handle(command),
@@ -514,11 +534,12 @@ impl Desk {
                 },
                 done = finished(&mut self.running) => self.rest(done),
                 Some(_) = self.beside.join_next() => {}
-                () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
+                () = Schedules::wait(self.schedules.next()),
+                    if self.running.is_none() && !self.waits_for_person => self.start_due(),
                 Some(_) = self.own.join_next() => {}
                 () = self.host.woken.notified(), if self.running.is_none() => {
                     self.take_in_own();
-                    if !self.held {
+                    if !self.held && !self.waits_for_person {
                         self.start_if_needed();
                     }
                 }
@@ -539,6 +560,14 @@ impl Desk {
         ) {
             *lock(&shared.heard_person) = Some(Instant::now());
         }
+        self.waits_for_person &= !match &command {
+            Command::Prompt { .. } | Command::SetModel { .. } | Command::Swarm(_) => true,
+            // Alone they only show what there is.
+            Command::Goal { words } | Command::Loop { words } | Command::Schedule { words } => {
+                !words.trim().is_empty() && !words.trim_start().starts_with("stop")
+            }
+            _ => false,
+        };
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
             // Words in place of a yes are no yes.

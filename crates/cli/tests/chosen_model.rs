@@ -5,7 +5,10 @@
 
 mod support;
 
-use blinkcode_testkit::{FakeModel, Key, Reply, Terminal, look::is_idle};
+use blinkcode_testkit::{
+    FakeModel, Key, Reply, Terminal,
+    look::{is_idle, is_over},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -257,6 +260,56 @@ async fn a_model_of_another_provider_is_found_again() {
     put(&stage, "blinkcode/settings.json", &json!({"model": "blink:zai/glm-5.4"}));
     let (used, said) = new_session(&stage, &[]).await;
     assert_eq!((used.as_str(), said.contains("any more")), (GLM, false), "{said}");
+}
+
+/// A session goes on with the provider it had last, also when that was chosen in the middle of it. When that is gone,
+/// nothing of the conversation goes to another one before somebody has read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_goes_on_with_the_provider_it_had_last() {
+    let stage = stage().await;
+    let acme = FakeModel::start([]).await.unwrap();
+    acme.route("/v1/models", Reply::json(json!({"data": [{"id": "org/coder"}]})));
+    let place = json!({"acme": {"baseUrl": format!("{}/v1", acme.url())}});
+    put(&stage, "blinkcode/settings.json", &json!({"providers": place}));
+    let terminal = begin(&stage, &[]);
+    say(&terminal, "/model acme:org/coder");
+    wait_for_words(&terminal, ", also for new sessions");
+    acme.push(Reply::text("From acme."));
+    say(&terminal, "the first question");
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "From acme.")).unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    put(&stage, "blinkcode/settings.json", &json!({"providers": place, "model": USUAL}));
+    let goes_on = async || {
+        let mut command = stage.command(&["-p", "go on", "--continue"]);
+        command.env_remove("BLINKCODE_MODEL");
+        stage.end(command, None).await
+    };
+    acme.push(Reply::text("Still acme."));
+    let ended = goes_on().await;
+    assert_eq!(ended.stdout, "Still acme.\n", "{}", ended.stderr);
+
+    put(&stage, "blinkcode/settings.json", &json!({"model": USUAL}));
+    let ended = goes_on().await;
+    assert_ne!(ended.code, Some(0), "{}", ended.stdout);
+    let why = "This session had the model acme:org/coder. acme isn't connected any more.";
+    assert!(ended.stderr.contains(why), "{}", ended.stderr);
+    assert!(stage.asked().is_empty(), "it went to somebody else");
+
+    // With a task on the command line it would go out before anybody has read that.
+    let terminal = open(&stage, &["--continue", "go on"], &[NO_WISH]);
+    wait_for_words(&terminal, why);
+    wait_for_words(&terminal, "use another model with `--model`");
+    drop(terminal);
+    assert!(stage.asked().is_empty(), "it went to somebody else");
+
+    let terminal = begin(&stage, &["--continue"]);
+    wait_for_words(&terminal, &format!("Not acme:org/coder as before, but {USUAL}: acme isn't connected"));
+    stage.model.push(Reply::text("From Blink."));
+    say(&terminal, "the last question");
+    terminal.wait_for("From Blink.").unwrap();
+    assert!(stage.asked().last().unwrap().to_string().contains("the first question"));
+    assert_eq!(leave(terminal), 0);
 }
 
 /// The way back from a level: the last row of the list takes it out of the settings.

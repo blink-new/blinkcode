@@ -15,6 +15,7 @@ pub mod look;
 mod news;
 mod own_line;
 mod paying;
+mod place;
 mod preview;
 mod pull_request;
 mod rules_page;
@@ -45,6 +46,7 @@ use chosen::{Chosen, Source};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
+pub use folder::{ago, branch};
 use paying::Paying;
 use serde_json::Value;
 use server_here::ServerHere;
@@ -67,6 +69,7 @@ use crate::{
     out, plan_credits,
     servers::Servers,
     session::{Assembled, Failure, Held, Live, Request, Switch, assemble, payer::Payer},
+    sessions,
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -113,7 +116,13 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             args.resume = None;
             (!folder::has_sessions(&here)).then(|| "No session to resume in this folder".to_owned())
         }
-        Some(text) => folder::session_named(text, &here).err(),
+        Some(text) => match sessions::look_for(text, &here) {
+            Ok(()) => None,
+            Err(why) => {
+                out::error(&why);
+                return Exit::Usage;
+            }
+        },
         None if args.continue_last && !folder::has_sessions(&here) => {
             Some("No session to resume in this folder".to_owned())
         }
@@ -160,6 +169,11 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let mut chooses = chooses;
     let mut chosen = Source::Start;
     loop {
+        place::settle(&args);
+        // It can go on in another folder than it was started in.
+        if let Ok(here) = std::env::current_dir() {
+            (wanted.entrance.folder, wanted.entrance.branch) = (folder::name(&here), folder::branch(&here));
+        }
         let begins = Begins {
             waits: waits.take(),
             goes_on: std::mem::take(&mut goes_on),
@@ -170,9 +184,12 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             Next::Leave(exit) => return exit,
             Next::Elsewhere { session, model, draft, waits_for_answer } => {
                 args.model = model.or(args.model);
-                args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
-                (args.continue_last, args.fork_session) = (false, false);
+                // A copy in which nothing was said is gone, and the one it was made of opens again.
+                if session.is_some() {
+                    args.resume = session;
+                    (args.continue_last, args.fork_session) = (false, false);
+                }
                 goes_on = waits_for_answer && args.resume.is_some();
                 waits = Some(draft);
             }
@@ -276,6 +293,9 @@ fn make_folder_of(file: &std::path::Path) -> bool {
     file.parent().is_some_and(|folder| std::fs::create_dir_all(folder).is_ok())
 }
 
+/// Below the line that says how the copy is called.
+const IN_A_COPY: &str = "The original is open in another window, which doesn't see what you say here";
+
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Arc<Session>,
@@ -309,6 +329,8 @@ struct Started {
     /// The commands of the session.
     background: Background,
     writer: SessionWriter,
+    /// A copy that goes again when nothing was done in it.
+    is_copy: bool,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -339,6 +361,9 @@ async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
     for event in &before {
         facts.event(event);
     }
+    if handles.is_copy {
+        before.push(notice(IN_A_COPY.into()));
+    }
     Ok(Started {
         session: Arc::new(session),
         live,
@@ -363,6 +388,7 @@ async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
         servers: handles.servers,
         background: handles.background,
         writer: handles.writer,
+        is_copy: handles.is_copy,
         _scratch: scratch,
     })
 }
@@ -647,6 +673,7 @@ async fn relay(
                         | Command::Schedule { .. }
                 );
                 now.was_used |= begins_work;
+                now.started.is_copy &= changes_nothing(&command);
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -682,7 +709,28 @@ async fn relay(
     inbox.close();
     // The program would end before this does, and leave a session nobody asked for.
     takeover.withdraw().await;
-    Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used), cut_off }
+    let Started { id, is_copy, writer, .. } = now.started;
+    if is_copy {
+        tokio::task::spawn_blocking(move || writer.discard()).await.ok();
+    }
+    Over { exit: Exit::Done, again: id.filter(|_| now.was_used && !is_copy), cut_off }
+}
+
+/// After these alone nobody misses the session. A new one is on the other side: it counts as work.
+fn changes_nothing(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Shutdown
+            | Command::Interrupt
+            | Command::Usage
+            | Command::Context
+            | Command::SetModel { .. }
+            | Command::SetEffort { .. }
+            | Command::SetPermissionMode { .. }
+            | Command::PlanRewind { .. }
+            | Command::ShowTakeover { .. }
+            | Command::DeclineTakeover { .. }
+    )
 }
 
 /// The session on the screen.

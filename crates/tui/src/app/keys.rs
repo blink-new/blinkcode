@@ -908,6 +908,10 @@ impl App {
                 }),
                 None => self.say("Nothing to redo"),
             },
+            Asked::Rewind if self.transcript.prompts().next().is_none() => {
+                self.say("No prompt to go back to yet");
+            }
+            Asked::Rewind => self.open_prompts(),
             Asked::Agents => self.open_agents(),
             Asked::Steps => self.show_steps(),
             Asked::View(view) => {
