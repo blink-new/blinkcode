@@ -525,3 +525,37 @@ async fn a_curl_example_connects_a_server_without_a_question() {
     let answer = stage.end(answer, None).await;
     assert_eq!(answer.stdout.trim(), "From the variable.", "{}", answer.stderr);
 }
+
+/// A proxy has models of several makers behind one address, and each is asked in the form of its maker.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_a_proxy_each_model_is_asked_in_the_form_of_its_maker() {
+    let (stage, server) = (Stage::new([]).await, server(&["claude-opus-5-6", "gpt-6-luna", "small"]).await);
+    let missing = || Reply::error(400, json!({"error": {"message": "messages is required"}}));
+    for path in ["/v1/messages", "/v1/responses"] {
+        server.route(path, missing());
+    }
+    is_looked_at(&server);
+    let models = ["--model", "claude-opus-5-6", "--model", "gpt-6-luna", "--model", "small"];
+    let words =
+        [&["connect", server.url(), "--name", "all", "--with-key", "--save-in-file"][..], &models].concat();
+    let done = stage.run_with_stdin(&words, KEY_OF_SERVER).await;
+    assert_eq!(done.code, Some(0), "{}", done.stderr);
+    let all = &saved(&stage)["providers"]["all"];
+    let expected = json!({"claude-opus-5-6": {"protocol": "messages"}, "gpt-6-luna": {"protocol": "responses"}, "small": {}});
+    assert_eq!((&all["models"], all.get("protocol")), (&expected, None));
+    for (model, path) in [
+        ("claude-opus-5-6", "/v1/messages"),
+        ("gpt-6-luna", "/v1/responses"),
+        ("small", "/v1/chat/completions"),
+    ] {
+        let before = server.requests().len();
+        // Only where it goes counts here.
+        server.push(missing());
+        stage.run(&["-p", "hi", "--model", &format!("all:{model}")]).await;
+        let sent = server.requests().split_off(before);
+        let sent: Vec<_> = sent.iter().filter(|request| request.method == "POST").collect();
+        assert!(!sent.is_empty() && sent.iter().all(|request| request.path == path), "{model}: {sent:?}");
+        assert_eq!(sent[0].header("authorization"), Some(&*format!("Bearer {KEY_OF_SERVER}")), "{model}");
+        assert_eq!(sent[0].body["model"], model);
+    }
+}

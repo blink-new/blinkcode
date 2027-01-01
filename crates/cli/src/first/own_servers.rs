@@ -3,7 +3,7 @@
 use blinkcode_account::usual_variable;
 use blinkcode_config::{Edit, Level, Provider};
 use blinkcode_models::{
-    Endpoint, ModelInfo,
+    Endpoint, Format, ModelInfo,
     look::{Asked, Kind, Seen, Trouble},
 };
 use blinkcode_protocol::Secret;
@@ -123,13 +123,15 @@ impl Asking<'_> {
             Some(Ok(seen)) => seen,
         };
         // Those of the settings count as well, whether the server lists them or not.
-        let mut all = seen.models;
+        let mut all = seen.models.clone();
         for id in own.models.keys().filter(|id| !all.iter().any(|model| model.id == **id)).collect::<Vec<_>>()
         {
             all.push(ModelInfo { id: id.clone(), ..ModelInfo::default() });
         }
         let before: Vec<String> = own.models.keys().cloned().collect();
-        let Some(chosen) = self.models(&all, before, None).await? else { return Ok(Changed::Not(None)) };
+        let Some(mut chosen) = self.models(&all, before, None).await? else { return Ok(Changed::Not(None)) };
+        let usual = endpoint.formats.first().copied().unwrap_or(Format::Chat);
+        chosen.iter_mut().for_each(|model| model.take_its_makers_form(&seen.endpoint, usual));
         let path = |id: &str| vec!["providers".into(), name.to_owned(), "models".into(), id.to_owned()];
         let is_chosen = |id: &String| chosen.iter().any(|model| model.id == *id);
         let gone = own.models.keys().filter(|id| !is_chosen(id)).map(|id| Edit::Remove(path(id)));

@@ -521,12 +521,17 @@ impl Client {
         let endpoint = &self.0.endpoint;
         let profile = self.profile(model);
         // A server we know nothing about isn't told, because it may refuse the word.
-        let is_told = endpoint.format_for(&profile.formats) == Format::Messages
+        let is_told = self.format_of(model, &profile) == Format::Messages
             || endpoint.dialect.reasoning != ReasoningStyle::None;
         if !is_told {
             return ChosenEffort::Unset;
         }
         profile.choose_effort(self.wanted_effort(model, chosen), self.model(model).efforts.as_deref())
+    }
+
+    fn format_of(&self, model: &str, profile: &Profile) -> Format {
+        let own = self.own(model).and_then(|own| own.format);
+        own.unwrap_or_else(|| self.0.endpoint.format_for(&profile.formats))
     }
 
     pub fn profile(&self, model: &str) -> Profile {
@@ -853,7 +858,7 @@ impl Client {
     fn prepare(&self, request: &ModelRequest) -> Result<Prepared, ModelError> {
         let endpoint = &self.0.endpoint;
         let profile = self.profile(&request.model);
-        let format = endpoint.format_for(&profile.formats);
+        let format = self.format_of(&request.model, &profile);
         let origin = Origin {
             endpoint: endpoint.id.clone(),
             account: self

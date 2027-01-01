@@ -218,7 +218,7 @@ impl Asking<'_> {
         let can_work =
             |model: &&ModelInfo| model.tools != Some(false) && !model.decides && is_plain(&model.id);
         let all: Vec<&ModelInfo> = all.iter().filter(can_work).collect();
-        let named = |id: String| Chosen { id, window: None };
+        let named = |id: String| Chosen::named(id, None);
         if let Some(id) = wanted.iter().find(|id| all.iter().any(|model| model.id == **id)) {
             ticked.push(id.clone());
         }
@@ -268,7 +268,7 @@ impl Asking<'_> {
                     }
                     _ => break,
                 };
-                return Ok(Some(Chosen { id, window }));
+                return Ok(Some(Chosen::named(id, window)));
             }
         }
     }

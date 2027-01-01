@@ -191,6 +191,8 @@ settings! {
         name "name": Option<String> = Replace, Person;
         /// What its provider calls it. Everywhere else it keeps the name it has here.
         id "id": Option<String> = Replace, Person;
+        /// The form of requests to this model: chat, responses or messages. Without it that of its provider.
+        protocol "protocol": Option<Protocol> = Replace, Person;
         /// The size of the context window in tokens.
         context_window "contextWindow": Option<u64> = Replace, Person;
         /// The longest answer in tokens.

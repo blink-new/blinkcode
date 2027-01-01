@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use blinkcode_config::{Config, Edit, Protocol};
-use blinkcode_models::{Endpoint, Format, look::Seen};
+use blinkcode_models::{Endpoint, Format, Profile, look::Seen};
 use serde_json::{Map, Value, json};
 use url::{Host, Url};
 
@@ -36,12 +36,39 @@ pub struct Chosen {
     pub id: String,
     /// Said by the person, where the server doesn't say it.
     pub window: Option<u64>,
+    /// Where it is another one than that of the server.
+    pub protocol: Option<Protocol>,
 }
 
 impl Chosen {
+    pub fn named(id: String, window: Option<u64>) -> Self {
+        Self { id, window, protocol: None }
+    }
+
     /// Its object under `models`.
     pub fn known(&self) -> Value {
-        self.window.map_or_else(|| json!({}), |window| json!({ "contextWindow": window }))
+        let mut known = Map::new();
+        known.extend(self.protocol.map(|protocol| ("protocol".to_owned(), json!(protocol))));
+        known.extend(self.window.map(|window| ("contextWindow".to_owned(), json!(window))));
+        Value::Object(known)
+    }
+
+    /// A proxy with models of several makers speaks several forms. Claude and GPT lose their thinking, and Claude its
+    /// cache, in any other form than their maker's, so they get that one where the server speaks it at this address.
+    /// `usual` is the form for all others.
+    pub fn take_its_makers_form(&mut self, endpoint: &Endpoint, usual: Format) {
+        let profile = Profile::of(&self.id);
+        let wanted = profile.formats.first().filter(|_| ["claude", "gpt"].contains(&&*profile.family));
+        let is_there = |format: &&Format| **format != usual && endpoint.formats.contains(format);
+        self.protocol = wanted.filter(is_there).map(|format| protocol(*format));
+    }
+}
+
+fn protocol(format: Format) -> Protocol {
+    match format {
+        Format::Chat => Protocol::Chat,
+        Format::Responses => Protocol::Responses,
+        Format::Messages => Protocol::Messages,
     }
 }
 
@@ -64,11 +91,8 @@ impl Own {
                 routes.iter().find_map(|route| url.strip_suffix(route)).unwrap_or(url)
             })
             .to_owned();
-        self.protocol = match format {
-            Format::Chat => None,
-            Format::Responses => Some(Protocol::Responses),
-            Format::Messages => Some(Protocol::Messages),
-        };
+        self.protocol = Some(protocol(format)).filter(|protocol| *protocol != Protocol::Chat);
+        self.models.iter_mut().for_each(|model| model.take_its_makers_form(endpoint, format));
         self.key_header = match (&endpoint.key_header, format) {
             // The header of its maker is the usual one for Messages.
             (Some(header), Format::Messages) if header == "x-api-key" => None,
@@ -161,12 +185,30 @@ mod tests {
         }
     }
 
+    /// LiteLLM, New API and CLIProxyAPI have models of all makers behind one address.
+    #[test]
+    fn at_a_proxy_each_model_gets_the_form_of_its_maker() {
+        let names = ["claude-opus-5-6", "openai/gpt-6-luna", "gpt-oss-120b", "qwen3"];
+        let models = names.map(|name| Chosen::named(name.into(), None)).to_vec();
+        let mut own = Own { models, ..Own::default() };
+        let all = vec![Format::Chat, Format::Responses, Format::Messages];
+        let endpoint =
+            Endpoint { formats: all, ..Endpoint::openai_compatible("", "http://localhost:4000/v1") };
+        let mut seen =
+            Seen { endpoint, address_changed: false, known: None, models: Vec::new(), notes: Vec::new() };
+        let forms = |own: &Own| own.models.iter().map(|model| model.protocol).collect::<Vec<_>>();
+        own.learn(&seen, true, None);
+        let (messages, responses) = (Some(Protocol::Messages), Some(Protocol::Responses));
+        assert_eq!((own.protocol, forms(&own)), (None, vec![messages, responses, None, None]));
+        // One that speaks Chat Completions alone is asked for nothing else.
+        seen.endpoint.formats = vec![Format::Chat];
+        own.learn(&seen, true, None);
+        assert_eq!(forms(&own), [None; 4]);
+    }
+
     #[test]
     fn only_what_is_unusual_stands_in_the_settings() {
-        let models = vec![
-            Chosen { id: "qwen3".into(), window: Some(32_768) },
-            Chosen { id: "a/b".into(), window: None },
-        ];
+        let models = vec![Chosen::named("qwen3".into(), Some(32_768)), Chosen::named("a/b".into(), None)];
         let mut own = Own {
             name: "llm".into(),
             address: "https://llm.example.com/v1".into(),

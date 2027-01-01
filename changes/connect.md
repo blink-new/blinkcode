@@ -6,3 +6,4 @@
 - `keyHeader` takes a word before the key, such as `Authorization: Bearer`.
 - A `curl` example from the documentation of a server is enough to connect it: paste it into the first page, or write `blinkcode connect` in front of it.
 - A key that stands in an address, such as `?api_key=…`, never gets into your settings.
+- A model of your own provider can have a `protocol` of its own, for a proxy with models of several makers. `blinkcode connect` sets it for Claude and GPT where the server speaks the form of their maker.

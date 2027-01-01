@@ -230,7 +230,7 @@ async fn without_questions(here: &Here, example: Example, arguments: &Arguments)
         };
         return Err(Failure::new(format!("{words}\nNothing was changed."), Exit::Usage));
     }
-    let models = models.into_iter().map(|id| Chosen { id, window: arguments.context }).collect();
+    let models = models.into_iter().map(|id| Chosen::named(id, arguments.context)).collect();
     let (headers, variable_of_it) = (example.headers.clone(), variable.clone());
     let mut own = Own { name: name.clone(), key_env: variable_of_it, models, headers, ..Own::default() };
     own.learn(&seen, key.is_some(), example.format);
