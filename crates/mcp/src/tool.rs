@@ -6,7 +6,7 @@ use std::{
 };
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolContent, ToolSpec};
+use blinkcode_protocol::{Access, McpName, ToolContent, ToolSpec};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc::UnboundedSender, time::Instant};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
@@ -22,13 +22,15 @@ pub(crate) const LIST_RESOURCES: &str = "ListMcpResources";
 pub(crate) struct McpTool {
     spec: ToolSpec,
     def: Arc<ToolDef>,
+    name: McpName,
     mcp: Weak<Inner>,
     told: Told,
 }
 
 impl McpTool {
-    pub(crate) fn new(def: Arc<ToolDef>, mcp: Weak<Inner>, told: Told) -> Self {
-        Self { spec: def.spec(), def, mcp, told }
+    pub(crate) fn new(def: Arc<ToolDef>, name: McpName, mcp: Weak<Inner>, told: Told) -> Self {
+        let name = McpName { needs_person: def.needs_person, ..name };
+        Self { spec: def.spec(), def, name, mcp, told }
     }
 }
 
@@ -38,13 +40,17 @@ impl Tool for McpTool {
         &self.spec
     }
 
+    fn of_server(&self) -> Option<&McpName> {
+        Some(&self.name)
+    }
+
     fn prepare(&self, input: Value) -> Result<Value, ToolError> {
         check_arguments(&self.spec.input_schema, &input).map_err(ToolError::Failed)?;
         Ok(input)
     }
 
     fn access(&self, _input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
-        Ok(Access::Mcp { server: self.def.server.clone(), tool: self.def.part.clone() })
+        Ok(Access::Mcp(self.name.clone()))
     }
 
     fn title(&self, input: &Value) -> String {
@@ -53,7 +59,8 @@ impl Tool for McpTool {
             other => one_line(&other.to_string(), 80),
         };
         let first = input.as_object().and_then(|input| input.values().next()).map(short).unwrap_or_default();
-        format!("{} › {} {first}", self.def.server, one_line(&self.def.original, 60)).trim_end().to_owned()
+        let (server, tool) = (one_line(&self.name.server, 60), one_line(&self.name.tool, 60));
+        format!("{server} › {tool} {first}").trim_end().to_owned()
     }
 
     fn runs_in_parallel(&self, _input: &Value) -> bool {
@@ -61,7 +68,7 @@ impl Tool for McpTool {
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let gone = || ToolError::Failed(format!("the MCP server {:?} is no longer there", self.def.server));
+        let gone = || ToolError::Failed(format!("the MCP server {:?} is no longer there", self.name.server));
         let mcp = self.mcp.upgrade().ok_or_else(gone)?;
         let server = mcp.by_part(&self.def.server).ok_or_else(gone)?;
         let title = self.title(&input);
@@ -294,11 +301,11 @@ impl Tool for ReadResource {
 
     fn access(&self, input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
         let name = input.get("server").and_then(Value::as_str).unwrap_or_default();
-        let server = self.mcp.upgrade().and_then(|mcp| mcp.by_name(name));
-        let part = server.map(|server| server.part.clone()).ok_or_else(|| {
+        let found = self.mcp.upgrade().and_then(|mcp| Some((mcp.by_name(name)?, mcp.written())));
+        let (server, written) = found.ok_or_else(|| {
             ToolError::Failed(format!("there is no MCP server named {name:?}. ListMcpResources shows them"))
         })?;
-        Ok(Access::Mcp { server: part, tool: self.spec.name.clone() })
+        Ok(Access::Mcp(written.tool(&server.part, &self.spec.name)))
     }
 
     fn title(&self, input: &Value) -> String {

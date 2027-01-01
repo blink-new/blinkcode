@@ -302,6 +302,7 @@ impl Plan {
         for place in &fixed {
             guard.inside(&roots, place, Filler::Folder, Yes::ChangesNothing)?;
         }
+        guard.elsewhere();
         // Whichever of its places was looked at first, one that is closed anywhere is closed.
         let mut opened = std::mem::take(&mut guard.found.opened);
         // Nor can one be made behind a link that leads nowhere.
@@ -336,9 +337,8 @@ impl Plan {
     }
 
     fn sort(&mut self) {
-        self.rules.sort_by(|a, b| {
-            (a.0.components().count(), &a.0, a.1).cmp(&(b.0.components().count(), &b.0, b.1))
-        });
+        // Counted once for each: there are hundreds, and this is done for every command.
+        self.rules.sort_by_cached_key(|(path, rule)| (path.components().count(), path.clone(), *rule));
         self.rules.dedup_by(|later, earlier| {
             let same = later.0 == earlier.0;
             if same {
@@ -360,8 +360,9 @@ impl Plan {
     fn leave_out_needless(&mut self) {
         let mut needed: Vec<(PathBuf, Rule)> = Vec::new();
         for (path, rule) in std::mem::take(&mut self.rules) {
-            let around = needed.iter().rev().find(|(outer, _)| path.starts_with(outer));
-            if rule != Rule::Writable || around.is_none_or(|(_, around)| *around != Rule::Writable) {
+            // Looked for only where it counts: comparing each of some hundred with all the others takes long.
+            let around = || needed.iter().rev().find(|(outer, _)| path.starts_with(outer));
+            if rule != Rule::Writable || around().is_none_or(|(_, around)| *around != Rule::Writable) {
                 needed.push((path, rule));
             }
         }
@@ -431,15 +432,9 @@ impl Guard<'_> {
         self.each(folder, GIT)?;
         // Each submodule and each worktree has settings of its own, and commands for this
         // project have no business there.
-        for others in ["modules", "worktrees"] {
-            let place = folder.join(others);
-            if place.exists() {
-                self.place(folder, Path::new(others), Filler::Folder, Yes::ChangesNothing)?;
-            } else {
-                self.close(&place);
-            }
-        }
-        Ok(())
+        ["modules", "worktrees"]
+            .iter()
+            .try_for_each(|others| self.place(folder, Path::new(others), Filler::Folder, Yes::ChangesNothing))
     }
 
     /// Each place that lies in a writable folder.
@@ -499,6 +494,19 @@ impl Guard<'_> {
         let around = roots.iter().filter(|root| place.starts_with(root));
         let nearest = around.max_by_key(|root| root.components().count());
         nearest.is_some_and(|root| self.wanted.lookup.real(home).starts_with(root))
+    }
+
+    /// What the caller names where nothing around it is writable, and that doesn't exist yet. On Linux that has
+    /// to be a file: a folder that was there already is no news to `mkdir`, and we would take it away again.
+    fn elsewhere(&mut self) {
+        let can_be_made = |filler: &Filler| {
+            cfg!(target_os = "macos") || matches!(filler, Filler::File(_) | Filler::OwnFile)
+        };
+        for (path, filler) in self.named.iter().filter(|(_, filler)| can_be_made(filler)) {
+            if self.is_missing(path) && !self.is_hidden(path) && self.rule(path) != Some(Rule::Writable) {
+                self.found.opened.push((path.clone(), *filler));
+            }
+        }
     }
 
     /// Protects a place if it lies in a writable folder.
@@ -562,11 +570,18 @@ impl Guard<'_> {
         self.asked.rules.iter().rev().find(counts).map(|(_, rule)| *rule)
     }
 
+    /// A project in a hidden folder is open, and so is what was named in it.
     fn is_hidden(&self, path: &Path) -> bool {
-        self.wanted
-            .hidden
-            .iter()
-            .any(|hidden| path.starts_with(self.wanted.lookup.real(&self.wanted.cwd.join(hidden))))
+        let is_open_in = |hidden: &Path| {
+            let roots = self.asked.rules.iter().filter(|(_, rule)| *rule == Rule::Writable);
+            roots.map(|(root, _)| root).any(|root| {
+                root != hidden && root.starts_with(hidden) && root != path && path.starts_with(root)
+            })
+        };
+        let hidden = self.wanted.hidden.iter();
+        hidden
+            .map(|hidden| self.wanted.lookup.real(&self.wanted.cwd.join(hidden)))
+            .any(|hidden| path.starts_with(&hidden) && !is_open_in(&hidden))
     }
 
     fn is_missing(&self, path: &Path) -> bool {
@@ -820,6 +835,29 @@ mod tests {
         }
         assert!(!hidden.missing.iter().any(|(path, _)| path.starts_with(root.join("p/.git"))));
         assert_eq!(hidden.rule(&root.join("p/.claude")), Some(Rule::ReadOnly));
+    }
+
+    /// Somebody hides their home folder and works in a project there.
+    #[test]
+    fn a_place_opens_in_a_project_that_lies_in_a_hidden_folder() {
+        let (_keep, root) = folder(&["h/p/.vscode", "h/.vscode"]);
+        let named = ["h/p", "h/p/.vscode/tasks.json", "h/.vscode/tasks.json"];
+        let plan = plan(&root, &named, &["h"]).unwrap();
+        assert_ne!(plan.rule(&root.join("h/p/x")), Some(Rule::Hidden));
+        assert_eq!(plan.rule(&root.join("h/x")), Some(Rule::Hidden));
+        let opened: Vec<_> = plan.opened.iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(opened, [root.join("h/p/.vscode/tasks.json")]);
+    }
+
+    /// The first submodule or worktree of a repository would bring settings and hooks that nobody has seen.
+    #[test]
+    fn what_a_repository_has_not_yet_is_not_made() {
+        let (_keep, root) = folder(&["p/.git/hooks"]);
+        let plan = plan(&root, &["p"], &[]).unwrap();
+        for name in ["modules", "worktrees"] {
+            let place = (root.join("p/.git").join(name), Filler::Folder);
+            assert!(plan.missing.contains(&place), "{name}: {:?}", plan.missing);
+        }
     }
 
     #[test]

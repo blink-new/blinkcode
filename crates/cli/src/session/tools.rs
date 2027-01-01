@@ -5,6 +5,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand, Tool};
 use blinkcode_config::Config;
 use blinkcode_engine::PersonShell;
+use blinkcode_permissions::RuleSet;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
 use super::{Draft, Ground, Notes, company, extensions, notes, outputs};
@@ -112,13 +113,21 @@ pub fn choose_tools(
     has_servers: bool,
     notes: &Notes,
 ) -> Tools {
-    let denied = &config.settings().permissions.deny;
+    let rules = RuleSet::from_config(config);
+    // A patch also makes files. Without the right to do that it changes those that are there.
+    if rules.refuses_all_of("Write", None) {
+        let narrow = |tool: Arc<dyn Tool>| tool.only_for_edits().unwrap_or(tool);
+        tools = tools.into_iter().map(narrow).collect();
+    }
+    // Where nothing may be asked, no model is offered a way to ask. A plan is an answer there.
+    let asks_nothing = config.settings().permissions.deny_instead_of_prompting;
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
         (attended || name != "AskUserQuestion")
+            && !(asks_nothing && ["AskUserQuestion", "ExitPlanMode"].contains(&name))
             && (has_skills || name != "Skill")
             && (has_servers || !FOR_SERVERS.contains(&name))
-            && !denied.iter().any(|rule| blinkcode_config::with_our_name(rule) == name)
+            && !rules.refuses_all_of(name, None)
     });
     let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {
         return tools;
@@ -135,4 +144,35 @@ pub fn choose_tools(
         FOR_SERVERS.contains(&name) || wanted.iter().any(|wanted| name.eq_ignore_ascii_case(wanted))
     });
     tools
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// A rule can name a parameter only when this list has it, so the list is what the tools take.
+    #[test]
+    fn the_parameters_that_rules_know_are_those_of_the_tools() {
+        let mut options = blinkcode_tools::ToolOptions::new("outputs");
+        options.edit_form = blinkcode_tools::EditForm::Every;
+        let tools = blinkcode_tools::builtin(options);
+        for tool in tools.iter().filter(|tool| blinkcode_config::TOOLS.contains(&&*tool.spec().name)) {
+            let spec = tool.spec();
+            let properties = spec.input_schema["properties"].as_object().cloned().unwrap_or_default();
+            let is_plain = |schema: &serde_json::Value| {
+                let kind = schema["type"].as_str().unwrap_or("string");
+                ["string", "number", "integer", "boolean"].contains(&kind)
+            };
+            let taken: BTreeSet<&str> = properties
+                .iter()
+                .filter(|(_, schema)| is_plain(schema))
+                .map(|(name, _)| name.as_str())
+                .collect();
+            let known: BTreeSet<&str> = blinkcode_config::parameters(&spec.name).iter().copied().collect();
+            // These are taken, and no model is told of them.
+            let quiet = BTreeSet::from(["model", "wake_after"]);
+            let others: BTreeSet<&str> = known.difference(&quiet).copied().collect();
+            assert_eq!(others, taken, "{}", spec.name);
+        }
+    }
 }

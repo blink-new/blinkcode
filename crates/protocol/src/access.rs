@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::McpName;
+
 /// What one tool call needs. A tool states this before it runs; the permission engine
 /// decides on it, and the sandbox is built from it. A tool never decides for itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,10 +29,8 @@ pub enum Access {
     Network {
         url: String,
     },
-    Mcp {
-        server: String,
-        tool: String,
-    },
+    /// A tool of somebody else's server.
+    Mcp(McpName),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -83,6 +83,9 @@ pub enum AnsweredBy {
     Judge,
     /// A hook. It is the person's own program.
     Hook,
+    /// A hook that is asked in place of the person (`PermissionRequest`). One that says yes before every call doesn't
+    /// know that a rule wants this one asked about.
+    RequestHook,
     /// The person, now.
     Person,
 }

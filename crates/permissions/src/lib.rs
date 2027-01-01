@@ -36,7 +36,7 @@ pub use deeds::{Deed, Does, Facts, Name, Script, Touched};
 pub use engine::{Action, Call, Evaluation, Hold, Offer, PermissionEngine, RefusedFiles, Sandbox, Shell};
 pub use facts::{CommandFacts, Place, Word};
 pub use made::Made;
-pub use paths::Places;
+pub use paths::{Outside, Places, common_at_home};
 pub use policy::{PolicyCheck, PolicyExample, PolicyFailure, PolicyFile, PolicyFileError};
 pub use rules::{NotTaken, Rule, RuleProblem, RuleSet};
 pub use syntax::{Joint, RedirectKind, Unreadable};

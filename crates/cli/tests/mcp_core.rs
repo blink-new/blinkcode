@@ -148,7 +148,9 @@ async fn one_name_counts_everywhere() {
     let has: Vec<bool> = answers.iter().map(|answer| answer.contains("heron")).collect();
     assert_eq!(has, [false, true, true], "{answers:?}");
     let heard: Value = serde_json::from_str(&std::fs::read_to_string(heard).unwrap()).unwrap();
-    assert_eq!(heard["tool_name"], echoes[1]);
+    // It is told the name that Claude Code shows, whatever the model calls it.
+    let whole = ["mcp__my_docs__echo", "mcp______echo"];
+    assert!(whole.iter().any(|name| heard["tool_name"] == *name), "{heard}");
 }
 
 /// F-0349: the one that never gets ready is named with the reason, and a call over its limit is an

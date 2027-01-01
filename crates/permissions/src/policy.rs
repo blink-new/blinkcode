@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use blinkcode_config::{Behavior, Level, Origin};
-use blinkcode_protocol::{Access, PermissionMode};
+use blinkcode_protocol::{Access, McpName, PermissionMode};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -128,9 +128,8 @@ fn split(text: &str) -> (&str, &str) {
 }
 
 fn access(call: &str, project: &Path) -> Option<(String, Access)> {
-    if let Some(rest) = call.strip_prefix("mcp__") {
-        let (server, tool) = rest.split_once("__")?;
-        return Some((call.into(), Access::Mcp { server: server.into(), tool: tool.into() }));
+    if let Some(name) = McpName::of_call(call) {
+        return Some((call.into(), Access::Mcp(name)));
     }
     let (tool, inside) = call.strip_suffix(')')?.split_once('(')?;
     let paths = || vec![project.join(inside)];

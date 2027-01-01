@@ -109,6 +109,15 @@ pub struct Origin {
 }
 
 impl Origin {
+    /// Whether whoever wrote the project can have brought this file. A file for one person lies in the project, and
+    /// only when Git says that it doesn't track it nobody else has put it there. Starts Git for such a file.
+    pub fn is_of_project(&self) -> bool {
+        match self.level {
+            Level::ProjectLocal => !crate::git::is_untracked(&self.file),
+            level => level.is_project(),
+        }
+    }
+
     /// The folder that relative paths in this file start from. For a file in `.blinkcode` or
     /// `.claude` that is the project folder around it.
     pub fn base(&self) -> &Path {
@@ -131,6 +140,8 @@ impl fmt::Display for Origin {
 pub enum Severity {
     /// Everything works. Something could be better.
     Hint,
+    /// Something protects in another way than its file says. Said once for each state of the file.
+    Once,
     /// Something was left out.
     Warning,
     /// What was left out was meant to refuse something. All else works as usual.

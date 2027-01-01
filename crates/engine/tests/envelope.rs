@@ -55,6 +55,7 @@ async fn everybody_sees_the_real_tool() {
             once: false,
             status: None,
             env: Vec::new(),
+            hint: None,
             is_own: true,
             may_allow: true,
         }],

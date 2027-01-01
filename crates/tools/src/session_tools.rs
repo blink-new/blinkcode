@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     args::parse,
-    tool::{Form, from_spec, quiet, shown, spec},
+    tool::{Form, counted, from_spec, quiet, shown, spec},
 };
 
 pub fn all() -> Vec<Arc<dyn Tool>> {
@@ -146,16 +146,17 @@ impl AskUserQuestion {
             spec: spec(
                 "AskUserQuestion",
                 "Ask what only the person can decide. Best option first.",
-                json!({"questions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {
+                json!({"questions": counted(json!({"type": "array", "items": {
                     "type": "object",
                     "properties": {
                         "question": {"type": "string"},
-                        "header": quiet(json!({"type": "string"})),
-                        "options": {"type": "array", "minItems": 2, "maxItems": 4, "items": option},
-                        "multiSelect": quiet(json!({"type": "boolean"})),
+                        "header": {"type": "string", "description": "One or two words"},
+                        // A person can read a few more.
+                        "options": counted(json!({"type": "array", "items": option}), 2, 4, 8),
+                        "multiSelect": {"type": "boolean", "description": "Several can be chosen"},
                     },
                     "required": ["question", "options"],
-                }}}),
+                }}), 1, 4, 4)}),
                 &["questions"],
             ),
         }
@@ -289,8 +290,8 @@ impl Task {
                     "subagent_type": {"type": "string"},
                     "model": quiet(json!({"type": "string"})),
                     "run_in_background": {"type": "boolean"},
-                    "isolation": quiet(json!({"type": "string", "enum": ["worktree"]})),
-                    "resume": quiet(json!({"type": "string"})),
+                    "isolation": {"type": "string", "enum": ["worktree"]},
+                    "resume": {"type": "string", "description": "Id of an agent that goes on"},
                 }),
                 &["description", "prompt"],
             ),

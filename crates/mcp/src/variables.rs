@@ -78,6 +78,16 @@ pub(crate) struct ReadyRemote {
 }
 
 impl Variables {
+    /// The person's environment, in which no program is found by its name in this folder.
+    pub(crate) fn seen_away_from(&self, folder: Option<&Path>) -> BTreeMap<String, String> {
+        let mut all = self.environment.clone();
+        if let Some(folder) = folder {
+            let paths = all.iter_mut().filter(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+            paths.for_each(|(_, path)| *path = path_without(path, folder));
+        }
+        all
+    }
+
     /// `folder` is where it starts when its entry names none. No program is found by its name in
     /// `away_from`.
     pub(crate) fn launch(
@@ -86,16 +96,8 @@ impl Variables {
         folder: &Path,
         away_from: Option<&Path>,
     ) -> Result<ReadyLaunch, String> {
-        let mut env: BTreeMap<String, String> = self
-            .environment
-            .iter()
-            .filter(|(name, _)| is_passed_on(name))
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        if let Some(project) = away_from {
-            let paths = env.iter_mut().filter(|(name, _)| name.eq_ignore_ascii_case("PATH"));
-            paths.for_each(|(_, path)| *path = path_without(path, project));
-        }
+        let mut env = self.seen_away_from(away_from);
+        env.retain(|name, _| is_passed_on(name));
         for name in ["BLINKCODE_PROJECT_DIR", "CLAUDE_PROJECT_DIR"] {
             env.extend(self.get(name).map(|value| (name.to_owned(), value)));
         }

@@ -51,6 +51,9 @@ async fn a_healthy_computer_has_no_problem_and_no_file_changes() {
     assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
     assert!(says(&ended, "ok", "account", "Acme, plan pro"), "{}", ended.stdout);
     assert!(says(&ended, "ok", "sign-in", "BLINK_API_KEY"), "{}", ended.stdout);
+    let (state_of_it, words) =
+        if cfg!(windows) { ("note", "no sandbox on Windows") } else { ("ok", "Commands run in the sandbox") };
+    assert!(says(&ended, state_of_it, "sandbox", words), "{}", ended.stdout);
     assert!(!ended.stdout.contains("PROBLEM"));
     assert_eq!((state(stage.home.path()), state(stage.project.path())), before);
 }
@@ -86,6 +89,24 @@ async fn each_thing_that_is_wrong_is_named_with_its_place() {
     assert!(words.contains("HTTPS_PROXY") && words.contains(&nobody.to_string()), "{words}");
     assert!(!ended.stdout.contains("hunter2") && !ended.stdout.contains(KEY));
     assert_eq!(state(stage.home.path()), before);
+}
+
+#[tokio::test]
+async fn an_excluded_command_without_a_star_is_said_to_be_alone() {
+    let stage = stage("pro").await;
+    let settings = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let excluded = json!({"sandbox": {"excludedCommands": ["docker", "npm run e2e", "podman *", "git:*"]}});
+    std::fs::write(&settings, excluded.to_string()).unwrap();
+    let ended = stage.run(&["doctor"]).await;
+    assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
+    for words in [
+        "`docker` is only that word alone. For all of its commands write `docker *`.",
+        "`npm run e2e` is only that line alone. For all of its commands write `npm run e2e *`.",
+    ] {
+        assert!(says(&ended, "note", "settings", words), "{words}: {}", ended.stdout);
+    }
+    assert_eq!(ended.stdout.matches("sandbox.excludedCommands").count(), 2, "{}", ended.stdout);
 }
 
 /// A folder made with `sudo` is like this for everybody else.

@@ -45,8 +45,11 @@ pub struct Server {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ServerTool {
+    /// What the server calls it.
     pub name: String,
     pub description: String,
+    /// What it is called in a rule: `mcp__server__tool`.
+    pub in_rules: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -355,11 +358,7 @@ impl Server {
         if !self.tools.is_empty() {
             out.push(Line::default());
         }
-        // Without `mcp__server__`, which stands before each of them.
-        let short = |tool: &ServerTool| {
-            let name = tool.name.splitn(3, "__").nth(2).unwrap_or(&tool.name);
-            text::exact(name).into_owned()
-        };
+        let short = |tool: &ServerTool| text::exact(&tool.name).into_owned();
         let column = self.tools.iter().map(|tool| text::width(&short(tool))).max().unwrap_or(0);
         let column = column.min(LONGEST_NAME).min(width.saturating_sub(VERBS) / 2);
         for (at, tool) in self.tools.iter().enumerate() {
@@ -377,7 +376,7 @@ impl Server {
             out.push(line);
         }
         if let Some(tool) = self.tools.first() {
-            fact("In rules", &tool.name, SOFT, &mut out);
+            fact("In rules", &tool.in_rules, SOFT, &mut out);
         }
         for (at, (name, why)) in self.skipped_tools.iter().enumerate() {
             let mut words = Line::new(&text::exact(&format!("{name}: ")).replace('\n', " "), SOFT);
@@ -393,8 +392,11 @@ mod tests {
     use super::*;
 
     fn server(state: ServerState) -> Server {
-        let tool =
-            |name: &str| ServerTool { name: name.into(), description: "Reads one.\nMore words.".into() };
+        let tool = |name: &str| ServerTool {
+            name: name.into(),
+            description: "Reads one.\nMore words.".into(),
+            in_rules: format!("mcp__orders__{name}"),
+        };
         Server {
             name: "orders".into(),
             scope: "project".into(),
@@ -511,8 +513,9 @@ mod tests {
     #[test]
     fn tools_stand_in_columns() {
         let tool = |name: &str, words: &str| ServerTool {
-            name: format!("mcp__orders__{name}"),
+            name: name.into(),
             description: words.into(),
+            in_rules: format!("mcp__orders__{name}"),
         };
         let mut shown = server(ServerState::Works { is_signed_in: false });
         shown.tools = vec![
