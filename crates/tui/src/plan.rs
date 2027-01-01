@@ -187,7 +187,7 @@ impl Plan {
         // A prompt while a plan waits is what somebody thinks of it.
         let keys_at = choices::end(
             &mut rows,
-            keyboard.keys((enter, "stop"), "send as feedback", is_shown, width),
+            keyboard.keys((enter, choices::STOP), "send as feedback", is_shown, width),
             height,
         );
         Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas, keys_at }

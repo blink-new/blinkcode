@@ -547,7 +547,7 @@ impl Questions {
         let panel = self.panel(width, height);
         self.is_cut = panel.rows.len() > height;
         if self.is_cut {
-            let esc = if self.esc_stops() { "stop" } else { "no" };
+            let esc = if self.esc_stops() { choices::STOP } else { "no" };
             return Panel { rows: choices::too_small(width, height, esc), ..Panel::default() };
         }
         panel
@@ -623,7 +623,7 @@ impl Questions {
     /// All of it, also when that is more than `height` rows. Marks in the margin are returned with their row.
     fn panel(&mut self, width: usize, height: usize) -> Panel {
         let (armed, keyboard) = (self.is_armed(), self.keyboard());
-        let esc = if self.esc_stops() { "stop" } else { "no answer" };
+        let esc = if self.esc_stops() { choices::STOP } else { "no answer" };
         let may_send = self.last_page.is_some_and(|page| page.is_armed());
         if let Some(ask) = self.asked() {
             ask.may_send = may_send;
@@ -662,13 +662,15 @@ impl Questions {
         question.subject(self.folder.as_deref(), width, &mut subject);
         let esc = match self.confirming || self.is_writing {
             true => "back",
-            false if self.esc_stops() => "stop",
+            false if self.esc_stops() => choices::STOP,
             false => "no",
         };
         let enter = if self.is_writing { "send" } else { "choose" };
         let keys = keyboard.keys((enter, esc), choices::LATER, armed, width);
 
-        // The choices and the title always fit; then the command, then the reasons, then the keys.
+        // The choices and the title always fit; then the command, a row of the reasons, the keys, and the other reasons.
+        // Who doesn't know how to go on is helped by no reason, and `ctrl+o` shows the rest of them. Only what makes a
+        // question risky goes before the keys.
         let fixed = head.len() + choices.iter().map(Vec::len).sum::<usize>() + 2;
         // What changes goes before our own words. That the mode asks stands below the prompt already. What a rule or a
         // hook says was written to be read now, so a row of it stays.
@@ -680,7 +682,8 @@ impl Questions {
         }
         // One that is read in pages gives them their row in every window that isn't low.
         let is_whole = fixed + subject.len() < height;
-        let has_keys = fixed + subject.len() + facts.len() + 3 <= height
+        let least = if question.is_risky() { facts.len() } else { facts.len().min(1) };
+        let has_keys = fixed + subject.len() + least + 3 <= height
             || !is_whole && height >= choices::FOR_KEYS && fixed + LEAST + 3 <= height;
         let spare = height.saturating_sub(fixed + 1 + 2 * usize::from(has_keys));
         // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
@@ -738,6 +741,12 @@ impl Questions {
         if self.len() > 1 {
             areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
         }
+        if !has_keys && let Some(row) = head.last_mut().filter(|row| row.is_empty()) {
+            // Without a row of its own, the key that is no choice stands in the empty one above them.
+            let way_out = choices::keys_of(&[("esc", esc)], width);
+            row.push(&" ".repeat(width.saturating_sub(way_out.width())), TEXT);
+            row.push_line(&way_out);
+        }
         let mut mark = 0;
         for (at, choice) in choices.into_iter().enumerate() {
             if at == self.selected {
@@ -778,7 +787,7 @@ impl Questions {
                     let what = in_words(&rule, &self.root);
                     choices::Choice::new(format!("Yes, and don't ask again for {what} in this project"), "")
                 }
-                Choice::No => choices::Choice::new("No", "esc"),
+                Choice::No => choices::Choice::new("No", ""),
                 Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
             };
             self.choices().iter().map(label).collect()

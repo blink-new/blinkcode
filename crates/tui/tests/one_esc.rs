@@ -53,6 +53,14 @@ fn pressing_it_until_the_work_stops_is_one_stop() {
 
 fn asked(kind: &str) -> Person {
     let mut person = Person::with_agents(1);
+    asks(&mut person, kind);
+    person.screen();
+    person.waits(600);
+    person.screen();
+    person
+}
+
+fn asks(person: &mut Person, kind: &str) {
     let option = |label: &str| json!({"label": label, "description": ""});
     let question =
         json!({"question": "Which one?", "header": "Color", "options": [option("Red"), option("Blue")]});
@@ -65,10 +73,6 @@ fn asked(kind: &str) -> Person {
             person.sees(None, json!({"type": "question_asked", "request_id": "r1", "questions": [question]}))
         }
     }
-    person.screen();
-    person.waits(600);
-    person.screen();
-    person
 }
 
 /// At whatever the agent asks Esc stops the work, and the row says so. No model is asked once more what to do instead.
@@ -81,14 +85,58 @@ fn at_a_question_it_stops_the_work() {
         let screen = person.press(Code::Escape);
         assert_eq!(person.sent(), [Command::Interrupt], "{kind}: {screen}");
     }
-    // Words that stand in the prompt are for afterwards.
+}
+
+/// The row says so in every window, also beside words in the prompt. They are for afterwards, and stay.
+#[test]
+fn the_row_says_that_it_stops_and_the_words_stay() {
+    for kind in ["command", "plan", "question"] {
+        for size in [(120, 36), (80, 24), (60, 20), (40, 24)] {
+            let mut person = Person::with_agents(0);
+            person.size = size;
+            asks(&mut person, kind);
+            person.screen();
+            person.waits(600);
+            let screen = person.screen();
+            assert!(screen.contains("esc stop"), "{kind} {size:?}: {screen}");
+            person.size = (40, 14);
+            let screen = person.screen();
+            assert!(screen.contains("esc stop"), "{kind} in the lowest window: {screen}");
+
+            let mut person = Person::with_agents(0);
+            person.size = size;
+            person.types("then the tests");
+            asks(&mut person, kind);
+            let screen = person.screen();
+            assert!(screen.contains("↑↓ answer") && screen.contains("esc stop"), "{kind} {size:?}: {screen}");
+            person.press(Code::Escape);
+            assert_eq!(person.sent(), [Command::Interrupt], "{kind}");
+            person.sees(
+                None,
+                json!({"type": "permission_resolved", "request_id": "r1", "allowed": false, "by": "interrupt"}),
+            );
+            person.turn_ends();
+            let screen = person.screen();
+            assert!(screen.marks("then the tests"), "{kind} {size:?}: {screen}");
+        }
+    }
+}
+
+/// What makes a command risky goes before the keys. Then the way out stands in the empty row above the choices.
+#[test]
+fn a_small_window_keeps_the_risk_and_the_way_out() {
     let mut person = Person::with_agents(0);
-    person.types("then the tests");
-    person.asks(None, "r1", "make test");
-    person.screen();
-    person.press(Code::Escape);
-    assert_eq!(person.sent(), [Command::Interrupt]);
-    assert!(person.screen().contains("then the tests"), "{}", person.screen());
+    person.size = (40, 16);
+    person.sees(
+        None,
+        json!({"type": "permission_requested", "request_id": "r1", "destructive": true,
+            "reason": "It deletes the folder dist and everything in it, and that can't be undone",
+            "call": {"id": "c1", "name": "Bash", "arguments": "{}"},
+            "access": {"kind": "execute", "command": "rm -rf dist", "cwd": "/work/shop"}}),
+    );
+    let screen = person.screen();
+    assert!(screen.lines().any(|row| row.trim() == "esc stop"), "{screen}");
+    assert!(screen.contains("everything in it") && screen.contains("can't be"), "{screen}");
 }
 
 /// After a plan the next words go where they always go: a command runs, and is no remark about the plan.

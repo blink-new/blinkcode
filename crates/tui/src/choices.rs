@@ -90,17 +90,24 @@ impl Keyboard {
         match self {
             Self::Question => keys(enter, esc, armed, width),
             Self::Lent => keys(enter, "back", armed, width),
-            Self::NextWords => keys_of(&[("↑↓", "answer")], width),
-            Self::Words if sends.is_empty() => keys_of(&[("↑↓", "answer")], width),
-            Self::Words => {
-                let both = keys_of(&[("↑↓", "answer"), ("enter", sends)], width);
-                // Where there is room for one of them, it is the one that nobody guesses.
-                if both.text.starts_with('↑') { both } else { keys_of(&[("↑↓", "answer")], width) }
+            Self::NextWords | Self::Words => {
+                let enter = (self == Self::Words && !sends.is_empty()).then_some(("enter", sends));
+                // At a question Esc is for the question, whatever stands in the prompt.
+                let esc = (esc == STOP || esc.starts_with("no")).then_some(("esc", esc));
+                // What nobody guesses goes last: how to answer, and then how to stop.
+                let rows = [[enter, esc], [None, esc], [None, None]].map(|more| {
+                    let parts: Vec<_> = [Some(("↑↓", "answer"))].into_iter().chain(more).flatten().collect();
+                    keys_of(&parts, width)
+                });
+                let fits = rows.iter().position(|row| row.text.starts_with('↑'));
+                rows.into_iter().nth(fits.unwrap_or(0)).unwrap_or_default()
             }
         }
     }
 }
 
+/// What Esc does wherever the main agent is at work, also at what it asks.
+pub const STOP: &str = "stop";
 /// What Enter does with the words while the agent waits for an answer.
 pub const LATER: &str = "send after this";
 /// Nothing: what stands there has the place of the prompt, and nobody sends words they can't see.
