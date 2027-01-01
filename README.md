@@ -55,16 +55,11 @@ blinkcode
   <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/start-light.png" width="100%" alt="The start of Blink Code: its name in large letters, the model, the folder, and a field for the first request.">
 </picture>
 
-The first start asks where your models come from: paste an API key, pick a local model or sign in with Blink. You can also say it right away:
+On the first start you choose where your models come from:
 
-```sh
-# With your own key
-export ANTHROPIC_API_KEY=...
-blinkcode --model anthropic:claude-opus-5-6
-
-# With a local model
-blinkcode --model ollama:qwen3.5
-```
+- **Your own API key:** paste it, or run `blinkcode login anthropic` (or `openai`, `google`, `openrouter` and others).
+- **A model on your computer:** Ollama, LM Studio, llama.cpp and vLLM.
+- **Blink:** sign in, and use more than 300 models with one account.
 
 Then ask for something:
 
@@ -84,12 +79,36 @@ Type `/model` and pick one. You can switch in the middle of a job.
   <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-light.png" width="100%" alt="The list of models in Blink Code, with Claude, GPT, Gemini, DeepSeek and Kimi.">
 </picture>
 
+### Plan first
+
+In plan mode it reads your code and writes a plan. Nothing changes until you say yes.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-light.png" width="100%" alt="A plan of three steps for a dark mode toggle, and the question whether to go on with it.">
+</picture>
+
+### You approve what runs
+
+It asks before commands that change something. Press `shift+tab` to give it more or less freedom.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-light.png" width="100%" alt="Blink Code asks before it pushes to Git. The choices are to run it once, to stop asking for git push in this project, no, and no with what to do instead.">
+</picture>
+
+### Connect your tools with MCP
+
+GitHub, Figma, Playwright, Sentry and any other MCP server. Type `/mcp` to see them.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-light.png" width="100%" alt="The MCP servers in Blink Code: Chrome DevTools, Context7, Figma, GitHub, Playwright and Sentry, all connected.">
+</picture>
+
 ### And everything else you expect
 
 <table>
-<tr><td><b>Plan mode</b></td><td>It reads your code and writes a plan first. Nothing changes until you say yes.</td></tr>
-<tr><td><b>You approve what runs</b></td><td>It asks before commands that change something. Press <code>shift+tab</code> to give it more or less freedom.</td></tr>
-<tr><td><b>MCP</b></td><td>Connect GitHub, Linear, Figma, Playwright and any other MCP server.</td></tr>
 <tr><td><b>Diffs</b></td><td>Every change is shown as a diff. It runs your tests and tells you if they pass.</td></tr>
 <tr><td><b>Undo</b></td><td><code>/undo</code> takes back a whole turn, including files that a command changed or deleted.</td></tr>
 <tr><td><b>Sandbox</b></td><td>On macOS and Linux, commands write only in your project, can't read places like <code>~/.ssh</code> and <code>~/.aws</code>, and have no network unless you allow it.</td></tr>
@@ -115,14 +134,14 @@ Type `/model` and pick one. You can switch in the middle of a job.
 
 ## How it compares
 
-| | Blink Code | Claude Code | Codex | OpenCode |
+| | Blink<br>Code | Claude<br>Code | Codex | Open<br>Code |
 |---|:-:|:-:|:-:|:-:|
 | Open source | ✓ | – | ✓ | ✓ |
 | Any model | ✓ | – | partly | ✓ |
 | Local models | ✓ | – | ✓ | ✓ |
 | Sandbox | ✓ ¹ | opt-in | ✓ | – |
-| Undo what a command changed | ✓ | partly | – | ✓ ² |
-| Reads `CLAUDE.md` | ✓ | ✓ | – | ✓ |
+| Undo commands | ✓ | partly | – | ✓ ² |
+| Reads `CLAUDE.md` | ✓ | ✓ | opt-in | ✓ |
 
 <sub>¹ macOS and Linux. Codex has one on Windows, too. ² In Git projects. From each project's documentation, January 1, 2027. [Something wrong?](https://github.com/blink-new/blinkcode/issues/new/choose)</sub>
 
