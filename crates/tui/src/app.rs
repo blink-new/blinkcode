@@ -228,6 +228,8 @@ struct Turn {
     /// Esc was pressed, and the engine hasn't ended the turn yet.
     is_stopping: bool,
     retry: Option<Retry>,
+    /// The provider that is silent, and whether the connection to it isn't even open.
+    silent: Option<(String, bool)>,
 }
 
 #[derive(Debug)]
@@ -1169,10 +1171,9 @@ impl App {
     fn main_event(&mut self, body: EventBody) {
         let now = self.now;
         if let Some(turn) = &mut self.turn
-            && !matches!(body, EventBody::Retrying { .. })
+            && !matches!(body, EventBody::Retrying { .. } | EventBody::Waiting { .. })
         {
-            turn.heard = now;
-            turn.retry = None;
+            (turn.heard, turn.retry, turn.silent) = (now, None, None);
         }
         match body {
             EventBody::SessionStarted { cwd, model, permission_mode, forked_from, .. } => {
@@ -1194,7 +1195,8 @@ impl App {
                     self.panel = None;
                 }
                 self.paying_is_over();
-                self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
+                self.turn =
+                    Some(Turn { since: now, heard: now, is_stopping: false, retry: None, silent: None });
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
                 self.meter.prompts += 1;
@@ -1239,6 +1241,7 @@ impl App {
             EventBody::Retrying { attempt, max_attempts, delay_ms, reason, offline, .. } => {
                 self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
+                    turn.silent = None;
                     let before = turn.retry.take();
                     let (times, is_told, since) =
                         before.map_or((1, false, now), |retry| (retry.times + 1, retry.is_told, retry.since));
@@ -1250,6 +1253,9 @@ impl App {
                         self.tell_why_it_waits();
                     }
                 }
+            }
+            EventBody::Waiting { provider, is_connecting } => {
+                self.turn.iter_mut().for_each(|turn| turn.silent = Some((provider.clone(), is_connecting)));
             }
             EventBody::TodosChanged { todos } => self.transcript_of(None).todos(&todos),
             EventBody::Compacted { before_tokens, after_tokens, .. } => {

@@ -300,6 +300,50 @@ async fn logout_reaches_an_account_that_came_later() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// F-0005: the session runs on another provider and Blink only stands in. After a sign-out it doesn't any
+/// more, also when the session went over to Blink and back in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_reaches_a_model_that_only_stands_in() {
+    for goes_over in [false, true] {
+        let stage = signed_in().await;
+        stage.has_models(&[("zai/glm-5.4", 200_000)]);
+        let here = FakeModel::start([]).await.unwrap();
+        here.route(
+            "/v1/models",
+            Reply::json(json!({"data": [{"id": "heron-9", "context_length": 200_000}]})),
+        );
+        let folder = stage.home.path().join("blinkcode");
+        std::fs::create_dir_all(&folder).unwrap();
+        let own = json!({
+            "providers": {"here": {"baseUrl": format!("{}/v1", here.url())}}, "fallbackModels": ["zai/glm-5.4"],
+        });
+        std::fs::write(folder.join("settings.json"), own.to_string()).unwrap();
+        // The first provider is out for every question, so the stand-in is asked at once.
+        let gone = || Reply::error(404, json!({"error": {"code": "model_not_found", "message": "gone"}}));
+        let terminal = open(&stage, &["--model", "here:heron-9"], &OVER_SSH);
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        here.push(gone());
+        stage.model.push(Reply::text("I stand in."));
+        say(&terminal, "first");
+        terminal.wait_for("I stand in.").unwrap();
+        assert_eq!(keys_of(&stage), [KEY]);
+        if goes_over {
+            say(&terminal, "/model blink:zai/glm-5.4");
+            wait_for_model(&terminal, "glm-5.4");
+            say(&terminal, "/model here:heron-9");
+            wait_for_model(&terminal, "heron-9");
+        }
+        say(&terminal, "/logout");
+        terminal.wait_for("Signed out of").unwrap();
+        here.push(gone());
+        stage.model.push(Reply::text("I still stand in."));
+        say(&terminal, "second");
+        terminal.wait_for("You signed out of Blink").unwrap();
+        assert_eq!(keys_of(&stage).len(), 1, "nothing goes out after the sign-out");
+        assert_eq!(leave(terminal), 0);
+    }
+}
+
 /// F-0014: one line when the balance is nearly used up, once, and the turn goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_balance_that_runs_out_is_said_once() {

@@ -1,26 +1,30 @@
 //! Who pays for a running session, and changing that without ending it.
 
-use std::sync::{
-    Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    fmt,
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use blinkcode_account::{
-    Account as Service, AccountError, ActiveProfile, ChosenKey, Dollars, Environment, Hosts, KeyKind,
-    KeyRequest, KeySource, NextStep, NoKey, Profiles, Standing, WaitFor, choose_key,
+    Account as Service, AccountError, ChosenKey, Dollars, Environment, Hosts, KeyKind, KeySource, NextStep,
+    NoKey, Standing, WaitFor,
 };
 use blinkcode_config::Config;
 use blinkcode_models::Client;
 use blinkcode_net::{FailureKind, Net};
-use blinkcode_protocol::ErrorKind;
+use blinkcode_protocol::{ErrorKind, Secret};
 use blinkcode_tui::{
     Answer, Help, SignedIn,
     usage::{Account, Allowance, KeyLimit},
 };
 use jiff::{Timestamp, tz::TimeZone};
 
-use super::{Failure, usage};
-use crate::{auth, whose_key};
+use super::{Failure, printed::Later, usage};
+use crate::{
+    auth,
+    blink_key::{self, Chosen},
+    whose_key,
+};
 
 /// `Max`: `GET /key` writes the name of a plan small.
 fn with_capital(plan: &str) -> String {
@@ -37,6 +41,28 @@ fn day(time: &str) -> Option<String> {
 const NO_MONEY: &str = "Your AI balance and your plan credits are used up.";
 const TOO_LITTLE: &str = "What is left doesn't cover this call.";
 
+/// Why the account says nothing.
+pub enum Trouble {
+    /// The command that prints the key gave none, in a sentence.
+    NoKey(String),
+    Service(AccountError),
+}
+
+impl fmt::Display for Trouble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoKey(why) => f.write_str(why),
+            Self::Service(error) => error.fmt(f),
+        }
+    }
+}
+
+impl From<AccountError> for Trouble {
+    fn from(error: AccountError) -> Self {
+        Self::Service(error)
+    }
+}
+
 /// The sign-in to Blink that a session runs on.
 pub struct Payer {
     /// Everything of this session that sends a Blink key. Agents have clones of them.
@@ -45,15 +71,15 @@ pub struct Payer {
     config: Config,
     /// `--profile`
     named: Option<String>,
-    now: Mutex<ChosenKey>,
+    now: Mutex<Chosen>,
+    /// The settings of the session, by which the command for a key starts.
+    live: Later,
     /// A sign-in to another workspace that nobody has said yes to.
     waiting: Mutex<Option<ChosenKey>>,
     /// What has to change before a call can be paid.
     wanted: Mutex<Option<WaitFor>>,
     /// The plan of the account, once it has said so.
     plan: Mutex<Option<String>>,
-    /// The person said that the key in the variable doesn't count in this session.
-    passes_over: AtomicBool,
 }
 
 impl Payer {
@@ -64,64 +90,110 @@ impl Payer {
         net: &Net,
         config: &Config,
         named: Option<&str>,
+        live: &Later,
     ) -> Result<Option<Self>, Failure> {
         let all = std::iter::once(client).chain(stand_ins.iter().map(|(client, _)| client));
         let clients: Vec<Client> = all.filter(|client| client.endpoint().id == "blink").cloned().collect();
         if clients.is_empty() {
             return Ok(None);
         }
-        let named = named.map(str::to_owned);
         let hosts = Hosts::from_environment(&Environment::of_this_process()).map_err(usage)?;
-        let now = choose(config, named.clone(), false).map_err(usage)?;
+        let now = blink_key::chosen(config, named).map_err(usage)?;
         Ok(Some(Self {
             clients,
             account: Service::new(net.clone(), hosts),
             config: config.clone(),
-            named,
+            named: named.map(str::to_owned),
+            live: live.clone(),
             now: Mutex::new(now),
             waiting: Mutex::default(),
             wanted: Mutex::default(),
             plan: Mutex::default(),
-            passes_over: AtomicBool::default(),
         }))
     }
 
-    fn now(&self) -> MutexGuard<'_, ChosenKey> {
+    /// Whoever sent a Blink key before in this session belongs to it too.
+    pub fn joins(&mut self, before: &Self) {
+        self.clients.extend(before.clients.iter().cloned());
+    }
+
+    fn now(&self) -> MutexGuard<'_, Chosen> {
         lock(&self.now)
+    }
+
+    fn workspace_id(&self) -> Option<String> {
+        self.now().workspace_id().map(str::to_owned)
+    }
+
+    /// The key that pays now. Whoever prints it is asked by the client, and not after a sign-out.
+    async fn key(&self, was_refused: bool) -> Result<Secret, Trouble> {
+        if let Chosen::Key(chosen) = &*self.now() {
+            return Ok(chosen.key.clone());
+        }
+        let Some(client) = self.clients.first() else { return Err(signed_out()) };
+        let key = client.key_to_send(was_refused).await;
+        key.map_err(|error| Trouble::NoKey(error.to_string()))?.ok_or_else(signed_out)
+    }
+
+    /// What the account says, with another printed key when the first has run out.
+    async fn standing(&self) -> Result<Standing, Trouble> {
+        let key = self.key(false).await?;
+        match self.account.standing(&key).await {
+            Err(AccountError::Refused(refusal)) if refusal.status == 401 && self.is_printed() => {
+                Ok(self.account.standing(&self.key(true).await?).await?)
+            }
+            said => Ok(said?),
+        }
     }
 
     /// The saved sign-in to renew or to forget. `None` means the usual one.
     pub fn profile(&self) -> Option<String> {
-        match &self.now().source {
-            KeySource::Profile(name) => Some(name.clone()),
+        match self.now().source() {
+            KeySource::Profile(name) => Some(name),
             _ => self.named.clone(),
         }
     }
 
-    fn choose(&self) -> Result<ChosenKey, NoKey> {
-        choose(&self.config, self.named.clone(), self.passes_over.load(Ordering::SeqCst))
+    fn choose(&self) -> Result<Chosen, NoKey> {
+        blink_key::chosen(&self.config, self.named.as_deref())
     }
 
     /// Takes the sign-in that was just saved. When the same workspace pays, the next request
     /// carries its key.
     pub async fn renew(&self) -> Result<SignedIn, String> {
-        let new = self.choose().map_err(|error| error.to_string())?;
-        if new.source == KeySource::Variable {
-            return Err("The key in BLINK_API_KEY still wins over this sign-in. Leave, unset it, and come \
-                        back with --resume."
-                .into());
-        }
+        let wins = |name: &str, way: &str| {
+            Err(format!("{name} still wins over this sign-in. Leave, {way}, and come back with --resume."))
+        };
+        let new = match self.choose().map_err(|error| error.to_string())? {
+            Chosen::Key(new) if new.source == KeySource::Variable => {
+                return wins("The key in BLINK_API_KEY", "unset it");
+            }
+            Chosen::Helper => return wins("`apiKeyHelper`", "take it out of your settings"),
+            Chosen::Key(new) => new,
+        };
         let may_pay = self.config.policy().workspace(new.workspace_id.as_deref().unwrap_or("of this key"));
         may_pay.map_err(|refusal| refusal.to_string())?;
-        let before = self.now().workspace_id.clone();
+        let before = self.workspace_id();
         // Of a key in a variable nobody knows who paid, and whoever signs in now has chosen it.
         if before.is_none() || before == new.workspace_id {
             self.take(new);
-            return Ok(SignedIn::Same);
+            return Ok(SignedIn::Done(self.who_pays().await));
         }
         let name = self.account.workspace(&new.key).await.map(|workspace| workspace.name);
         *lock(&self.waiting) = Some(new);
         Ok(SignedIn::Other(name.unwrap_or_else(|_| "a workspace that can't be named".into())))
+    }
+
+    /// For the line after a sign-in.
+    async fn who_pays(&self) -> String {
+        let named = match self.key(false).await {
+            Ok(key) => self.account.workspace(&key).await.ok().map(|workspace| workspace.name),
+            Err(_) => None,
+        };
+        named.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| match self.now().source() {
+            KeySource::Helper => "the key from `apiKeyHelper`".into(),
+            source => source.to_string(),
+        })
     }
 
     /// The person said yes to the other workspace.
@@ -135,7 +207,14 @@ impl Payer {
         for client in &self.clients {
             client.sign_in(new.key.clone(), new.workspace_id.clone());
         }
-        *self.now() = new;
+        *self.now() = Chosen::Key(new);
+    }
+
+    fn take_printed(&self) {
+        for client in &self.clients {
+            client.sign_in_by(blink_key::renews(&self.config, &self.live));
+        }
+        *self.now() = Chosen::Helper;
     }
 
     /// No request goes out any more until somebody signs in, also none of an agent.
@@ -143,22 +222,35 @@ impl Payer {
         self.clients.iter().for_each(Client::sign_out);
     }
 
+    fn is_signed_out(&self) -> bool {
+        self.clients.iter().all(Client::is_signed_out)
+    }
+
     /// The key runs AI and nothing else, so a new one should do the same.
     pub fn is_ai_only(&self) -> bool {
-        !KeyKind::of(&self.now().key).is_some_and(KeyKind::is_workspace)
+        let key = match &*self.now() {
+            Chosen::Key(chosen) => Some(chosen.key.clone()),
+            Chosen::Helper => self.clients.iter().find_map(Client::signed_in_key),
+        };
+        // Before the first answer of a command nobody knows, and a usual sign-in fits everybody.
+        key.is_some_and(|key| !KeyKind::of(&key).is_some_and(KeyKind::is_workspace))
     }
 
     pub fn is_from_variable(&self) -> bool {
-        self.now().source == KeySource::Variable
+        self.now().source() == KeySource::Variable
+    }
+
+    pub fn is_printed(&self) -> bool {
+        matches!(*self.now(), Chosen::Helper)
     }
 
     /// What `/usage` shows of the account. What one question can't answer is left out, and the others stand.
-    pub async fn account(&self) -> Result<Account, AccountError> {
-        let key = self.now().key.clone();
-        let (standing, plan) = tokio::join!(self.account.standing(&key), self.account.plan(&key));
+    pub async fn account(&self) -> Result<Account, Trouble> {
+        let key = self.key(false).await?;
+        let (standing, plan) = tokio::join!(self.standing(), self.account.plan(&key));
         let standing = standing?;
         let page =
-            standing.credits.map(|_| self.account.hosts().add_money_page(self.now().workspace_id.as_deref()));
+            standing.credits.map(|_| self.account.hosts().add_money_page(self.workspace_id().as_deref()));
         let (info, plan) = (&standing.key, plan.ok().flatten().unwrap_or_default());
         let allowance = plan.allowance().map(|(limit, used)| Allowance {
             limit: limit.0,
@@ -190,8 +282,7 @@ impl Payer {
 
     /// What is wrong with this sign-in, asked before anybody has typed in vain. `None` when it works.
     pub async fn trouble(&self) -> Option<Help> {
-        let key = self.now().key.clone();
-        match self.account.standing(&key).await {
+        match self.standing().await {
             Ok(standing) => {
                 *lock(&self.wanted) = wanted(&standing);
                 *lock(&self.plan) = standing.key.plan.clone();
@@ -204,14 +295,11 @@ impl Payer {
     /// What helps after this error. The refusal of one call doesn't say who can do something, so
     /// the account is asked. `page` is the address that came with the refusal.
     pub async fn help(&self, kind: ErrorKind, page: Option<String>) -> Help {
-        if kind == ErrorKind::SignIn && self.clients.iter().all(|client| client.signed_in_key().is_none()) {
+        if kind == ErrorKind::SignIn && self.is_signed_out() {
             return with_ways("You are signed out.", Answer::SignIn);
         }
-        let (key, workspace) = {
-            let now = self.now();
-            (now.key.clone(), now.workspace_id.clone())
-        };
-        let standing = match self.account.standing(&key).await {
+        let workspace = self.workspace_id();
+        let standing = match self.standing().await {
             Ok(standing) => standing,
             Err(error) => return self.help_for(&error),
         };
@@ -239,21 +327,30 @@ impl Payer {
         if !matches!(kind, ErrorKind::SignIn | ErrorKind::Payment) {
             return None;
         }
-        let now = self.now().clone();
-        match self.account.standing(&now.key).await {
+        let workspace = self.workspace_id();
+        match self.standing().await {
             Ok(standing) => {
                 let hosts = self.account.hosts();
                 let step = standing.next_step(hosts).map(|step| step.to_string());
                 let has_some = kind == ErrorKind::Payment && standing.credits.is_some();
-                let page = hosts.add_money_page(now.workspace_id.as_deref());
+                let page = hosts.add_money_page(workspace.as_deref());
                 step.or_else(|| has_some.then(|| format!("{TOO_LITTLE} Add money: {page}")))
             }
-            Err(error) => Some(auth::what_helps(&error, self.account.hosts(), &now)),
+            // The call failed for the same reason, and has said so.
+            Err(Trouble::NoKey(_)) => None,
+            Err(Trouble::Service(error)) => {
+                let who = self.now().source();
+                Some(auth::what_helps(&error, self.account.hosts(), (&who, workspace.as_deref())))
+            }
         }
     }
 
-    fn help_for(&self, error: &AccountError) -> Help {
-        let workspace = self.now().workspace_id.clone();
+    fn help_for(&self, trouble: &Trouble) -> Help {
+        let error = match trouble {
+            Trouble::Service(error) => error,
+            Trouble::NoKey(why) => return Help { words: why.clone(), page: None, ways: self.ways() },
+        };
+        let workspace = self.workspace_id();
         match error.next_step(self.account.hosts(), workspace.as_deref()) {
             Some(NextStep::SignIn) => self.dead(),
             Some(step @ (NextStep::ChoosePlan { .. } | NextStep::AddMoney { .. })) => {
@@ -265,7 +362,7 @@ impl Payer {
             // A 401 or 403 with a reason we don't know: this key gets nowhere, whatever it says.
             None if matches!(error, AccountError::Refused(refusal) if matches!(refusal.status, 401 | 403)) => {
                 let words = format!("{} can't be used for AI: {error}", self.place());
-                with_ways(&words, Answer::SignIn)
+                Help { words, page: None, ways: self.ways() }
             }
             _ => out_of_reach(error),
         }
@@ -288,30 +385,60 @@ impl Payer {
 
     /// The service refuses the key: whose it is, and where it stands.
     fn dead(&self) -> Help {
-        let sharing = whose_key::sharing(&self.now().source);
-        with_ways(&format!("{} no longer works.{sharing}", self.place()), Answer::SignIn)
+        let sharing = whose_key::sharing(&self.now().source());
+        let words = format!("{} no longer works.{sharing}", self.place());
+        Help { words, page: None, ways: self.ways() }
+    }
+
+    /// What can be done when the key gets nowhere. A command may print a better one the next time, and where the
+    /// company has set it, signing in changes nothing.
+    fn ways(&self) -> Vec<Answer> {
+        let first: &[Answer] = match self.is_printed() {
+            false => &[Answer::SignIn],
+            true if blink_key::is_of_the_company(&self.config) => &[Answer::TryAgain],
+            true => &[Answer::TryAgain, Answer::SignIn],
+        };
+        [first, &[Answer::OwnKey, Answer::Local]].concat()
     }
 
     fn place(&self) -> String {
-        let place = whose_key::place(&self.now().source);
+        let place = whose_key::place(&self.now().source());
         let mut letters = place.chars();
         letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
     }
 
-    /// The key in the variable counts no more in this session. When the saved sign-in works, it
-    /// pays from now on, and nobody has to sign in again.
-    pub async fn pass_over_variable(&self) -> Option<SignedIn> {
-        self.passes_over.store(true, Ordering::SeqCst);
-        let saved = self.choose().ok()?;
-        self.account.standing(&saved.key).await.ok()?;
-        self.renew().await.ok()
+    /// The key in the variable, or the command that prints one, counts no more until the program ends. When what
+    /// comes after it works, that pays from now on, and nobody has to sign in again. `tell` hears what is
+    /// passed over.
+    pub async fn pass_over(&self, tell: impl Fn(&str)) -> Result<Option<SignedIn>, String> {
+        if self.is_from_variable() {
+            tell("The key in BLINK_API_KEY is passed over in this session.");
+            blink_key::pass_over(&KeySource::Variable);
+            if matches!(self.choose(), Ok(Chosen::Helper)) {
+                self.take_printed();
+                if self.standing().await.is_ok() {
+                    return Ok(Some(SignedIn::Done(self.who_pays().await)));
+                }
+            }
+        }
+        if self.is_printed() {
+            if let Some(why) = blink_key::refusal(&self.config) {
+                return Err(why);
+            }
+            tell("`apiKeyHelper` is passed over in this session.");
+            blink_key::pass_over(&KeySource::Helper);
+        }
+        let Ok(Chosen::Key(saved)) = self.choose() else { return Ok(None) };
+        if self.account.standing(&saved.key).await.is_err() {
+            return Ok(None);
+        }
+        Ok(self.renew().await.ok())
     }
 
     /// Something is nearly used up: the words for it, or `None`. A key that only runs AI can't see
     /// the balance, but it knows its limit.
     pub async fn warning(&self) -> Option<String> {
-        let key = self.now().key.clone();
-        let standing = self.account.standing(&key).await.ok()?;
+        let standing = self.standing().await.ok()?;
         if let (Some(limit), Some(left)) = (standing.key.limit, standing.key.limit_remaining)
             && left.0 > 0.0
             && left.0 <= limit.0 * NEARLY
@@ -321,17 +448,17 @@ impl Payer {
             return Some(format!("{left} are left of the {limit} limit of your key{again}"));
         }
         let balance = standing.credits?.balance;
-        let page = self.account.hosts().add_money_page(self.now().workspace_id.as_deref());
+        let page = self.account.hosts().add_money_page(self.workspace_id().as_deref());
         (balance.0 > 0.0 && balance <= LITTLE)
             .then(|| format!("Your AI balance is down to {balance}. Add money: {page}"))
     }
 
     /// Ends when there is a plan, or more money than when the call was refused, also when it came
     /// before anybody waited. Drop it to stop waiting.
-    pub async fn money(&self) -> Result<Standing, AccountError> {
-        let key = self.now().key.clone();
+    pub async fn money(&self) -> Result<Standing, Trouble> {
+        let key = self.key(false).await?;
         let wanted = lock(&self.wanted).unwrap_or(WaitFor::MoneyAbove(Dollars::default()));
-        self.account.wait_for(&key, wanted, FIRST_PAUSE, PATIENCE).await
+        Ok(self.account.wait_for(&key, wanted, FIRST_PAUSE, PATIENCE).await?)
     }
 }
 
@@ -359,6 +486,10 @@ pub fn with_ways(words: &str, first: Answer) -> Help {
     Help { words: words.into(), page: None, ways: vec![first, Answer::OwnKey, Answer::Local] }
 }
 
+fn signed_out() -> Trouble {
+    Trouble::NoKey("You are signed out.".into())
+}
+
 pub fn is_offline(error: &AccountError) -> bool {
     matches!(error, AccountError::Network(error) if error.kind == FailureKind::Offline)
 }
@@ -370,13 +501,6 @@ fn out_of_reach(error: &AccountError) -> Help {
         return Help { words: words.into(), page: None, ways: vec![Answer::TryAgain, Answer::Local] };
     }
     with_ways(&format!("Blink can't be reached. {error}"), Answer::TryAgain)
-}
-
-fn choose(config: &Config, profile: Option<String>, passes_over: bool) -> Result<ChosenKey, NoKey> {
-    let active = ActiveProfile::at(config.paths().data.join("profile")).get()?;
-    let request = KeyRequest { key: None, profile, active };
-    let environment = if passes_over { Environment::default() } else { Environment::of_this_process() };
-    choose_key(&request, &environment, &Profiles::of_this_person()?)
 }
 
 #[cfg(test)]

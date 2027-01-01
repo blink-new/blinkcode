@@ -10,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_account::{ActiveProfile, Environment, KeyRequest, Profiles, choose_key};
 use blinkcode_config::{Config, Edit, Level, Options, Paths, clean, has_secret, hide_secrets};
 use blinkcode_mcp::{Found, Imported, Places, Scope, find_foreign};
 use blinkcode_models::{Catalog, Endpoint};
@@ -18,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     account::{self, Failure},
+    blink_key,
     exit::Exit,
     interactive::look,
     out,
@@ -219,11 +219,7 @@ fn read(source: &Source) -> Result<Map<String, Value>, String> {
 
 /// What Blink answers with, as this program knows it without asking anybody.
 fn models_at_blink(config: &Config) -> Vec<String> {
-    let environment = Environment::of_this_process();
-    let active = ActiveProfile::at(config.paths().data.join("profile")).get().ok().flatten();
-    let request = KeyRequest { key: None, profile: None, active };
-    let is_signed_in = Profiles::of_this_person()
-        .is_ok_and(|profiles| choose_key(&request, &environment, &profiles).is_ok());
+    let is_signed_in = blink_key::chosen(config, None).is_ok();
     let list = || Catalog::new(&Endpoint::blink().id, Some(config.paths().data.join("cache"))).list();
     if is_signed_in { list().into_iter().map(|model| model.id.clone()).collect() } else { Vec::new() }
 }

@@ -19,8 +19,8 @@ pub struct Help {
 /// Who pays after a new sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignedIn {
-    /// The workspace that paid before.
-    Same,
+    /// The session goes on, and this one pays: `Acme`, or the saved sign-in when nobody can name the workspace.
+    Done(String),
     /// This other one, once the person says yes. Nothing has changed yet.
     Other(String),
     /// The session has to begin again with it: it ran on something else, or could not start.

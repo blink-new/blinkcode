@@ -90,6 +90,7 @@ impl Switch {
             return Ok(named.to_owned());
         }
         let notes = Notes { masker: self.masker.clone(), ..Notes::new(true) };
+        notes.live.is(&self.live);
         let connected = connect(&self.cli, &config, named, &notes).await;
         let new = connected.map_err(|failure| failure.message)?;
         let there = new.client.name_there(&new.model);
@@ -99,7 +100,8 @@ impl Switch {
             new.client.refresh_models().await.ok();
         }
         if new.name == BLINK {
-            let payer = Payer::of(&new.client, &[], &new.net, &config, self.cli.profile.as_deref());
+            let payer =
+                Payer::of(&new.client, &[], &new.net, &config, self.cli.profile.as_deref(), &notes.live);
             *self.payer.lock().unwrap_or_else(PoisonError::into_inner) =
                 payer.map_err(|failure| failure.message)?;
         }

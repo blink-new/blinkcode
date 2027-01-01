@@ -9,7 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
+use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Price, Tool};
 use blinkcode_protocol::{
     Access, AnsweredBy, Cost, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
     ToolSpec,
@@ -185,22 +185,6 @@ pub struct Surcharge {
 impl Default for Surcharge {
     fn default() -> Self {
         Self { times: 1.0, least: 0.0 }
-    }
-}
-
-/// Dollars for a million tokens.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Price {
-    pub input: f64,
-    pub cached_input: f64,
-    pub output: f64,
-}
-
-impl Price {
-    /// What was read before costs at most a twentieth. One that costs nothing at all runs here, and pays
-    /// with time.
-    pub fn rereads_cheaply(&self) -> bool {
-        self.input > 0.0 && self.cached_input * 20.0 <= self.input
     }
 }
 

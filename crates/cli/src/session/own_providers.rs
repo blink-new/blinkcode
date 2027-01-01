@@ -23,6 +23,9 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     if let Some(own) = own {
         adjust(&mut endpoint, own);
         endpoint.keeps_nothing = keeps_nothing(config, name);
+        if own.api_key_helper.is_some() {
+            endpoint.key_lasts_ms = own.api_key_helper_ttl_ms.or(config.settings().api_key_helper_ttl_ms);
+        }
     }
     Some(endpoint)
 }
@@ -68,6 +71,9 @@ fn adjust(endpoint: &mut Endpoint, own: &Provider) {
     }
     if let Some(variable) = &own.api_key_env {
         endpoint.key = Key::Env(vec![variable.clone()]);
+    }
+    if let Some(line) = &own.api_key_helper {
+        endpoint.key = Key::Command(shell(line));
     }
     if own.key_header.is_some() {
         endpoint.key_header.clone_from(&own.key_header);
@@ -116,8 +122,9 @@ pub fn problems(config: &Config) -> Vec<String> {
     let mut found = Vec::new();
     for (name, own) in &config.settings().providers {
         found.extend(complaint(config, name));
-        if own.api_key_helper.is_some() {
-            found.push(format!("This version doesn't use `apiKeyHelper` of the provider `{name}` yet."));
+        if own.api_key_helper.is_some() && own.api_key_env.is_some() {
+            found
+                .push(format!("The provider `{name}` has an `apiKeyHelper`, so its `apiKeyEnv` isn't used."));
         }
         let wrong = Dialect::default().change(&own.compatibility.clone().into_iter().collect());
         found.extend(

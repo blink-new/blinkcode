@@ -1,12 +1,13 @@
 //! One call to a model: the request, its stream, and what it cost.
 
 use std::{
+    convert::Infallible,
     future::poll_fn,
     pin::Pin,
     time::{Duration, Instant},
 };
 
-use blinkcode_api::{ModelError, ModelStream};
+use blinkcode_api::{ModelError, ModelStream, WaitsFor};
 use blinkcode_protocol::{
     Cost, EventBody, FinishReason, ModelEvent, ModelRequest, Usage,
     report::{CarriedPart, ContextKind},
@@ -18,11 +19,13 @@ use crate::{
     answer::Draft,
     host::AgentHost,
     lock,
-    meter::{SetAside, at_price, share_of_reading},
+    meter::{SetAside, StandIn, Wallet, at_price, share_of_reading},
 };
 
 /// How long to wait for the price once an answer has ended.
 const AFTER_FINISH: Duration = Duration::from_secs(5);
+/// Nobody wonders before.
+const QUIET: Duration = Duration::from_secs(3);
 
 /// A call an agent makes. It is made once: sending it again is up to the caller.
 pub(crate) struct Call<'a> {
@@ -60,6 +63,14 @@ struct Bill {
     model: Option<String>,
     usage: Option<Usage>,
     cost: Option<Cost>,
+    id: Option<String>,
+    first_token: Option<Instant>,
+}
+
+/// How things were when a call began.
+struct Asked {
+    at: Instant,
+    connections: u64,
 }
 
 enum End {
@@ -71,32 +82,49 @@ enum End {
 impl Call<'_> {
     pub async fn make(
         self,
-        mut request: ModelRequest,
+        request: ModelRequest,
         reservation: SetAside,
         cancel: &CancellationToken,
     ) -> Heard {
         let shared = &self.host.shared;
         let mut draft = Draft::new(shared.masker.clone());
         let model = request.model.clone();
-        // A goal or an agent can have got its limit since the last call.
-        request.needs_price = self.host.purses.need_a_price() || reservation.is_limited();
+        let wallet = Wallet::new(self.host, &model, reservation);
+        let asked = Asked { at: Instant::now(), connections: self.line(&model).0 };
         let mut stream = tokio::select! {
             biased;
-            () = cancel.cancelled() => return Heard::Interrupted(draft),
-            opened = shared.parts.model.stream(request) => match opened {
+            () = cancel.cancelled() => {
+                self.tell_times(&model, &asked, None, &Bill::default());
+                return Heard::Interrupted(draft);
+            }
+            opened = shared.parts.model.stream_within(request, &wallet) => match opened {
                 Ok(stream) => stream,
-                Err(error) => return Heard::Failed { error, draft: None, lasted: None, lost_usd: 0.0 },
+                Err(error) => {
+                    self.tell_times(&model, &asked, None, &Bill::default());
+                    return Heard::Failed { error, draft: None, lasted: None, lost_usd: 0.0 };
+                }
             },
+            never = self.say_what_it_waits_for(&model) => match never {},
+        };
+        let Some((reservation, stand_in)) = wallet.into_aside() else {
+            let message = "Nothing is set aside for this answer, so it was not read.".into();
+            return Heard::Failed {
+                error: ModelError::Limit { message },
+                draft: None,
+                lasted: None,
+                lost_usd: 0.0,
+            };
         };
         let began = Instant::now();
         let mut bill = Bill::default();
         let end = self.read(&mut stream, &mut draft, &mut bill, cancel).await;
         drop(stream);
         self.show(draft.end_of_words());
+        self.tell_times(&model, &asked, Some(began), &bill);
         // An error instead of an answer costs nothing.
         let nothing_came =
             matches!(end, End::Failed(_)) && draft.written_tokens() == 0 && bill.usage.is_none();
-        let usd = if nothing_came { 0.0 } else { self.pay(&bill, &model, &draft, reservation) };
+        let usd = if nothing_came { 0.0 } else { self.pay(&bill, &model, stand_in, &draft, reservation) };
         match end {
             End::Interrupted => Heard::Interrupted(draft),
             End::Failed(error) => {
@@ -107,6 +135,45 @@ impl Call<'_> {
                 let usage = bill.usage.filter(|usage| usage.input > 0);
                 Heard::Finished { draft, reason, usage, model: bill.model }
             }
+        }
+    }
+
+    /// How many connections were opened so far, and how long the last one took.
+    fn line(&self, model: &str) -> (u64, u64) {
+        let now = self.host.shared.parts.model.waits_for(model);
+        now.map_or((0, 0), |now| (now.connections, now.connected_ms))
+    }
+
+    fn tell_times(&self, model: &str, asked: &Asked, first_byte: Option<Instant>, bill: &Bill) {
+        let until = |moment: Instant| moment.duration_since(asked.at).as_millis() as u64;
+        let (connections, connected_ms) = self.line(model);
+        let connections = connections.saturating_sub(asked.connections);
+        self.host.emit(EventBody::CallTimed {
+            model: model.to_owned(),
+            id: bill.id.clone(),
+            first_byte_ms: first_byte.map(until),
+            first_token_ms: bill.first_token.map(until),
+            duration_ms: until(Instant::now()),
+            connections,
+            connected_ms: (connections > 0 && first_byte.is_some()).then_some(connected_ms),
+        });
+    }
+
+    /// Whoever waits should know whether it is the line or the model.
+    async fn say_what_it_waits_for(&self, model: &str) -> Infallible {
+        let mut said = None;
+        tokio::time::sleep(QUIET).await;
+        loop {
+            let now = self.host.shared.parts.model.waits_for(model);
+            let now = now.map(|now| WaitsFor { connections: 0, connected_ms: 0, ..now });
+            if self.live
+                && now != said
+                && let Some(WaitsFor { provider, is_connecting, .. }) = now.clone()
+            {
+                self.host.emit(EventBody::Waiting { provider, is_connecting });
+            }
+            said = now;
+            tokio::time::sleep(QUIET / 6).await;
         }
     }
 
@@ -135,7 +202,7 @@ impl Call<'_> {
                 (None, None) => return End::Failed(cut("The answer ended in the middle.")),
                 (Some(Err(error)), None) => return End::Failed(error),
                 (Some(Ok(event)), _) => match event {
-                    ModelEvent::Start { model, .. } => bill.model = model,
+                    ModelEvent::Start { model, id } => (bill.model, bill.id) = (model, id),
                     ModelEvent::Usage { usage, cost } => {
                         bill.usage = Some(usage);
                         bill.cost = cost.or(bill.cost);
@@ -149,6 +216,7 @@ impl Call<'_> {
                         price_time.as_mut().reset(tokio::time::Instant::now() + AFTER_FINISH);
                     }
                     piece => {
+                        bill.first_token.get_or_insert_with(Instant::now);
                         self.show(draft.push(piece));
                         if draft.is_runaway() {
                             return End::Failed(cut("The model repeated the same words without end."));
@@ -172,17 +240,26 @@ impl Call<'_> {
 
     /// Counts a call that was made, however it ended. A count that never came is guessed, so
     /// an interrupted call is never shown as free.
-    fn pay(&self, bill: &Bill, model: &str, draft: &Draft, reservation: SetAside) -> f64 {
+    fn pay(
+        &self,
+        bill: &Bill,
+        model: &str,
+        stand_in: Option<StandIn>,
+        draft: &Draft,
+        reservation: SetAside,
+    ) -> f64 {
+        let (answered, price) =
+            stand_in.map_or_else(|| (model.to_owned(), self.info.price), |one| (one.model, one.price));
         let guess = || Usage { input: self.input, output: draft.written_tokens(), ..Usage::default() };
         let mut usage = bill.usage.unwrap_or_else(guess);
         if usage.input == 0 {
             usage.input = self.input;
         }
-        let at_price = at_price(self.info.price, &usage);
+        let at_price = at_price(price, &usage);
         if let Some(cost) = bill.cost.or(at_price.map(Cost::estimated)) {
-            self.host.shared.parts.catalog.learn_cost(model, &cost, at_price);
+            self.host.shared.parts.catalog.learn_cost(&answered, &cost, at_price);
         }
-        let (cost, news) = reservation.settle(usage, bill.cost, self.info.price);
+        let (cost, news) = reservation.settle(usage, bill.cost, price);
         self.host.emit(EventBody::UsageUpdated {
             model: model.to_owned(),
             usage,
@@ -191,7 +268,7 @@ impl Call<'_> {
         });
         news.into_iter().for_each(|text| self.host.emit(EventBody::Notice { text }));
         let usd = cost.map_or(0.0, |cost| cost.usd);
-        self.tell_carried(&usage, usd * share_of_reading(self.info.price, &usage));
+        self.tell_carried(&usage, usd * share_of_reading(price, &usage));
         usd
     }
 

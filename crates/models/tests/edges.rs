@@ -49,7 +49,6 @@ fn request(model: &str, messages: Vec<Message>) -> ModelRequest {
         temperature: None,
         max_output_tokens: None,
         output_schema: None,
-        needs_price: false,
     }
 }
 
@@ -367,13 +366,13 @@ async fn headers_come_from_a_program() {
 #[cfg(unix)]
 async fn a_printed_key_lasts_as_long_as_was_said() {
     let folder = tempfile::tempdir().unwrap();
-    for (seconds, expected) in [(None, ["printed-1", "printed-1"]), (Some(0), ["printed-1", "printed-2"])] {
-        let count = folder.path().join(format!("{seconds:?}"));
+    for (ms, expected) in [(None, ["printed-1", "printed-1"]), (Some(0), ["printed-1", "printed-2"])] {
+        let count = folder.path().join(format!("{ms:?}"));
         let line = format!("echo x >> '{0}'; echo printed-$(wc -l < '{0}' | tr -d ' ')", count.display());
         let server = FakeModel::start([Reply::text("a"), Reply::text("b")]).await.unwrap();
         let mut endpoint = Endpoint::openai_compatible("mine", format!("{}/v1", server.url()));
         endpoint.key = Key::Command(["sh", "-c", &line].map(str::to_owned).to_vec());
-        endpoint.key_seconds = seconds;
+        endpoint.key_lasts_ms = ms;
         let masker = Masker::default();
         let options = ClientOptions { masker: masker.clone(), ..ClientOptions::default() };
         let client = Client::new(endpoint, Net::new(Settings::default()), options);

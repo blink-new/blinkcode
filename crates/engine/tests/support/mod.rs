@@ -17,7 +17,7 @@ use std::{
 
 use blinkcode_api::{
     AgentRequest, CommandError, CommandRequest, CommandRunner, Confinement, FileChange, FileJournal,
-    ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
+    ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput, WaitsFor,
 };
 use blinkcode_engine::{
     Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan, MayUse,
@@ -152,6 +152,9 @@ pub struct FakeModel {
     pub asked_at: Mutex<Vec<Instant>>,
     /// Streams that were opened and not dropped yet.
     pub open_streams: Arc<AtomicUsize>,
+    /// How long a connection takes, and how long the answer after it.
+    pub slow: Mutex<Option<(Duration, Duration)>>,
+    connects_until: Mutex<Option<tokio::time::Instant>>,
 }
 
 #[async_trait::async_trait]
@@ -185,12 +188,23 @@ impl ModelClient for FakeModel {
         if let (true, Then::Fail(error)) = (script.events.is_empty(), &script.then) {
             return Err(error.clone());
         }
+        let slow = *self.slow.lock().unwrap();
+        if let Some((connecting, answering)) = slow {
+            *self.connects_until.lock().unwrap() = Some(tokio::time::Instant::now() + connecting);
+            tokio::time::sleep(connecting + answering).await;
+        }
         self.open_streams.fetch_add(1, Ordering::SeqCst);
         Ok(Box::pin(Playing {
             events: script.events.into(),
             then: script.then,
             open: Arc::clone(&self.open_streams),
         }))
+    }
+
+    fn waits_for(&self, _: &str) -> Option<WaitsFor> {
+        let until = (*self.connects_until.lock().unwrap())?;
+        let is_connecting = tokio::time::Instant::now() < until;
+        Some(WaitsFor { provider: "Fake".into(), is_connecting, connections: 1, connected_ms: 0 })
     }
 }
 

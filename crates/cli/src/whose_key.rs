@@ -7,6 +7,7 @@ pub fn place(source: &KeySource) -> String {
     match source {
         KeySource::CommandLine => "the key given with --api-key".into(),
         KeySource::Variable => "the key in the variable BLINK_API_KEY".into(),
+        KeySource::Helper => "the key that `apiKeyHelper` in the settings prints".into(),
         KeySource::Profile(name) if name == Profiles::DEFAULT => "the sign-in saved on this computer".into(),
         KeySource::Profile(name) => format!("the saved sign-in \"{name}\""),
     }
@@ -27,6 +28,7 @@ pub fn help(source: &KeySource) -> String {
         KeySource::Variable => {
             "Unset it (unset BLINK_API_KEY) and sign in (blinkcode login), or set another key.".into()
         }
+        KeySource::Helper => "Run that command yourself to see what is wrong with its key.".into(),
         KeySource::Profile(name) if name == Profiles::DEFAULT => "Sign in again: blinkcode login".into(),
         KeySource::Profile(name) => format!("Sign in again: blinkcode login --profile {name}"),
     }

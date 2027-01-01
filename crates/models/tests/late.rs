@@ -53,7 +53,6 @@ async fn sent(provider: &str, model: &str, talk: Vec<Message>, replies: Vec<Repl
             temperature: None,
             max_output_tokens: None,
             output_schema: None,
-            needs_price: false,
         };
         // Only what was asked counts here, and the scripted answers are all in one form.
         if let Ok(mut answer) = client.stream(request).await {

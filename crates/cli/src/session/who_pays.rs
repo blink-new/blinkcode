@@ -8,8 +8,9 @@ use std::{
 
 use blinkcode_account::{Account, Environment, Hosts};
 use blinkcode_engine::{Claim, Surcharge};
+use blinkcode_models::Client;
 use blinkcode_net::Net;
-use blinkcode_protocol::{Cost, Secret};
+use blinkcode_protocol::Cost;
 use tokio::{sync::OnceCell, time::timeout};
 
 /// What a credit counts in dollars, until an answer says it. The company can change it.
@@ -77,9 +78,14 @@ impl WhoPays {
     }
 
     /// Asks the account what is left, once. Without an answer the first call says who pays.
-    pub async fn look(&self, key: Option<Secret>) {
+    pub async fn look(&self, client: &Client) {
+        if self.asked.initialized() {
+            return;
+        }
+        // One that a command prints is there only once somebody needs it. Without a key the call says what is wrong.
+        let Ok(Some(key)) = client.key_to_send(false).await else { return };
         let ask = async {
-            let (Some(account), Some(key)) = (&self.account, key) else { return };
+            let Some(account) = &self.account else { return };
             if let Ok(Ok(left)) = timeout(LONGEST, account.credits(&key)).await {
                 let mut known = self.known();
                 (known.balance, known.credits) = (Some(left.balance.0), left.plan_credits.0);

@@ -1,14 +1,15 @@
 //! One purse for a whole session, all its agents and all their helper calls.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
+use blinkcode_api::{Price, Purse};
 use blinkcode_protocol::{Cost, Usage};
 use tokio::sync::Notify;
 
-use crate::{Claim, FromTill, Price, Room, Surcharge, Till, lock};
+use crate::{Claim, FromTill, Room, Surcharge, Till, host::AgentHost, lock};
 
 /// An answer with less room than this is not worth its money: a model that thinks would hardly begin.
 const LEAST_ANSWER: u64 = 2_000;
@@ -91,6 +92,9 @@ pub(crate) struct Wish {
     pub cached: u64,
     /// The longest answer, with the thinking before it.
     pub output: u64,
+    /// It is for a model that stands in. When that one is too dear, there may still be room for the one that was
+    /// asked for.
+    pub stands_in: bool,
     pub surcharge: Surcharge,
 }
 
@@ -156,6 +160,8 @@ pub(crate) struct Purses {
 
 /// Money set aside for one call in every purse it is paid from.
 pub(crate) struct SetAside {
+    /// What it was set aside for.
+    wish: Wish,
     /// The longest answer the limits pay for, when that is less than the call would like.
     pub most_output: Option<u32>,
     parts: Vec<Reservation>,
@@ -195,7 +201,7 @@ impl Purses {
     /// Like [`Meter::reserve`], in all of them. All agents ask in the same order, from their
     /// own to the session's, so no two ever wait for each other.
     pub async fn reserve(&self, mut wish: Wish, tell: Tell<'_>) -> Result<SetAside, String> {
-        let wished = wish.output;
+        let (wished, all) = (wish.output, wish);
         let mut meters = self.list.clone();
         meters.splice(meters.len() - 1..meters.len() - 1, lock(&self.round).clone());
         let mut aside = Vec::with_capacity(meters.len());
@@ -213,7 +219,7 @@ impl Purses {
             aside.iter_mut().for_each(|part| part.hold_only(&wish));
         }
         let most_output = (wish.output < wished).then(|| u32::try_from(wish.output).unwrap_or(u32::MAX));
-        Ok(SetAside { most_output, parts: aside, from_till, _claim: Claim::default() })
+        Ok(SetAside { wish: all, most_output, parts: aside, from_till, _claim: Claim::default() })
     }
 
     async fn ask_till(&self, wish: Wish, tell: Tell<'_>) -> Result<Option<Box<dyn FromTill>>, String> {
@@ -244,6 +250,62 @@ impl Purses {
                 Room::No(why) => return Err(why),
             }
         }
+    }
+}
+
+/// The money for a call that is about to go out. Another model than the one that was asked may answer it.
+pub(crate) struct Wallet<'a> {
+    host: &'a AgentHost,
+    /// The model that was asked for.
+    asked: &'a str,
+    wish: Wish,
+    is_limited: bool,
+    /// What is set aside, and for whom when another one stands in.
+    aside: Mutex<Option<(SetAside, Option<StandIn>)>>,
+}
+
+/// A model that answers in place of the one that was asked for. It has a price of its own, and may be paid by
+/// somebody else.
+pub(crate) struct StandIn {
+    pub model: String,
+    pub price: Option<Price>,
+}
+
+impl<'a> Wallet<'a> {
+    pub fn new(host: &'a AgentHost, asked: &'a str, aside: SetAside) -> Self {
+        let is_limited = host.purses.need_a_price() || aside.is_limited();
+        Self { host, asked, wish: aside.wish, is_limited, aside: Mutex::new(Some((aside, None))) }
+    }
+
+    /// What is set aside for whoever answers. Nothing after a refusal, and then nobody does.
+    pub fn into_aside(self) -> Option<(SetAside, Option<StandIn>)> {
+        self.aside.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl Purse for Wallet<'_> {
+    fn is_limited(&self) -> bool {
+        self.is_limited
+    }
+
+    fn input(&self) -> u64 {
+        self.wish.input
+    }
+
+    async fn change_price(&self, model: &str, price: Option<Price>) -> Result<Option<u32>, String> {
+        // First, or the call would stand in its own way.
+        drop(lock(&self.aside).take());
+        let stands_in = model != self.asked;
+        // What one provider has in its cache no other one has.
+        let cached = if stands_in { 0 } else { self.wish.cached };
+        // Another one may be paid by another account, and what that takes on top is worked out anew.
+        self.host.shared.parts.catalog.look_who_pays(model, self.is_limited).await;
+        let aside = self.host.set_aside(model, Wish { price, cached, stands_in, ..self.wish }).await?;
+        let most = aside.most_output;
+        let stand_in = stands_in.then(|| StandIn { model: model.to_owned(), price });
+        *lock(&self.aside) = Some((aside, stand_in));
+        Ok(most)
     }
 }
 
@@ -357,7 +419,7 @@ impl State {
             };
             let (limit, costs) = (nano(limit), wish.nano(least));
             if self.spent_nano + costs > limit {
-                self.is_at_limit = true;
+                self.is_at_limit |= !wish.stands_in;
                 return Err(format!(
                     "The limit of {} is reached: {} is spent, and the next call costs at least {}.",
                     in_words(limit),
@@ -475,7 +537,14 @@ mod tests {
     /// A call with so many tokens in, and an answer of 8,000 at most.
     fn wish(input: f64, output: f64, tokens: u64, cached: u64) -> Wish {
         let price = Some(Price { input, cached_input: input / 10.0, output });
-        Wish { price, input: tokens, cached, output: 8_000, surcharge: Surcharge::default() }
+        Wish {
+            price,
+            input: tokens,
+            cached,
+            output: 8_000,
+            stands_in: false,
+            surcharge: Surcharge::default(),
+        }
     }
 
     fn reported(usd: f64) -> Option<Cost> {
@@ -517,6 +586,17 @@ mod tests {
             "The limit of $1.00 is reached: $0.69 is spent, and the next call costs at least $0.60."
         );
         assert!(meter.reserve(&wish(3.0, 15.0, 190_000, 180_000)).await.is_ok(), "cached tokens are cheaper");
+    }
+
+    #[tokio::test]
+    async fn a_stand_in_that_is_too_dear_leaves_room_for_the_model_that_was_asked() {
+        let meter = Meter::new(dollars_limit(1.0), Spent { usd: 0.69, ..Spent::default() });
+        let dear = wish(3.0, 15.0, 190_000, 0);
+        assert!(meter.reserve(&Wish { stands_in: true, ..dear }).await.is_err());
+        assert!(!meter.is_at_limit());
+        assert!(meter.reserve(&wish(0.3, 1.5, 190_000, 0)).await.is_ok());
+        assert!(meter.reserve(&dear).await.is_err());
+        assert!(meter.is_at_limit());
     }
 
     /// An answer never costs more than what is left, whoever else is at work.

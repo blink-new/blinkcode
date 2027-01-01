@@ -1,4 +1,4 @@
-use std::{error::Error, io, path::Path};
+use std::{error::Error, io, net::IpAddr, path::Path};
 
 use reqwest::Url;
 
@@ -125,11 +125,40 @@ pub(crate) fn explain(url: &str, error: &reqwest::Error, has_route: fn() -> bool
         let kind = if is_here { FailureKind::NotRunning } else { FailureKind::Unreachable };
         (kind, format!("Nothing is responding at {place}. Is the server running?"))
     } else if error.is_connect() {
-        (FailureKind::Unreachable, format!("Couldn't connect to {host}: {}", innermost(error)))
+        let mut text = format!("Couldn't connect to {host}: {}", innermost(error));
+        let is_kept_off = cfg!(target_os = "macos")
+            && io_kind == Some(io::ErrorKind::HostUnreachable)
+            && parsed.as_ref().is_some_and(is_in_a_local_network)
+            && needs_a_yes(|name| std::env::var(name).ok());
+        if is_kept_off {
+            text.push_str(KEPT_OFF);
+        }
+        (FailureKind::Unreachable, text)
     } else {
         (FailureKind::Network, format!("Lost the connection to {host}: {}", innermost(error)))
     };
     NetError { kind, message }
+}
+
+/// Since macOS 15 a program without the person's yes gets "No route to host" from every device of the
+/// local network. One that is switched off can give the same, so nobody can be sure.
+/// <https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy>
+const KEPT_OFF: &str = ". macOS may be blocking your terminal from devices on your network. Check System Settings > \
+                        Privacy & Security > Local Network";
+
+fn is_in_a_local_network(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']).trim_end_matches('.');
+    match host.parse() {
+        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_link_local(),
+        Ok(IpAddr::V6(ip)) => ip.is_unique_local() || ip.is_unicast_link_local(),
+        Err(_) => host.to_lowercase().ends_with(".local"),
+    }
+}
+
+/// Apple's own terminal and whatever comes over SSH may always reach the network. The yes is for the
+/// program around us, so every other terminal needs one.
+fn needs_a_yes(variable: impl Fn(&str) -> Option<String>) -> bool {
+    variable("TERM_PROGRAM").as_deref() != Some("Apple_Terminal") && variable("SSH_CONNECTION").is_none()
 }
 
 /// macOS tells about these two only as text that ends in its own number for them.
@@ -207,6 +236,50 @@ mod tests {
                 .contains("isn't valid yet. Check your computer's clock")
         );
         assert!(words("something else: -1").contains("was rejected"));
+    }
+
+    #[test]
+    fn only_devices_of_the_local_network_can_be_kept_off() {
+        let is_local = |url: &str| is_in_a_local_network(&Url::parse(url).unwrap());
+        for url in [
+            "http://192.168.1.20:11434/v1",
+            "http://10.0.0.7",
+            "http://172.16.0.1",
+            "http://172.31.255.1",
+            "http://169.254.3.4",
+            "http://Studio.local:1234",
+            "http://studio.local.",
+            "http://[fe80::1]",
+            "http://[fd12:3456::1]",
+        ] {
+            assert!(is_local(url), "{url}");
+        }
+        for url in [
+            "http://127.0.0.1:11434",
+            "http://localhost",
+            "http://[::1]",
+            "http://172.32.0.1",
+            "http://8.8.8.8",
+            "https://openrouter.ai",
+            "https://local.example.com",
+            "https://notlocal",
+        ] {
+            assert!(!is_local(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn who_needs_a_yes_of_the_person() {
+        let needs = |set: &[(&str, &str)]| {
+            needs_a_yes(|name| {
+                set.iter().find(|(known, _)| *known == name).map(|(_, value)| (*value).to_owned())
+            })
+        };
+        assert!(
+            needs(&[("TERM_PROGRAM", "iTerm.app")]) && needs(&[("TERM_PROGRAM", "ghostty")]) && needs(&[])
+        );
+        assert!(!needs(&[("TERM_PROGRAM", "Apple_Terminal")]));
+        assert!(!needs(&[("TERM_PROGRAM", "iTerm.app"), ("SSH_CONNECTION", "10.0.0.2 1 10.0.0.3 22")]));
     }
 
     #[test]

@@ -530,7 +530,7 @@ impl AgentHost {
     /// What a call would like to do, at the dearest price that can apply.
     pub fn wish(&self, model: &str, (input, cached): (u64, u64), output: u64) -> Wish {
         let price = self.shared.parts.catalog.dearest(model, input);
-        Wish { price, input, cached, output, surcharge: Surcharge::default() }
+        Wish { price, input, cached, output, stands_in: false, surcharge: Surcharge::default() }
     }
 
     /// Sets money aside for a call, with what who pays takes on top, and says so when that has to wait.

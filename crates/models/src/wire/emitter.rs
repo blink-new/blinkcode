@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 
 use crate::{Prices, history::Origin, json::Halves, names::Names};
 
+/// The id of a call has about thirty letters.
+const LONGEST_ID: usize = 200;
+
 /// Why an answer can't go on.
 #[derive(Debug)]
 pub(crate) enum Trouble {
@@ -83,7 +86,9 @@ impl Emitter {
     /// `model` is the one that answers.
     pub fn start(&mut self, model: Option<&str>, id: Option<&str>) {
         if !std::mem::replace(&mut self.started, true) {
+            // It is kept with every call, and a server can write anything there.
             let id = self.id.take().or_else(|| id.map(str::to_owned));
+            let id = id.map(|id| id.chars().take(LONGEST_ID).collect());
             self.events.push(ModelEvent::Start { model: model.map(str::to_owned), id });
         }
     }

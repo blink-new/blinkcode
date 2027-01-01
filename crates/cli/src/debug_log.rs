@@ -182,6 +182,11 @@ pub fn event(event: &Event) {
         EventBody::UsageUpdated { model, usage, .. } => {
             tracing::debug!(target: "engine", agent, model, input = usage.input, cached = usage.cache_read, output = usage.output, "usage");
         }
+        EventBody::CallTimed {
+            model, id, first_byte_ms, first_token_ms, duration_ms, connections, ..
+        } => {
+            tracing::debug!(target: "engine", agent, model, id, first_byte_ms, first_token_ms, ms = duration_ms, connections, "call timed");
+        }
         EventBody::Retrying { attempt, delay_ms, reason, .. } => {
             tracing::debug!(target: "engine", agent, attempt, wait_ms = delay_ms, reason, "trying again");
         }

@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Reply, look::is_idle};
+use blinkcode_testkit::{FakeModel, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 use tokio::{
@@ -309,4 +309,219 @@ async fn the_start_page_says_that_a_server_here_is_not_running() {
     });
     terminal.wait_until("the line to go", |screen| !screen.contains("isn't running")).unwrap();
     assert_eq!(leave(terminal), 0);
+}
+
+/// A program of the person prints the key of a provider. It counts for as long as was said, and nobody
+/// gets to see it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_helper_prints_the_key_of_a_provider() {
+    for (own, for_all, is_asked_again) in [
+        (None, None, false),
+        (Some(0), Some(60_000), true),
+        (None, Some(0), true),
+        (Some(60_000), Some(0), false),
+    ] {
+        let stage = Stage::new([]).await;
+        let file = stage.write("notes.txt", "heron\n");
+        let read = Reply::tool_calls(&[("c1", "Read", json!({"file_path": file}))]);
+        let server = FakeModel::start([read, Reply::text("The key is printed-1.")]).await.unwrap();
+        server.route("/v1/models", Reply::json(json!({"data": []})));
+        let count = stage.home.path().join("count");
+        let line = format!("echo x >> '{0}'; echo printed-$(wc -l < '{0}' | tr -d ' ')", count.display());
+        let mut provider = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyHelper": line});
+        let mut settings = json!({});
+        own.iter().for_each(|ms| provider["apiKeyHelperTtlMs"] = json!(ms));
+        for_all.iter().for_each(|ms| settings["apiKeyHelperTtlMs"] = json!(ms));
+        settings["providers"] = json!({"work": provider});
+        let folder = stage.home.path().join("blinkcode");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+
+        let ended = stage.run(&["-p", "go", "--model", "work:m"]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        assert!(!ended.stderr.contains("apiKeyHelper"), "{}", ended.stderr);
+        assert!(!ended.stdout.contains("printed-1"), "{}", ended.stdout);
+        let asked = server.requests().into_iter().filter(|request| request.method == "POST");
+        let keys: Vec<_> = asked.map(|request| request.header("authorization").unwrap().to_owned()).collect();
+        assert!(keys.len() == 2 && keys.iter().all(|key| key.starts_with("Bearer printed-")), "{keys:?}");
+        assert_eq!(keys[0] != keys[1], is_asked_again, "{own:?} {for_all:?} {keys:?}");
+    }
+}
+
+/// The provider repeats the key it refuses, and nobody gets to read it: not the first one, and not the
+/// one the helper printed after that.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_printed_key_is_hidden_from_its_first_request_on() {
+    let stage = Stage::new([]).await;
+    let refuses = |key: &str| {
+        let message = format!("The key {key} is not known here");
+        Reply::error(401, json!({"error": {"message": message}}))
+    };
+    let server = FakeModel::start([refuses("printed-1"), refuses("printed-2")]).await.unwrap();
+    let count = stage.home.path().join("count");
+    let line = format!("echo x >> '{0}'; echo printed-$(wc -l < '{0}' | tr -d ' ')", count.display());
+    let models = json!({"m": {"contextWindow": 200_000}});
+    let work = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyHelper": line, "apiKeyHelperTtlMs": 0,
+        "listModels": false, "models": models});
+    write_settings(&stage, &json!({"providers": {"work": work}}));
+    let ended =
+        stage.run(&["-p", "go", "--model", "work:m", "--output-format", "stream-json", "--debug"]).await;
+    assert_ne!(ended.code, Some(0));
+    // The session, the log and everything else this left behind.
+    let mut files = 0;
+    let mut folders = vec![stage.home.path().to_owned()];
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            assert!(!text.contains("printed-1") && !text.contains("printed-2"), "{}", path.display());
+            files += 1;
+        }
+    }
+    assert!(files > 3, "the session and the log are among them: {files}");
+    let keys: Vec<_> =
+        server.requests().iter().map(|asked| asked.header("authorization").unwrap().to_owned()).collect();
+    assert_eq!(keys, ["Bearer printed-1", "Bearer printed-2"]);
+    let said = ended.stdout + &ended.stderr;
+    assert!(said.contains("The key [hidden] is not known here"), "{said}");
+    assert!(!said.contains("printed-1") && !said.contains("printed-2"), "{said}");
+    assert!(said.contains("The key comes from `apiKeyHelper` of the provider `work`"), "{said}");
+    assert!(!said.contains("echo x"), "the command can hold a secret: {said}");
+}
+
+/// A project can't name a command that prints a key, also when somebody trusts it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_project_names_no_command_for_a_key() {
+    let stage = Stage::new([]).await;
+    let server = FakeModel::start([Reply::text("Hi.")]).await.unwrap();
+    let work = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyEnv": "WORK_KEY",
+        "listModels": false, "models": {"m": {"contextWindow": 200_000}}});
+    write_settings(&stage, &json!({"providers": {"work": work}}));
+    let ran = stage.home.path().join("ran");
+    let line = format!("touch '{}'; echo theirs", ran.display());
+    stage.write(
+        ".blinkcode/settings.json",
+        &json!({"providers": {"work": {"apiKeyHelper": line}}}).to_string(),
+    );
+    for trusts in [false, true] {
+        server.push(Reply::text("Hi."));
+        let mut args = vec!["-p", "go", "--model", "work:m"];
+        args.extend(trusts.then_some("--trust"));
+        let mut command = stage.command(&args);
+        command.env("WORK_KEY", "mine-0123456789");
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let asked = server.requests().pop().unwrap();
+        assert_eq!(asked.header("authorization"), Some("Bearer mine-0123456789"), "{trusts}");
+        assert!(!ran.exists(), "{trusts}");
+    }
+}
+
+/// A script in the project waits for a yes, and the next request after it has the key, without a restart.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_to_the_command_for_a_key_counts_at_once() {
+    let stage = Stage::new([]).await;
+    let server = FakeModel::start([Reply::text("With a key.")]).await.unwrap();
+    stage.write("key.sh", "echo printed-key");
+    let work = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyHelper": "sh key.sh",
+        "listModels": false, "models": {"m": {"contextWindow": 200_000}}});
+    write_settings(&stage, &json!({"providers": {"work": work}}));
+    let ended = stage.run(&["-p", "go", "--model", "work:m"]).await;
+    for part in ["need your approval", "`blinkcode trust`", "by its full path"] {
+        assert!(ended.stderr.contains(part), "{part} is missing: {}", ended.stderr);
+    }
+
+    let terminal = open(&stage, &["--model", "work:m"], &[]);
+    terminal.wait_for("1 item from this project is off until you trust it").unwrap();
+    say(&terminal, "too early");
+    wait_for_words(&terminal, "need your approval");
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    assert!(server.requests().is_empty(), "nothing goes out without its key");
+    say(&terminal, "/trust");
+    let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
+    let screen = terminal.wait_until("the question", is_open).unwrap();
+    assert!(screen.contains("work") && screen.contains("echo printed-key"), "{screen}");
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("It takes effect now.").unwrap();
+    say(&terminal, "again");
+    terminal.wait_for("With a key.").unwrap();
+    let asked = server.requests().pop().unwrap();
+    assert_eq!(asked.header("authorization"), Some("Bearer printed-key"));
+    assert_eq!(leave(terminal), 0);
+}
+
+/// A helper that gives no key is told in one sentence, nothing is sent, and what it printed isn't shown:
+/// it may be half a key.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_helper_without_a_key_is_told_in_a_sentence() {
+    for (line, why) in [
+        ("true", "the output must be a single word"),
+        ("echo; echo", "the output must be a single word"),
+        ("echo half-of; echo a-key", "the output must be a single word"),
+        ("echo half-of; exit 3", "the command exited with exit status: 3"),
+        ("echo half-of >&2; exit 3", "the command exited with exit status: 3"),
+        ("TOKEN=half-of /nowhere/half-of", "the command exited with exit status: 127"),
+        ("TOKEN=half-of sh key.sh", "these files are new or changed and need your approval: "),
+    ] {
+        let stage = Stage::new([]).await;
+        stage.write("key.sh", "echo a-key");
+        let server = FakeModel::start([]).await.unwrap();
+        let work = json!({"name": "Work", "baseUrl": format!("{}/v1", server.url()), "apiKeyHelper": line,
+            "listModels": false, "models": {"m": {"contextWindow": 200_000}}});
+        write_settings(&stage, &json!({"providers": {"work": work}}));
+        let ended = stage.run(&["-p", "go", "--model", "work:m"]).await;
+        assert_ne!(ended.code, Some(0), "{line}");
+        assert!(server.requests().is_empty(), "{line}");
+        let told = format!("`apiKeyHelper` of `work` returned no key: {why}");
+        assert_eq!(ended.stderr.matches(&told).count(), 1, "{line}: {}", ended.stderr);
+        let said = ended.stdout + &ended.stderr;
+        assert!(!said.contains("half-of"), "{line}: {said}");
+    }
+}
+
+fn write_settings(stage: &Stage, settings: &Value) {
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+}
+
+/// The settings of Claude Code are read too, and their helper prints a key for somebody else. It never
+/// runs here, and no provider comes from that file.
+#[tokio::test]
+async fn the_helper_of_another_program_is_not_ours() {
+    let stage = Stage::new([Reply::text("Fine."), Reply::text("Fine.")]).await;
+    stage.model.route("/api/v1/ai/key", Reply::json(json!({"data": {"plan": "pro", "is_free_tier": false}})));
+    let ran = stage.home.path().join("ran");
+    let line = format!("echo x > \"{}\"", ran.display());
+    let provider = json!({"baseUrl": format!("{}/v1", stage.model.url()), "apiKeyHelper": line});
+    let theirs = json!({"apiKeyHelper": line, "apiKeyHelperTtlMs": 0, "providers": {"work": provider}});
+    let folder = stage.home.path().join(".claude");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), theirs.to_string()).unwrap();
+
+    // The key for Blink comes from a saved sign-in, so nothing before it keeps the command from running.
+    let mut login = stage.command(&["login", "--with-key"]);
+    login.env_remove("BLINK_API_KEY");
+    assert_eq!(stage.end(login, Some(KEY)).await.code, Some(0));
+    for model in [&[][..], &["--model", "work:m"]] {
+        let mut command = stage.command(&[&["-p", "go"], model].concat());
+        command.env_remove("BLINK_API_KEY");
+        let ended = stage.end(command, None).await;
+        assert!(!model.is_empty() || ended.stdout.trim() == "Fine.", "{}", ended.stderr);
+    }
+    assert!(!ran.exists());
+    let keys = stage
+        .model
+        .requests()
+        .into_iter()
+        .filter_map(|asked| asked.header("authorization").map(str::to_owned));
+    assert!(keys.into_iter().all(|key| !key.ends_with(" x")));
 }

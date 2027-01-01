@@ -64,7 +64,7 @@ fn the_draft_waits_behind_the_panel() {
     );
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [Effect::SignIn]);
-    app.signed_in(Ok(Some(SignedIn::Same)));
+    app.signed_in(Ok(Some(SignedIn::Done("Acme".into()))));
     assert_eq!(app.take_commands(), [goes_on()]);
     assert!(draw(&mut app).marks("half a thought"));
 }
@@ -135,7 +135,7 @@ fn a_trouble_at_the_start_keeps_what_is_written() {
     assert!(screen.contains("Use my own API key") && screen.contains("on this computer"), "{screen}");
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [Effect::SignIn]);
-    app.signed_in(Ok(Some(SignedIn::Same)));
+    app.signed_in(Ok(Some(SignedIn::Done("Acme".into()))));
     assert_eq!(app.take_commands(), []);
     assert!(draw(&mut app).marks("half a thought"));
 }

@@ -124,6 +124,9 @@ impl Waits {
             | EventBody::BackgroundLeft { .. }
             | EventBody::Notice { .. }
             | EventBody::Error { .. }
+            | EventBody::CallTimed { .. }
+            // The row of the turn says it itself.
+            | EventBody::Waiting { .. }
             | EventBody::TurnReceipt { .. } => {}
         }
     }

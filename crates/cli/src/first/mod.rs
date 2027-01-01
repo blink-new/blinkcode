@@ -11,8 +11,7 @@ use std::{
 };
 
 use blinkcode_account::{
-    ActiveProfile, Environment, KeyRequest, NoKey, Place, Profiles, ProviderKeyError, SignInKind, SignedIn,
-    WaitFor, choose_key, clean_pasted_key, open_browser,
+    Environment, Place, ProviderKeyError, SignInKind, SignedIn, WaitFor, clean_pasted_key, open_browser,
 };
 use blinkcode_config::{Config, Edit, Level};
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
@@ -23,6 +22,7 @@ use serde_json::json;
 
 use crate::{
     account::{self, Failure, Here},
+    blink_key,
     exit::Exit,
     headless::args::RunArgs,
     login, out,
@@ -102,12 +102,8 @@ fn needs_blink(args: &RunArgs, config: &Config) -> bool {
 }
 
 fn is_signed_out(args: &RunArgs, config: &Config) -> bool {
-    let active = ActiveProfile::at(config.paths().data.join("profile")).get().ok().flatten();
-    let request = KeyRequest { key: None, profile: args.profile.clone(), active };
     // Anything else that is wrong is said with the session, in words that fit it.
-    Profiles::of_this_person().is_ok_and(|profiles| {
-        matches!(choose_key(&request, &Environment::of_this_process(), &profiles), Err(NoKey::SignedOut))
-    })
+    blink_key::is_signed_out(config, args.profile.as_deref())
 }
 
 enum Chosen {

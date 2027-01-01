@@ -556,3 +556,129 @@ async fn nobody_without_a_price_stands_in_for_a_budget() {
         }
     }
 }
+
+fn gone() -> Reply {
+    Reply::error(404, json!({"error": {"message": "No such model", "code": "model_not_found"}}))
+}
+
+/// The money is set aside at the price of whoever answers. One that is too dear is left out, and one that is only
+/// dearer gets as long an answer as is paid for.
+#[tokio::test]
+async fn a_dearer_stand_in_keeps_the_limit_too() {
+    let args = [
+        "-p",
+        "go",
+        "--output-format",
+        "json",
+        "--max-budget-usd",
+        "0.2",
+        "--fallback-model",
+        "acme:org/coder",
+    ];
+    for (price, is_paid) in [((5.0, 25.0), true), ((500.0, 5_000.0), false)] {
+        let stage = Stage::new([gone()]).await;
+        let acme = acme(&stage, [list(Some(price)), Reply::text("From acme.")]).await;
+        let ended = with_key(&stage, &args, None).await;
+        let sent = asked(&acme);
+        assert_eq!(sent.len(), usize::from(is_paid), "{price:?}: {}", ended.stdout);
+        if let Some(sent) = sent.first() {
+            let body = &sent.body;
+            let most = body["max_tokens"].as_u64().or(body["max_completion_tokens"].as_u64()).unwrap();
+            assert!((2_000..8_000).contains(&most), "8,000 would cost all of it: {most}");
+        } else {
+            let told = ended.stdout;
+            assert!(told.contains("acme:org/coder can't stand in. The limit of $0.20 is reached"), "{told}");
+        }
+    }
+}
+
+/// When the limit pays for no other answer of the stand-in, the one that was asked for gets another chance.
+#[tokio::test]
+async fn the_first_model_goes_on_when_the_stand_in_is_too_dear() {
+    let stage = Stage::new([gone(), Reply::text("Back.")]).await;
+    let price = json!({"input": 0.1, "output": 0.5});
+    let path = stage.write("a.txt", "one\n");
+    let arguments = json!({"file_path": path}).to_string();
+    let call = json!({"index": 0, "id": "c1", "function": {"name": "Read", "arguments": arguments}});
+    let reads = Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 35_000, "completion_tokens": 10}}),
+    ]);
+    let acme = FakeModel::start([list(Some((5.0, 25.0))), reads]).await.unwrap();
+    let place = json!({"baseUrl": format!("{}/v1", acme.url()), "apiKeyEnv": "ACME_KEY"});
+    settings(&stage, &json!({"providers": {"acme": place}, "models": {MODEL: {"price": price}}}));
+    let args = ["-p", "go", "--max-budget-usd", "0.2", "--fallback-model", "acme:org/coder"];
+    let ended = with_key(&stage, &args, None).await;
+    assert_eq!(ended.stdout, "Back.\n", "{}", ended.stderr);
+    assert_eq!((asked(&acme).len(), asked(&stage.model).len()), (1, 2), "{}", ended.stderr);
+}
+
+/// Three that are slow cost the time of one: none of these lists comes before all three were asked for.
+#[tokio::test]
+async fn all_stand_ins_are_asked_for_their_prices_at_once() {
+    let stage = Stage::new([gone()]).await;
+    let gate = Arc::new(Barrier::new(3));
+    let (mut servers, mut providers) = (Vec::new(), json!({}));
+    for (name, price) in [("a", None), ("b", None), ("c", Some((1.0, 5.0)))] {
+        let server = FakeModel::start([Reply::text("From the last one.")]).await.unwrap();
+        server.route("/v1/models", list(price).waits_at(&gate));
+        providers[name] = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyEnv": "ACME_KEY"});
+        servers.push(server);
+    }
+    settings(&stage, &json!({"providers": providers}));
+    let others = "a:org/coder,b:org/coder,c:org/coder";
+    let ended = with_key(&stage, &[&BUDGET[..], &["--fallback-model", others]].concat(), None).await;
+    let sent: Vec<usize> = servers.iter().map(|server| asked(server).len()).collect();
+    assert_eq!(sent, [0, 0, 1], "{} {}", ended.stdout, ended.stderr);
+}
+
+/// The session file says when a call got what, and under which id the provider knows it, and `/status`
+/// says it of the last one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_answer_can_be_explained_later() {
+    // As long as those of the gateway, and another one that no honest server writes.
+    let (id, odd) = ("gen-01KDVY7Q2M8ZC4R6T9WB3XNPHJ", "x".repeat(5_000));
+    let answer = |id: &str, text: &str| {
+        Reply::chunks(vec![
+            json!({"id": id, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]}),
+        ])
+    };
+    let stage = Stage::new([answer(&odd, "First."), answer(id, "Here I am.")]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.resize(30, 80).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("First.").unwrap();
+    ended(&terminal);
+    say(&terminal, "hello");
+    terminal.wait_for("Here I am.").unwrap();
+    ended(&terminal);
+    say(&terminal, "/status");
+    terminal.wait_for("This session").unwrap();
+    terminal.type_text("d").unwrap();
+    terminal.wait_for("Last answer").unwrap();
+    terminal.wait_for(id).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let lines: Vec<Value> = files_below(stage.home.path())
+        .iter()
+        .filter(|file| file.extension().is_some_and(|kind| kind == "jsonl"))
+        .flat_map(|file| {
+            std::fs::read_to_string(file).unwrap().lines().map(str::to_owned).collect::<Vec<_>>()
+        })
+        .map(|line| serde_json::from_str(&line).unwrap())
+        .collect();
+    let mut all = lines.iter().filter(|line| line["type"] == "call_timed");
+    let (first, timed) = (all.next().unwrap(), all.next().unwrap());
+    assert_eq!(first["id"].as_str().unwrap().len(), 200, "{first}");
+    assert_eq!(timed["id"], id, "{timed}");
+    let ms = |name: &str| timed[name].as_u64().unwrap();
+    assert!(ms("first_byte_ms") <= ms("first_token_ms"), "{timed}");
+    assert!(ms("first_token_ms") <= ms("duration_ms"), "{timed}");
+}
+
+fn files_below(folder: &Path) -> Vec<std::path::PathBuf> {
+    let paths = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    paths.flat_map(|path| if path.is_dir() { files_below(&path) } else { vec![path] }).collect()
+}

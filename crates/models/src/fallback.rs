@@ -4,9 +4,9 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{ModelClient, ModelError, ModelStream};
+use blinkcode_api::{ModelClient, ModelError, ModelStream, Price, Purse, WaitsFor};
 use blinkcode_protocol::{ModelEvent, ModelRequest, Part, Role, ToolContent};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, future::join_all};
 use tokio::{sync::OnceCell, time::timeout};
 
 use crate::{Client, Providers, client::Refused, estimate_request};
@@ -63,68 +63,136 @@ impl Fallback {
         Place { prompt, model: request.model.clone(), ..Place::default() }
     }
 
-    /// The next model of the list that can take this request at all.
-    fn next_after(&self, at: usize, request: &ModelRequest) -> Option<usize> {
-        let size = estimate_request(request);
-        let pictures = has_pictures(request);
-        (at + 1..=self.others.len()).find(|at| {
-            let (client, name) = &self.others[at - 1];
-            let model = client.model(name);
-            let (window, guessed) = model.window();
-            let is_secret = request.needs_price && model.prices.is_none();
-            !is_secret && (guessed || size < window) && !(pictures && model.images == Some(false))
-        })
+    /// Whether the model at this place can take the request at all.
+    fn fits(&self, at: usize, request: &ModelRequest) -> bool {
+        let (client, name) = &self.others[at - 1];
+        let model = client.model(name);
+        let (window, guessed) = model.window();
+        (guessed || estimate_request(request) < window)
+            && !(has_pictures(request) && model.images == Some(false))
     }
 
-    /// The one that answers from now on. A limit in dollars needs its price, and that may not have come yet.
-    async fn next(&self, at: usize, request: &ModelRequest) -> Option<usize> {
-        if request.needs_price {
+    /// The next one that can take the request and that the limits pay for. It answers from now on. `call` hears of
+    /// each one that they don't pay for.
+    async fn next(&self, at: usize, call: &mut Paid<'_>) -> Option<usize> {
+        if call.purse.is_limited() {
+            // Its price may not have come yet.
             let look = || async {
-                for (client, name) in &self.others {
-                    if client.model(name).prices.is_none() {
-                        timeout(LONGEST_LOOK, client.refresh_models()).await.ok();
-                    }
-                }
+                let secret = self.others.iter().filter(|(client, name)| client.model(name).prices.is_none());
+                join_all(secret.map(|(client, _)| timeout(LONGEST_LOOK, client.refresh_models()))).await;
             };
             self.looked.get_or_init(look).await;
         }
-        self.next_after(at, request)
-    }
-
-    /// Why nobody stands in, when it is for the price.
-    fn without_price(&self, at: usize, request: &ModelRequest) -> Option<String> {
-        let mut rest = self.others[at..].iter();
-        let (client, name) =
-            rest.find(|(client, name)| request.needs_price && client.model(name).prices.is_none())?;
-        let provider = &client.endpoint().id;
-        let name = if provider == "blink" { name.clone() } else { format!("{provider}:{name}") };
-        Some(format!(
-            "{name} can't stand in: it has no known price, so a limit in dollars can't be kept. Write its `price` in \
-             the settings, under `models`."
-        ))
-    }
-
-    async fn ask(&self, at: usize, request: &ModelRequest) -> Result<ModelStream, Refused> {
-        match at.checked_sub(1).map(|other| &self.others[other]) {
-            None => self.main.open(request.clone()).await,
-            Some((client, name)) => {
-                client.open(ModelRequest { model: name.clone(), ..request.clone() }).await
+        for at in at + 1..=self.others.len() {
+            if self.fits(at, &call.request) && self.is_paid(at, call).await {
+                return Some(at);
             }
         }
+        None
+    }
+
+    /// Money is set aside for the model at this place, at its own price. Without a limit it is told all the same who
+    /// answers, because the cost is theirs.
+    async fn is_paid(&self, at: usize, call: &mut Paid<'_>) -> bool {
+        if call.at == Some(at) {
+            return true;
+        }
+        let input = call.purse.input();
+        let (model, price) = match at.checked_sub(1).map(|other| &self.others[other]) {
+            None => {
+                let (_, client, model) = self.main.of(&call.request.model);
+                (call.request.model.clone(), client.dearest(model, input))
+            }
+            Some((client, name)) => (format!("{}:{name}", client.endpoint().id), client.dearest(name, input)),
+        };
+        match call.purse.change_price(&model, price).await {
+            Ok(most) => (call.at, call.most) = (Some(at), most),
+            Err(why) => {
+                call.at = None;
+                call.refusals.push((at, why));
+            }
+        }
+        call.at.is_some()
+    }
+
+    /// What the person calls the model at this place.
+    fn name(&self, at: usize) -> String {
+        let (client, name) = &self.others[at - 1];
+        let provider = &client.endpoint().id;
+        if provider == "blink" { name.clone() } else { format!("{provider}:{name}") }
+    }
+
+    async fn ask(&self, at: usize, call: &Paid<'_>) -> Result<ModelStream, Refused> {
+        let mut request = call.request.clone();
+        request.max_output_tokens = match (request.max_output_tokens, call.most) {
+            (Some(wanted), Some(most)) => Some(wanted.min(most)),
+            (wanted, most) => wanted.or(most),
+        };
+        match at.checked_sub(1).map(|other| &self.others[other]) {
+            None => self.main.open(request).await,
+            Some((client, name)) => client.open(ModelRequest { model: name.clone(), ..request }).await,
+        }
+    }
+}
+
+/// A request and the money for it.
+struct Paid<'a> {
+    request: ModelRequest,
+    purse: &'a dyn Purse,
+    /// For which place money is set aside, and how long an answer it pays for there.
+    at: Option<usize>,
+    most: Option<u32>,
+    /// Those the limits don't pay for, and why.
+    refusals: Vec<(usize, String)>,
+}
+
+/// For whoever counts nothing.
+struct NoLimit;
+
+#[async_trait::async_trait]
+impl Purse for NoLimit {
+    fn is_limited(&self) -> bool {
+        false
+    }
+
+    fn input(&self) -> u64 {
+        0
+    }
+
+    async fn change_price(&self, _model: &str, _price: Option<Price>) -> Result<Option<u32>, String> {
+        Ok(None)
     }
 }
 
 #[async_trait::async_trait]
 impl ModelClient for Fallback {
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+        self.stream_within(request, &NoLimit).await
+    }
+
+    async fn stream_within(
+        &self,
+        request: ModelRequest,
+        purse: &dyn Purse,
+    ) -> Result<ModelStream, ModelError> {
         let mut place = self.place(&request);
+        let mut call = Paid { request, purse, at: Some(0), most: None, refusals: Vec::new() };
         loop {
             if place.failures >= PATIENCE
-                && let Some(at) = self.next(place.at, &request).await
+                && let Some(at) = self.next(place.at, &mut call).await
             {
                 (place.at, place.failures) = (at, 0);
             }
-            let answer = self.ask(place.at, &request).await;
+            if !self.is_paid(place.at, &mut call).await {
+                if place.at == 0 {
+                    let message = call.refusals.pop().map(|(_, why)| why).unwrap_or_default();
+                    return Err(ModelError::Limit { message });
+                }
+                // It stood in until now. The limits may still pay for the one that was asked for.
+                (place.at, place.failures) = (0, 0);
+                continue;
+            }
+            let answer = self.ask(place.at, &call).await;
             if let Err(Refused { error, no_such_model, .. }) = &answer {
                 let is_gone = *no_such_model || matches!(error, ModelError::NotRunning { .. });
                 if is_gone || error.retry_after().is_some_and(|wait| wait > LONG_WAIT) {
@@ -138,18 +206,31 @@ impl ModelClient for Fallback {
                     place.failures = 0;
                 }
             }
-            lock(&self.conversations).insert(request.conversation.clone(), place.clone());
+            let conversation = call.request.conversation.clone();
+            lock(&self.conversations).insert(conversation.clone(), place.clone());
             match answer {
-                Ok(stream) => return Ok(self.watch(stream, request.conversation)),
+                Ok(stream) => return Ok(self.watch(stream, conversation)),
                 Err(Refused { error, .. }) if place.failures < PATIENCE => return Err(error),
                 Err(Refused { error, .. }) => {
-                    if self.next(place.at, &request).await.is_none() {
-                        let why = self.without_price(place.at, &request);
-                        return Err(why.map_or(error.clone(), |why| error.with(&why)));
-                    }
+                    let Some(at) = self.next(place.at, &mut call).await else {
+                        let stands_in = call.refusals.iter().find(|(at, _)| *at > 0);
+                        let more =
+                            stands_in.map(|(at, why)| format!("{} can't stand in. {why}", self.name(*at)));
+                        return Err(match more {
+                            Some(more) => error.with(&more),
+                            None => error,
+                        });
+                    };
+                    (place.at, place.failures) = (at, 0);
                 }
             }
         }
+    }
+
+    /// The provider of the model that was asked for: a stand-in is rarely waited for, and the line is
+    /// the same.
+    fn waits_for(&self, model: &str) -> Option<WaitsFor> {
+        self.main.waits_for(model)
     }
 }
 

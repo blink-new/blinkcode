@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError, RwLock},
 };
 
-use blinkcode_api::{ModelClient, ModelError, ModelStream};
+use blinkcode_api::{ModelClient, ModelError, ModelStream, WaitsFor};
 use blinkcode_protocol::{ModelEvent, ModelRequest};
 use futures_util::StreamExt;
 
@@ -106,5 +106,10 @@ impl Providers {
 impl ModelClient for Providers {
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
         self.open(request).await.map_err(|refused| refused.error)
+    }
+
+    fn waits_for(&self, model: &str) -> Option<WaitsFor> {
+        let (_, client, model) = self.of(model);
+        client.waits_for(model)
     }
 }

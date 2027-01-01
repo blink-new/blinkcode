@@ -8,9 +8,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_account::{
-    Account, AccountError, ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, choose_key,
-};
+use blinkcode_account::{Account, AccountError, Environment, Hosts, NoKey};
 use blinkcode_config::{Config, Instructions, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
 use blinkcode_permissions::RuleSet;
@@ -21,7 +19,7 @@ use serde_json::json;
 
 use crate::{
     account::Failure,
-    auth,
+    auth, blink_key,
     exit::Exit,
     import,
     interactive::servers::view,
@@ -393,19 +391,12 @@ async fn sign_in(
     config: Option<&Config>,
     account: &Account,
 ) {
-    let active = config.map(|config| ActiveProfile::at(config.paths().data.join("profile")).get());
-    let active = match active.transpose() {
-        Ok(active) => active.flatten(),
-        Err(error) => return found.add("sign-in", State::Problem, error.to_string()),
-    };
-    let chosen = Profiles::of_this_person().map_err(Into::into).and_then(|profiles| {
-        choose_key(&KeyRequest { key: None, profile: None, active }, environment, &profiles)
-    });
-    let chosen = match chosen {
+    // Without settings it was said already what is wrong with them.
+    let Some(config) = config else { return };
+    let chosen = match blink_key::key(config, None).await {
         Ok(chosen) => chosen,
         Err(error) => {
             if matches!(error, NoKey::SignedOut)
-                && let Some(config) = config
                 && let Some(other) = without_blink::find(config, environment).await
             {
                 return other_provider(found, other).await;
@@ -431,7 +422,7 @@ async fn sign_in(
         }
         Err(error) => {
             let part = if matches!(error, AccountError::Refused(_)) { "account" } else { "network" };
-            let step = auth::what_helps(&error, account.hosts(), &chosen);
+            let step = auth::helps(&error, account.hosts(), &chosen);
             found.add(part, State::Problem, format!("{error}\n{step}"));
         }
     }

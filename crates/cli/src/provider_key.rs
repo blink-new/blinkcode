@@ -92,6 +92,8 @@ pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint)
     let none_needed = || Ok(Found { key: None, source: "none needed".into(), note: None });
     let variables = match &endpoint.key {
         Key::Env(variables) => variables.as_slice(),
+        // The client asks the command itself, whenever it needs the key.
+        Key::Command(_) => return Ok(Found { key: None, source: "apiKeyHelper".into(), note: None }),
         // An address of the person's own: it may want a key, and then they have saved one.
         Key::None if Endpoint::preset(&endpoint.id).is_none() => &[],
         _ => return none_needed(),
