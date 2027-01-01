@@ -56,16 +56,50 @@ Review my changes before I commit
 
 ## Features
 
+### Use any model
+
+Type `/model` and pick one. You can switch in the middle of a job.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-light.png" width="100%" alt="The list of models in Blink Code, with Claude, GPT, Gemini, DeepSeek and Kimi.">
+</picture>
+
+### Plan first
+
+In plan mode it reads your code and writes a plan. Nothing changes until you say yes.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-light.png" width="100%" alt="A short plan for a dark mode toggle, and the question whether to start.">
+</picture>
+
+### You approve what runs
+
+It asks before commands that change something. Press `shift+tab` to give it more or less freedom.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-light.png" width="100%" alt="Blink Code asks before it runs npm install, with the choices yes, yes and do not ask again, and no.">
+</picture>
+
+### Connect your tools with MCP
+
+GitHub, Linear, Figma, Playwright and any other MCP server.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-light.png" width="100%" alt="The MCP servers of a project in Blink Code, all connected.">
+</picture>
+
+### And everything else you expect
+
 <table>
-<tr><td><b>Any model</b></td><td>Switch between Claude, GPT, Gemini, DeepSeek and local models with <code>/model</code>, even in the middle of a job.</td></tr>
-<tr><td><b>Edits you can see</b></td><td>Every change is shown as a diff. It runs your tests and tells you if they pass.</td></tr>
-<tr><td><b>Plan mode</b></td><td>It reads your code and writes a plan first. Nothing changes until you say yes.</td></tr>
-<tr><td><b>You stay in control</b></td><td>It asks before risky commands. Press <code>shift+tab</code> to give it more or less freedom.</td></tr>
-<tr><td><b>Sandbox</b></td><td>On macOS and Linux, commands can write only in your project and have no network unless you allow it.</td></tr>
+<tr><td><b>Diffs</b></td><td>Every change is shown as a diff. It runs your tests and tells you if they pass.</td></tr>
 <tr><td><b>Undo</b></td><td><code>/undo</code> takes back a whole turn, including files that a command changed or deleted.</td></tr>
-<tr><td><b>MCP</b></td><td>Connect the same MCP servers you use in other tools.</td></tr>
+<tr><td><b>Sandbox</b></td><td>On macOS and Linux, commands can write only in your project and have no network unless you allow it.</td></tr>
+<tr><td><b>Project instructions</b></td><td>It reads your <code>AGENTS.md</code> and <code>CLAUDE.md</code>.</td></tr>
 <tr><td><b>Skills, plugins, hooks</b></td><td>The ones you made for Claude Code work here too.</td></tr>
-<tr><td><b>Project instructions</b></td><td>It reads your <code>AGENTS.md</code> and <code>CLAUDE.md</code>. There is nothing to convert.</td></tr>
 <tr><td><b>Subagents</b></td><td>Several agents can work on one job at the same time.</td></tr>
 <tr><td><b>Sessions</b></td><td>Close your terminal, then pick up where you left off with <code>/resume</code>.</td></tr>
 <tr><td><b>Images and files</b></td><td>Paste a screenshot, or type <code>@</code> to add a file.</td></tr>
