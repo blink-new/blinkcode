@@ -153,7 +153,7 @@ pub enum Message {
     /// Something was kept that somebody wanted when so many notices had been there.
     Saved {
         said: String,
-        notices: u64,
+        wish: u64,
     },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {

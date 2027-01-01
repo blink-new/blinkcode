@@ -478,17 +478,17 @@ impl Window<'_> {
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        let notices = app.notices();
+                        let wish = app.wish();
                         self.saver.add(move || {
                             inbox.system(match host.save(key, &value) {
-                                Ok(()) => Message::Saved { said: format!("{value}, from now on"), notices },
+                                Ok(()) => Message::Saved { said: format!("{value}, from now on"), wish },
                                 Err(why) => Message::Said(format!("{value}, for this session: {why}")),
                             });
                         });
                     }
                     Effect::KeepChoice { choices, said } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        let notices = app.notices();
+                        let wish = app.wish();
                         self.saver.add(move || {
                             let said = match host.keep_choice(&choices) {
                                 Ok(None) => format!("{said}, also for new sessions"),
@@ -499,12 +499,12 @@ impl Window<'_> {
                                         .system(Message::Said(format!("{said}, for this session: {why}")));
                                 }
                             };
-                            inbox.system(Message::Saved { said, notices });
+                            inbox.system(Message::Saved { said, wish });
                         });
                     }
                     Effect::OwnLevel { stays } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        let notices = app.notices();
+                        let wish = app.wish();
                         self.saver.add(move || {
                             let said = match host.keep_choice(&[("effort", None)]) {
                                 Ok(None) => "New sessions think as long as their model does by itself".into(),
@@ -512,7 +512,7 @@ impl Window<'_> {
                                 Err(why) => why,
                             };
                             let said = format!("{said}. This one stays at {}", effort_name(stays));
-                            inbox.system(Message::Saved { said, notices });
+                            inbox.system(Message::Saved { said, wish });
                         });
                     }
                     Effect::ReadOutput { call, file } => {
@@ -964,8 +964,8 @@ impl Window<'_> {
                     self.codes.extend(codes);
                     self.is_dirty = true;
                 }
-                Message::Saved { said, notices } => {
-                    app.say_unless_newer(&said, notices);
+                Message::Saved { said, wish } => {
+                    app.say_unless_newer(&said, wish);
                     self.is_dirty = true;
                 }
                 Message::Said(text) => {

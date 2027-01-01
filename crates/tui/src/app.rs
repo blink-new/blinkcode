@@ -340,10 +340,10 @@ pub struct App {
     asked_for_older: bool,
     /// How many panels there have been.
     panels: u64,
-    /// How many notices.
-    notices: u64,
-    /// How many there were when somebody wanted what the newest one says.
-    wanted_at: u64,
+    /// How much was wanted until now. Each wish has its own number, and so has each thing said at once.
+    wishes: u64,
+    /// The wish that the newest notice belongs to.
+    said_for: u64,
     /// The steps of the work stand above the prompt.
     shows_steps: bool,
     models: Vec<commands::Choice>,
@@ -750,8 +750,8 @@ impl App {
             kinds: Default::default(),
             asked_for_older: false,
             panels: 0,
-            notices: 0,
-            wanted_at: 0,
+            wishes: 0,
+            said_for: 0,
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
@@ -1949,12 +1949,16 @@ impl App {
 
     /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
+        let wish = self.wish();
+        self.say_for(wish, text);
+    }
+
+    fn say_for(&mut self, wish: u64, text: &str) {
         let until = self.now + time_to_read(text);
         // Whatever asked for a second press isn't there any more, so that press does nothing.
         self.pressed_once = None;
         self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
-        self.notices += 1;
-        self.wanted_at = self.notices;
+        self.said_for = wish;
     }
 
     /// A hook refused a prompt of this agent, or of the main one.
@@ -1986,17 +1990,17 @@ impl App {
         if is_of_a_hook { Line::new(&clean, WARN) } else { Line::with_code(&clean, SOFT) }
     }
 
-    /// How much has been said until now, for [`Self::say_unless_newer`].
-    pub fn notices(&self) -> u64 {
-        self.notices
+    /// A number for something that is wanted now and answered later, for [`Self::say_unless_newer`].
+    pub fn wish(&mut self) -> u64 {
+        self.wishes += 1;
+        self.wishes
     }
 
     /// Something has gone well, a while after somebody wanted it. What was wanted since then matters more, and not
     /// what was wanted before and is only said later.
-    pub fn say_unless_newer(&mut self, text: &str, notices: u64) {
-        if self.wanted_at <= notices || self.said.as_ref().is_none_or(|(_, until)| *until <= self.now) {
-            self.say(text);
-            self.wanted_at = notices;
+    pub fn say_unless_newer(&mut self, text: &str, wish: u64) {
+        if self.said_for <= wish || self.said.as_ref().is_none_or(|(_, until)| *until <= self.now) {
+            self.say_for(wish, text);
         }
     }
 
