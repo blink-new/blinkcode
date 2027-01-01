@@ -458,3 +458,26 @@ fn a_failed_command_shows_what_went_wrong() {
         "three rows and how many more\n{screen}"
     );
 }
+
+/// 4P38: how long a turn took that failed stands there once. What it changed is still said.
+#[test]
+fn a_failed_turn_says_its_time_once() {
+    let after = |changed: usize| {
+        let mut person = Person::with_agents(0);
+        person.size = (100, 40);
+        person.sees(None, json!({"type": "error", "kind": "internal", "message": "The provider says no."}));
+        let files = json!({"changed": changed, "created": 0, "deleted": 0, "lines_added": changed, "lines_removed": 0});
+        let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+        let receipt = json!({"checks": [], "unproved": [], "files": files, "usage": usage});
+        person.sees(None, json!({"type": "turn_receipt", "turn": 1, "receipt": receipt}));
+        person.sees(
+            None,
+            json!({"type": "turn_finished", "turn": 1, "outcome": "failed", "duration_ms": 2_000}),
+        );
+        person.screen()
+    };
+    let screen = after(0);
+    assert!(screen.contains("Failed after 2.0s") && screen.matches("2.0s").count() == 1, "{screen}");
+    let screen = after(1);
+    assert!(screen.contains("Failed after 2.0s") && screen.contains("1 changed"), "{screen}");
+}

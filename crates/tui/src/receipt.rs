@@ -20,6 +20,14 @@ pub fn hides(receipt: &Receipt) -> bool {
     receipt.checks.iter().filter(|check| check.exit_code == 0).count() > 2
 }
 
+/// It has more to say than how long the turn took.
+pub fn says_more(receipt: &Receipt) -> bool {
+    receipt.files != FileCount::default()
+        || !(receipt.checks.is_empty() && receipt.unproved.is_empty() && receipt.unknown.is_empty())
+        || receipt.review.is_some()
+        || receipt.not_reviewed.is_some()
+}
+
 /// What a receipt says about the files of its turn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Told {

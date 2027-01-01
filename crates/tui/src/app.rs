@@ -1487,7 +1487,13 @@ impl App {
         let now = self.now;
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
-        if let Some(receipt) = self.receipt.take() {
+        // One with nothing but the time would say again how long it took.
+        let says_more = |receipt: &Receipt| {
+            outcome != TurnOutcome::Failed
+                || crate::receipt::says_more(receipt)
+                || receipt.cost.is_some() && self.look.cost
+        };
+        if let Some(receipt) = self.receipt.take().filter(says_more) {
             {
                 let now = self.now;
                 let cost = receipt.cost.filter(|_| self.look.cost);
