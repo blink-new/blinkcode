@@ -1027,9 +1027,12 @@ impl AgentHost {
             }
             above = host.parent.as_ref();
         }
-        for (id, member) in lock(&self.shared.crew.members).iter() {
-            add(id, &member.host);
-        }
+        // One lock at a time: whoever takes them the other way round would wait for ever.
+        let members = lock(&self.shared.crew.members);
+        let hosts: Vec<_> =
+            members.iter().map(|(id, member)| (id.clone(), Arc::clone(&member.host))).collect();
+        drop(members);
+        hosts.iter().for_each(|(id, host)| add(id, host));
         (!others.is_empty()).then(|| {
             format!(
                 "Others changed files in the same folder, and their work can be lost: {}.",
