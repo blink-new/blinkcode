@@ -32,6 +32,9 @@ const MOST_MOVED: usize = 12;
 /// Rows that must be saved before moving them is worth it.
 const LEAST_MOVED: usize = 4;
 
+/// From the cursor to the end of the window.
+const CLEAR_BELOW: &[u8] = b"\x1b[0m\x1b[J";
+
 /// Whatever the terminal shows there, it isn't what we want.
 const UNKNOWN: Cell = Cell { symbol: TAIL, ..BLANK };
 
@@ -456,15 +459,19 @@ impl Screen {
         self.is_printing = true;
         for row in first..self.rows {
             out.extend_from_slice(if row > first { b"\r\n" } else { b"\r" });
-            if is_last && row + 1 == self.rows {
-                out.extend_from_slice(b"\x1b[0m\x1b[J");
+            // What is left below goes once the last row stands there. Behind a full one the cursor is on its last cell,
+            // which would go with it, so there it goes first.
+            let clears = is_last && row + 1 == self.rows;
+            let is_full = theme.paints() || self.next[(row + 1) * self.cols - 1] != BLANK;
+            if clears && is_full {
+                out.extend_from_slice(CLEAR_BELOW);
             }
             let mut pen = Pen { style: None, link: 0, at: None };
             self.flush_row(row, theme, abilities, &mut pen, out);
             if pen.link != 0 {
                 out.extend_from_slice(b"\x1b]8;;\x1b\\");
             }
-            out.extend_from_slice(b"\x1b[0m");
+            out.extend_from_slice(if clears && !is_full { CLEAR_BELOW } else { b"\x1b[0m" });
         }
         self.is_printing = false;
         self.shown.copy_from_slice(&self.next);
@@ -595,6 +602,22 @@ mod tests {
         screen.clear();
         screen.put(0, 0, 20, "hello", TEXT);
         assert_eq!(flush(&mut screen), "");
+    }
+
+    /// Else the last row is empty for a moment. Behind a full row the cursor stands on its last cell, which would go too.
+    #[test]
+    fn what_is_left_below_goes_after_the_last_row_is_written() {
+        for (last, is_full) in [("the end", false), ("the end of ten cells!", true)] {
+            let mut screen = Screen::new(21, 2);
+            screen.put(0, 0, 21, "first", TEXT);
+            screen.put(0, 1, 21, last, TEXT);
+            let mut out = Vec::new();
+            let theme = Theme::new(Depth::True, Some(Ground::DARK));
+            screen.print(0, true, &theme, Abilities::default(), &mut out);
+            let out = String::from_utf8(out).unwrap();
+            let (words, clears) = (out.find("the end").unwrap(), out.find("\x1b[J").unwrap());
+            assert!(out.matches("\x1b[J").count() == 1 && (clears < words) == is_full, "{out:?}");
+        }
     }
 
     /// TUI-087, TUI-091
