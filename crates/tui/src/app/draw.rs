@@ -1124,8 +1124,13 @@ impl App {
         if air > 0
             && let Some((label, words)) = self.tip_in_view()
         {
-            let mut tip = Line::new(&text::shorten(label, 20), SOFT);
-            tip.push("   ", SOFT);
+            // Under each other with what waits, if there is room for that.
+            let fits = text::width(label) < VERBS && VERBS + text::width(words) <= place.width;
+            let mut tip =
+                if fits { frame::label(label, SOFT) } else { Line::new(&text::shorten(label, 20), SOFT) };
+            if !fits {
+                tip.push("   ", SOFT);
+            }
             let (before, address) = words.split_at(words.find("github.com/").unwrap_or(words.len()));
             tip.push(before, SOFT);
             let from = place.left + tip.width();

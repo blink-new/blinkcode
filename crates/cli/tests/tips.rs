@@ -89,7 +89,8 @@ async fn own_ones_come_and_off_is_off() {
         say(&terminal, "begin");
         terminal.wait_for("Run         echo").unwrap();
         if comes {
-            terminal.wait_for("Team   run just check before you push").unwrap();
+            let screen = terminal.wait_for("run just check before you push").unwrap();
+            assert!(screen.contains("Team  "), "{screen}");
         } else {
             std::thread::sleep(std::time::Duration::from_secs(5));
             assert!(!terminal.screen().contains("just check"), "{}", terminal.screen());
