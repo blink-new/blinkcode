@@ -245,7 +245,8 @@ fn what_is_cut_short_is_read_with_one_key() {
     let before = person.screen();
     assert!(before.contains("44 more lines    ctrl+o to read them"), "{before}");
 
-    let page = person.ctrl('o');
+    assert!(person.ctrl('o').contains("line 60"), "what it came to is seen first");
+    let page = person.press(Code::Home);
     assert!(page.contains("python3 -m unittest") && page.contains("exit 1  1.2s"), "{page}");
     assert!(page.contains("line 1 ") || page.contains("line 1\n"), "{page}");
     assert!(page.contains("the end\n") && page.contains("of it\n") && page.contains("more ↓"), "{page}");
@@ -288,7 +289,7 @@ fn a_very_long_output_says_how_much_was_printed() {
     assert!(screen.contains(" 5\n") && !screen.contains(" 6\n"), "{screen}");
     assert!(screen.contains(" 19990\n") && !screen.contains("19989\n"), "{screen}");
     person.ctrl('o');
-    let mut page = String::new();
+    let mut page = person.press(Code::Home);
     (0..8).for_each(|_| page.push_str(&person.press(Code::PageDown)));
     assert!(page.contains("19700 lines, 100 KB left out. The whole output is in /out/own1.txt"), "{page}");
     // A session of an earlier version doesn't tell the number, so nobody says one.
@@ -523,8 +524,9 @@ fn the_page_has_all_that_was_printed() {
     prints_twenty_thousand(&mut person, false, true);
     let screen = person.screen();
     assert!(screen.contains("more lines    ctrl+o to read them"), "{screen}");
-    let before = person.ctrl('o');
+    person.ctrl('o');
     assert_eq!(asked(&mut person).as_deref(), Some("/out/a.txt"));
+    let before = person.press(Code::Home);
     person.app.output_is_read("o", Ok(file_of(20_000)));
     assert_eq!(person.screen().lines().nth(8), before.lines().nth(8), "the first rows stay");
     assert!(looks_for(&mut person, "10000").contains("1 of 1"));

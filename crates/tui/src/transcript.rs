@@ -2109,6 +2109,17 @@ fn heading(plan: &str) -> String {
     one_line(line.unwrap_or_default())
 }
 
+/// Which part of a file is wanted, in the words of the tool.
+fn part_of(arguments: &Value) -> String {
+    let number = |name: &str| arguments.get(name).and_then(Value::as_u64).filter(|number| *number > 0);
+    match (arguments.get("pages").and_then(Value::as_str), number("offset"), number("limit")) {
+        (Some(pages), ..) => format!(" pages {}", one_line(pages)),
+        (None, Some(from), Some(count)) => format!(" lines {from}-{}", from.saturating_add(count - 1)),
+        (None, Some(from), None) => format!(" from line {from}"),
+        (None, None, _) => String::new(),
+    }
+}
+
 /// In a session that works in `folder`.
 pub fn describe(call: &ToolCall, title: &str, folder: &str) -> (String, String) {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
@@ -2116,7 +2127,7 @@ pub fn describe(call: &ToolCall, title: &str, folder: &str) -> (String, String) 
         names.iter().find_map(|name| arguments.get(name).and_then(Value::as_str)).map(one_line)
     };
     let (verb, object) = match call.name.as_str() {
-        "Read" => ("Read", argument(&["file_path", "path"])),
+        "Read" => ("Read", argument(&["file_path", "path"]).map(|path| path + &part_of(&arguments))),
         "Write" => ("Write", argument(&["file_path", "path"])),
         "Edit" => ("Edit", argument(&["file_path", "path"])),
         "Glob" => ("Find", argument(&["pattern"])),

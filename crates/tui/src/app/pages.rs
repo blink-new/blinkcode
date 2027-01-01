@@ -698,7 +698,12 @@ impl App {
         let height = bottom.saturating_sub(head);
         let around = if height >= 8 { 2 } else { 0 };
         let room = height.saturating_sub(2 * around).max(1);
-        if follows {
+        // What a command came to stands at its end. Whoever looks for something begins there.
+        let is_command = |call: &Call| {
+            let tool = self.transcript.call(call.item);
+            tool.is_some_and(|tool| tool.is_own || tool.verb == "Run") && !call.find.is_on()
+        };
+        if follows || is_first && matches!(&page.about, About::Call(call) if is_command(call)) {
             page.scroll = usize::MAX;
         }
         page.fit(&sheet, room);

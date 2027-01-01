@@ -74,7 +74,8 @@ pub fn draw(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], vi
         if let Some(since) = row.since {
             let clock = format::elapsed(view.now.saturating_sub(since));
             let col = place.right.saturating_sub(clock.len());
-            screen.put(col, top + at, place.right, &clock, SOFT);
+            // On the band of the person's own command it stands on that.
+            screen.put(col, top + at, place.right, &clock, SOFT.on(row.line.fill.paper));
         }
     }
 }
