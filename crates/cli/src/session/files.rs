@@ -243,8 +243,12 @@ impl ProjectFiles {
         let mut new = report::NewWork::default();
         if at + 1 < reader.len() {
             let is_own = |record: &Record| matches!(record.known(), Some(EventBody::OwnStarted { .. }));
-            let since = reader.records(at + 1..reader.len()).map_err(words)?;
-            new.commands = since.iter().filter(|record| is_own(record)).count() as u64;
+            // One by one, and only those that can be one: a day of work may lie behind the step.
+            for at in (at + 1..reader.len()).filter(|at| reader.kind(*at) == Some(EventKind::State)) {
+                new.commands +=
+                    reader.records(at..at + 1).map_err(words)?.iter().filter(|one| is_own(one)).count()
+                        as u64;
+            }
             let prompts = reader.prompts().map_err(words)?;
             new.prompts = prompts.iter().filter(|prompt| prompt.seq > step).count() as u64;
             let plan = self.journal.plan_known(step + 1, patience()).map_err(words)?;
