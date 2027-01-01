@@ -311,6 +311,33 @@ async fn what_is_no_server_of_models() {
     assert_eq!(host.look("/v1", false, None).await.unwrap().endpoint.formats, [Format::Chat]);
 }
 
+/// Servers of one's own often take an empty request and answer it. The list of models is the proof then, and the form
+/// is the one they nearly all speak, or the one the settings name.
+#[tokio::test]
+async fn a_server_that_answers_an_empty_request_counts_by_its_list() {
+    let stream = "data: {\"choices\": []}\n\ndata: [DONE]\n\n".to_owned();
+    let empty = json!({"object": "chat.completion", "choices": []}).to_string();
+    let places = ["POST /v1/chat/completions", "POST /v1/responses", "POST /v1/messages"];
+    for body in [stream, empty] {
+        let answers = || places.map(|place| (place, 200, body.clone())).to_vec();
+        for (said, form) in [(None, Format::Chat), (Some(Format::Messages), Format::Messages)] {
+            let with_list = [vec![("GET /v1/models", 200, list())], answers()].concat();
+            let host = Host::start(with_list, None).await;
+            for path in ["/v1", ""] {
+                let seen = host.look(path, true, said).await.unwrap();
+                assert_eq!(seen.endpoint.formats, [form], "{path} {body}");
+                assert!(!seen.models.is_empty(), "{path} {body}");
+            }
+        }
+        // Without a list it may be anything that says yes to everybody.
+        let host = Host::start(answers(), None).await;
+        assert_eq!(host.look("/v1", true, None).await.unwrap_err().kind, Kind::NoModels, "{body}");
+    }
+    // A list alone is not enough: nobody takes a request there.
+    let host = Host::start(vec![("GET /v1/models", 200, list())], None).await;
+    assert_eq!(host.look("/v1", true, None).await.unwrap_err().kind, Kind::NoModels);
+}
+
 /// The key goes nowhere else: a redirect is told, and not followed.
 #[tokio::test]
 async fn a_redirect_ends_the_look() {

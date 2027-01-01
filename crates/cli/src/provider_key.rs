@@ -115,7 +115,19 @@ pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint)
         Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {
             none_needed()
         }
+        Err(ProviderKeyError::Missing { provider, .. }) => {
+            let error = ProviderKeyError::Missing { provider, variable: variable_of(endpoint) };
+            Err(Failure::new(error.to_string(), Exit::SignIn))
+        }
         Err(error) => Err(Failure::new(error.to_string(), Exit::SignIn)),
+    }
+}
+
+/// The variable a person sets for it: the one of their settings, else the usual one.
+fn variable_of(endpoint: &Endpoint) -> String {
+    match &endpoint.key {
+        Key::Env(names) if !names.is_empty() => names[0].clone(),
+        _ => usual_variable(&endpoint.id),
     }
 }
 
@@ -185,7 +197,7 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
             Err(error) => return Err(error.into()),
         }
     }
-    let variable = usual_variable(provider);
+    let variable = variable_of(&endpoint);
     if here.environment.get(&variable).is_some() {
         out::note(&format!("{variable} overrides the saved key"));
     }
@@ -257,7 +269,8 @@ pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
     out::line(&format!(
         "Removed your saved {provider} key. It still works until you delete it at {provider}."
     ));
-    let variable = usual_variable(provider);
+    let endpoint = other_provider(&here.config, provider);
+    let variable = endpoint.as_ref().map_or_else(|| usual_variable(provider), variable_of);
     if here.environment.get(&variable).is_some() {
         out::note(&format!("Blink Code still uses the key in {variable}"));
     }

@@ -137,6 +137,21 @@ async fn fails(stage: &Stage, args: &[&str]) -> String {
     ended.stderr
 }
 
+/// Somebody sets up a server of their own and hasn't set the variable yet. The one of their settings is named, and
+/// nothing is said of an earlier time.
+#[tokio::test]
+async fn a_missing_key_is_named_by_the_variable_of_the_settings() {
+    let stage = stage().await;
+    let mine =
+        json!({"baseUrl": "http://127.0.0.1:9/v1", "apiKeyEnv": "MY_LLM_KEY", "models": {"stand": {}}});
+    put(&stage, "blinkcode/settings.json", &json!({"model": "mine:stand", "providers": {"mine": mine}}));
+    let said = fails(&stage, &[]).await;
+    let wanted = "mine isn't connected, and your settings name mine:stand. No key for mine. Set MY_LLM_KEY or save a \
+                  key with `blinkcode login mine`.";
+    assert!(said.contains(wanted), "{said}");
+    assert!(!said.contains("MINE_API_KEY") && !said.contains("any more"), "{said}");
+}
+
 /// A model can be chosen so that the code goes nowhere else. So the usual one takes its place only where somebody
 /// reads that first. Without anybody at the screen, and with a prompt that goes out at once, the start fails and
 /// says what to do.
@@ -148,7 +163,7 @@ async fn a_provider_that_is_gone_gives_the_usual_model_only_at_the_screen() {
     ] {
         let stage = stage().await;
         put(&stage, "blinkcode/settings.json", &json!({"model": model}));
-        let gone = format!("{provider} isn't connected any more");
+        let gone = format!("{provider} isn't connected");
         let said = fails(&stage, &[]).await;
         assert!(said.contains(&format!("{gone}, and your settings name {model}.")), "{said}");
         assert!(said.contains(help), "{said}");
@@ -292,7 +307,7 @@ async fn a_session_goes_on_with_the_provider_it_had_last() {
     put(&stage, "blinkcode/settings.json", &json!({"model": USUAL}));
     let ended = goes_on().await;
     assert_ne!(ended.code, Some(0), "{}", ended.stdout);
-    let why = "This session had the model acme:org/coder. acme isn't connected any more.";
+    let why = "This session had the model acme:org/coder. acme isn't connected.";
     assert!(ended.stderr.contains(why), "{}", ended.stderr);
     assert!(stage.asked().is_empty(), "it went to somebody else");
 

@@ -174,6 +174,8 @@ enum Visit {
 #[derive(PartialEq)]
 enum Knock {
     Here,
+    /// It took the empty request. That proves something only together with a list of models.
+    Anything,
     NotWithThisKey(Trouble),
     Nothing,
 }
@@ -360,11 +362,20 @@ impl Visitor<'_> {
                 (answers, key_in) = (others, KeyIn::Header);
             }
         }
+        if models.is_some() && !answers.contains(&Knock::Here) {
+            // Nobody has refused an empty request. Nearly all speak Chat Completions.
+            let said = self.asked.format.unwrap_or(Format::Chat);
+            let taken = places
+                .iter()
+                .zip(&mut answers)
+                .find(|((format, _), answer)| *format == said && **answer == Knock::Anything);
+            taken.into_iter().for_each(|(_, answer)| *answer = Knock::Here);
+        }
         let mut about_the_key = None;
         for ((format, url), answer) in places.into_iter().zip(answers) {
             match answer {
                 Knock::Here => {}
-                Knock::Nothing => continue,
+                Knock::Nothing | Knock::Anything => continue,
                 Knock::NotWithThisKey(problem) => {
                     about_the_key = about_the_key.or(Some(problem));
                     continue;
@@ -452,7 +463,11 @@ impl Visitor<'_> {
         if heard.status == StatusCode::UNAUTHORIZED {
             return Ok(self.judge(&heard).map_or(Knock::Nothing, Knock::NotWithThisKey));
         }
-        let Some(body) = heard.body else { return Ok(Knock::Nothing) };
+        let is_taken = heard.status.is_success();
+        let Some(body) = heard.body else {
+            // A stream, or a page for people.
+            return Ok(if is_taken { Knock::Anything } else { Knock::Nothing });
+        };
         let says = body.to_string().to_lowercase();
         // LM Studio answers everything with 200, and says so in its words.
         let no_such_place =
@@ -465,8 +480,14 @@ impl Visitor<'_> {
             500.. => ["messages", "`input`", "'input'"].iter().any(|field| says.contains(field)),
             _ => is_failure("", &body),
         };
-        let is_here = is_told && !no_such_place.iter().any(|words| says.contains(words));
-        Ok(if is_here { Knock::Here } else { Knock::Nothing })
+        if no_such_place.iter().any(|words| says.contains(words)) {
+            return Ok(Knock::Nothing);
+        }
+        Ok(match (is_told, is_taken) {
+            (true, _) => Knock::Here,
+            (false, true) => Knock::Anything,
+            (false, false) => Knock::Nothing,
+        })
     }
 
     async fn ask(&self, url: &str, key_in: KeyIn, body: Option<&'static str>) -> Result<Heard, Trouble> {

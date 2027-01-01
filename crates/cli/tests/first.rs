@@ -850,6 +850,37 @@ async fn a_script_is_told_whose_key_is_dead_and_what_helps() {
     }
 }
 
+/// A server of one's own that answers an empty request, as many do. Its key is saved without a doubt, and the
+/// variable that goes before it is the one of the settings.
+#[tokio::test]
+async fn the_key_of_a_server_of_ones_own_is_saved_without_a_doubt() {
+    let stage = Stage::new([]).await;
+    let server = FakeModel::start([]).await.unwrap();
+    server.route(
+        "/v1/models",
+        Reply::json(json!({"object": "list", "data": [{"id": "stand", "object": "model"}]})),
+    );
+    server.route("/v1/chat/completions", Reply::text("Hello."));
+    let mine = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyEnv": "MY_LLM_KEY"});
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": mine}}).to_string()).unwrap();
+    let mut login = stage.command(&["login", "mine", "--with-key", "--save-in-file"]);
+    login.env("MY_LLM_KEY", "sk-other").env("MINE_API_KEY", "sk-nobody-reads-it");
+    let ended = stage.end(login, Some("abc")).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stdout.contains("Saved your mine key"), "{}", ended.stdout);
+    for doubt in ["Couldn't check", "isn't a model server", "MINE_API_KEY"] {
+        assert!(!ended.stderr.contains(doubt), "{doubt}: {}", ended.stderr);
+    }
+    assert!(ended.stderr.contains("MY_LLM_KEY overrides the saved key"), "{}", ended.stderr);
+    let asked = server.requests();
+    assert!(
+        asked.iter().all(|request| request.header("authorization") == Some("Bearer abc")),
+        "only this key"
+    );
+}
+
 /// Nobody is signed in: the three ways, each with its line to type.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_script_without_a_sign_in_is_told_the_three_ways() {
