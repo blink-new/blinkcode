@@ -227,6 +227,8 @@ struct Learned {
     told: HashSet<(Option<String>, String)>,
     /// Whether the form that is only tried works for a model. Nobody knows before its first answer.
     tried: HashMap<String, bool>,
+    /// For a model: what the person should hear with its next answer, because the last request got none.
+    untold: HashMap<String, Vec<String>>,
     packing: Packing,
 }
 
@@ -542,9 +544,7 @@ impl Client {
     /// proxies speak a form, and not for each of their models. Gives the line for the person.
     fn leave_form(&self, model: &str, format: Format, refused: &Refused) -> Option<String> {
         let own = self.own(model).filter(|own| own.format.is_none() && own.tries == Some(format))?;
-        let is_about_it = matches!(refused.status, Some(400 | 404 | 405 | 501))
-            && !matches!(refused.error, ModelError::ContextTooLong { .. });
-        if !is_about_it || self.learned().tried.contains_key(model) {
+        if !refused.may_be_the_form() || self.learned().tried.contains_key(model) {
             return None;
         }
         self.learned().tried.insert(model.to_owned(), false);
@@ -1138,7 +1138,7 @@ impl Client {
         };
         self.fetch_headers(false).await?;
         let mut key = self.key(false).await?;
-        let mut notices = Vec::new();
+        let mut notices = self.learned().untold.remove(&request.model).unwrap_or_default();
         let (mut renewed, mut has_left) = (false, false);
         for _ in 0..MOST_CORRECTIONS {
             let prepared = self.prepare(&request)?;
@@ -1171,9 +1171,12 @@ impl Client {
                         has_left = true;
                         notices.push(notice);
                     } else {
-                        if has_left {
+                        if has_left && refused.may_be_the_form() {
                             // Nor was it the form, so nothing is known about it.
                             self.learned().tried.remove(&request.model);
+                        } else if !notices.is_empty() {
+                            // Some proxies let a model rest after a refusal, and then this one came too early.
+                            self.learned().untold.insert(request.model.clone(), notices);
                         }
                         return Err(refused);
                     }
@@ -1279,6 +1282,14 @@ pub(crate) struct Refused {
     body: String,
     /// It went packed, and somebody on the way may not have been able to read that.
     was_unreadable: bool,
+}
+
+impl Refused {
+    /// The server may not take this form of requests, or not for this model.
+    fn may_be_the_form(&self) -> bool {
+        matches!(self.status, Some(400 | 404 | 405 | 501))
+            && !matches!(self.error, ModelError::ContextTooLong { .. })
+    }
 }
 
 impl From<ModelError> for Refused {

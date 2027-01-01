@@ -605,6 +605,30 @@ async fn at_a_proxy_each_model_is_asked_in_the_form_of_its_maker() {
     }
 }
 
+/// LiteLLM leaves a model alone for five seconds after it refused a form, so the same request in the usual one comes
+/// too early. Asking for the form again would begin the five seconds anew, each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_that_was_refused_is_not_tried_again_while_the_proxy_rests() {
+    let (stage, server) = (Stage::new([]).await, server(&["claude-opus-5-6"]).await);
+    server.route("/v1/messages", Reply::error(400, json!({"error": {"message": "messages is required"}})));
+    is_looked_at(&server);
+    let words = ["connect", server.url(), "--name", "all", "--model", "claude-opus-5-6", "--save-in-file"];
+    let done = stage.run_with_stdin(&[&words[..], &["--with-key"]].concat(), KEY_OF_SERVER).await;
+    assert_eq!(done.code, Some(0), "{}", done.stderr);
+
+    let before = server.requests().len();
+    server.route("/v1/messages", Reply::error(404, json!({"error": {"message": "File Not Found"}})));
+    server.push(Reply::error(429, json!({"error": {"message": "No deployments available, try again."}})));
+    server.push(Reply::text("After a rest."));
+    let answer = stage.run(&["-p", "hi", "--model", "all:claude-opus-5-6"]).await;
+    assert_eq!(answer.stdout.trim(), "After a rest.", "{}", answer.stderr);
+    let sent = server.requests().split_off(before);
+    let paths: Vec<&str> =
+        sent.iter().filter(|request| request.method == "POST").map(|request| &*request.path).collect();
+    assert_eq!(paths, ["/v1/messages", "/v1/chat/completions", "/v1/chat/completions"]);
+    assert_eq!(answer.stderr.matches("delete `tryProtocol` of this model").count(), 1, "{}", answer.stderr);
+}
+
 /// An example from a strange page can name any variable. One sees it before the key goes anywhere.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_of_another_provider_is_named_before_it_goes() {
