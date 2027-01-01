@@ -71,7 +71,7 @@ async fn the_settings_of_opencode_come_over() {
     assert_says(
         &shown,
         &[
-            "+ model: model acme:coder",
+            "+ model: acme:coder",
             "+ providers.acme: providers.acme at http://127.0.0.1",
             "- providers.acme: the key in the file isn't copied",
             "+ permissions, deny read *.env: permissions.deny Read(*.env)",
@@ -465,7 +465,7 @@ async fn a_model_of_the_account_and_a_word_about_claude_code() {
         &done,
         &[
             "Claude Code: its instructions, skills, agents, hooks and rules already work here",
-            "+ model: model openai/gpt-6.3-astra",
+            "+ model: openai/gpt-6.3-astra",
             "+ small_model: smallModel moonshotai/kimi-k3.2-flash",
         ],
     );
@@ -527,4 +527,37 @@ async fn files_that_are_not_read_are_named_once() {
     assert!(doctor.stdout.contains("`blinkcode import` shows"), "{}", doctor.stdout);
     stage.write("opencode.json", "{\"model\": \"another/one\"}");
     assert!(run().await.contains("blinkcode import"), "it says something new now");
+}
+
+/// 4P29, 4P51: of many servers somebody takes the ones they want, settings have a yes of their own, and the marks
+/// are explained where they stand.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn one_chooses_which_servers_come_over() {
+    let stage = Stage::new([]).await;
+    let servers =
+        ["tides", "maps", "notes"].map(|name| format!("[mcp_servers.{name}]\ncommand = \"{name}\"\n"));
+    put(&stage, ".codex/config.toml", &format!("model_reasoning_effort = \"high\"\n{}", servers.concat()));
+    let mut terminal = open(&stage, &["import"], &[]);
+    let screen = terminal.wait_for("Bring over the setting marked with +? [y/N]").unwrap();
+    assert!(screen.contains("+ can come over   = is here already   - has no place here"), "{screen}");
+    terminal.type_text("n\r").unwrap();
+    terminal.wait_for("Which of the 3 MCP servers? Type their names, or all. Enter for none:").unwrap();
+    terminal.type_text("tides, map\r").unwrap();
+    terminal.wait_for("There is no map marked with +.").unwrap();
+    terminal.type_text("tides maps\r").unwrap();
+    terminal.wait_for("Done. Your files there are as they were.").unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    let ours = settings(&stage);
+    let names: Vec<_> = ours["mcpServers"].as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!((names, &ours["effort"]), (vec!["tides", "maps"], &Value::Null));
+
+    // Enter alone takes none, and one that is left has a plain question.
+    let mut terminal = open(&stage, &["import"], &[]);
+    terminal.wait_for("Bring over the setting").unwrap();
+    terminal.type_text("\r").unwrap();
+    terminal.wait_for("Bring over the MCP server notes? [y/N]").unwrap();
+    terminal.type_text("\r").unwrap();
+    terminal.wait_for("Nothing was changed.").unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
 }

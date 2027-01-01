@@ -314,13 +314,14 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
         out::folded("OpenCode and Codex have no settings here.");
         return Ok(Exit::Done);
     }
+    out::folded("+ can come over   = is here already   - has no place here");
     let mut writes: Vec<(Level, Step)> = Vec::new();
     // What a project's files loosen, until the person says that they trust it.
     let mut chosen_there: Vec<(&Source, Step)> = Vec::new();
     let mut has_broken = false;
     let at_blink = models_at_blink(&config);
     let files = ServerFiles::new(config.clone());
-    let (mut server_lines, new_servers) = about_servers(&files, &servers(&config, arguments.from));
+    let (mut server_lines, mut new_servers) = about_servers(&files, &servers(&config, arguments.from));
     for source in &found {
         out::folded(&source.title());
         let root = match read(source) {
@@ -377,7 +378,15 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
                 Exit::Usage,
             ));
         }
-        if !out::ask("Bring over what is marked with +? [y/N] ")? {
+        let settings = match writes.len() {
+            1 => "the setting".to_owned(),
+            many => format!("the {many} settings"),
+        };
+        if !writes.is_empty() && !out::ask(&format!("Bring over {settings} marked with +? [y/N] "))? {
+            writes.clear();
+        }
+        new_servers = choose(new_servers)?;
+        if writes.is_empty() && new_servers.is_empty() {
             out::folded("Nothing was changed.");
             return Ok(Exit::Done);
         }
@@ -392,6 +401,45 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
     }
     out::folded("Done. Your files there are as they were.");
     Ok(if has_broken { Exit::Failed } else { Exit::Done })
+}
+
+/// Which of the servers somebody wants. Each can bring a program, and few people want all of them everywhere.
+fn choose(servers: Vec<Found>) -> Result<Vec<Found>, Failure> {
+    match &servers[..] {
+        [] => return Ok(servers),
+        [one] => {
+            let question = format!("Bring over the MCP server {}? [y/N] ", clean(&one.name));
+            return Ok(if out::ask(&question)? { servers } else { Vec::new() });
+        }
+        _ => {}
+    }
+    let question =
+        format!("Which of the {} MCP servers? Type their names, or all. Enter for none: ", servers.len());
+    loop {
+        match chosen(&servers, &out::answer(&question)?) {
+            Ok(chosen) => return Ok(chosen),
+            Err(unknown) => out::note(&format!("There is no {} marked with +.", clean(&unknown))),
+        }
+    }
+}
+
+/// `tides, maps` or `tides maps`. Fails with the first name that nobody knows.
+fn chosen(servers: &[Found], answer: &str) -> Result<Vec<Found>, String> {
+    let words = || answer.split([' ', ',']).filter(|word| !word.is_empty());
+    let named = |name: &str| servers.iter().find(|server| server.name.eq_ignore_ascii_case(name));
+    match answer.to_lowercase().as_str() {
+        "all" if named("all").is_none() => return Ok(servers.to_vec()),
+        "n" | "no" | "none" if named(answer).is_none() => return Ok(Vec::new()),
+        _ => {}
+    }
+    let mut chosen: Vec<Found> = Vec::new();
+    for word in words() {
+        let server = named(word).ok_or(word)?;
+        if !chosen.iter().any(|there| there.name == server.name) {
+            chosen.push(server.clone());
+        }
+    }
+    Ok(chosen)
 }
 
 /// Its files need no import, and somebody who has them asks about them.
@@ -446,7 +494,10 @@ fn show(config: &Config, level: Level, step: &Step) {
         (_, State::There) => ('=', " (there already)".into()),
         (_, State::Other(own)) => ('=', format!(" (you have {own} here, and that stays)")),
     };
-    out::folded(&clean(&format!("  {mark} {}: {}{more}", step.from, step.says)));
+    // A setting with the same name in both has it once: `model: openai/gpt-6.3-astra`.
+    let says =
+        step.says.strip_prefix(&*step.from).and_then(|rest| rest.strip_prefix(' ')).unwrap_or(&step.says);
+    out::folded(&clean(&format!("  {mark} {}: {says}{more}", step.from)));
     if step.is_wider {
         out::folded("    CAREFUL: this allows more here than there.");
     }
