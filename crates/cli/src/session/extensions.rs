@@ -198,7 +198,6 @@ fn ready(
             config: Arc::clone(config),
             live: Arc::clone(live),
             hook: found.clone(),
-            shell: handler.shell.clone(),
             places,
             folder: folder.to_owned(),
         }))),
@@ -241,7 +240,6 @@ struct Checked {
     /// Hears of a script that changed since the yes.
     live: Arc<Live>,
     hook: blinkcode_config::Hook,
-    shell: Option<String>,
     /// Folders its arguments may name.
     places: Variables,
     folder: PathBuf,
@@ -291,7 +289,7 @@ impl HookCommand for Checked {
             };
             let args = program.args.as_ref();
             let args = args.map(|args| args.iter().map(|arg| fill(arg, &self.places)).collect());
-            start(CommandLine { command, args, shell: self.shell.clone() })
+            start(CommandLine { command, args, shell: program.shell })
         };
         cleared.start(run).await.map_err(|error| error.to_string())
     }

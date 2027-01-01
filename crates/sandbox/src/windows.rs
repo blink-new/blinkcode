@@ -5,12 +5,15 @@ use std::{
     ffi::c_void,
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    path::{Path, PathBuf},
+    path::Path,
     process::Stdio,
     time::Duration,
 };
 
-use blinkcode_api::{CommandError, CommandOutput, CommandRequest, Confinement, RunningCommand, Stream};
+use blinkcode_api::{
+    CommandError, CommandOutput, CommandRequest, Confinement, NO_BASH, RunningCommand, Stream, git_bash,
+    whole,
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, ChildStdin, Command},
@@ -46,36 +49,14 @@ pub fn run(request: &CommandRequest, why: Option<&str>) -> Result<Running, Comma
     if request.terminal.is_some() {
         return Err(CommandError::Start("a command can't have a terminal on Windows yet".into()));
     }
-    let bash = bash().ok_or_else(|| {
-        CommandError::Start(
-            "commands need the Bash of Git for Windows, which isn't installed. Get it from \
-             https://git-scm.com/download/win"
-                .into(),
-        )
-    })?;
+    let bash = git_bash().ok_or_else(|| CommandError::Start(format!("commands need Bash, and {NO_BASH}")))?;
     start(&bash, request).map_err(|error| CommandError::Start(error.to_string()))
-}
-
-/// The one beside `git.exe`. `bash.exe` in `System32` is another system, WSL, with other files.
-fn bash() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = std::env::split_paths(&path)
-        .filter(|folder| folder.is_absolute() && folder.join("git.exe").is_file())
-        // `Git\cmd` and `Git\bin`, or `Git\mingw64\bin` from inside its own shell.
-        .flat_map(|folder| folder.ancestors().skip(1).take(2).map(Path::to_owned).collect::<Vec<_>>());
-    let usual = ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"].iter().filter_map(|variable| {
-        let folder = PathBuf::from(std::env::var_os(variable)?);
-        Some(if *variable == "LOCALAPPDATA" { folder.join("Programs/Git") } else { folder.join("Git") })
-    });
-    let places = found.chain(usual).flat_map(|git| ["bin/bash.exe", "usr/bin/bash.exe"].map(|b| git.join(b)));
-    places.into_iter().find(|bash| bash.is_file())
 }
 
 fn start(bash: &Path, request: &CommandRequest) -> io::Result<Running> {
     let job = Job::new()?;
     let mut command = Command::new(bash);
-    // The space makes sure of quotes around it, or this Bash expands a `*` in it a second time.
-    command.arg("-c").arg(format!(" {}", request.command));
+    command.arg("-c").arg(whole(&request.command));
     command.current_dir(&request.cwd);
     command.env_clear().envs(crate::environment::environment(&request.env, &request.cwd, None));
     command.envs(blinkcode_api::only_from_path());

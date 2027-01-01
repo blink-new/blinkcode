@@ -1,0 +1,73 @@
+//! Hooks and the status line on Windows, as they are written for Claude Code: the real program and a scripted model.
+
+#![cfg(windows)]
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+mod support;
+
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+use support::*;
+
+/// What the model hears after it read `a.txt`, with one hook in the settings of the project, and what the person reads.
+/// `change` can take something away from the program's environment.
+async fn heard(event: &str, hook: Value, change: impl Fn(&mut tokio::process::Command)) -> (String, String) {
+    let stage = Stage::new([]).await;
+    let file = stage.write("a.txt", "the content");
+    stage.write(".claude/hooks/guard.sh", "#!/bin/bash\ncat > /dev/null\necho 'not this one' >&2\nexit 2\n");
+    let settings = json!({"hooks": {event: [{"matcher": "Read", "hooks": [hook]}]}});
+    stage.write(".claude/settings.json", &settings.to_string());
+    for id in ["c1", "c2"] {
+        stage.model.push(Reply::tool_calls(&[(id, "Read", json!({"file_path": file}))]));
+    }
+    stage.model.push(Reply::text("Done."));
+    let mut program = stage.command(&["-p", "read", "--trust"]);
+    change(&mut program);
+    let ended = stage.end(program, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    let log = std::fs::read_to_string(stage.home.path().join("log.txt")).unwrap_or_default();
+    (last_text(asked.last().unwrap()).to_owned() + &log, ended.stderr)
+}
+
+fn line(command: &str) -> Value {
+    json!({"type": "command", "command": command})
+}
+
+/// A `bash.exe` that stands before all others and isn't the one of Git, as the one of WSL does in `System32`.
+fn with_another_bash(folder: &std::path::Path) -> impl Fn(&mut tokio::process::Command) {
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    std::fs::copy(system.join("where.exe"), folder.join("bash.exe")).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let all = std::iter::once(folder.to_owned()).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(all).unwrap();
+    move |program| {
+        program.env("PATH", &path);
+    }
+}
+
+/// F-0286: an unchanged script for Claude Code stops a call, in the Bash of Git.
+#[tokio::test]
+async fn a_line_written_for_claude_code_runs_in_the_bash_of_git() {
+    let guard = line("\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard.sh");
+    let (heard_it, said) = heard("PreToolUse", guard, |_| {}).await;
+    assert!(heard_it.contains("not this one") && !heard_it.contains("the content"), "{heard_it}\n{said}");
+
+    // The way for a line that is for `cmd`. One `/` would be a path for this Bash.
+    let (heard_it, said) = heard("PreToolUse", line("cmd //c \"echo in %OS%>&2& exit 2\""), |_| {}).await;
+    assert!(heard_it.contains("in Windows_NT"), "{heard_it}\n{said}");
+
+    let log = line("jq -r '.tool_input.file_path' >> ~/log.txt");
+    let (heard_it, said) = heard("PostToolUse", log, |_| {}).await;
+    assert!(heard_it.contains("the content") && heard_it.contains("a.txt\n"), "{heard_it}\n{said}");
+}
+
+/// F-0286: `bash` is the Bash of Git, whatever else has that name.
+#[tokio::test]
+async fn bash_is_never_that_of_wsl() {
+    let folder = tempfile::tempdir().unwrap();
+    let hook =
+        json!({"type": "command", "shell": "bash", "command": "echo \"this is $(uname -o)\" >&2; exit 2"});
+    let (heard_it, said) = heard("PreToolUse", hook, with_another_bash(folder.path())).await;
+    assert!(heard_it.contains("this is Msys"), "{heard_it}\n{said}");
+}

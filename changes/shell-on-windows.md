@@ -1,0 +1,8 @@
+### Changed
+
+- On Windows, hooks and the status line run in the Bash of Git for Windows, as in Claude Code, and in PowerShell where Git isn't installed. Before, they ran in `cmd`, where a script such as `"$CLAUDE_PROJECT_DIR"/.claude/hooks/guard.sh` failed. A line for `cmd` needs a small change: write `$HOME` for `%USERPROFILE%`, and paths with `/` or in quotes, or hand it to `cmd` with `cmd //c "…"`.
+
+### Fixed
+
+- On Windows, `"shell": "bash"` at a hook takes the Bash of Git, never that of WSL, and `"shell": "powershell"` takes PowerShell 7 where it is installed.
+- On Windows, `CLAUDE_CODE_GIT_BASH_PATH` names the Bash for the agent's commands, for hooks and for the status line, if yours isn't where Git puts it.

@@ -367,6 +367,7 @@ dependencies = [
 name = "blinkcode-config"
 version = "0.1.6"
 dependencies = [
+ "blinkcode-api",
  "blinkcode-protocol",
  "globset",
  "indexmap 2.15.0",

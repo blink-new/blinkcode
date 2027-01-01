@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+blinkcode-api.workspace = true
 blinkcode-protocol.workspace = true
 globset = { version = "0.4", default-features = false }
 indexmap = { version = "2", default-features = false, features = ["std", "serde"] }

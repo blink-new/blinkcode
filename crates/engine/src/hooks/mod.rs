@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_api::Tool;
+use blinkcode_api::{ScriptShell, Tool};
 use blinkcode_net::Net;
 use blinkcode_protocol::{EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
@@ -121,8 +121,7 @@ pub struct CommandLine {
     /// A line for the shell, or the program when `args` is there.
     pub command: String,
     pub args: Option<Vec<String>>,
-    /// `bash` or `powershell`. Absent, the system's own shell.
-    pub shell: Option<String>,
+    pub shell: ScriptShell,
 }
 
 pub(crate) fn blocked_call(reason: &str) -> String {

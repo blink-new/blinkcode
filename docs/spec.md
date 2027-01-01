@@ -86,7 +86,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `models` | Chat Completions, Responses and Messages clients; decision models; model list; [a profile for each model](models.md) | `api`, `net` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `update` | New versions: telling about one, installing it when asked, going back | `net` |
-| `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
+| `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol`, `api` |
 | `permissions` | Rules, reading shell lines, the table of commands, the decision | `protocol`, `config` |
 | `judge` | In `auto`: the case, the questions to a decision model, the second look, and the cases it is measured with | `api`, `models`, `config` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |

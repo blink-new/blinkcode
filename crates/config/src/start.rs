@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use blinkcode_api::ScriptShell;
 use serde::Serialize;
 
 use crate::{
@@ -120,8 +121,8 @@ pub struct Program {
     /// `${TOKEN}` are not filled in.
     pub command: String,
     pub args: Option<Vec<String>>,
-    /// The line is written for PowerShell.
-    pub powershell: bool,
+    /// What runs the line of a hook or of the status line.
+    pub shell: ScriptShell,
     /// Variables its entry sets, as written.
     pub env: BTreeMap<String, String>,
     /// The folder it was cleared for.
@@ -181,7 +182,7 @@ impl Start<'_> {
         let line = |command: &str| Program {
             command: command.to_owned(),
             args: None,
-            powershell: false,
+            shell: ScriptShell::default(),
             env: BTreeMap::new(),
             folder: folder.to_owned(),
             cwd: None,
@@ -191,10 +192,10 @@ impl Start<'_> {
         match self {
             Self::Hook(hook) => {
                 let handler = &hook.handler;
-                let powershell = handler.shell.as_deref() == Some("powershell");
+                let shell = ScriptShell::of(handler.shell.as_deref());
                 handler.command.as_deref().map(|command| Program {
                     args: handler.args.clone(),
-                    powershell,
+                    shell,
                     ..line(command)
                 })
             }

@@ -13,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use blinkcode_api::ScriptShell;
+
 use crate::{
     HookHandler, McpEntry,
     by_name::{ByName, Looks, MANAGERS, is_of_python},
@@ -196,7 +198,7 @@ pub(crate) struct Line {
 
 pub(crate) fn lines_of_hook(handler: &HookHandler) -> Vec<Line> {
     let text = handler.command.clone();
-    let powershell = handler.shell.as_deref() == Some("powershell");
+    let powershell = ScriptShell::of(handler.shell.as_deref()).is_powershell();
     text.map(|text| Line { text, args: handler.args.clone(), powershell, folder: None }).into_iter().collect()
 }
 
