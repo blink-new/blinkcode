@@ -37,7 +37,12 @@ struct Place {
 
 /// Where somebody is. Esc leads to the page before.
 enum Step {
-    Address { typed: String, trouble: Option<String> },
+    Address {
+        typed: String,
+        trouble: Option<String>,
+    },
+    /// What was in an example, before anything of it is used.
+    Shown(Box<Place>),
     Look(Place),
     Key(Place, Option<String>),
     Models(Box<Found>),
@@ -109,7 +114,7 @@ impl Asking<'_> {
         };
         match key.as_ref().map(|key| checked(&host_of(&example.address), key)) {
             Some(Err(words)) => refused(words),
-            _ => Step::Look(Place { typed, example, key, variable }),
+            _ => Step::Shown(Box::new(Place { typed: String::new(), example, key, variable })),
         }
     }
 
@@ -121,6 +126,15 @@ impl Asking<'_> {
                         Did::Typed(typed) => self.at(&typed),
                         Did::Curl(text) => self.of(Example::read(text.expose(), &self.here.environment)),
                         _ => return Ok(Went::Nowhere),
+                    }
+                }
+                Step::Shown(place) => {
+                    let shown = place.example.shown(&self.here.environment);
+                    match self.ask(&page::example(shown)).await? {
+                        Did::TookExample => Step::Look(*place),
+                        Did::Typed(typed) => self.at(&typed),
+                        Did::Curl(text) => self.of(Example::read(text.expose(), &self.here.environment)),
+                        _ => Step::Address { typed: String::new(), trouble: None },
                     }
                 }
                 Step::Look(place) => self.look(place).await?,
@@ -184,7 +198,9 @@ impl Asking<'_> {
     }
 
     async fn look(&mut self, place: Place) -> Result<Step, Failure> {
-        let Some(seen) = self.seen_at(&place.example.asked(place.key.clone())).await? else {
+        let Some(seen) =
+            self.seen_at(&place.example.asked(place.key.clone(), &self.here.environment)).await?
+        else {
             return Ok(Step::Address { typed: place.typed, trouble: None });
         };
         Ok(match seen {

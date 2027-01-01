@@ -68,13 +68,15 @@ fn taken_apart(text: &str) -> Result<(Url, Option<(String, String)>), Wrong> {
         let _ = url.set_host(Some("127.0.0.1"));
     }
     let mut rest = url.clone();
-    if url.path_segments().is_some_and(|mut parts| parts.any(is_a_key)) {
+    if url.path_segments().is_some_and(|mut parts| parts.any(is_a_key_in_a_path)) {
         rest.set_path("");
         rest.set_query(None);
         return Err(Wrong::HasKey { rest: as_typed(&rest), place: "its path".into() });
     }
-    let (keys, others): (Vec<_>, Vec<_>) =
-        url.query_pairs().into_owned().partition(|(name, value)| is_name_of_a_key(name) || is_a_key(value));
+    let (keys, others): (Vec<_>, Vec<_>) = url
+        .query_pairs()
+        .into_owned()
+        .partition(|(name, value)| is_name_of_a_key(name) || is_a_key(value) || names_a_key(value));
     let Some((name, value)) = keys.into_iter().next() else { return Ok((url, None)) };
     rest.set_query(None);
     if !others.is_empty() {
@@ -100,15 +102,27 @@ pub fn is_name_of_a_key(name: &str) -> bool {
     NAMES.contains(&small.as_str()) || IN_NAMES.iter().any(|part| small.contains(part)) || is_a_key(name)
 }
 
+/// `${MY_SECRET}`
+fn names_a_key(value: &str) -> bool {
+    value.contains("${") && is_name_of_a_key(value)
+}
+
 pub fn is_a_key(text: &str) -> bool {
-    let is_mixed = |run: &str| {
+    first::is_a_key(text) || has_secret(text) || long_runs(text).next().is_some()
+}
+
+/// There an account or a project often has its id, which is no secret: 32 hex digits at Cloudflare.
+fn is_a_key_in_a_path(part: &str) -> bool {
+    let is_hex = |run: &str| run.bytes().all(|byte| byte.is_ascii_hexdigit());
+    first::is_a_key(part) || has_secret(part) || long_runs(part).any(|run| !is_hex(run))
+}
+
+fn long_runs(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|letter: char| !letter.is_ascii_alphanumeric()).filter(|run| {
         run.len() >= LONGEST_WORD
             && run.bytes().any(|byte| byte.is_ascii_digit())
             && run.bytes().any(|byte| byte.is_ascii_alphabetic())
-    };
-    first::is_a_key(text)
-        || has_secret(text)
-        || text.split(|letter: char| !letter.is_ascii_alphanumeric()).any(is_mixed)
+    })
 }
 
 #[cfg(test)]
@@ -131,6 +145,7 @@ mod tests {
                 "what stands behind the `?`",
             ),
             (&format!("https://llm.example.com/{known}/v1"), "https://llm.example.com", "its path"),
+            ("https://llm.example.com/q7Zk2mWx9LbT4vRn8sYp1/v1", "https://llm.example.com", "its path"),
         ] {
             let wrong = read(address).unwrap_err();
             assert_eq!(wrong, Wrong::HasKey { rest: rest.into(), place: place.into() }, "{address}");
@@ -145,6 +160,9 @@ mod tests {
             "https://llm.example.com/v1?project=123456789012345678901234",
             "https://llm.example.com/v1?tenant=0f8fad5b-d9cb-469f-a165-70867728950e",
             "http://localhost:8000/v1",
+            "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1",
+            "https://gateway.ai.cloudflare.com/v1/0123456789ABCDEF0123456789abcdef/our-gateway/compat",
+            "https://llm.example.com/projects/0f8fad5b-d9cb-469f-a165-70867728950e/v1",
         ] {
             assert_eq!(read(address).unwrap().as_str(), address);
         }

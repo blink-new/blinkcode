@@ -330,3 +330,28 @@ curl -X POST https://acme.openai.azure.com/openai/v1/responses \
      "model": "our-model",
      "input": "This is a test."
     }'
+
+### Cloudflare Workers AI, with an id in the address | https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/ | https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1 | chat | needed | @cf/google/gemma-4-26b-a4b-it | 
+curl --request POST \
+  --url https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions \
+  --header "Authorization: Bearer {api_token}" \
+  --header "Content-Type: application/json" \
+  --data '
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "messages": [
+        {
+          "role": "user",
+          "content": "how to build a wooden spoon in 3 short steps? give as short as answer as possible"
+        }
+      ]
+    }
+'
+
+### Cloudflare AI Gateway, with an id in the address | https://developers.cloudflare.com/ai-gateway/usage/chat-completion/ | https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/default/compat | chat | CF_AIG_TOKEN | openai/gpt-6-luna | cf-aig-authorization: Bearer
+ACCOUNT_ID=0123456789abcdef0123456789abcdef
+URL="https://gateway.ai.cloudflare.com/v1/$ACCOUNT_ID/default/compat/chat/completions"
+curl "$URL" \
+  -H "cf-aig-authorization: Bearer $CF_AIG_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"openai/gpt-6-luna","messages":[{"role":"user","content":"Hi there"}]}'

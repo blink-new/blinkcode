@@ -163,6 +163,7 @@ async fn a_key_behind_the_command_is_not_remembered() {
     );
     terminal.type_text(&line).unwrap();
     terminal.wait_for("large\"}'").unwrap();
+    enter_until(&terminal, "key pasted, not shown, model large");
     enter_until(&terminal, "✓ large");
     enter_until(&terminal, "What should it be called?");
     enter_until(&terminal, "Try \"");
@@ -485,7 +486,9 @@ async fn a_pasted_curl_example_answers_most_questions() {
     let terminal = open(&stage, &["connect"], &ALONE);
     terminal.wait_for("Or paste a curl example from its documentation.").unwrap();
     terminal.paste(&curl(&server, KEY_OF_SERVER)).unwrap();
-    terminal.wait_for("A curl example, 4 lines, not shown").unwrap();
+    terminal.wait_for("key pasted, not shown, model large").unwrap();
+    assert!(terminal.screen().contains(&format!("{}/v1/chat/completions", server.url())));
+    assert_eq!(server.requests().len(), 0, "nothing was sent yet");
     is_looked_at(&server);
     enter_until(&terminal, "Which models do you want to use?");
     terminal.wait_for("✓ large").unwrap();
@@ -504,7 +507,8 @@ async fn a_pasted_curl_example_answers_most_questions() {
     let terminal = open(&stage, &["connect", "http://127.0.0.1:9"], &ALONE);
     terminal.wait_for("Or paste a curl example").unwrap();
     terminal.paste("curl https://llm.example.com/v1/embeddings -d '{}'").unwrap();
-    enter_until(&terminal, "/v1/embeddings. Copy the one");
+    // At once, without another key.
+    terminal.wait_for("/v1/embeddings. Copy the one").unwrap();
     assert!(terminal.screen().contains("Where is your server?"));
 }
 
@@ -546,6 +550,8 @@ async fn a_curl_example_connects_a_server_without_a_question() {
     is_looked_at(&server);
     let done = stage.end(piped, Some(&curl(&server, "$MINE"))).await;
     assert_eq!(done.code, Some(0), "{}", done.stderr);
+    let asks = format!("Asking {}/v1/chat/completions, key from $MINE, model large", server.url());
+    assert!(done.stderr.contains(&asks), "{}", done.stderr);
     let other = &saved(&stage)["providers"]["other"];
     assert_eq!((&other["apiKeyEnv"], &other["models"]), (&json!("MINE"), &json!({"large": {}})));
     assert!(!keys(&stage).contains("other"), "{}", keys(&stage));
@@ -588,4 +594,21 @@ async fn at_a_proxy_each_model_is_asked_in_the_form_of_its_maker() {
         assert_eq!(sent[0].header("authorization"), Some(&*format!("Bearer {KEY_OF_SERVER}")), "{model}");
         assert_eq!(sent[0].body["model"], model);
     }
+}
+
+/// An example from a strange page can name any variable. One sees it before the key goes anywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_of_another_provider_is_named_before_it_goes() {
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
+    let theirs = ("OPENAI_API_KEY", KEY_OF_SERVER);
+    let terminal = open(&stage, &["connect"], &[&ALONE[..], &[theirs]].concat());
+    terminal.wait_for("Or paste a curl example").unwrap();
+    terminal.paste(&curl(&server, "$OPENAI_API_KEY")).unwrap();
+    terminal.wait_for("key from $OPENAI_API_KEY").unwrap();
+    terminal.wait_for("$OPENAI_API_KEY is your key for OpenAI. It would go to 127.0.0.1.").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the line again", |screen| !screen.contains("is your key for")).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Nothing was changed.").unwrap();
+    assert_eq!((server.requests().len(), saved(&stage)), (0, Value::Null));
 }

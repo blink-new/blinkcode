@@ -1,9 +1,10 @@
 //! What the first screen says and which answers it takes. How that looks is not decided here.
 
 use blinkcode_models::ModelInfo;
-use blinkcode_tui::{Entry, KeyHere, LineHere, ListHere, Way, count};
+use blinkcode_tui::{Entry, ExampleHere, KeyHere, LineHere, ListHere, Way, count};
 
 use super::whose;
+use crate::connect::curl::Shown;
 
 /// One question with its answers.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -49,7 +50,7 @@ impl Page {
     fn that_takes_a_line(question: impl Into<String>, hint: &str, starts_with: &str, missing: &str) -> Self {
         let mut page = Self::new(question, []).after_another([]);
         page.shown.line =
-            Some(LineHere { hint: hint.into(), starts_with: starts_with.into(), takes_curl: false });
+            Some(LineHere { hint: hint.into(), starts_with: starts_with.into(), ..LineHere::default() });
         page.shown.in_short = missing.into();
         page
     }
@@ -277,6 +278,17 @@ pub fn new_server(typed: &str) -> Page {
     ];
     if let Some(line) = &mut page.shown.line {
         line.takes_curl = true;
+    }
+    page
+}
+
+/// Before anything is sent one sees where it goes, and with which key.
+pub fn example(shown: Shown) -> Page {
+    let mut page = new_server("");
+    page.shown.hints = vec!["Nothing was sent yet. Enter asks this server which models it has.".into()];
+    let Shown { address, about, warnings } = shown;
+    if let Some(line) = &mut page.shown.line {
+        line.example = Some(ExampleHere { address, about, warnings });
     }
     page
 }

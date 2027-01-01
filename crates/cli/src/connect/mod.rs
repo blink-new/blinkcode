@@ -25,7 +25,7 @@ use crate::{
     interactive, out, provider_key,
 };
 use address::Wrong;
-use curl::{Example, Key};
+use curl::{Example, Key, Shown};
 use own::{Chosen, Own, name_for, read_tokens};
 
 /// More than any example, and less than a file that was given by mistake.
@@ -209,7 +209,12 @@ async fn without_questions(here: &Here, example: Example, arguments: &Arguments)
     if key.as_ref().is_some_and(|key| key.expose().starts_with("blnk_")) {
         return Err(ProviderKeyError::BlinkKey(name).into());
     }
-    let asked = example.asked(key.clone());
+    let asked = example.asked(key.clone(), &here.environment);
+    if example.key != Key::Unknown || !example.headers.is_empty() {
+        let Shown { address, about, warnings } = example.shown(&here.environment);
+        out::note(&format!("Asking {}, {}", shown(&address), shown(&about)));
+        warnings.iter().for_each(|warning| out::note(&shown(warning)));
+    }
     let seen = look_at(&asked, &Net::new(blinkcode_net::Settings::from_env())).await;
     let seen = seen.map_err(|trouble| {
         let more = match trouble.kind {

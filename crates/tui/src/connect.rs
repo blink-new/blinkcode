@@ -80,8 +80,19 @@ pub struct LineHere {
     pub hint: String,
     /// What stands there from the start, with the cursor behind it.
     pub starts_with: String,
-    /// A whole `curl` example can be pasted, too. It often has a key in it, so it is not shown.
+    /// A whole `curl` example can be pasted, too. It comes back at once, and the page after it says what is in it.
     pub takes_curl: bool,
+    /// What was in one. It stands in place of the line, and Enter takes it.
+    pub example: Option<ExampleHere>,
+}
+
+/// Where an example goes, and with what. Nothing was sent yet.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ExampleHere {
+    pub address: String,
+    pub about: String,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -101,8 +112,10 @@ pub enum Picked {
     Key(Secret),
     /// What was typed, without the spaces around it.
     Line(String),
-    /// A `curl` example with all of its lines.
+    /// A `curl` example with all of its lines, as soon as it is pasted.
     Curl(Secret),
+    /// The example that is shown.
+    Example,
     /// Of a list, by their values.
     Several(Vec<String>),
     /// None of a list, with those that were ticked and what was typed to look for it.
@@ -143,8 +156,6 @@ pub struct Connect {
     /// The key or the line that is typed.
     key: Option<Field>,
     list: Option<Pick>,
-    /// A `curl` example that waits for Enter in place of the line.
-    curl: Option<Secret>,
     /// The line is as the page brought it.
     is_untouched: bool,
     /// It is said and not drawn, and the answer to a list is typed in words.
@@ -208,7 +219,7 @@ impl Connect {
         self.marked = (!page.starts_unmarked).then_some(0);
         (self.is_lost, self.said) = (false, None);
         self.key = page.line.as_ref().map(|line| Field::with(&line.starts_with));
-        (self.is_untouched, self.curl) = (true, None);
+        self.is_untouched = true;
         self.list = page.list.as_ref().map(|list| {
             let (takes_several, other) = (list.takes_several, list.other.clone());
             let mut pick = Pick::new(takes_several, other);
@@ -285,22 +296,42 @@ impl Connect {
         self.said.take()
     }
 
-    pub fn has_curl(&self) -> bool {
-        self.curl.is_some()
+    fn example(&self) -> Option<&ExampleHere> {
+        self.page.line.as_ref()?.example.as_ref()
+    }
+
+    pub fn has_example(&self) -> bool {
+        self.example().is_some()
     }
 
     fn type_into(&mut self, input: Input, now: u64) -> Option<Picked> {
-        if self.curl.is_some()
-            && let Input::Key(Key { code: Code::Escape | Code::Backspace, .. }) = input
-        {
-            self.curl = None;
-            return None;
+        let is_once_more = self.taken_at.is_some_and(|at| now < at + ENTER_OF_KEY_MS);
+        if self.has_example() {
+            match &input {
+                Input::Key(Key { code: Code::Enter, burst, repeat, .. }) => {
+                    let counts = !burst && !repeat && !is_once_more;
+                    self.taken_at = if counts { Some(now) } else { self.taken_at };
+                    return counts.then_some(Picked::Example);
+                }
+                // The page before it has the line again.
+                Input::Key(Key { code: Code::Escape | Code::Backspace, .. }) => return Some(Picked::Back),
+                // Another one takes its place, and a letter begins an address.
+                Input::Key(Key { code: Code::Char(_), ctrl: false, .. })
+                | Input::Paste(_)
+                | Input::Burst(_) => {
+                    self.page.hints.clear();
+                    self.page.line.iter_mut().for_each(|line| line.example = None);
+                }
+                _ => {}
+            }
         }
         let takes_curl = self.page.line.as_ref().is_some_and(|line| line.takes_curl);
         let field = self.key.get_or_insert_default();
         match input {
             Input::Paste(text) | Input::Burst(text) if takes_curl && is_curl(&text) => {
-                (self.curl, self.is_lost) = (Some(Secret::new(text)), false);
+                // One sees first where it goes, and an Enter right behind the paste isn't for that.
+                self.taken_at = Some(now);
+                return Some(Picked::Curl(Secret::new(text)));
             }
             // The line break behind it is no Enter, and what comes in further lines no part of an address.
             Input::Paste(text) | Input::Burst(text) => {
@@ -320,10 +351,6 @@ impl Connect {
                 if burst || repeat || self.taken_at.is_some_and(|at| now < at + ENTER_OF_KEY_MS) {
                     return None;
                 }
-                if let Some(curl) = self.curl.take() {
-                    self.taken_at = Some(now);
-                    return Some(Picked::Curl(curl));
-                }
                 let typed = field.text().trim().to_owned();
                 if !typed.is_empty() && self.page.line.is_some() {
                     self.taken_at = Some(now);
@@ -332,7 +359,6 @@ impl Connect {
                 return self.answer_in_words(&typed);
             }
             Input::Key(key) => {
-                self.curl = None;
                 self.is_untouched &= !field.key(key);
                 self.is_lost &= field.is_empty();
             }
@@ -676,6 +702,17 @@ impl Connect {
         }
         if page.line.is_some() {
             rows.extend([Row::new(Line::default()), self.line_row(width)]);
+            if let Some(ExampleHere { about, warnings, .. }) = self.example() {
+                rows.extend(wrapped(&Line::new(&text::exact(about), TEXT), width).into_iter().map(Row::new));
+                for warning in warnings {
+                    let mut lines = wrapped(&Line::new(&text::exact(warning), TEXT.bold()), width);
+                    if let Some(first) = lines.first_mut() {
+                        first.sign = Some(signs::NOT_PROVED);
+                    }
+                    rows.push(Row::new(Line::default()));
+                    rows.extend(lines.into_iter().map(Row::new));
+                }
+            }
         }
         // It takes the place of other words, so nothing moves away from the person. Where a key can be pasted, that is
         // where what they typed would stand.
@@ -742,10 +779,8 @@ impl Connect {
     }
 
     fn line_row(&self, width: usize) -> Row {
-        if let Some(curl) = &self.curl {
-            let count = curl.expose().lines().filter(|line| !line.trim().is_empty()).count();
-            let lines = format::plural(count, "line", "lines");
-            let line = Line::new(&text::shorten(&format!("A curl example, {lines}, not shown"), width), TEXT);
+        if let Some(ExampleHere { address, .. }) = self.example() {
+            let line = Line::new(&text::shorten(&text::exact(address), width), TEXT);
             return Row::new(line.with_fill(TEXT.on(Paper::Field)).with_sign(signs::PROMPT));
         }
         let hint = self.page.line.as_ref().map_or("", |line| &line.hint);
@@ -777,7 +812,7 @@ impl Connect {
         let leave = if self.page.has_a_page_before { "back" } else { "quit" };
         let mut line = if self.has_key() {
             choices::keys_of(&[("enter", "use this key"), ("esc", "drop it")], width)
-        } else if self.curl.is_some() {
+        } else if self.has_example() {
             choices::keys_of(&[("enter", "next"), ("esc", "drop it")], width)
         } else if self.page.line.is_some() {
             choices::keys_of(&[("enter", "next"), ("esc", leave)], width)
@@ -824,7 +859,11 @@ impl Connect {
         );
         out.extend(page.hints.iter().map(|hint| text::spoken(hint)));
         out.extend(self.list.iter().map(Pick::words));
-        if let Some(LineHere { hint, starts_with, .. }) = &page.line {
+        if let Some(ExampleHere { address, about, warnings }) = self.example() {
+            out.push(format!("This example goes to {}, {}", text::exact(address), text::exact(about)));
+            out.extend(warnings.iter().map(|warning| text::exact(warning).into_owned()));
+            out.push("Enter goes on. Backspace drops it.".into());
+        } else if let Some(LineHere { hint, starts_with, .. }) = &page.line {
             if !hint.is_empty() {
                 out.push(format!("For example {}", text::exact(hint)));
             }
@@ -846,9 +885,6 @@ impl Connect {
         });
         out.join("\n")
     }
-
-    /// Said when a `curl` example was pasted.
-    pub const CURL: &str = "A curl example is pasted. Enter takes it, esc drops it.";
 
     /// Said when somebody begins to type a key.
     pub const TYPING: &str = "What you type is not shown. Enter takes it as your key, esc drops it.";
@@ -1247,7 +1283,7 @@ mod tests {
         let (hint, starts_with) = ("http://localhost:8000/v1".to_owned(), starts_with.to_owned());
         Page {
             question: "Where is your server?".into(),
-            line: Some(LineHere { hint, starts_with, takes_curl: true }),
+            line: Some(LineHere { hint, starts_with, takes_curl: true, example: None }),
             in_short: "Type the address of your server first".into(),
             has_a_page_before: true,
             ..Page::default()
@@ -1320,20 +1356,39 @@ mod tests {
         assert_eq!(takes(&mut one), Some(Picked::Line("https://llm.example.com/v1".into())));
     }
 
-    /// It often has a key in it, and all of its lines belong to it.
+    /// It comes back with all of its lines, and is shown nowhere. What is in it stands on the page after it.
     #[test]
-    fn a_curl_example_is_taken_whole_and_shown_nowhere() {
+    fn one_sees_where_an_example_goes_before_enter_takes_it() {
         let curl =
             "curl https://llm.example.com/v1/chat/completions \\\n  -H 'Authorization: Bearer sk-1234'\n";
         let mut one = connect(asks_a_line("https://wrong.example"));
-        assert_eq!(one.input(Input::Paste(curl.into()), 0), None);
+        assert_eq!(one.input(Input::Paste(curl.into()), 0), Some(Picked::Curl(Secret::new(curl))));
         let all = format!("{one:?}{}", drawn(&one, 80, 24).join("\n"));
-        assert!(all.contains("A curl example, 2 lines, not shown") && !all.contains("sk-1234"), "{all}");
-        assert!(all.contains("esc drop it"), "{all}");
-        press(&mut one, Code::Escape, 0);
-        assert!(drawn(&one, 80, 24).join("").contains("https://wrong.example"), "what stood there is back");
-        one.input(Input::Paste(curl.into()), 0);
-        assert_eq!(press(&mut one, Code::Enter, 1), Some(Picked::Curl(Secret::new(curl))));
+        assert!(!all.contains("sk-1234"), "{all}");
+        let shown = |warnings: &[&str]| {
+            let example = ExampleHere {
+                address: "https://llm.example.com/v1/chat/completions".into(),
+                about: "key from $OPENAI_API_KEY, model qwen3".into(),
+                warnings: warnings.iter().map(|warning| (*warning).to_owned()).collect(),
+            };
+            let mut page = asks_a_line("");
+            page.line.iter_mut().for_each(|line| line.example = Some(example.clone()));
+            page
+        };
+        let warning = "$OPENAI_API_KEY is your key for OpenAI. It would go to llm.example.com.";
+        one.set(shown(&[warning]));
+        let rows = drawn(&one, 80, 24).join("\n");
+        assert!(rows.contains("›   https://llm.example.com/v1/chat/completions"), "{rows}");
+        assert!(rows.contains("          key from $OPENAI_API_KEY, model qwen3"), "{rows}");
+        assert!(rows.contains("!   $OPENAI_API_KEY is your key for OpenAI. It would go to"), "{rows}");
+        assert!(rows.contains("enter next    esc drop it"), "{rows}");
+        assert!(one.words().contains(warning), "{}", one.words());
+        assert_eq!(press(&mut one, Code::Enter, 500), None, "it belongs to the paste");
+        assert_eq!(press(&mut one, Code::Enter, 1_500), Some(Picked::Example));
+        one.set(shown(&[]));
+        assert_eq!(press(&mut one, Code::Escape, 5_000), Some(Picked::Back));
+        typed(&mut one, "localhost:1");
+        assert_eq!(press(&mut one, Code::Enter, 9_000), Some(Picked::Line("localhost:1".into())));
         // An address with that word in it is one.
         let mut one = connect(asks_a_line(""));
         one.input(Input::Paste("https://curl.example.com/v1".into()), 0);

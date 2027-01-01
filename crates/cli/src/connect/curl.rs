@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use blinkcode_account::Environment;
-use blinkcode_models::{Format, look::Asked};
+use blinkcode_models::{Endpoint, Format, Key as KeyOf, look::Asked};
 use blinkcode_protocol::Secret;
 use serde_json::Value;
 use url::Url;
@@ -39,6 +39,19 @@ pub enum Key {
     Variable(String),
     Given(Secret),
 }
+
+/// An example in words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub address: String,
+    /// `key from $LLM_KEY, model qwen3`
+    pub about: String,
+    pub warnings: Vec<String>,
+}
+
+/// Starts of variables with keys that no server of models should get.
+const ELSEWHERE: [(&str, &str); 4] =
+    [("AWS_", "AWS"), ("GITHUB_", "GitHub"), ("GH_", "GitHub"), ("BLINK_", "Blink")];
 
 const ROUTES: [(&str, Option<Format>); 4] = [
     ("/chat/completions", Some(Format::Chat)),
@@ -90,16 +103,55 @@ impl Example {
         }
     }
 
-    /// For a look at what is there.
-    pub fn asked(&self, key: Option<Secret>) -> Asked {
+    /// For a look at what is there. A header whose variable isn't set is left out.
+    pub fn asked(&self, key: Option<Secret>, environment: &Environment) -> Asked {
+        let filled = |(name, value): (&String, &String)| {
+            let names = variables_in(value);
+            let value = names.iter().try_fold(value.clone(), |text, name| {
+                Some(text.replace(&format!("${{{name}}}"), environment.get(name)?))
+            })?;
+            Some((name.clone(), value))
+        };
         Asked {
             base_url: self.address.clone(),
             key,
             key_header: self.key_header.clone(),
-            headers: self.headers.clone(),
+            headers: self.headers.iter().filter_map(filled).collect(),
             query: self.address.query_pairs().into_owned().collect(),
             format: self.format,
         }
+    }
+
+    /// Where it goes and what goes along, before anything is sent. Nothing of a key is in it.
+    pub fn shown(&self, environment: &Environment) -> Shown {
+        let of = |name: &String| match environment.get(name) {
+            Some(_) => format!("${name}"),
+            None => format!("${name}, which isn't set"),
+        };
+        let mut about = vec![match &self.key {
+            Key::Unknown => "no key in it".to_owned(),
+            Key::Given(_) => "key pasted, not shown".to_owned(),
+            Key::Variable(name) => format!("key from {}", of(name)),
+        }];
+        let address = self.address.as_str().replace("%7B", "{").replace("%7D", "}");
+        let others = self.headers.iter().flat_map(|(header, value)| {
+            variables_in(value).into_iter().map(move |name| (header.clone(), name))
+        });
+        let others: Vec<(String, String)> = others.collect();
+        about.extend(others.iter().map(|(header, name)| format!("{header} from {}", of(name))));
+        about.extend(self.model.iter().map(|model| format!("model {model}")));
+        let key = match &self.key {
+            Key::Variable(name) => Some(name.clone()),
+            _ => None,
+        };
+        let host = self.address.host_str().unwrap_or_default();
+        let names = key.into_iter().chain(others.into_iter().map(|(_, name)| name));
+        let names = names.chain(variables_in(&address));
+        let warnings = names.filter(|name| environment.get(name).is_some()).filter_map(|name| {
+            let whose = belongs_to_another(&name, host)?;
+            Some(format!("${name} is your key for {whose}. It would go to {host}."))
+        });
+        Shown { address, about: about.join(", "), warnings: warnings.collect() }
     }
 
     /// A text with a whole command in it, and perhaps lines around it.
@@ -144,10 +196,17 @@ impl Example {
         } else if small == "x-api-key" {
             self.key = key_from(&value);
         } else if is_name_of_a_key(&small) {
+            let name = name.trim();
+            let bearer = value.split_once(' ').filter(|(kind, _)| kind.eq_ignore_ascii_case("bearer"));
+            let (header, key) = bearer
+                .map_or_else(|| (name.to_owned(), &*value), |(kind, key)| (format!("{name}: {kind}"), key));
             if self.key == Key::Unknown {
-                (self.key, self.key_header) = (key_from(&value), Some(name.trim().into()));
-            } else if !value.contains("${") {
-                self.notes.push(format!("The header {} can hold a secret and was left out.", name.trim()));
+                (self.key, self.key_header) = (key_from(key), Some(header));
+            } else if value.contains("${") {
+                // A second one. Only the name of its variable gets into the settings.
+                self.headers.insert(name.into(), value);
+            } else {
+                self.notes.push(format!("The header {name} can hold a secret and was left out."));
             }
         } else if address::is_a_key(&value) {
             self.notes.push(format!("The header {} holds a key and was left out.", name.trim()));
@@ -184,7 +243,10 @@ fn of_command(
         example.key = key_from(&with_our_variables(&value));
         example.notes.push(format!("Its key stood in {place} of the address, and goes in a header now."));
     }
-    for (name, value) in &request.headers {
+    // The key is in one of the two usual ones, whatever stands before them.
+    let is_usual = |name: &str| ["authorization", "x-api-key"].contains(&name.trim().to_lowercase().as_str());
+    let (usual, others): (Vec<_>, Vec<_>) = request.headers.iter().partition(|(name, _)| is_usual(name));
+    for (name, value) in usual.into_iter().chain(others) {
         example.take_header(name, value);
     }
     let body: Option<Value> = serde_json::from_str(request.body.trim()).ok();
@@ -221,8 +283,14 @@ fn assignments(words: &[String], set: &mut BTreeMap<String, String>) {
     }
 }
 
+/// One can be set with another one in it: `URL="https://llm.example.com/$ACCOUNT/v1"`.
 fn with_set(text: &str, set: &BTreeMap<String, String>) -> String {
-    set.iter().fold(text.to_owned(), |text, (name, value)| text.replace(&format!("${{{name}}}"), value))
+    const MOST_IN_EACH_OTHER: usize = 3;
+    (0..MOST_IN_EACH_OTHER).fold(text.to_owned(), |text, _| {
+        set.iter().fold(text, |text, (name, value)| {
+            text.replace(&format!("${{{name}}}"), &with_our_variables(value))
+        })
+    })
 }
 
 /// An address whose variables were set just before, or in this shell.
@@ -231,17 +299,39 @@ fn filled(text: &str, set: &BTreeMap<String, String>, environment: &Environment)
     while let Some(start) = text[from..].find("${").map(|at| from + at) {
         let Some(length) = text[start..].find('}') else { break };
         let name = text[start + 2..start + length].to_owned();
-        // One that holds a key stays what it is.
-        let value = environment.get(&name).filter(|value| !address::is_a_key(value));
+        // One that holds a key must not get into an address.
+        let is_open = |value: &&str| !is_name_of_a_key(&name) && !address::is_a_key(value);
+        let value = environment.get(&name).filter(is_open);
         match value {
             Some(value) => text.replace_range(start..=start + length, value),
             None if text[..start].contains('?') => from = start + length,
             None => {
-                return Err(format!("The address in this curl example has {name} in it, which isn't set."));
+                let words = "which isn't set or holds a key";
+                return Err(format!("The address in this curl example has ${name} in it, {words}."));
             }
         }
     }
     Ok(text)
+}
+
+/// Whose key a variable holds by its name, when that isn't who is at this host.
+fn belongs_to_another(name: &str, host: &str) -> Option<String> {
+    let has_it =
+        |one: &&Endpoint| matches!(&one.key, KeyOf::Env(names) if names.iter().any(|own| own == name));
+    let mut whose = Endpoint::presets().iter().filter(has_it).peekable();
+    if let Some(first) = whose.peek().map(|one| one.title().to_owned()) {
+        let is_here = |one: &Endpoint| {
+            Url::parse(&one.base_url).is_ok_and(|url| url.host_str().is_some_and(|own| own == host))
+        };
+        return (!whose.any(is_here)).then_some(first);
+    }
+    ELSEWHERE.iter().find(|(start, _)| name.starts_with(start)).map(|(_, whose)| (*whose).to_owned())
+}
+
+/// The names in `${NAME}`.
+fn variables_in(text: &str) -> Vec<String> {
+    let names = text.split("${").skip(1).filter_map(|rest| rest.split_once('}'));
+    names.map(|(name, _)| name.to_owned()).collect()
 }
 
 /// From a body that isn't quite JSON, as in an example with `...` in it.
@@ -467,12 +557,51 @@ mod tests {
         assert!(read.notes[0].contains("X-Session-Token") && !read.notes[0].contains("other"));
     }
 
+    /// An example of a strange page can name any variable and any host.
+    #[test]
+    fn one_sees_which_key_would_go_where() {
+        let set = |names: &[&str]| names.iter().map(|name| (*name, "value-1")).collect::<Environment>();
+        let at = "https://llm.example.com/v1/chat/completions";
+        let shown = |text: &str, environment: &Environment| {
+            Example::read(text, environment).unwrap().shown(environment)
+        };
+        let example = |name: &str| {
+            format!("curl {at} -H \"Authorization: Bearer ${name}\" -d '{{\"model\": \"qwen3\"}}'")
+        };
+        let own = shown(&example("LLM_KEY"), &set(&["LLM_KEY"]));
+        assert_eq!((&*own.address, &*own.about), (at, "key from $LLM_KEY, model qwen3"));
+        assert!(own.warnings.is_empty());
+        let unset = shown(&example("LLM_KEY"), &set(&[]));
+        assert_eq!(unset.about, "key from $LLM_KEY, which isn't set, model qwen3");
+        for (name, whose) in
+            [("OPENAI_API_KEY", "OpenAI"), ("AWS_SECRET_ACCESS_KEY", "AWS"), ("BLINK_API_KEY", "Blink")]
+        {
+            let words = format!("${name} is your key for {whose}. It would go to llm.example.com.");
+            assert_eq!(shown(&example(name), &set(&[name])).warnings, [words]);
+            let header = format!("curl {at} -H 'Authorization: Bearer abc-1' -H \"X-Team: ${name}\"");
+            let hidden = shown(&header, &set(&[name]));
+            assert!(hidden.about.contains(&format!("X-Team from ${name}")), "{hidden:?}");
+            assert_eq!(hidden.warnings.len(), 1);
+        }
+        let home = "curl https://api.openai.com/v1/responses -H \"Authorization: Bearer $OPENAI_API_KEY\"";
+        assert!(shown(home, &set(&["OPENAI_API_KEY"])).warnings.is_empty());
+        // Nor is one filled into the address, or hidden behind its `?`.
+        let set = set(&["AWS_SECRET_ACCESS_KEY"]);
+        let path = "curl https://llm.example.com/$AWS_SECRET_ACCESS_KEY/v1/models";
+        assert!(Example::read(path, &set).unwrap_err().contains("holds a key"));
+        let query = shown("curl \"https://llm.example.com/v1/models?team=$AWS_SECRET_ACCESS_KEY\"", &set);
+        assert!(
+            query.about.contains("key from $AWS_SECRET_ACCESS_KEY") && query.warnings.len() == 1,
+            "{query:?}"
+        );
+    }
+
     #[test]
     fn what_can_not_be_used_is_said() {
         for (text, words) in [
             ("curl -X POST -H 'a: b'", "no address"),
             ("curl https://YOUR-RESOURCE.example.com/v1/responses -d '{}'", "Put your own name there"),
-            ("curl https://$MY_HOST/v1/responses -d '{}'", "MY_HOST in it, which isn't set"),
+            ("curl https://$MY_HOST/v1/responses -d '{}'", "$MY_HOST in it, which isn't set"),
             ("curl https://llm.example.com/v1/embeddings -d '{}'", "it goes to /v1/embeddings"),
         ] {
             let told = read(text).unwrap_err();
