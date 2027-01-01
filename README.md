@@ -84,36 +84,12 @@ Type `/model` and pick one. You can switch in the middle of a job.
   <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-light.png" width="100%" alt="The list of models in Blink Code, with Claude, GPT, Gemini, DeepSeek and Kimi.">
 </picture>
 
-### Plan first
-
-In plan mode it reads your code and writes a plan. Nothing changes until you say yes.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-light.png" width="100%" alt="A short plan for a dark mode toggle, and the question whether to start.">
-</picture>
-
-### You approve what runs
-
-It asks before commands that change something. Press `shift+tab` to give it more or less freedom.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-light.png" width="100%" alt="Blink Code asks before it runs npm install, with the choices yes, yes and do not ask again, and no.">
-</picture>
-
-### Connect your tools with MCP
-
-GitHub, Linear, Figma, Playwright and any other MCP server.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-light.png" width="100%" alt="The MCP servers of a project in Blink Code, all connected.">
-</picture>
-
 ### And everything else you expect
 
 <table>
+<tr><td><b>Plan mode</b></td><td>It reads your code and writes a plan first. Nothing changes until you say yes.</td></tr>
+<tr><td><b>You approve what runs</b></td><td>It asks before commands that change something. Press <code>shift+tab</code> to give it more or less freedom.</td></tr>
+<tr><td><b>MCP</b></td><td>Connect GitHub, Linear, Figma, Playwright and any other MCP server.</td></tr>
 <tr><td><b>Diffs</b></td><td>Every change is shown as a diff. It runs your tests and tells you if they pass.</td></tr>
 <tr><td><b>Undo</b></td><td><code>/undo</code> takes back a whole turn, including files that a command changed or deleted.</td></tr>
 <tr><td><b>Sandbox</b></td><td>On macOS and Linux, commands write only in your project, can't read places like <code>~/.ssh</code> and <code>~/.aws</code>, and have no network unless you allow it.</td></tr>
