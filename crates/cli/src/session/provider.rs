@@ -9,7 +9,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
-use super::{BLINK, Failure, Notes, other_provider, own_models, own_providers, usage};
+use super::{BLINK, Failure, Notes, other_provider, own_models, own_providers, printed, usage};
 use crate::{
     exit::Exit,
     first,
@@ -52,6 +52,7 @@ pub async fn connect(
     let options = |provider: &str| {
         let mut options = own_models::options(cli, config, provider);
         options.masker = notes.masker.clone();
+        options.prints = Some(printed::by(config, provider));
         options
     };
     let of_blink = named.strip_prefix("blink:");

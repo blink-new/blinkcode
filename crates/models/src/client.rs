@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Write as _,
     path::PathBuf,
+    pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -82,7 +83,17 @@ pub struct ClientOptions {
     pub masker: Masker,
     /// What the person set for single models, by the name this endpoint knows them by.
     pub own: Arc<BTreeMap<String, Own>>,
+    /// Runs a program that prints a key or headers, for whoever has to look at it before each start.
+    /// Absent, it is just run.
+    pub prints: Option<Prints>,
 }
+
+/// Gets `key` or `headers` and the line to run, and gives what was printed or why there is nothing.
+pub type Prints = Arc<
+    dyn Fn(&'static str, String) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>
+        + Send
+        + Sync,
+>;
 
 impl Default for ClientOptions {
     fn default() -> Self {
@@ -95,6 +106,7 @@ impl Default for ClientOptions {
             zero_retention: ZeroRetention::Off,
             masker: Masker::default(),
             own: Arc::default(),
+            prints: None,
         }
     }
 }
@@ -637,9 +649,10 @@ impl Client {
     fn how_to_sign_in(&self, has_key: bool) -> String {
         let id = &self.0.endpoint.id;
         match &self.0.endpoint.key {
-            Key::Command(command) => {
-                format!("The key comes from `{}`. Run the command to check for errors.", command.join(" "))
-            }
+            // Never the command itself, which can hold a secret: these words end up in logs.
+            Key::Command(_) => format!(
+                "The key comes from `apiKeyHelper` of the provider `{id}`. Run that command to check for errors."
+            ),
             _ if id == "blink" => "Sign in again with `blinkcode login`.".into(),
             _ if has_key => format!("Save another key with `blinkcode login {id}`."),
             _ => format!(
@@ -688,7 +701,7 @@ impl Client {
     /// The lock is held while the program runs, so many agents ask it once.
     async fn key_from(&self, command: &[String], renew: bool) -> Result<Secret, ModelError> {
         let mut held = self.0.command_key.lock().await;
-        let usual = self.0.endpoint.key_seconds.map_or(PRINTED_LASTS, Duration::from_secs);
+        let usual = self.0.endpoint.key_lasts_ms.map_or(PRINTED_LASTS, Duration::from_millis);
         if let Some((key, since)) = held.as_ref()
             && since.elapsed() < if renew { usual.min(Duration::from_secs(5)) } else { usual }
         {
@@ -698,7 +711,7 @@ impl Client {
         let key = printed.trim();
         // What it printed is not shown, because it may be half a key.
         if key.is_empty() || key.contains(char::is_whitespace) {
-            return Err(self.gave_none(command, "key", "the output must be a single word"));
+            return Err(self.gave_none("key", "the output must be a single word"));
         }
         let key = Secret::new(key);
         self.0.options.masker.add([key.clone()]);
@@ -706,16 +719,20 @@ impl Client {
         Ok(key)
     }
 
-    fn gave_none(&self, command: &[String], what: &str, why: &str) -> ModelError {
-        let name = command.first().map(String::as_str).unwrap_or_default();
-        ModelError::SignIn {
-            message: format!("`{name}` returned no {what} for {}: {why}", self.0.endpoint.title()),
-        }
+    fn gave_none(&self, what: &str, why: &str) -> ModelError {
+        let setting = if what == "key" { "apiKeyHelper" } else { "headersHelper" };
+        let message = format!("`{setting}` of `{}` returned no {what}: {why}.", self.0.endpoint.id);
+        ModelError::SignIn { message }
     }
 
     /// What a program of the person prints.
-    async fn printed_by(&self, command: &[String], what: &str) -> Result<String, ModelError> {
-        let failed = |why: &str| self.gave_none(command, what, why);
+    async fn printed_by(&self, command: &[String], what: &'static str) -> Result<String, ModelError> {
+        let failed = |why: &str| self.gave_none(what, why);
+        let too_long = "the command timed out after 30 s";
+        if let (Some(prints), Some(line)) = (&self.0.options.prints, command.last()) {
+            let printed = tokio::time::timeout(Duration::from_secs(30), prints(what, line.clone())).await;
+            return printed.map_err(|_| failed(too_long))?.map_err(|why| failed(&why));
+        }
         let mut run = program(command);
         run.stdin(std::process::Stdio::null()).kill_on_drop(true);
         for name in OUR_KEYS {
@@ -724,7 +741,7 @@ impl Client {
         let run = run.output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
-            .map_err(|_| failed("the command timed out after 30 s"))?
+            .map_err(|_| failed(too_long))?
             .map_err(|error| failed(&error.to_string()))?;
         if !output.status.success() {
             return Err(failed(&format!("the command exited with {}", output.status)));
@@ -747,7 +764,6 @@ impl Client {
         let printed = self.printed_by(command, "headers").await?;
         let headers: BTreeMap<String, String> = serde_json::from_str(&printed).map_err(|_| {
             self.gave_none(
-                command,
                 "headers",
                 "it has to print a JSON object with texts, such as {\"X-Token\": \"…\"}",
             )

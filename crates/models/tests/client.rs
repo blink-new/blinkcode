@@ -1022,7 +1022,8 @@ async fn a_key_from_a_program_is_kept_and_renewed_when_it_is_refused() {
     endpoint.key = Key::Command(vec!["false".into()]);
     let error = fail(&self::client(endpoint), hello("m")).await;
     assert!(
-        matches!(error, ModelError::SignIn { .. }) && error.to_string().contains("`false` returned no key"),
+        matches!(error, ModelError::SignIn { .. })
+            && error.to_string().contains("returned no key: the command exited with"),
         "{error}"
     );
 }

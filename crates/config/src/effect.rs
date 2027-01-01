@@ -25,10 +25,9 @@ const fn idle(path: &'static str) -> Idle {
 pub const IDLE: &[Idle] = &[
     idle("smallModel"),
     Idle {
-        says: Some("`apiKeyHelper` has no effect in this version. No program is asked for a key."),
+        says: Some("`apiKeyHelper` has an effect only at a provider: `providers.<name>.apiKeyHelper`."),
         ..idle("apiKeyHelper")
     },
-    idle("apiKeyHelperTtlMs"),
     idle("pluginOptions"),
     idle("announcements"),
     idle("language"),

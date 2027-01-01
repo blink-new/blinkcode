@@ -68,7 +68,7 @@ Any address that speaks Chat Completions, Responses or Anthropic's Messages work
 }
 ```
 
-`--model work:quick` uses it. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable. `docs/settings.schema.json` has every field.
+`--model work:quick` uses it. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable, or a command that prints it with `apiKeyHelper`, such as `op read op://work/llm/key`. The command runs again when the key is older than `apiKeyHelperTtlMs` (five minutes when nothing is said; the one of the provider counts before the one at the top) and when the provider refuses the key. It is asked with every start and for the list of `/model`. `docs/settings.schema.json` has every field.
 
 ## How hard a model thinks
 
