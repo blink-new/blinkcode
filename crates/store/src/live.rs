@@ -60,6 +60,13 @@ pub enum WaitsFor {
         request_id: String,
         plan: String,
     },
+    /// A key or a password, which only its own window can take.
+    Secret {
+        request_id: String,
+        /// Of the variable, and what it is.
+        name: String,
+        label: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -265,7 +272,8 @@ impl Seen {
                     }
                     EventBody::PermissionResolved { request_id, .. }
                     | EventBody::QuestionAnswered { request_id, .. }
-                    | EventBody::PlanAnswered { request_id, .. } => {
+                    | EventBody::PlanAnswered { request_id, .. }
+                    | EventBody::SecretAnswered { request_id, .. } => {
                         answered.insert(request_id.clone());
                     }
                     body => {
@@ -298,7 +306,8 @@ impl WaitsFor {
         match self {
             Self::Permission { request_id, .. }
             | Self::Questions { request_id, .. }
-            | Self::Plan { request_id, .. } => request_id,
+            | Self::Plan { request_id, .. }
+            | Self::Secret { request_id, .. } => request_id,
         }
     }
 
@@ -310,6 +319,7 @@ impl WaitsFor {
                 questions.first().map(|one| meta::one_line(&one.question)).unwrap_or_default()
             }
             Self::Plan { .. } => "whether to do this plan".into(),
+            Self::Secret { name, label, .. } => meta::one_line(&format!("for {name}: {label}")),
         }
     }
 }
@@ -340,6 +350,11 @@ fn waits_for(body: &EventBody) -> Option<WaitsFor> {
         EventBody::PlanProposed { request_id, plan } => {
             Some(WaitsFor::Plan { request_id: request_id.clone(), plan: plan.clone() })
         }
+        EventBody::SecretRequested { request_id, name, label, .. } => Some(WaitsFor::Secret {
+            request_id: request_id.clone(),
+            name: name.clone(),
+            label: label.clone(),
+        }),
         _ => None,
     }
 }

@@ -111,7 +111,7 @@ pub enum HostEvent {
     Opened(Opened),
     Event {
         session: String,
-        event: Event,
+        event: Box<Event>,
     },
     /// Nothing runs and nothing waits. It comes after a `compact`, which has no turn of its own.
     Idle {

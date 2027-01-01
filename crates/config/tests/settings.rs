@@ -587,6 +587,17 @@ fn what_claude_code_closes_in_its_sandbox_is_closed_here() {
     assert_eq!(sandbox.read_only, ["/srv/r/"]);
     assert!(told.contains("`sandbox.filesystem.ask` stay closed to commands"), "{told}");
 
+    // Only the company can say the second one.
+    let (sandbox, told) = claude(
+        r#""network": {"strictAllowlst": true, "allowManagedDomainsOnly": true, "allowedDomains": ["a.com"]}"#,
+    );
+    let network = sandbox.network;
+    assert_eq!((network.only_allowed, network.only_company), (true, false));
+    assert!(
+        told.contains("It is read as `sandbox.network.strictAllowlist`") && told.lines().count() == 1,
+        "{told}"
+    );
+
     // What can't be read as an entry closes nothing, and that is no small thing.
     let (_, told) = claude(r#""credentials": {"files": "~/.pgpass", "envVars": [{"mode": "deny"}]}"#);
     assert!(
@@ -603,8 +614,7 @@ fn what_opens_the_other_sandbox_is_said_and_opens_nothing() {
     world.write(
         "home/.claude/settings.json",
         r#"{"sandbox": {"enabled": false, "ignoreViolations": {}, "enableWeakerNestedSandbox": false,
-            "filesystem": {"disabled": true}, "credentials": {"preset": "none"}, "network": {"allowAllUnixSockets": true,
-            "strictAllowlist": true}}}"#,
+            "filesystem": {"disabled": true}, "credentials": {"preset": "none"}, "network": {"allowAllUnixSockets": true}}}"#,
     );
     let config = world.load();
     assert_eq!(*config.settings(), Default::default());
@@ -789,4 +799,17 @@ fn a_folder_linked_into_itself_ends() {
     let config = world.load();
     assert_eq!(config.settings().model.as_deref(), Some("a"));
     assert!(config.find_extensions(&[]).skills().is_empty());
+}
+
+/// While a command runs, the sandbox keeps the place of a missing file with an empty folder.
+#[test]
+fn an_empty_folder_in_the_place_of_the_servers_is_no_mistake() {
+    let world = World::new();
+    let place = world.at("project/.mcp.json");
+    std::fs::create_dir_all(&place).unwrap();
+    let config = world.load();
+    assert!(config.problems().is_empty(), "{:?}", config.problems());
+    std::fs::write(place.join("x"), "").unwrap();
+    let config = world.load();
+    assert!(config.problems()[0].message.contains("a folder, not a file"), "{:?}", config.problems());
 }

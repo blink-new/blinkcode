@@ -21,8 +21,12 @@ fn ended(session: &SessionWriter, outcome: TurnOutcome) {
 
 fn asks(session: &SessionWriter, agent: Option<&str>, id: &str) {
     let call = call("c1", "rm -rf build");
-    let access =
-        Access::Execute { command: "rm -rf build".into(), cwd: PathBuf::new(), unconfined_reason: None };
+    let access = Access::Execute {
+        command: "rm -rf build".into(),
+        cwd: PathBuf::new(),
+        unconfined_reason: None,
+        hosts: vec![],
+    };
     let body = EventBody::PermissionRequested {
         request_id: id.into(),
         call,
@@ -30,6 +34,8 @@ fn asks(session: &SessionWriter, agent: Option<&str>, id: &str) {
         reason: "It deletes files".into(),
         suggested_rule: None,
         destructive: true,
+        leaves_sandbox: false,
+        secret: None,
         by_mode: false,
     };
     let _ = session.append(agent, body).unwrap();
@@ -101,6 +107,24 @@ fn another_window_sees_what_every_session_does() {
     let now = list.look(50).unwrap();
     assert!(matches!(now[0].waits_for.as_slice(), [WaitsFor::Plan { .. }]) && now[0].since.is_some());
     add(&builds, EventBody::PlanAnswered { request_id: "p1".into(), approved: true, plan: None });
+    let now = list.look(50).unwrap();
+    assert!(now.iter().all(|one| one.waits_for.is_empty()));
+
+    // And so does the card for a key.
+    let card = serde_json::json!({
+        "type": "secret_requested", "request_id": "s1", "name": "STRIPE_KEY", "label": "Stripe\nsecret key",
+        "why": "", "keep": [],
+    });
+    add(&builds, serde_json::from_value(card).unwrap());
+    let now = list.look(50).unwrap();
+    assert_eq!(
+        (now[0].state, &*now[0].waits_for[0].in_short()),
+        (NeedsYou, "for STRIPE_KEY: Stripe secret key")
+    );
+    add(
+        &builds,
+        EventBody::SecretAnswered { request_id: "s1".into(), name: "STRIPE_KEY".into(), given: false },
+    );
     let now = list.look(50).unwrap();
     assert!(now.iter().all(|one| one.waits_for.is_empty()));
 

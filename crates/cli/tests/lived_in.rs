@@ -238,7 +238,7 @@ async fn a_guard_that_does_not_work_speaks_up() {
             "PermisionRequest": hook("true"),
             "Bell": hook("true"),
         },
-        "sandbox": {"network": {"deniedDomains": ["a.example"], "allowedDomains": ["b.example"]}},
+        "sandbox": {"network": {"local": false}},
     });
     put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
     for call in ["c1", "c2"] {
@@ -246,12 +246,12 @@ async fn a_guard_that_does_not_work_speaks_up() {
     }
     stage.model.push(good_morning());
     let terminal = open(&stage, ASKS, &[]);
-    // An unknown event, and a list of domains that opens nothing.
-    terminal.wait_for("2 things to check in your setup · /doctor").unwrap();
+    // An event nobody knows is the one that can wait.
+    terminal.wait_for("1 thing to check in your setup · /doctor").unwrap();
     let mut screen = String::new();
     for words in [
         "There is no event PermisionRequest, so its hooks never run. Did you mean PermissionRequest?",
-        "sandbox.network.deniedDomains has no effect in this version.",
+        "sandbox.network.local has no effect in this version.",
     ] {
         screen = terminal.wait_until(words, |screen| in_one_line(screen).contains(words)).unwrap();
     }

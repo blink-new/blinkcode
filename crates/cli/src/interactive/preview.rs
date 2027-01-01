@@ -116,6 +116,8 @@ mod tests {
             reason: String::new(),
             suggested_rule: None,
             destructive: false,
+            leaves_sandbox: false,
+            secret: None,
             by_mode: false,
         };
         let (_, name, change) = of(&ask(vec![root.join("link"), root.join("judged")])).await.unwrap();

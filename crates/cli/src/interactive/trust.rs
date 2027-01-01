@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 
 use super::{
     hooks, rules_page,
+    secrets::Secrets,
     servers::Desk,
     status::{self, About},
 };
@@ -23,7 +24,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 /// What waits for a yes, and the settings to write it to. Empty until the session has started.
 #[derive(Clone, Default)]
-pub struct Waiting(Arc<(Mutex<Option<Held>>, Condvar)>);
+pub struct Waiting(Arc<(Mutex<Option<Held>>, Condvar)>, Secrets);
 
 struct Held {
     config: Config,
@@ -51,6 +52,11 @@ impl Waiting {
         *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         self.0.1.notify_all();
         shown
+    }
+
+    /// Those of the session on the screen.
+    pub fn secrets(&self) -> &Secrets {
+        &self.1
     }
 
     /// The session on the screen. Nothing before it has started.

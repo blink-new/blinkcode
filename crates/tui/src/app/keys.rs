@@ -3,7 +3,7 @@
 use std::{cmp::Reverse, collections::HashSet};
 
 use super::{prompts::Sent, *};
-use blinkcode_protocol::message::BROUGHT;
+use blinkcode_protocol::{Secret, message::BROUGHT};
 
 use crate::{
     ask::Done,
@@ -14,7 +14,7 @@ use crate::{
     input::{Mouse, MouseKind},
     menu::{Fit, HEIGHT, Item, Kind, Menu},
     plan::Said,
-    receipt, search,
+    receipt, search, secret,
 };
 
 /// How many rows the wheel moves when it turns by one notch.
@@ -64,13 +64,23 @@ impl App {
                 self.focused_at = is_front.then_some(self.now);
                 self.is_in_front = Some(is_front);
             }
-            Input::PasteKey => self.effects.push(Effect::TakeClipboard(self.shown_agent.clone())),
+            Input::PasteKey => self.take_clipboard(),
         }
         self.second = None;
     }
 
+    /// Ask for what is in the clipboard. For the field of a secret it is text and goes nowhere else.
+    fn take_clipboard(&mut self) {
+        self.is_secret_on_its_way = self.questions.secret().is_some();
+        self.effects.push(Effect::TakeClipboard(self.shown_agent.clone()));
+    }
+
     fn key(&mut self, key: Key) {
         self.may_move = false;
+        // No key of one's own and no other meaning gets a letter of a secret.
+        if self.is_typing_secret() && self.secret_key(key) {
+            return;
+        }
         self.has_alt |= key.alt && matches!(key.code, Code::Char(_));
         if key.code != Code::Enter {
             // Only the very next Enter is the second one.
@@ -184,6 +194,14 @@ impl App {
     /// A paste runs nothing and answers nothing. It is text, unless it is the line of a command: that waits for Enter.
     fn paste(&mut self, text: &str) {
         self.may_move = false;
+        let is_armed = self.questions.is_armed();
+        if let Some(card) = self.questions.secret() {
+            // Most likely it is the secret, so it goes there or nowhere, and never into the prompt.
+            if is_armed || card.is_typing() {
+                return card.paste(text);
+            }
+            return self.say("That came before the question could be read. Please paste it again");
+        }
         if self.questions.is_armed()
             && let Some(ask) = self.questions.asked()
         {
@@ -469,9 +487,7 @@ impl App {
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
-            Code::Char('v') if key.ctrl => {
-                self.effects.push(Effect::TakeClipboard(self.shown_agent.clone()));
-            }
+            Code::Char('v') if key.ctrl => self.take_clipboard(),
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),
@@ -727,6 +743,9 @@ impl App {
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
             return;
         }
+        if self.asks_about_keys(false) {
+            return;
+        }
         let words = self.draft.words();
         let text = words.text().to_owned();
         self.transcript.go_to_end();
@@ -798,11 +817,60 @@ impl App {
         is_confirmed
     }
 
+    /// A key stands in the prompt, and the person hasn't let it through. Then that is asked, and nothing is sent.
+    fn asks_about_keys(&mut self, is_for_later: bool) -> bool {
+        let found = self.keys_in_draft();
+        if !found.is_empty() {
+            let names = found.into_iter().map(|(name, _)| name).collect();
+            self.open(What::Key(keep_key::Question { names, is_for_later }));
+            return true;
+        }
+        false
+    }
+
+    fn keys_in_draft(&self) -> Vec<(String, String)> {
+        keep_key::find(self.draft.words().text(), self.finds_keys, &self.let_through)
+    }
+
+    pub(super) fn answer_key(&mut self, is_for_later: bool, choice: usize) {
+        let found = self.keys_in_draft();
+        match choice {
+            0 => {
+                let keys = found.into_iter().map(|(name, value)| (name, Given(Secret::new(value)))).collect();
+                self.effects.push(Effect::KeepKeys { keys, is_for_later });
+            }
+            1 => {
+                self.let_through.extend(found.iter().map(|(_, value)| keep_key::mark_of(value)));
+                self.send_or_queue(is_for_later);
+            }
+            _ => {}
+        }
+    }
+
+    /// The keys of the prompt are kept, or not. Then it goes out with their names in their place.
+    pub fn keys_kept(&mut self, result: Result<(), String>, is_for_later: bool) {
+        if let Err(why) = result {
+            return self.say(&why);
+        }
+        for (name, value) in self.keys_in_draft() {
+            self.draft.hide(&value, &keep_key::in_words(&name));
+        }
+        // One that stands half in a paste and half beside it stays, and is asked about again.
+        self.send_or_queue(is_for_later);
+    }
+
+    fn send_or_queue(&mut self, is_for_later: bool) {
+        if is_for_later && self.turn.is_some() { self.queue_draft() } else { self.send() }
+    }
+
     /// For when this turn is done. Until then it is ours, and can be taken back.
     fn queue_draft(&mut self) {
         if self.shown_agent.is_some() {
             // It has only one turn, so it hears this while it works or never.
             return self.say("Agents have no queue    enter send now");
+        }
+        if self.asks_about_keys(true) {
+            return;
         }
         self.remember();
         self.queue.push(std::mem::take(&mut self.draft));
@@ -823,7 +891,10 @@ impl App {
     pub(super) fn remember(&mut self) {
         if let Some(kept) = self.keep_earlier() {
             self.emptied.retain(|past| !past.is_same(&kept));
-            self.effects.push(Effect::Remember { words: kept.words, is_own: kept.is_own });
+            // Up finds it in this session. The file of all sessions is no place for a key.
+            if (self.finds_keys)(kept.words.text()).is_empty() {
+                self.effects.push(Effect::Remember { words: kept.words, is_own: kept.is_own });
+            }
         }
     }
 
@@ -1090,6 +1161,7 @@ impl App {
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
             Asked::Rules => self.effects.push(Effect::Rules),
+            Asked::Secrets => self.open_secrets(),
             Asked::Kinds => self.effects.push(Effect::Kinds),
             Asked::Config(change) if change.is_empty() => self.open_settings(),
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
@@ -1937,6 +2009,75 @@ impl App {
         self.commands.push(Command::Answer { request_id, answers });
     }
 
+    /// A key for the card of a secret. False when it is for something else.
+    fn secret_key(&mut self, key: Key) -> bool {
+        let is_seen = self.questions.is_armed();
+        // Whoever just types the secret must not find it in the prompt, where everybody can read it.
+        let is_text = match key.code {
+            Code::Char('1'..='9') => key.burst,
+            Code::Char(_) => !(key.ctrl || key.alt),
+            _ => false,
+        };
+        let begins = is_seen && is_text && self.draft.is_empty();
+        let Some(card) = self.questions.secret() else { return false };
+        if begins {
+            card.begin_typing();
+        }
+        if card.is_typing() {
+            if key.ctrl && matches!(key.code, Code::Char('c' | 'd' | 'z' | 'l')) {
+                return false;
+            }
+            if key.ctrl && key.code == Code::Char('v') {
+                self.take_clipboard();
+                return true;
+            }
+            // The end of a paste sends nothing, and neither does an Enter while the card can't be read.
+            if key.code != Code::Enter || is_seen && key.is_alone() {
+                let said = card.key(key);
+                self.secret_said(said);
+            }
+            return true;
+        }
+        let is_answer = match key.code {
+            Code::Enter | Code::Escape | Code::Up | Code::Down | Code::PageUp | Code::PageDown => true,
+            // As with every question: with words in the prompt they count after the longer pause.
+            Code::Char('1'..='9') => true,
+            _ => false,
+        };
+        // Esc gives nothing away, so it counts at once.
+        let is_no = key.code == Code::Escape && !key.repeat;
+        let counts = is_answer && (is_no || is_seen && key.is_alone());
+        if counts {
+            let said = card.key(key);
+            self.secret_said(said);
+        }
+        counts
+    }
+
+    pub(super) fn secret_said(&mut self, said: Option<secret::Said>) {
+        let Some(card) = self.questions.secret() else { return };
+        let request_id = card.request_id.clone();
+        let given = match said {
+            None => return,
+            Some(secret::Said::Open(page)) => return self.effects.push(Effect::Open(page)),
+            Some(secret::Said::Give(value, keep)) => Some((value, keep)),
+            Some(secret::Said::No) => None,
+        };
+        self.effects.push(Effect::GiveSecret { request_id, given });
+    }
+
+    /// The session has the answer, so the card can go. When it refused it, the card stays and says why: the agent
+    /// still waits.
+    pub fn secret_given(&mut self, request_id: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.withdraw(request_id),
+            Err(why) => match self.questions.secret().filter(|card| card.request_id == request_id) {
+                Some(card) => card.was_refused(why),
+                None => self.say(&why),
+            },
+        }
+    }
+
     pub(super) fn question_key(&mut self, key: Key) {
         if self.questions.reads(key) {
             return;
@@ -1966,6 +2107,9 @@ impl App {
             return self.asked_and_done(done);
         }
         if is_armed && !matches!(key.code, Code::PageUp | Code::PageDown) && self.plan_key(key) {
+            return;
+        }
+        if self.secret_key(key) {
             return;
         }
         // It answers nothing, so it needs no quiet moment.
@@ -2119,7 +2263,10 @@ impl App {
 
     /// Who gets the next key while a panel stands there. The same as with a question of the agent.
     pub(super) fn keyboard_of_panel(&self) -> Keyboard {
-        let Some(panel) = &self.panel else { return Keyboard::Question };
+        // What stands in the prompt is what it asks about, and nobody is writing it any more.
+        let Some(panel) = self.panel.as_ref().filter(|panel| !matches!(panel.what, What::Key(_))) else {
+            return Keyboard::Question;
+        };
         match (!self.draft.is_blank(), panel.is_lent) {
             (true, true) => Keyboard::Lent,
             (true, false) => Keyboard::Words,
@@ -2142,7 +2289,7 @@ impl App {
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
             let what = self.panel.take().map(|panel| panel.what);
-            if matches!(what, Some(What::Server(..))) {
+            if matches!(what, Some(What::Server(..) | What::Key(_))) {
                 self.page = None;
                 return;
             }
@@ -2202,6 +2349,7 @@ impl App {
         let (leaves, trusts) = match &panel.what {
             What::Takeover(..) | What::Undo(..) => (count - 1, false),
             What::Payer(question) => (question.leaves(), false),
+            What::Key(_) => (keep_key::LEAVES, false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
             What::Server(server, _) => {
@@ -2260,6 +2408,7 @@ impl App {
                 trust::Outcome::LeaveOff => {}
             },
             (What::Payer(question), choice) => self.answer_payer(&question, choice),
+            (What::Key(question), choice) => self.answer_key(question.is_for_later, choice),
             (What::Server(mut server, _), choice) => {
                 let page = self.page.take();
                 let is_new = server.order(choice) == Some(ServerOrder::Remove) && !server.is_leaving;

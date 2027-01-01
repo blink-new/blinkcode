@@ -4,7 +4,10 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use blinkcode_config::{Behavior, Config, Level, Origin, Sandbox as SandboxSettings, Severity};
@@ -20,6 +23,8 @@ pub struct Live {
     /// Somebody looks at a screen, where notes about their set-up wait until they ask.
     has_screen: bool,
     state: Mutex<State>,
+    /// How many commands run in the sandbox.
+    running: AtomicUsize,
 }
 
 /// What the very first start names in the place of a number: what other programs have for us.
@@ -76,7 +81,19 @@ struct State {
 /// What of the sandbox stays as it was when the session began. The rest counts for the next command.
 fn waits(old: &SandboxSettings, new: &SandboxSettings) -> Option<String> {
     let values = |settings: &SandboxSettings| match serde_json::to_value(settings) {
-        Ok(Value::Object(values)) => values,
+        Ok(Value::Object(mut values)) => {
+            // The hosts are looked at before each command.
+            if let Some(Value::Object(network)) = values.get_mut("network") {
+                let hosts = ["allowedDomains", "deniedDomains", "onlyAllowed", "onlyCompany"];
+                hosts.iter().for_each(|name| drop(network.remove(*name)));
+                let is_empty =
+                    network.values().all(|value| value.is_null() || *value == Value::Array(Vec::new()));
+                if is_empty {
+                    values.remove("network");
+                }
+            }
+            values
+        }
         _ => Map::default(),
     };
     let (old, new) = (values(old), values(new));
@@ -123,6 +140,15 @@ impl State {
     }
 }
 
+/// Something that runs in the sandbox.
+pub struct Runs(Arc<Live>);
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Live {
     pub fn new(config: Config, has_screen: bool) -> Arc<Self> {
         let state = State {
@@ -134,7 +160,18 @@ impl Live {
             asked: HashMap::new(),
             broken: None,
         };
-        Arc::new(Self { has_screen, state: Mutex::new(state) })
+        Arc::new(Self { has_screen, state: Mutex::new(state), running: AtomicUsize::new(0) })
+    }
+
+    /// Something begins to run in the sandbox. It counts until the answer is dropped.
+    pub fn begins(self: &Arc<Self>) -> Runs {
+        self.running.fetch_add(1, Ordering::SeqCst);
+        Runs(Arc::clone(self))
+    }
+
+    /// Whether anything of this session runs in the sandbox.
+    pub fn is_busy(&self) -> bool {
+        self.running.load(Ordering::SeqCst) > 0
     }
 
     /// Whether a person sees the notes on pages of their own.

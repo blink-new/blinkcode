@@ -8,8 +8,8 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Config, LanguageServer, Level, ProjectFiles, SandboxNetwork, with_tilde};
-use blinkcode_permissions::Hold;
+use blinkcode_config::{Config, LanguageServer, Level, ProjectFiles, with_tilde};
+use blinkcode_permissions::{Hold, Listener};
 use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{
     Formatters, Helper,
@@ -304,6 +304,22 @@ impl Walls {
         }
     }
 
+    /// Who answers a command of this mode on that port of this computer.
+    pub fn listener(&self, mode: PermissionMode, port: u16, closed: &Closed) -> Listener {
+        let Ok(confinement) = self.confinement(mode, &Hold::sandbox(), closed) else {
+            return Listener::Nobody;
+        };
+        match &self.sandbox {
+            Sandbox::Ours(trial) => match trial.runner().listener(port, &confinement) {
+                blinkcode_sandbox::Listener::Inside => Listener::Inside,
+                blinkcode_sandbox::Listener::Outside => Listener::Outside,
+                blinkcode_sandbox::Listener::Nobody => Listener::Nobody,
+            },
+            #[cfg(test)]
+            Sandbox::Known(_) => Listener::Nobody,
+        }
+    }
+
     /// Waits for the trial of the sandbox.
     pub fn held(&self, mode: PermissionMode, attended: bool) -> Held {
         let why = match self.confinement(mode, &Hold::sandbox(), &Closed::default()) {
@@ -324,7 +340,7 @@ impl Walls {
         hold: &Hold,
         closed: &Closed,
     ) -> Result<Confinement, Refused> {
-        let also_writable = match hold {
+        let (also_writable, opens) = match hold {
             Hold::Outside if self.may_leave || self.excluded_may => return Ok(Confinement::None),
             Hold::Outside => {
                 return Err(Refused::Never(
@@ -332,7 +348,7 @@ impl Walls {
                 ));
             }
             Hold::Sandbox { .. } if !self.is_on => return Ok(Confinement::None),
-            Hold::Sandbox { also_writable } => also_writable,
+            Hold::Sandbox { also_writable, opens } => (also_writable, opens),
         };
         if let Some(why) = self.sandbox.why_unconfined() {
             return Err(if self.may_leave {
@@ -374,8 +390,12 @@ impl Walls {
             },
             without_variables: closed.variables.clone(),
             unix_sockets: self.sockets.clone(),
-            network: false,
-            only_hosts: None,
+            // With a network there is always a list, also an empty one: without it a command would reach all
+            // that another one of the session got a yes for.
+            network: !opens.hosts.is_empty(),
+            only_hosts: (!opens.hosts.is_empty()).then(|| opens.hosts.clone()),
+            alone: false,
+            local_ports: opens.ports.clone(),
         })
     }
 }
@@ -451,6 +471,7 @@ fn places_of(
     let counts = match name {
         "readable" => &sandbox.readable,
         "unreadable" => &sandbox.unreadable,
+        "network.allowedDomains" => &sandbox.network.allowed_domains,
         _ => &sandbox.network.unix_sockets,
     };
     let found = config.explain_at(&path).into_iter().filter(|found| fits(found.origin.level));
@@ -469,36 +490,26 @@ fn is_below(path: &Path, places: &[PathBuf]) -> bool {
 /// Settings that do nothing. Who wants to close something with one must hear that it stays open.
 /// One that only opens something can wait.
 pub fn without_effect(config: &Config) -> Vec<Note> {
-    let network = &config.settings().sandbox.network;
     let mut told = Vec::new();
     let mut tell = |text: String, speaks_up| told.push(Note { text, speaks_up });
     config.idle_settings().into_iter().for_each(|idle| tell(idle.says(), idle.is_relied_on));
-    let closes =
-        [("deniedDomains", !network.denied_domains.is_empty()), ("local", network.local == Some(false))];
-    for (name, _) in closes.into_iter().filter(|(_, is_set)| *is_set) {
-        tell(
-            format!(
-                "sandbox.network.{name} has no effect in this version. A command in the sandbox has no \
-                 network at all, and one that you let out of it reaches everything."
-            ),
-            true,
-        );
+    if let Some(is_open) = config.settings().sandbox.network.local {
+        tell("sandbox.network.local has no effect in this version.".to_owned(), !is_open);
     }
-    let opens = SandboxNetwork {
-        allowed_domains: network.allowed_domains.clone(),
-        local: network.local.filter(|is_open| *is_open),
-        ..SandboxNetwork::default()
-    };
-    if opens != SandboxNetwork::default() {
-        tell("sandbox.network has no effect in this version, except for unixSockets.".to_owned(), false);
-    }
-    for name in ["readable", "network.unixSockets"] {
+    for name in ["readable", "network.unixSockets", "network.allowedDomains"] {
         let of_project = places_of(config, name, |level| !is_own(level), &|text| text.into());
         if !of_project.is_empty() {
             let text =
                 format!("sandbox.{name} counts only in your own settings, not in a file of the project.");
             tell(text, false);
         }
+    }
+    let of_others = |level| is_own(level) && level != Level::Company;
+    if config.settings().sandbox.network.only_company
+        && !places_of(config, "network.allowedDomains", of_others, &|text| text.into()).is_empty()
+    {
+        let text = "sandbox.network.allowedDomains of your own settings opens nothing: only your company opens hosts.";
+        tell(text.to_owned(), false);
     }
     told
 }
@@ -539,6 +550,8 @@ fn repository_of(_: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 pub mod tests {
     use PermissionMode::{AcceptEdits, Auto, Bypass, Default, DontAsk, Plan};
+
+    use blinkcode_permissions::Opens;
 
     use super::*;
 
@@ -588,7 +601,7 @@ pub mod tests {
 
     #[test]
     fn what_holds_for_a_command() {
-        let inside = Hold::Sandbox { also_writable: vec!["/named".into()] };
+        let inside = Hold::Sandbox { also_writable: vec!["/named".into()], opens: Opens::default() };
         let ask = Err(Refused::NeedsYes("There is no sandbox here.".into()));
         let open = Ok(Confinement::None);
         for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass, Plan] {
@@ -608,6 +621,8 @@ pub mod tests {
                 unix_sockets: vec![],
                 network: false,
                 only_hosts: None,
+                alone: false,
+                local_ports: vec![],
             });
             let is_never = |answer| matches!(answer, Err(Refused::Never(_)));
 

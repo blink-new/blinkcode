@@ -36,7 +36,7 @@ async fn done(stage: &Stage, args: &[&str]) {
 /// came later would cost the whole conversation again, and that is more than their 600 tokens.
 #[tokio::test]
 async fn the_first_request_stays_small() {
-    const MOST_BYTES: usize = 9_100;
+    const MOST_BYTES: usize = 9_750;
     let stage = Stage::new([Reply::text("Hello.")]).await;
     done(&stage, &["-p", "go"]).await;
     let mut read = as_read(&stage.asked()[0]);
@@ -73,7 +73,7 @@ async fn looking_for_a_tool_keeps_the_history() {
 async fn many_skills_stay_known_and_cheap() {
     // Nobody used one here. What was used is described, see `hundreds_of_skills_stay_a_short_list`, and
     // `Skill` finds the others by words.
-    for (count, least_described, most_bytes) in [(40, 40, 25_600), (100, 0, 11_100), (1_000, 0, 25_600)] {
+    for (count, least_described, most_bytes) in [(40, 40, 25_600), (100, 0, 11_450), (1_000, 0, 25_600)] {
         let stage = Stage::new([Reply::text("Hello.")]).await;
         for n in 0..count {
             let folder = stage.home.path().join(format!(".claude/skills/skill-{n:04}"));

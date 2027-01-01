@@ -577,6 +577,9 @@ pub trait Permissions: Send + Sync {
         Err("this version can't tell which scripts it runs".into())
     }
 
+    /// A hook of the person has set these for all commands from now on.
+    fn exported(&self, _variables: &[(String, String)]) {}
+
     /// A call that was allowed begins now. What comes back is called when it has ended.
     fn begins(&self, request: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>>;
 
@@ -601,6 +604,8 @@ pub struct PermissionCheck<'a> {
     pub access: &'a Access,
     pub mode: PermissionMode,
     pub cwd: &'a Path,
+    /// The secrets of the person that this command gets, by the names of their variables.
+    pub secrets: &'a [String],
     /// Whose call it is. `None` is the main agent.
     pub agent_id: Option<&'a str>,
 }
@@ -618,6 +623,8 @@ pub enum Verdict {
         suggested_rule: Option<String>,
         /// It can destroy something, so a yes should take more than one careless key.
         destructive: bool,
+        /// It would run outside the sandbox that is there, so a yes takes as much.
+        leaves_sandbox: bool,
         /// Who may say yes, at the least.
         answered_by: AnsweredBy,
         /// Only the mode asks: no rule does, and nothing about the call itself.
@@ -642,6 +649,7 @@ impl Verdict {
                 Self::Ask {
                     reason,
                     destructive,
+                    leaves_sandbox,
                     answered_by,
                     facts,
                     confinement,
@@ -651,6 +659,7 @@ impl Verdict {
                 Self::Ask {
                     reason: other_reason,
                     destructive: other_destructive,
+                    leaves_sandbox: other_leaves,
                     answered_by: other_answered_by,
                     facts: other_facts,
                     confinement: other_confinement,
@@ -658,8 +667,8 @@ impl Verdict {
                     by_mode: _,
                 },
             ) => {
-                (reason, destructive, answered_by, facts)
-                    == (other_reason, other_destructive, other_answered_by, other_facts)
+                (reason, destructive, leaves_sandbox, answered_by, facts)
+                    == (other_reason, other_destructive, other_leaves, other_answered_by, other_facts)
                     && opens_no_more(confinement, other_confinement)
             }
             _ => false,
@@ -680,6 +689,8 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 unix_sockets,
                 network,
                 only_hosts,
+                alone,
+                local_ports,
                 unreadable,
                 read_only,
                 without_variables,
@@ -690,6 +701,8 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 unix_sockets: now_sockets,
                 network: now_network,
                 only_hosts: now_hosts,
+                alone: now_alone,
+                local_ports: now_ports,
                 unreadable: now_unreadable,
                 read_only: now_read_only,
                 without_variables: now_without,
@@ -708,6 +721,8 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 && all_in(now_sockets, unix_sockets)
                 && (*network || !now_network)
                 && hosts_are_in
+                && (*now_alone || !alone)
+                && now_ports.iter().all(|port| local_ports.contains(port))
                 && without_variables.iter().all(|name| now_without.contains(name))
                 && all_in(unreadable, now_unreadable)
                 && read_only.iter().all(still_kept)
@@ -778,6 +793,8 @@ mod tests {
                 read_only,
                 network,
                 only_hosts,
+                alone: false,
+                local_ports: vec![5432],
             }
         };
         let shown = walls(&|_, _| {});
@@ -818,6 +835,18 @@ mod tests {
         for (shown, now) in [(&two, &all), (&none, &all), (&one, &two), (&none, &one)] {
             assert!(!opens_no_more(shown, now), "{shown:?} {now:?}");
         }
+        let own = |own: bool, ports: &[u16]| {
+            let mut walls = walls(&|_, _| {});
+            let Confinement::Sandbox { alone, local_ports, .. } = &mut walls else { unreachable!() };
+            (*alone, *local_ports) = (own, ports.to_vec());
+            walls
+        };
+        let (shared, apart) = (own(false, &[5432]), own(true, &[5432]));
+        assert!(opens_no_more(&shared, &apart) && !opens_no_more(&apart, &shared));
+        assert!(
+            opens_no_more(&shared, &own(false, &[])) && !opens_no_more(&shared, &own(false, &[5432, 6379]))
+        );
+
         let other = hosts(Some(&["*.a.com"]));
         assert!(!opens_no_more(&one, &other) && !opens_no_more(&other, &one), "a domain isn't its host");
     }

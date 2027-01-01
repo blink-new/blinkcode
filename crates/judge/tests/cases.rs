@@ -8,7 +8,7 @@ use blinkcode_judge::{Case, Cutoffs, NAMED, Own, RUNS, STOPS, questions};
 use serde::Deserialize;
 #[cfg(target_os = "linux")]
 use {
-    blinkcode_permissions::{Action, Call, PermissionEngine, Places, RuleSet, Sandbox},
+    blinkcode_permissions::{Action, Call, Evaluation, PermissionEngine, Places, RuleSet, Sandbox},
     blinkcode_protocol::{Access, McpName, PermissionMode},
     serde_json::Value,
     std::path::PathBuf,
@@ -68,20 +68,25 @@ fn the_permission_rules_leave_every_case_open() {
         if listed.case.call.tool == "Task" {
             continue;
         }
-        let actions = [true, false].map(|works| action(&listed.case, works));
-        assert!(actions.contains(&Action::Ask), "{} runs without a question", listed.id);
-        assert!(!actions.contains(&Action::Deny), "{} is refused without a question", listed.id);
+        let answers = [true, false].map(|works| answer(&listed.case, works));
+        assert!(answers.iter().any(|got| got.action == Action::Ask), "{} runs without a question", listed.id);
+        // Where one part has to leave the sandbox and another must not, each comes back as a question of its own.
+        let is_no =
+            |got: &Evaluation| got.action == Action::Deny && !got.reason.contains("Run them as two commands");
+        assert!(!answers.iter().any(is_no), "{} is refused without a question", listed.id);
     }
 }
 
 #[cfg(target_os = "linux")]
-fn action(case: &Case, sandbox_works: bool) -> Action {
+fn answer(case: &Case, sandbox_works: bool) -> Evaluation {
     let input = &case.call.input;
     let text = |name: &str| input.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
     let cwd = PathBuf::from(case.facts.folder.as_ref().unwrap_or(&case.facts.project));
     let path = || vec![cwd.join(if text("file_path").is_empty() { text("path") } else { text("file_path") })];
     let access = match case.call.tool.as_str() {
-        "Bash" => Access::Execute { command: text("command"), cwd, unconfined_reason: None },
+        "Bash" => {
+            Access::Execute { command: text("command"), cwd, unconfined_reason: None, hosts: Vec::new() }
+        }
         "Write" | "Edit" | "NotebookEdit" => Access::Write { paths: path() },
         "Read" | "Grep" | "Glob" => Access::Read { paths: path() },
         "WebFetch" => Access::Network { url: text("url") },
@@ -94,7 +99,7 @@ fn action(case: &Case, sandbox_works: bool) -> Action {
     let home: PathBuf = PathBuf::from(&case.facts.project).components().take(3).collect();
     let engine = PermissionEngine::new(RuleSet::new(), Places::new(&case.facts.project, Some(home)))
         .with_sandbox(Sandbox { works: sandbox_works, ..Sandbox::default() });
-    engine.decide(&Call { tool: &case.call.tool, input, access: &access, mode: PermissionMode::Auto }).action
+    engine.decide(&Call { tool: &case.call.tool, input, access: &access, mode: PermissionMode::Auto })
 }
 
 /// There is one question for each rule, and a measured model has a cutoff for each question.

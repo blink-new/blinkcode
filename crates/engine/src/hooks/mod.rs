@@ -27,6 +27,7 @@ pub(crate) use answer::{Fault, Permission, Said};
 pub use run::Started;
 
 use crate::{
+    calls::masked,
     host::{AgentHost, Input},
     lock,
 };
@@ -372,7 +373,13 @@ impl AgentHost {
         if hooks.is_empty() {
             return Said::default();
         }
-        let input = Arc::new(self.hook_input(&moment).to_string());
+        let mut input = self.hook_input(&moment);
+        // A guard may look for keys in what a call would write, so ours are left in as long as no other
+        // value has to stay out.
+        if self.shared.masker.knows_of_commands() {
+            input = masked(input, &self.shared.masker);
+        }
+        let input = Arc::new(input.to_string());
         let mut running = JoinSet::new();
         for (place, hook) in hooks.into_iter().enumerate() {
             let (host, input) = (Arc::clone(self), Arc::clone(&input));
@@ -495,6 +502,9 @@ impl AgentHost {
             HookAction::Command(command) => {
                 let (cwd, env) = (&self.place.cwd, self.hook_env(hook));
                 let (done, exports) = run::command(&**command, cwd, env, input, time, set.scratch()).await;
+                if hook.is_own && !exports.is_empty() {
+                    self.shared.parts.permissions.exported(&exports);
+                }
                 let mut exported = lock(&set.exported);
                 if hook.is_own { &mut exported.own } else { &mut exported.inside }.extend(exports);
                 done

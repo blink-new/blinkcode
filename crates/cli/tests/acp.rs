@@ -346,6 +346,21 @@ async fn a_forbidden_mode_is_not_offered() {
     editor.leave().await;
 }
 
+/// An editor has no field that hides what is typed, so its agent can't ask for a key.
+#[tokio::test]
+async fn an_editor_is_asked_for_no_secret() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let mut editor = Editor::new(&stage).await;
+    let session = editor.open(&stage).await;
+    let prompt = editor.prompt(&session, "hello").await;
+    editor.answer(prompt).await;
+    let asked = stage.asked();
+    let tools = asked[0]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().filter_map(|tool| tool["function"]["name"].as_str()).collect();
+    assert!(names.contains(&"Bash") && !names.contains(&"RequestSecret"), "{names:?}");
+    editor.leave().await;
+}
+
 /// Everything that goes wrong is answered, and no request is left waiting.
 #[tokio::test]
 async fn what_goes_wrong_is_said() {

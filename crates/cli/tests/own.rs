@@ -71,6 +71,20 @@ async fn a_command_of_the_person_runs_and_the_agent_knows() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// It runs as in the person's own terminal, with the tools that the project has in their `PATH`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_of_the_person_finds_the_tools_of_the_project() {
+    let stage = Stage::new([]).await;
+    let tool = stage.write("bin/tool-of-the-project", "#!/bin/sh\necho found by $((40 + 2))\n");
+    std::fs::set_permissions(tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", stage.project.path().join("bin").display(), std::env::var("PATH").unwrap());
+    let terminal = open(&stage, ASKS, &[("PATH", &path)]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    run(&terminal, "tool-of-the-project");
+    terminal.wait_for("found by 42").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// Its middle is only in a file. What isn't shown is counted all the same, now and when the session goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_very_long_output_says_how_much_there_is() {

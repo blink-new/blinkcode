@@ -45,6 +45,9 @@ pub struct Deed {
     pub scripts: Vec<Script>,
     /// It only works outside the sandbox that is there.
     pub leaves_sandbox: bool,
+    /// Why it does, as a sentence: such as that it uses the person's login.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside: Option<String>,
     /// What it takes away that may not come back.
     pub destroys: Option<String>,
     /// Why it isn't harmless.
@@ -95,7 +98,14 @@ pub(crate) fn of(part: &Judged, all: &[Judged], places: &Places) -> Deed {
         Some([folder]) => Some(folder.as_path()),
         _ => None,
     };
-    let hosts = hosts(part, folder, places);
+    let mut hosts = hosts(part, folder, places);
+    // Those the table knows, such as the registry of `npm install`.
+    for host in &part.needs.hosts {
+        let name = Name { text: host.clone(), known: true };
+        if !hosts.contains(&name) {
+            hosts.push(name);
+        }
+    }
     Deed {
         words: part.words.iter().map(name).collect(),
         within: within(part, all),
@@ -111,6 +121,7 @@ pub(crate) fn of(part: &Judged, all: &[Judged], places: &Places) -> Deed {
         anything: part.effect == Effect::Unsure && part.why != GOES_ONLINE,
         scripts: folder.map(|folder| scripts(part, folder)).unwrap_or_default(),
         leaves_sandbox: false,
+        outside: None,
         destroys: part.always.clone().or_else(|| part.destroys.clone()),
         why: part.why.clone(),
     }

@@ -45,7 +45,7 @@ pub fn tests(root: &Path) -> anyhow::Result<Vec<Test>> {
     Ok(tests)
 }
 
-fn list(folder: &Path, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+pub fn list(folder: &Path, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     if !folder.is_dir() {
         return Ok(());
     }

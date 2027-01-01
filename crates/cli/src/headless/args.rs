@@ -13,6 +13,18 @@ pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage,
                               6 budget limit, 7 provider not available, 8 refused, 9 answer doesn't fit the \
                               schema, 10 out of time, 11 a review found something, 130 and 143 interrupted, 141 reader gone";
 
+/// Where the person can type a secret, so that nobody sees it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SecretField {
+    /// Nowhere, and they can't start with one either: an editor or another program is between us.
+    #[default]
+    None,
+    /// Plain lines show what is typed. The person is at a terminal and can start with `--secret-env`.
+    Shown,
+    /// The full screen.
+    Hidden,
+}
+
 /// What to do and how. The program adds its subcommands beside it.
 #[derive(Debug, Clone, Default, Args)]
 pub struct RunArgs {
@@ -96,7 +108,8 @@ pub struct RunArgs {
     #[arg(long, value_parser = permission_mode, value_name = "MODE")]
     pub permission_mode: Option<PermissionMode>,
 
-    /// Use --permission-mode full-access. Commands can leave the sandbox without asking if settings allow.
+    /// Use --permission-mode full-access. A command that gives a reason leaves the sandbox without asking, and the
+    /// project's hooks and scripts that it starts run outside with it
     #[arg(long, conflicts_with = "permission_mode")]
     pub dangerously_skip_permissions: bool,
 
@@ -176,6 +189,18 @@ pub struct RunArgs {
     /// commas. Deny rules and limits from other sources still apply.
     #[arg(long, value_parser = blinkcode_config::Levels::read, value_name = "SOURCES")]
     pub setting_sources: Option<blinkcode_config::Levels>,
+
+    /// Let the agent use the value of this variable in commands that name it. It never sees the
+    /// value, and no other command has the variable
+    #[arg(long, value_name = "NAME")]
+    pub secret_env: Vec<String>,
+
+    /// What the variables of `secret_env` held. They are gone from the environment.
+    #[arg(skip)]
+    pub secrets: Vec<(String, blinkcode_protocol::Secret)>,
+    /// Where the person can type a secret.
+    #[arg(skip)]
+    pub secret_field: SecretField,
 
     /// Attach a file or a folder listing
     #[arg(short = 'f', long = "file", value_name = "FILE")]

@@ -6,6 +6,8 @@
 mod changes;
 mod found;
 mod ids;
+#[cfg(test)]
+mod layers;
 mod pull_request;
 mod report;
 mod rules;

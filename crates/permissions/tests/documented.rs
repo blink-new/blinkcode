@@ -285,6 +285,7 @@ fn with(world: &World, rules: &RuleSet, tool: &str, input: &Value, mode: Permiss
             command: input["command"].as_str().unwrap_or("ls").to_owned(),
             cwd: world.root.clone(),
             unconfined_reason: input["unconfined_reason"].as_str().map(str::to_owned),
+            hosts: Vec::new(),
         },
         "Read" | "Grep" => Access::Read { paths: vec![world.root.join("src/main.rs")] },
         "Edit" | "Write" | "NotebookEdit" => Access::Write { paths: vec![world.root.join("src/main.rs")] },

@@ -431,7 +431,7 @@ impl Editor {
                     .as_ref()
                     .is_some_and(|can| can.session.as_ref().is_some_and(|can| can.notices.is_some()));
                 let id = ours.id.clone();
-                let step = ours.work.step(event, shows_notices);
+                let step = ours.work.step(*event, shows_notices);
                 let answers = step.end.map(|end| ours.end_prompts(end)).unwrap_or_default();
                 for update in step.updates {
                     self.update(&id, update);

@@ -6,9 +6,10 @@ use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, Ru
 use blinkcode_config::Config;
 use blinkcode_engine::PersonShell;
 use blinkcode_permissions::RuleSet;
+use blinkcode_protocol::Secret;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
-use super::{Draft, Ground, Notes, company, extensions, notes, outputs};
+use super::{Draft, Ground, Notes, company, extensions, notes, outputs, secrets};
 use crate::headless::args::RunArgs;
 
 /// The way to tools of servers that are not in the list.
@@ -81,6 +82,18 @@ impl<R: CommandRunner> CommandRunner for InShell<R> {
         self.runner.start(request).await
     }
 
+    /// Only the agent's commands get secrets, and they run in the usual shell.
+    async fn start_with_secrets(
+        &self,
+        request: CommandRequest,
+        secrets: Vec<(String, Secret)>,
+    ) -> Result<Box<dyn RunningCommand>, CommandError> {
+        if secrets.is_empty() {
+            return self.start(request).await;
+        }
+        Err(CommandError::Start("a command of the person gets no secret of the agent".into()))
+    }
+
     fn can_confine(&self) -> bool {
         self.runner.can_confine()
     }
@@ -126,6 +139,7 @@ pub fn choose_tools(
         (attended || name != "AskUserQuestion")
             && !(asks_nothing && ["AskUserQuestion", "ExitPlanMode"].contains(&name))
             && (has_skills || name != "Skill")
+            && (secrets::may_ask(cli, attended) || name != "RequestSecret")
             && (has_servers || !FOR_SERVERS.contains(&name))
             && !rules.refuses_all_of(name, None)
     });

@@ -8,7 +8,7 @@ use blinkcode_protocol::names_of_tool;
 use crate::check::{clean, distance};
 
 /// All tools of ours. A test of the program holds this list to what a session offers.
-pub const TOOLS: [&str; 20] = [
+pub const TOOLS: [&str; 21] = [
     "AskUserQuestion",
     "Bash",
     "BashOutput",
@@ -22,6 +22,7 @@ pub const TOOLS: [&str; 20] = [
     "Notes",
     "Read",
     "ReadMcpResource",
+    "RequestSecret",
     "Skill",
     "Task",
     "TodoWrite",
@@ -80,7 +81,7 @@ pub fn is_elsewhere(name: &str) -> bool {
 
 /// The parameters of our tools that hold a text, a number or a switch, so that a rule can be about one of them, such as
 /// `Task(model:opus)`. A test of the program holds this to what the tools take.
-const PARAMETERS: [(&str, &[&str]); 18] = [
+const PARAMETERS: [(&str, &[&str]); 19] = [
     (
         "Bash",
         &[
@@ -105,6 +106,7 @@ const PARAMETERS: [(&str, &[&str]); 18] = [
     ("Notes", &["about", "action", "details", "note"]),
     ("Read", &["file_path", "limit", "offset", "pages"]),
     ("ReadMcpResource", &["server", "uri"]),
+    ("RequestSecret", &["command", "label", "name", "page", "unconfined_reason", "why"]),
     ("Skill", &["args", "skill"]),
     (
         "Task",

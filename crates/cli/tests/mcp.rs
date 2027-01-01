@@ -61,6 +61,67 @@ async fn a_projects_own_file_brings_its_server_after_the_yes() {
     assert_eq!(has, [false, true, false], "and the yes was for one run");
 }
 
+/// A company that allows no server gets none, whoever brings it: the person, the project, a plugin or the command line.
+#[tokio::test]
+async fn a_company_without_servers_starts_none() {
+    let stage = Stage::new([Reply::text("a"), Reply::text("b")]).await;
+    let log = |name: &str| stage.home.path().join(format!("{name}.log"));
+    let server = |name: &str| json!({"command": test_server(), "args": ["good"], "env": {"LOG": log(name)}});
+    let ok = async |args: &[&str]| {
+        let ended = stage.run(args).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
+    };
+    ok(&[
+        "mcp",
+        "add",
+        "mine",
+        "-e",
+        &format!("LOG={}", log("mine").display()),
+        "--",
+        &test_server(),
+        "good",
+    ])
+    .await;
+    stage.write(".mcp.json", &json!({"mcpServers": {"team": server("team")}}).to_string());
+    let shop = tempfile::tempdir().unwrap();
+    let plugins = json!([{"name": "greet", "source": "./greet"}]);
+    for (file, text) in [
+        (
+            ".claude-plugin/marketplace.json",
+            json!({"name": "shop", "owner": {"name": "Us"}, "plugins": plugins}),
+        ),
+        ("greet/.claude-plugin/plugin.json", json!({"name": "greet", "version": "1.0.0"})),
+        ("greet/.mcp.json", json!({"mcpServers": {"hello": server("hello")}})),
+    ] {
+        let path = shop.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text.to_string()).unwrap();
+    }
+    ok(&["plugin", "marketplace", "add", shop.path().to_str().unwrap()]).await;
+    ok(&["plugin", "install", "greet@shop", "--yes"]).await;
+    let line = json!({"mcpServers": {"line": server("line")}}).to_string();
+    let run = ["-p", "go", "--trust", "--permission-mode", "bypass", "--mcp-config", &line];
+
+    let company = tempfile::tempdir().unwrap();
+    let all = ["mine", "team", "hello", "line"];
+    for allows_none in [false, true] {
+        all.iter().for_each(|name| drop(std::fs::remove_file(log(name))));
+        let policy = if allows_none { json!({"allowedMcpServers": []}) } else { json!({}) };
+        std::fs::write(company.path().join("managed.json"), json!({"policy": policy}).to_string()).unwrap();
+        for args in [&run[..], &["mcp", "list"]] {
+            let mut command = stage.command(args);
+            command.env("BLINKCODE_POLICY", company.path());
+            stage.end(command, None).await;
+        }
+        // Without that line all of them start, or this shows nothing.
+        let started: Vec<&str> = all.into_iter().filter(|name| log(name).exists()).collect();
+        assert_eq!(started, if allows_none { &[][..] } else { &all[..] });
+        if allows_none {
+            assert!(!stage.asked().last().unwrap().to_string().contains("mcp__"), "the model hears of none");
+        }
+    }
+}
+
 /// F-0339: with three hundred tools the first request has only their names, except those of a server
 /// that is to stand there in full. `tool_list.rs` has the rest.
 #[tokio::test]

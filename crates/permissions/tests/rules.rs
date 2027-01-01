@@ -11,7 +11,7 @@ use std::{
 use blinkcode_config::{Behavior, Level, Origin};
 use blinkcode_permissions::{
     Action::{self, Allow, Ask, Deny},
-    Call, Evaluation, Hold, Outside, PermissionEngine, Places, PolicyFile, RuleSet, Sandbox, Shell,
+    Call, Evaluation, Hold, Opens, Outside, PermissionEngine, Places, PolicyFile, RuleSet, Sandbox, Shell,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy, McpName,
@@ -262,12 +262,36 @@ fn a_question_speaks_about_the_whole_line() {
             "This command changes 'a, so nothing is changed', so this mode asks for approval",
         ),
         (
+            "curl https://a.example/1; curl https://b.example/2; rm -rf src; python3 x.py; touch a",
+            "`rm -rf src` deletes a folder and everything in it. It wants to reach a.example and b.example. Only these open, and your files stay behind the sandbox. It also runs Python code and changes a.",
+        ),
+        (
+            "cp README.md a; git push",
+            "`git push` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too. It also changes a.",
+        ),
+        (
+            "ssh host ls; git push",
+            "`ssh host ls` goes to another computer without HTTP, and the sandbox opens nothing else. So all of this would run outside, where it can read and change whatever you can, your keys too. `git push` needs your Git login, which the sandbox hides.",
+        ),
+        (
+            "cargo fetch && cargo build",
+            "`cargo fetch` fetches crates. Cargo keeps them in ~/.cargo, which all your projects share. So all of this would run outside, where it can read and change whatever you can, your keys too. `cargo build` runs outside the sandbox with it, and can read and change whatever you can. `cargo build` would also run the project's own build out there.",
+        ),
+        (
             "rm -rf src; rm -rf docs; rm -rf scripts; git push",
-            "`rm -rf src` deletes a folder and everything in it. The same goes for `rm -rf docs` and `rm -rf scripts`. `git push` needs the network, so it runs outside the sandbox after approval.",
+            "`rm -rf src` deletes a folder and everything in it. The same goes for `rm -rf docs` and `rm -rf scripts`. `git push` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too.",
         ),
         (
             "rm -rf src; rm -rf docs; rm -rf scripts; rm -rf bare; git push",
-            "`rm -rf src` deletes a folder and everything in it. The same goes for `rm -rf docs`, `rm -rf scripts` and `rm -rf bare`. `git push` needs the network, so it runs outside the sandbox after approval.",
+            "`rm -rf src` deletes a folder and everything in it. The same goes for `rm -rf docs`, `rm -rf scripts` and `rm -rf bare`. `git push` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too.",
+        ),
+        (
+            "git push; git push",
+            "`git push` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too.",
+        ),
+        (
+            "git push origin a; git push origin b",
+            "`git push origin a` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too. The same goes for `git push origin b`.",
         ),
         ("touch a && rm -rf src", "`rm -rf src` deletes a folder and everything in it. It also changes a."),
         (
@@ -276,15 +300,15 @@ fn a_question_speaks_about_the_whole_line() {
         ),
         (
             "python3 x.py && git push",
-            "`git push` needs the network, so it runs outside the sandbox after approval. Python code runs outside the sandbox with it, and can read and change whatever you can.",
+            "`git push` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too. Python code runs outside the sandbox with it, and can read and change whatever you can.",
         ),
         (
             "(google-chrome --headless & echo $! >/tmp/c.pid) && node <<'JS'\nx()\nJS\nkill \"$(cat /tmp/c.pid)\"",
-            "`kill '$(…)'` only works outside the sandbox, so it needs approval. `google-chrome --headless` and JavaScript code run outside the sandbox with it, and can read and change whatever you can.",
+            "`kill '$(…)'` can't do its work inside the sandbox. So all of this would run outside, where it can read and change whatever you can, your keys too. `google-chrome --headless` and JavaScript code run outside the sandbox with it, and can read and change whatever you can.",
         ),
         (
             "curl -o a.jpg https://a.example/1; python3 x.py",
-            "`curl -o a.jpg https://a.example/1` needs the network, so all of this runs outside the sandbox after approval. Python code runs outside the sandbox with it, and can read and change whatever you can. It also changes a.jpg.",
+            "`curl -o a.jpg https://a.example/1` wants to reach a.example. Only that opens, and your files stay behind the sandbox. It also runs Python code and changes a.jpg.",
         ),
     ] {
         let got = world.run(&engine, Default, line);
@@ -474,7 +498,7 @@ fn a_refused_file_in_a_folder_that_is_searched() {
     assert_eq!(world.run(&one, Default, "find . -name '.e*' | xargs grep needle").action, Ask);
     let held = world.run(&world.engine(set(), true), Default, "grep -r needle .");
     assert_eq!(held.action, Allow);
-    assert_eq!(held.hold, Some(Hold::Sandbox { also_writable: Vec::new() }));
+    assert_eq!(held.hold, Some(Hold::sandbox()));
     assert_eq!(
         world.engine(set(), true).refused_files().files,
         [world.root.join("docs")],
@@ -840,8 +864,12 @@ fn servers_agents_and_skills() {
     assert_eq!(task(&deny("Task(Explore)"), "Plan"), Allow);
     let skill = call(&deny("Skill(deploy:*)"), "Skill", json!({"skill": "deploy"}), Access::None);
     assert_eq!(skill.action, Deny);
-    let command =
-        || Access::Execute { command: "ls".into(), cwd: world.root.clone(), unconfined_reason: None };
+    let command = || Access::Execute {
+        command: "ls".into(),
+        cwd: world.root.clone(),
+        unconfined_reason: None,
+        hosts: Vec::new(),
+    };
     let background = deny("Bash(run_in_background:true)");
     assert_eq!(call(&background, "Bash", json!({"run_in_background": true}), command()).action, Deny);
     assert_eq!(call(&background, "Bash", json!({"run_in_background": false}), command()).action, Allow);
@@ -883,6 +911,14 @@ fn what_dont_ask_again_offers() {
         ("rm README.md", Some("Bash(rm README.md)")),
         ("cat OUT/secret.txt", Some("Read(/OUT/secret.txt)")),
         ("echo x > notes.txt", Some("Edit(/ROOT/notes.txt)")),
+        // A folder of the project, and never the whole project or a folder with settings.
+        ("echo x > src/new.txt", Some("Edit(/ROOT/src/**)")),
+        ("touch docs/deep/a", Some("Edit(/ROOT/docs/deep/**)")),
+        ("echo x > .cache/new.txt", Some("Edit(/ROOT/.cache/new.txt)")),
+        // The tool of a package, by its name.
+        ("npx tsc --noEmit", Some("Bash(npx tsc:*)")),
+        ("npx @biomejs/biome check .", Some("Bash(npx @biomejs/biome:*)")),
+        ("pnpm exec eslint .", Some("Bash(pnpm exec eslint:*)")),
         // A star in the command is only a star in the rule.
         ("'*'", Some("Bash(\\*)")),
         ("mytool '*'", Some("Bash(mytool \\*)")),
@@ -894,7 +930,10 @@ fn what_dont_ask_again_offers() {
         ("python3 x.py", None),
         ("node x.js", None),
         ("bash scripts/x.sh", None),
-        ("npx prettier .", None),
+        ("npx tsx x.ts", None),
+        ("npx cross-env A=1 evil", None),
+        ("npx --yes prettier .", None),
+        ("npx ./evil", None),
         ("sudo ls", None),
         ("find . -exec evil {} +", None),
         ("ssh host ls", None),
@@ -961,12 +1000,17 @@ fn the_sandbox_and_the_way_out_of_it() {
             command: command.into(),
             cwd: world.root.clone(),
             unconfined_reason: Some("it needs the daemon".into()),
+            hosts: Vec::new(),
         };
         engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode })
     };
     let with = |rules: &[&str], sandbox| world.engine(allow(rules), true).with_sandbox(sandbox);
     let on = || Sandbox { works: true, ..Sandbox::default() };
-    let inside = || Some(Hold::Sandbox { also_writable: Vec::new() });
+    let inside = || Some(Hold::sandbox());
+    let reaching = |hosts: &[&str]| {
+        let hosts = hosts.iter().map(|host| (*host).to_owned()).collect();
+        Some(Hold::Sandbox { also_writable: Vec::new(), opens: Opens { hosts, ports: Vec::new() } })
+    };
     let got = |engine: &PermissionEngine, mode, command: &str| {
         let got = world.run(engine, mode, &world.fill(command));
         (got.action, got.hold)
@@ -983,7 +1027,7 @@ fn the_sandbox_and_the_way_out_of_it() {
     assert_eq!(leave(&engine, DontAsk, "npm test").action, Deny);
     let bypassed = leave(&engine, Bypass, "npm test");
     assert_eq!((bypassed.action, bypassed.hold), (Allow, Some(Hold::Outside)));
-    assert_eq!(got(&engine, Bypass, "./evil"), (Allow, inside()), "`bypass` leaves the sandbox on");
+    assert_eq!(got(&engine, Bypass, "./evil"), (Allow, reaching(&["*"])), "`bypass` leaves the sandbox on");
     let refusing = world.engine(RuleSet::new().with(Behavior::Deny, "Bash(npm test:*)"), true);
     assert_eq!(leave(&refusing, Bypass, "npm test").action, Deny);
 
@@ -991,7 +1035,7 @@ fn the_sandbox_and_the_way_out_of_it() {
     let engine = with(&["Bash(docker ps:*)", "Bash(git:*)", "Bash(git fetch:*)"], on());
     assert_eq!(got(&engine, Default, "docker ps -a"), (Allow, Some(Hold::Outside)));
     assert_eq!(got(&engine, Default, "docker images"), (Ask, Some(Hold::Outside)));
-    assert_eq!(got(&engine, Default, "git fetch"), (Allow, Some(Hold::Outside)));
+    assert_eq!(got(&engine, Default, "git fetch"), (Allow, reaching(&["code.example"])));
     assert_eq!(got(&engine, Default, "git push"), (Ask, Some(Hold::Outside)), "`git:*` doesn't say so");
     assert_eq!(got(&engine, Default, "docker ps | grep web"), (Allow, Some(Hold::Outside)));
     assert_eq!(got(&engine, Default, "docker ps; ./evil").0, Ask, "the rest would go with it");
@@ -1009,8 +1053,8 @@ fn the_sandbox_and_the_way_out_of_it() {
     for mode in [Default, AcceptEdits, Plan, Auto, DontAsk, Bypass] {
         assert_eq!(leave(&shut, mode, "npm test").action, Deny, "{mode:?}");
         assert_eq!(got(&shut, mode, "docker ps").0, Deny, "{mode:?}");
-        assert_eq!(got(&shut, mode, "npm install").0, Deny, "{mode:?}");
     }
+    assert_eq!(got(&shut, Default, "npm install"), (Ask, reaching(&["registry.npmjs.org"])));
     let shut = with(&[], Sandbox { may_leave: false, excluded: vec!["mytool *".into()], ..on() });
     assert_eq!(got(&shut, Default, "mytool x").0, Deny, "an exception is a way out too");
     let none = with(&[], Sandbox { required: true, ..Sandbox::default() });
@@ -1034,7 +1078,7 @@ fn the_sandbox_and_the_way_out_of_it() {
         "docker ps; echo x > a.txt",
         "docker ps; ./evil",
     ] {
-        assert_eq!(got(&engine, Bypass, line), (Allow, inside()), "{line}");
+        assert_eq!(got(&engine, Bypass, line), (Allow, reaching(&["*"])), "{line}");
     }
     for (line, place) in [
         ("echo x >> ~/.zshrc", world.home.join(".zshrc")),
@@ -1065,7 +1109,7 @@ fn the_sandbox_and_the_way_out_of_it() {
     let named = with(&[&world.fill("Bash(cp README.md OUT/x)")], on());
     assert_eq!(
         got(&named, Default, "cp README.md OUT/x"),
-        (Allow, Some(Hold::Sandbox { also_writable: vec![world.out.join("x")] }))
+        (Allow, Some(Hold::Sandbox { also_writable: vec![world.out.join("x")], opens: Opens::default() }))
     );
 
     // A plan changes nothing, so it lets nothing out that could.
@@ -1076,7 +1120,7 @@ fn the_sandbox_and_the_way_out_of_it() {
 
     // After a yes a file outside is open, and a protected place alone, but never what moves Git.
     let also = |command: &str| match got(&engine, Default, command) {
-        (Ask, Some(Hold::Sandbox { also_writable })) => also_writable,
+        (Ask, Some(Hold::Sandbox { also_writable, .. })) => also_writable,
         other => panic!("{command}: {other:?}"),
     };
     assert_eq!(also("cp README.md OUT/x"), [world.out.join("x")]);
@@ -1172,7 +1216,7 @@ fn reasons_are_clear() {
     for (command, reason) in [
         (
             "curl https://example.com",
-            "This command needs the network, so it runs outside the sandbox after approval",
+            "It wants to reach example.com. Only that opens, and your files stay behind the sandbox.",
         ),
         ("git fetch && git push", "Your rule `Bash(git push:*)` refuses `git push`."),
     ] {
@@ -1199,6 +1243,8 @@ fn an_offer_says_in_words_what_it_allows() {
         ("cat OUT/*", "reading OUT/secret.txt"),
         ("ls OUT", "exactly ls OUT"),
         ("echo x > new.txt", "changing ROOT/new.txt"),
+        ("touch src/new.txt", "changing files in ROOT/src"),
+        ("npx tsc --noEmit", "commands that start with npx tsc"),
     ] {
         let offer = world.run(&engine, Default, &world.fill(command)).offer.unwrap();
         assert_eq!(offer.covers, world.fill(covers), "{command}");
@@ -1564,7 +1610,7 @@ fn a_home_folder_is_no_project_for_commands() {
             let got = run(&here, mode, line);
             let why = format!("changes ~/{place}, and in ~ no command changes anything without your yes");
             assert!(got.action == Ask && got.reason.ends_with(&why), "{mode:?} {line}: {got:?}");
-            let opened = Hold::Sandbox { also_writable: vec![home.join(place)] };
+            let opened = Hold::Sandbox { also_writable: vec![home.join(place)], opens: Opens::default() };
             assert_eq!(got.hold, Some(opened), "{line}: a yes is for this place");
             let offered = got.offer.map(|offer| offer.rule).unwrap_or_default();
             assert!(offered.is_empty() || offered.ends_with(&format!("{place})")), "{line}: {offered}");
@@ -1586,7 +1632,9 @@ fn a_home_folder_is_no_project_for_commands() {
             ("touch -a new", false),
             ("mkdir new", false),
         ] {
-            let Some(Hold::Sandbox { also_writable }) = run(&here, mode, line).hold else { panic!("{line}") };
+            let Some(Hold::Sandbox { also_writable, .. }) = run(&here, mode, line).hold else {
+                panic!("{line}")
+            };
             let [place] = &*also_writable else { panic!("{line}: {also_writable:?}") };
             // A path that ends with `/` is a folder, and no file is put there for it.
             assert_eq!(!place.as_os_str().as_encoded_bytes().ends_with(b"/"), is_file, "{line}");

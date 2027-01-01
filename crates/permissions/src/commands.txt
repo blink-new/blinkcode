@@ -34,6 +34,13 @@
 #                            for a command that only reads: with one of these words in a line that
 #                            is no comment, or without words, by being there. `project.rs` looks
 #                            at the settings of Git itself.
+#   > names | way | words    how a command that needs the network reaches other computers:
+#                            `hosts` these, `address` those in its words or in the settings of the
+#                            repository, `database` one of those at this port. The others lead out of the sandbox: `login` it needs this
+#                            login, `direct` it speaks something else than HTTP, `wide` it installs for
+#                            the whole computer, `crates` it writes where all projects of Cargo read.
+#                            Without a line here nobody can say where it goes before it runs.
+#   >> hosts                 they take files from anybody with an account, those below them too
 #   $ NAMES                  variables that change nothing about what runs
 #   $! NAMES                 variables that can change which program runs, or where things go
 
@@ -322,7 +329,10 @@ docker compose ps, docker compose ls, docker compose logs, docker compose images
 node, nodejs | reads | @node | -vch --version --check --help --v8-options
 npm | sub | | -vsh --version --prefix=cwd -C=cwd -w= --workspace= --workspaces --silent --loglevel= --no-color --help --script-shell=! --node-options=! --userconfig=! --globalconfig=! --shell=! --git=! --init-module=! --onload-script=!
 npm ls, npm list, npm la, npm ll, npm explain, npm why, npm root, npm prefix, npm bin, npm query, npm pkg get, npm config get, npm config list, npm config ls, npm get, npm help, npm run -, npm sbom | reads | text* | %npm
-npm pkg, npm config, npm cache, npm dist-tag, npm token, npm access, npm owner, npm team, npm org | sub | | %npm
+npm pkg, npm config, npm cache | sub | | %npm
+npm dist-tag, npm token, npm access, npm owner, npm team, npm org | sub net | | %npm
+npm publish, npm unpublish, npm deprecate, npm profile, pnpm publish, yarn publish, bun publish, uv publish, poetry publish, gem push, gem yank, cargo publish, cargo yank, cargo owner, cargo login | other net | text*
+twine upload | other net | read*
 npm run, npm run-script | sub | | %npm --if-present --ignore-scripts
 npm test, npm t, npm start, npm stop, npm restart, npm version | other | text* | %npm --if-present
 npm install, npm i, npm ci, npm add, npm update, npm up, npm uninstall, npm remove, npm rm, npm audit, npm outdated, npm view, npm info, npm show, npm search, npm ping, npm whoami, npm pack, npm link, npm dedupe, npm rebuild, npm login, npm logout, npm init, npm create, npm diff, npm doctor, npm fund | network | text* | %npm --registry=!
@@ -376,6 +386,7 @@ rustfmt | reads | read*+--check+--version+-V | -lvV --check --edition= --version
 rustup | sub | | -Vvq --version
 rustup show, rustup toolchain list, rustup target list, rustup component list, rustup which, rustup override list | reads | text* | -v --installed --toolchain= --verbose
 rustup toolchain, rustup target, rustup component, rustup override | sub
+rustup update, rustup install, rustup toolchain install, rustup target add, rustup component add | other net | text*
 cc, gcc, g++, clang, clang++, c++, swift | reads | none+-v+--version+_version+_dumpversion+_dumpmachine | -v --version _version _dumpversion _dumpmachine
 terraform, tofu | sub | | _chdir=cwd -v --version _version _help
 terraform version, tofu version | reads | none | _json
@@ -391,9 +402,10 @@ gh pr create, gh pr edit, gh pr comment, gh pr review, gh issue create, gh issue
 heroku, fly, flyctl, vercel, netlify, wrangler, supabase, firebase, aws, gcloud, az, doctl, railway, render | sub net | | --profile= --region= --project= --version -v
 aws s3 | sub net
 aws s3 cp, aws s3 sync, aws s3 mv | network | from to | --recursive --quiet --dryrun --only-show-errors --no-progress --delete --exact-timestamps --size-only --follow-symlinks --no-follow-symlinks --exclude= --include= --acl= --profile= --region= --endpoint-url= --storage-class= --content-type= --cache-control= --content-encoding= --content-disposition= --metadata= --metadata-directive= --expires= --sse[=] --sse-kms-key-id= --request-payer[=] --page-size=
-curl | network | text* | -fsSLkvIigGlnNOJ# -X= -H=data -d=data -o=write -T=read -K=! --config=! -F=form -E=read -u= -A= -b= -c=write -m=num -w= --output=write --request= --header=data --data=data --data-ascii=data --data-binary=data --data-urlencode=data --data-raw= --json=data --form=form --form-string= --upload-file=read --cert=read --key=read --cacert=read --netrc-file=read --cookie-jar=write --dump-header=write -D=write --trace=write --trace-ascii=write --stderr=write --max-time=num --connect-timeout=num --retry=num --url= --output-dir=write
-wget | network | text* | -qcNrkpSv -O=write -P=write -o=write -a=write --output-document=write --directory-prefix=write --output-file=write --use-askpass=! -e=! --execute=! --config=! -i=read --post-file=read --timeout=num --tries=num
+curl | network | text* | -fsSLkvIigGlnNOJ# -X= -H=data -d=data -o=write -T=read -K=! --config=! -F=form -E=read -u= -A= -b= -c=write -m=num -w= --output=write --request= --header=data --data=data --data-ascii=data --data-binary=data --data-urlencode=data --data-raw= --json=data --form=form --form-string= --upload-file=read --cert=read --key=read --cacert=read --netrc-file=read --cookie-jar=write --dump-header=write -D=write --trace=write --trace-ascii=write --stderr=write --max-time=num --connect-timeout=num --retry=num --url= --output-dir=write -4 -6 -0 -Z -r= -e= -C= --silent --show-error --fail --fail-with-body --fail-early --location --head --include --insecure --compressed --verbose --ipv4 --ipv6 --globoff --get --http1.0 --http1.1 --http2 --http2-prior-knowledge --http3 --no-buffer --no-progress-meter --progress-bar --remote-name --remote-name-all --remote-header-name --remote-time --retry-connrefused --retry-all-errors --tlsv1.2 --tlsv1.3 --basic --digest --anyauth --path-as-is --raw --parallel --next --no-keepalive --junk-session-cookies --tcp-nodelay --retry-delay=num --retry-max-time=num --max-redirs=num --max-filesize=num --limit-rate= --user= --user-agent= --referer= --cookie= --write-out= --range= --proto= --proto-redir= --proto-default= --speed-limit=num --speed-time=num --cert-type= --key-type= --ciphers= --tls-max= --oauth2-bearer= --url-query= --continue-at= --keepalive-time=num --rate= --parallel-max=num --expect100-timeout=num --etag-compare=read --etag-save=write --capath=read --crlfile=read --time-cond= --noproxy=
+wget | network | text* | -qcNrkpSv -O=write -P=write -o=write -a=write --output-document=write --directory-prefix=write --output-file=write --use-askpass=! -e=! --execute=! --config=! -i=read --post-file=read --timeout=num --tries=num -U= -t=num -T=num -l=num --quiet --verbose --continue --timestamping --recursive --mirror --no-parent --page-requisites --convert-links --show-progress --no-check-certificate --server-response --spider --content-disposition --retry-connrefused --level=num --user-agent= --header= --wait=num --waitretry=num --max-redirect=num --read-timeout=num --connect-timeout=num --method= --body-data= --post-data=
 http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute, mtr, dig, nslookup, host, whois, nmap | network | text*
+psql, pg_dump, pg_restore, pg_isready, createdb, dropdb, vacuumdb, mysql, mysqldump, mysqladmin, mariadb, mariadb-dump, redis-cli, valkey-cli, mongosh, mongodump, mongorestore | other net | text*
 
 ! npm publish, npm unpublish, npm deprecate, pnpm publish, yarn publish, yarn npm publish, bun publish, cargo publish, cargo yank, cargo owner, gem push, gem yank, poetry publish, uv publish, twine upload, docker push, helm push | * | it publishes something that others will use
 ! npm dist-tag, npm token, npm access, npm owner | * | it changes what others see
@@ -418,7 +430,7 @@ http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute,
 
 # They ask the compiler for its version, and a helper for the password of an index. `cargo-fmt` is
 # a program of its own, so a name in the settings can take its place.
-< cargo metadata, cargo tree | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include credential-provider global-credential-providers credential-alias credential-process
+< cargo metadata, cargo tree, cargo fetch, cargo add, cargo remove, cargo update, cargo generate-lockfile, cargo vendor, cargo search, cargo publish, cargo yank, cargo owner, cargo login, cargo install | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include credential-provider global-credential-providers credential-alias credential-process
 < cargo fmt | .cargo/config.toml .cargo/config | fmt include
 # Each of these is `rustup`, which starts the one the project wants.
 < cargo, rustc, clippy-driver, rustfmt, rustup | rust-toolchain.toml rust-toolchain | path /
@@ -439,3 +451,52 @@ http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute,
 < deno lint | deno.json deno.jsonc | plugins
 # It writes the state of the repository into programs, and asks for it with `hg` or `bzr`.
 < go list | .hg .bzr .fslckout |
+
+# ---- How they reach other computers
+> npm, npx, pnpm, pnpx, bun, bunx | hosts | registry.npmjs.org
+> yarn | hosts | registry.yarnpkg.com registry.npmjs.org repo.yarnpkg.com
+> pip, pip3, pipx, uv, uvx, poetry | hosts | pypi.org files.pythonhosted.org
+> gem, bundle | hosts | rubygems.org index.rubygems.org
+> go | hosts | proxy.golang.org sum.golang.org
+> git, curl, wget, http, https, xh, httpie | address |
+> git push | login | your Git login
+> npm publish, npm unpublish, npm deprecate, npm login, npm logout, npm whoami, npm token, npm access, npm owner, npm team, npm org, npm dist-tag, npm profile, pnpm publish, yarn publish, yarn npm publish, bun publish | login | your npm login
+> uv publish, poetry publish, twine upload | login | your login at PyPI
+> gem push, gem yank | login | your login at RubyGems
+> cargo publish, cargo yank, cargo owner, cargo login | login | your login at crates.io
+> cargo | crates |
+> gh | login | your GitHub login
+> glab | login | your GitLab login
+> aws, gcloud, az, doctl, heroku, fly, flyctl, vercel, netlify, wrangler, supabase, firebase, railway, render, kubectl, helm, oc | login | your login there
+> psql, pg_dump, pg_restore, pg_isready, createdb, dropdb, vacuumdb | database | 5432
+> mysql, mysqldump, mysqladmin, mariadb, mariadb-dump | database | 3306
+> redis-cli, valkey-cli | database | 6379
+> mongosh, mongodump, mongorestore | database | 27017
+> ssh, mosh, scp, sftp, rsync, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute, mtr, dig, nslookup, host, whois, nmap | direct |
+> npm link, bun upgrade, uv python install, uv tool install, uv self, pipx install, brew, rustup | wide |
+
+>> npmjs.org npmjs.com yarnpkg.com pypi.org rubygems.org crates.io packagist.org jsr.io nuget.org hex.pm pub.dev
+>> github.com ghcr.io gitlab.com bitbucket.org codeberg.org sr.ht gitee.com huggingface.co hf.co docker.io docker.com quay.io
+>> pastebin.com paste.rs dpaste.com hastebin.com ix.io 0x0.st transfer.sh file.io tmpfiles.org catbox.moe bashupload.com termbin.com webhook.site
+>> amazonaws.com storage.googleapis.com blob.core.windows.net r2.dev workers.dev ngrok.io ngrok.app ngrok-free.app trycloudflare.com dropbox.com
+
+# ---- What of the project they start by themselves
+# Out of the sandbox that would have every right of the person. `git` says it itself, by its hooks.
++ gh pr create, gh pr new, gh repo create, glab mr create, glab mr new | hooks of git push
++ gh pr checkout, gh pr co, gh co, gh pr merge, gh pr close, gh repo sync, gh repo fork, gh issue develop, glab mr checkout, glab repo fork | hooks of git pull
++ npm, pnpm, yarn, bun, cargo, poetry publish, pipx install, uv tool install, brew install, brew reinstall | the project's own build
++ npm whoami, npm login, npm logout, npm adduser, npm token, npm access, npm owner, npm team, npm org, npm dist-tag, npm profile, npm unpublish, npm deprecate, npm view, npm info, npm show, npm search, npm ping, npm outdated | nothing
++ cargo yank, cargo owner, cargo login, cargo logout, cargo search, cargo fetch, cargo add, cargo remove, cargo update, cargo generate-lockfile, cargo vendor | nothing
++ brew bundle | what the project's `Brewfile` says
++ docker compose up, docker compose run, docker compose create, docker compose build, docker compose watch, docker-compose up, docker-compose run, docker-compose create, docker-compose build, podman compose, podman-compose, nerdctl compose, docker stack deploy, docker buildx bake | compose
++ vercel, netlify, wrangler, firebase, fly, flyctl, railway, supabase, heroku, render | the project's own build
++ vercel ls, vercel list, vercel logs, vercel inspect, vercel whoami, vercel login, vercel logout, vercel env, vercel domains, vercel dns, vercel alias, vercel certs, vercel project, vercel projects, vercel teams, vercel link, vercel promote, vercel rollback, vercel remove, vercel rm | nothing
++ netlify status, netlify login, netlify logout, netlify sites, netlify sites:list, netlify env, netlify env:list, netlify env:get, netlify env:set, netlify logs, netlify link, netlify unlink | nothing
++ wrangler whoami, wrangler login, wrangler logout, wrangler tail, wrangler d1, wrangler kv, wrangler r2, wrangler secret, wrangler queues, wrangler deployments, wrangler versions list, wrangler versions view, wrangler rollback, wrangler pages project, wrangler pages deployment | nothing
++ firebase login, firebase logout, firebase use, firebase projects:list, firebase apps:list, firebase functions:log, firebase functions:list, firebase hosting:channel:list | nothing
++ fly logs, fly status, fly secrets, fly apps, fly auth, fly machine, fly machines, fly ips, fly volumes, fly ssh, fly scale, fly releases, fly certs, fly regions, fly version | nothing
++ flyctl logs, flyctl status, flyctl secrets, flyctl apps, flyctl auth, flyctl machine, flyctl machines, flyctl ips, flyctl volumes, flyctl ssh, flyctl scale, flyctl releases, flyctl certs, flyctl regions, flyctl version | nothing
++ railway logs, railway status, railway whoami, railway login, railway logout, railway variables, railway link, railway list, railway domain, railway open | nothing
++ supabase login, supabase logout, supabase link, supabase status, supabase projects, supabase orgs, supabase secrets, supabase branches, supabase migration list, supabase inspect | nothing
++ heroku login, heroku logout, heroku whoami, heroku auth, heroku auth:whoami, heroku logs, heroku ps, heroku config, heroku config:get, heroku config:set, heroku apps, heroku apps:info, heroku releases, heroku addons, heroku domains, heroku status | nothing
++ render login, render logout, render whoami, render logs, render services, render deploys, render jobs, render workspace, render workspaces | nothing

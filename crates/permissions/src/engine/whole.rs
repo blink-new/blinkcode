@@ -3,10 +3,11 @@
 
 use blinkcode_protocol::PermissionMode;
 
-use super::{Answer, BY_MODE, Finding, NEEDS_NETWORK, ONLY_OUTSIDE, UNKEPT, View, named, sentence};
+use super::{Answer, BY_MODE, Finding, Hold, Opens, UNKEPT, View, named, sentence, with_more};
 use crate::{
     deeds::deletes,
     judge::{Effect, GOES_ONLINE, Judged, Via, shown_word},
+    starts::starts,
 };
 
 /// Names of files that a sentence can hold.
@@ -21,47 +22,77 @@ impl View<'_> {
         (finding.destructive, finding.answered_by, self.leaves(part))
     }
 
-    /// `asks`: the parts that need a yes, each with its reason and the most serious first.
+    /// Whether the hosts that it opens are all there is to say about this part.
+    fn is_about_hosts(self, part: &Judged, finding: &Finding) -> bool {
+        let opening = self.opening(std::slice::from_ref(part), finding.opens.clone());
+        opening.is_some_and(|opening| opening.why == finding.why)
+    }
+
+    /// `asks`: the parts that need a yes, each with its reason and the most serious first. `opens`: what a yes opens
+    /// for the whole line.
     pub(super) fn about_all(
         self,
         mode: PermissionMode,
         judged: &[Judged],
         asks: &[(usize, Finding)],
+        opens: &Opens,
     ) -> String {
         let is_by_mode = |finding: &Finding| finding.why.ends_with(BY_MODE);
         let (by_mode, others): (Vec<_>, Vec<_>) = asks.iter().partition(|(_, finding)| is_by_mode(finding));
         let mut told: Vec<String> = Vec::new();
 
-        // Settings that can't be read are one reason for all parts, and the same part twice needs one.
-        let mut reasons: Vec<(String, &str, bool)> = Vec::new();
-        // The same reason for another part is said once, with both parts.
-        let mut also: Vec<(&str, usize, Vec<String>)> = Vec::new();
-        for (index, finding) in &others {
+        let named_if_one_of_many = |part: &str, why: &str| {
+            if judged.len() == 1 { why.to_owned() } else { named(part, why) }
+        };
+        // One part that can't work inside takes the whole line with it. What that means is said once.
+        let mut means = (judged.len() > 1).then_some(ALL_LEAVES);
+        let goes_out = self.hold(mode, judged, &[]) == Hold::Outside;
+        let out = judged.iter().find(|part| goes_out && self.leaves(part));
+        let behind_why = |index: usize, finding: &Finding| {
+            let part = Some(&judged[index]).filter(|part| self.leaves(part))?;
+            finding.why.strip_prefix(&self.why_outside(part)).map(str::to_owned)
+        };
+
+        // Settings that can't be read are one reason for all parts, and the same part twice needs one. Two that were
+        // cut to the same letters look like one, so they are counted.
+        let says_it =
+            |index: usize, finding: &Finding| behind_why(index, finding).is_some() || finding.why == UNKEPT;
+        let mut all: Vec<Reason<'_>> = Vec::new();
+        for (index, finding) in others.iter().copied() {
             let part = &judged[*index].shown;
-            let whole = if judged.len() == 1 { finding.why.clone() } else { named(part, &finding.why) };
-            if let Some((_, _, parts)) = also.iter_mut().find(|(why, ..)| *why == finding.why) {
-                let part = format!("`{}`", both_ends(part));
-                if !reasons.iter().any(|(known, ..)| *known == whole) && !parts.contains(&part) {
-                    parts.push(part);
-                }
-            } else if !reasons.iter().any(|(known, ..)| *known == whole) {
-                also.push((&finding.why, reasons.len(), Vec::new()));
-                // Only a sentence of ours says that the line leaves, whatever a file is called.
-                let says_so = [NEEDS_NETWORK, ONLY_OUTSIDE, UNKEPT].contains(&finding.why.as_str());
-                reasons.push((whole, part, says_so));
+            if self.is_about_hosts(&judged[*index], finding) {
+                continue;
             }
-        }
-        let mut shown: Vec<(String, bool)> = Vec::new();
-        for (at, (whole, part, says_so)) in reasons.iter().enumerate() {
-            let short = match judged.len() {
-                1 => whole.clone(),
-                _ => whole.replacen(&format!("`{part}`"), &format!("`{}`", both_ends(part)), 1),
+            let known = named_if_one_of_many(part, &finding.why);
+            let is_way_out = out.is_some_and(|out| out.shown == *part) && says_it(*index, finding);
+            // The same reason for another part is said once, with both parts.
+            if let Some(same) = all.iter_mut().find(|reason| reason.finding.why == finding.why) {
+                same.is_way_out |= is_way_out;
+                let part = format!("`{}`", both_ends(part));
+                if same.known != known && !same.others.contains(&part) {
+                    same.others.push(part);
+                }
+                continue;
+            }
+            let why = match behind_why(*index, finding).filter(|_| judged.len() > 1) {
+                Some(more) => {
+                    format!("{}{more}", with_more(self.needs_outside(&judged[*index]), means.take()))
+                }
+                None => finding.why.clone(),
             };
-            let others =
-                also.iter().find(|(_, reason, _)| *reason == at).map_or(&[][..], |(.., parts)| parts);
-            let short = match others {
+            let whole = named_if_one_of_many(part, &why);
+            all.push(Reason { known, whole, index: *index, finding, is_way_out, others: Vec::new() });
+        }
+        let mut shown: Vec<(String, usize, &Finding)> = Vec::new();
+        for reason in &all {
+            let part = &judged[reason.index].shown;
+            let short = match judged.len() {
+                1 => reason.whole.clone(),
+                _ => reason.whole.replacen(&format!("`{part}`"), &format!("`{}`", both_ends(part)), 1),
+            };
+            let short = match &reason.others[..] {
                 [] => short,
-                _ => {
+                others => {
                     // Names that were cut to the same letters are counted.
                     let new: Vec<String> =
                         others.iter().filter(|other| !short.contains(&***other)).cloned().collect();
@@ -70,21 +101,44 @@ impl View<'_> {
                     format!("{} The same goes for {}", sentence(&short), listed(&names))
                 }
             };
-            if shown.len() < REASONS && !shown.iter().any(|(known, _)| *known == short) {
-                shown.push((short, *says_so));
+            if shown.len() < REASONS && !shown.iter().any(|(known, ..)| *known == short) {
+                shown.push((short, reason.index, reason.finding));
             }
         }
-        let mut more = reasons.len() - shown.len();
-        let out = judged.iter().find(|part| self.leaves(part));
-        if let Some(part) = out.filter(|_| !shown.iter().any(|(_, says_so)| *says_so)) {
-            let why = if part.why == GOES_ONLINE { "needs the network" } else { "can't work in the sandbox" };
-            told.push(format!(
-                "`{}` {why}, so all of this runs {OUTSIDE} after approval",
-                both_ends(&part.shown)
-            ));
-            more -= usize::from(reasons.iter().any(|(_, known, says_so)| *says_so && *known == part.shown));
+        let mut more = all.len() - shown.len();
+        if let Some(part) = out.filter(|_| !shown.iter().any(|(_, index, finding)| says_it(*index, finding)))
+        {
+            more -= usize::from(all.iter().any(|reason| reason.is_way_out));
+            let why = match judged.len() {
+                1 => self.why_outside(part),
+                _ => with_more(self.needs_outside(part), Some(ALL_LEAVES)),
+            };
+            told.push(named_if_one_of_many(&both_ends(&part.shown), &why));
         }
-        let reasons = shown.into_iter().map(|(short, _)| short);
+        let started = judged
+            .iter()
+            .filter(|_| out.is_some())
+            .filter_map(|part| Some((part, starts(part, &self.engine.places)?)))
+            .find(|(_, starts)| {
+                !shown.iter().any(|(_, index, finding)| {
+                    finding.why.starts_with(&with_more(self.why_outside(&judged[*index]), Some(starts)))
+                })
+            });
+        let mut reasons: Vec<String> = shown.into_iter().map(|(short, ..)| short).collect();
+        // The hosts stand first, or behind what is more serious.
+        if let Some(opening) = self.opening(judged, opens.clone()) {
+            let openers: Vec<usize> = asks
+                .iter()
+                .filter(|(_, finding)| !finding.opens.is_empty())
+                .map(|(index, _)| *index)
+                .collect();
+            let opening = match openers.as_slice() {
+                [only] => named_if_one_of_many(&both_ends(&judged[*only].shown), &opening.why),
+                _ => opening.why,
+            };
+            let is_first = asks.first().is_some_and(|(_, finding)| !finding.opens.is_empty());
+            reasons.insert(if is_first { 0 } else { reasons.len().min(1) }, opening);
+        }
         told.extend(reasons);
         if more > 0 {
             let parts = if more == 1 { "part of it needs" } else { "parts of it need" };
@@ -102,6 +156,7 @@ impl View<'_> {
         } else if !runs.is_empty() {
             does.push(format!("runs {}", listed(&runs)));
         }
+        told.extend(started.map(|(part, starts)| named_if_one_of_many(&both_ends(&part.shown), &starts)));
         for (verb, is_wanted) in [("deletes", true), ("changes", false)] {
             let parts = by_mode.iter().map(|(index, _)| &judged[*index]);
             let files = self.files_of(mode, parts, is_wanted);
@@ -171,7 +226,22 @@ impl View<'_> {
     }
 }
 
+/// Why some parts of a line need a yes.
+struct Reason<'a> {
+    /// With the name of the part, as it is told without what it means for the line.
+    known: String,
+    whole: String,
+    index: usize,
+    finding: &'a Finding,
+    /// It is why the line leaves, which is told in any case.
+    is_way_out: bool,
+    /// More parts that need it for the same reason.
+    others: Vec<String>,
+}
+
 const OUTSIDE: &str = "outside the sandbox";
+const ALL_LEAVES: &str =
+    "so all of this would run outside, where it can read and change whatever you can, your keys too";
 
 /// What runs beside the parts that need a yes: `Python code`, or a command by its name: `make`, `npm test`.
 #[derive(PartialEq)]

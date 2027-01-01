@@ -54,7 +54,9 @@ use crate::{
     attach, drafts, history,
     input::Input,
     look::foot::effort_name,
-    own, shortcuts, small,
+    own,
+    secret::Given,
+    shortcuts, small,
     theme::Wish,
     words::Words,
 };
@@ -187,6 +189,7 @@ pub fn end_by(signal: i32) -> ! {
 /// Runs the screen until the person leaves. The terminal is as it was when this returns, and
 /// also after a panic or a signal.
 pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<Ended> {
+    app.set_finds_keys(setup.host.finds_keys());
     if setup.term == "dumb" {
         return Err(io::Error::other("this terminal (TERM=dumb) can't show a screen. --plain works in it"));
     }
@@ -269,7 +272,8 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     let goes_on = matches!(result, Ok(Ended::Switched { .. } | Ended::Elsewhere { .. }));
     let mut typed = window.parser.take_rest();
     typed.extend(system.close(inbox, goes_on));
-    if goes_on {
+    // The rest of a secret belongs to no prompt of the next session.
+    if goes_on && !app.is_typing_secret() {
         *TYPED.lock().unwrap_or_else(PoisonError::into_inner) = typed;
     }
     window.saver.finish();
@@ -613,6 +617,11 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::GiveSecret { request_id, given } => {
+                        let given = given.map(|(Given(value), keep)| (value, keep));
+                        app.secret_given(&request_id, self.host.give_secret(&request_id, given));
+                        self.is_dirty = true;
+                    }
                     Effect::Server { name, order } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -637,6 +646,26 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
                             inbox.system(Message::Show("What is new".to_owned(), host.changelog()));
+                        });
+                    }
+                    Effect::KeepKeys { keys, is_for_later } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let mut keys = keys.into_iter();
+                            let result =
+                                keys.try_for_each(|(name, Given(value))| host.add_secret(&name, value));
+                            inbox.system(Message::KeysKept { result, is_for_later });
+                        });
+                    }
+                    effect @ (Effect::Secrets | Effect::ForgetSecret(_)) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            if let Effect::ForgetSecret(name) = effect
+                                && let Err(why) = host.forget_secret(&name)
+                            {
+                                inbox.system(Message::Said(why));
+                            }
+                            inbox.system(host.secrets().map_or_else(Message::Said, Message::Secrets));
                         });
                     }
                     Effect::Status => {
@@ -920,6 +949,14 @@ impl Window<'_> {
                 }
                 Message::StatusLine(text) => {
                     app.set_status_line(&text);
+                    self.is_dirty = true;
+                }
+                Message::Secrets(secrets) => {
+                    app.show_secrets(secrets);
+                    self.is_dirty = true;
+                }
+                Message::KeysKept { result, is_for_later } => {
+                    app.keys_kept(result, is_for_later);
                     self.is_dirty = true;
                 }
                 Message::Status(more) => {

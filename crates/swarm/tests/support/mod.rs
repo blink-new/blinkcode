@@ -541,6 +541,7 @@ fn context() -> ToolContext {
         confinement: Confinement::None,
         files: Arc::new(Nobody),
         session: Arc::new(Nobody),
+        secrets: Default::default(),
         notes_steps: false,
     }
 }
@@ -572,6 +573,10 @@ impl FileJournal for Nobody {
 
 #[async_trait::async_trait]
 impl SessionHost for Nobody {
+    fn masker(&self) -> blinkcode_protocol::Masker {
+        blinkcode_protocol::Masker::default()
+    }
+
     async fn ask(&self, _: Vec<Question>) -> Result<Vec<String>, ToolError> {
         no()
     }

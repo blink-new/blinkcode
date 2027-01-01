@@ -198,9 +198,11 @@ fn leave_open_requests_out(events: &mut Vec<Event>) {
         match &event.body {
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. }
-            | EventBody::PlanAnswered { request_id, .. } => drop(answered.insert(request_id.clone())),
+            | EventBody::PlanAnswered { request_id, .. }
+            | EventBody::SecretAnswered { request_id, .. } => drop(answered.insert(request_id.clone())),
             EventBody::PermissionRequested { request_id, .. }
             | EventBody::QuestionAsked { request_id, .. }
+            | EventBody::SecretRequested { request_id, .. }
                 if !answered.remove(request_id) =>
             {
                 continue;
@@ -313,6 +315,9 @@ mod tests {
             json!({"type": "question_asked", "request_id": "2", "questions": []}),
             json!({"type": "question_asked", "request_id": "2", "questions": []}),
             json!({"type": "question_answered", "request_id": "2", "answers": []}),
+            json!({"type": "secret_requested", "request_id": "3", "name": "A", "label": "", "why": "", "keep": []}),
+            json!({"type": "secret_requested", "request_id": "3", "name": "B", "label": "", "why": "", "keep": []}),
+            json!({"type": "secret_answered", "request_id": "3", "name": "B", "given": true}),
         ];
         let mut events: Vec<Event> = bodies
             .into_iter()
@@ -326,10 +331,13 @@ mod tests {
                 EventBody::PlanAnswered { approved, .. } => format!("approved: {approved}"),
                 EventBody::QuestionAsked { .. } => "asked".into(),
                 EventBody::QuestionAnswered { .. } => "answered".into(),
+                EventBody::SecretRequested { name, .. } => format!("needs {name}"),
+                EventBody::SecretAnswered { name, .. } => format!("has {name}"),
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(left, ["first", "approved: false", "second", "approved: true", "asked", "answered"]);
+        let plans = ["first", "approved: false", "second", "approved: true"];
+        assert_eq!(left, [&plans[..], &["asked", "answered", "needs B", "has B"]].concat());
     }
 
     /// It is read from the end and a piece at a time, which nobody may see: every event is there, in its order, and the

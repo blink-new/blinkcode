@@ -15,7 +15,7 @@ use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, Ru
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, ModelRequest, Part, PermissionMode,
-    Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
+    Role, Schedule, Secret, Swarm, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
     sync::{Notify, RwLock, mpsc, oneshot},
@@ -24,8 +24,8 @@ use tokio::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
-    RewindWish, Spent, Touched, WentBack,
+    AgentDefinition, Compaction, CrewLimits, GivenSecret, Hook, Hooks, Limits, Parts, RetryPolicy,
+    ReviewOptions, RewindWish, SecretInfo, SecretOptions, Spent, Touched, WentBack,
     agent::{Agent, from_program},
     asides::RunLimits,
     compaction::ask_beside,
@@ -38,6 +38,7 @@ use crate::{
     outbox::Outbox,
     receipt::Evidence,
     schedule::{Change, Due, INTERRUPTED, Schedules},
+    secrets::Secrets,
     swarm::{SwarmDesk, SwarmSetup},
     toolbox::Toolbox,
 };
@@ -87,6 +88,8 @@ pub struct SessionOptions {
     pub retry: RetryPolicy,
     /// Takes keys out of everything that is shown, saved or sent.
     pub masker: Masker,
+    /// Those of the person, for single commands.
+    pub secrets: SecretOptions,
     /// The program's version, for the session file.
     pub version: String,
     /// Go on with an earlier session instead of starting one.
@@ -124,6 +127,7 @@ impl SessionOptions {
             attended: false,
             retry: RetryPolicy::default(),
             masker: Masker::new([]),
+            secrets: SecretOptions::default(),
             version: String::new(),
             resume: None,
             hooks: Hooks::default(),
@@ -261,6 +265,7 @@ impl Session {
             meter: Meter::new(options.limits, spent),
             limits: RunLimits { usd: options.limits.usd, time: options.max_time, began: Instant::now() },
             usage: Mutex::new(resume.as_ref().map(|resume| resume.usage.clone()).unwrap_or_default()),
+            secrets: Secrets::new(options.secrets, options.masker.clone()),
             masker: options.masker,
             retry: options.retry,
             hooks,
@@ -400,6 +405,28 @@ impl Session {
         self.orders.send(Order::Command(command)).await.is_ok()
     }
 
+    /// The answer to `SecretRequested`. `None` means that the person said no. An answer to a request
+    /// that is gone is dropped.
+    pub fn give_secret(&self, request_id: &str, given: Option<GivenSecret>) {
+        self.shared.answer_secret(request_id, given);
+    }
+
+    /// The secrets the person gave, without their values.
+    pub async fn secrets(&self) -> Result<Vec<SecretInfo>, String> {
+        self.shared.secrets.list().await
+    }
+
+    /// Keeps one that nobody asked for, such as a key the person pasted into a prompt that isn't sent
+    /// yet. Every command that wants it is a question. Gives what went wrong with keeping it.
+    pub async fn add_secret(&self, name: &str, given: GivenSecret) -> Option<String> {
+        self.shared.secrets.add(name, given).await
+    }
+
+    /// Takes one away, from the keychain too.
+    pub async fn forget_secret(&self, name: &str) -> Result<(), String> {
+        self.shared.secrets.forget(name).await
+    }
+
     /// The first request that this prompt would make, for the person to read before anything
     /// is sent. `None` while the session works, and when a hook at its start doesn't let it.
     pub async fn would_send(&self, prompt: Vec<Part>) -> Option<ModelRequest> {
@@ -476,9 +503,8 @@ struct WithExports {
     exported: Arc<Mutex<Exports>>,
 }
 
-#[async_trait::async_trait]
-impl CommandRunner for WithExports {
-    async fn start(&self, mut request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+impl WithExports {
+    fn with_exports(&self, mut request: CommandRequest) -> CommandRequest {
         let mut env = {
             let exported = lock(&self.exported);
             let mut env = exported.own.clone();
@@ -488,7 +514,22 @@ impl CommandRunner for WithExports {
             env
         };
         env.append(&mut request.env);
-        self.inner.start(CommandRequest { env, ..request }).await
+        CommandRequest { env, ..request }
+    }
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for WithExports {
+    async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        self.inner.start(self.with_exports(request)).await
+    }
+
+    async fn start_with_secrets(
+        &self,
+        request: CommandRequest,
+        secrets: Vec<(String, Secret)>,
+    ) -> Result<Box<dyn RunningCommand>, CommandError> {
+        self.inner.start_with_secrets(self.with_exports(request), secrets).await
     }
 
     fn can_confine(&self) -> bool {
@@ -612,6 +653,7 @@ impl Desk {
             Command::Prompt { parts }
                 if !lock(&self.host.turn).is_cancelled() && shared.object_to_plan(&parts) => {}
             Command::Prompt { parts } => {
+                shared.secrets.person_spoke();
                 if let Some(text) = self.swarm.about() {
                     self.host.deliver(Input::Aside(text));
                 }

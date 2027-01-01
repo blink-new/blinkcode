@@ -368,6 +368,31 @@ impl Config {
         rules
     }
 
+    /// Whether the person said yes to this permission for this project, or has it in a file of their own, too. Of two
+    /// files that say the same only the last one is named in the rule, and that can be the project's.
+    pub fn is_given(&self, rule: &PermissionRule) -> bool {
+        if rule.behavior != Behavior::Allow || !rule.origin.level.is_project() {
+            return false;
+        }
+        let is_kept = rule.origin.level == Level::ProjectLocal
+            && self.trust.approved.contains(&trust::fingerprint_of_given(&rule.rule));
+        let own = self.sources.iter().filter(|source| !source.level.is_project());
+        let mut lists = own.filter_map(|source| source.node.at(&["permissions", "allow"]));
+        is_kept
+            || lists.any(|list| match &list.kind {
+                Kind::List(items) => {
+                    items.iter().any(|item| matches!(&item.kind, Kind::Text(text) if *text == rule.rule))
+                }
+                _ => false,
+            })
+    }
+
+    /// Whether whoever wrote the project can have brought this rule. What the person said yes to is theirs, also where
+    /// no Git can tell who made the file. Starts Git for a file of that kind.
+    pub fn is_brought(&self, rule: &PermissionRule) -> bool {
+        !self.is_given(rule) && rule.origin.is_of_project()
+    }
+
     /// The file and line a value came from. The key looks like `permissions.deny.0`; a key
     /// with dots in it goes through [`Config::origin_at`].
     pub fn origin(&self, key: &str) -> Option<Origin> {
@@ -601,6 +626,12 @@ impl Config {
             let start = if old.trim().is_empty() { with_schema(&old) } else { old.clone() };
             let mut new = start.clone();
             for edit in edits(&start) {
+                if level == Level::ProjectLocal
+                    && let Edit::Add(list, Value::String(rule)) = &edit
+                    && *list == ["permissions", "allow"]
+                {
+                    approved.insert(trust::fingerprint_of_given(rule));
+                }
                 match jsonc::edit(&new, &edit) {
                     Ok(text) => new = text,
                     Err(why) => {
@@ -1035,6 +1066,8 @@ impl<'a> Loader<'a> {
                 true,
             ),
             Err(Unread::Missing) => {}
+            // On Linux the sandbox puts one there while a command runs, so that nobody can make the file.
+            Err(Unread::Unusable(_)) if file.read_dir().is_ok_and(|mut inside| inside.next().is_none()) => {}
             Err(Unread::Unusable(why)) => {
                 self.report(
                     level,

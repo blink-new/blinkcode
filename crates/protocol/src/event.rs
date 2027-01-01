@@ -1,11 +1,13 @@
 //! Everything that happens in a session, in order. The session file is these, one per line.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
-    Takeover, TakeoverText, ToolCall, ToolResult, Usage,
+    Access, Cost, Goal, GoalEnd, Keep, Message, Part, PermissionMode, Reach, Receipt, RewindPlan, Schedule,
+    SecretUse, SwarmStep, Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
     report::{CarriedPart, ContextReport, FileCount, UsageReport},
 };
@@ -101,6 +103,12 @@ pub enum EventBody {
         /// It can destroy something. A front end must not let one careless key say yes.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         destructive: bool,
+        /// It would run outside the sandbox that is there. A yes takes as much as one to destruction.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        leaves_sandbox: bool,
+        /// The command gets secrets of the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<SecretUse>,
         /// Nobody asks but the mode: no rule, no hook, and nothing about the call itself. A front end that shows
         /// the mode needn't repeat it in `reason`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -124,6 +132,44 @@ pub enum EventBody {
     QuestionAnswered {
         request_id: String,
         answers: Vec<String>,
+    },
+    /// The agent needs a key or a password. The person types it into a hidden field, and it goes
+    /// to the session by a call and never as a `Command`: those are written down and sent on.
+    /// All texts are words of the model, except for `reach`.
+    SecretRequested {
+        request_id: String,
+        /// Of the variable the command finds it in.
+        name: String,
+        /// What it is, for people: `Stripe secret key`.
+        label: String,
+        why: String,
+        /// Where the person finds it. An `https` address.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
+        /// The whole command it is for, as it will run. Giving the secret is the yes for it.
+        /// Without one, the command is asked about when it comes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        /// Where it runs. The yes counts for this command in this folder, so it is there with every command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+        /// What that command can reach.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reach: Option<Reach>,
+        /// Why the rules ask about that command. The yes on the card answers this too, once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The command can destroy something. A yes should take more than one careless key.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        destructive: bool,
+        /// The choices there are.
+        keep: Vec<Keep>,
+    },
+    /// Closes the request, also after an interrupt.
+    SecretAnswered {
+        request_id: String,
+        name: String,
+        given: bool,
     },
     /// In plan mode: this is what the agent wants to do. Nothing happens before the answer.
     PlanProposed {

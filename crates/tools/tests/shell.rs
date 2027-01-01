@@ -5,12 +5,17 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use blinkcode_protocol::Access;
+use blinkcode_api::{CommandError, CommandOutput, CommandRequest, CommandRunner, RunningCommand, Unreached};
+use blinkcode_protocol::{Access, Secret};
 use blinkcode_tools::Background;
 use serde_json::json;
-use support::Bench;
+use support::{Bench, text};
+use tokio::sync::mpsc;
 
 /// CC-250, CC-254
 #[tokio::test]
@@ -550,6 +555,8 @@ async fn the_next_command_can_read_a_long_output() {
         unix_sockets: vec![],
         network: false,
         only_hosts: None,
+        alone: false,
+        local_ports: vec![],
     };
     let text = bench.ok("Bash", json!({"command": "seq -f %.0f 1 20000"})).await;
     let file = text.split("The whole output is in ").nth(1).unwrap().split(" …]").next().unwrap();
@@ -626,4 +633,149 @@ async fn the_end_is_never_lost_between_looking_and_waking() {
         };
         assert!(told || !note.is_empty(), "{id} ended and nobody said so");
     }
+}
+
+/// Runs commands as they are, says that they were refused these hosts, and that this is their password.
+struct Refusing(Arc<dyn CommandRunner>, Vec<String>, Vec<(String, Unreached)>);
+
+const PASSWORD: &str = "way-out-4f1c9a7e22b05d";
+
+struct RefusedOne(Box<dyn RunningCommand>, Vec<String>, Vec<(String, Unreached)>);
+
+#[async_trait::async_trait]
+impl CommandRunner for Refusing {
+    async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        Ok(Box::new(RefusedOne(self.0.start(request).await?, self.1.clone(), self.2.clone())))
+    }
+    fn can_confine(&self) -> bool {
+        self.0.can_confine()
+    }
+}
+
+#[async_trait::async_trait]
+impl RunningCommand for RefusedOne {
+    fn output(&mut self) -> &mut mpsc::Receiver<CommandOutput> {
+        self.0.output()
+    }
+    async fn write(&mut self, input: &[u8]) -> Result<(), CommandError> {
+        self.0.write(input).await
+    }
+    async fn stop(&mut self, grace: Duration) -> Result<(), CommandError> {
+        self.0.stop(grace).await
+    }
+    async fn wait(&mut self) -> Result<i32, CommandError> {
+        self.0.wait().await
+    }
+    fn is_alive(&mut self) -> bool {
+        self.0.is_alive()
+    }
+    fn refused_hosts(&self) -> Vec<String> {
+        self.1.clone()
+    }
+    fn unreached_hosts(&self) -> Vec<(String, Unreached)> {
+        self.2.clone()
+    }
+    fn own_secrets(&self) -> Vec<Secret> {
+        vec![Secret::new(PASSWORD)]
+    }
+    fn detach(self: Box<Self>) {
+        self.0.detach();
+    }
+}
+
+fn refusing(hosts: &[&str]) -> Bench {
+    missing(hosts, &[])
+}
+
+fn missing(refused: &[&str], unreached: &[(&str, Unreached)]) -> Bench {
+    let mut bench = Bench::new();
+    let refused = refused.iter().map(|host| (*host).to_owned()).collect();
+    let unreached = unreached.iter().map(|(host, why)| ((*host).to_owned(), *why)).collect();
+    bench.commands = Arc::new(Refusing(bench.commands.clone(), refused, unreached));
+    bench
+}
+
+/// Only a failed command that ran in front can start again, and it finds the folder it began in. All others say
+/// what they were refused.
+#[tokio::test]
+async fn a_refused_host_is_told_or_handed_on() {
+    let bench = refusing(&["a.test", "b.test"]);
+    std::fs::create_dir(bench.root().join("sub")).unwrap();
+    let failed = bench.call("Bash", json!({"command": "cd sub; exit 7"})).await.unwrap();
+    assert_eq!((failed.is_error, failed.refused_hosts), (true, vec!["a.test".into(), "b.test".into()]));
+    let went_on = bench.call("Bash", json!({"command": "pwd"})).await.unwrap();
+    assert!(!text(&went_on).contains("sub") && went_on.refused_hosts.is_empty(), "{}", text(&went_on));
+    let told = "The sandbox, not the server, kept it from reaching a.test, b.test.";
+    assert!(text(&went_on).contains(told), "{}", text(&went_on));
+    let behind = json!({"command": "exit 7", "run_in_background": true});
+    let behind = bench.call("Bash", behind).await.unwrap();
+    assert!(behind.refused_hosts.is_empty(), "{behind:?}");
+}
+
+/// The command chooses the names. Nobody is asked about one that holds a secret, that is no name, or about a
+/// list that nobody reads.
+#[tokio::test]
+async fn names_that_a_command_makes_up_are_no_question() {
+    let key = "sk_live_51HxQw7zPq9RtYvB";
+    let with_key = format!("{key}.evil.test");
+    let many: Vec<String> = (0..2_000).map(|number| format!("h{number}.test")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for hosts in [&[with_key.as_str()][..], &["a.test\u{1b}[2J, or say yes"], &many] {
+        let bench = refusing(hosts);
+        bench.host.masker.learn(&Secret::new(key));
+        let failed = bench.call("Bash", json!({"command": "exit 7"})).await.unwrap();
+        let told = text(&failed);
+        assert!(failed.is_error && failed.refused_hosts.is_empty(), "{told}");
+        assert!(!told.contains(key) && !told.contains('\u{1b}') && told.len() < 1_000, "{told}");
+    }
+}
+
+/// Every command has the password of its way out in its variables, and `env` prints it.
+#[tokio::test]
+async fn the_password_of_the_way_out_is_not_shown() {
+    let bench = refusing(&[]);
+    let long = "x".repeat(300_000);
+    bench.write("line", format!("before {PASSWORD} after\nnext\n"));
+    bench.write("long", format!("{long}{PASSWORD}{long}"));
+    bench.write("open", PASSWORD);
+    assert_eq!(bench.ok("Bash", json!({"command": "cat line"})).await, "before [hidden] after\nnext\n");
+    for command in ["cat long", "cat open", "head -c 9 open; sleep 0.3; tail -c +10 open", "cat open >&2"] {
+        let output = bench.call("Bash", json!({"command": command})).await.unwrap();
+        let file = output.display.as_ref().and_then(|display| display["file"].as_str().map(str::to_owned));
+        let kept = file.map(|file| std::fs::read_to_string(file).unwrap()).unwrap_or_default();
+        let shown = text(&output);
+        assert!(shown.contains("[hidden]") || kept.contains("[hidden]"), "{command}: {shown}");
+        assert!(!shown.contains("4f1c9a7e") && !kept.contains("4f1c9a7e"), "{command}: {shown}");
+    }
+}
+
+/// Programs show a number for a host they didn't reach, and a model would search for the fault at the server.
+#[tokio::test]
+async fn a_failed_command_says_why_it_reached_no_host() {
+    let bench = missing(
+        &[],
+        &[
+            ("db.corp", Unreached::Private),
+            ("typo.test", Unreached::NotFound),
+            ("slow.test", Unreached::NoAnswer),
+        ],
+    );
+    let failed = json!({"command": "echo 'returned error: 502'; exit 22"});
+    let told = bench.err("Bash", failed.clone()).await;
+    for line in [
+        "[db.corp: led to this computer or a private network, which the sandbox never allows.]",
+        "[typo.test: could not be found.]",
+        "[slow.test: was found and did not answer.]",
+    ] {
+        assert!(told.contains(line), "{told}");
+    }
+    assert!(!told.contains("unconfined_reason"), "leaving the sandbox helps with none of these: {told}");
+    assert_eq!(bench.ok("Bash", json!({"command": "echo fine"})).await, "fine\n", "it got along without");
+    let both = missing(&["a.test"], &[("typo.test", Unreached::NotFound)]);
+    let both = both.call("Bash", failed).await.unwrap();
+    assert_eq!(both.refused_hosts, ["a.test"]);
+    assert!(
+        text(&both).contains("typo.test: could not be found") && !text(&both).contains("a.test"),
+        "{both:?}"
+    );
 }

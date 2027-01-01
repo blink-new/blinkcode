@@ -38,6 +38,8 @@ pub struct Done {
     pub code: i32,
     pub out: String,
     pub err: String,
+    /// Hosts it asked for and didn't get.
+    pub refused: Vec<String>,
 }
 
 impl Done {
@@ -101,6 +103,8 @@ impl Ground {
             unix_sockets: self.unix_sockets.clone(),
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         }
     }
 
@@ -196,7 +200,7 @@ pub async fn finish_within(limit: Duration, mut command: Box<dyn RunningCommand>
     };
     let code = tokio::time::timeout(limit, read).await.expect("the command takes too long");
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    Done { code, out: text(out), err: text(err) }
+    Done { code, out: text(out), err: text(err), refused: command.refused_hosts() }
 }
 
 /// Everything it prints until this text is there.

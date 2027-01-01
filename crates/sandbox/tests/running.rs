@@ -315,6 +315,8 @@ async fn be_killed(step: &str) {
         unix_sockets: vec![],
         network: false,
         only_hosts: None,
+        alone: false,
+        local_ports: vec![],
     };
     let start = async |command: String, confinement: &Confinement| {
         let (cwd, confinement) = (cwd.clone(), confinement.clone());

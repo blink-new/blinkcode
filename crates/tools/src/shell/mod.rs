@@ -1,5 +1,6 @@
 //! Commands: running them, keeping them going in the background, and telling the model.
 
+mod beside;
 mod clean;
 mod kept_empty;
 mod output;
@@ -14,11 +15,13 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandRequest, Confinement, GoesOn, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_api::{
+    CommandRequest, Confinement, GoesOn, SecretWant, Tool, ToolContext, ToolError, ToolOutput,
+};
+use blinkcode_protocol::{Access, Masker, ToolSpec};
 use output::{Gap, Output};
 use regex::Regex;
-use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake};
+use running::{BY_THE_MODEL, Phase, Running, STOPPED_WITHIN, Start, Wake, WayOut};
 pub use running::{Background, LeftRunning, Shells};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,6 +68,8 @@ struct Args {
     #[serde(default)]
     tty: bool,
     unconfined_reason: Option<String>,
+    #[serde(default)]
+    secrets: Vec<String>,
 }
 
 impl Bash {
@@ -74,10 +79,10 @@ impl Bash {
             spec: spec(
                 "Bash",
                 &format!(
-                    "Run a shell command. `cd` lasts, variables don't. Long output is cut in the middle and \
-                     saved whole to a file. After `timeout` (ms, default {seconds}000) it goes on in the \
-                     background. Use run_in_background for servers and long builds: you are woken when they \
-                     end or print a line matching wake_on, so never sleep or poll."
+                    "Run a shell command. `cd` lasts, variables don't. Long output is cut, and whole in a file. \
+                     After `timeout` (ms, default {seconds}000) it goes on in the background. Use \
+                     run_in_background for servers and long builds: their end or a line matching wake_on wakes \
+                     you, so never sleep or poll."
                 ),
                 json!({
                     "command": {"type": "string"},
@@ -87,6 +92,8 @@ impl Bash {
                     "wake_on": {"type": "string"},
                     "tty": {"type": "boolean"},
                     "unconfined_reason": {"type": "string"},
+                    // `RequestSecret` tells about it.
+                    "secrets": quiet(json!({"type": "array", "items": {"type": "string"}})),
                     "wake_after": quiet(json!({"type": "number", "minimum": 0})),
                 }),
                 &["command"],
@@ -107,6 +114,9 @@ impl Bash {
         }
         if args.command.len() > LONGEST_COMMAND {
             return wrong("`command` is too long. Put it into a file with Write and run that");
+        }
+        if let Some(problem) = args.secrets.iter().find_map(|name| crate::secret::name_problem(name)) {
+            return wrong(&problem.replace("`name`", "A name in `secrets`"));
         }
         Ok(args)
     }
@@ -139,7 +149,16 @@ impl Tool for Bash {
             command: args.command,
             cwd: self.shared.folder(context),
             unconfined_reason: args.unconfined_reason.filter(|reason| !reason.trim().is_empty()),
+            hosts: Vec::new(),
         })
+    }
+
+    fn secrets(&self, input: &Value) -> Option<SecretWant> {
+        let names = input["secrets"].as_array()?.iter().filter_map(|name| name.as_str().map(str::to_owned));
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        names.dedup();
+        (!names.is_empty()).then_some(SecretWant { names, has_them: false })
     }
 
     fn title(&self, input: &Value) -> String {
@@ -252,11 +271,26 @@ impl Bash {
             lost.sort();
             lost.dedup();
         }
-        // A pipe to us breaks when we end. What must outlive us writes to a file.
-        let outlives = shells.keep_running && args.run_in_background && !args.tty;
+        let has_secret = !args.secrets.is_empty();
+        let is_beside_others = !shells.alive().is_empty();
+        let Some(place) = shells.beside.enter(has_secret, beside::can_look(is_confined)) else {
+            return Err(self.not_beside(has_secret));
+        };
+        let secrets = context.secrets.take(&args.secrets);
+        if let Some(name) = args.secrets.iter().find(|name| !secrets.iter().any(|(given, _)| given == *name))
+        {
+            return Err(ToolError::Failed(format!("The secret {name} isn't there, so nothing was run.")));
+        }
+        // What it gets is hidden whatever its length, and what the session knows as everywhere.
+        let own = (!secrets.is_empty()).then(|| Masker::of_command(secrets.iter().map(|(_, value)| value)));
+        let session = context.session.masker();
+        // A pipe to us breaks when we end. What must outlive us writes to a file, by itself: with a
+        // secret it could write that, so such a command ends with us.
+        let keep_running = shells.keep_running && secrets.is_empty();
+        let outlives = keep_running && args.run_in_background && !args.tty;
         let log = if outlives { self.own_log(&id, &context.confinement)? } else { None };
         let mark = format!("7773;{:016x};", random());
-        let request = CommandRequest {
+        let mut request = CommandRequest {
             command: wrapped(
                 &args.command,
                 &mark,
@@ -275,8 +309,25 @@ impl Bash {
             confinement: context.confinement.clone(),
             terminal: args.tty.then_some((40, 120)),
         };
-        let command =
-            context.commands.start(request).await.map_err(|error| ToolError::Failed(error.to_string()))?;
+        // The person said yes to what this line names, and not to anything that a command has put in its place.
+        if !is_confined && args.unconfined_reason.is_none() && !context.session.is_of_the_person() {
+            let given =
+                request.env.iter().rev().find(|(name, _)| name == "PATH").map(|(_, path)| path.clone());
+            let given = given.or_else(|| context.session.exported("PATH"));
+            if let Some(path) = given.or_else(|| std::env::var("PATH").ok()) {
+                request.env.push(("PATH".into(), (options.path_outside)(&path)));
+            }
+        }
+        let names = secrets.iter().map(|(name, _)| name.clone()).collect();
+        let command = context.commands.start_with_secrets(request, secrets).await;
+        let command = command.map_err(|error| ToolError::Failed(error.to_string()))?;
+        // The password of its way out stands in its variables, and counts as long as it runs.
+        let way_out = command.own_secrets();
+        if log.is_some() {
+            // It writes that file by itself, and other tools read it.
+            way_out.iter().for_each(|secret| session.learn(secret));
+        }
+        let hidden = own.into_iter().chain([session]).collect();
         let start = Start {
             id,
             command: args.command.clone(),
@@ -288,11 +339,33 @@ impl Bash {
             is_confined,
             lost,
             limit: options.background_limit,
-            keep_running: shells.keep_running,
+            keep_running,
+            secrets: names,
+            hidden,
+            way_out: WayOut::new(way_out),
+            is_beside_others,
+            place,
         };
         let running = Running::start(command, start, shells);
         shells.keep(Arc::clone(&running));
         Ok(running)
+    }
+
+    /// Why a command can't run beside those that run already.
+    fn not_beside(&self, has_secret: bool) -> ToolError {
+        let shells = &self.shared.shells;
+        let running = list(shells);
+        ToolError::Failed(if has_secret {
+            format!(
+                "Another command runs that could read the secret from this one. Nothing was run. {running} Wait \
+                 until it has ended, or stop it with KillShell."
+            )
+        } else {
+            format!(
+                "A command with a secret runs, and this one could read it there. Nothing was run. {running} Wait \
+                 until it has ended, or stop it with KillShell. Two that need each other can be one command."
+            )
+        })
     }
 
     /// A new file only the person can read, in the folder of the outputs. When the command may not
@@ -334,7 +407,7 @@ impl Bash {
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
         if let Some(code) = running.to_background(Arc::clone(&context.session), wake, true) {
-            return Ok(finished(running, code, "", context));
+            return Ok(finished(running, code, "", context, false));
         }
         running.take_fresh();
         let (said, gap) = running.text();
@@ -348,7 +421,11 @@ impl Bash {
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
-        let mut notes = self.moved(running, folder, context);
+        // The engine can run it again after a yes to the hosts it was refused, from where it began.
+        let may_run_again = matches!(running.phase(), Phase::Ended(_))
+            && failed(running, code)
+            && !running.missed().hosts.is_empty();
+        let mut notes = if may_run_again { String::new() } else { self.moved(running, folder, context) };
         let mut goes_on = None;
         if matches!(running.phase(), Phase::LeftRunning(_))
             && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
@@ -364,7 +441,7 @@ impl Bash {
             // The command is over. What it left is there from its start, such as a server.
             goes_on = Some(GoesOn { id: running.id.clone(), began_there: true });
         }
-        ToolOutput { goes_on, ..finished(running, code, &notes, context) }
+        ToolOutput { goes_on, ..finished(running, code, &notes, context, may_run_again) }
     }
 
     fn goes_on(
@@ -462,14 +539,26 @@ async fn interrupted(running: &Running) -> ToolError {
     ToolError::Stopped(Box::new(ToolOutput { display: Some(display), ..ToolOutput::text(text) }))
 }
 
-fn finished(running: &Running, code: i32, notes: &str, context: &ToolContext) -> ToolOutput {
+fn finished(
+    running: &Running,
+    code: i32,
+    notes: &str,
+    context: &ToolContext,
+    may_run_again: bool,
+) -> ToolOutput {
     let (said, gap) = running.text();
+    let missed = running.missed();
+    // Whoever can run it again says what was refused, together with what came of it.
+    let told = lines(&missed.told(!may_run_again, code != 0));
+    let mut notes = format!("{notes}{told}");
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return output(said, notes, gap, Some(code), running);
+        return output(said, &notes, gap, Some(code), running);
     }
-    let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
+    notes.push_str(&format!("[exit code {code}{}]", meaning(code)));
+    // What a program prints counts only for one that doesn't know of our proxy.
     if let Confinement::Sandbox { writable, .. } = &context.confinement
+        && missed.is_empty()
         && looks_confined(&said)
     {
         let hosts = wanted::hosts(&said);
@@ -493,8 +582,38 @@ fn finished(running: &Running, code: i32, notes: &str, context: &ToolContext) ->
              the command needs more, run it again with unconfined_reason.]",
         ));
     }
-    let is_no = code == 1 && says_no_with_one(&running.command);
-    ToolOutput { is_error: !is_no, ..output(&said, &notes, gap, Some(code), running) }
+    if let Some(why) = out_of_reach(running, &said, &context.confinement) {
+        notes.push_str(why);
+    }
+    let refused_hosts = if may_run_again { missed.hosts } else { Vec::new() };
+    let is_error = failed(running, code);
+    ToolOutput { is_error, refused_hosts, ..output(&said, &notes, gap, Some(code), running) }
+}
+
+/// Why nobody answered on this computer, when it can be that a server of the agent runs all the same. The
+/// model would search for a fault that isn't there.
+fn out_of_reach(running: &Running, said: &str, confinement: &Confinement) -> Option<&'static str> {
+    const SIGNS: [&str; 3] = ["onnection refused", "ECONNREFUSED", "ouldn't connect to server"];
+    let Confinement::Sandbox { alone, .. } = confinement else { return None };
+    if !SIGNS.iter().any(|sign| said.contains(sign)) {
+        return None;
+    }
+    if *alone {
+        return Some("\n[A command with a secret runs alone, so it can't reach a server you started.]");
+    }
+    running.is_beside_others.then_some(
+        "\n[If this was a server you started: it is out of reach when the settings have closed or opened a file \
+         for commands since then. Start it again.]",
+    )
+}
+
+/// Notes of the program, each on a line of its own.
+fn lines(notes: &[String]) -> String {
+    notes.iter().map(|note| format!("[{note}]\n")).collect()
+}
+
+fn failed(running: &Running, code: i32) -> bool {
+    code != 0 && !(code == 1 && says_no_with_one(&running.command))
 }
 
 /// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
@@ -529,12 +648,16 @@ fn about(said: &str, notes: &str, gap: Option<Gap>, code: Option<i32>, running: 
     display
 }
 
-/// A server is of no use to anybody there, and models don't know it.
+/// Who can connect to a server of this command. Models don't know it.
 fn alone(confinement: &Confinement) -> &'static str {
     match confinement {
         Confinement::None => "",
+        Confinement::Sandbox { alone: true, .. } => {
+            ". It has a secret and runs alone: nobody can connect to it, your other commands neither"
+        }
         Confinement::Sandbox { .. } => {
-            ". Inside the sandbox nobody outside can connect to it: a server for others needs unconfined_reason"
+            ". Your other commands can connect to it, and nobody outside the sandbox: a server for others needs \
+             unconfined_reason"
         }
     }
 }
@@ -654,13 +777,13 @@ impl BashOutput {
         Self {
             spec: spec(
                 "BashOutput",
-                "New output of a background command. `input` types into a tty one.",
+                "New output of a background command.",
                 json!({
                     "shell_id": {"type": "string"},
-                    "filter": {"type": "string", "description": "Only lines that match this regex"},
-                    "input": {"type": "string", "description": "Type this first; end a line with \\n"},
+                    "filter": {"type": "string", "description": "Regex for the lines to get"},
+                    "input": {"type": "string", "description": "Type this into a tty one; end a line with \\n"},
                     "timeout": {"type": "number", "minimum": 0,
-                        "description": "Milliseconds to wait for more"},
+                        "description": "ms to wait for more"},
                 }),
                 &["shell_id"],
             ),
@@ -682,7 +805,14 @@ impl Tool for BashOutput {
             command: typed.to_owned(),
             cwd: self.shared.folder(context),
             unconfined_reason: is_outside.then(|| "It is typed into a command that runs there.".to_owned()),
+            hosts: Vec::new(),
         })
+    }
+
+    fn secrets(&self, input: &Value) -> Option<SecretWant> {
+        input["input"].as_str()?;
+        let names = self.shared.shells.get(input["shell_id"].as_str()?)?.secrets.clone();
+        (!names.is_empty()).then_some(SecretWant { names, has_them: true })
     }
 
     fn title(&self, input: &Value) -> String {
@@ -740,7 +870,10 @@ impl Tool for BashOutput {
         text.push_str(&open_line);
         let seconds = running.started.elapsed().as_secs();
         let state = match phase {
-            Phase::Ended(code) => format!("[ended with exit code {code}{}]", meaning(code)),
+            Phase::Ended(code) => {
+                let missed = lines(&running.missed().told(true, code != 0));
+                format!("{missed}[ended with exit code {code}{}]", meaning(code))
+            }
             Phase::LeftRunning(_) | Phase::Running if text.is_empty() => {
                 format!("[nothing new; it runs since {seconds} s, and you are told when it ends]")
             }

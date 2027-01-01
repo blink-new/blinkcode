@@ -12,20 +12,20 @@ use std::{
 use blinkcode_api::holds_a_home;
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRetention, short_names};
-use blinkcode_protocol::{Effort, ErrorKind};
+use blinkcode_protocol::{Effort, ErrorKind, Keep, Secret};
 /// Read from its file: no program is started before the first frame.
 pub use blinkcode_store::branch;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
-    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Others, Price,
-    RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile,
-    Trusted, is_usual_file,
+    AllOutput, Choice, FindsKeys, HeldBack, HeldSecret, Help, HookRow, Host, Model, MoreServers, OtherServer,
+    Others, Price, RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since,
+    ThemeFile, Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
 use ignore::WalkBuilder;
 
-use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
+use super::{changes, ideas, look, news, paying::Paying, reviews, secrets, settings, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
     import, models, out, presence,
@@ -310,6 +310,26 @@ impl Host for Folder {
 
     fn kinds(&self) -> [Vec<(String, String)>; 2] {
         self.waiting.kinds()
+    }
+
+    fn give_secret(&self, request_id: &str, given: Option<(Secret, Keep)>) -> Result<(), String> {
+        self.waiting.secrets().give(request_id, given)
+    }
+
+    fn finds_keys(&self) -> FindsKeys {
+        secrets::finds_keys()
+    }
+
+    fn add_secret(&self, name: &str, value: Secret) -> Result<(), String> {
+        self.waiting.secrets().add(name, value)
+    }
+
+    fn secrets(&self) -> Result<Vec<HeldSecret>, String> {
+        self.waiting.secrets().list()
+    }
+
+    fn forget_secret(&self, name: &str) -> Result<(), String> {
+        self.waiting.secrets().forget(name)
     }
 
     fn save_line(&self, parts: &[String]) -> Result<(), String> {

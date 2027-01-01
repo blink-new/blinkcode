@@ -454,3 +454,29 @@ fn company_rules_are_there_from_the_first_moment() {
     assert_eq!(settings.updates.check, Some(false));
     assert_eq!(settings.telemetry.endpoint.as_deref(), Some("https://company.example"));
 }
+
+/// A rule in the person's file for this project is theirs when they gave it there, also where Git can't say who made the
+/// file. Trust in the project is no such yes.
+#[test]
+fn a_rule_is_the_persons_when_they_gave_it_here() {
+    const RULE: &str = "Bash(network:example.com)";
+    let world = World::new();
+    world.local(&json!({"permissions": {"allow": [RULE]}}).to_string());
+    let brought = |config: &Config| {
+        let rules = config.permission_rules();
+        rules.iter().map(|rule| (rule.rule.clone(), config.is_brought(rule))).collect::<Vec<_>>()
+    };
+    assert_eq!(brought(&world.trusted()), [(RULE.to_owned(), true)]);
+    let add = |rule: &str| Edit::Add(["permissions", "allow"].map(str::to_owned).to_vec(), rule.into());
+    world.load().write_back(Level::ProjectLocal, &[add(RULE)]).unwrap();
+    assert_eq!(brought(&world.load()), [(RULE.to_owned(), true)]);
+    world.load().write(Level::ProjectLocal, &[add(RULE), add("Bash(make)")]).unwrap();
+    assert_eq!(brought(&world.load()), [(RULE.to_owned(), false), ("Bash(make)".to_owned(), false)]);
+    // The same words in the file that everybody gets are still the project's.
+    std::fs::remove_file(world.at("project/.blinkcode/settings.local.json")).unwrap();
+    world.project(&json!({"permissions": {"allow": [RULE]}}).to_string());
+    assert_eq!(brought(&world.trusted()), [(RULE.to_owned(), true)]);
+    // And the person's, when they have it in their own file as well.
+    world.user(&json!({"permissions": {"allow": [RULE]}}).to_string());
+    assert_eq!(brought(&world.trusted()), [(RULE.to_owned(), false)]);
+}

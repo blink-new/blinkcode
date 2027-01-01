@@ -27,12 +27,14 @@
 //! `diff` shows, the person's home too. [`needs_trust`] finds that as well.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsStr,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{SECRET_VARIABLES, check::clean, keys_on_view};
@@ -99,8 +101,39 @@ pub fn careful(folder: &Path) -> Command {
 }
 
 /// Whether the file lies in a repository that doesn't have it and never had: a command can take it out of the list of
-/// files, and even commit that. Without a clear answer it is no.
+/// files, and even commit that. Without a clear answer it is no. Git is asked once while neither the file nor the index
+/// of the repository changes: this is part of decisions, and none of them may start a program each time.
 pub fn is_untracked(file: &Path) -> bool {
+    /// The time and the size of the file, and the sum of the index.
+    type Marks = ((SystemTime, u64), [u8; 20]);
+    static KNOWN: Mutex<BTreeMap<PathBuf, (Marks, bool)>> = Mutex::new(BTreeMap::new());
+    let mark = |path: &Path| {
+        let about = fs::metadata(path).ok()?;
+        Some((about.modified().ok()?, about.len()))
+    };
+    // In a linked worktree `.git` is a file, and there Git is asked each time.
+    let index = file.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists());
+    let marks = index.and_then(|git| Some((mark(file)?, sum_of_index(&git.join("index"))?)));
+    let Some(marks) = marks else { return asks_git_about(file) };
+    let lock = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, is_untracked)) = lock().get(file).filter(|(then, _)| *then == marks) {
+        return *is_untracked;
+    }
+    let is_untracked = asks_git_about(file);
+    lock().insert(file.to_owned(), (marks, is_untracked));
+    is_untracked
+}
+
+/// The sum that Git writes at the end of an index. A disk with whole seconds gives two of the same size the same time.
+/// None when Git was told to leave it out.
+fn sum_of_index(index: &Path) -> Option<[u8; 20]> {
+    let (mut file, mut sum) = (fs::File::open(index).ok()?, [0; 20]);
+    file.seek(SeekFrom::End(-20)).ok()?;
+    file.read_exact(&mut sum).ok()?;
+    (sum != [0; 20]).then_some(sum)
+}
+
+fn asks_git_about(file: &Path) -> bool {
     let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else { return false };
     let ask = |args: &[&str]| {
         let mut command = reading(folder);
@@ -290,6 +323,34 @@ mod tests {
     use super::*;
 
     const TIME: Duration = Duration::from_secs(60);
+
+    /// Two indexes of one size, and of one second on a disk that knows nothing smaller.
+    #[test]
+    fn a_file_that_git_takes_within_the_same_second_is_seen() {
+        let folder = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut git = Command::new("git");
+            assert!(git.args(args).current_dir(folder.path()).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        let [mine, other] = ["mine.json", "them.json"].map(|name| folder.path().join(name));
+        [&mine, &other].iter().for_each(|file| fs::write(file, "{}").unwrap());
+        git(&["add", "them.json"]);
+        let index = folder.path().join(".git/index");
+        let before = fs::metadata(&index).unwrap();
+        assert!(is_untracked(&mine) && is_untracked(&mine));
+        git(&["rm", "-q", "--cached", "them.json"]);
+        git(&["add", "mine.json"]);
+        fs::File::options()
+            .write(true)
+            .open(&index)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        let after = fs::metadata(&index).unwrap();
+        assert_eq!((after.len(), after.modified().unwrap()), (before.len(), before.modified().unwrap()));
+        assert!(!is_untracked(&mine));
+    }
 
     /// A repository with one commit and a changed file. What its settings start leaves `ran` behind.
     ///

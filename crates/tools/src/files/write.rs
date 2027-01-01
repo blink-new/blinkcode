@@ -38,7 +38,7 @@ impl Write {
         Self {
             spec: spec(
                 "Write",
-                "Create or replace a file. Read an existing one first.",
+                "Create a file, or replace one you have read.",
                 json!({"file_path": {"type": "string"}, "content": {"type": "string"}}),
                 &["file_path", "content"],
             ),

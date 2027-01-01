@@ -658,7 +658,12 @@ mod tests {
             for line in LINES {
                 let command = line.join(" && ");
                 let input = json!({"command": command});
-                let access = Access::Execute { command, cwd: root.clone(), unconfined_reason: None };
+                let access = Access::Execute {
+                    command,
+                    cwd: root.clone(),
+                    unconfined_reason: None,
+                    hosts: Vec::new(),
+                };
                 check("shell", line, "Bash", input, access);
             }
             for file in FILES {

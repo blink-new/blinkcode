@@ -55,6 +55,14 @@ pub fn ports_of_others(groups: &BTreeSet<i32>) -> io::Result<Option<Ports>> {
     Ok(Some(ports))
 }
 
+/// The process groups of those that listen on a port.
+pub fn groups_on(port: u16) -> Vec<i32> {
+    let all = list(c"net.inet.tcp.pcblist_n").unwrap_or_default();
+    let here = all.into_iter().filter(|taken| taken.listens && taken.port == port);
+    // SAFETY: only asks for a number.
+    here.map(|taken| unsafe { libc::getpgid(taken.process) }).collect()
+}
+
 fn list(name: &CStr) -> io::Result<Vec<Taken>> {
     let bytes = read(name)?;
     let number = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]));

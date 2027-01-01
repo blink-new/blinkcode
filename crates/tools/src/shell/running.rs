@@ -12,7 +12,9 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandOutput, LetGo, RunningCommand, SessionHost};
+use blinkcode_api::{CommandOutput, LetGo, RunningCommand, SessionHost, Unreached};
+use blinkcode_protocol::{MaskStream, Masker, Secret};
+use memchr::memmem::Finder;
 use regex::Regex;
 use tokio::{
     sync::{mpsc, watch},
@@ -22,6 +24,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{
     STEP,
+    beside::{Beside, Place},
     clean::{Cleaner, Found},
     output::{Gap, Output},
 };
@@ -76,7 +79,11 @@ pub struct Running {
     /// A person, or the model, can type into it.
     pub terminal: bool,
     pub is_confined: bool,
+    /// Another command ran when it began.
+    pub is_beside_others: bool,
     pub lost: Vec<String>,
+    /// The names of those it has.
+    pub secrets: Vec<String>,
     pub started: Instant,
     phase: watch::Sender<Phase>,
     /// Counts output, so that a reader can wait for more.
@@ -108,6 +115,7 @@ struct Facts {
     open_line: String,
     last_output: Option<Instant>,
     folder: Option<PathBuf>,
+    missed: Missed,
     steps: Vec<Vec<i32>>,
     /// Someone returns the end of this command as a result, so no note is needed.
     watched: usize,
@@ -136,6 +144,106 @@ pub struct Start {
     pub lost: Vec<String>,
     pub limit: Option<Duration>,
     pub keep_running: bool,
+    pub secrets: Vec<String>,
+    /// Takes them out of all it prints, before anything is shown or saved.
+    pub hidden: Vec<Masker>,
+    pub way_out: WayOut,
+    pub is_beside_others: bool,
+    pub place: Place,
+}
+
+/// The password with which a command goes through our proxy. Nearly every command has one, and prints
+/// a lot, so its lines are only searched for the few forms in which it stands in the variables.
+pub struct WayOut {
+    forms: Vec<Finder<'static>>,
+    hidden: MaskStream,
+}
+
+impl WayOut {
+    pub fn new(secrets: Vec<Secret>) -> Self {
+        let forms = secrets.iter().map(|secret| Finder::new(secret.expose()).into_owned()).collect();
+        Self { forms, hidden: Masker::new(secrets).stream() }
+    }
+
+    fn hide(&mut self, item: &mut Found) {
+        // A line without one is as it was. The parts of a very long one can cut through one.
+        if let Found::Line(line) = &*item
+            && self.hidden.is_empty()
+            && !self.is_in(line)
+        {
+            return;
+        }
+        if !self.forms.is_empty() {
+            hide(&mut self.hidden, item);
+        }
+    }
+
+    fn is_in(&self, text: &str) -> bool {
+        self.forms.iter().any(|form| form.find(text.as_bytes()).is_some())
+    }
+}
+
+/// The hosts a command didn't reach, and why. It chose their names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Missed {
+    /// Those that were refused, and that a person can be asked about.
+    pub hosts: Vec<String>,
+    /// With what only the model hears: a name with a secret in it, hidden there, or one too many.
+    refused: Vec<String>,
+    /// A line for each other reason. No yes changes these.
+    others: Vec<String>,
+}
+
+impl Missed {
+    /// More than these nobody reads in a question.
+    const MOST: usize = 5;
+
+    fn new(command: &dyn RunningCommand, hidden: &[Masker]) -> Self {
+        let names = command.refused_hosts();
+        let refused = Self::shown(&names, hidden);
+        // To open only some of what it needs would run it again for nothing.
+        let hosts = if refused == names { names } else { Vec::new() };
+        let unreached = command.unreached_hosts();
+        let others = [
+            (Unreached::Private, "led to this computer or a private network, which the sandbox never allows"),
+            (Unreached::NotFound, "could not be found"),
+            (Unreached::NoAnswer, "was found and did not answer"),
+        ];
+        let others = others.into_iter().filter_map(|(why, words)| {
+            let names = unreached.iter().filter(|(_, reason)| *reason == why).map(|(name, _)| name.clone());
+            let names = Self::shown(&names.collect::<Vec<_>>(), hidden);
+            (!names.is_empty()).then(|| format!("{}: {words}.", names.join(", ")))
+        });
+        Self { hosts, refused, others: others.collect() }
+    }
+
+    /// As the model may read them.
+    fn shown(names: &[String], hidden: &[Masker]) -> Vec<String> {
+        // The longest name that DNS knows, and what a name or an address is made of.
+        let is_name = |c: char| c.is_ascii_alphanumeric() || ".-_:[]".contains(c);
+        let names = names.iter().filter(|name| (1..=253).contains(&name.len()) && name.chars().all(is_name));
+        let mask =
+            |name: &String| hidden.iter().fold(name.clone(), |name, masker| masker.mask(&name).into_owned());
+        let mut shown: Vec<String> = names.map(mask).take(Self::MOST + 1).collect();
+        if shown.len() > Self::MOST {
+            shown[Self::MOST] = "others".into();
+        }
+        shown
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.refused.is_empty() && self.others.is_empty()
+    }
+
+    /// What the model reads: programs show only a number, or blame the server. The first line can be
+    /// left to whoever asks a person about it.
+    pub fn told(&self, with_refused: bool, has_failed: bool) -> Vec<String> {
+        let refused = (with_refused && !self.refused.is_empty()).then(|| {
+            format!("The sandbox, not the server, kept it from reaching {}.", self.refused.join(", "))
+        });
+        let others = self.others.iter().filter(|_| has_failed).cloned();
+        refused.into_iter().chain(others).collect()
+    }
 }
 
 /// Keep fresh text for a reader small: what is older is in the file.
@@ -149,7 +257,9 @@ impl Running {
             command: start.command,
             terminal: start.terminal,
             is_confined: start.is_confined,
+            is_beside_others: start.is_beside_others,
             lost: start.lost,
+            secrets: start.secrets,
             started: Instant::now(),
             phase: watch::Sender::new(Phase::Running),
             heard: watch::Sender::new(0),
@@ -163,6 +273,8 @@ impl Running {
             running: Arc::clone(&running),
             command: Some(command),
             cleaner: Cleaner::default(),
+            hidden: start.hidden.iter().map(Hider::new).collect(),
+            way_out: start.way_out,
             live: start.live,
             live_text: String::new(),
             folder_mark: start.folder_mark,
@@ -173,6 +285,7 @@ impl Running {
             log: start.log.map(|(_, file)| file),
             limit: start.limit,
             keep_running: start.keep_running,
+            place: Some(start.place),
         };
         shells.drivers.spawn(driver.drive(input_of));
         running
@@ -245,6 +358,11 @@ impl Running {
         lock(&self.facts).folder.clone()
     }
 
+    /// Known when the shell has ended.
+    pub fn missed(&self) -> Missed {
+        lock(&self.facts).missed.clone()
+    }
+
     /// How each step of the line ended, see [`ToolOutput::steps`](blinkcode_api::ToolOutput::steps).
     pub fn steps(&self) -> Vec<Vec<i32>> {
         lock(&self.facts).steps.clone()
@@ -287,9 +405,10 @@ impl Running {
         self.input.send(input).await.is_ok()
     }
 
-    /// The end of its terminal ends what runs in one.
+    /// The end of its terminal ends what runs in one, and nothing that has a secret of the person goes on
+    /// without us.
     pub fn can_stay(&self) -> bool {
-        !self.terminal
+        !self.terminal && self.secrets.is_empty()
     }
 
     /// Whether it stays when the session is over: something that a finished command left behind, as a
@@ -331,11 +450,95 @@ impl Drop for Watching {
     }
 }
 
+fn hide(hidden: &mut MaskStream, item: &mut Found) {
+    match item {
+        Found::Line(line) => *line = hide_line(hidden, line),
+        Found::Piece(piece) => *piece = hidden.push(piece),
+        // Of these only the folder it ended in is read, see `hear`.
+        Found::Command(_) => {}
+    }
+}
+
+fn hide_line(hidden: &mut MaskStream, line: &str) -> String {
+    let fresh = hidden.masker().stream();
+    let start = hidden.push(line);
+    start + &std::mem::replace(hidden, fresh).finish()
+}
+
+/// Takes what a command was given out of its lines. A value can have several of them, so they aren't looked at
+/// one by one: a line of it waits for the next.
+struct Hider {
+    stream: MaskStream,
+    /// The beginning of a line whose end isn't there yet.
+    line: String,
+}
+
+impl Hider {
+    fn new(masker: &Masker) -> Self {
+        Self { stream: masker.stream(), line: String::new() }
+    }
+
+    /// Until there is something to hide, nothing has to be searched.
+    fn is_needed(&self) -> bool {
+        self.stream.masker().knows_of_commands()
+    }
+
+    fn pass(&mut self, found: Vec<Found>) -> Vec<Found> {
+        let mut out = Vec::with_capacity(found.len());
+        for item in found {
+            match item {
+                Found::Line(line) => {
+                    let text = self.stream.push(&(line + "\n"));
+                    self.lines(&text, &mut out);
+                }
+                Found::Piece(piece) => {
+                    let text = self.stream.push(&piece);
+                    self.lines(&text, &mut out);
+                    let begun = std::mem::take(&mut self.line);
+                    out.extend((!begun.is_empty()).then_some(Found::Piece(begun)));
+                }
+                // Of these only the folder it ended in is read, see `hear`.
+                Found::Command(body) => out.push(Found::Command(body)),
+            }
+        }
+        out
+    }
+
+    fn lines(&mut self, text: &str, out: &mut Vec<Found>) {
+        for line in text.split_inclusive('\n') {
+            self.line.push_str(line);
+            if self.line.ends_with('\n') {
+                self.line.pop();
+                out.push(Found::Line(std::mem::take(&mut self.line)));
+            }
+        }
+    }
+
+    /// What it has held back. Nothing comes after it.
+    fn finish(&mut self, out: &mut Vec<Found>) {
+        let fresh = self.stream.masker().stream();
+        let text = std::mem::replace(&mut self.stream, fresh).finish();
+        self.lines(&text, out);
+        let last = std::mem::take(&mut self.line);
+        out.extend((!last.is_empty()).then_some(Found::Line(last)));
+    }
+
+    /// The open line as it can be shown now. What may be the beginning of a secret is left out until more of it is
+    /// there.
+    fn open_line(&self, line: &str) -> String {
+        let text = self.line.clone() + &self.stream.clone().push(line);
+        text.rsplit('\n').next().unwrap_or_default().to_owned()
+    }
+}
+
 struct Driver {
     running: Arc<Running>,
     /// Gone when it has ended.
     command: Option<Box<dyn RunningCommand>>,
     cleaner: Cleaner,
+    /// Go over everything before anybody has it.
+    hidden: Vec<Hider>,
+    way_out: WayOut,
     live: Option<mpsc::UnboundedSender<String>>,
     live_text: String,
     folder_mark: Vec<u8>,
@@ -347,6 +550,8 @@ struct Driver {
     log_path: Option<PathBuf>,
     limit: Option<Duration>,
     keep_running: bool,
+    /// Among the commands that run.
+    place: Option<Place>,
 }
 
 impl Drop for Driver {
@@ -406,14 +611,16 @@ impl Driver {
         };
         self.last_words(&mut output, &mut open).await;
         self.settle();
+        self.note_missed();
         if !stop.is_cancelled() && (open || self.left_something().await) {
             self.running.phase.send_replace(Phase::LeftRunning(code));
             let Some(output) = self.follow_the_rest(output, open).await else { return };
             drop(output);
             self.settle();
         }
+        self.note_missed();
         // Before anyone hears of the end: whoever does may ask for the port or the lock.
-        drop(self.command.take());
+        drop((self.command.take(), self.place.take()));
         let told = {
             let facts = lock(&self.running.facts);
             self.running.phase.send_replace(Phase::Ended(code));
@@ -422,6 +629,13 @@ impl Driver {
         if let Some((host, note)) = told {
             host.background_event(&self.running.id, note, true);
         }
+    }
+
+    fn note_missed(&self) {
+        let Some(command) = &self.command else { return };
+        let hidden = self.hidden.iter().map(|hider| &hider.stream).chain([&self.way_out.hidden]);
+        let hidden: Vec<Masker> = hidden.map(|hidden| hidden.masker().clone()).collect();
+        lock(&self.running.facts).missed = Missed::new(&**command, &hidden);
     }
 
     fn is_alive(&mut self) -> bool {
@@ -541,6 +755,10 @@ impl Driver {
     fn hear(&mut self, bytes: &[u8]) {
         let mut found = Vec::new();
         self.cleaner.push(bytes, &mut found);
+        found.iter_mut().for_each(|item| self.way_out.hide(item));
+        for hider in self.hidden.iter_mut().filter(|hider| hider.is_needed()) {
+            found = hider.pass(found);
+        }
         let mut output = lock(&self.running.output);
         let mut facts = lock(&self.running.facts);
         for item in found {
@@ -562,17 +780,25 @@ impl Driver {
                 Found::Command(body) => {
                     if let Some(said) = body.strip_prefix(&*self.folder_mark) {
                         let said = String::from_utf8_lossy(said);
-                        match said.strip_prefix(STEP) {
-                            Some(codes) => facts
-                                .steps
-                                .push(codes.split(' ').filter_map(|code| code.parse().ok()).collect()),
-                            None => facts.folder = Some(PathBuf::from(said.into_owned())),
+                        // A folder can have a secret for its name, and then nobody follows there.
+                        let is_plain = |hider: &Hider| hider.stream.masker().mask(&said) == said;
+                        if let Some(codes) = said.strip_prefix(STEP) {
+                            let codes = codes.split(' ').filter_map(|code| code.parse().ok());
+                            facts.steps.push(codes.collect());
+                        } else if self.hidden.iter().all(is_plain) {
+                            facts.folder = Some(PathBuf::from(said.into_owned()));
                         }
                     }
                 }
             }
         }
         facts.open_line = self.cleaner.open_line();
+        if !self.way_out.forms.is_empty() {
+            facts.open_line = self.way_out.hidden.clone().push(&facts.open_line);
+        }
+        for hider in self.hidden.iter().filter(|hider| hider.is_needed()) {
+            facts.open_line = hider.open_line(&facts.open_line);
+        }
         facts.last_output = Some(Instant::now());
         drop((output, facts));
         self.running.heard.send_modify(|count| *count += 1);
@@ -584,12 +810,24 @@ impl Driver {
 
     fn settle(&mut self) {
         self.follow_file();
-        if let Some(line) = self.cleaner.finish() {
+        let mut found: Vec<Found> = self.cleaner.finish().map(Found::Line).into_iter().collect();
+        let is_open = !found.is_empty();
+        found.iter_mut().for_each(|item| self.way_out.hide(item));
+        for hider in self.hidden.iter_mut().filter(|hider| hider.is_needed()) {
+            found = hider.pass(found);
+            hider.finish(&mut found);
+        }
+        let last = found.len();
+        for (at, item) in found.into_iter().enumerate() {
+            let Found::Line(line) = item else { continue };
             let mut facts = lock(&self.running.facts);
             facts.open_line.clear();
             lock(&self.running.output).line(&line);
             fresh(&mut facts, &line, "\n");
             self.live_text.push_str(&line);
+            if at + 1 < last || !is_open {
+                self.live_text.push('\n');
+            }
         }
         self.tick();
         lock(&self.running.output).flush();
@@ -667,8 +905,10 @@ impl Driver {
                 format!("ended with exit code {code} after {} s", self.running.started.elapsed().as_secs())
             }
         };
+        let missed: String =
+            facts.missed.told(true, code != 0).iter().map(|told| format!(" {told}")).collect();
         format!(
-            "{} ({}) {why}. Its last lines:\n{}",
+            "{} ({}) {why}.{missed} Its last lines:\n{}",
             self.running.id,
             short(&self.running.command),
             last_lines(&facts.fresh, "")
@@ -718,6 +958,7 @@ pub struct Shells {
     /// Whoever drives a command, until that has ended.
     drivers: TaskTracker,
     pub keep_running: bool,
+    pub beside: Beside,
 }
 
 impl Drop for Shells {
@@ -732,7 +973,14 @@ impl Shells {
     /// The commands that `background` speaks for from now on.
     pub fn new(keep_running: bool, background: &Background) -> Arc<Self> {
         let (stop, drivers) = (background.0.stop.clone(), background.0.drivers.clone());
-        let shells = Self { all: Mutex::default(), next: OnceLock::new(), stop, drivers, keep_running };
+        let shells = Self {
+            all: Mutex::default(),
+            next: OnceLock::new(),
+            stop,
+            drivers,
+            keep_running,
+            beside: Beside::default(),
+        };
         let shells = Arc::new(shells);
         // One session has one set of tools.
         background.0.shells.set((Arc::downgrade(&shells), keep_running)).ok();

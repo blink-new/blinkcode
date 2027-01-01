@@ -14,7 +14,7 @@ use blinkcode_swarm::{CopyFiles, Place as Copy};
 use serde_json::json;
 
 use crate::{
-    Lending, Loan, PermissionCheck, Permissions, Verdict, host::AgentHost, meter::Meter, place::Place,
+    Does, Lending, Loan, PermissionCheck, Permissions, Verdict, host::AgentHost, meter::Meter, place::Place,
 };
 
 impl AgentHost {
@@ -77,9 +77,25 @@ impl Permissions for InCopy {
         self.rules.may_use(mode)
     }
 
+    fn kept_by_a_rule(&self, said: &str) -> Option<String> {
+        self.rules.kept_by_a_rule(said)
+    }
+
+    fn has_switched(&self, mode: PermissionMode) {
+        self.rules.has_switched(mode);
+    }
+
     /// What a skill takes away is taken away in a copy too.
     fn lend(&self, agent_id: Option<&str>, wish: &Lending<'_>) -> Option<Loan> {
         self.rules.lend(agent_id, wish)
+    }
+
+    fn does(&self, command: &str, cwd: &Path) -> Does {
+        self.rules.does(command, cwd)
+    }
+
+    fn exported(&self, variables: &[(String, String)]) {
+        self.rules.exported(variables);
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
@@ -126,11 +142,12 @@ impl InCopy {
                 let access = Access::Read { paths: self.all_in_project(paths) };
                 self.as_in_project(request, &access, request.mode)
             }
-            Access::Execute { command, cwd, unconfined_reason } => {
+            Access::Execute { command, cwd, unconfined_reason, hosts } => {
                 let access = Access::Execute {
                     command: self.command_in_project(command),
                     cwd: self.in_project(cwd).swap_remove(0),
                     unconfined_reason: unconfined_reason.clone(),
+                    hosts: hosts.clone(),
                 };
                 let verdict = self.as_in_project(request, &access, request.mode);
                 match &verdict {
@@ -156,7 +173,12 @@ impl InCopy {
     /// copy like any command of the worker.
     fn of_a_command(&self, request: &PermissionCheck<'_>) -> Confinement {
         let command = "true".to_owned();
-        let access = Access::Execute { command, cwd: self.project.clone(), unconfined_reason: None };
+        let access = Access::Execute {
+            command,
+            cwd: self.project.clone(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let input = json!({"command": "true"});
         let check = PermissionCheck { tool: "Bash", input: &input, access: &access, ..*request };
         match self.as_in_project(&check, &access, request.mode) {
@@ -170,6 +192,8 @@ impl InCopy {
                 unix_sockets: Vec::new(),
                 network: false,
                 only_hosts: None,
+                alone: false,
+                local_ports: vec![],
             },
         }
     }
@@ -202,14 +226,21 @@ impl InCopy {
                 reason,
                 suggested_rule,
                 destructive,
+                leaves_sandbox,
                 answered_by,
                 by_mode,
                 facts,
                 confinement,
-            } => {
-                let confinement = held(confinement);
-                Verdict::Ask { reason, suggested_rule, destructive, answered_by, by_mode, facts, confinement }
-            }
+            } => Verdict::Ask {
+                reason,
+                suggested_rule,
+                destructive,
+                leaves_sandbox,
+                answered_by,
+                by_mode,
+                facts,
+                confinement: held(confinement),
+            },
             deny @ Verdict::Deny { .. } => deny,
         }
     }
@@ -220,12 +251,15 @@ impl InCopy {
 fn stricter(mut one: Verdict, other: Verdict) -> Verdict {
     match (&mut one, &other) {
         (
-            Verdict::Ask { reason, suggested_rule, answered_by, destructive, by_mode, .. },
+            Verdict::Ask {
+                reason, suggested_rule, answered_by, destructive, leaves_sandbox, by_mode, ..
+            },
             Verdict::Ask {
                 reason: words,
                 suggested_rule: rule,
                 answered_by: there,
                 destructive: destroys,
+                leaves_sandbox: leaves,
                 by_mode: too,
                 ..
             },
@@ -235,6 +269,7 @@ fn stricter(mut one: Verdict, other: Verdict) -> Verdict {
             }
             *answered_by = (*answered_by).max(*there);
             *destructive |= destroys;
+            *leaves_sandbox |= leaves;
             *by_mode &= too;
             one
         }
@@ -248,7 +283,7 @@ fn stricter(mut one: Verdict, other: Verdict) -> Verdict {
 /// needs for itself. No folder of the person is among it, not even one they opened for the session.
 /// Where it could write nothing of the project, as in plan mode, it can't write in the copy either.
 /// What it may not read or change in the project stays closed in the copy. And it reaches no program
-/// outside through a socket: that one has no walls, and could change the person's folder for it.
+/// outside, through a socket or a port: that one has no walls, and could change the person's folder for it.
 fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Path) -> Confinement {
     match confinement {
         Confinement::None => Confinement::None,
@@ -261,6 +296,8 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
             unix_sockets: _,
             network,
             only_hosts,
+            alone,
+            local_ports: _,
         } => {
             // Every path begins with an empty one.
             let has_ours = !ours.as_os_str().is_empty();
@@ -286,6 +323,8 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
                 network,
                 // It takes hosts away for this one command, here as in the project.
                 only_hosts,
+                alone,
+                local_ports: Vec::new(),
             }
         }
     }
@@ -314,6 +353,8 @@ mod tests {
             unix_sockets,
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         }
     }
 
@@ -339,6 +380,7 @@ mod tests {
             reason: format!("{answered_by:?}"),
             suggested_rule: None,
             destructive,
+            leaves_sandbox: destructive,
             answered_by,
             by_mode,
             facts: json!({"for": "a judge"}),
@@ -348,8 +390,11 @@ mod tests {
         let (easy, hard) = (AnsweredBy::Judge, AnsweredBy::Person);
         for (one, other) in [((easy, false), (hard, true)), ((hard, true), (easy, false))] {
             let both = stricter(ask(one.0, one.1), ask(other.0, other.1));
-            let Verdict::Ask { reason, answered_by, destructive, .. } = both else { panic!() };
+            let Verdict::Ask { reason, answered_by, destructive, leaves_sandbox, .. } = both else {
+                panic!()
+            };
             assert_eq!((answered_by, destructive, reason), (hard, true, format!("{:?}", one.0)));
+            assert!(leaves_sandbox, "one of them runs outside");
         }
         // That the mode asks is no news, so what else asks is told, in whatever order they come.
         for (one, other) in
@@ -412,6 +457,7 @@ mod tests {
                 reason: "It is not allowed yet.".into(),
                 suggested_rule: None,
                 destructive: false,
+                leaves_sandbox: false,
                 answered_by: AnsweredBy::Hook,
                 by_mode: false,
                 facts: serde_json::Value::Null,
@@ -505,6 +551,7 @@ mod tests {
                 access: &access,
                 mode,
                 cwd: &cwd,
+                secrets: &[],
                 agent_id: None,
             };
             self.rules(confined).check(&check)
@@ -524,7 +571,7 @@ mod tests {
         let read = |path: &Path| folders.say(Access::Read { paths: vec![path.to_owned()] });
         let run = |command: &str| {
             let (command, cwd) = (command.to_owned(), root.clone());
-            folders.say(Access::Execute { command, cwd, unconfined_reason: None })
+            folders.say(Access::Execute { command, cwd, unconfined_reason: None, hosts: Vec::new() })
         };
         assert!(is_no(&read(&root.join("secrets/key"))));
         assert!(is_no(&folders.say(Access::Write { paths: vec![root.join("migrations/1.sql")] })));
@@ -595,7 +642,7 @@ mod tests {
         let folders = folders();
         let run = |confined| {
             let (command, cwd) = ("make".to_owned(), folders.root.clone());
-            let access = Access::Execute { command, cwd, unconfined_reason: None };
+            let access = Access::Execute { command, cwd, unconfined_reason: None, hosts: Vec::new() };
             folders.say_in(PermissionMode::Default, confined, access)
         };
         assert!(matches!(run(true), Verdict::Allow { .. }));

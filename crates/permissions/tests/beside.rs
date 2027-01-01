@@ -22,7 +22,7 @@ const LEAVE: [(&str, &str); 5] = [
     ("docker ps", "Bash(docker ps:*)"),
     ("gh pr view 1", "Bash(gh pr view:*)"),
     ("git push", "Bash(git push:*)"),
-    ("git ls-remote https://example.invalid/x", "Bash(git ls-remote:*)"),
+    ("docker logs web", "Bash(docker logs:*)"),
 ];
 
 fn rules(allowed: bool) -> RuleSet {
@@ -37,7 +37,12 @@ fn is_outside(got: &Evaluation) -> bool {
 /// The same line behind a reason to run outside the sandbox.
 fn with_a_reason(world: &World, engine: &PermissionEngine, mode: PermissionMode, line: &str) -> Evaluation {
     let reason = Some("it needs the daemon".to_owned());
-    let access = Access::Execute { command: line.into(), cwd: world.root.clone(), unconfined_reason: reason };
+    let access = Access::Execute {
+        command: line.into(),
+        cwd: world.root.clone(),
+        unconfined_reason: reason,
+        hosts: Vec::new(),
+    };
     engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode })
 }
 
@@ -158,7 +163,8 @@ fn code_that_leaves_itself_says_what_a_yes_opens() {
         }
     }
     let got = with_a_reason(&world, &held, Default, &code);
-    let told = "It wants to run outside the sandbox: “it needs the daemon” Its code names ";
+    let told = "It wants to run outside the sandbox, where it can read and change whatever you can, your keys too: “it \
+                needs the daemon” Its code names ";
     assert!(got.reason.starts_with(told), "{}", got.reason);
 }
 
@@ -191,6 +197,12 @@ fn what_is_said_about_the_sandbox_holds_for_the_whole_line() {
         CODE,
         "touch \"$TMPDIR/a\"",
         "echo x > \"$X\"",
+        // These want a host or a port, and stay in the sandbox for it.
+        "curl -s https://a.example",
+        "curl -s http://localhost:3000",
+        "git ls-remote https://a.example/x",
+        "psql -h localhost -p 5432 -c x",
+        "npm install",
     ] {
         for allowed in [false, true] {
             let engine = world.engine(refusing(allowed), true);
@@ -199,7 +211,9 @@ fn what_is_said_about_the_sandbox_holds_for_the_whole_line() {
                     for mode in [Default, AcceptEdits, Auto, Plan, DontAsk, Bypass] {
                         let got = world.run(&engine, mode, &world.fill(&line));
                         let unasked = got.action == Action::Allow && is_outside(&got);
-                        let untrue = is_outside(&got) && got.reason.contains("The sandbox keeps");
+                        let promises = ["The sandbox keeps", "your files stay behind the sandbox"];
+                        let untrue =
+                            is_outside(&got) && promises.iter().any(|promise| got.reason.contains(promise));
                         let in_a_plan = mode == Plan && got.action != Action::Deny;
                         if unasked || untrue || in_a_plan {
                             wrong.push(format!("{mode:?} {line}\n   {:?} {}", got.action, got.reason));
@@ -286,6 +300,29 @@ fn what_finds_the_same_outside_asks_nothing() {
                     let got = world.run(&engine, mode, &line);
                     assert!(got.action == Action::Allow && is_outside(&got), "{line}: {}", got.reason);
                 }
+            }
+        }
+    }
+}
+
+/// A command that only wants to reach a host stays in the sandbox, and so does what stands beside it. Then a place of
+/// keys stays closed, and the question says so.
+#[test]
+fn a_host_that_opens_takes_nothing_outside() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), true);
+    let code = world.fill(CODE);
+    for mode in [Default, AcceptEdits, Auto] {
+        for host in ["git ls-remote https://a.example/x", "curl -s https://a.example"] {
+            for line in [format!("{code}; {host}"), format!("{host} && {code}")] {
+                let got = world.run(&engine, mode, &line);
+                assert!(got.action == Action::Ask && !is_outside(&got), "{line}: {}", got.reason);
+                assert!(
+                    got.reason.contains("The sandbox keeps that closed, also after a yes"),
+                    "{}",
+                    got.reason
+                );
+                assert!(got.reason.contains("wants to reach a.example"), "{}", got.reason);
             }
         }
     }

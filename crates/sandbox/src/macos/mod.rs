@@ -22,8 +22,8 @@ use crate::{
     guard::Ticket,
     plan::{Lookup, Plan, Rule, Wanted, real},
     private::homes,
-    proxy::{Policy as Hosts, Proxy},
-    runner::Confined,
+    proxy::{Pass, Policy as Hosts, Proxy},
+    runner::{Confined, View},
     spawn::{Launch, STATUS, entrance},
 };
 
@@ -34,8 +34,12 @@ const POLICY: &str = include_str!("policy.sbpl");
 /// What the commands of a session share.
 #[derive(Debug, Default)]
 pub struct Session {
-    groups: Groups,
-    door: tokio::sync::Mutex<Option<Door>>,
+    /// Of the commands with one view of the files.
+    groups: Mutex<Vec<(View, Groups)>>,
+    /// For commands that may use the network, and for those that may not. A command can read the variables
+    /// of another one here, so nobody without a network may even connect to the first.
+    open: tokio::sync::Mutex<Option<Door>>,
+    closed: tokio::sync::Mutex<Option<Door>>,
 }
 
 /// Every proxy of ours listens on one of these, whichever session, person and version it belongs
@@ -44,25 +48,40 @@ pub struct Session {
 /// to a program that asks for any port.
 const DOORS: std::ops::Range<u16> = 42_600..42_664;
 
-/// The one of this session, once a command may use the network.
+/// A port where nobody listens says so at once. Only one that is too busy to answer takes this long.
+const LOOK: std::time::Duration = std::time::Duration::from_millis(20);
+
 #[derive(Debug)]
 struct Door(Proxy);
 
 impl Door {
-    fn open(hosts: &Hosts) -> io::Result<Self> {
+    fn open() -> io::Result<Self> {
         let known = doors::still_known(&notes()?);
-        let listener = DOORS.into_iter().filter(|port| !known.contains(port)).find_map(|port| {
-            let socket = TcpSocket::new_v4().ok()?;
-            socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
-            socket.listen(CALLERS_WAITING).ok()
+        // After its last caller the system keeps a port for half a minute, and 64 commands were enough for all of them. So
+        // those come second. Only there the system would let us in front of somebody, so only there we look.
+        let listener = [false, true].into_iter().find_map(|again| {
+            let may_be_ours = |port: &u16| !known.contains(port) && (!again || is_nobodys(*port));
+            DOORS.into_iter().filter(may_be_ours).find_map(|port| {
+                let socket = TcpSocket::new_v4().ok()?;
+                socket.set_reuseaddr(again).ok()?;
+                socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
+                socket.listen(CALLERS_WAITING).ok()
+            })
         });
-        Proxy::start(listener.ok_or(io::ErrorKind::AddrInUse)?, hosts.clone()).map(Self)
+        Proxy::start(listener.ok_or(io::ErrorKind::AddrInUse)?).map(Self)
     }
 
-    /// Its port, and its address for the command.
-    fn way(&self) -> (u16, String) {
-        (self.0.port(), self.0.address())
+    /// Its port, and what the command needs to get through.
+    fn way(&self, hosts: &Hosts) -> io::Result<(u16, Pass)> {
+        Ok((self.0.port(), self.0.admit(hosts.clone())?))
     }
+}
+
+/// Whether nobody answers there. Who takes a port again gets in front of a server of the person that listens on all
+/// addresses, and their browser would reach us in its place.
+fn is_nobodys(port: u16) -> bool {
+    let answers = std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, port).into(), LOOK);
+    answers.is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
 }
 
 /// Who still knows which port. No command can read or change it.
@@ -70,7 +89,7 @@ fn notes() -> io::Result<PathBuf> {
     Ok(crate::folders::shared()?.join("doors"))
 }
 
-/// The process groups of the commands that run. They may talk to each other's servers.
+/// The process groups of commands that run. They may talk to each other's servers.
 #[derive(Debug, Default, Clone)]
 struct Groups(Arc<Mutex<BTreeSet<i32>>>);
 
@@ -81,14 +100,40 @@ impl Groups {
 }
 
 impl Session {
-    /// The way to the proxy, which listens from now on.
-    async fn open_door(&self, hosts: &Hosts) -> io::Result<(u16, String)> {
-        let mut door = self.door.lock().await;
-        if let Some(door) = &*door {
-            return Ok(door.way());
+    /// Those that a command may talk to. Without a view that is nobody.
+    fn groups(&self, view: Option<&View>) -> Groups {
+        let Some(view) = view else { return Groups::default() };
+        let mut all = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        // Somebody runs there, or is about to.
+        all.retain(|(_, groups)| Arc::strong_count(&groups.0) > 1);
+        if let Some((_, groups)) = all.iter().find(|(own, _)| own == view) {
+            return groups.clone();
         }
-        Ok(door.insert(Door::open(hosts)?).way())
+        let groups = Groups::default();
+        all.push((view.clone(), groups.clone()));
+        groups
     }
+
+    /// Whether a command with this view would reach a server of this session on that port.
+    pub fn serves(&self, view: &View, port: u16) -> bool {
+        let all = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        let groups = all.iter().find(|(own, _)| own == view).map(|(_, groups)| groups.get().clone());
+        groups.is_some_and(|groups| servers::groups_on(port).iter().any(|group| groups.contains(group)))
+    }
+
+    /// The way to the proxy, which listens from now on.
+    async fn open_door(&self, is_open: bool, hosts: &Hosts) -> io::Result<(u16, Pass)> {
+        let mut door = if is_open { &self.open } else { &self.closed }.lock().await;
+        if let Some(door) = &*door {
+            return door.way(hosts);
+        }
+        door.insert(Door::open()?).way(hosts)
+    }
+}
+
+/// Whether anybody listens on it.
+pub fn is_taken(port: u16) -> bool {
+    !servers::groups_on(port).is_empty()
 }
 
 const CALLERS_WAITING: u32 = 128;
@@ -166,23 +211,33 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         );
     }
     let (mut door, mut known) = (None, None);
-    if confined.network.is_some_and(Hosts::is_for_one) {
+    let groups = confined.session.groups(confined.view.as_ref());
+    if confined.view.is_none() {
         // Another command's server could send on what it is told.
         policy.rules.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
     } else {
-        policy.servers(&confined.session.groups)?;
+        policy.servers(&groups)?;
     }
     policy.doors();
-    if let Some(hosts) = confined.network {
-        let way = if hosts.is_for_one() {
-            Door::open(hosts).map(|own| door.insert(own).way())
-        } else {
-            confined.session.open_door(hosts).await
-        };
-        let (port, address) = way.map_err(|error| format!("there is no port for the proxy: {error}"))?;
-        let _ = writeln!(policy.rules, "(allow network-outbound (remote ip \"localhost:{port}\"))");
-        confined.reach_through(&address);
-        known = Some(port);
+    // The last rule that fits counts, and these ports are named. Never one of ours.
+    for port in confined.local_ports.iter().filter(|port| !DOORS.contains(port)) {
+        let _ = writeln!(policy.rules, "(allow network-outbound (remote tcp \"localhost:{port}\"))");
+    }
+    // One with hosts of its own has a port of its own: others could read its password.
+    let way = if confined.view.is_none() || confined.network && confined.hosts.has_own() {
+        Door::open().and_then(|own| door.insert(own).way(&confined.hosts))
+    } else {
+        confined.session.open_door(confined.network, &confined.hosts).await
+    };
+    match way {
+        Ok((port, pass)) => {
+            let _ = writeln!(policy.rules, "(allow network-outbound (remote ip \"localhost:{port}\"))");
+            confined.reach_through(pass);
+            known = Some(port);
+        }
+        Err(error) if confined.network => return Err(format!("there is no port for the proxy: {error}")),
+        // Only the names of the hosts are missing then that it asks for.
+        Err(_) => {}
     }
     // Two commands to the disk that change a file which is only open for reading.
     policy.rules.push_str("(deny system-fcntl (fcntl-command 80 110))\n");
@@ -200,7 +255,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         terminal: confined.terminal.map(|_| STATUS + 1),
         noted: None,
     };
-    Ok((launch, Setup { groups: confined.session.groups.clone(), door, port: known }))
+    Ok((launch, Setup { groups, door, port: known }))
 }
 
 #[derive(Default)]
@@ -372,6 +427,31 @@ pub fn explain(said: &str) -> String {
 mod tests {
     use super::*;
     use crate::private::private_places;
+
+    /// More commands in a moment than there are ports, each with a door of its own that somebody went through. None takes
+    /// the port of another one, nor one where a server of the person listens, on whichever addresses.
+    #[tokio::test]
+    async fn a_door_opens_again_at_once_and_never_in_front_of_somebody() {
+        let of_person = |address: &str| {
+            let mut ports = DOORS.into_iter().filter(|port| is_nobodys(*port));
+            ports.find_map(|port| std::net::TcpListener::bind(format!("{address}:{port}")).ok()).unwrap()
+        };
+        let servers = ["0.0.0.0", "[::]", "127.0.0.1"].map(of_person);
+        let theirs = servers.each_ref().map(|server| server.local_addr().unwrap().port());
+        for turn in 0..3 * DOORS.len() {
+            let door = Door::open().unwrap_or_else(|error| panic!("door {turn}: {error}"));
+            let port = door.0.port();
+            assert!(!theirs.contains(&port), "door {turn} stands in front of one of {theirs:?}");
+            assert!(!is_nobodys(port));
+            // No pass, so the proxy is the one that ends the connection.
+            let mut caller = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let asks = b"GET http://fonts.test/ HTTP/1.1\r\nHost: fonts.test\r\n\r\n";
+            tokio::io::AsyncWriteExt::write_all(&mut caller, asks).await.unwrap();
+            let mut said = Vec::new();
+            tokio::io::AsyncReadExt::read_to_end(&mut caller, &mut said).await.unwrap();
+            assert!(said.starts_with(b"HTTP/1.1 4"), "{}", String::from_utf8_lossy(&said));
+        }
+    }
 
     #[test]
     fn a_path_in_a_pattern_is_only_itself() {

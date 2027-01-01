@@ -22,13 +22,13 @@ use blinkcode_api::{
 use blinkcode_engine::{
     Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan, MayUse,
     ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume,
-    RetryPolicy, ReviewOptions, Servers, Session, SessionLog, SessionOptions, StartHook, Started,
-    Surroundings, SwarmSetup, ToolSource, Unrecorded, Verdict, Watch,
+    RetryPolicy, ReviewOptions, SecretOptions, Servers, Session, SessionLog, SessionOptions, StartHook,
+    Started, Surroundings, SwarmSetup, ToolSource, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, McpName, Message, ModelEvent,
-    ModelRequest, Part, PermissionMode, RuleScope, Secret, SwarmStep, ToolContent, ToolResult, ToolSpec,
-    TurnOutcome, Usage, report::FileCount,
+    ModelRequest, Part, PermissionMode, RuleScope, ScriptSum, Secret, SwarmStep, ToolContent, ToolResult,
+    ToolSpec, TurnOutcome, Usage, report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -295,7 +295,12 @@ impl FakeTool {
             },
             of_server: McpName::of_call(name),
             reads: false,
-            access: Access::Execute { command: name.into(), cwd: "/p".into(), unconfined_reason: None },
+            access: Access::Execute {
+                command: name.into(),
+                cwd: "/p".into(),
+                unconfined_reason: None,
+                hosts: Vec::new(),
+            },
             run: Box::new(run),
             before: None,
             gate: None,
@@ -443,6 +448,8 @@ pub struct Rules {
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
     /// What a command is held to that needs no question.
     pub confinement: Option<Confinement>,
+    /// What stands in `run.sh` at this moment.
+    pub code: Mutex<String>,
     /// The person wants a refusal instead of a question.
     pub refuses_questions: bool,
     pub lent: Arc<Lent>,
@@ -510,6 +517,7 @@ impl Permissions for Rules {
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
+                leaves_sandbox: false,
                 answered_by: match &*tool {
                     "Delete" => AnsweredBy::Person,
                     // As one that a rule under `ask` names.
@@ -529,6 +537,8 @@ impl Permissions for Rules {
                         unix_sockets: Vec::new(),
                         network: false,
                         only_hosts: None,
+                        alone: false,
+                        local_ports: vec![],
                     },
                     None => Confinement::None,
                 },
@@ -536,6 +546,18 @@ impl Permissions for Rules {
         }
         let confinement = self.confinement.clone().unwrap_or(Confinement::None);
         Verdict::Allow { by: "test".into(), confinement }
+    }
+
+    /// One command runs a script, and of one nobody can tell what it runs.
+    fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+        let Access::Execute { command, .. } = request.access else { return Ok(Vec::new()) };
+        match command.as_str() {
+            "cargo run" => Err("only Cargo knows".into()),
+            "./run.sh" => {
+                Ok(vec![ScriptSum { path: "/p/run.sh".into(), sha256: self.code.lock().unwrap().clone() }])
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
@@ -801,6 +823,9 @@ pub struct Stage {
     pub more_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
+    pub secrets: SecretOptions,
+    /// In place of `rules`.
+    pub permissions: Option<Arc<dyn Permissions>>,
     /// The same for windows that are smaller.
     pub windows: std::collections::BTreeMap<String, u64>,
     pub swarm: Option<SwarmSetup>,
@@ -852,6 +877,8 @@ impl Stage {
             commands: Arc::new(NoCommands),
             more_tools: Vec::new(),
             prices: Default::default(),
+            secrets: SecretOptions::default(),
+            permissions: None,
             windows: std::collections::BTreeMap::new(),
             swarm: None,
         }
@@ -889,7 +916,7 @@ impl Stage {
             commands: Arc::clone(&self.commands),
             person: self.person.clone(),
             files: self.files.clone(),
-            permissions: self.rules.clone(),
+            permissions: self.permissions.clone().unwrap_or_else(|| self.rules.clone()),
             log: self.disk.clone(),
             surroundings: Arc::clone(&self.surroundings),
             servers: self.servers.clone(),
@@ -917,6 +944,7 @@ impl Stage {
                 attended: self.attended,
                 retry: self.retry,
                 masker: Masker::new([Secret::new("blnk_ak_SECRETSECRET")]),
+                secrets: self.secrets.clone(),
                 version: "0".into(),
                 resume: self.resume.clone(),
                 hooks: self.hooks.clone(),

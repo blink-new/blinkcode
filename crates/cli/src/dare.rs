@@ -358,6 +358,8 @@ fn run_locked(runner: &SandboxRunner, command: &str, copy: &Path) -> Result<i32,
             unix_sockets: Vec::new(),
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         },
         terminal: None,
     };

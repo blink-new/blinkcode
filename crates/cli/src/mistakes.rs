@@ -105,7 +105,7 @@ fn message(said: &str) -> String {
     let value = (!said.starts_with("index out of bounds")).then_some(": ");
     let quotes = [" of `", " slicing `", " in string `"].into_iter().chain(value);
     let end = quotes.filter_map(|quote| said.find(quote)).min();
-    let masked = debug_log::masker().mask(&said[..end.unwrap_or(said.len())]).into_owned();
+    let masked = debug_log::hide(&said[..end.unwrap_or(said.len())]);
     masked.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MESSAGE).collect()
 }
 
@@ -140,6 +140,15 @@ mod tests {
         let key = format!("blnk_ak_{}", "a1B2c3D4".repeat(6));
         let long = message(&format!("no such key {key} {}", "x".repeat(900)));
         assert!(!long.contains(&key[..20]) && long.chars().count() == MESSAGE, "{long}");
+    }
+
+    /// `--secret-env` takes a secret out of the environment, so only the session knows it.
+    #[test]
+    fn the_report_has_no_secret_of_the_session() {
+        let of_session = blinkcode_protocol::Masker::default();
+        debug_log::hide_too(&of_session);
+        of_session.learn(&blinkcode_protocol::Secret::new("sk_live_51HxQw7zPq"));
+        assert_eq!(message("no such key sk_live_51HxQw7zPq here"), "no such key [hidden] here");
     }
 
     #[test]

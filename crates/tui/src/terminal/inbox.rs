@@ -19,6 +19,7 @@ use crate::{
     changes::{Changed, Others, Since},
     commands::{Choice, CustomCommand, SessionReply},
     connect::Page,
+    held_secrets::HeldSecret,
     history::Earlier,
     hooks::HookRow,
     own_theme::ThemeFile,
@@ -120,6 +121,13 @@ pub enum Message {
     Usage(News),
     Hooks(Vec<HookRow>),
     Rules(Vec<RuleRow>),
+    /// For `/secrets`.
+    Secrets(Vec<HeldSecret>),
+    /// The keys of a prompt are kept, or why not.
+    KeysKept {
+        result: Result<(), String>,
+        is_for_later: bool,
+    },
     /// An order about them was carried out or not, and these count now.
     RulesChanged(RuleOrder, Vec<RuleRow>, Result<(), RuleTrouble>),
     Settings(Kept),

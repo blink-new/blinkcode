@@ -20,6 +20,7 @@ mod preview;
 mod pull_request;
 mod reviews;
 mod rules_page;
+mod secrets;
 mod server_here;
 pub mod servers;
 mod settings;
@@ -65,7 +66,7 @@ use crate::{
     exit::Exit,
     first,
     headless::{
-        args::{RunArgs, WHICH_SESSION},
+        args::{RunArgs, SecretField, WHICH_SESSION},
         stdin::read_pipe,
     },
     mistakes, out, plan_credits,
@@ -309,7 +310,9 @@ fn one_session(
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
     let plain = wanted.entrance.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
-    show(app, &setup, &inbox, plain, first, (args.clone(), chosen), (waiting, paying))
+    let secret_field = if plain.is_none() { SecretField::Hidden } else { SecretField::Shown };
+    let args = RunArgs { secret_field, ..args.clone() };
+    show(app, &setup, &inbox, plain, first, (args, chosen), (waiting, paying))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -911,6 +914,7 @@ impl Current {
             rules: started.rules.clone(),
             providers: started.providers.clone(),
         };
+        waiting.secrets().are_in(&started.session);
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
         inbox.agents(std::mem::take(&mut started.kinds));

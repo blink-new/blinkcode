@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::Receiver;
 
@@ -10,6 +11,20 @@ use tokio::sync::mpsc::Receiver;
 #[async_trait::async_trait]
 pub trait CommandRunner: Send + Sync {
     async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError>;
+
+    /// The same for a command that gets secrets of the person as variables. They are kept apart from
+    /// the request, so that whoever passes it on, prints it or saves it never has them. A runner
+    /// that doesn't know of them starts nothing.
+    async fn start_with_secrets(
+        &self,
+        request: CommandRequest,
+        secrets: Vec<(String, Secret)>,
+    ) -> Result<Box<dyn RunningCommand>, CommandError> {
+        if secrets.is_empty() {
+            return self.start(request).await;
+        }
+        Err(CommandError::Start("a command can't get a secret here".into()))
+    }
 
     /// Whether this machine can enforce a confinement. When it can't, a command that needs
     /// one is asked about, and never run without it in silence.
@@ -66,11 +81,23 @@ pub enum Confinement {
         /// The only hosts this command may reach, for example because it has a key for them.
         /// Each has to be allowed for the session too, so this never opens anything. A name means
         /// that host alone, and `*.example.com` the domain with all below it. An empty list is no
-        /// host at all, and `None` leaves it to the rules of the session. Such a command also gets
-        /// no socket of a program outside, which could send things for it.
+        /// host at all, and `None` leaves it to the rules of the session.
         #[serde(default)]
         only_hosts: Option<Vec<String>>,
+        /// Nobody shares its network: no other command of the session, no server that one started, and
+        /// no program outside, also none whose socket the person opened. For a command that holds a secret,
+        /// because any of them could send on what it is told. What was written before this existed counts as alone.
+        #[serde(default = "yes")]
+        alone: bool,
+        /// Ports of programs of the person on this computer that the command may reach, such as a
+        /// database. Never of our own proxies.
+        #[serde(default)]
+        local_ports: Vec<u16>,
     },
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A command and everything it started. Dropping it ends the whole group.
@@ -99,6 +126,35 @@ pub trait RunningCommand: Send {
     async fn let_go(self: Box<Self>) -> Option<LetGo> {
         None
     }
+    /// The hosts it asked for and didn't get by the rules: each once, in the order it asked, and never
+    /// more than a few. A yes can open them, except those that the settings close. **The command
+    /// chooses these names,** so a question that shows one says so. Complete once nothing of it runs any
+    /// more.
+    fn refused_hosts(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Hosts that the rules allow and that it didn't reach, so no yes changes that. Its programs show
+    /// only a number for it. As above, the command chooses the names.
+    fn unreached_hosts(&self) -> Vec<(String, Unreached)> {
+        Vec::new()
+    }
+    /// What stands in its variables and must not be shown or kept: the password of its way out, in each
+    /// form in which programs print it. Known as soon as it runs. It counts no more once the command
+    /// has ended.
+    fn own_secrets(&self) -> Vec<Secret> {
+        Vec::new()
+    }
+}
+
+/// Why a command didn't reach a host that the rules allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreached {
+    /// The name leads to this computer or into a private network.
+    Private,
+    /// The name has no address, or nobody could be asked for it.
+    NotFound,
+    /// It is there and didn't take the connection.
+    NoAnswer,
 }
 
 /// A command that goes on without us.

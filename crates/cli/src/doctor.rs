@@ -289,6 +289,9 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "All settings files are readable");
     }
+    for says in session::settings_without_effect(&config) {
+        found.add("settings", State::Note, says);
+    }
     sandbox(found, &config);
     extensions(found, &config);
     for rules in config.company_rules() {

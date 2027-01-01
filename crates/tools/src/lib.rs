@@ -14,6 +14,7 @@ mod options;
 mod paths;
 mod place;
 mod search;
+mod secret;
 mod session_tools;
 mod shell;
 mod tool;
@@ -28,9 +29,10 @@ use tool::Shared;
 
 pub use files::Formatters;
 pub use options::{
-    EditForm, Helper, HoldHelpers, PassesOver, RoomFor, SearchHit, SearchProvider, SearchQuery, Skips,
-    ToolOptions, Variables, disk_has_room,
+    EditForm, Helper, HoldHelpers, PassesOver, PathOutside, RoomFor, SearchHit, SearchProvider, SearchQuery,
+    Skips, ToolOptions, Variables, disk_has_room,
 };
+pub use secret::name_problem as secret_name_problem;
 pub use shell::{Background, LeftRunning};
 pub use web::{BlinkSearch, searches_of_this_person};
 
@@ -57,6 +59,7 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
         Arc::new(shell::BashOutput::new(Arc::clone(&shared))),
         Arc::new(shell::KillShell::new(Arc::clone(&shared))),
         Arc::new(web::WebFetch::new(Arc::clone(&shared))),
+        Arc::new(secret::RequestSecret::new(Arc::clone(&shared))),
     ];
     // A patch makes files as well, and a second way to do it only invites mistakes.
     if shared.options.edit_form != EditForm::Patch {
