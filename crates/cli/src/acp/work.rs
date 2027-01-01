@@ -316,7 +316,10 @@ impl Work {
                 let message = url.map_or(message.clone(), |url| format!("{message} {url}"));
                 self.error = Some((kind, message));
             }
-            EventBody::PromptsReturned { prompts } => step.end = Some(End::Returned(prompts.len())),
+            EventBody::PromptsReturned { prompts, reason } => {
+                step.updates.extend(reason.map(|reason| self.note(&reason, shows_notices)));
+                step.end = Some(End::Returned(prompts.len()));
+            }
             EventBody::TurnFinished { outcome, .. } if is_ours => {
                 if outcome == TurnOutcome::BudgetLimit {
                     step.updates
