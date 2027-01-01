@@ -82,7 +82,7 @@ impl Guess {
     }
 
     /// Returns when it is over and counted, so that it is in the cost of no turn.
-    pub async fn is_over(self) {
+    pub async fn end(self) {
         self.cancel.cancel();
         self.task.await.ok();
     }

@@ -883,7 +883,7 @@ impl Desk {
         let shared = is_round.then(|| Arc::clone(&self.host.shared));
         let task = tokio::spawn(async move {
             if let Some(guess) = guess {
-                guess.is_over().await;
+                guess.end().await;
             }
             if let Some(shared) = &shared {
                 goal::look(shared).await;
@@ -1123,7 +1123,7 @@ impl Desk {
     async fn end(mut self) {
         self.end_loops("the session ended");
         if let Some(guess) = self.guess.take() {
-            guess.is_over().await;
+            guess.end().await;
         }
         if let Some(running) = &mut self.running {
             lock(&self.host.turn).cancel();
