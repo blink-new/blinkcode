@@ -3,11 +3,9 @@ name: Real MCP servers
 # The servers people use, as their own documentation says to add them. Not part of CI, because they
 # are programs and services of others, and their bad days must not hold up other work.
 #
-# It is green whatever they do: the summary says what changed. Red is only a fault of our own, and only when
-# somebody started it by hand, because GitHub writes to the owner of the account when a scheduled run fails.
+# Started by hand before each release: docs/release.md. It is green whatever they do, and the summary says what
+# changed. Red is only a fault of our own.
 on:
-  schedule:
-    - cron: "17 9 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -18,7 +16,6 @@ jobs:
     if: github.repository == 'blink-new/blinkcode'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    continue-on-error: ${{ github.event_name == 'schedule' }}
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }

@@ -4,7 +4,7 @@ Of 40 servers people use, **21 work, 18 work as far as one gets without an accou
 
 Each went through the whole program: its entry as its own documentation prints it in `.mcp.json`, its line for `mcp add`, its tools in the list, and one harmless call by a scripted model. We have no accounts with them, so what lies behind a sign-in is proved only with a scripted server.
 
-The list is in [servers.toml](../crates/cli/tests/real_servers/servers.toml). It runs once a week, and `scripts/real-servers/run.sh` runs it by hand, as a user who owns nothing. This page is written by `scripts/real-servers/table.py`.
+The list is in [servers.toml](../crates/cli/tests/real_servers/servers.toml). It runs before each release, and `scripts/real-servers/run.sh` runs it by hand, as a user who owns nothing. This page is written by `scripts/real-servers/table.py`.
 
 | Server | How | Version | | Why | Also proved |
 |---|---|---|---|---|---|

@@ -1,7 +1,7 @@
 # The MCP servers people use most, as their own documentation says to add them.
 #
-# `json` is what the README prints for `.mcp.json`, letter for letter, and `add` its line for
-# `claude mcp add`. Where a README has none, `add` is the same command in the usual form.
+# `json` is what the README prints for `.mcp.json`, letter for letter but for a home folder, which is
+# `/home/dev` here, and `add` its line for `claude mcp add`. Where a README has none, `add` is the same command in the usual form.
 # `put` changes what a reader has to change too: a path, a key, and a version, so that a run today
 # and one in a month test the same program. `{project}` is the folder of the test.
 #
@@ -19,15 +19,15 @@ json = '''
       "args": [
         "-y",
         "@modelcontextprotocol/server-filesystem",
-        "/Users/username/Desktop",
+        "/home/dev/Desktop",
         "/path/to/other/allowed/dir"
       ]
     }
   }
 }
 '''
-add = "claude mcp add filesystem -- npx -y @modelcontextprotocol/server-filesystem /Users/username/Desktop"
-put = [["server-filesystem", "server-filesystem@2.6.0"], ["/Users/username/Desktop", "{project}"], ["/path/to/other/allowed/dir", "{project}"]]
+add = "claude mcp add filesystem -- npx -y @modelcontextprotocol/server-filesystem /home/dev/Desktop"
+put = [["server-filesystem", "server-filesystem@2.6.0"], ["/home/dev/Desktop", "{project}"], ["/path/to/other/allowed/dir", "{project}"]]
 tools = ["read_text_file", "list_directory", "directory_tree"]
 call = { tool = "read_text_file", input = { path = "{project}/a.txt" } }
 says = "one apple"

@@ -1,5 +1,5 @@
 //! The MCP servers people really use, through the whole program with a scripted model. They are
-//! programs of strangers and need a network, so this runs once a week and never with the other tests: see
+//! programs of strangers and need a network, so this runs before each release and never with the other tests: see
 //! `scripts/real-servers/run.sh`. `real_servers/servers.toml` has the list and what must come out.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, reason = "only tests use this")]
