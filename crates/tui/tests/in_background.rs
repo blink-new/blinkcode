@@ -422,3 +422,21 @@ fn what_ended_in_an_earlier_run_has_one_row() {
     assert!(!screen.contains("· ctrl+t"), "{screen}");
     assert!(person.ctrl('t').contains("Nothing runs in the background"));
 }
+
+/// Without room on the disk no output is written, and its page says so and doesn't just stay empty.
+#[test]
+fn output_that_is_not_kept_is_said() {
+    let mut person = Person::with_agents(0);
+    person.size = (80, 24);
+    person.sees(None, json!({"type": "background_started", "id": "shell_1", "title": "npm run dev"}));
+    let result = json!({"call_id": "c", "content": [{"type": "text", "text": "It runs."}]});
+    let display = json!({"kind": "command", "shell_id": "shell_1", "file": null, "words": "", "notes": 0});
+    let finished = json!({"type": "tool_finished", "call_id": "c", "result": result, "duration_ms": 1_000,
+        "display": display});
+    person.sees(None, finished);
+    person.turn_ends();
+    person.ctrl('t');
+    assert_eq!(reads(&mut person, "").len(), 0);
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("isn't kept, because this disk is nearly full"), "{screen}");
+}

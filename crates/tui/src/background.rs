@@ -30,8 +30,9 @@ pub struct InBackground {
     /// The agent that started it, when that isn't the main one.
     pub agent: Option<String>,
     pub since: u64,
-    /// Where its output goes. Known as soon as its call has returned.
+    /// Where its output goes. Known as soon as its call has returned, and `None` after that when the disk has no room.
     pub file: Option<String>,
+    has_returned: bool,
     /// The end of what it printed.
     end: String,
     pub is_stopping: bool,
@@ -84,6 +85,7 @@ impl InBackground {
     }
 }
 
+const NOT_KEPT: &str = "What it prints isn't kept, because this disk is nearly full";
 const RUN: &str = "Commands";
 const ENDED: &str = "Ended";
 
@@ -107,6 +109,7 @@ impl Background {
                     agent: event.agent_id.clone(),
                     since: happened,
                     file: None,
+                    has_returned: false,
                     end: String::new(),
                     is_stopping: false,
                     ended: None,
@@ -127,12 +130,12 @@ impl Background {
             EventBody::ToolFinished { display: Some(display), duration_ms, .. }
             | EventBody::OwnFinished { display: Some(display), duration_ms, .. } => {
                 let word = |name: &str| display.get(name).and_then(Value::as_str);
-                let (Some(id), Some(file)) = (word("shell_id"), word("file")) else { return };
-                let known = self.all.iter_mut().find(|known| known.id == id && known.file.is_none());
-                if let Some(known) = known {
+                let Some(id) = word("shell_id") else { return };
+                // Its first call. Those that look at it later have the same id.
+                if let Some(known) = self.all.iter_mut().find(|known| known.id == id && !known.has_returned) {
                     // It ran before anybody sent it there.
-                    (known.file, known.since) =
-                        (Some(file.to_owned()), happened.saturating_sub(*duration_ms));
+                    known.since = happened.saturating_sub(*duration_ms);
+                    (known.file, known.has_returned) = (word("file").map(str::to_owned), true);
                 }
             }
             _ => {}
@@ -255,6 +258,10 @@ impl OneCommand {
             Some(Ok(end)) => end,
             Some(Err(why)) => {
                 say(&format!("Its output {why}"));
+                return out;
+            }
+            None if self.command.has_returned && self.command.file.is_none() => {
+                say(NOT_KEPT);
                 return out;
             }
             None if self.ended.is_none() => return out,
