@@ -3,7 +3,7 @@
 use blinkcode_protocol::{Cost, Event, EventBody, Usage};
 
 use crate::{
-    format::{self, Spent, records_who_paid},
+    format::{self, Receivers, Spent, records_who_paid},
     look::bar::{NEARLY, percent},
     style::{BAD, SOFT, Style, TEXT, WARN},
     text::Line,
@@ -81,6 +81,13 @@ impl Meter {
             .into_iter()
             .map(|(who, model, usage, spent)| (who.as_deref(), &**model, usage, *spent))
             .collect()
+    }
+
+    /// Who was paid for it.
+    pub fn receivers(&self) -> Receivers {
+        let mut out = Receivers::default();
+        self.parts.iter().for_each(|(_, model, _, spent)| out.add(model, *spent));
+        out
     }
 
     fn share_of_context(&self) -> f64 {

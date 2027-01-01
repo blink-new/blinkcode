@@ -1,7 +1,7 @@
 //! What `/usage` and `/status` know. The screen shows what it has at once; the rest comes when somebody has
 //! asked the account and read the session files.
 
-use crate::format::Spent;
+use crate::format::Receivers;
 
 /// One piece of news for the page that is open.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +67,7 @@ pub struct KeyLimit {
 pub struct Week {
     /// Such as `Mon`, with a number to compare it with the others.
     pub days: Vec<(String, f64)>,
-    pub spent: Spent,
+    pub spent: Receivers,
     /// The models used most, with their share of all.
     pub models: Vec<(String, f64)>,
 }

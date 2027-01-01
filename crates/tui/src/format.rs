@@ -87,6 +87,30 @@ pub struct Spent {
     pub unrecorded: f64,
 }
 
+/// What Blink got, and what each provider of the person's own got. Credits are Blink's, so to anybody else a call is
+/// paid in dollars.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Receivers {
+    pub blink: Spent,
+    pub others: Vec<(String, Spent)>,
+}
+
+impl Receivers {
+    pub fn add(&mut self, model: &str, spent: Spent) {
+        let Some(name) = own_provider(model) else { return self.blink.add_all(spent) };
+        let spent = spent.of_another();
+        match self.others.iter_mut().find(|(known, _)| known == name) {
+            Some((_, sum)) => sum.add_all(spent),
+            None => self.others.push((name.to_owned(), spent)),
+        }
+    }
+}
+
+/// `openai:gpt-6` is called with a key of one's own. Names at the Blink gateway have a slash before any colon.
+pub fn own_provider(model: &str) -> Option<&str> {
+    model.split_once(':').map(|(name, _)| name).filter(|name| !name.contains('/'))
+}
+
 /// Up to 0.1.2 a session doesn't say who paid. Our own version does, whatever it is called while it is made.
 pub fn records_who_paid(version: &str) -> bool {
     let mut numbers = version.split(['.', '-']).map(|part| part.parse::<u32>().unwrap_or(0));
@@ -121,6 +145,19 @@ impl Spent {
             }
             None => self.has_unknown = true,
         }
+    }
+
+    /// Who isn't Blink takes no credits, whatever its answers say.
+    pub fn of_another(self) -> Self {
+        Self { credits: 0.0, unrecorded: 0.0, in_dollars: self.usd, ..self }
+    }
+
+    pub fn add_all(&mut self, other: Self) {
+        self.usd += other.usd;
+        self.has_unknown |= other.has_unknown;
+        self.credits += other.credits;
+        self.in_dollars += other.in_dollars;
+        self.unrecorded += other.unrecorded;
     }
 
     /// In what the person has paid with: credits, dollars, or both when each paid for other calls.

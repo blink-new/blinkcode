@@ -7,7 +7,7 @@ use blinkcode_config::Paths;
 use blinkcode_protocol::{EventBody, Part, Role, Usage};
 use blinkcode_store::{SessionReader, Store};
 use blinkcode_tui::{
-    format::{Spent as Paid, records_who_paid},
+    format::{Receivers, Spent as Paid, records_who_paid},
     usage::Week,
 };
 use clap::ValueEnum;
@@ -86,6 +86,16 @@ impl Sum {
         (0..count).map(of).collect()
     }
 
+    fn paid(&self) -> Paid {
+        Paid {
+            usd: self.usd,
+            has_unknown: self.without_price > 0 || self.has_rest,
+            credits: self.credits,
+            in_dollars: self.in_dollars,
+            unrecorded: self.unrecorded,
+        }
+    }
+
     fn to_json(self) -> Value {
         json!({
             "usd": self.usd, "input_tokens": self.usage.input, "cached_input_tokens": self.usage.cache_read,
@@ -152,13 +162,8 @@ pub fn week() -> Option<Week> {
     let models = spent.groups[By::Model as usize].iter();
     let mut models: Vec<_> = models.map(|(model, sum)| (model.clone(), measure(sum) / whole)).collect();
     models.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let paid = Paid {
-        usd: total.usd,
-        has_unknown: total.without_price > 0 || total.has_rest,
-        credits: total.credits,
-        in_dollars: total.in_dollars,
-        unrecorded: total.unrecorded,
-    };
+    let mut paid = Receivers::default();
+    spent.groups[By::Model as usize].iter().for_each(|(model, sum)| paid.add(model, sum.paid()));
     Some(Week { days: days.collect(), spent: paid, models })
 }
 
