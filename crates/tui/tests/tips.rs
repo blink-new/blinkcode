@@ -6,7 +6,7 @@ mod support;
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{
     App, Code, Effect, Input, Look, Mouse, MouseKind, Options,
-    tips::{Known, Moment, News},
+    tips::{Known, Moment, News, OwnTip},
 };
 use serde_json::json;
 use support::*;
@@ -301,6 +301,24 @@ fn a_star_is_asked_for_when_things_went_well() {
             assert!(!news(&mut person).contains(&News::Asks) && !person.screen().contains("Star us"));
         }
     }
+}
+
+/// A tip that somebody has written is only words, also with an address in it.
+#[test]
+fn only_our_own_tip_is_a_link() {
+    let mut person = at_work();
+    let own = OwnTip { id: "own:a".into(), text: "see github.com/a/b for more".into(), ..OwnTip::default() };
+    person.app.set_tips(Known { sessions: 5, own: vec![own], ..Known::default() });
+    person.waits(5_000);
+    let screen = person.screen();
+    let (row, line) = screen.lines().enumerate().find(|(_, row)| row.contains("for more")).unwrap();
+    let col = line.find("github.com").unwrap();
+    person.app.take_effects();
+    for kind in [MouseKind::Press, MouseKind::Release] {
+        person.app.input(Input::Mouse(Mouse { kind, row, col }));
+    }
+    let opened = format!("{:?}", person.app.take_effects());
+    assert!(!opened.contains("github.com"), "{opened}");
 }
 
 /// A word in the prompt stays where it was: the tip stands above it, in gray.

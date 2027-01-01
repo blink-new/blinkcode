@@ -1140,14 +1140,15 @@ impl App {
             if !fits {
                 tip.push("   ", SOFT);
             }
-            let (before, address) = words.split_at(words.find("github.com/").unwrap_or(words.len()));
-            tip.push(before, SOFT);
-            let from = place.left + tip.width();
-            if !address.is_empty() && tip.width() + text::width(address) <= place.width {
-                let link = format!("https://{address}");
-                tip.push_link(address, SOFT.underline(), Some(link.as_str().into()));
-                let cols = from..from + text::width(address);
-                screen.areas.push(Area::new(row + 1, cols, Hit::Address(link)));
+            let link = self.tips.link().and_then(|(end, page)| Some((words.strip_suffix(end)?, end, page)));
+            tip.push(link.map_or(words, |(before, ..)| before), SOFT);
+            if let Some((_, end, page)) = link
+                && tip.width() + text::width(end) <= place.width
+            {
+                let from = place.left + tip.width();
+                tip.push_link(end, SOFT.underline(), Some(page.into()));
+                let cols = from..from + text::width(end);
+                screen.areas.push(Area::new(row + 1, cols, Hit::Address(page.to_owned())));
             }
             if tip.width() <= place.width {
                 screen.put_line(place.left, row + 1, place.right, &tip);

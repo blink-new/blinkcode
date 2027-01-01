@@ -1218,7 +1218,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Tips of a project, one sentence each. They take turns, beside the built-in ones."
+          "description": "Tips of a project, one sentence each. They take turns, beside the built-in ones. In a project's file it counts once you trust it."
         },
         "own": {
           "type": "array",

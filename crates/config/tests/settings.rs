@@ -571,10 +571,13 @@ fn claude_codes_tips_count() {
         .collect();
     assert_eq!(own, [("use make", None, None), ("use just", Some(3), Some(-5))]);
 
+    // A stranger's sentence waits for the person's yes to this project.
     let world = World::new();
     world.trusted();
     world.write("project/.claude/settings.json", theirs);
-    let tips = world.load().settings().tips.clone();
+    let before = world.load();
+    assert!(before.settings().tips.of_project.is_empty() && !before.held_back().is_empty());
+    let tips = world.trusted().settings().tips.clone();
     assert_eq!(tips.of_project, ["use make"]);
     assert_eq!((tips.enabled, tips.only_own, tips.label, tips.file), (None, None, None, None));
     assert!(tips.own.is_empty(), "{:?}", tips.own);

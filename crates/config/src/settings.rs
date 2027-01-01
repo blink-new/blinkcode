@@ -528,7 +528,7 @@ settings! {
         /// On unless you switch them off.
         enabled "enabled": Option<bool> = Replace, Person;
         /// Tips of a project, one sentence each. They take turns, beside the built-in ones.
-        of_project "ofProject": Vec<String> = Join, Anyone;
+        of_project "ofProject": Vec<String> = Join, Trusted;
         /// Tips of your own.
         own "own": Vec<OwnTip> = Join, Person;
         /// A JSON file with more of them: a list, or an object with `tips` and `label`.

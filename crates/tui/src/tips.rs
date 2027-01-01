@@ -93,6 +93,8 @@ pub const TIPS: &[Tip] = &[
 
 /// The one thing we ask for. It comes once in the life of the program on this computer.
 const STAR: Tip = tip("star", Moment::WentWell, "Like it? Star us: github.com/blink-new/blinkcode", "star");
+/// Where the last words of it lead. No other tip is a link, whatever stands in it.
+const STAR_PAGE: &str = "https://github.com/blink-new/blinkcode";
 /// Whoever is asked has opened it so often, this session included, and has been in this one for a minute.
 const KNOWS_US: u64 = 3;
 const SETTLED_MS: u64 = 60_000;
@@ -285,6 +287,12 @@ impl Tips {
     /// The one of this turn: what stands before it, and its words.
     pub fn now(&self) -> Option<(&str, &str)> {
         self.now.as_ref().map(|now| (now.label.as_str(), now.words.as_str()))
+    }
+
+    /// The page that the last words of this one lead to: the words, and the whole address.
+    pub fn link(&self) -> Option<(&'static str, &'static str)> {
+        let is_ours = self.now.as_ref().is_some_and(|now| now.id == STAR.id);
+        is_ours.then(|| (STAR_PAGE.trim_start_matches("https://"), STAR_PAGE))
     }
 
     /// Whether it stands on the screen at this moment. Only what could be read counts as shown.
@@ -534,6 +542,7 @@ mod tests {
             assert!(!asks(99, SETTLED_MS, true, &tips.known.tips, false).0);
         }
         assert!(text::width(STAR.words) <= MOST);
+        assert!(STAR.words.ends_with(STAR_PAGE.trim_start_matches("https://")));
         // The yes came after the turn. Then nobody sees it.
         let (_, mut tips) = asks(3, SETTLED_MS, true, &none, false);
         tips.turn_ends();
