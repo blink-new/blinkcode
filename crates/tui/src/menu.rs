@@ -1,6 +1,8 @@
 //! The list over the prompt that completes what is being typed: files after `@`, commands
 //! after `/`, earlier prompts after Ctrl+R.
 
+use std::cmp::Reverse;
+
 use crate::{
     fuzzy::{self, Nearness},
     look::signs::GAP,
@@ -37,6 +39,8 @@ pub enum Fit {
     Scattered,
     /// A command that is none here, and there is nothing to say but that.
     Missing,
+    /// What it is for says it, and the earlier the better.
+    About(Reverse<usize>),
     /// What was typed stands within a word.
     Within,
     /// A command that is none here, with what to use in its place.

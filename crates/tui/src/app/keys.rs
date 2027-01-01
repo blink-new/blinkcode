@@ -12,7 +12,7 @@ use crate::{
     input::{Mouse, MouseKind},
     menu::{Fit, Item, Kind, Menu},
     plan::Said,
-    receipt,
+    receipt, search,
 };
 
 /// How many rows the wheel moves when it turns by one notch.
@@ -27,6 +27,8 @@ const LONGEST_COMMAND: usize = 16 * 1024;
 pub const RESULTS: usize = 50;
 /// Agents before the files, while nothing is typed behind `@`.
 const MOST_AGENTS: usize = 3;
+/// Fewer letters than these begin a word in nearly every description.
+const LEAST_ABOUT: usize = 3;
 /// The level of a model for which nobody has chosen one.
 pub const OWN_LEVEL: &str = "default";
 
@@ -1483,7 +1485,18 @@ impl App {
             let fit = if commands::says_what_to_use(why) { Fit::Elsewhere } else { Fit::Missing };
             Item::new(format!("/{query}"), why).that_fits(fit)
         });
-        builtin.chain(elsewhere).chain(self.custom_commands()).collect()
+        let mut all: Vec<Item> = builtin.chain(elsewhere).chain(self.custom_commands()).collect();
+        let has_name = all.iter().any(|item| item.fit(query) >= Some(Fit::Elsewhere));
+        if has_name || query.chars().count() < LEAST_ABOUT {
+            return all;
+        }
+        // No name fits, so what one of the person's own is for finds it.
+        let (own, wanted) = (all.len() - self.custom.len(), search::query(query));
+        for (item, custom) in all[own..].iter_mut().zip(&self.custom) {
+            let about = search::word_at(&custom.description, &wanted).map(|at| Fit::About(Reverse(at)));
+            item.fits = item.fit(query).max(about);
+        }
+        all
     }
 
     /// The command somebody may have meant with this name that is none, with its slash.

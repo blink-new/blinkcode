@@ -46,6 +46,35 @@ fn our_own_commands_stand_first() {
     assert!(screen.contains("/mod ") && !screen.contains("/mode"), "its whole name was typed: {screen}");
 }
 
+/// 4P23: where no name fits, a skill is found by what it is for, from the beginning of a word on. Enter puts it into
+/// the prompt and sends nothing. As long as a name fits, the list stays as short as it was.
+#[test]
+fn a_skill_is_found_by_what_it_is_for() {
+    let about =
+        |name: &str, description: &str| CustomCommand { description: description.into(), ..skill(name) };
+    let mut person = Person::new();
+    person.app.set_commands(vec![
+        about("acme-delegate", "Hands work to another agent and opens the pull request at the end"),
+        about("ship", "Open a pull request for this branch"),
+        about("weather", "Fetch the forecast, the wind, etc."),
+        about("notes", "Write release notes and help with the undo log"),
+    ]);
+    person.types("/pull");
+    assert_eq!(names(&mut person, "/pull"), ["/ship", "/acme-delegate"], "{}", person.screen());
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("/ship ") && !screen.contains("Open a pull"), "{screen}");
+    assert!(person.sent().is_empty(), "it waits for words");
+    for (typed, found) in [("/hel", "/help"), ("/undo", "/undo")] {
+        person.ctrl('u');
+        person.types(typed);
+        let screen = person.screen();
+        assert!(screen.contains(found) && !screen.contains("/notes"), "{screen}");
+    }
+    person.ctrl('u');
+    person.types("/tch");
+    assert!(person.screen().contains("No command fits"), "within a word is no word: {}", person.screen());
+}
+
 /// 4P8 and 4P10: what fits best stands on top, and Tab and Enter take it. A command we don't have never goes before
 /// something that fits, and of what may follow a command the one that begins like it comes first.
 #[test]

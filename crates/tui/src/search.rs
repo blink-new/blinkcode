@@ -59,6 +59,13 @@ pub fn contains(text: &str, query: &str) -> bool {
         || (query.contains(' ') && folded.split_whitespace().collect::<Vec<_>>().join(" ").contains(query))
 }
 
+/// Where in `text` a word begins with `query`, or several words as they follow each other there.
+pub fn word_at(text: &str, query: &str) -> Option<usize> {
+    let text = fold(text).text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let begins = |at: &usize| !text[..*at].chars().next_back().is_some_and(char::is_alphanumeric);
+    text.match_indices(query).map(|(at, _)| at).find(begins)
+}
+
 /// How often `query` stands in `text`, read as [`contains`] reads it.
 pub fn count(text: &str, query: &str) -> usize {
     if query.is_empty() || !contains(text, query) {
