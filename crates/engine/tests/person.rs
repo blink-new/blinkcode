@@ -593,6 +593,31 @@ async fn an_answer_is_done_soon_after_its_reason_even_if_the_line_stays_open() {
     );
 }
 
+/// MODEL-247: whoever waits hears after some seconds whether it is the line or the model, once each.
+#[tokio::test(start_paused = true)]
+async fn a_silent_call_says_what_it_waits_for() {
+    let second = Duration::from_secs(1);
+    for (slow, expected) in [
+        ((second * 5, second * 5), vec![true, false]),
+        ((second, second * 5), vec![false]),
+        ((second, second), vec![]),
+    ] {
+        let stage = Stage::new([say("done")]);
+        *stage.model.slow.lock().unwrap() = Some(slow);
+        let events = stage.play("go").await;
+        assert_eq!(outcome(&events), TurnOutcome::Done);
+        let said: Vec<bool> = events
+            .iter()
+            .filter_map(|event| match &event.body {
+                EventBody::Waiting { provider, is_connecting } if provider == "Fake" => Some(*is_connecting),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, expected, "{slow:?}");
+        assert_eq!(count(&events, |body| matches!(body, EventBody::CallTimed { .. })), 1);
+    }
+}
+
 /// MODEL-026, MODEL-185
 #[tokio::test]
 async fn a_price_that_comes_twice_counts_once() {

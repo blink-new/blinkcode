@@ -295,6 +295,13 @@ fn the_state_line_says_what_it_waits_for() {
     person.waits(45_000);
     let screen = person.screen();
     assert!(screen.contains("Nothing from the model for 45s"), "{screen}");
+    // The line, or the model? Neither word is from the model, so the time goes on.
+    for (is_connecting, words) in
+        [(true, "Connecting to Blink for 45s"), (false, "Sent to Blink, nothing back for 45s")]
+    {
+        person.sees(None, json!({"type": "waiting", "provider": "Blink", "is_connecting": is_connecting}));
+        assert!(person.screen().contains(words), "{}", person.screen());
+    }
     person.sees(
         None,
         json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529). The fault is at the provider, not here"}),

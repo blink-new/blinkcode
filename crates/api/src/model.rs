@@ -22,6 +22,22 @@ pub trait ModelClient: Send + Sync {
     ) -> Result<ModelStream, ModelError> {
         self.stream(request).await
     }
+
+    /// What a call to this model that has no answer yet waits for. `None` when nobody can say.
+    fn waits_for(&self, _model: &str) -> Option<WaitsFor> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitsFor {
+    pub provider: String,
+    /// A connection is still being opened.
+    pub is_connecting: bool,
+    /// How many were opened so far, for all calls together.
+    pub connections: u64,
+    /// How long it took to open the last one that got ready.
+    pub connected_ms: u64,
 }
 
 /// Dollars for a million tokens.

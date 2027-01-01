@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
 use blinkcode_models::{ASKS_BEHIND, Providers, ZeroRetention};
-use blinkcode_protocol::Masker;
+use blinkcode_protocol::{EventBody, Masker};
 use serde_json::Value;
 
 use crate::{
@@ -28,7 +28,7 @@ pub struct About {
 }
 
 /// Names and values, from the first line of the session and from the settings.
-pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
+pub fn rows(about: &About, config: &Config, timed: Option<&EventBody>) -> Vec<(String, String)> {
     let About { start, live, .. } = about;
     let text = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
     let mut out = vec![
@@ -58,6 +58,7 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
     for rules in config.company_rules() {
         out.push(("Company".to_owned(), format!("{}: {}", rules.source, rules.says.join("; "))));
     }
+    out.extend(timed.and_then(last_answer).map(|said| ("Last answer".to_owned(), said)));
     let folders = &config.settings().permissions.additional_directories;
     out.push(("Additional folders".to_owned(), folders.join(", ")));
     let trust = match (config.held_back().len(), config.trust().trusted) {
@@ -98,4 +99,43 @@ fn rules(config: &Config) -> String {
     let parts = [(Behavior::Allow, "allow"), (Behavior::Ask, "ask"), (Behavior::Deny, "deny")];
     let said: Vec<_> = parts.into_iter().filter_map(|(behavior, name)| count(behavior, name)).collect();
     if said.is_empty() { "No custom rules".to_owned() } else { said.join(", ") }
+}
+
+/// `12.6s, connected after 0.4s, first word after 6.1s, call gen-01`
+fn last_answer(timed: &EventBody) -> Option<String> {
+    let EventBody::CallTimed { id, first_token_ms, duration_ms, connected_ms, .. } = timed else {
+        return None;
+    };
+    let seconds = |ms: u64| format!("{:.1}s", ms as f64 / 1_000.0);
+    let mut said = match first_token_ms {
+        Some(_) => seconds(*duration_ms),
+        None => format!("none in {}", seconds(*duration_ms)),
+    };
+    let parts = [("connected after", connected_ms), ("first word after", first_token_ms)];
+    for (what, ms) in parts.into_iter().filter_map(|(what, ms)| Some((what, (*ms)?))) {
+        said.push_str(&format!(", {what} {}", seconds(ms)));
+    }
+    id.iter().for_each(|id| said.push_str(&format!(", call {id}")));
+    Some(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_answer_is_told_in_one_line() {
+        let timed = |id: Option<&str>, first: Option<u64>, connected: Option<u64>| EventBody::CallTimed {
+            model: "a/b".into(),
+            id: id.map(str::to_owned),
+            first_byte_ms: first,
+            first_token_ms: first,
+            duration_ms: 12_550,
+            connections: 1,
+            connected_ms: connected,
+        };
+        let said = last_answer(&timed(Some("gen-01"), Some(6_120), Some(400))).unwrap();
+        assert_eq!(said, "12.6s, connected after 0.4s, first word after 6.1s, call gen-01");
+        assert_eq!(last_answer(&timed(None, None, None)).unwrap(), "none in 12.6s");
+    }
 }

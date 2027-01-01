@@ -11,12 +11,11 @@ use crate::headless::args::RunArgs;
 pub async fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (provider, notes) = (&ground.provider, &ground.notes);
     let found = find(ground.cli, &ground.config, notes, (&provider.name, &provider.client)).await;
-    if provider.name == BLINK {
-        let named = ground.cli.profile.as_deref();
-        // Without it the session works as well, and only the help after a refused key is missing.
-        draft.handles.payer =
-            Payer::of(&provider.client, &found, &provider.net, &ground.config, named).ok().flatten();
-    }
+    let named = ground.cli.profile.as_deref();
+    // There is one also when Blink only stands in, so that a sign-out reaches it. Without it the session
+    // works as well, and only the help after a refused key is missing.
+    draft.handles.payer =
+        Payer::of(&provider.client, &found, &provider.net, &ground.config, named).ok().flatten();
     draft.parts.model = Arc::new(Fallback::new(draft.handles.providers.clone(), found));
 }
 

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use blinkcode_api::{ModelClient, ModelError, ModelStream, Price};
+use blinkcode_api::{ModelClient, ModelError, ModelStream, Price, WaitsFor};
 use blinkcode_net::{
     Net, NetError, Sent,
     reqwest::{
@@ -1157,6 +1157,17 @@ impl ModelClient for Client {
     /// anything, sent again without the part it refused. Everything else is the engine's call.
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
         self.open(request).await.map_err(|refused| refused.error)
+    }
+
+    fn waits_for(&self, _model: &str) -> Option<WaitsFor> {
+        let provider = self.0.endpoint.title().to_owned();
+        let net = &self.0.net;
+        Some(WaitsFor {
+            provider,
+            is_connecting: net.is_opening(),
+            connections: net.connections(),
+            connected_ms: net.connected_in().as_millis() as u64,
+        })
     }
 }
 

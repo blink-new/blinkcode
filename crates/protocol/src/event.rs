@@ -180,6 +180,25 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// When a call to a model got what, also when it failed. A slow answer can be explained with it:
+    /// `id` finds the call again at the provider.
+    CallTimed {
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// Until the server began to answer. Absent, it never did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_byte_ms: Option<u64>,
+        /// Until the first word, thought or tool call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        duration_ms: u64,
+        /// How many connections were opened meanwhile. 0 when there was one already.
+        connections: u64,
+        /// How long it took to open the one that was used, when it was a new one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connected_ms: Option<u64>,
+    },
     /// A provider refuses every request with the results in this message, so they are not sent any
     /// more. It is named by the number of its event, because ids of calls can come twice.
     Withheld {
@@ -236,6 +255,12 @@ pub enum EventBody {
     WaitsForMoney {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+    },
+    /// Nothing came back for a call for some seconds. It comes again when `is_connecting` changes.
+    Waiting {
+        provider: String,
+        /// The connection is still being opened. Else the request is on its way or being worked on.
+        is_connecting: bool,
     },
     CompactionStarted,
     /// The conversation was made smaller, for the model only: every event stays in the file.
@@ -399,6 +424,7 @@ impl EventBody {
                 | Self::TakeoverFound { .. }
                 | Self::TakeoverShown { .. }
                 | Self::RewindPlanned { .. }
+                | Self::Waiting { .. }
         )
     }
 }

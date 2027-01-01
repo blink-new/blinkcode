@@ -86,6 +86,11 @@ impl Payer {
         }))
     }
 
+    /// Whoever sent a Blink key before in this session belongs to it too.
+    pub fn joins(&mut self, before: &Self) {
+        self.clients.extend(before.clients.iter().cloned());
+    }
+
     fn now(&self) -> MutexGuard<'_, ChosenKey> {
         lock(&self.now)
     }

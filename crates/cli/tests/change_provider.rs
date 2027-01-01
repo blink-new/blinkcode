@@ -590,3 +590,41 @@ async fn all_stand_ins_are_asked_for_their_prices_at_once() {
     let sent: Vec<usize> = servers.iter().map(|server| asked(server).len()).collect();
     assert_eq!(sent, [0, 0, 1], "{} {}", ended.stdout, ended.stderr);
 }
+
+/// The session file says when a call got what, and under which id the provider knows it, and `/status`
+/// says it of the last one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_answer_can_be_explained_later() {
+    let stage = Stage::new([Reply::text("Here I am.")]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "hello");
+    terminal.wait_for("Here I am.").unwrap();
+    ended(&terminal);
+    say(&terminal, "/status");
+    terminal.wait_for("This session").unwrap();
+    terminal.type_text("d").unwrap();
+    terminal.wait_for("Last answer").unwrap();
+    terminal.wait_for(", call x").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let lines: Vec<Value> = files_below(stage.home.path())
+        .iter()
+        .filter(|file| file.extension().is_some_and(|kind| kind == "jsonl"))
+        .flat_map(|file| {
+            std::fs::read_to_string(file).unwrap().lines().map(str::to_owned).collect::<Vec<_>>()
+        })
+        .map(|line| serde_json::from_str(&line).unwrap())
+        .collect();
+    let timed = lines.iter().find(|line| line["type"] == "call_timed").unwrap();
+    assert_eq!(timed["id"], "x", "{timed}");
+    let ms = |name: &str| timed[name].as_u64().unwrap();
+    assert!(ms("first_byte_ms") <= ms("first_token_ms"), "{timed}");
+    assert!(ms("first_token_ms") <= ms("duration_ms"), "{timed}");
+}
+
+fn files_below(folder: &Path) -> Vec<std::path::PathBuf> {
+    let paths = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    paths.flat_map(|path| if path.is_dir() { files_below(&path) } else { vec![path] }).collect()
+}

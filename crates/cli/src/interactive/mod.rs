@@ -533,12 +533,12 @@ async fn relay(
                 *background.chosen() = Chosen::of(&started.before, &started.client);
             }
             inbox.payer(Some(started.client.endpoint().title().to_owned()));
-            paying.hold(started.payer.take());
+            paying.hold(started.payer.take(), started.switch.is_on_blink());
             Current::show(started, &inbox, &waiting)
         }
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message: message.clone(), url: None };
-            paying.hold(None);
+            paying.hold(None, false);
             if exit == Exit::SignIn {
                 inbox.payer(None);
                 inbox.trouble(Paying::no_start(&message));
@@ -596,6 +596,7 @@ async fn relay(
             }
             event = now.started.session.next_event() => match event {
                 Some(event) => {
+                    waiting.event(&event);
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
                     background.chosen().event(&event);
                     if event.agent_id.is_none() && matches!(event.body, EventBody::ModelChanged { .. }) {
@@ -652,7 +653,7 @@ async fn relay(
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
                             // The same settings, so it was all said before.
                             next.live.news();
-                            paying.hold(next.payer.take());
+                            paying.hold(next.payer.take(), next.switch.is_on_blink());
                             let next = Current::show(next, &inbox, &waiting);
                             let old = std::mem::replace(&mut now, next).started;
                             background.is_now(&now.started);

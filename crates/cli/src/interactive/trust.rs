@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_config::{Config, HeldBack, Instructions, RunFile};
-use blinkcode_protocol::Masker;
+use blinkcode_protocol::{Event, EventBody, Masker};
 use blinkcode_tui::{self as tui, Trusted};
 use tokio::sync::Notify;
 
@@ -29,6 +29,8 @@ struct Held {
     config: Config,
     things: Vec<HeldBack>,
     about: About,
+    /// When the last call of the main agent got what.
+    timed: Option<EventBody>,
     servers: Option<Desk>,
     /// Rings when the settings were written from the screen.
     saved: Arc<Notify>,
@@ -45,7 +47,7 @@ impl Waiting {
         saved: Arc<Notify>,
     ) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        let held = Held { config, things, about, servers, saved };
+        let held = Held { config, things, about, servers, saved, timed: None };
         *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         self.0.1.notify_all();
         shown
@@ -95,7 +97,15 @@ impl Waiting {
 
     /// What `/status` says.
     pub fn status(&self) -> Vec<(String, String)> {
-        self.ask(|held| status::rows(&held.about, &held.config))
+        self.ask(|held| status::rows(&held.about, &held.config, held.timed.as_ref()))
+    }
+
+    /// Remember it for `/status` when it says how long an answer took.
+    pub fn event(&self, event: &Event) {
+        if event.agent_id.is_none() && matches!(event.body, EventBody::CallTimed { .. }) {
+            let mut held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+            held.iter_mut().for_each(|held| held.timed = Some(event.body.clone()));
+        }
     }
 
     /// The hooks as they are now, and which of them can't run.

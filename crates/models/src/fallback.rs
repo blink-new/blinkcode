@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{ModelClient, ModelError, ModelStream, Price, Purse};
+use blinkcode_api::{ModelClient, ModelError, ModelStream, Price, Purse, WaitsFor};
 use blinkcode_protocol::{ModelEvent, ModelRequest, Part, Role, ToolContent};
 use futures_util::{StreamExt, future::join_all};
 use tokio::{sync::OnceCell, time::timeout};
@@ -224,6 +224,12 @@ impl ModelClient for Fallback {
                 }
             }
         }
+    }
+
+    /// The provider of the model that was asked for: a stand-in is rarely waited for, and the line is
+    /// the same.
+    fn waits_for(&self, model: &str) -> Option<WaitsFor> {
+        self.main.waits_for(model)
     }
 }
 

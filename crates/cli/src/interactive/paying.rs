@@ -68,8 +68,10 @@ impl Paying {
         Self(Arc::new(Shared { entrance, now, chosen, has_started, is_elsewhere: AtomicBool::new(false) }))
     }
 
-    /// Call it on the runtime of the session.
-    pub fn hold(&self, payer: Option<Payer>) {
+    /// Call it on the runtime of the session. `is_on_blink` says whether the first model is one of
+    /// Blink; a model that only stands in can be one too.
+    pub fn hold(&self, payer: Option<Payer>, is_on_blink: bool) {
+        self.0.is_elsewhere.store(!is_on_blink, Ordering::SeqCst);
         *self.lock() = payer.map_or(State::NotBlink, |payer| {
             State::Blink(Held {
                 payer: Arc::new(payer),
@@ -77,16 +79,18 @@ impl Paying {
                 waits: CancellationToken::new(),
             })
         });
-        self.0.is_elsewhere.store(false, Ordering::SeqCst);
         self.0.has_started.notify_all();
     }
 
-    /// The session goes on with another model. `payer` comes with the first one of Blink.
+    /// The session goes on with another model. `payer` comes with a new client of Blink.
     pub fn goes_on(&self, payer: Option<Payer>, is_on_blink: bool) {
-        if payer.is_some() {
-            self.hold(payer);
+        let Some(mut payer) = payer else {
+            return self.0.is_elsewhere.store(!is_on_blink, Ordering::SeqCst);
+        };
+        if let State::Blink(before) = &*self.lock() {
+            payer.joins(&before.payer);
         }
-        self.0.is_elsewhere.store(!is_on_blink, Ordering::SeqCst);
+        self.hold(Some(payer), is_on_blink);
     }
 
     /// Who pays for the model of now, when that is the account.
@@ -109,7 +113,7 @@ impl Paying {
     }
 
     pub fn sign_in(&self) -> Result<Option<SignedIn>, String> {
-        let Some(Held { payer, runtime, .. }) = self.held() else {
+        let Some(Held { payer, runtime, .. }) = self.pays_now() else {
             return match login::run(login::Arguments::default()) {
                 Exit::Done => {
                     self.choose(first::blinks_own_model());
@@ -152,7 +156,7 @@ impl Paying {
     /// What keeps this session from any answer, asked at its start.
     pub async fn trouble(&self) -> Option<Help> {
         let payer = match &*self.lock() {
-            State::Blink(held) => Arc::clone(&held.payer),
+            State::Blink(held) if !self.0.is_elsewhere.load(Ordering::SeqCst) => Arc::clone(&held.payer),
             _ => return None,
         };
         payer.trouble().await
@@ -221,7 +225,7 @@ impl Paying {
     /// Says once in a session that the money or a limit is nearly used up. `calls` tells of each
     /// model call; the account is asked at most once in [`LOOK_AGAIN`].
     pub async fn warn_once(&self, mut calls: watch::Receiver<u64>, say: impl Fn(String)) {
-        let Some(Held { payer, .. }) = self.held() else { return };
+        let Some(Held { payer, .. }) = self.pays_now() else { return };
         while calls.changed().await.is_ok() {
             if let Some(words) = payer.warning().await {
                 return say(words);

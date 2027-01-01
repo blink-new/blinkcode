@@ -975,6 +975,15 @@ impl App {
         if let Some((what, since)) = self.waits.of(who, self.now) {
             return (what, Some(since));
         }
+        let called = self.turn.as_ref().filter(|_| who.is_none()).and_then(|turn| turn.silent.as_ref());
+        if let Some((provider, is_connecting)) = called {
+            let provider = text::exact(provider);
+            let what = match is_connecting {
+                true => format!("Connecting to {provider} for"),
+                false => format!("Sent to {provider}, nothing back for"),
+            };
+            return (what, Some(heard));
+        }
         let silent = self.now.saturating_sub(heard) >= SILENCE_MS;
         let (what, since) = match self.transcript.doing() {
             Doing::Working => ("Working", since),

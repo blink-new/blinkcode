@@ -94,6 +94,8 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 
 Everything that talks to the network does it through `net`, so a proxy or a company certificate is set once. A leaf crate never depends on the engine, and `tui` never on anything but `protocol`. CI checks both.
 
+**On a bad line** the connection to the provider is opened when the session starts and when the person comes back to the terminal, with a question for the front page and without a key. When a first connection isn't ready after 0.6 s, a second one is opened beside it. The one that is ready first carries the request and the other never becomes a connection, so a request goes out once. The same happens when a request stands still for 2 s before all of it was sent: whoever has its end carries it. A connection that says nothing gets a ping after 10 s and has 10 s to answer: whoever gives up sooner asks, and pays, twice, because what was sent before a line stood still arrives after it. The session file keeps for each call the provider's id, the first byte, the first word and the whole time (`call_timed`), and `/status` shows them for the last one.
+
 **One process.** No background server starts by itself. One engine runs many sessions and agents as tasks.
 
 **Queues are bounded.** Text that arrives faster than it can be drawn is merged, never dropped. A slow reader gets a fresh snapshot instead of a growing queue.
