@@ -353,3 +353,19 @@ fn a_pasted_path_is_no_command() {
     person.press(Code::Enter);
     assert_eq!(sent(&mut person), [("what does /login".to_owned(), false)]);
 }
+
+/// A pasted line can be as long as it likes: the list looks for it once, and not for each of its letters.
+#[test]
+fn a_long_line_behind_a_command_is_looked_for_once() {
+    let mut person = Person::new();
+    let long = "a".repeat(50_000);
+    person.app.input(Input::Paste(format!("/resume {long}")));
+    let searches = person.app.take_effects();
+    let searches = searches.iter().filter(|effect| matches!(effect, Effect::FindSessions { .. })).count();
+    assert!(searches <= 2, "{searches}");
+    person.app.input(Input::Paste("x".into()));
+    let mut person = Person::new();
+    person.app.input(Input::Paste("/view verb".into()));
+    let screen = person.screen();
+    assert!(screen.contains("verbose") && !screen.contains("focus"), "the list fits the words\n{screen}");
+}

@@ -250,11 +250,10 @@ impl App {
         if !rest.is_empty() {
             self.edit_draft(Code::Char(' ').into());
         }
-        // Words that a list looks for are typed. The others were written elsewhere, and stay marked as that.
-        if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) {
-            rest.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
-        } else if !rest.is_empty() {
+        // In one piece, so the list looks for it once. It was written elsewhere, and stays marked as that.
+        if !rest.is_empty() {
             self.draft.paste(rest);
+            self.complete(Code::Char(' ').into());
         }
         true
     }
