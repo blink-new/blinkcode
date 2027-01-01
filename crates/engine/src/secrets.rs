@@ -633,6 +633,39 @@ pub(crate) fn in_words(secret: &SecretUse) -> String {
 mod tests {
     use super::*;
 
+    /// Nobody should give a secret to a command that can't do anything with it, or think that it stays here when it
+    /// can go anywhere.
+    #[test]
+    fn a_question_says_where_a_secret_can_go() {
+        let walls = |network, only_hosts: Option<&[&str]>| Confinement::Sandbox {
+            writable: Vec::new(),
+            unreadable: Vec::new(),
+            read_only: Vec::new(),
+            readable: Vec::new(),
+            unix_sockets: Vec::new(),
+            network,
+            only_hosts: only_hosts.map(|hosts| hosts.iter().map(|&host| host.to_owned()).collect()),
+            alone: true,
+            local_ports: Vec::new(),
+        };
+        let nowhere = "The command gets KEY. It has no network, so it may fail if it needs one.";
+        let anywhere = "The command gets KEY and can send it anywhere.";
+        for (walls, words) in [
+            (walls(false, None), nowhere),
+            (walls(true, Some(&[])), nowhere),
+            (
+                walls(true, Some(&["a.test", "b.test"])),
+                "The command gets KEY and can send it only to a.test, b.test.",
+            ),
+            (walls(true, Some(&["a.test", "*"])), anywhere),
+            (walls(true, None), anywhere),
+            (Confinement::None, anywhere),
+        ] {
+            let secret = SecretUse { names: vec!["KEY".into()], reach: reach_of(&walls), keep: Vec::new() };
+            assert_eq!(in_words(&secret), words);
+        }
+    }
+
     /// A yes for the project counts in the next session, whose own folder is another one, and only
     /// where the command gets nothing more.
     #[test]
