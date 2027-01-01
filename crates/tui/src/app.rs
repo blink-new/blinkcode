@@ -275,6 +275,8 @@ pub struct App {
     /// Somebody tells us the time. Until then the events do, as when a file is drawn.
     has_clock: bool,
     model: String,
+    /// How many credits a dollar of a price takes, when credits pay.
+    pays_in: Option<f64>,
     /// The model of the last answer.
     answered_by: Option<String>,
     effort: Option<Effort>,
@@ -795,6 +797,7 @@ impl App {
             wrote_at: 0,
             steady: steady::Steady::default(),
             answered_by: None,
+            pays_in: None,
             answered_one: None,
             last_asked: Vec::new(),
             shortcuts: Shortcuts::default(),
@@ -1682,6 +1685,11 @@ impl App {
     pub fn set_payer(&mut self, payer: Option<String>) {
         self.is_signed_out = payer.is_none();
         self.payer = payer.map(|name| text::exact(&name).into_owned()).unwrap_or_default();
+    }
+
+    /// How many credits a dollar of a model's price takes. `None` when Blink is paid in dollars.
+    pub fn set_pays_in(&mut self, credits_for_a_dollar: Option<f64>) {
+        self.pays_in = credits_for_a_dollar;
     }
 
     /// What the empty prompt suggests, from what is in the folder. Not when somebody has begun already.

@@ -192,6 +192,7 @@ impl App {
             effort: self.marked_model().and_then(|model| self.level_of(model)),
             has_own_level: self.marked_model().is_none_or(|model| self.has_own_level(model)),
             more_come: self.more_models_come,
+            pays_in: self.pays_in,
         };
         screen.cursor = Some(page.draw(screen, place, top, bottom));
         self.places.has_models = true;

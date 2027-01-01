@@ -42,7 +42,7 @@ mod tools;
 mod trial;
 mod used_skills;
 mod walls;
-mod who_pays;
+pub mod who_pays;
 
 use std::{
     path::{Path, PathBuf},

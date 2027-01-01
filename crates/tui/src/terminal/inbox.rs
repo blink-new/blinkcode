@@ -45,6 +45,8 @@ pub enum Message {
     Gone,
     /// Who is paid for the model, or `None` when nobody is signed in.
     Payer(Option<String>),
+    /// How many credits a dollar of a price takes, when credits pay.
+    PaysIn(Option<f64>),
     /// The name somebody gave the session.
     Named(String),
     /// What the empty prompt can suggest.
@@ -219,6 +221,11 @@ impl Inbox {
     /// Who is paid for the model, such as `Blink Max` or `OpenRouter`. `None` when nobody is signed in.
     pub fn payer(&self, payer: Option<String>) {
         self.system(Message::Payer(payer));
+    }
+
+    /// How many credits a dollar of a model's price takes. `None` when Blink is paid in dollars.
+    pub fn pays_in(&self, credits_for_a_dollar: Option<f64>) {
+        self.system(Message::PaysIn(credits_for_a_dollar));
     }
 
     /// The name somebody gave this session.

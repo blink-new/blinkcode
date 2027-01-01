@@ -20,6 +20,8 @@ const TIMES: f64 = 10.0 / 3.0;
 const LEAST_CREDITS: f64 = 0.1;
 /// An answer that took so many credits says what the rate is now. Of a smaller one it says how credits are rounded.
 const TELLING: f64 = 1.0;
+/// To show a price an answer of so many is enough. Text takes exactly what it costs.
+const SHOWING: f64 = 0.01;
 /// Whatever an answer says: with more than this no limit would let a call through.
 const MOST_TIMES: f64 = 10.0;
 /// The first call waits so long for the account.
@@ -41,6 +43,17 @@ struct Known {
     by_credits: bool,
     credit_usd: f64,
     times: f64,
+    /// What the last answer that was paid by credits says about `times`.
+    last_times: Option<f64>,
+    /// An answer has said who paid.
+    is_told: bool,
+}
+
+/// What an account had left when the session began: dollars, and credits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Left {
+    pub balance: f64,
+    pub credits: f64,
 }
 
 /// The part of the balance that one call counts on.
@@ -65,6 +78,8 @@ impl WhoPays {
             by_credits: false,
             credit_usd: CREDIT_USD,
             times: TIMES,
+            last_times: None,
+            is_told: false,
         };
         Self {
             account: hosts.map(|hosts| Account::new(net.clone(), hosts)),
@@ -108,8 +123,21 @@ impl WhoPays {
         Claim { surcharge, held: Some(Box::new(Held { known: Arc::clone(&self.known), usd })) }
     }
 
+    /// How many credits a dollar of a provider's price takes, when credits pay next. An answer says that best, and
+    /// before the first one what was left at the start. Nothing here changes what a limit sets aside.
+    pub fn credits_for_a_dollar(&self, left: Option<Left>) -> Option<f64> {
+        let known = self.known();
+        let pays = match left {
+            _ if known.is_told => known.by_credits,
+            Some(left) => left.balance <= 0.0 && left.credits >= 1.0,
+            None => false,
+        };
+        pays.then(|| known.last_times.unwrap_or(TIMES) / known.credit_usd)
+    }
+
     pub fn learn(&self, cost: &Cost, at_price: Option<f64>) {
         let mut known = self.known();
+        known.is_told |= cost.reported || cost.paid.is_some();
         let Some(paid) = cost.paid else {
             known.balance = known.balance.map(|balance| balance - cost.usd);
             // Our own guess says nothing about who paid.
@@ -126,9 +154,14 @@ impl WhoPays {
             return;
         }
         known.credit_usd = cost.usd / paid.credits;
-        if let Some(at_price) = at_price.filter(|usd| paid.credits >= TELLING && *usd > 0.0) {
+        let Some(at_price) = at_price.filter(|usd| *usd > 0.0) else { return };
+        let times = cost.usd / at_price;
+        if paid.credits >= SHOWING {
+            known.last_times = Some(times);
+        }
+        if paid.credits >= TELLING {
             // What is in a cache or not makes our own number a guess, so it only ever gets more careful.
-            known.times = known.times.max(cost.usd / at_price).min(MOST_TIMES);
+            known.times = known.times.max(times).min(MOST_TIMES);
         }
     }
 }
@@ -149,6 +182,33 @@ mod tests {
 
     fn by_credits(usd: f64, credits: f64) -> Cost {
         Cost { paid: Some(PaidInCredits { credits, whole: true }), ..Cost::reported(usd) }
+    }
+
+    /// 4P14
+    #[test]
+    fn what_a_price_is_in_credits() {
+        let left = |balance: f64, credits: f64| Some(Left { balance, credits });
+        let who = with(None, 0.0);
+        let usual = TIMES / CREDIT_USD;
+        assert_eq!(who.credits_for_a_dollar(None), None, "nobody knows yet");
+        assert_eq!(who.credits_for_a_dollar(left(5.0, 100.0)), None, "the balance goes first");
+        assert_eq!(who.credits_for_a_dollar(left(0.0, 0.0)), None, "there are none");
+        assert_eq!(who.credits_for_a_dollar(left(0.0, 100.0)), Some(usual));
+        // Next to nothing says nothing about the rate.
+        who.learn(&by_credits(0.001, 0.004), Some(0.0001));
+        assert_eq!(who.credits_for_a_dollar(left(5.0, 100.0)), Some(usual), "an answer knows better");
+        who.learn(&by_credits(0.5, 2.0), Some(0.0625));
+        assert_eq!(who.credits_for_a_dollar(None), Some(32.0));
+        who.learn(&by_credits(0.0625, 0.25), Some(0.03125));
+        assert_eq!(
+            who.credits_for_a_dollar(None),
+            Some(8.0),
+            "a lower one counts as well, also of a small call"
+        );
+        who.learn(&Cost::estimated(0.1), None);
+        assert_eq!(who.credits_for_a_dollar(None), Some(8.0), "our own guess says nothing");
+        who.learn(&Cost::reported(0.1), None);
+        assert_eq!(who.credits_for_a_dollar(None), None, "somebody has added money");
     }
 
     #[test]

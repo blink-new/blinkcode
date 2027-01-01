@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{Key, Reply, Terminal, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -294,4 +294,37 @@ async fn a_session_that_goes_on_does_not_explain_prices() {
     terminal.wait_for("Again.").unwrap();
     let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     assert!(!screen.contains("lan credits") && !screen.contains("3.33"), "{screen}");
+}
+
+/// 4P14: with nothing in the balance the credits of the plan pay, so `/model` shows credits from the start. Once an
+/// answer was paid in dollars it shows dollars.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_of_models_speaks_in_what_pays() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, max());
+    stage.has_models(&[(MODEL, 200_000), ("zai/glm-5.4", 200_000)]);
+    let left = json!({"data": {"remaining": 0, "plan_credits": 500}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(left));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Blink Pro").unwrap();
+    terminal.type_text("/model ").unwrap();
+    // $1 and $5 for a million tokens.
+    let in_credits =
+        |screen: &str| ["Credits per million", "13.33", "66.67"].iter().all(|words| screen.contains(words));
+    terminal.wait_until("prices in credits", in_credits).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let paid = json!({"prompt_tokens": 1_000, "completion_tokens": 100, "cost": 0.0015});
+    stage.model.push(Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "Hello."}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": paid}),
+    ]));
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    terminal.type_text("/model ").unwrap();
+    let in_dollars = |screen: &str| screen.contains("$ per million") && screen.contains("$5.00");
+    terminal.wait_until("prices in dollars", in_dollars).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
 }

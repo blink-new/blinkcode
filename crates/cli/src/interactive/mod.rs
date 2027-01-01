@@ -70,7 +70,9 @@ use crate::{
     },
     mistakes, out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
+    session::{
+        Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer, who_pays::WhoPays,
+    },
     sessions, worktree,
 };
 
@@ -347,6 +349,7 @@ struct Started {
     effort: RealEffort,
     providers: Providers,
     has_stand_in: bool,
+    who_pays: Arc<WhoPays>,
     switch: Switch,
     /// What the person's own status line is told.
     facts: own_line::Facts,
@@ -430,6 +433,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         effort,
         providers: handles.providers,
         has_stand_in: handles.has_stand_in,
+        who_pays: handles.who_pays,
         switch: handles.switch,
         start,
         begins_in: handles.begins_in,
@@ -666,10 +670,12 @@ async fn relay(
     }
     // Beside the first frames: nobody should find out by typing in vain.
     let (asked, answered) = (paying.clone(), inbox.clone());
+    let who_pays = Arc::clone(&now.started.who_pays);
     tokio::spawn(async move {
         let help = asked.trouble().await;
         // The answer names the plan as well.
         asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
+        answered.pays_in(who_pays.credits_for_a_dollar(asked.left()));
         help.into_iter().for_each(|help| answered.trouble(help));
     });
     // Lists of all folders and their search have the sessions of programs that were killed, too. Nobody waits for it, and
@@ -720,6 +726,7 @@ async fn relay(
                         let paid = plan_credits::first_time(&event.body, "/usage");
                         if matches!(event.body, EventBody::UsageUpdated { .. }) {
                             called.send_modify(|count| *count += 1);
+                            inbox.pays_in(now.started.who_pays.credits_for_a_dollar(paying.left()));
                         }
                         if now.started.facts.event(&event) {
                             now.tell.send_replace(now.started.facts.clone());

@@ -19,7 +19,7 @@ use blinkcode_tui::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 
-use super::{Failure, printed::Later, usage};
+use super::{Failure, printed::Later, usage, who_pays::Left};
 use crate::{
     auth,
     blink_key::{self, Chosen},
@@ -80,6 +80,8 @@ pub struct Payer {
     wanted: Mutex<Option<WaitFor>>,
     /// The plan of the account, once it has said so.
     plan: Mutex<Option<String>>,
+    /// What it had left when it was asked at the start.
+    left: Mutex<Option<Left>>,
 }
 
 impl Payer {
@@ -109,6 +111,7 @@ impl Payer {
             waiting: Mutex::default(),
             wanted: Mutex::default(),
             plan: Mutex::default(),
+            left: Mutex::default(),
         }))
     }
 
@@ -280,12 +283,20 @@ impl Payer {
         Some(format!("Blink {}", with_capital(&plan)))
     }
 
+    /// What was left when [`Self::trouble`] asked.
+    pub fn left(&self) -> Option<Left> {
+        *lock(&self.left)
+    }
+
     /// What is wrong with this sign-in, asked before anybody has typed in vain. `None` when it works.
     pub async fn trouble(&self) -> Option<Help> {
         match self.standing().await {
             Ok(standing) => {
                 *lock(&self.wanted) = wanted(&standing);
                 *lock(&self.plan) = standing.key.plan.clone();
+                *lock(&self.left) = standing
+                    .credits
+                    .map(|left| Left { balance: left.balance.0, credits: left.plan_credits.0 });
                 self.help_of(standing.next_step(self.account.hosts())?, None)
             }
             Err(error) => Some(self.help_for(&error)),

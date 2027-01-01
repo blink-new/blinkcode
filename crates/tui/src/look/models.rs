@@ -12,7 +12,7 @@ use crate::{
     app::OWN_LEVEL,
     areas::{Area, Hit},
     choices,
-    commands::{Model, Price},
+    commands::Model,
     format,
     screen::Screen,
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
@@ -41,6 +41,8 @@ pub struct Page<'a> {
     /// It can be left to the model.
     pub has_own_level: bool,
     pub more_come: bool,
+    /// How many credits a dollar of a price takes, when credits pay for the models of Blink.
+    pub pays_in: Option<f64>,
 }
 
 /// With so many rows there is air between the parts, and a word over each part of the list.
@@ -64,6 +66,12 @@ enum Shown<'a> {
     Head(&'a str),
     Model(usize),
     Blank,
+}
+
+/// What a million tokens cost, read and written, in what pays for them.
+struct Cost {
+    each: [f64; 2],
+    sign: &'static str,
 }
 
 fn is_own(row: &Row<'_>) -> bool {
@@ -101,7 +109,7 @@ impl Page<'_> {
             ],
         };
         let mut title = Line::new("Choose a model", TEXT.bold());
-        push_to(&mut title, width, "$ per million tokens", SOFT);
+        push_to(&mut title, width, &self.per_million(), SOFT);
         put_row(screen, place, top, &title.slice(0, text::byte_at(&title.text, width)));
 
         let field = frame::field(screen, place, top + 2 + pad, (1, 0), signs::PROMPT);
@@ -133,6 +141,32 @@ impl Page<'_> {
         (place.left + text::width(before).min(width - 1), field)
     }
 
+    /// How many credits a dollar takes for this one. Only Blink is ever paid in credits.
+    fn credits_for(&self, row: &Row<'_>) -> Option<f64> {
+        self.pays_in.filter(|_| row.model.is_some_and(|model| model.provider.is_empty()))
+    }
+
+    fn price_of(&self, row: &Row<'_>) -> Option<Cost> {
+        let price = row.model?.price?;
+        let each = [price.read, price.written];
+        Some(match self.credits_for(row) {
+            Some(credits) => Cost { each: each.map(|usd| rounded(usd * credits)), sign: "" },
+            None => Cost { each, sign: "$" },
+        })
+    }
+
+    fn per_million(&self) -> String {
+        let signs: Vec<&str> = self.rows.iter().filter_map(|row| Some(self.price_of(row)?.sign)).collect();
+        let (credits, dollars) = (signs.contains(&""), signs.contains(&"$"));
+        let what = match (credits, dollars) {
+            (true, false) => "Credits",
+            (true, true) => "Credits or $",
+            (false, _) if self.pays_in.is_some() && signs.is_empty() => "Credits",
+            (false, _) => "$",
+        };
+        format!("{what} per million tokens")
+    }
+
     /// The list up to the row `end`, which says what isn't shown.
     fn draw_rows(
         &self,
@@ -145,11 +179,11 @@ impl Page<'_> {
         let shown = self.shown(has_heads && self.filter.is_empty());
         let has_heads = shown.iter().any(|row| matches!(row, Shown::Head(_)));
         // All prices of a column have their points below each other.
-        let longest = |price: fn(&Price) -> f64| {
-            let prices = self.rows.iter().filter_map(|row| row.model?.price.as_ref());
-            prices.map(|known| digits_of(price(known))).max().unwrap_or(2)
+        let longest = |at: usize| {
+            let prices = self.rows.iter().filter_map(|row| self.price_of(row));
+            prices.map(|price| digits_of(price.each[at])).max().unwrap_or(2)
         };
-        let digits = [longest(|price| price.read), longest(|price| price.written)];
+        let digits = [longest(0), longest(1)];
         let room = end - top;
         let marked = shown.iter().position(|row| matches!(row, Shown::Model(at) if *at == self.selected));
         let first = (marked.unwrap_or(0) + 1).saturating_sub(room);
@@ -163,7 +197,7 @@ impl Page<'_> {
                         screen,
                         place,
                         on,
-                        &row_of(&self.rows[*at], (is_marked, has_heads), (place.width, digits), columns),
+                        &self.row_of(&self.rows[*at], (is_marked, has_heads), (place.width, digits), columns),
                     );
                     if is_marked {
                         choose(screen, place, on, signs::CHOSEN);
@@ -249,16 +283,58 @@ impl Page<'_> {
         if let Some(price) = model.and_then(|model| model.price) {
             let usd = self.tokens as f64 * price.read / 1_000_000.0;
             line.push(": ", SOFT);
-            line.push(
-                &if usd < 0.01 {
-                    "under $0.01".to_owned()
-                } else {
-                    format!("about {}", format::dollars(usd))
-                },
-                TEXT,
-            );
+            let costs = match self.credits_for(row) {
+                Some(credits) if usd * credits < 0.01 => "under 0.01 credits".to_owned(),
+                Some(credits) => format!("about {}", format::in_credits(usd * credits)),
+                None if usd < 0.01 => "under $0.01".to_owned(),
+                None => format!("about {}", format::dollars(usd)),
+            };
+            line.push(&costs, TEXT);
         }
         line.slice(0, text::byte_at(&line.text, width))
+    }
+
+    fn row_of(
+        &self,
+        row: &Row<'_>,
+        (is_marked, has_heads): (bool, bool),
+        (width, digits): (usize, [usize; 2]),
+        columns: &Columns,
+    ) -> Line {
+        let style = if is_marked { TEXT.bold() } else { TEXT };
+        // Without a column behind it the name may go up to the price.
+        let price = self.price_of(row);
+        let first =
+            price.as_ref().map_or(0, |price| price.in_full(0).len() + digits[0] - digits_of(price.each[0]));
+        let room = columns.good_for.map_or(width - columns.prices[0] - first - 1, |from| from - 2);
+        let name = row.model.map_or(row.value, |model| &model.name);
+        let mut line = Line::new(&text::shorten(&text::exact(name), room), style);
+        // Its version tells a model from the next one, so the name goes first. The panel says it as well.
+        if row.is_in_use && line.width() + IN_USE.len() <= room {
+            line.push(IN_USE, ACCENT);
+        }
+        let Some(model) = row.model else { return line };
+        // Under the name of its provider there is no need to say it again.
+        let about = if model.is_own && !has_heads { &model.provider } else { &model.good_for };
+        if let Some(from) = columns.good_for.filter(|_| !about.is_empty()) {
+            // Up to what stands to the right of it.
+            let room = columns.window.map_or(columns.prices[0] + first, |end| end + LONGEST_WINDOW) + 1;
+            push_from(&mut line, from, &text::shorten(about, width.saturating_sub(from + room)), SOFT);
+        }
+        if let Some((end, window)) = columns.window.zip(model.window) {
+            push_to(&mut line, width - end, &format::count(window), style);
+        }
+        if let Some(price) = price {
+            for (at, (end, digits)) in columns.prices.iter().zip(digits).enumerate() {
+                push_to(
+                    &mut line,
+                    width - end - (digits - digits_of(price.each[at])),
+                    &price.in_full(at),
+                    style,
+                );
+            }
+        }
+        line
     }
 
     fn levels(&self, model: Option<&Model>, width: usize) -> Line {
@@ -296,44 +372,6 @@ const IN_USE: &str = "  in use";
 /// `1.1M`, `262k`
 const LONGEST_WINDOW: usize = 4;
 
-fn row_of(
-    row: &Row<'_>,
-    (is_marked, has_heads): (bool, bool),
-    (width, digits): (usize, [usize; 2]),
-    columns: &Columns,
-) -> Line {
-    let style = if is_marked { TEXT.bold() } else { TEXT };
-    // Without a column behind it the name may go up to the price.
-    let price = row
-        .model
-        .and_then(|model| model.price)
-        .map_or(0, |price| in_full(price.read).len() + digits[0] - digits_of(price.read));
-    let room = columns.good_for.map_or(width - columns.prices[0] - price - 1, |from| from - 2);
-    let name = row.model.map_or(row.value, |model| &model.name);
-    let mut line = Line::new(&text::shorten(&text::exact(name), room), style);
-    // Its version tells a model from the next one, so the name goes first. The panel says it as well.
-    if row.is_in_use && line.width() + IN_USE.len() <= room {
-        line.push(IN_USE, ACCENT);
-    }
-    let Some(model) = row.model else { return line };
-    // Under the name of its provider there is no need to say it again.
-    let about = if model.is_own && !has_heads { &model.provider } else { &model.good_for };
-    if let Some(from) = columns.good_for.filter(|_| !about.is_empty()) {
-        // Up to what stands to the right of it.
-        let room = columns.window.map_or(columns.prices[0] + price, |end| end + LONGEST_WINDOW) + 1;
-        push_from(&mut line, from, &text::shorten(about, width.saturating_sub(from + room)), SOFT);
-    }
-    if let Some((end, window)) = columns.window.zip(model.window) {
-        push_to(&mut line, width - end, &format::count(window), style);
-    }
-    if let Some(price) = model.price {
-        for ((end, usd), digits) in columns.prices.iter().zip([price.read, price.written]).zip(digits) {
-            push_to(&mut line, width - end - (digits - digits_of(usd)), &in_full(usd), style);
-        }
-    }
-    line
-}
-
 /// Add words that begin at this column.
 fn push_from(line: &mut Line, from: usize, words: &str, style: Style) {
     line.push(&" ".repeat(from.saturating_sub(line.width())), TEXT);
@@ -355,8 +393,17 @@ fn digits_of(usd: f64) -> usize {
     (2..5).find(is_enough).unwrap_or(5) as usize
 }
 
-fn in_full(usd: f64) -> String {
-    format!("${usd:.*}", digits_of(usd))
+/// Credits have no exact price, so two digits behind the point are enough, and three below a tenth.
+fn rounded(credits: f64) -> f64 {
+    let unit = if credits < 0.1 { 1_000.0 } else { 100.0 };
+    (credits * unit).round() / unit
+}
+
+impl Cost {
+    /// `$0.25`, or `3.33` in credits.
+    fn in_full(&self, at: usize) -> String {
+        format!("{}{:.*}", self.sign, digits_of(self.each[at]), self.each[at])
+    }
 }
 
 #[cfg(test)]
@@ -366,7 +413,12 @@ mod tests {
     #[test]
     fn a_price_has_as_many_digits_as_it_needs() {
         for (usd, words) in [(0.25, "$0.25"), (0.005, "$0.005"), (10.0, "$10.00"), (0.1375, "$0.1375")] {
-            assert_eq!(in_full(usd), words);
+            assert_eq!(Cost { each: [usd, 0.0], sign: "$" }.in_full(0), words);
+        }
+        for (credits, words) in
+            [(3.333_33, "3.33"), (13.333_3, "13.33"), (0.066_66, "0.067"), (20.0, "20.00")]
+        {
+            assert_eq!(Cost { each: [rounded(credits), 0.0], sign: "" }.in_full(0), words);
         }
     }
 }

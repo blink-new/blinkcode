@@ -823,6 +823,10 @@ impl Window<'_> {
                     app.set_payer(payer);
                     self.is_dirty = true;
                 }
+                Message::PaysIn(credits) => {
+                    app.set_pays_in(credits);
+                    self.is_dirty = true;
+                }
                 Message::Idea(idea) => {
                     app.suggest(&idea);
                     self.is_dirty = true;

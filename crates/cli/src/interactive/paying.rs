@@ -22,7 +22,10 @@ use crate::{
     blink_key,
     exit::Exit,
     first, login, logout, out,
-    session::payer::{Payer, Trouble, is_offline, with_ways},
+    session::{
+        payer::{Payer, Trouble, is_offline, with_ways},
+        who_pays::Left,
+    },
 };
 
 /// A session starts in much less. Only a question that comes before waits at all.
@@ -170,6 +173,14 @@ impl Paying {
     pub fn plan(&self) -> Option<String> {
         match &*self.lock() {
             State::Blink(held) => held.payer.plan(),
+            _ => None,
+        }
+    }
+
+    /// What the account had left, once it has said so.
+    pub fn left(&self) -> Option<Left> {
+        match &*self.lock() {
+            State::Blink(held) => held.payer.left(),
             _ => None,
         }
     }

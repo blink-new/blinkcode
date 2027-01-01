@@ -50,6 +50,8 @@ pub struct Handles {
     pub providers: Providers,
     /// Set when a model of Blink stands in and the session began with another provider.
     pub stands_in_at_blink: Arc<OnceLock<Client>>,
+    /// What leaves the account for a call, as the answers tell.
+    pub who_pays: Arc<WhoPays>,
     /// Another model than the person chose answers, and nothing may go out before they have read that.
     pub has_stand_in: bool,
     /// Every command goes through it on its way to the session.
@@ -103,6 +105,7 @@ impl Draft {
         let limits = undo_limits(&ground.config);
         let journal = saved.store.journal(&saved.writer, ground.roots.clone(), limits).map_err(failed)?;
         let stands_in_at_blink = Arc::default();
+        let who_pays = Arc::new(WhoPays::new(&provider.net));
         let parts = Parts::new(
             Arc::new(providers.clone()),
             Arc::new(Models {
@@ -111,7 +114,7 @@ impl Draft {
                 live: Arc::clone(&ground.live),
                 learned: std::sync::Mutex::default(),
                 looked: tokio::sync::Mutex::default(),
-                who_pays: WhoPays::new(&provider.net),
+                who_pays: Arc::clone(&who_pays),
                 stands_in_at_blink: Arc::clone(&stands_in_at_blink),
             }),
             Arc::new(ground.trial.runner()),
@@ -169,6 +172,7 @@ impl Draft {
             handles: Handles {
                 providers,
                 stands_in_at_blink,
+                who_pays,
                 has_stand_in: provider.is_stand_in,
                 switch,
                 effort,

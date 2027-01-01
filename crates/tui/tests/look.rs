@@ -1038,6 +1038,38 @@ fn models_of_ones_own_stand_on_top() {
     assert!(screen.marks("Quick one") && !screen.contains("Ember-1"), "{screen}");
 }
 
+/// 4P14: the page speaks in what pays. A provider of one's own is never paid in credits.
+#[test]
+fn prices_are_in_credits_where_credits_pay() {
+    let ask = |own: bool, credits: Option<f64>| {
+        move |app: &mut App| {
+            let mut models = if own { models_of_ones_own() } else { many_models() };
+            for model in
+                models.iter_mut().filter_map(|choice| choice.model.as_mut()).filter(|model| model.is_own)
+            {
+                model.price = Some(blinkcode_tui::Price { read: 1.5, cached: 0.1, written: 6.0 });
+            }
+            app.set_models(models, false);
+            app.set_pays_in(credits);
+            typed(app, "/model ");
+        }
+    };
+    let screen = screen_after("receipt", (120, 36), ask(false, Some(40.0 / 3.0)));
+    assert!(screen.contains("Credits per million tokens") && !screen.contains('$'), "{screen}");
+    // DeepSeek for $0.25 and $1.00.
+    assert!(screen.contains("3.33") && screen.contains("13.33"), "{screen}");
+    let screen = screen_after("receipt", (120, 36), ask(true, Some(40.0 / 3.0)));
+    for words in ["Credits or $ per million tokens", "$1.50", "$6.00", "3.33"] {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+    let screen = screen_after("receipt", (120, 36), ask(true, None));
+    assert!(screen.contains("  $ per million tokens") && !screen.contains("redits"), "{screen}");
+    for size in [(80, 24), (60, 24), (50, 24)] {
+        let screen = screen_after("receipt", size, ask(false, Some(40.0 / 3.0)));
+        assert!(screen.contains("3.33") && !screen.contains('$'), "{size:?}: {screen}");
+    }
+}
+
 /// F11: the best known first, then the newest, whatever is short to write. Words in any order.
 #[test]
 fn a_model_is_found_by_the_words_of_its_name() {
