@@ -106,7 +106,19 @@ const ADD = {
   yarn: 'yarn global add',
   bun: 'bun add -g',
 }
+const REMOVE = {
+  npm: 'npm uninstall -g',
+  pnpm: 'pnpm remove -g',
+  yarn: 'yarn global remove',
+  bun: 'bun remove -g',
+}
 const ONCE = { npm: 'npx --yes', pnpm: 'pnpm dlx', bun: 'bunx' }
+
+/** The program says this command. The words around it are free to change, and no release stops over them. */
+function names(said, command) {
+  assert.ok(said.includes(command), `expected the command \`${command}\` in:\n${said}`)
+  return command
+}
 
 function everywhere(manager, name) {
   const computer = new Computer(manager)
@@ -120,17 +132,15 @@ function everywhere(manager, name) {
   // The line it says is the one that works.
   const update = computer.run('blinkcode update --check')
   assert.match(update, new RegExp(`Blink Code ${next} is available`), update)
-  const told = computer.run('blinkcode update').match(/Update it with: (.+)/)
-  assert.equal(told?.[1], `${ADD[manager]} ${name}@${next}`)
-  computer.run(told[1])
+  computer.run(names(computer.run('blinkcode update'), `${ADD[manager]} ${name}@${next}`))
   // The newer package holds the same program, so it says the same version.
   computer.works()
   assert.equal(installed(computer, manager, name), next)
 
-  const removal = computer.run('blinkcode uninstall --dry-run').match(/Remove it with: (.+)/)
-  computer.run(removal[1])
+  const removal = names(computer.run('blinkcode uninstall --dry-run'), `${REMOVE[manager]} ${name}`)
+  computer.run(removal)
   const gone = spawnSync('blinkcode --version', { env: computer.env, shell: true })
-  assert.notEqual(gone.status, 0, `${removal[1]} left the command`)
+  assert.notEqual(gone.status, 0, `${removal} left the command`)
   assert.ok(fs.existsSync(path.join(computer.home, 'blinkcode')), 'sessions and settings stay')
   computer.done()
 }
@@ -156,7 +166,7 @@ function fromTheFirst() {
   const computer = new Computer('first')
   computer.run(`npm install -g ${ALSO}@0.1.0`)
   computer.works('blinkcode', '0.1.0')
-  assert.match(computer.run('blinkcode update'), new RegExp(`Update it with: npm install -g ${ALSO}@${next}`))
+  names(computer.run('blinkcode update'), `npm install -g ${ALSO}@${next}`)
   computer.run(`npm install -g ${ALSO}@${now}`)
   computer.works()
   computer.done()
@@ -177,7 +187,7 @@ function fromOneNameToTheOther() {
   // Whoever forces it has both, and `doctor` says so.
   computer.run(`npm install -g --force ${ALSO}@${now}`)
   computer.works()
-  assert.ok(computer.run('blinkcode doctor', { code: 1 }).includes(`Remove the longer one: ${line}`))
+  names(computer.run('blinkcode doctor', { code: 1 }), line)
   computer.done()
 }
 
@@ -186,8 +196,7 @@ function inOneProject() {
   fs.writeFileSync(path.join(computer.project, 'package.json'), '{"name":"work","private":true}')
   computer.run(`npm install --ignore-scripts ${MAIN}@${now}`)
   computer.works('npx --no-install blinkcode')
-  const told = computer.run('npx --no-install blinkcode update')
-  assert.match(told, new RegExp(`Update it with: npm install ${MAIN}@${next}`), told)
+  names(computer.run('npx --no-install blinkcode update'), `npm install ${MAIN}@${next}`)
   computer.done()
 }
 
