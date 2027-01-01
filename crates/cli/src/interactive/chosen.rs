@@ -75,9 +75,10 @@ impl Chosen {
         self.mode
     }
 
-    /// The mode the session began in, also when nobody chose it there. The next session goes on with it.
-    pub fn goes_on_in(&mut self, mode: Option<PermissionMode>) {
-        self.mode = self.mode.or(mode);
+    /// The mode the session began in, also when nobody chose it there. The next session goes on with it. What an
+    /// earlier session gets back of its own was decided when it started.
+    pub fn goes_on_in(&mut self, mode: Option<PermissionMode>, is_its_own: bool) {
+        self.mode = if is_its_own { mode } else { self.mode.or(mode) };
     }
 
     /// Takes out what this session may not have, and says why. It is no choice from then on, so it is said once and not

@@ -57,6 +57,9 @@ pub struct RewindPlan {
     pub to_event: u64,
     /// The beginning of the prompt it goes back to.
     pub prompt: String,
+    /// Prompts that go, with their answers, when the conversation goes back too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompts: Option<u64>,
     /// Files that go back, in the order to show them. May be cut short; `file_count` is not.
     pub files: Vec<FileRewind>,
     pub file_count: u64,

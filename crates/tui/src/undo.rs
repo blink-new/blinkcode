@@ -29,7 +29,9 @@ pub fn rows(
     let exceptions = exceptions(plan, width);
     let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
     let ignored = usize::from(plan.ignored > 0);
-    let asked = 4 + ignored + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len() + keys;
+    let prompts = usize::from(plan.prompts.is_some_and(|prompts| prompts > 1));
+    let asked =
+        4 + prompts + ignored + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len() + keys;
     // Air is the first thing to go in a low window: one row is for the files.
     let has_air = asked < height;
     let air = |out: &mut Vec<Line>| {
@@ -43,6 +45,9 @@ pub fn rows(
     out.push(Line::new(&text::shorten(&format!("Back to before “{prompt}"), width.saturating_sub(1)), SOFT));
     if let Some(line) = out.last_mut() {
         line.push("”", SOFT);
+    }
+    if let Some(prompts) = plan.prompts.filter(|prompts| *prompts > 1 && has_air) {
+        out.push(Line::new(&format!("The conversation loses {prompts} prompts and their answers"), SOFT));
     }
     air(&mut out);
 
@@ -236,6 +241,7 @@ mod tests {
         RewindPlan {
             files: (0..count).map(file).collect(),
             file_count: count as u64,
+            prompts: Some(3),
             ..RewindPlan::default()
         }
     }

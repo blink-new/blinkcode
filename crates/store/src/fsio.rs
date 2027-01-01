@@ -46,6 +46,23 @@ pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
     Ok(bytes)
 }
 
+/// Whether a program with this number runs. `None` where nobody can say.
+#[cfg(unix)]
+pub(crate) fn is_running(process: i64) -> Option<bool> {
+    let process = rustix::process::Pid::from_raw(i32::try_from(process).ok()?)?;
+    match rustix::process::test_kill_process(process) {
+        Ok(()) => Some(true),
+        // It runs, and belongs to somebody else.
+        Err(rustix::io::Errno::PERM) => Some(true),
+        Err(_) => Some(false),
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_running(_: i64) -> Option<bool> {
+    None
+}
+
 /// Make a folder only this person can enter, whatever the umask says.
 pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();

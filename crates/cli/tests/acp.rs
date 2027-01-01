@@ -200,6 +200,38 @@ async fn an_editor_works_with_a_session() {
     assert_eq!(editor.leave().await, Some(0));
 }
 
+/// 4S2: an editor names no mode when it opens a session. One that asked when it was left still asks, also when the
+/// settings begin with full access, and the editor shows that.
+#[tokio::test]
+async fn a_session_that_asked_still_asks_in_an_editor() {
+    let stage = Stage::new([Reply::text("One.")]).await;
+    stage.write("greeting.txt", "hello wrold\n");
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let free = json!({"permissions": {"defaultMode": "bypass"}}).to_string();
+    std::fs::write(folder.join("settings.json"), free).unwrap();
+    let mut editor = Editor::new(&stage).await;
+    let session = editor.open(&stage).await;
+    let mode = json!({"sessionId": session, "modeId": "default"});
+    assert!(editor.call("session/set_mode", mode).await["result"].is_object());
+    let turn = editor.prompt(&session, "hello").await;
+    editor.answer(turn).await;
+    assert_eq!(editor.leave().await, Some(0));
+
+    let params = json!({"sessionId": session, "cwd": stage.project.path(), "mcpServers": []});
+    for way in ["session/load", "session/resume"] {
+        stage.model.push(edit(&stage));
+        let mut editor = Editor::new(&stage).await;
+        let opened = editor.call(way, params.clone()).await;
+        assert_eq!(opened["result"]["modes"]["currentModeId"], "default", "{way}: {opened}");
+        editor.prompt(&session, "fix the typo").await;
+        editor.question().await;
+        let text = std::fs::read_to_string(stage.project.path().join("greeting.txt")).unwrap();
+        assert_eq!(text, "hello wrold\n", "{way}: it was changed without a yes");
+        editor.leave().await;
+    }
+}
+
 /// A session is there again after the editor was closed.
 #[tokio::test]
 async fn a_session_is_loaded_with_what_was_said() {

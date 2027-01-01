@@ -125,8 +125,7 @@ async fn run(
     let Assembled { session, session_id, start, scratch: _scratch, held, live, handles, .. } = assembled;
     let waiting = held.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
     let mut opened = opened(&name, session_id, &start, live.news(), waiting);
-    opened.modes =
-        MODES.into_iter().filter(|mode| may_change_to(*mode, opened.permission_mode, &live)).collect();
+    opened.modes = MODES.into_iter().filter(|mode| may_change_to(*mode, handles.begins_in, &live)).collect();
     let mut next = Some(HostEvent::Opened(opened));
     let mut is_ending = false;
     // While another provider is made ready, events go on and later commands wait.
@@ -201,8 +200,8 @@ const MODES: [PermissionMode; 6] = [
 ];
 
 /// What the engine will say to such a change, so that a client offers nothing that is refused.
-fn may_change_to(mode: PermissionMode, now: PermissionMode, live: &Live) -> bool {
-    (mode != PermissionMode::Bypass || now == PermissionMode::Bypass) && live.may_use_mode(mode).is_ok()
+fn may_change_to(mode: PermissionMode, begins_in: PermissionMode, live: &Live) -> bool {
+    (mode != PermissionMode::Bypass || begins_in == PermissionMode::Bypass) && live.may_use_mode(mode).is_ok()
 }
 
 fn opened(session: &str, id: String, start: &Value, notes: Vec<String>, waiting: Vec<String>) -> Opened {
