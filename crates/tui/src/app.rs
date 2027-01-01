@@ -838,10 +838,14 @@ impl App {
     /// Commands from files, skills and plugins, for the list after `/`.
     pub fn set_commands(&mut self, mut commands: Vec<CustomCommand>) {
         commands.retain(|custom| !commands::is_builtin(&custom.name));
+        let had_a_list = self.finds(self.command_name());
         self.custom = commands;
         // Somebody may have typed faster than they were read.
-        if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Command) {
-            self.list_again();
+        match &self.menu {
+            Some(menu) if menu.kind == Kind::Command => self.list_again(),
+            // The space after `/review` opens a list, and nobody knew that when it was typed.
+            None if !had_a_list && self.finds(self.command_name()) => self.list_what_may_follow(),
+            _ => {}
         }
     }
 

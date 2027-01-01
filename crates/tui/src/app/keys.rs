@@ -1172,8 +1172,15 @@ impl App {
         ((is_one_word && is_known) || takes_words || finds).then(|| before.len() - rest.len())
     }
 
+    /// Opens the list for a command that stands in the prompt already.
+    pub(super) fn list_what_may_follow(&mut self) {
+        let Some(from) = self.argument_start(&self.draft.text()[..self.draft.cursor()]) else { return };
+        self.menu = Some(Menu::new(Kind::Argument, from));
+        self.search(self.draft.text()[from..].to_owned());
+    }
+
     /// Our review, and not a skill of the person with its name.
-    fn finds(&self, name: &str) -> bool {
+    pub(super) fn finds(&self, name: &str) -> bool {
         self.custom.iter().any(|custom| custom.finds && custom.name == name)
     }
 
