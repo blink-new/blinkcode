@@ -109,10 +109,14 @@ impl Toolset {
         self.may_use.as_ref().is_none_or(|may_use| may_use(name))
     }
 
-    /// One that has told nothing yet may have something for everybody.
+    /// Whether this agent can use anything of it. One that has told nothing yet may have something for
+    /// everybody.
     fn has_some(&self, server: &Server) -> bool {
         let offer = server.offer();
-        offer.tools.is_empty() || offer.tools.iter().any(|tool| self.may_use(&tool.full_name()))
+        if offer.tools.is_empty() {
+            return !server.is_connected() || self.may_use(tool::LIST_RESOURCES);
+        }
+        offer.tools.iter().any(|tool| self.may_use(&tool.full_name()))
     }
 
     fn shown(&self) -> MutexGuard<'_, Shown> {
