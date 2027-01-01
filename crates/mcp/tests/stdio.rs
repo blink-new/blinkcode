@@ -607,6 +607,29 @@ async fn an_agent_hears_only_of_the_servers_it_may_use() {
     assert!(names.iter().all(|name| good(name)) && tools.find("tool_7").is_empty(), "{names:?}");
 }
 
+/// Documents alone are nothing to an agent that can't list them.
+#[tokio::test]
+async fn a_server_without_tools_is_for_who_may_read_its_documents() {
+    let bench = Bench::idle(|_| {});
+    let mut papers = bench.server("many");
+    papers["env"]["TOOLS"] = json!("0");
+    bench.settings.set(Scope::User, "papers", Some(papers));
+    bench.settings.set(Scope::User, "good", Some(bench.server("good")));
+    bench.mcp.start();
+    bench.connected("papers").await;
+    bench.connected("good").await;
+    let told = |documents: bool| {
+        let may_use = move |name: &str| {
+            name.starts_with("mcp__good__")
+                || documents && name.ends_with("McpResource")
+                || documents && name == "ListMcpResources"
+        };
+        bench.mcp.toolset(200_000).of_those(Some(std::sync::Arc::new(may_use))).update().unwrap()
+    };
+    assert!(told(true).contains("\"papers\" says"), "{}", told(true));
+    assert!(!told(false).contains("papers") && told(false).contains("\"good\" says"), "{}", told(false));
+}
+
 /// What the model heard about a server that doesn't work is taken back when it does.
 #[cfg(unix)]
 #[tokio::test]

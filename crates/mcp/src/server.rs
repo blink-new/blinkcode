@@ -161,6 +161,10 @@ impl Server {
         self.live().phase == Phase::Connecting
     }
 
+    pub(crate) fn is_connected(&self) -> bool {
+        self.live().phase == Phase::Connected
+    }
+
     pub(crate) fn offer(&self) -> Arc<Offer> {
         Arc::clone(&self.live().offer)
     }
