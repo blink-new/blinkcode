@@ -146,8 +146,11 @@ impl App {
         let mut asks = |screen: &mut Screen, (rows, mark): (Vec<Line>, usize), selected| {
             // As with the questions of the agent: what has no room can't be read, and takes no answer.
             is_cut = rows.len() > bottom;
-            let (rows, mark, count) =
-                if is_cut { (choices::too_small(place.width, bottom), 0, 0) } else { (rows, mark, count) };
+            let (rows, mark, count) = if is_cut {
+                (choices::too_small(place.width, bottom, "no"), 0, 0)
+            } else {
+                (rows, mark, count)
+            };
             let top = frame::card(screen, place, bottom, (rows, mark), (selected, count));
             put_sign(screen, place, top, signs::QUESTION);
             top
@@ -878,7 +881,7 @@ impl App {
     /// The question in `height` rows: at least a little of the conversation stays above it.
     fn question_panel(&mut self, place: &Place, height: usize) -> question::Panel {
         self.questions.draw();
-        self.questions.has_words = !self.draft.is_blank();
+        self.tell_questions();
         let (mut below, mut cursor) = (self.sent_rows(place.width, height), None);
         let keyboard = self.questions.keyboard();
         if !self.draft.is_empty() || keyboard == Keyboard::NextWords {

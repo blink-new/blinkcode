@@ -135,7 +135,7 @@ fn what_comes_back_goes_to_the_agent_it_was_for() {
     person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": "1. Rename it."}));
     person.screen();
     person.waits(1_000);
-    person.press(Code::Escape);
+    person.press(Code::Char('3'));
     person.types("not that file");
     assert!(!person.press(Code::Escape).contains("not that file"), "{}", person.screen());
     assert!(person.press(Code::Escape).marks("not that file"), "{}", person.screen());

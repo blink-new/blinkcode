@@ -69,7 +69,7 @@ impl App {
         if !self.questions.takes_clicks() {
             return;
         }
-        self.questions.has_words = !self.draft.is_blank();
+        self.tell_questions();
         self.questions.lend(self.now);
         let is_new = self.questions.is_last_page_new();
         if let Some(ask) = self.questions.asked() {

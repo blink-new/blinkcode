@@ -42,6 +42,6 @@ expression: "screen(\"permission\", 110, 44)"
       2   No
       3   No, and say what to do instead
 
-          ↑↓ move    enter choose    esc no
+          ↑↓ move    enter choose    esc stop
 
           deepseek-v4.1-flash  high    ?  Ask first on    1 agent (ctrl+t)                      2% context

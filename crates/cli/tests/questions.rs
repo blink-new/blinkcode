@@ -121,7 +121,6 @@ async fn esc_sends_none_of_the_answers() {
     terminal.wait_for("esc again discard answers").unwrap();
     assert_eq!(stage.asked().len(), 1);
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Thank you.").unwrap();
-    let told = last_text(stage.asked().last().unwrap());
-    assert!(!told.contains("Postgres"), "{told}");
+    terminal.wait_for("Stopped after").unwrap();
+    assert_eq!(stage.asked().len(), 1, "no model hears of it: {}", terminal.screen());
 }

@@ -101,6 +101,15 @@ impl Pending {
             Self::Plan(plan) => &plan.request_id,
         }
     }
+
+    /// Who asks, when it isn't the main agent.
+    fn agent(&self) -> Option<&Asker> {
+        match self {
+            Self::Permission(permission) => permission.agent.as_ref(),
+            Self::Ask(ask) => ask.agent.as_ref(),
+            Self::Plan(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -123,6 +132,8 @@ pub struct Questions {
     in_frame: Option<String>,
     /// Words stand in the prompt.
     pub has_words: bool,
+    /// The main agent is at work.
+    pub is_at_work: bool,
     /// The question that somebody went to from those words. Another one doesn't have the keyboard yet.
     lent_to: Option<String>,
     /// The question beside which words were sent.
@@ -191,14 +202,14 @@ impl Questions {
 
     /// The agents that wait for an answer.
     pub fn agents(&self) -> Vec<String> {
-        fn agent(pending: &Pending) -> Option<&Asker> {
-            match pending {
-                Pending::Permission(permission) => permission.agent.as_ref(),
-                Pending::Ask(ask) => ask.agent.as_ref(),
-                Pending::Plan(_) => None,
-            }
-        }
-        self.waiting.iter().filter_map(agent).map(|agent| agent.id.clone()).collect()
+        self.waiting.iter().filter_map(Pending::agent).map(|agent| agent.id.clone()).collect()
+    }
+
+    /// Esc stops the work, as it does wherever the main agent works. "No" is for who wants it to go on without this.
+    /// Another agent that asks isn't what Esc stops, so there it is a no.
+    pub fn esc_stops(&self) -> bool {
+        let is_of_main = self.waiting.front().is_some_and(|front| front.agent().is_none());
+        self.is_at_work && is_of_main && !(self.is_writing || self.confirming)
     }
 
     pub fn len(&self) -> usize {
@@ -536,7 +547,8 @@ impl Questions {
         let panel = self.panel(width, height);
         self.is_cut = panel.rows.len() > height;
         if self.is_cut {
-            return Panel { rows: choices::too_small(width, height), ..Panel::default() };
+            let esc = if self.esc_stops() { "stop" } else { "no" };
+            return Panel { rows: choices::too_small(width, height, esc), ..Panel::default() };
         }
         panel
     }
@@ -611,10 +623,11 @@ impl Questions {
     /// All of it, also when that is more than `height` rows. Marks in the margin are returned with their row.
     fn panel(&mut self, width: usize, height: usize) -> Panel {
         let (armed, keyboard) = (self.is_armed(), self.keyboard());
+        let esc = if self.esc_stops() { "stop" } else { "no answer" };
         let may_send = self.last_page.is_some_and(|page| page.is_armed());
         if let Some(ask) = self.asked() {
             ask.may_send = may_send;
-            let (panel, is_last_page) = (ask.rows(width, height, armed, keyboard), ask.is_last_page());
+            let (panel, is_last_page) = (ask.rows(width, height, (armed, esc), keyboard), ask.is_last_page());
             if !is_last_page {
                 (self.last_page_in_frame, self.last_page) = (None, None);
             } else if self.last_page_in_frame.is_none() {
@@ -647,7 +660,11 @@ impl Questions {
         }
         let mut subject = Vec::new();
         question.subject(self.folder.as_deref(), width, &mut subject);
-        let esc = if self.confirming || self.is_writing { "back" } else { "no" };
+        let esc = match self.confirming || self.is_writing {
+            true => "back",
+            false if self.esc_stops() => "stop",
+            false => "no",
+        };
         let enter = if self.is_writing { "send" } else { "choose" };
         let keys = keyboard.keys((enter, esc), choices::LATER, armed, width);
 

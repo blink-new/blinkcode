@@ -109,9 +109,9 @@ async fn an_enter_from_before_a_standstill_allows_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(1_500));
     assert!(!stage.project.path().join("made").exists(), "{}", terminal.screen());
     assert!(terminal.screen().contains("Run this outside the sandbox?"), "{}", terminal.screen());
-    // Esc is a no at any time, also before anybody could have read it.
+    // Esc allows nothing and stops the work at any time, also before anybody could have read it.
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Done.").unwrap();
+    terminal.wait_for("Stopped after").unwrap();
     assert!(!stage.project.path().join("made").exists());
 }
 
@@ -128,7 +128,7 @@ async fn an_early_esc_is_never_lost() {
     // At once, before anybody can have read it.
     terminal.wait_for("Run this outside the sandbox?").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("As you like.").unwrap();
+    terminal.wait_for("Stopped after").unwrap();
     assert!(!stage.project.path().join("made").exists());
 }
 
@@ -241,10 +241,10 @@ async fn a_yes_to_a_file_outside_the_project_counts_once() {
     yes("+  two");
     // The second one asks again, and gets a no.
     terminal.wait_for("+  three").unwrap();
-    // Before it takes keys, Esc would stop the whole turn.
-    terminal.wait_for("enter").unwrap();
-    assert_eq!(text(), "two\n", "the yes counted: {}", terminal.screen());
-    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for("enter").unwrap();
+    assert_eq!(text(), "two\n", "the yes counted: {screen}");
+    let no = screen.lines().find_map(|row| row.trim_end().strip_suffix("   No")).unwrap();
+    terminal.type_text(no.trim()).unwrap();
     yes("Create new.txt?");
     let screen = terminal.wait_for("All tried.").unwrap();
     // A no is nothing that went wrong, and what the model hears about it isn't for the person.

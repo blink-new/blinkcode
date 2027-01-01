@@ -126,6 +126,7 @@ impl App {
     pub(super) fn stop_own(&mut self) {
         if let Some(own) = self.own.iter_mut().rev().find(|own| !own.is_stopping) {
             own.is_stopping = true;
+            self.stopped_at = Some(self.now);
             self.commands.push(Command::Stop { id: own.id.clone() });
         }
     }

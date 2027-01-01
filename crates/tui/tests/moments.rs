@@ -119,7 +119,7 @@ fn an_answer_in_ones_own_words_can_be_long() {
     assert_eq!(person.sent(), [Command::Answer { request_id: "q".into(), answers: vec![lines.join("\n")] }]);
     ask(&mut person, "r");
     person.press(Code::Escape);
-    assert_eq!(person.sent(), [Command::Answer { request_id: "r".into(), answers: vec![] }]);
+    assert_eq!(person.sent(), [Command::Interrupt]);
 }
 
 /// AGENT-415: no file is called like that, so Enter sends.
@@ -718,7 +718,7 @@ fn a_hundred_questions_are_answered_one_by_one() {
         let screen = person.screen();
         assert!(screen.contains(&format!("make part-{n}")), "{n}:\n{screen}");
         person.waits(1_000);
-        person.press(if n % 2 == 0 { Code::Enter } else { Code::Escape });
+        person.press(if n % 2 == 0 { Code::Enter } else { Code::Char('2') });
         let decision = if n % 2 == 0 {
             blinkcode_protocol::Decision::Allow
         } else {

@@ -42,7 +42,7 @@ impl App {
             self.is_answering = false;
             self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
             self.take_again();
-            self.questions.has_words = !self.draft.is_blank();
+            self.tell_questions();
         }
         // Writing moves nothing. Whatever else somebody does may have made the conversation shorter.
         if !matches!(
@@ -312,6 +312,7 @@ impl App {
     }
 
     fn stop(&mut self) {
+        self.stopped_at = Some(self.now);
         if let Some(turn) = &mut self.turn {
             turn.is_stopping = true;
             self.commands.push(Command::Interrupt);
@@ -593,16 +594,13 @@ impl App {
         self.aside.push((name, draft));
     }
 
-    /// Nothing else would hear the next Esc, and there is something to empty.
-    fn escape_clears(&self) -> bool {
-        let stops = self.turn.is_some() || self.own.iter().any(|own| !own.is_stopping);
-        let is_elsewhere = self.shown_agent.is_some() || self.transcript.is_scrolled();
-        !(self.draft.is_empty() || stops || is_elsewhere || self.waits_for_money().is_some())
-    }
-
     /// Esc with nothing to stop or to close: twice empties the draft, and with an empty one it
     /// goes back in the conversation.
     fn escape(&mut self) {
+        // Many press it until everything stands still, and mean nothing that comes after that.
+        if self.stopped_at.is_some_and(|at| self.now.saturating_sub(at) < FOLLOWS_MS) {
+            return self.stopped_at = Some(self.now);
+        }
         if self.take_back_queue() {
             return;
         }
@@ -1771,7 +1769,6 @@ impl App {
             Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
                 let (kind, from, has_words) = (menu.kind, menu.from, !menu.query.is_empty());
-                let was_covering = self.has_covered_draft();
                 if self.close_list() {
                 } else if kind == Kind::Argument {
                     // Nothing was chosen, so nothing stays behind.
@@ -1782,10 +1779,6 @@ impl App {
                     self.draft.complete(from - 1, "");
                 }
                 self.uncover_draft();
-                // It was the first of two times Esc: what was written for the list stands there still.
-                if kind != Kind::Argument && has_words && !was_covering && self.escape_clears() {
-                    self.ask_again(Again::Escape, "esc again clear prompt");
-                }
             }
             Code::Tab => self.take_item(false),
             // There is nothing to choose from at all, and the list says so.
@@ -1932,16 +1925,24 @@ impl App {
     pub(super) fn asked_and_done(&mut self, done: Option<Done>) {
         let answers = match done {
             None => return,
-            Some(Done::Warn) if self.is_second(&Again::Discard) => Vec::new(),
-            Some(Done::Warn) => return self.ask_again(Again::Discard, "esc again discard answers"),
+            Some(Done::Warn) if !self.is_second(&Again::Discard) => {
+                return self.ask_again(Again::Discard, "esc again discard answers");
+            }
             Some(Done::Send(answers)) => answers,
-            // No answer is an answer too: the model hears that, and the work goes on.
-            Some(Done::Leave) => Vec::new(),
+            Some(Done::Warn | Done::Leave) if self.questions.esc_stops() => return self.stop(),
+            // No answer is an answer too: the agent hears that, and goes on.
+            Some(Done::Warn | Done::Leave) => Vec::new(),
         };
         let Some(request_id) = self.questions.asked().map(|ask| ask.request_id.clone()) else { return };
         (self.answered_at, self.typed_at) = (Some(self.now), None);
         self.questions.done();
         self.commands.push(Command::Answer { request_id, answers });
+    }
+
+    /// What a question has to know about the rest of the screen before it takes a key or is drawn.
+    pub(super) fn tell_questions(&mut self) {
+        self.questions.has_words = !self.draft.is_blank();
+        self.questions.is_at_work = self.turn.is_some();
     }
 
     pub(super) fn question_key(&mut self, key: Key) {
@@ -2005,6 +2006,7 @@ impl App {
             }
             Code::Enter if counts && self.questions.words().is_some() => self.questions.send_words(),
             Code::Enter if counts => self.questions.choose(),
+            Code::Escape if counts && self.questions.esc_stops() => return self.stop(),
             Code::Escape if counts => self.questions.step_back(),
             Code::Char(digit @ '1'..='9') if counts => {
                 let index = digit as usize - '1' as usize;

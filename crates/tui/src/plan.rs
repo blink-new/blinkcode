@@ -113,8 +113,8 @@ impl Plan {
         let is_plain = !(key.shift || key.alt || key.ctrl);
         match key.code {
             Code::Char('g') if key.ctrl => return Some(Said::Edit(self.text.source().to_owned())),
-            Code::Escape if self.is_writing() => return Some(Said::Stop(self.words.full_text())),
-            Code::Escape => self.selected = self.modes.len(),
+            // Nothing is approved, the work stops, and what was written about it is for the prompt.
+            Code::Escape => return Some(Said::Stop(self.words.full_text())),
             Code::Tab => self.selected = (self.selected + 1) % (self.modes.len() + 1),
             Code::Enter if is_plain && self.is_writing() => {
                 // An empty line says nothing about what should be different.
@@ -183,11 +183,13 @@ impl Plan {
         areas.extend((start..rows.len()).map(|row| Area::new(row, 0..width, Hit::Choice(own))));
         let cursor = (armed && self.is_writing()).then_some((place.0, start + place.1));
         let is_shown = armed && (self.is_read() || self.is_writing());
-        let (enter, esc) =
-            if self.is_writing() { ("send", "stop here") } else { ("choose", "go on planning") };
+        let enter = if self.is_writing() { "send" } else { "choose" };
         // A prompt while a plan waits is what somebody thinks of it.
-        let keys_at =
-            choices::end(&mut rows, keyboard.keys((enter, esc), "send as feedback", is_shown, width), height);
+        let keys_at = choices::end(
+            &mut rows,
+            keyboard.keys((enter, "stop"), "send as feedback", is_shown, width),
+            height,
+        );
         Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas, keys_at }
     }
 
@@ -266,8 +268,11 @@ mod tests {
         let mut plan = Plan::new("p".into(), "1. Rename it.", &[]);
         plan.rows(80, 20, true, Keyboard::Question);
         plan.shown();
-        assert_eq!(press(&mut plan, Code::Escape), None);
-        assert!(text(&plan.rows(80, 20, true, Keyboard::Question)).contains("What should be different?"));
+        assert_eq!(press(&mut plan, Code::Escape), Some(Said::Stop(String::new())));
+        assert_eq!(press(&mut plan, Code::Tab), None);
+        while !text(&plan.rows(80, 20, true, Keyboard::Question)).contains("What should be different?") {
+            press(&mut plan, Code::Tab);
+        }
         assert_eq!(press(&mut plan, Code::Enter), None, "an empty line is no answer");
         "looks good, but use 2 files".chars().for_each(|letter| {
             assert_eq!(press(&mut plan, Code::Char(letter)), None, "words approve nothing");

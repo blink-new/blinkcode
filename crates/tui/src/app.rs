@@ -425,6 +425,8 @@ pub struct App {
     answered_one: Option<u64>,
     /// The rows of the question in the last frame that had one.
     last_asked: Vec<Line>,
+    /// When somebody last stopped something.
+    stopped_at: Option<u64>,
     /// When the last question was answered here.
     answered_at: Option<u64>,
     /// The session couldn't start, and this is what somebody hears who wants something from it.
@@ -819,6 +821,7 @@ impl App {
             to_keep: None,
             level_beside: None,
             typed_at: None,
+            stopped_at: None,
             answered_at: None,
             no_session: None,
             steady: steady::Steady::default(),

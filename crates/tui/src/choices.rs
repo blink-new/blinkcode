@@ -120,11 +120,11 @@ pub fn keys_of(parts: &[(&str, &str)], width: usize) -> Line {
 }
 
 /// In the place of a question that has no room. Nobody can have read it, so it takes no answer but a no.
-pub fn too_small(width: usize, height: usize) -> Vec<Line> {
+pub fn too_small(width: usize, height: usize, esc: &str) -> Vec<Line> {
     let none = Line::default();
     let mut out = Vec::new();
     text::wrap(&Line::new("Make the window larger to answer", TEXT.bold()), width, &none, &none, &mut out);
-    out.push(keys_of(&[("esc", "no")], width));
+    out.push(keys_of(&[("esc", esc)], width));
     out.truncate(height.max(1));
     out
 }

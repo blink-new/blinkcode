@@ -38,6 +38,6 @@ expression: "screen(\"plan\", 100, 40)"
       2   Yes, and change files without asking
       3   No, go on planning
 
-          ↑↓ move    enter choose    esc go on planning
+          ↑↓ move    enter choose    esc stop
 
           deepseek-v4.1-flash    =  Plan mode on                                      0% context
