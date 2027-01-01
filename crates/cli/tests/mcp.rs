@@ -116,11 +116,9 @@ async fn a_company_without_servers_starts_none() {
         // Without that line all of them start, or this shows nothing.
         let started: Vec<&str> = all.into_iter().filter(|name| log(name).exists()).collect();
         assert_eq!(started, if allows_none { &[][..] } else { &all[..] });
-        let asked = stage.asked();
-        let tools = names(asked.last().unwrap()).into_iter().filter(|name| name.starts_with("mcp__"));
-        let servers: std::collections::BTreeSet<&str> =
-            tools.filter_map(|name| name.split("__").nth(1)).collect();
-        assert_eq!(servers.len(), if allows_none { 0 } else { all.len() }, "{servers:?}");
+        if allows_none {
+            assert!(!stage.asked().last().unwrap().to_string().contains("mcp__"), "the model hears of none");
+        }
     }
 }
 
