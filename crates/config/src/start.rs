@@ -22,7 +22,7 @@ use crate::{
     jsonc::{Kind, Node},
     project::Project,
     pull_request::View,
-    runs::{self, Line, Runs, line_of_variable, lines_of_hook, lines_of_server},
+    runs::{self, Line, Runs, line_of_status, line_of_variable, lines_of_hook, lines_of_server},
     text::show_hidden,
     trust::{Folder, Trust, fingerprint},
 };
@@ -331,7 +331,12 @@ impl Item {
     }
 
     pub fn of_line(name: &str, line: &str, origin: Origin) -> Self {
-        let lines = vec![Line { text: line.into(), ..Line::default() }];
+        let is_status = name == "statusLine";
+        let lines = vec![if is_status {
+            line_of_status(line)
+        } else {
+            Line { text: line.into(), ..Line::default() }
+        }];
         let kind = name.split('.').next().unwrap_or(name);
         Self { kind: kind.into(), name: name.into(), what: shown(&lines), origin, lines, ..Self::default() }
     }
