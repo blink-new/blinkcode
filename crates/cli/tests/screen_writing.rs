@@ -302,7 +302,10 @@ async fn ctrl_p_moves_up_in_a_multiline_prompt() {
 /// being written is there again afterwards.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_changes_things_and_the_draft_waits() {
-    let (stage, terminal) = ready([Reply::text("Done.")]).await;
+    let (stage, terminal) = ready([Reply::text("One."), Reply::text("Done.")]).await;
+    say(&terminal, "first");
+    terminal.wait_for("% of context used").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("half a tho").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
@@ -315,7 +318,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
         let line = screen.lines().rfind(|line| line.contains(words)).unwrap();
         line[..line.find(words).unwrap()].chars().count() + words.chars().count()
     };
-    assert_eq!(end(waits) + 2, end("% context"), "{screen}");
+    assert_eq!(end(waits) + 2, end("% of context used"), "{screen}");
     terminal.type_text("effort").unwrap();
     terminal.wait_for_marked("/effort").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -323,7 +326,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.type_text("high").unwrap();
     terminal.wait_for_marked("high").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model  high").unwrap();
+    terminal.wait_for("model  thinking high").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
 
     alt(&terminal, 't');
@@ -333,7 +336,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.press(Key::Up).unwrap();
     terminal.wait_for_marked("low").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model  low").unwrap();
+    terminal.wait_for("model  thinking low").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
 
     // The models of the account, also in the first session, which has to fetch them.

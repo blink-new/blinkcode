@@ -36,4 +36,4 @@ expression: "screen_after(\"receipt\", (120, 36), ask(\"/model \"))"
 
           ↑↓ move    tab thinking    enter switch    esc cancel
 
-          DeepSeek V4.1 Flash  high    ?  Ask first on    1 agent (ctrl+t)                                5% context
+          DeepSeek V4.1 Flash  thinking high    ?  Ask first on    1 agent (ctrl+t)               5% of context used

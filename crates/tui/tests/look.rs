@@ -320,7 +320,7 @@ fn money_is_on_the_screen_only_where_somebody_wants_it() {
     for cols in [24, 60, 80, 120] {
         let shown = receipt_with(cols, None, false);
         assert!(!shown.contains('$') && !shown.contains("cached"), "{shown}");
-        assert!(cols < 60 || shown.contains("% context"), "{shown}");
+        assert!(cols < 60 || shown.contains("% context") || shown.contains("% of context used"), "{shown}");
     }
     let shown = receipt_with(120, None, true);
     assert!(shown.contains("this turn") && shown.trim_end().ends_with("$0.006"), "{shown}");

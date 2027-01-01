@@ -47,7 +47,7 @@ async fn a_new_session_goes_on_with_what_was_chosen() {
     say(&terminal, "/model kimi");
     wait_for_model(&terminal, "kimi-k3.2-flash");
     say(&terminal, "/effort low");
-    terminal.wait_for("kimi-k3.2-flash  low").unwrap();
+    terminal.wait_for("kimi-k3.2-flash  thinking low").unwrap();
     wait_for_words(&terminal, "Thinking low, also for new sessions");
     terminal.press(Key::ShiftTab).unwrap();
     terminal.wait_for("Accept edits on").unwrap();
@@ -65,7 +65,7 @@ async fn a_new_session_goes_on_with_what_was_chosen() {
     {
         goes(&terminal, command, gone);
         wait_for_model(&terminal, "kimi-k3.2-flash");
-        terminal.wait_for("kimi-k3.2-flash  low").unwrap();
+        terminal.wait_for("kimi-k3.2-flash  thinking low").unwrap();
         terminal.wait_for("Accept edits on").unwrap();
         asks(&terminal, prompt, answer);
         let sent = stage.asked().pop().unwrap();
@@ -201,7 +201,7 @@ async fn from_the_shell_a_session_has_its_own_as_well() {
     say(&terminal, "/model kimi");
     wait_for_model(&terminal, "kimi-k3.2-flash");
     say(&terminal, "/effort low");
-    terminal.wait_for("kimi-k3.2-flash  low").unwrap();
+    terminal.wait_for("kimi-k3.2-flash  thinking low").unwrap();
     [Key::ShiftTab, Key::ShiftTab].iter().for_each(|key| terminal.press(*key).unwrap());
     terminal.wait_for("Plan mode on").unwrap();
     asks(&terminal, "first", "One.");
@@ -215,7 +215,7 @@ async fn from_the_shell_a_session_has_its_own_as_well() {
         let terminal = open(&stage, arguments, &[]);
         terminal.wait_for("Plan mode on").unwrap();
         terminal.wait_for("Plan mode, as in that session").unwrap();
-        terminal.wait_for("kimi-k3.2-flash  low").unwrap();
+        terminal.wait_for("kimi-k3.2-flash  thinking low").unwrap();
         asks(&terminal, words, answer);
         let sent = stage.asked().pop().unwrap();
         assert_eq!((&sent["model"], &sent["reasoning"]["effort"]), (&KIMI.into(), &"low".into()), "{words}");

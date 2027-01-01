@@ -25,4 +25,4 @@ expression: person.screen()
 
       ›    Ask a follow-up                 @ files    / commands    ? help
 
-          big    ?  Ask first on    1 agent, 2 commands           0% context
+          big    ?  Ask first on    1 agent, 2 commands (ctrl+t)

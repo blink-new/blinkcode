@@ -267,7 +267,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/effort high").unwrap();
     terminal.wait_for_marked("/effort high").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model  high").unwrap();
+    terminal.wait_for("model  thinking high").unwrap();
     say(&terminal, "second");
     terminal.wait_for("Two.").unwrap();
     wait_for_the_end(&terminal);
@@ -277,7 +277,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("other  high    ?  Ask first on").unwrap();
+    terminal.wait_for("other  thinking high    ?  Ask first on").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();

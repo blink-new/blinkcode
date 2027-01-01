@@ -25,4 +25,4 @@ expression: person.screen()
 
           ↑↓ move    enter open    ctrl+x stop npm run dev    esc back
 
-          big    ?  Ask first on    1 agent, 2 commands           0% context
+          big    ?  Ask first on    1 agent, 2 commands (ctrl+t)

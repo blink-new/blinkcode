@@ -126,7 +126,7 @@ async fn what_the_account_does_not_say_is_left_out() {
     let terminal = open(&stage, ASKS, &[]);
     ask(&stage, &terminal);
     say(&terminal, "/usage");
-    let screen = terminal.wait_for("970 left").unwrap();
+    let screen = terminal.wait_for("970 left").unwrap().replace("of context used", "");
     assert!(!screen.contains("used") && !screen.contains("resets") && !screen.contains("1,000"), "{screen}");
 }
 

@@ -9,6 +9,7 @@ use crate::{
     text::Line,
 };
 
+const SHORT: &str = " context";
 /// With this much room the share of the context has its name.
 const WITH_NAMES: usize = 12;
 
@@ -136,11 +137,12 @@ impl Meter {
         if self.share_of_context() >= NEARLY { WARN.bold() } else { SOFT }
     }
 
-    /// `2% context`: how full the conversation is.
-    fn used(&self, has_name: bool) -> Line {
-        let percent = percent(self.share_of_context());
-        let name = if has_name { " context" } else { "" };
-        Line::new(&format!("{percent}{name}"), self.context_style())
+    /// `2% context`: how full the conversation is. Before the first answer there is nothing to say about it.
+    fn used(&self, name: &str) -> Line {
+        if self.context == 0 {
+            return Line::default();
+        }
+        Line::new(&format!("{}{name}", percent(self.share_of_context())), self.context_style())
     }
 
     /// Money is on the screen where somebody has set a limit, or wants to see it all the time.
@@ -150,22 +152,29 @@ impl Meter {
 
     /// Everything where there is little room: `2% context · $0.006 of $2.00`.
     pub fn tight(&self, has_cost: bool) -> Line {
-        let mut line = self.used(true);
+        let mut line = self.used(SHORT);
         if self.has_money(has_cost) {
-            line.push(" · ", SOFT);
+            line.push(if line.is_empty() { "" } else { " · " }, SOFT);
             line.push_line(&self.money(usize::MAX));
         }
         line
     }
 
-    /// The context, and what was spent of a limit. The context goes first when there is no room.
-    pub fn line(&self, room: usize, has_cost: bool) -> Line {
-        let named = self.used(true);
-        let mut line = if room >= WITH_NAMES || named.width() <= room { named } else { self.used(false) };
+    /// The context, and what was spent of a limit. The context goes first when there is no room. `is_whole` says it in
+    /// words that nobody has to know.
+    pub fn line(&self, room: usize, has_cost: bool, is_whole: bool) -> Line {
+        let whole = self.used(" of context used");
+        let named = self.used(SHORT);
+        let mut line = match room {
+            _ if is_whole && whole.width() <= room => whole,
+            WITH_NAMES.. => named,
+            _ if named.width() <= room => named,
+            _ => self.used(""),
+        };
         if self.has_money(has_cost) {
             // Money stands at the edge, where the eye finds it without looking.
             let money = self.money(room);
-            let has_both = line.width() + 4 + money.width() <= room;
+            let has_both = !line.is_empty() && line.width() + 4 + money.width() <= room;
             line = if has_both { line } else { Line::default() };
             line.push(if has_both { "    " } else { "" }, TEXT);
             line.push_line(&money);
@@ -187,16 +196,21 @@ mod tests {
 
     #[test]
     fn the_meter_says_what_was_used() {
-        assert_eq!(meter().line(80, false).text, "20% context    $0.041 of $2.00");
-        assert_eq!(meter().line(20, false).text, "$0.041 of $2.00");
-        assert_eq!(meter().line(5, false).text, "$0.041");
+        let line = |meter: &Meter, room, has_cost| meter.line(room, has_cost, false).text;
+        assert_eq!(line(&meter(), 80, false), "20% context    $0.041 of $2.00");
+        assert_eq!(line(&meter(), 20, false), "$0.041 of $2.00");
+        assert_eq!(line(&meter(), 5, false), "$0.041");
         // Without a limit only those see money who want to.
         let free = Meter { budget: None, ..meter() };
-        assert_eq!(free.line(80, false).text, "20% context");
-        assert_eq!(free.line(80, true).text, "20% context    $0.041");
-        assert_eq!((free.line(5, false).text, free.tight(false).text), ("20%".into(), "20% context".into()));
-        assert_eq!(Meter { context: 90, ..free }.line(80, false).text, "1% context");
-        assert_eq!(Meter { budget: Some(2.0), ..Meter::default() }.line(80, false).text, "0% context");
+        assert_eq!(line(&free, 80, false), "20% context");
+        assert_eq!(free.line(80, false, true).text, "20% of context used");
+        assert_eq!(line(&free, 80, true), "20% context    $0.041");
+        assert_eq!((line(&free, 5, false), free.tight(false).text), ("20%".into(), "20% context".into()));
+        assert_eq!(line(&Meter { context: 90, ..free }, 80, false), "1% context");
+        // Nothing was sent yet.
+        let new = Meter { budget: Some(2.0), ..Meter::default() };
+        assert_eq!((line(&new, 80, false), line(&new, 80, true)), (String::new(), "$0.00 of $2.00".into()));
+        assert_eq!(new.tight(true).text, "$0.00 of $2.00");
     }
 
     /// Sessions up to 0.1.4 have only the name of the model. Blink's are `blink:` in a session of another provider.

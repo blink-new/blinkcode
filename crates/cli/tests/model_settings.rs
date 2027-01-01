@@ -113,15 +113,15 @@ async fn the_screen_has_the_effort_that_is_really_used() {
     settings(&stage, &json!({"models": {"zai/glm-5.4": {"effort": "max"}}}));
     let terminal = open(&stage, &["--model", "zai/glm-5.4"], &[]);
     // The list has only low and high for it. Before the list is there, max stands there for a moment.
-    terminal.wait_for("glm-5.4  high").unwrap();
+    terminal.wait_for("glm-5.4  thinking high").unwrap();
     say(&terminal, "/effort medium");
-    terminal.wait_for("glm-5.4  low").unwrap();
+    terminal.wait_for("glm-5.4  thinking low").unwrap();
     say(&terminal, "one");
     terminal.wait_for("The first.").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     // Its maker says that medium means high there.
     say(&terminal, "/model deepseek");
-    terminal.wait_for("deepseek-v4.1-flash-1214  high").unwrap();
+    terminal.wait_for("deepseek-v4.1-flash-1214  thinking high").unwrap();
     say(&terminal, "two");
     terminal.wait_for("The second.").unwrap();
     let efforts: Vec<Value> =

@@ -25,4 +25,4 @@ expression: "press(&mut app, Code::Char('t'), true)"
 
           ↑↓ move    enter open    ctrl+x stop orders    type to filter    esc back
 
-          ?  Ask first on    2 agents (ctrl+t)                              0% context
+          ?  Ask first on    2 agents (ctrl+t)

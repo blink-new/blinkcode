@@ -24,6 +24,8 @@ const LEAST_METER: usize = 4;
 const LEAST_MODEL: usize = 8;
 /// Below this width everything stands closer together, so that the model has a place.
 const TIGHT: usize = 60;
+/// From this width on, in a window of 100 columns, nothing has to be short.
+const WIDE: usize = 84;
 
 pub struct Foot<'a> {
     pub mode: Option<PermissionMode>,
@@ -73,7 +75,7 @@ impl Foot<'_> {
         if (ROOM_FOR_ALL..TIGHT).contains(&width) && tight.width() <= room {
             tight
         } else {
-            self.meter.line(room, self.has_cost)
+            self.meter.line(room, self.has_cost, width >= WIDE)
         }
     }
 
@@ -119,7 +121,9 @@ impl Foot<'_> {
             (
                 2,
                 2,
-                self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_beside(effort), SOFT)),
+                self.effort
+                    .filter(|_| self.has_model)
+                    .and_then(|effort| words(&effort_beside(effort, width >= WIDE), SOFT)),
                 list("/effort "),
             ),
             (0, wide, mode, list("/mode ")),
@@ -212,9 +216,10 @@ pub fn mode_name(mode: PermissionMode) -> &'static str {
     }
 }
 
-/// Beside the name of a model, where `off` alone would say something else.
-pub fn effort_beside(effort: Effort) -> &'static str {
-    if effort == Effort::Off { "thinking off" } else { effort_name(effort) }
+/// Beside the name of a model. `low` alone is for who knows it already, and `off` alone would say something else.
+pub fn effort_beside(effort: Effort, has_room: bool) -> String {
+    let name = effort_name(effort);
+    if has_room || effort == Effort::Off { format!("thinking {name}") } else { name.to_owned() }
 }
 
 /// As it is typed after `/effort`.

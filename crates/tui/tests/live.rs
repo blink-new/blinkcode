@@ -348,7 +348,7 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
     let played = play("first-start", &[], light());
     let terminal = &played.terminal;
     // The first frame is there before anything of the session is.
-    terminal.wait_for("DeepSeek V4.1 Flash  high").unwrap();
+    terminal.wait_for("DeepSeek V4.1 Flash  thinking high").unwrap();
     // The models come from a thread of their own. The list opens with them when it was asked for before.
     terminal.type_text("/model").unwrap();
     terminal.wait_for_marked("/model").unwrap();
@@ -579,7 +579,7 @@ fn any_size_ends_in_the_same_screen_as_a_fresh_start() {
     for (rows, cols) in [(1, 1), (5, 20), (100, 300), (1, 200), (200, 1), (24, 80), (60, 130), (30, 100)] {
         played.terminal.resize(rows, cols).unwrap();
     }
-    let fresh = |screen: &str| screen.contains("esc stop") && screen.contains("4% context");
+    let fresh = |screen: &str| screen.contains("esc stop") && screen.contains("4% of context used");
     let rows = played.terminal.wait_until("the last size", fresh).unwrap().lines().count();
     assert!(rows <= 30, "{rows}");
 }
