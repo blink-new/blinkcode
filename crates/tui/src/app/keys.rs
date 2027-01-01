@@ -421,6 +421,9 @@ impl App {
         if self.questions.scroll_whole(by) {
             return;
         }
+        if self.places.has_models && self.is_choosing_model() {
+            return self.models_by(by);
+        }
         match &mut self.panel {
             Some(Panel { what: What::Takeover(_, Some(shown)), .. }) => shown.scroll(by),
             _ => self.transcript.scroll(by),
@@ -1627,14 +1630,15 @@ impl App {
             }
         };
         let is_model = kind == Kind::Argument && is("model", self.command_name());
+        let all = if is_model { self.models_to_show(&query, &all) } else { all };
         let found = match kind {
-            _ if is_model => Some(self.models_that_fit(&query, &all)),
+            _ if is_model => None,
             Kind::Command | Kind::Skill | Kind::Argument => Some(nearest_first(&query, &all)),
             _ => fuzzy::best(&query, all.iter().map(Item::sought), all.len(), || false),
         };
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
-            Some(found) if is_model || !query.is_empty() => found,
+            Some(found) if !query.is_empty() => found,
             _ => (0..all.len()).collect(),
         };
         // Enter right away changes nothing.
@@ -1796,8 +1800,7 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     pub(super) fn menu_key(&mut self, key: Key) -> bool {
-        if key.code == Code::Tab && self.places.has_models && self.is_choosing_model() {
-            self.next_level(!key.shift);
+        if self.is_choosing_model() && self.model_key(key) {
             return true;
         }
         if key.code == Code::Char('a') && key.ctrl && self.is_choosing_session() {

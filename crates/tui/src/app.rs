@@ -428,6 +428,7 @@ pub struct App {
     to_keep: Option<pages::ToKeep>,
     /// The level that is chosen together with a model, in one Enter.
     level_beside: Option<Effort>,
+    model_list: models::ModelList,
     /// When somebody last wrote a letter, or sent words into work that goes on. None for who waits: they have sent
     /// what began the work, or answered a question.
     typed_at: Option<u64>,
@@ -852,6 +853,7 @@ impl App {
             keeps_choice: false,
             to_keep: None,
             level_beside: None,
+            model_list: models::ModelList::default(),
             typed_at: None,
             stopped_at: None,
             answered_at: None,
