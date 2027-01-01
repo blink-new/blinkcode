@@ -88,7 +88,7 @@ impl<'a> Ground<'a> {
         let saved = earlier.map_or_else(open, Ok)?;
         let waits = [config.held_back(), found.held_back(), instructions.held_back()].concat();
         let outputs = saved.writer.output_folder();
-        let roots = roots(&config, &cwd);
+        let roots = roots(&config, &cwd, &notes);
         let found = Arc::new(found);
         // A program gets each note in its own words: `/doctor` is a page of the screen.
         let live = Live::new(config.clone(), has_screen && !is_for_program);
@@ -326,8 +326,19 @@ async fn who_answers(
     Ok(provider)
 }
 
-pub fn roots(config: &Config, cwd: &Path) -> Vec<PathBuf> {
+/// The project, and the folders beside it. One that isn't there now is passed over and said: the same settings are for
+/// other computers, too. One that was named for this run was looked for before.
+pub fn roots(config: &Config, cwd: &Path, notes: &Notes) -> Vec<PathBuf> {
     let added = config.settings().permissions.additional_directories.iter();
-    let added = added.map(|folder| config.paths().resolve(cwd, folder));
+    let added = added.filter_map(|folder| {
+        let place = config.paths().resolve(cwd, folder);
+        if place.is_dir() {
+            return Some(place);
+        }
+        notes.set_up(format!(
+            "The folder {folder} in `permissions.additionalDirectories` isn't there, so it isn't open."
+        ));
+        None
+    });
     [config.project().root.clone(), cwd.to_owned()].into_iter().chain(added).collect()
 }

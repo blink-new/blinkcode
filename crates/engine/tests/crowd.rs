@@ -104,6 +104,13 @@ async fn an_agent_whose_summaries_fail_goes_on_without_paying_for_more() {
 /// Asks the person, as the real tool does.
 struct Ask(ToolSpec);
 
+impl Ask {
+    fn new() -> Self {
+        let input_schema = json!({"type": "object"});
+        Self(ToolSpec { name: "Ask".into(), description: "Asks.".into(), input_schema })
+    }
+}
+
 #[async_trait::async_trait]
 impl Tool for Ask {
     fn spec(&self) -> &ToolSpec {
@@ -130,9 +137,7 @@ impl Tool for Ask {
 #[tokio::test]
 async fn a_question_of_an_agents_agent_reaches_the_person_and_its_answer_comes_back() {
     let mut stage = stage([tasks(&["upper".into()]), say("done")]);
-    let input_schema = json!({"type": "object"});
-    let spec = ToolSpec { name: "Ask".into(), description: "Asks.".into(), input_schema };
-    stage.more_tools.push(Arc::new(Ask(spec)));
+    stage.more_tools.push(Arc::new(Ask::new()));
     when(&stage, "upper", [tasks(&["lower".into()]), say("above")]);
     when(&stage, "lower", [call(&[("q", "Ask", "{}")]), say("below")]);
     let session = stage.start();
@@ -143,6 +148,21 @@ async fn a_question_of_an_agents_agent_reaches_the_person_and_its_answer_comes_b
     session.send(Command::Answer { request_id, answers: vec!["blue".into()] }).await;
     until_turn_ends(&session).await;
     assert_eq!(text_of(&results(requests_with(&stage, "lower").last().unwrap())[0]), "blue");
+}
+
+/// The setting can come while the session runs, and the model still has the tool then.
+#[tokio::test]
+async fn no_question_of_the_agent_waits_where_a_setting_refuses_questions() {
+    let mut stage = stage([call(&[("q", "Ask", "{}")]), say("done")]);
+    stage.more_tools.push(Arc::new(Ask::new()));
+    Arc::get_mut(&mut stage.rules).unwrap().refuses_questions = true;
+    let events = stage.play("go").await;
+    assert_eq!(count(&events, |body| matches!(body, EventBody::QuestionAsked { .. })), 0);
+    let told = text_of(&results(&stage.requests()[1])[0]);
+    assert!(
+        told.starts_with("Nothing can be asked, because a setting refuses it. Decide by yourself"),
+        "{told}"
+    );
 }
 
 /// AGENT-045, AGENT-046, AGENT-049: an agent is done when what it started is done, and hears of

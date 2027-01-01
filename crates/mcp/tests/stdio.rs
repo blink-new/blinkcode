@@ -6,7 +6,7 @@ mod support;
 use std::{sync::atomic::Ordering, time::Duration};
 
 use blinkcode_mcp::{FieldKind, LogLevel, Scope, ServerState, ToolSearch};
-use blinkcode_protocol::{Access, Part, ToolContent};
+use blinkcode_protocol::{Access, McpName, Part, ToolContent};
 use serde_json::{Value, json};
 use support::{Bench, is_running, text, until};
 use tokio::sync::mpsc;
@@ -292,7 +292,7 @@ async fn a_changed_list_arrives_between_turns() {
     let note = bench.tools.update().unwrap();
     assert!(note.contains("ToolSearch gives their arguments") && note.contains(&added), "{note}");
     assert_eq!(bench.names(), before, "the list stands before the conversation, so it never changes");
-    assert!(bench.tools.take(&added).is_some() && bench.tools.find("added")[0].name == added);
+    assert!(bench.tools.take(&added).is_some() && bench.tools.find("added")[0].spec().name == added);
 }
 
 /// SAFE-189, SAFE-203
@@ -573,10 +573,10 @@ async fn too_many_tools_are_given_by_name_and_described_when_needed() {
     assert_eq!(list, ["ListMcpResources", "ReadMcpResource"]);
     let found = bench.tools.find("select:mcp__many__tool_7, mcp__good__echo,nothing");
     assert_eq!(
-        found.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(),
+        found.iter().map(|tool| tool.spec().name.as_str()).collect::<Vec<_>>(),
         ["mcp__many__tool_7", "mcp__good__echo"]
     );
-    assert!(found[0].description.contains("A tool"));
+    assert!(found[0].spec().description.contains("A tool"));
     assert_eq!(bench.tools.update(), None, "nothing new to say");
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
     assert_eq!(bench.names(), list);
@@ -598,7 +598,8 @@ async fn an_agent_hears_only_of_the_servers_it_may_use() {
     bench.connected("many").await;
     bench.connected("good").await;
     let good = |name: &str| name.starts_with("mcp__good__");
-    let tools = bench.mcp.toolset(200_000).of_those(Some(std::sync::Arc::new(good)));
+    let may_use = move |name: &str, _: Option<&McpName>| good(name);
+    let tools = bench.mcp.toolset(200_000).of_those(Some(std::sync::Arc::new(may_use)));
     let note = tools.update().unwrap();
     assert!(note.contains("\"good\" says") && !note.contains("many"), "{note}");
     assert!(!note.contains("ListMcpResources"), "nor of what it can't call: {note}");
@@ -619,7 +620,7 @@ async fn a_server_without_tools_is_for_who_may_read_its_documents() {
     bench.connected("papers").await;
     bench.connected("good").await;
     let told = |documents: bool| {
-        let may_use = move |name: &str| {
+        let may_use = move |name: &str, _: Option<&McpName>| {
             name.starts_with("mcp__good__")
                 || documents && name.ends_with("McpResource")
                 || documents && name == "ListMcpResources"
@@ -745,7 +746,7 @@ async fn a_tool_says_which_server_and_tool_it_needs() {
     // Seen through the same names a rule uses.
     assert!(tool.spec().name == "mcp__good__echo");
     let access = support::access(&tool, &json!({"text": "a"}));
-    assert_eq!(access, Access::Mcp { server: "good".into(), tool: "echo".into() });
+    assert_eq!(access, Access::Mcp(McpName::new("good", "echo")));
 }
 
 /// Nothing starts without the yes of `config`: not a script of the project nobody has seen, and

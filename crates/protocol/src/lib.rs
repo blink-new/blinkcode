@@ -11,12 +11,14 @@ pub mod cut;
 pub mod event;
 pub mod goal;
 pub mod host;
+pub mod mcp;
 pub mod message;
 pub mod model;
 pub mod report;
 pub mod schedule;
 pub mod secret;
 pub mod swarm;
+pub mod tool_names;
 pub mod unseen;
 pub mod usage;
 
@@ -27,11 +29,13 @@ pub use event::{
 };
 pub use goal::{Goal, GoalEnd, GoalMark};
 pub use host::{HOST_VERSION, HostCommand, HostEvent, OpenFrom, OpenSession, Opened};
+pub use mcp::{McpName, names_a_server};
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
 pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
 pub use report::{Receipt, RewindPlan, Takeover, TakeoverText};
 pub use schedule::{Schedule, When};
 pub use secret::{MaskStream, Masker, Secret};
 pub use swarm::{Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};
+pub use tool_names::names_of_tool;
 pub use unseen::hides;
 pub use usage::{Cost, PaidInCredits, Usage};

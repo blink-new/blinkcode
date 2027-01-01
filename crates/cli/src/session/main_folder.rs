@@ -61,6 +61,14 @@ impl Permissions for MainFolder {
         self.rules.lend(agent_id, wish)
     }
 
+    fn begins(&self, request: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        self.rules.begins(request)
+    }
+
+    fn advice(&self, mode: PermissionMode) -> Option<String> {
+        self.rules.advice(mode)
+    }
+
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
         self.rules.remember(rule, scope)
     }
@@ -71,6 +79,10 @@ impl Permissions for MainFolder {
 
     fn has_switched(&self, mode: PermissionMode) {
         self.rules.has_switched(mode);
+    }
+
+    fn refuses_questions(&self) -> Option<String> {
+        self.rules.refuses_questions()
     }
 
     fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
@@ -130,6 +142,14 @@ mod tests {
 
         fn scripts(&self, _: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
             Ok(Vec::new())
+        }
+
+        fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+            None
+        }
+
+        fn advice(&self, _: PermissionMode) -> Option<String> {
+            None
         }
 
         fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {

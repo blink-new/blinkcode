@@ -396,6 +396,28 @@ fn repository(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>, Unclear> {
     Ok(None)
 }
 
+/// Whether there is a branch of this name, here or on a remote, or a tag.
+pub(crate) fn has_branch(cwd: &Path, name: &str) -> bool {
+    let Ok(Some((_, git))) = repository(cwd) else { return false };
+    let Some(common) = paths::common_folder(&git) else { return false };
+    let is_there = |folder: &Path| folder.join(name).is_file();
+    let remotes = common.join("refs/remotes");
+    let of_remotes = fs::read_dir(&remotes).into_iter().flatten().flatten().map(|entry| entry.path());
+    let packed = fs::read_to_string(common.join("packed-refs")).unwrap_or_default();
+    let is_packed = |line: &str| {
+        let Some((_, full)) = line.split_once(" refs/") else { return false };
+        let short = full.strip_prefix("heads/").or_else(|| full.strip_prefix("tags/"));
+        short == Some(name)
+            || full
+                .strip_prefix("remotes/")
+                .and_then(|of| of.split_once('/'))
+                .is_some_and(|(_, of)| of == name)
+    };
+    ["refs/heads", "refs/tags"].iter().any(|folder| is_there(&common.join(folder)))
+        || of_remotes.into_iter().any(|remote| is_there(&remote))
+        || packed.lines().any(is_packed)
+}
+
 /// The addresses that `git push`, `git fetch` and the like talk to, from their arguments and the
 /// settings of the repository. `None` among them: it goes to one that isn't known here.
 pub(crate) fn addresses(arguments: &[String], cwd: Option<&Path>, places: &Places) -> Vec<Option<String>> {

@@ -78,6 +78,7 @@ impl Process {
             .args(&launch.args)
             .env_clear()
             .envs(&launch.env)
+            .envs(blinkcode_api::only_from_path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

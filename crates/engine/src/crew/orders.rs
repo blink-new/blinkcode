@@ -75,8 +75,9 @@ impl AgentHost {
         };
         let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);
         let fields = json!({"tool_name": "Bash", "tool_input": input, "tool_use_id": "", "cwd": cwd});
-        let said =
-            self.hooks(Moment { event: "PreToolUse", subject: "Bash", fields, fits: &fits }, stop).await;
+        let said = self
+            .hooks(Moment { event: "PreToolUse", subjects: vec!["Bash".into()], fields, fits: &fits }, stop)
+            .await;
         match said.block.or(said.stop) {
             Some(reason) => Err(crate::hooks::blocked_call(&reason)),
             None => Ok(()),

@@ -24,7 +24,7 @@ use crate::{
     arguments::parse_arguments,
     checks,
     crew::TASK,
-    hooks::{Moment, Permission, Said},
+    hooks::{Moment, Permission, Said, names_of},
     host::{AgentHost, PermissionQuestion},
     lock,
     loop_guard::LoopGuard,
@@ -246,10 +246,17 @@ impl AgentHost {
         let Ok(watch) = self.watch(&id, &access, &context.confinement, &cancel).await else {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         };
+        let is_held =
+            matches!((&access, &context.confinement), (Access::Execute { .. }, Confinement::Sandbox { .. }));
         let began = self.shared.evidence.now();
         let started = Instant::now();
         let asked = self.waited.so_far();
+        let has_ended =
+            self.shared.parts.permissions.begins(&self.check(&ready.call.name, &ready.input, &access));
         let mut outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
+        if let Some(has_ended) = has_ended {
+            has_ended();
+        }
         let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
@@ -257,6 +264,12 @@ impl AgentHost {
             lock(&self.touched).ended(&self.shared.masker.mask(command), *code);
         }
         self.note_evidence(&access, &outcome, (began, took), watch).await;
+        if let (true, Ok(output)) = (is_held, &mut outcome)
+            && output.is_error
+        {
+            let rule = self.shared.parts.permissions.kept_by_a_rule(&text_in(&output.content));
+            output.told = [output.told.take(), rule].into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
+        }
         let told = outcome.as_mut().ok().and_then(|output| output.told.take());
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         lock(&self.touched).wrote(&written, !result.is_error);
@@ -435,6 +448,7 @@ impl AgentHost {
                 unreadable: Vec::new(),
                 read_only: vec![],
                 readable: vec![],
+                without_variables: Vec::new(),
                 unix_sockets: vec![],
                 network: false,
                 only_hosts: None,
@@ -492,17 +506,17 @@ impl AgentHost {
         more: Value,
         cancel: &CancellationToken,
     ) -> Said {
-        let mut fields = json!({
-            "tool_name": ready.call.name,
-            "tool_input": ready.input,
-            "tool_use_id": ready.call.id,
-        });
+        let mut fields = ready.for_hooks();
         if let (Some(fields), Value::Object(more)) = (fields.as_object_mut(), more) {
             fields.extend(more);
         }
+        // After the call nobody asks any more what it may touch, and a rule still needs the server.
+        let of_server = ready.tool.of_server().cloned().map(Access::Mcp);
+        let access = of_server.as_ref().unwrap_or(access);
         let check = self.check(&ready.call.name, &ready.input, access);
         let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);
-        self.hooks(Moment { event, subject: &ready.call.name, fields, fits: &fits }, cancel).await
+        let subjects = names_of(&*ready.tool);
+        self.hooks(Moment { event, subjects, fields, fits: &fits }, cancel).await
     }
 
     /// Once for all calls of an answer.
@@ -513,11 +527,7 @@ impl AgentHost {
         let calls: Vec<Value> = plans
             .iter()
             .filter_map(|plan| match plan {
-                Plan::Run(ready) => Some(json!({
-                    "tool_name": ready.call.name,
-                    "tool_input": ready.input,
-                    "tool_use_id": ready.call.id,
-                })),
+                Plan::Run(ready) => Some(ready.for_hooks()),
                 Plan::SameAs(_) | Plan::Refused(_) | Plan::NoCall(_) => None,
             })
             .collect();
@@ -590,7 +600,7 @@ impl AgentHost {
                 Verdict::Allow { confinement, .. } if agreed.is_some() || hook != Some(Permission::Ask) => {
                     return Ok(confinement.clone());
                 }
-                // The yes of a hook answers a question. It never beats a rule that says no.
+                // The yes of a hook answers a question. It never beats a rule that says no, or that wants to be asked.
                 Verdict::Ask { confinement, answered_by, .. }
                     if hook == Some(Permission::Allow) && *answered_by <= AnsweredBy::Hook =>
                 {
@@ -627,14 +637,16 @@ impl AgentHost {
             if let Some(reason) = said.block {
                 return Err(self.deny(ready, access, crate::hooks::blocked_call(&reason)));
             }
-            if said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::Hook {
+            if said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::RequestHook {
                 return Ok(());
             }
         }
-        if !self.shared.is_attended() {
+        let unasked = self.shared.parts.permissions.refuses_questions();
+        let unasked =
+            unasked.or_else(|| (!self.shared.is_attended()).then(|| "this run can't ask for it".into()));
+        if let Some(why) = unasked {
             let end = if reason.ends_with(['.', '?', '!']) { "" } else { "." };
-            let reason = format!("This needs approval, and this run can't ask for it. {reason}{end}");
-            return Err(self.deny(ready, access, reason));
+            return Err(self.deny(ready, access, format!("This needs approval, and {why}. {reason}{end}")));
         }
         if self.id.is_some() && was_refused {
             let reason = "This call was already declined in this session".into();
@@ -642,9 +654,9 @@ impl AgentHost {
         }
         let others = self.others_here().filter(|_| destructive);
         let reason = others.map_or(reason.clone(), |others| format!("{reason} {others}"));
-        let title = format!("{} needs approval", ready.call.name);
+        let title = format!("{} needs approval", names_of(&*ready.tool)[0]);
         let fields = json!({"notification_type": "permission_prompt", "message": reason, "title": title});
-        self.hooks_aside("Notification", "permission_prompt".into(), fields);
+        self.hooks_aside("Notification", vec!["permission_prompt".into()], fields);
         let question = PermissionQuestion {
             call: &ready.call,
             input: &ready.input,
@@ -668,13 +680,9 @@ impl AgentHost {
 
     fn deny(self: &Arc<Self>, ready: &Ready, access: &Access, reason: String) -> ToolResult {
         if self.mode() == PermissionMode::Auto {
-            let fields = json!({
-                "tool_name": ready.call.name,
-                "tool_input": ready.input,
-                "tool_use_id": ready.call.id,
-                "reason": reason,
-            });
-            self.hooks_aside("PermissionDenied", ready.call.name.clone(), fields);
+            let mut fields = ready.for_hooks();
+            fields["reason"] = reason.clone().into();
+            self.hooks_aside("PermissionDenied", names_of(&*ready.tool), fields);
         }
         self.emit(EventBody::PermissionDenied {
             call: ready.call.clone(),
@@ -721,6 +729,15 @@ impl AgentHost {
 }
 
 impl Ready {
+    /// What a hook is told of the call, with the name that Claude Code has for the tool.
+    fn for_hooks(&self) -> Value {
+        json!({
+            "tool_name": names_of(&*self.tool)[0],
+            "tool_input": self.input,
+            "tool_use_id": self.call.id,
+        })
+    }
+
     /// The same call with other arguments, checked like the model's own.
     fn with_input(&self, input: Value) -> Result<Self, String> {
         let input = self.tool.prepare(input).map_err(|error| error.to_string())?;

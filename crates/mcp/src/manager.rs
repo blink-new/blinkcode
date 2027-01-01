@@ -6,7 +6,7 @@ use std::{
 };
 
 use blinkcode_net::Net;
-use blinkcode_protocol::{Message, Part, Role, ToolContent};
+use blinkcode_protocol::{McpName, Message, Part, Role, ToolContent};
 use serde_json::{Map, Value};
 use tokio::{
     sync::{Semaphore, watch},
@@ -18,8 +18,8 @@ use crate::{
     Error, Host, SecretPlace, ServerStatus, Settings, SignIn, ToolSearch, Toolset,
     connection::{CallError, Context, Limits},
     content::Shelf,
-    names::{full_name, server_parts},
-    offer::{PromptDef, ToolDef},
+    names::{Written, full_name, server_parts},
+    offer::{Offer, PromptDef, ToolDef},
     server::{Server, Shared},
     tokens::TokenPlace,
     variables::Variables,
@@ -200,7 +200,9 @@ impl Mcp {
     /// Every configured server, sorted by name.
     pub fn servers(&self) -> Vec<ServerStatus> {
         let choices = self.inner.shared.settings.choices();
-        let mut servers: Vec<_> = self.inner.all().iter().map(|server| server.status(&choices)).collect();
+        let written = self.inner.written();
+        let servers = self.inner.all();
+        let mut servers: Vec<_> = servers.iter().map(|server| server.status(&choices, &written)).collect();
         servers.sort_by(|a, b| a.name.cmp(&b.name));
         servers
     }
@@ -243,11 +245,16 @@ impl Mcp {
         Ok(())
     }
 
-    /// Switch one tool on or off, now and for later sessions. `tool` is either of its names.
+    /// Switch one tool on or off, now and for later sessions. `tool` is any of its names.
     pub async fn set_tool_enabled(&self, server: &str, tool: &str, enabled: bool) -> Result<(), Error> {
         let server = self.inner.known(server)?;
         let offer = server.offer();
-        let found = offer.tools.iter().find(|def| def.original == tool || def.full_name() == tool);
+        let written = self.inner.written();
+        let found = offer.tools.iter().find(|def| {
+            def.original == tool
+                || def.full_name() == tool
+                || written.tool(&def.server, &def.original).all().iter().any(|whole| whole == tool)
+        });
         // A tool that is gone can still be switched on again, by the server's name for it.
         let original = found.map_or(tool, |def| def.original.as_str()).to_owned();
         if found.is_none() && !enabled {
@@ -327,11 +334,14 @@ impl Mcp {
 
     /// The prompts of all servers, as commands.
     pub fn prompts(&self) -> Vec<Prompt> {
+        let written = self.inner.written();
         let mut prompts = Vec::new();
         for server in self.inner.allowed() {
-            prompts.extend(server.offer().prompts.iter().map(|prompt| {
+            let offer = server.offer();
+            let commands = commands(&server, &offer, &written);
+            prompts.extend(offer.prompts.iter().zip(commands).map(|(prompt, command)| {
                 Prompt {
-                    command: full_name(&server.part, &prompt.part),
+                    command,
                     server: server.entry.name.clone(),
                     title: prompt.title.clone(),
                     description: prompt.description.clone(),
@@ -354,11 +364,11 @@ impl Mcp {
     /// to send. Words fill the arguments in order, and the last one takes the rest.
     pub async fn run_prompt(&self, command: &str, arguments: &str) -> Result<Vec<Message>, Error> {
         let command = command.trim_start_matches('/');
+        let written = self.inner.written();
         let mut found = self.inner.allowed().into_iter().filter_map(|server| {
             let offer = server.offer();
-            let prompt =
-                offer.prompts.iter().find(|prompt| full_name(&server.part, &prompt.part) == command)?;
-            Some((prompt.clone(), server))
+            let at = commands(&server, &offer, &written).iter().position(|known| known == command)?;
+            Some((offer.prompts[at].clone(), server))
         });
         let (prompt, server) =
             found.next().ok_or_else(|| Error::Invalid(format!("there is no prompt named {command:?}")))?;
@@ -417,6 +427,12 @@ impl Inner {
     pub(crate) fn allowed(&self) -> Vec<Arc<Server>> {
         let choices = self.shared.settings.choices();
         self.all().into_iter().filter(|server| server.gate_with(&choices).is_ok()).collect()
+    }
+
+    /// How people write the tools of the servers that may run.
+    pub(crate) fn written(&self) -> Written {
+        let servers = self.allowed();
+        Written::new(servers.iter().map(|server| (&*server.part, &server.entry, server.offer())))
     }
 
     pub(crate) fn by_part(&self, part: &str) -> Option<Arc<Server>> {
@@ -494,7 +510,7 @@ impl Inner {
                 _ => drop(entries.insert(entry.name.clone(), entry)),
             }
         }
-        let parts = server_parts(entries.keys().map(String::as_str));
+        let parts = server_parts(entries.values().map(|entry| (&*entry.name, entry.scope)));
         let mut ended = Vec::new();
         {
             let mut servers = self.servers.write().unwrap_or_else(PoisonError::into_inner);
@@ -532,6 +548,20 @@ impl Inner {
         }
         self.shared.changed();
     }
+}
+
+/// The command for each prompt of a server. No provider sees it, so it is the whole name, unless that could be another
+/// one, too.
+fn commands(server: &Server, offer: &Offer, written: &Written) -> Vec<String> {
+    let names: Vec<_> =
+        offer.prompts.iter().map(|prompt| written.tool(&server.part, &prompt.original)).collect();
+    let whole: Vec<String> = names.iter().map(McpName::whole).collect();
+    let is_alone =
+        |at: usize| !names[at].is_shared && whole.iter().filter(|other| **other == whole[at]).count() == 1;
+    let command = |(at, prompt): (usize, &PromptDef)| {
+        if is_alone(at) { whole[at].clone() } else { full_name(&server.part, &prompt.part) }
+    };
+    offer.prompts.iter().enumerate().map(command).collect()
 }
 
 fn unavailable(server: &Server, error: CallError) -> Error {

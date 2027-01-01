@@ -10,7 +10,7 @@ use std::sync::{
 use blinkcode_api::{ModelError, Tool, ToolOutput};
 use blinkcode_engine::{Limits, MayUse, ModelInfo, Servers, ToolSource};
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, Schedule, ToolSpec,
+    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, Schedule,
     TurnOutcome, Usage, When,
 };
 use support::*;
@@ -726,7 +726,7 @@ impl ToolSource for JustNow {
         None
     }
 
-    fn find(&self, _: &str) -> Vec<ToolSpec> {
+    fn find(&self, _: &str) -> Vec<Arc<dyn Tool>> {
         Vec::new()
     }
 }

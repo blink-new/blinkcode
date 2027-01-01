@@ -2,6 +2,7 @@
 //! project or a changed setting gives a new one.
 
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     io,
     path::{Path, PathBuf},
@@ -25,7 +26,7 @@ use crate::{
     pull_request::View,
     secrets::has_secret,
     shape::{Field, SCHEMA_ADDRESS, Shape, Shaped, Who},
-    start::{Checker, Item, Met, approve_files, keep_contents},
+    start::{Checker, Item, Met, approve_files, is_guard, keep_contents},
     trust::{self, Folder, Trust},
 };
 
@@ -326,9 +327,15 @@ impl Config {
     pub fn may_use_mode(&self, mode: PermissionMode) -> Result<(), Refused> {
         self.policies.mode(mode)?;
         let refuse = |what: &str, source: String| Err(Refused { what: what.into(), source_name: source });
-        if mode == PermissionMode::Bypass && self.settings.permissions.disable_bypass {
-            let file = self.origin("permissions.disableBypass").map(|origin| origin.to_string());
-            return refuse("this permission mode", file.unwrap_or_default());
+        let permissions = &self.settings.permissions;
+        for (off, is_off, key) in [
+            (PermissionMode::Bypass, permissions.disable_bypass, "permissions.disableBypass"),
+            (PermissionMode::Auto, permissions.disable_auto, "permissions.disableAuto"),
+        ] {
+            if mode == off && is_off {
+                let file = self.origin(key).map(|origin| origin.to_string());
+                return refuse("this permission mode", file.unwrap_or_default());
+            }
         }
         Ok(())
     }
@@ -972,13 +979,24 @@ impl<'a> Loader<'a> {
                 return;
             }
         };
-        self.document(
-            level,
-            file,
-            text,
-            |root| if foreign { from_claude(root, fields_of(&Settings::SHAPE)) } else { root },
-            foreign,
-        );
+        // Beside the settings of the person, and for a project at its top.
+        let folder = file.parent().unwrap_or(file);
+        let base = if level.is_project() { folder.parent().unwrap_or(folder) } else { folder };
+        let told = RefCell::default();
+        let read = |root| {
+            if !foreign {
+                return root;
+            }
+            let (node, news) = from_claude(root, fields_of(&Settings::SHAPE), base);
+            told.replace(news);
+            node
+        };
+        self.document(level, file, text, read, foreign);
+        // Of a file that is left out only what protects counts.
+        let counts = self.options.levels.has(level);
+        for one in told.into_inner().into_iter().filter(|one| counts || one.severity > Severity::Hint) {
+            self.report(level, file, one.line, one.message, one.severity);
+        }
     }
 
     fn text(&self, level: Level, file: &Path) -> Result<String, Unread> {
@@ -1197,10 +1215,12 @@ impl<'a> Loader<'a> {
                 self.stamps.push((file.clone(), Stamp::of(&file)));
             }
             if let Err(held) = checker.check(&item, &folders) {
+                // See `Config::is_closed_guard`.
+                let stays = held.by_name && path[0] == "hooks" && is_guard(&path[1], item.origin.level);
                 self.held.push(*held);
                 // Without its command a provider would be asked without a key, or another sign-in would pay at Blink,
                 // and nobody would hear why. Each start of the command looks for the yes itself.
-                if !["providers", "apiKeyHelper"].contains(&path[0].as_str()) {
+                if !stays && !["providers", "apiKeyHelper"].contains(&path[0].as_str()) {
                     gone.push(path);
                 }
             }
@@ -1215,12 +1235,24 @@ impl<'a> Loader<'a> {
     fn finish(mut self) -> Config {
         let fields = fields_of(&Settings::SHAPE);
         let mut merged = Node::new(Kind::Object(Vec::new()));
+        let origins: Vec<Origin> = self
+            .sources
+            .iter()
+            .map(|source| Origin { level: source.level, file: source.file.clone(), line: 0 })
+            .collect();
+        let of_project = |node: &Node| origins.get(node.source).is_some_and(Origin::is_of_project);
+        let (paths, top) = (&self.options.paths, &self.project.root);
         for (index, source) in self.sources.iter_mut().enumerate() {
+            let is_there = |place: &str| paths.resolve(top, place).symlink_metadata().is_ok();
+            let origin = |line| Origin { level: source.level, file: source.file.clone(), line };
+            self.problems.extend(crate::patterns::settle(&mut source.node, is_there).into_iter().map(
+                |told| Problem { severity: told.severity, origin: origin(told.line), message: told.message },
+            ));
             source.node.set_source(index);
             if source.level.is_project() {
                 refuse_open_modes(source, &mut self.problems);
             }
-            merge(&mut merged, &source.node, fields);
+            merge(&mut merged, &source.node, fields, &of_project);
         }
         for source in &self.sources {
             for member in source.node.get("hooks").map(Node::members).unwrap_or_default() {

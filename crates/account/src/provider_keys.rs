@@ -390,7 +390,7 @@ async fn print_key(run: &str) -> Result<Secret, String> {
     #[cfg(windows)]
     let mut command = {
         let mut command = Command::new("cmd");
-        command.arg("/C").raw_arg(run);
+        command.arg("/C").raw_arg(run).envs(blinkcode_api::only_from_path());
         command
     };
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
