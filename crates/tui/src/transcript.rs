@@ -1977,10 +1977,12 @@ fn without_marks(text: &str) -> String {
 }
 
 const REPORT: (&str, &str) = ("<agent-report", "</agent-report>");
+/// Tells the model whose words a note is. A person sees that from where it stands.
+const WHOSE: &str = "(This is from the program, not from the person.)";
 
-/// A line of ours around what an agent reported.
+/// A line of ours around what somebody else wrote.
 fn is_mark(line: &str) -> bool {
-    line == REPORT.1 || line.starts_with(REPORT.0) && line.ends_with('>')
+    line == WHOSE || line == REPORT.1 || line.starts_with(REPORT.0) && line.ends_with('>')
 }
 
 /// What an agent reported. The facts, the marks and the advice around it are for the model.

@@ -230,7 +230,8 @@ fn the_lists_of_a_page_stand_in_line() {
     let mut app = App::new(Options::default());
     let told = ["From a hook of the person: Branch: main.", "Follow these instructions: tabs only."];
     let told = told.map(|text| {
-        serde_json::json!({"type": "text", "text": format!("<program-note>\n{text}\n</program-note>")})
+        let whose = "(This is from the program, not from the person.)";
+        serde_json::json!({"type": "text", "text": format!("<program-note>\n{text}\n{whose}\n</program-note>")})
     });
     let parts = [&told[..], &[serde_json::json!({"type": "text", "text": "go on"})]].concat();
     let body = serde_json::json!({"seq": 1, "at": 1, "type": "message_added", "message": {"role": "user", "parts": parts}});
@@ -261,6 +262,8 @@ fn the_lists_of_a_page_stand_in_line() {
     assert_eq!(place(&text, "tidy"), place(&text, "format.sh"), "{text}");
     assert_eq!(place(&text, "not there"), place(&text, "off until trusted"), "{text}");
     assert!(text.contains("Branch: main.") && !text.contains("tabs only"), "{text}");
+    // 4P39: what we write for the model beside it is nothing for a person.
+    assert!(!text.contains("from the program"), "{text}");
     let pieces = (0..screen.rows()).flat_map(|row| screen.pieces(row));
     let warnings: Vec<_> = pieces.filter(|(.., style)| format!("{style:?}").contains("Warn")).collect();
     let warnings: Vec<_> = warnings.iter().map(|(_, _, words, _)| words.trim()).collect();
