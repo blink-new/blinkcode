@@ -273,7 +273,7 @@ impl Running {
             running: Arc::clone(&running),
             command: Some(command),
             cleaner: Cleaner::default(),
-            hidden: start.hidden.iter().map(Masker::stream).collect(),
+            hidden: start.hidden.iter().map(Hider::new).collect(),
             way_out: start.way_out,
             live: start.live,
             live_text: String::new(),
@@ -465,13 +465,79 @@ fn hide_line(hidden: &mut MaskStream, line: &str) -> String {
     start + &std::mem::replace(hidden, fresh).finish()
 }
 
+/// Takes what a command was given out of its lines. A value can have several of them, so they aren't looked at
+/// one by one: a line of it waits for the next.
+struct Hider {
+    stream: MaskStream,
+    /// The beginning of a line whose end isn't there yet.
+    line: String,
+}
+
+impl Hider {
+    fn new(masker: &Masker) -> Self {
+        Self { stream: masker.stream(), line: String::new() }
+    }
+
+    /// Until there is something to hide, nothing has to be searched.
+    fn is_needed(&self) -> bool {
+        self.stream.masker().knows_of_commands()
+    }
+
+    fn pass(&mut self, found: Vec<Found>) -> Vec<Found> {
+        let mut out = Vec::with_capacity(found.len());
+        for item in found {
+            match item {
+                Found::Line(line) => {
+                    let text = self.stream.push(&(line + "\n"));
+                    self.lines(&text, &mut out);
+                }
+                Found::Piece(piece) => {
+                    let text = self.stream.push(&piece);
+                    self.lines(&text, &mut out);
+                    let begun = std::mem::take(&mut self.line);
+                    out.extend((!begun.is_empty()).then_some(Found::Piece(begun)));
+                }
+                // Of these only the folder it ended in is read, see `hear`.
+                Found::Command(body) => out.push(Found::Command(body)),
+            }
+        }
+        out
+    }
+
+    fn lines(&mut self, text: &str, out: &mut Vec<Found>) {
+        for line in text.split_inclusive('\n') {
+            self.line.push_str(line);
+            if self.line.ends_with('\n') {
+                self.line.pop();
+                out.push(Found::Line(std::mem::take(&mut self.line)));
+            }
+        }
+    }
+
+    /// What it has held back. Nothing comes after it.
+    fn finish(&mut self, out: &mut Vec<Found>) {
+        let fresh = self.stream.masker().stream();
+        let text = std::mem::replace(&mut self.stream, fresh).finish();
+        self.lines(&text, out);
+        let last = std::mem::take(&mut self.line);
+        out.extend((!last.is_empty()).then_some(Found::Line(last)));
+    }
+
+    /// The open line as it can be shown now. What may be the beginning of a secret is left out until more of it is
+    /// there.
+    fn open_line(&self, line: &str) -> String {
+        let text = self.line.clone() + &self.stream.clone().push(line);
+        text.rsplit('\n').next().unwrap_or_default().to_owned()
+    }
+}
+
 struct Driver {
     running: Arc<Running>,
     /// Gone when it has ended.
     command: Option<Box<dyn RunningCommand>>,
     cleaner: Cleaner,
-    /// Goes over each line before anybody has it. Lines are apart from each other.
-    hidden: Vec<MaskStream>,
+    /// Go over everything before anybody has it.
+    hidden: Vec<Hider>,
     way_out: WayOut,
     live: Option<mpsc::UnboundedSender<String>>,
     live_text: String,
@@ -567,7 +633,7 @@ impl Driver {
 
     fn note_missed(&self) {
         let Some(command) = &self.command else { return };
-        let hidden = self.hidden.iter().chain([&self.way_out.hidden]);
+        let hidden = self.hidden.iter().map(|hider| &hider.stream).chain([&self.way_out.hidden]);
         let hidden: Vec<Masker> = hidden.map(|hidden| hidden.masker().clone()).collect();
         lock(&self.running.facts).missed = Missed::new(&**command, &hidden);
     }
@@ -690,8 +756,8 @@ impl Driver {
         let mut found = Vec::new();
         self.cleaner.push(bytes, &mut found);
         found.iter_mut().for_each(|item| self.way_out.hide(item));
-        for hidden in self.hidden.iter_mut().filter(|hidden| hidden.masker().knows_of_commands()) {
-            found.iter_mut().for_each(|item| hide(hidden, item));
+        for hider in self.hidden.iter_mut().filter(|hider| hider.is_needed()) {
+            found = hider.pass(found);
         }
         let mut output = lock(&self.running.output);
         let mut facts = lock(&self.running.facts);
@@ -715,7 +781,7 @@ impl Driver {
                     if let Some(said) = body.strip_prefix(&*self.folder_mark) {
                         let said = String::from_utf8_lossy(said);
                         // A folder can have a secret for its name, and then nobody follows there.
-                        let is_plain = |hidden: &MaskStream| hidden.masker().mask(&said) == said;
+                        let is_plain = |hider: &Hider| hider.stream.masker().mask(&said) == said;
                         if let Some(codes) = said.strip_prefix(STEP) {
                             let codes = codes.split(' ').filter_map(|code| code.parse().ok());
                             facts.steps.push(codes.collect());
@@ -730,9 +796,8 @@ impl Driver {
         if !self.way_out.forms.is_empty() {
             facts.open_line = self.way_out.hidden.clone().push(&facts.open_line);
         }
-        for hidden in self.hidden.iter().filter(|hidden| hidden.masker().knows_of_commands()) {
-            // What may be the beginning of a secret is left out until more of it is there.
-            facts.open_line = hidden.clone().push(&facts.open_line);
+        for hider in self.hidden.iter().filter(|hider| hider.is_needed()) {
+            facts.open_line = hider.open_line(&facts.open_line);
         }
         facts.last_output = Some(Instant::now());
         drop((output, facts));
@@ -745,18 +810,24 @@ impl Driver {
 
     fn settle(&mut self) {
         self.follow_file();
-        if let Some(line) = self.cleaner.finish() {
-            let mut last = Found::Line(line);
-            self.way_out.hide(&mut last);
-            let Found::Line(mut line) = last else { return };
-            for hidden in self.hidden.iter_mut().filter(|hidden| hidden.masker().knows_of_commands()) {
-                line = hide_line(hidden, &line);
-            }
+        let mut found: Vec<Found> = self.cleaner.finish().map(Found::Line).into_iter().collect();
+        let is_open = !found.is_empty();
+        found.iter_mut().for_each(|item| self.way_out.hide(item));
+        for hider in self.hidden.iter_mut().filter(|hider| hider.is_needed()) {
+            found = hider.pass(found);
+            hider.finish(&mut found);
+        }
+        let last = found.len();
+        for (at, item) in found.into_iter().enumerate() {
+            let Found::Line(line) = item else { continue };
             let mut facts = lock(&self.running.facts);
             facts.open_line.clear();
             lock(&self.running.output).line(&line);
             fresh(&mut facts, &line, "\n");
             self.live_text.push_str(&line);
+            if at + 1 < last || !is_open {
+                self.live_text.push('\n');
+            }
         }
         self.tick();
         lock(&self.running.output).flush();

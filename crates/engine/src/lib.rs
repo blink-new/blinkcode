@@ -73,7 +73,7 @@ pub use ports::{
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use review::{ReviewOptions, ReviewWhen};
-pub use secrets::{Allowed, GivenSecret, KeptSecret, Safe, SecretInfo, SecretOptions};
+pub use secrets::{Allowed, GivenSecret, KeptSecret, Safe, SecretInfo, SecretOptions, StartAgain};
 pub use session::{Agents, EarlierAgent, EarlierCommand, Resume, Session, SessionOptions};
 pub use swarm::SwarmSetup;
 

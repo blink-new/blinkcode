@@ -7,6 +7,7 @@ mod command;
 mod files;
 mod homes;
 mod model;
+mod network;
 mod session;
 mod shell;
 mod tool;
@@ -18,6 +19,7 @@ pub use command::{
 pub use files::{FileChange, FileJournal};
 pub use homes::holds_a_home;
 pub use model::{ModelClient, ModelError, ModelStream};
+pub use network::{NetworkPolicy, OnlyHosts};
 pub use session::{AgentRequest, Isolation, SecretWish, SessionHost};
 pub use shell::shell_line;
 pub use tool::{CallSecrets, GoesOn, SecretWant, Tool, ToolContext, ToolError, ToolOutput};

@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
 
 mod support;
@@ -15,6 +15,7 @@ use support::calls::GO;
 use support::{
     Ended, Stage,
     calls::{plan, results},
+    person::{leave, open, say},
 };
 
 const VALUE: &str = "sk_live_51HxQw7zPq9RtYvB";
@@ -415,6 +416,84 @@ async fn an_agent_that_asks_for_it_is_told_that_it_is_there() {
         got[0].contains("It is there already") && got[0].contains("secrets: [\"STRIPE_KEY\"]"),
         "{got:?}"
     );
+}
+
+/// F-0690. A value of several lines, printed whole, in two pieces, with other ends of lines, in code and line by
+/// line. Its last line is short enough to be a word.
+#[tokio::test]
+async fn a_secret_of_several_lines_is_hidden_to_its_last_letter() {
+    const LINES: &str = "-- first line --\nsecond one\nthird";
+    let stage = stage().await;
+    let commands = [
+        r#"printf '%s\n' "$STRIPE_KEY""#,
+        r#"printf '%s' "$STRIPE_KEY" | head -c 29; sleep 0.5; printf '%s' "$STRIPE_KEY" | tail -c +30"#,
+        r#"printf '%s' "$STRIPE_KEY" | awk '{printf "%s\r\n", $0}'"#,
+        r#"printf '%s' "$STRIPE_KEY" | tail -n 1"#,
+        r#"printf '%s' "$STRIPE_KEY" | base64"#,
+        r#"printf 'user:%s' "$STRIPE_KEY" | base64 | fold -w 20"#,
+        r#"printf '%s' "$STRIPE_KEY" | od -An -v -tx1 | tr -d ' \n'"#,
+    ];
+    plan(&stage, &[&commands.map(with_secret)[..], &[run("echo third")]].concat());
+    let mut command = stage.command(WITH_IT);
+    command.env("STRIPE_KEY", LINES);
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let results = results(&stage);
+    let (last, got) = results.split_last().unwrap();
+    for (command, text) in commands.iter().zip(got) {
+        let rest = text.replace("[hidden]", "").replace("user", "");
+        assert!(rest.chars().all(|letter| !letter.is_alphanumeric()), "{command}: {text:?}");
+        assert!(text.contains("[hidden]"), "{command}: {text:?}");
+    }
+    assert_eq!(last, "third\n", "an ordinary word elsewhere");
+}
+
+/// Full access opens every host. Nobody may read there that a secret goes to "* only".
+#[tokio::test(flavor = "multi_thread")]
+async fn with_full_access_a_question_says_that_a_secret_can_go_anywhere() {
+    let stage = stage().await;
+    plan(&stage, &[with_secret("echo started > ran")]);
+    let terminal = open(
+        &stage,
+        &["--permission-mode", "bypass", "--secret-env", "STRIPE_KEY"],
+        &[("STRIPE_KEY", VALUE)],
+    );
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "list the plans");
+    let screen = terminal.wait_for("STRIPE_KEY").unwrap();
+    let screen = if screen.contains("anywhere") { screen } else { terminal.wait_for("anywhere").unwrap() };
+    assert!(!screen.contains('*'), "{screen}");
+    leave(terminal);
+    assert!(!stage.project.path().join("ran").exists());
+}
+
+/// In plain lines and in a script nobody can type a secret. The person reads the whole way out, and the model hears
+/// the same line, in which the value doesn't stand.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_can_not_give_a_secret_reads_how_to_come_back_with_it() {
+    let wish = json!({"name": "OTHER_KEY", "label": "Other key", "why": "to list the plans"});
+    let call = ("Bash", json!({"command": "echo started > ran", "secrets": ["OTHER_KEY"]}));
+    let stage = stage().await;
+    plan(&stage, &[("RequestSecret", wish), call.clone()]);
+    let args = ["--plain", "--permission-mode", "bypass", "--secret-env", "STRIPE_KEY"];
+    let terminal = open(&stage, &args, &[("STRIPE_KEY", VALUE)]);
+    terminal.wait_for("press enter").unwrap();
+    terminal.type_text("go\r").unwrap();
+    let screen = terminal.wait_for("Done.").unwrap();
+    let line = "read -rs OTHER_KEY; echo; export STRIPE_KEY OTHER_KEY; blinkcode --plain --continue --secret-env \
+                STRIPE_KEY --secret-env OTHER_KEY";
+    assert!(results(&stage).iter().all(|told| told.contains(line)), "{:?}", results(&stage));
+    let shown: String = screen.split_whitespace().collect();
+    let wanted: String = line.split_whitespace().collect();
+    assert_eq!(shown.matches(&wanted).count(), 1, "once, with the reason: {screen}");
+    assert!(screen.contains("The agent needs the secret OTHER_KEY"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+
+    let stage = self::stage().await;
+    plan(&stage, &[call]);
+    let ended = stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+    let line = "read -rs OTHER_KEY; export OTHER_KEY; blinkcode -p 'go on' --continue --secret-env OTHER_KEY";
+    assert!(ended.stderr.contains(line), "{}", ended.stderr);
 }
 
 /// A short one is hidden as well where its own command prints it, and garbles nothing elsewhere.

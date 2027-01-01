@@ -7,7 +7,6 @@
 mod doors;
 mod environment;
 mod grant;
-mod network;
 mod runner;
 #[cfg(windows)]
 mod windows;
@@ -58,10 +57,10 @@ pub fn is_placeholder(path: &std::path::Path) -> bool {
     false
 }
 
+pub use blinkcode_api::NetworkPolicy;
 #[cfg(unix)]
 pub use folders::{cache as cache_folder, shared as temporary_folder};
 pub use grant::Grant;
-pub use network::NetworkPolicy;
 #[cfg(unix)]
 pub use private::private_places;
 #[cfg(unix)]

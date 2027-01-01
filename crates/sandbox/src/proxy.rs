@@ -18,7 +18,7 @@ use tokio::{
 };
 
 use base64::Engine;
-use blinkcode_api::Unreached;
+use blinkcode_api::{OnlyHosts, Unreached};
 use blinkcode_net::{Settings, is_public};
 use blinkcode_protocol::Secret;
 
@@ -26,7 +26,6 @@ use crate::{
     NetworkPolicy,
     hello::{self, Hello},
     neighbours,
-    network::OnlyHosts,
     upstream::Upstream,
 };
 

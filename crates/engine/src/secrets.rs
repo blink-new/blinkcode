@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use blinkcode_api::{CallSecrets, Confinement, SecretWant, SecretWish, ToolError, ToolOutput};
+use blinkcode_api::{CallSecrets, Confinement, OnlyHosts, SecretWant, SecretWish, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, EventBody, Keep, Masker, Message, Part, PermissionMode, Reach, RuleScope, ScriptSum, Secret,
     SecretUse, ToolContent,
@@ -71,7 +71,12 @@ pub struct SecretOptions {
     /// A folder of this session alone. That a command may write there says nothing to a person, and
     /// the next session has another one.
     pub own_folder: Option<PathBuf>,
+    /// What a person types to come back with the secret of this name, for a session that can't ask for one.
+    /// `None` where nobody could type it.
+    pub start_again: Option<StartAgain>,
 }
+
+pub type StartAgain = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// Keeps secrets of one project from one session to the next.
 #[async_trait::async_trait]
@@ -170,6 +175,8 @@ pub(crate) struct Secrets {
     held: Mutex<BTreeMap<String, Held>>,
     /// The person said no to these, and has said nothing since.
     declined: Mutex<BTreeSet<String>>,
+    /// The person read how to give these, and has said nothing since.
+    explained: Mutex<BTreeSet<String>>,
     /// Without it the run can't go on, and nobody is there to give it.
     missing: Mutex<Option<String>>,
 }
@@ -182,20 +189,48 @@ impl Secrets {
             (name.clone(), held)
         });
         let held = Mutex::new(held.collect());
-        Self { masker, held, options, declined: Mutex::default(), missing: Mutex::default() }
+        Self {
+            masker,
+            held,
+            options,
+            declined: Mutex::default(),
+            explained: Mutex::default(),
+            missing: Mutex::default(),
+        }
     }
 
     /// The person said something, so what they declined may be asked again.
     pub fn person_spoke(&self) {
         lock(&self.declined).clear();
+        lock(&self.explained).clear();
+    }
+
+    /// For the agent of a session that can't ask, and for the person, who reads it once.
+    fn way_out(&self, host: &AgentHost, name: &str) -> String {
+        let Some(line) = self.options.start_again.as_ref().map(|start_again| start_again(name)) else {
+            return "This session can't take a secret. Go on without it, and say what is left to do.".into();
+        };
+        if host.shared.attended && lock(&self.explained).insert(name.to_owned()) {
+            let text = format!(
+                "The agent needs the secret {name}. Everybody could read what you type here, so leave and start \
+                 again with it:\n{line}"
+            );
+            host.emit(EventBody::Notice { text });
+        }
+        format!(
+            "This session can't take a secret. The person can leave it and come back with one. What they type is \
+             not shown. Give them exactly this line, and never one with the value in it:\n{line}"
+        )
     }
 
     /// Why the run has to end, for the person.
     pub fn why_it_ends(&self) -> Option<String> {
         lock(&self.missing).as_ref().map(|name| {
+            let line = self.options.start_again.as_ref().map(|start_again| start_again(name));
+            let in_a_terminal = line.map(|line| format!(" In a terminal:\n{line}")).unwrap_or_default();
             format!(
                 "This run needs the secret {name}, and nobody is here to give it. Put it into a variable of \
-                 that name and start again with --secret-env {name}."
+                 that name and start again with --secret-env {name}.{in_a_terminal}"
             )
         })
     }
@@ -252,11 +287,12 @@ impl Secrets {
     /// What stands between a command and the secrets it wants.
     pub async fn question(
         &self,
+        host: &AgentHost,
         want: &SecretWant,
         access: &Access,
         (confinement, scripts): (&Confinement, Option<&[ScriptSum]>),
-        attended: bool,
     ) -> Result<Question, String> {
+        let attended = host.shared.attended;
         let mut absent = Vec::new();
         for name in want.names.iter().filter(|_| !want.has_them) {
             if !self.has(name).await.map_err(|why| format!("The secret {name} can't be read: {why}"))? {
@@ -267,10 +303,14 @@ impl Secrets {
             if !attended {
                 *lock(&self.missing) = Some(name.clone());
             }
-            return Err(format!(
-                "There is no secret {}. Ask the person for it with RequestSecret. Nothing was run.",
-                absent.join(", ")
-            ));
+            let all = absent.join(", ");
+            return Err(if attended && !self.options.can_ask {
+                format!("There is no secret {all}, so nothing was run. {}", self.way_out(host, name))
+            } else {
+                format!(
+                    "There is no secret {all}. Ask the person for it with RequestSecret. Nothing was run."
+                )
+            });
         }
         if !attended {
             return Ok(Question::Named);
@@ -390,10 +430,7 @@ impl Secrets {
             if !host.shared.attended {
                 *lock(&self.missing) = Some(name.clone());
             }
-            return failed(format!(
-                "This session can't take a secret. The person can put it into a variable {name} and start with \
-                 --secret-env {name}."
-            ));
+            return failed(self.way_out(host, name));
         }
         if !host.shared.is_attended() || host.mode() == PermissionMode::DontAsk {
             return failed(
@@ -568,6 +605,11 @@ fn reach_of(confinement: &Confinement) -> Reach {
     match confinement {
         Confinement::Sandbox { network: false, .. } => Reach::Nowhere,
         Confinement::Sandbox { only_hosts: Some(list), .. } if list.is_empty() => Reach::Nowhere,
+        Confinement::Sandbox { only_hosts: Some(list), .. }
+            if OnlyHosts::new(list).lets_everything_through() =>
+        {
+            Reach::Anywhere
+        }
         Confinement::Sandbox { only_hosts: Some(list), .. } => Reach::Hosts { list: list.clone() },
         Confinement::Sandbox { only_hosts: None, .. } | Confinement::None => Reach::Anywhere,
     }
@@ -578,7 +620,9 @@ pub(crate) fn in_words(secret: &SecretUse) -> String {
     let names = secret.names.join(", ");
     match &secret.reach {
         Reach::Anywhere => format!("The command gets {names} and can send it anywhere."),
-        Reach::Nowhere => format!("The command gets {names}. It has no network."),
+        Reach::Nowhere => {
+            format!("The command gets {names}. It has no network, so it may fail if it needs one.")
+        }
         Reach::Hosts { list } => {
             format!("The command gets {names} and can send it only to {}.", list.join(", "))
         }

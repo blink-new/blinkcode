@@ -8,8 +8,21 @@ use crate::Secret;
 pub(crate) struct Forms {
     /// In an address and in JSON, where most letters stay what they are.
     pub like_text: Vec<Secret>,
-    /// Base64, as a part of something longer too, and hexadecimal.
-    pub in_code: Vec<Secret>,
+    /// As a part of something longer too. Without the last letter where that says something about what follows.
+    pub in_base64: Vec<Secret>,
+    pub in_hex: Vec<Secret>,
+}
+
+/// The value as it is, and with the other ends of lines: programs print `\n` where a file has `\r\n`, and the
+/// other way round.
+pub(crate) fn with_other_line_ends(value: &str) -> Vec<Secret> {
+    let mut all = vec![value.to_owned()];
+    if value.contains(['\r', '\n']) {
+        let plain = value.replace("\r\n", "\n").replace('\r', "\n");
+        all.extend([plain.replace('\n', "\r\n"), plain]);
+        all.dedup();
+    }
+    all.into_iter().map(Secret::new).collect()
 }
 
 impl Forms {
@@ -18,9 +31,9 @@ impl Forms {
         let in_address = in_address(value);
         let like_text =
             [lower_escapes(&in_address), in_address.replace("%20", "+"), in_address, in_json(value)];
-        let mut in_code = Vec::new();
+        let (mut in_base64, mut in_hex) = (Vec::new(), Vec::new());
         for alphabet in [STANDARD, FOR_ADDRESSES] {
-            in_code.extend((0..3).map(|before| base64(bytes, before, alphabet)));
+            in_base64.extend((0..3).map(|before| base64(bytes, before, alphabet)));
         }
         // `xxd -p`, `od -tx1` and `xxd`, which starts a pair at any byte.
         let hex = |between: fn(usize) -> bool| {
@@ -31,11 +44,11 @@ impl Forms {
             })
         };
         for hex in [hex(|_| false), hex(|_| true), hex(|at| at % 2 == 0), hex(|at| at % 2 == 1)] {
-            in_code.push(hex.to_uppercase());
-            in_code.push(hex);
+            in_hex.push(hex.to_uppercase());
+            in_hex.push(hex);
         }
         let secrets = |texts: Vec<String>| texts.into_iter().map(Secret::new).collect();
-        Self { like_text: secrets(like_text.into()), in_code: secrets(in_code) }
+        Self { like_text: secrets(like_text.into()), in_base64: secrets(in_base64), in_hex: secrets(in_hex) }
     }
 }
 
@@ -92,8 +105,8 @@ mod tests {
     #[test]
     fn the_forms_are_those_of_the_usual_tools() {
         let all = |value: &str| {
-            let Forms { like_text, in_code } = Forms::of(value);
-            [like_text, in_code].concat()
+            let Forms { like_text, in_base64, in_hex } = Forms::of(value);
+            [like_text, in_base64, in_hex].concat()
         };
         let has =
             |value: &str, form: &str| assert!(all(value).iter().any(|one| one.expose() == form), "{form}");

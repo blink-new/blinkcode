@@ -1,6 +1,8 @@
 //! Where the secrets of the person come from that single commands get.
 
-use blinkcode_engine::{GivenSecret, SecretOptions};
+use std::sync::Arc;
+
+use blinkcode_engine::{GivenSecret, SecretOptions, StartAgain};
 use blinkcode_protocol::{Keep, Secret};
 use blinkcode_tools::secret_name_problem;
 #[cfg(unix)]
@@ -96,6 +98,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         given: ground.cli.secrets.clone(),
         safe: None,
         own_folder: Some(ground.outputs.clone()),
+        start_again: start_again(ground.cli),
     };
     crate::debug_log::hide_too(&draft.options.masker);
 }
@@ -123,9 +126,69 @@ pub fn may_ask(cli: &RunArgs, attended: bool) -> bool {
     !attended || is_our_terminal && SCREEN_ASKS || !cli.secrets.is_empty()
 }
 
+/// What the person types to come back into this session with one more secret, without the value on the line: a shell
+/// keeps its lines. `None` when they aren't at a terminal, and for a script that leaves no session.
+fn start_again(cli: &RunArgs) -> Option<StartAgain> {
+    let is_saved = !cli.no_session_persistence;
+    let how = match cli.secret_field {
+        SecretField::None if cli.print && is_saved => "-p 'go on'",
+        SecretField::None => return None,
+        SecretField::Shown => "--plain",
+        SecretField::Hidden => "",
+    };
+    let how = [how, if is_saved { "--continue" } else { "" }].join(" ");
+    let given: Vec<String> = cli.secrets.iter().map(|(name, _)| name.clone()).collect();
+    Some(Arc::new(move |name| {
+        let mut names: Vec<&str> = given.iter().map(String::as_str).filter(|given| *given != name).collect();
+        names.push(name);
+        line(&names, how.trim(), cfg!(windows))
+    }))
+}
+
+fn line(names: &[&str], how: &str, in_powershell: bool) -> String {
+    let asked: Vec<String> = names
+        .iter()
+        .map(|name| match (in_powershell, names.len()) {
+            (true, _) => format!(
+                "$env:{name} = [Net.NetworkCredential]::new('', (Read-Host {name} -AsSecureString)).Password; "
+            ),
+            (false, 1) => format!("read -rs {name}; "),
+            // Who types two has to know which one is wanted.
+            (false, _) => format!("printf '{name}: '; read -rs {name}; echo; "),
+        })
+        .collect();
+    let exported = if in_powershell { String::new() } else { format!("export {}; ", names.join(" ")) };
+    let options: Vec<String> = names.iter().map(|name| format!("--secret-env {name}")).collect();
+    let call: Vec<&str> = ["blinkcode", how].into_iter().filter(|part| !part.is_empty()).collect();
+    format!("{}{exported}{} {}", asked.concat(), call.join(" "), options.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_has_no_value_and_leads_back_into_the_session() {
+        assert_eq!(
+            line(&["KEY"], "--plain --continue", false),
+            "read -rs KEY; export KEY; blinkcode --plain --continue --secret-env KEY"
+        );
+        assert_eq!(
+            line(&["ONE", "TWO"], "-p 'go on' --continue", false),
+            "printf 'ONE: '; read -rs ONE; echo; printf 'TWO: '; read -rs TWO; echo; export ONE TWO; \
+             blinkcode -p 'go on' --continue --secret-env ONE --secret-env TWO"
+        );
+        assert_eq!(
+            line(&["KEY"], "--plain", true),
+            "$env:KEY = [Net.NetworkCredential]::new('', (Read-Host KEY -AsSecureString)).Password; \
+             blinkcode --plain --secret-env KEY"
+        );
+        let with = |more: RunArgs| start_again(&more).map(|start_again| start_again("KEY"));
+        assert_eq!(with(RunArgs::default()), None, "an editor");
+        let script = RunArgs { print: true, ..RunArgs::default() };
+        assert!(with(script.clone()).unwrap().contains("blinkcode -p 'go on' --continue --secret-env KEY"));
+        assert_eq!(with(RunArgs { no_session_persistence: true, ..script }), None);
+    }
 
     /// An editor's agent gets the tool only with a secret from the start. Only the full screen has a card.
     #[test]

@@ -720,7 +720,7 @@ impl AgentHost {
             if let Some(want) = secrets {
                 let store = &self.shared.secrets;
                 let held = (&confinement, scripts.as_deref());
-                match store.question(want, access, held, self.shared.attended).await {
+                match store.question(self, want, access, held).await {
                     Ok(Question::Named) => {}
                     Ok(Question::Settled(verdict)) => card = verdict.map(|verdict| *verdict),
                     Ok(Question::Ask(wanted)) => {
