@@ -297,6 +297,8 @@ pub struct Tool {
     pub is_long: bool,
     /// Of a call that started an agent: who works there.
     pub worker: Option<Worker>,
+    /// All of a command that has more than one line.
+    pub script: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -838,6 +840,7 @@ impl Transcript {
         let mut tool = self.new_tool(call, title);
         if let Access::Execute { command, .. } = access {
             tool.object = one_line(without_cd(command, &self.folder));
+            tool.script = script_of(without_cd(command, &self.folder));
         }
         tool.state = State::Running { since: now };
         let body = Body::Tool(Box::new(tool));
@@ -890,6 +893,7 @@ impl Transcript {
             is_own: true,
             is_long: true,
             worker: None,
+            script: script_of(command),
         })));
     }
 
@@ -2101,6 +2105,7 @@ impl Tool {
             is_own: false,
             is_long: false,
             worker: None,
+            script: None,
         }
     }
 
@@ -2245,6 +2250,15 @@ pub fn end_of(text: &str, most: usize) -> &str {
     &text[from.unwrap_or(0)..]
 }
 
+/// A command longer than this is in the session's file.
+const LONGEST_SCRIPT: usize = 64 * 1024;
+
+/// The command, when its first line isn't all of it.
+fn script_of(command: &str) -> Option<String> {
+    let command = command.trim();
+    (command.contains('\n') && command.len() <= LONGEST_SCRIPT).then(|| command.to_owned())
+}
+
 pub fn one_line(text: &str) -> String {
     let text = text::exact(text.trim());
     match text.split_once('\n') {
@@ -2280,6 +2294,7 @@ pub fn changes(files: Vec<Changed>) -> (String, Vec<Tool>) {
         is_own: false,
         is_long: false,
         worker: None,
+        script: None,
     };
     (format!("{count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }

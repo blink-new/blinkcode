@@ -566,3 +566,43 @@ fn an_earlier_paste_comes_back_folded() {
     assert!(sent.contains("look at this") && sent.contains("line 100"), "all of it is sent again: {sent}");
     assert!(!person.ctrl('r').contains("/quit"), "{}", person.screen());
 }
+
+/// 4P27: the page of a command has all of it, also a script that came behind its first line.
+#[test]
+fn the_page_of_a_command_has_its_script() {
+    let mut person = Person::with_agents(0);
+    person.size = (80, 30);
+    let command = "python - <<'PY'\nimport sys\nprint(\"two\", sys.argv)\nPY";
+    let call = json!({"id": "c", "name": "Bash", "arguments": "{}"});
+    let access = json!({"kind": "execute", "command": command, "cwd": "/work/shop"});
+    person.sees(None, json!({"type": "tool_started", "call": call, "access": access, "title": ""}));
+    let result = json!({"call_id": "c", "content": [{"type": "text", "text": "two ['-']"}]});
+    person.sees(None, json!({"type": "tool_finished", "call_id": "c", "result": result, "duration_ms": 9}));
+    person.turn_ends();
+    let screen = person.screen();
+    assert!(screen.contains("python - <<'PY' …") && !screen.contains("import sys"), "{screen}");
+    let screen = person.ctrl('o');
+    for words in ["python - <<'PY'", "import sys", "print(\"two\", sys.argv)", "two ['-']"] {
+        assert!(screen.contains(words), "{words} is missing: {screen}");
+    }
+    assert!(screen.find("import sys") < screen.find("two ['-']"), "{screen}");
+}
+
+/// A long line of what the person ran goes on in the next rows. One without an end doesn't fill the window.
+#[test]
+fn long_lines_of_an_own_command_are_not_cut() {
+    let mut person = Person::with_agents(0);
+    person.size = (60, 30);
+    person.turn_ends();
+    person.sees(None, json!({"type": "own_started", "id": "own1", "command": "git show"}));
+    let words: Vec<String> = (0..20).map(|n| format!("word{n:02}")).collect();
+    let output = format!("{}\n{}\nend", words.join(" "), "x".repeat(5_000));
+    person.sees(
+        None,
+        json!({"type": "own_finished", "id": "own1", "how": "ended", "exit_code": 0, "output": output,
+        "duration_ms": 9}),
+    );
+    let screen = person.screen();
+    assert!(words.iter().all(|word| screen.contains(word.as_str())) && screen.contains("end"), "{screen}");
+    assert_eq!(screen.lines().filter(|row| row.contains("xxxx")).count(), 4, "{screen}");
+}
