@@ -32,7 +32,7 @@ impl InUse {
         &self.denied
     }
 
-    /// Each new prompt says anew whether its answer needs none.
+    /// For the answer that comes now, and no longer.
     pub fn go_without_tools(&mut self, is_without: bool) {
         self.without_tools = is_without;
     }

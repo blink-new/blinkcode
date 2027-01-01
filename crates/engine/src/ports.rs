@@ -410,8 +410,8 @@ pub struct SkillText {
     /// Rules until the turn is over: what needs no question, and what is refused.
     pub allow: Vec<String>,
     pub deny: Vec<String>,
-    /// What it asks for is answered from the conversation. In a turn that begins with it no call runs until the next
-    /// prompt. In the middle of work it takes nothing away.
+    /// What it asks for is answered from the conversation. When a turn begins with it alone, no call runs until the
+    /// answer is there or something else comes in. In the middle of work it takes nothing away.
     pub without_tools: bool,
     /// Who wrote it, and the rights a yes of the person named: see [`Lending`].
     pub from: Author,

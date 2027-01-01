@@ -3,9 +3,12 @@
 
 mod support;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
-use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{SessionHost, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_engine::{AgentDefinition, Author, Session, SkillText, Surroundings};
 use blinkcode_protocol::{Access, Command, EventBody, ToolSpec, TurnOutcome};
 use serde_json::{Value, json};
@@ -270,4 +273,71 @@ async fn a_recap_runs_nothing_and_ends_no_work() {
     );
     let ran = results(&requests[4]).pop().unwrap();
     assert!(!ran.is_error, "{ran:?}");
+}
+
+/// A recap, and a command in the background that ends just when somebody asks for it.
+struct EndsMeanwhile(Arc<Mutex<Option<Arc<dyn SessionHost>>>>);
+
+impl EndsMeanwhile {
+    fn end(&self) {
+        if let Some(session) = self.0.lock().unwrap().take() {
+            session.background_event("b1", "it failed with exit code 1".into(), true);
+        }
+    }
+}
+
+impl Surroundings for EndsMeanwhile {
+    fn skill(&self, name: &str, _: &str, _: bool) -> Option<Result<SkillText, String>> {
+        if name == "recap" {
+            self.end();
+        }
+        Some(Ok(SkillText { without_tools: true, ..skill(&[], &[]) }))
+    }
+    fn touched(&self, _: Option<&str>, _: &[PathBuf]) -> Option<String> {
+        None
+    }
+    fn changed(&self, _: Option<&str>) -> Option<String> {
+        None
+    }
+    fn forgotten(&self, _: Option<&str>) {}
+}
+
+/// The ban ends with the answer it is for. What comes next may be no prompt at all: the tests in the background fail,
+/// during the recap, in the middle of a call it tried, or after it, and the agent has to look.
+#[tokio::test]
+async fn whatever_comes_after_a_recap_has_its_tools() {
+    for (asked, answers) in [
+        // While it is answered. The turn goes on with the news.
+        ("/recap", vec![say("They run.")]),
+        // It tries a call first, and hears the news with the refusal.
+        ("/recap", vec![call(&[("x", "Look", "{}")])]),
+        // When all is said, so the news begin a turn.
+        ("/later", vec![say("They run.")]),
+    ] {
+        let running = Arc::new(Mutex::new(None));
+        let started = Arc::clone(&running);
+        let start = FakeTool::new("Bash", move |_, context| {
+            context.session.background_started("b1", "make test");
+            *started.lock().unwrap() = Some(Arc::clone(&context.session));
+            Ok(ToolOutput::text("started as b1"))
+        });
+        let first = [call(&[("a", "Bash", "{}")]), say("Started.")];
+        let last = [call(&[("b", "Look", "{}")]), say("Seen.")];
+        let scripts = first.into_iter().chain(answers).chain(last);
+        let mut stage = stage(scripts, Vec::new()).with(start);
+        let ends = Arc::new(EndsMeanwhile(running));
+        stage.surroundings = Arc::clone(&ends) as Arc<dyn Surroundings>;
+        let session = stage.start();
+        go(&session, "test it").await;
+        go(&session, asked).await;
+        if asked == "/later" {
+            ends.end();
+            until_turn_ends(&session).await;
+        }
+        let requests = stage.requests();
+        let heard = format!("{:?}", requests[3].messages);
+        assert!(heard.contains("it failed with exit code 1"), "{asked}: {heard}");
+        let looked = results(requests.last().unwrap()).pop().unwrap();
+        assert!(!looked.is_error && looked.call_id == "b", "{asked}: {looked:?}");
+    }
 }
