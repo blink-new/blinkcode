@@ -554,6 +554,7 @@ async fn a_huge_session_opens_scrolls_and_searches_in_the_program() {
 #[ignore = "a limit: run with --release"]
 async fn a_session_of_long_texts_opens_at_once_and_stays_small() {
     use blinkcode_protocol::{EventBody, Message, Part, Role};
+    use blinkcode_testkit::Key;
     let stage = Stage::new([]).await;
     let store = blinkcode_store::Store::open(stage.home.path().join("blinkcode/data")).unwrap();
     let cwd = stage.project.path().to_owned();
@@ -620,6 +621,27 @@ async fn a_session_of_long_texts_opens_at_once_and_stays_small() {
         terminal.wait_for("the last answer").unwrap();
         opening.push(start.elapsed());
         memory.push(memory_of(stage.home.path()));
+        if memory.len() < 5 {
+            continue;
+        }
+        // All thoughts are searched, and the first letter stands in every one of them.
+        terminal.type_text("/view verbose\r").unwrap();
+        terminal.press(Key::Ctrl('o')).unwrap();
+        terminal.wait_for("/ search").unwrap();
+        terminal.type_text("/").unwrap();
+        terminal.wait_for("close search").unwrap();
+        let mut letters = Vec::new();
+        for letter in "line 99: the value".chars() {
+            let is_done = |screen: &str| screen.contains(" of ") && !screen.contains("so far");
+            let start = Instant::now();
+            terminal.type_text(&letter.to_string()).unwrap();
+            // The old number stands there until the next frame.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            terminal.wait_until("all to be searched", is_done).unwrap();
+            letters.push(start.elapsed());
+        }
+        println!("one letter of a search in 96 MB of thoughts: {letters:?}");
+        println!("memory after it: {} MB", memory_of(stage.home.path()));
     }
     println!("long texts: {opening:?}, memory: {memory:?} MB");
     assert!(middle(opening) < Duration::from_millis(1000));

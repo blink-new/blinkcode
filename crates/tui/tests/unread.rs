@@ -132,3 +132,35 @@ fn a_text_that_cannot_be_read_says_so() {
     let screen = person.screen();
     assert!(screen.contains("Here it begins") && screen.contains("[… 9 KB are missing]"), "{screen}");
 }
+
+/// Each further letter looks only where the ones before it were found, so the file is read once for a whole word. Another
+/// word, or more of the conversation in the view, is looked for everywhere again.
+#[test]
+fn a_longer_word_is_looked_for_where_the_shorter_one_was() {
+    let mut person = Person::with_agents(1);
+    let asked = earlier(&mut person, Some("a1"), 20);
+    let first = person.last_event() - 19;
+    // While something works, what was searched already can change.
+    person.turn_ends();
+    person.ctrl('t');
+    person.press(Code::Enter);
+    person.ctrl('o');
+    person.press(Code::Char('/'));
+    let searches = |person: &mut Person, words: &str| {
+        let before = asked.lock().unwrap().len();
+        person.types(words);
+        (0..100).for_each(|_| drop(person.screen()));
+        asked.lock().unwrap().len() - before
+    };
+    let everywhere = searches(&mut person, "a");
+    assert!(everywhere >= 15, "{everywhere}");
+    searches(&mut person, &format!("nswer {first} end"));
+    assert!(searches(&mut person, "s") <= 1, "only where it was found");
+    assert!(person.screen().contains("1 of 1"), "{}", person.screen());
+    person.press(Code::Backspace);
+    let screen = person.types("x");
+    (0..100).for_each(|_| drop(person.screen()));
+    assert!(screen.contains("searching") || person.screen().contains("not found"), "{screen}");
+    person.ctrl('u');
+    assert!(searches(&mut person, "o") >= 15, "another word is looked for everywhere again");
+}

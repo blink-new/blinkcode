@@ -462,3 +462,78 @@ async fn what_few_people_read_is_whole_when_they_do() {
     terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
 }
+
+/// The file with the long words is cut while the session is open. What was left of them says so, and the session goes
+/// on: a text in the middle of it can't be read any more, and nothing else is different.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_words_that_are_gone_say_so() {
+    use blinkcode_protocol::{EventBody, Message, Part, Role};
+    let thought: String = (0..1_000).map(|n| format!("- thought row {n:03}\n")).collect();
+    let stage = stage(&["Still here."]).await;
+    let data = stage.home.path().join("blinkcode/data");
+    let store = blinkcode_store::Store::open(&data).unwrap();
+    let cwd = stage.project.path().to_owned();
+    let session = store.create(blinkcode_store::NewSession { cwd, id: None, title: None }).unwrap();
+    let _ = session.append(None, EventBody::MessageAdded { message: Message::user("Think.") }).unwrap();
+    let parts =
+        vec![Part::Reasoning { text: thought, opaque: None }, Part::Text { text: "I have thought.".into() }];
+    let message = Message { role: Role::Assistant, parts };
+    let _ = session.append(None, EventBody::MessageAdded { message }).unwrap();
+    let id = session.id().to_string();
+    drop(session);
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("I have thought.").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let mut folders = vec![data];
+    let mut cut = 0;
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder).unwrap().flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.to_string_lossy().contains(&id) && path.extension().is_some_and(|end| end == "big")
+            {
+                std::fs::File::options().write(true).open(path).unwrap().set_len(10).unwrap();
+                cut += 1;
+            }
+        }
+    }
+    assert_eq!(cut, 1, "the file with the long words");
+    terminal.type_text("/view verbose").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("left out here. The session's file has it.").unwrap();
+    assert!(screen.contains("I have thought."), "{screen}");
+    say(&terminal, "And now?");
+    terminal.wait_for("Still here.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// Saved as a file, a session has all its words, also those that the screen hasn't read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exported_session_has_its_long_words() {
+    use blinkcode_protocol::{EventBody, Message, Part, Role};
+    let long = |what: &str| -> String { (0..1_000).map(|n| format!("- {what} row {n:03}\n")).collect() };
+    let stage = stage(&[]).await;
+    let store = blinkcode_store::Store::open(stage.home.path().join("blinkcode/data")).unwrap();
+    let cwd = stage.project.path().to_owned();
+    let session = store.create(blinkcode_store::NewSession { cwd, id: None, title: None }).unwrap();
+    let _ = session.append(None, EventBody::MessageAdded { message: Message::user(long("pasted")) }).unwrap();
+    let parts = vec![
+        Part::Reasoning { text: long("thought"), opaque: None },
+        Part::Text { text: format!("{}\nThat is all.", long("answered")) },
+    ];
+    let message = Message { role: Role::Assistant, parts };
+    let _ = session.append(None, EventBody::MessageAdded { message }).unwrap();
+    drop(session);
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("That is all.").unwrap();
+    for file in ["all.md", "all.json"] {
+        say(&terminal, &format!("/export {file}"));
+        terminal.wait_for(&format!("Saved to {file}")).unwrap();
+        let saved = stage.read(file);
+        for words in ["pasted row 000", "pasted row 999", "answered row 999", "That is all."] {
+            assert!(saved.contains(words), "{words} is missing in {file}");
+        }
+    }
+    assert!(stage.read("all.json").contains("thought row 999"), "the JSON has the thoughts as well");
+    assert_eq!(leave(terminal), 0);
+}
