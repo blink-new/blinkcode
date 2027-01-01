@@ -721,7 +721,6 @@ async fn one_try(
         temperature: None,
         max_output_tokens: Some(TRY_OUTPUT),
         output_schema: None,
-        needs_price: false,
     };
     let mut stream = client.stream(request).await.map_err(|error| of_a_try(error, tool))?;
     let mut events = Vec::new();

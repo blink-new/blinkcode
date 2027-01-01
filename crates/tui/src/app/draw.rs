@@ -17,7 +17,7 @@ use crate::{
     },
     menu::{LEAST_ROWS, MOST_ROWS},
     quiet::QUIET_MS,
-    receipt,
+    receipt, servers,
     style::{Ink, Style},
     transcript::one_line,
 };
@@ -27,9 +27,8 @@ const LOW: usize = 20;
 /// From this height on there is a header, and air inside the field. In the 24 rows that most windows begin with they
 /// would take half of the window.
 pub const HIGH: usize = 30;
-/// Shows what the numbers at the top of the window count: what isn't committed, or without Git the last turn.
+/// Shows what the numbers at the top of the window count.
 const DIFF: &str = "/diff";
-const DIFF_TURN: &str = "/diff turn";
 /// The first screen needs this many rows.
 const START: usize = 14;
 /// More that the program has to say about the start goes before it.
@@ -37,6 +36,8 @@ const MOST_NOTES: usize = 6;
 
 /// What the two keys do with a prompt while the model works.
 const NOW_OR_LATER: &str = "enter send now    tab after this";
+/// Behind the words that a step back brought.
+const MARKED: &str = "type to replace    → edit";
 /// Cells for what the model thinks right now.
 const LEAST_THOUGHT: usize = 16;
 
@@ -154,8 +155,8 @@ impl App {
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => return self.draw_asked(screen, place, bottom),
             None if self.is_between() => return self.draw_between(screen, place, bottom),
-            Some(Panel { what: What::Undo(plan), selected, .. }) => {
-                let rows = undo::rows(plan, *selected, (armed, keyboard), place.width, height);
+            Some(Panel { what: What::Undo(plan, chosen), selected, .. }) => {
+                let rows = undo::rows((plan, *chosen), *selected, (armed, keyboard), place.width, height);
                 asks(screen, rows, *selected)
             }
             Some(Panel { what: What::Trust(question), selected, .. }) => {
@@ -195,7 +196,7 @@ impl App {
         self.draw_transcript(screen, place, first, bottom);
         self.draw_request(screen, place, first);
         self.draw_way_down(screen, place, bottom);
-        if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_), .. })) {
+        if matches!(&self.panel, Some(Panel { what: What::Undo(..) | What::Trust(_) | What::Payer(_), .. })) {
             screen.fade(bottom);
         }
         self.draw_menu(screen, place, above, above..above);
@@ -272,6 +273,7 @@ impl App {
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
             set_up: self.set_up,
+            servers: servers::waiting_for_somebody(&self.servers),
             others_have: self.others_have.as_ref().map(|(what, place)| (&**what, *place)),
             is_before: false,
             has_alt: self.has_alt,
@@ -283,14 +285,15 @@ impl App {
     /// `room` cells, or not at all. Then whether that is all that the last turn changed.
     fn changed(&self, room: usize) -> Option<(Line, bool)> {
         let works = self.turn.is_some();
-        let of_turn = self.transcript.changed(works);
-        let diff = if self.in_folder.is_some() { DIFF } else { DIFF_TURN };
-        let files = self.in_folder.filter(|_| works || !self.is_counting).or(of_turn)?;
+        let (files, more) = &self.work;
+        let mut files = changes::count(files);
+        files.changed += more;
         if files == FileCount::default() {
             return None;
         }
-        let is_all = Some(files) == of_turn;
-        let can_undo = !works && self.transcript.offers_undo();
+        let is_all = Some(files) == self.transcript.changed(works);
+        // Otherwise the receipt of the turn offers to take back what it changed.
+        let can_undo = is_all && self.transcript.offers_undo();
         let line = |commands: &[&str], is_short: bool| {
             let mut line = receipt::total(&files, is_short);
             for (at, command) in commands.iter().enumerate() {
@@ -299,11 +302,10 @@ impl App {
             }
             line
         };
-        let all = match can_undo {
-            true if is_all => &[diff, receipt::UNDO][..],
-            // The receipt of the turn offers to take back what it changed.
-            true => &[diff],
-            false => &[],
+        let all = match (works, can_undo) {
+            (true, _) => &[][..],
+            (_, true) => &[DIFF, receipt::UNDO],
+            _ => &[DIFF],
         };
         let last = &all[all.len().saturating_sub(1)..];
         let sizes = [line(all, false), line(last, false), line(last, true)];
@@ -327,20 +329,36 @@ impl App {
         let (folder, branch) = (&self.options.folder, self.options.branch.as_deref());
         let mut line = Line::new("Blink Code", TEXT);
         line.push(GAP, TEXT);
+        let before = line.width();
         line.push_line(&start::folder(folder, branch, usize::MAX, TEXT));
+        let last = folder.rsplit(['/', '\\']).next().unwrap_or(folder);
+        let name = text::width(&self.name);
+        let is_named = name > 0 && self.shown_agent.is_none();
+        let for_name = if is_named { GAP.len() + name.min(32) } else { 0 };
+        if line.width() + for_name > room {
+            // Somebody chose that name. Of a long path the end is enough, as long as the folder itself stands there whole.
+            let branch_width = branch.map_or(0, |branch| text::width(branch) + 6);
+            let least = text::width(last) * 3 / 2 + 2 + branch_width;
+            let left = room.saturating_sub(before + for_name).max(least);
+            line = line.slice(0, before);
+            line.push_line(&start::folder(folder, branch, left, TEXT));
+        }
         if line.width() > room {
             // Which program this is, one knows sooner than where it works.
-            line =
-                start::folder(folder.rsplit(['/', '\\']).next().unwrap_or(folder), branch, room, TEXT.bold());
+            line = start::folder(last, branch, room, TEXT.bold());
+        }
+        // The name of the session, where there is room for enough of it to know it by.
+        let left = room.saturating_sub(line.width() + GAP.len());
+        if is_named && left >= name.min(16) {
+            line.push(GAP, TEXT);
+            line.push(&text::shorten(&self.name, left), SOFT);
         }
         put_row(screen, place, 1, &line.with_sign(signs::OURS));
         let from = place.right.saturating_sub(changed.width());
         screen.put_line(from, 1, place.right, &changed);
         let mut end = place.right;
         let mut left = &*changed.text;
-        for (command, hit) in
-            [(receipt::UNDO, Hit::Undo), (DIFF_TURN, Hit::Run(DIFF_TURN)), (DIFF, Hit::Run(DIFF))]
-        {
+        for (command, hit) in [(receipt::UNDO, Hit::Undo), (DIFF, Hit::Run(DIFF))] {
             if let Some(before) = left.strip_suffix(command) {
                 screen.areas.push(Area::new(1, end - command.len()..end, hit));
                 (left, end) =
@@ -521,6 +539,7 @@ impl App {
         }
         let rows = self.draft.rows(place.width);
         let (col, row) = self.draft.place(&rows);
+        let is_marked = self.has_marked_words();
         // Long prompts scroll inside their part of the screen, with the cursor in view.
         let limit = (screen.rows() / 3).max(1);
         let count = rows.len().min(limit);
@@ -539,6 +558,10 @@ impl App {
         screen.put(place.left, bottom.saturating_sub(1), place.right, &facts, WARN.on(Paper::Field));
         for (at, row) in rows.iter().skip(skipped).take(count).enumerate() {
             frame::put_in_field(screen, place, top + at, &row.line);
+            if is_marked {
+                let end = place.left + row.line.width();
+                screen.highlight(place.left, top + at, end, Paper::Selected);
+            }
         }
         if self.draft.is_empty() {
             self.draw_hint(screen, place, top, is_start);
@@ -567,11 +590,13 @@ impl App {
                 is_taken = at == top;
             }
         }
-        let has_room = place.left + col + text::width(NOW_OR_LATER) + 5 < place.right;
-        if self.has_two_ways() && has_room && !is_taken {
-            let mut from = place.right - text::width(NOW_OR_LATER) - 2;
-            for part in NOW_OR_LATER.split_inclusive(' ') {
-                let is_key = matches!(part.trim(), "enter" | "tab");
+        let ways = if is_marked { MARKED } else { NOW_OR_LATER };
+        let wide = if is_marked { rows.first().map_or(0, |row| row.line.width()) } else { col };
+        let has_room = place.left + wide + text::width(ways) + 5 < place.right;
+        if (is_marked || self.has_two_ways()) && has_room && !is_taken {
+            let mut from = place.right - text::width(ways) - 2;
+            for part in ways.split_inclusive(' ') {
+                let is_key = matches!(part.trim(), "enter" | "tab" | "→");
                 let style = if is_key { ACCENT.bold() } else { SOFT };
                 from = screen.put(from, top, place.right, part, style.on(Paper::Field));
             }
@@ -770,7 +795,11 @@ impl App {
         // The folder is said when nobody can see it, or when it is another one.
         self.questions.set_folder((first > 0).then(|| self.folder.clone()));
         self.questions.root.clone_from(&self.folder);
-        let panel = self.question_panel(place, bottom.saturating_sub(first + 2));
+        let mut panel = self.question_panel(place, bottom.saturating_sub(first + 2));
+        if self.questions.is_whole() || self.questions.hides() {
+            // What somebody has to judge needs the rows more than what was said before it.
+            panel = self.question_panel(place, bottom.saturating_sub(first));
+        }
         let top = bottom.saturating_sub(panel.rows.len());
         self.draw_transcript(screen, place, first, top);
         self.draw_request(screen, place, first);
@@ -850,7 +879,7 @@ impl App {
     fn question_panel(&mut self, place: &Place, height: usize) -> question::Panel {
         self.questions.draw();
         self.questions.has_words = !self.draft.is_blank();
-        let (mut below, mut cursor) = (Vec::new(), None);
+        let (mut below, mut cursor) = (self.sent_rows(place.width, height), None);
         let keyboard = self.questions.keyboard();
         if !self.draft.is_empty() || keyboard == Keyboard::NextWords {
             // What was typed meanwhile isn't lost, and isn't an answer. Its row is the one that is written in, and it
@@ -868,14 +897,37 @@ impl App {
             let is_written = keyboard.is_for_words();
             cursor = is_written.then_some(line.width() + col);
             line.push(&rows[row].line.text, if is_written { TEXT } else { SOFT });
-            below.extend([Line::default(), line]);
+            below.extend(below.is_empty().then(Line::default));
+            below.push(line);
         }
         let mut panel = self.questions.rows(place.width, height.saturating_sub(below.len()));
         if let Some(col) = cursor {
-            panel.cursor = Some((col, panel.rows.len() + 1));
+            panel.cursor = Some((col, panel.rows.len() + below.len() - 1));
         }
         panel.rows.extend(below);
         panel
+    }
+
+    /// What was sent while this question stands there. The agent reads it after the answer, and nobody should wonder
+    /// where their sentence went.
+    fn sent_rows(&self, width: usize, height: usize) -> Vec<Line> {
+        // In a low window what is asked needs every row.
+        if height < choices::FOR_KEYS + 2 {
+            return Vec::new();
+        }
+        // In a narrow window the words themselves matter more.
+        let hint = if width < 60 { "" } else { "waits for your answer" };
+        let Some(sent) = self.on_its_way().last() else { return Vec::new() };
+        let words = Words::of(&sent.parts.iter().collect::<Vec<_>>()).into_text();
+        let words = if words.trim().is_empty() { "a picture" } else { &words };
+        // Of a paste of megabytes only the beginning is seen.
+        let end = words.char_indices().nth(1_000).map_or(words.len(), |(at, _)| at);
+        let text = text::prose(&words[..end]).replace('\n', " ");
+        let mut line = frame::label("Sent", SOFT);
+        line.push(&text::shorten(&text, width.saturating_sub(VERBS + hint.len() + 2)), SOFT);
+        line.push(&" ".repeat(width.saturating_sub(line.width() + hint.len())), SOFT);
+        line.push(hint, SOFT);
+        vec![Line::default(), line]
     }
 
     /// What is happening, for how long, and how to stop it. The mark beats when the model
@@ -1039,6 +1091,15 @@ impl App {
     fn state(&self, who: Option<&str>, since: u64, heard: u64) -> (String, Option<u64>) {
         if let Some((what, since)) = self.waits.of(who, self.now) {
             return (what, Some(since));
+        }
+        let called = self.turn.as_ref().filter(|_| who.is_none()).and_then(|turn| turn.silent.as_ref());
+        if let Some((provider, is_connecting)) = called {
+            let provider = text::exact(provider);
+            let what = match is_connecting {
+                true => format!("Connecting to {provider} for"),
+                false => format!("Sent to {provider}, nothing back for"),
+            };
+            return (what, Some(heard));
         }
         let silent = self.now.saturating_sub(heard) >= SILENCE_MS;
         let (what, since) = match self.transcript.doing() {

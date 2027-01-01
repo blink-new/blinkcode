@@ -58,6 +58,7 @@ impl<'a> Ground<'a> {
         let Request { args: cli, attended, has_screen, reads_first, folder, priced, goes_on } = request;
         let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
+        cli.began.iter().for_each(|text| notes.speak_up(text));
         // Whoever has a program between them and us wouldn't read that they are in a copy.
         let may_copy = has_screen && folder.is_none();
         let cwd = folder.map_or_else(std::env::current_dir, Ok);
@@ -91,6 +92,7 @@ impl<'a> Ground<'a> {
         let found = Arc::new(found);
         // A program gets each note in its own words: `/doctor` is a page of the screen.
         let live = Live::new(config.clone(), has_screen && !is_for_program);
+        notes.live.is(&live);
         Ok(Self {
             cli,
             attended,
@@ -314,6 +316,12 @@ async fn who_answers(
         client.refresh_models().await.ok();
     } else {
         client.keep_models_fresh(MODELS_FRESH);
+    }
+    // On a new computer nobody knows yet which levels this model has, and the one that was named would be left out of
+    // the first request without a word.
+    let is_lost = |level| client.effort(&provider.model, Some(level)).level().is_none();
+    if provider.name == BLINK && client.catalog().age().is_none() && settings.effort.is_some_and(is_lost) {
+        look_for(client, &provider.model).await;
     }
     Ok(provider)
 }

@@ -274,7 +274,7 @@ async fn what_another_session_puts_into_the_project_is_known() {
     let is_placeholder = |name: &str| blinkcode_sandbox::is_placeholder(&ground.project.join(name));
     write(&ground.project.join("empty"), "");
     std::fs::create_dir(ground.project.join("folder")).unwrap();
-    let all = ground.runner.empty_folders(&ground.project);
+    let all = ground.runner.kept_empty(&ground.project, &ground.sandbox());
     assert!(!all.is_empty() && !all.iter().any(|name| is_placeholder(name)));
 
     let mut other = ground.start("echo up; read end", ground.sandbox()).await;
@@ -282,7 +282,11 @@ async fn what_another_session_puts_into_the_project_is_known() {
     for name in &all {
         assert!(ground.project.join(name).exists() && is_placeholder(name), "{name}");
     }
-    assert_eq!(ground.runner.empty_folders(&ground.project), all, "the model is told of them all the same");
+    assert_eq!(
+        ground.runner.kept_empty(&ground.project, &ground.sandbox()),
+        all,
+        "the model is told of them all the same"
+    );
     assert!(!is_placeholder("empty") && !is_placeholder("folder") && !is_placeholder("nothing"));
     other.write(b"\n").await.unwrap();
     support::finish(other).await.ok();

@@ -7,7 +7,8 @@ use crate::{
     text::{self, Line, wrap},
 };
 
-/// What is wrong, and every way on from here. The way out is always there and needs no mention.
+/// What is wrong, and every way on from here. The way out is always there and needs no mention, unless it has a name
+/// of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Help {
     pub words: String,
@@ -19,8 +20,8 @@ pub struct Help {
 /// Who pays after a new sign-in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignedIn {
-    /// The workspace that paid before.
-    Same,
+    /// The session goes on, and this one pays: `Acme`, or the saved sign-in when nobody can name the workspace.
+    Done(String),
     /// This other one, once the person says yes. Nothing has changed yet.
     Other(String),
     /// The session has to begin again with it: it ran on something else, or could not start.
@@ -46,6 +47,8 @@ pub enum Answer {
     Local,
     TryAgain,
     Accept,
+    /// Nothing helps now, and that is fine: one can read, write and run commands without a model.
+    Offline,
     Leave,
 }
 
@@ -53,6 +56,7 @@ impl Question {
     /// The rows in their order. The marked one never costs anybody else's money.
     pub fn answers(&self) -> Vec<Answer> {
         match self {
+            Self::Help(help) if help.ways.contains(&Answer::Offline) => help.ways.clone(),
             Self::Help(help) => help.ways.iter().copied().chain([Answer::Leave]).collect(),
             Self::Other(_) => vec![Answer::Leave, Answer::Accept],
         }
@@ -60,7 +64,10 @@ impl Question {
 
     /// The row that Esc takes.
     pub fn leaves(&self) -> usize {
-        self.answers().iter().position(|answer| *answer == Answer::Leave).unwrap_or_default()
+        self.answers()
+            .iter()
+            .position(|answer| matches!(answer, Answer::Leave | Answer::Offline))
+            .unwrap_or_default()
     }
 
     pub fn page(&self) -> Option<&str> {
@@ -106,6 +113,7 @@ impl Question {
                 Answer::Open => "Open the page",
                 Answer::Accept => "Continue and let this workspace pay",
                 Answer::Leave if matches!(self, Self::Other(_)) => "Keep current settings",
+                Answer::Offline => "Continue without internet",
                 Answer::Leave => "Cancel",
             };
             Choice::new(label, if at == leaves { "esc" } else { "" })

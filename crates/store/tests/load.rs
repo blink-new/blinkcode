@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use blinkcode_api::{FileChange, FileJournal};
 use blinkcode_protocol::EventBody;
 use blinkcode_store::{ChangeLimits, IndexState, ListQuery, OnConflict, RewindScope, SearchQuery, Store};
 use common::*;
@@ -254,6 +255,65 @@ fn a_project_of_50_000_files_is_covered_and_restored_quickly() {
     assert!(fs::read_to_string(last).unwrap().starts_with("999 49 "));
 }
 
+/// Beside each prompt of a long session stands what going back there takes, in a repository with 100,000 files.
+#[test]
+#[ignore = "a limit: needs an optimised build"]
+fn the_newest_of_1_000_prompts_are_counted_at_once() {
+    let place = Place::new();
+    let root = place.project.canonicalize().unwrap();
+    let names: Vec<String> = (0..500).map(|n| format!("src/part{}/file{n:03}.rs", n % 20)).collect();
+    let text = noise(200_000, 3);
+    let content = |n: usize, round: usize| {
+        let lines = (0..200).map(|line| {
+            let from = (n * 7 + if line % 40 == round % 40 { round * 131 } else { line * 61 }) % 190_000;
+            format!("{line} {}\n", text[from..from + 50].replace('\n', " "))
+        });
+        lines.collect::<String>()
+    };
+    for (n, name) in names.iter().enumerate() {
+        fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+        fs::write(root.join(name), content(n, 0)).unwrap();
+    }
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join(".git/index"), index_of(100_000)).unwrap();
+    let session = place.start();
+    let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+    let mut prompts = Vec::new();
+    for round in 1..=1000 {
+        prompts.push(add(&session, user("go on")));
+        let some = (0..5).map(|i| (round * 5 + i) % names.len());
+        let changes = some.map(|n| {
+            let path = root.join(&names[n]);
+            has_read(&journal, &path);
+            FileChange { path, content: Some(content(n, round).into_bytes()) }
+        });
+        journal.apply("call", changes.collect()).unwrap();
+    }
+    let count = |prompts: &[u64]| {
+        let skips = |_: &std::path::Path, is_ignored: bool| is_ignored;
+        let mut all = journal.backwards(prompts[0], Duration::ZERO, &skips).unwrap();
+        prompts.iter().rev().map(|prompt| all.since(*prompt).unwrap()).last().unwrap()
+    };
+    assert_eq!((count(&prompts[950..]).changed, count(&prompts).changed), (250, 500));
+    within("the newest 50 prompts", best(3, || count(&prompts[950..])), Duration::from_millis(500));
+    within("all 1,000 prompts", best(3, || count(&prompts)), Duration::from_secs(5));
+}
+
+/// Git's index of so many files: only their names count here.
+fn index_of(count: u32) -> Vec<u8> {
+    let mut index = [&b"DIRC"[..], &2u32.to_be_bytes(), &count.to_be_bytes()].concat();
+    for n in 0..count {
+        let name = format!("lib/pkg{:03}/module{n:06}.rs", n % 700);
+        let start = index.len();
+        index.extend([0; 60]);
+        index.extend((name.len() as u16).to_be_bytes());
+        index.extend(name.as_bytes());
+        let length = index.len() - start;
+        index.resize(start + (length + 8) / 8 * 8, 0);
+    }
+    index
+}
+
 /// STATE-027, STATE-177: 50,000 saved sessions.
 #[test]
 #[ignore = "a limit: needs an optimised build"]
@@ -311,7 +371,7 @@ fn fifty_thousand_sessions_are_listed_and_searched_at_once() {
         std::thread::sleep(Duration::from_millis(5));
     }
     println!("index made in the background in {:?}", begin.elapsed());
-    let size = fs::metadata(sessions.join("index-v2.sqlite")).unwrap().len();
+    let size = fs::metadata(sessions.join("index-v3.sqlite")).unwrap().len();
     println!("index: {} MB", size >> 20);
 
     let page = best(5, || assert_eq!(fresh().list(&here).unwrap().sessions.len(), 50));

@@ -6,7 +6,6 @@
 //! works the same way.
 
 use std::{
-    collections::BTreeSet,
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
@@ -16,17 +15,11 @@ use std::{
 use blinkcode_config::git;
 use blinkcode_protocol::report::FileCount;
 
-use crate::copying;
+use crate::{
+    along::{Along, NEVER_WORK},
+    copying,
+};
 
-/// Folders that are never part of anybody's work, also in a project that forgot to ignore them.
-const NEVER_WORK: [&str; 5] = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", "node_modules"];
-/// Ignored folders that programs fill again by themselves. Not worth a word when they are missing.
-const MADE_AGAIN: [&str; 8] = ["target", ".next", ".turbo", ".gradle", ".cache", "coverage", "dist", "build"];
-/// Ignored folders without which nothing runs. They are copied along; where the disk can share
-/// the space, that costs almost nothing.
-const DEPENDENCIES: [&str; 6] = ["node_modules", ".venv", "venv", "vendor", "Pods", "bower_components"];
-/// A list in the project of ignored files that copies need, in the form of `.gitignore`.
-const INCLUDE: &str = ".worktreeinclude";
 /// The branch that holds what has landed.
 const RESULT: &str = "refs/heads/result";
 /// The name of the copy that holds the result.
@@ -552,34 +545,10 @@ impl Home {
             let name = entry.split_once('\t').map_or("", |(_, name)| name);
             left_out.push(format!("{name}/: a Git repository of its own"));
         }
-        let ignored = run(&["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"])?;
-        let include = self.project.join(INCLUDE);
-        let listed = if include.is_file() {
-            run(&["ls-files", "-o", "-i", &format!("--exclude-from={INCLUDE}"), "-z"])?
-        } else {
-            Vec::new()
-        };
-        let mut along: BTreeSet<String> = names(&listed).collect();
-        for name in names(&ignored) {
-            let last = name.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned();
-            if DEPENDENCIES.contains(&last.as_str()) {
-                along.insert(name);
-                continue;
-            }
-            if fills_itself(&last) {
-                continue;
-            }
-            // Git gives a folder in which everything is ignored as one name.
-            let (inside, has_more) =
-                if name.ends_with('/') { look_inside(&self.project, &name) } else { (vec![], true) };
-            along.extend(inside);
-            let is_part = |known: &String| *known == name || name.ends_with('/') && known.starts_with(&name);
-            if has_more && !names(&listed).any(|known| is_part(&known)) {
-                left_out.push(format!("{name}: ignored by Git"));
-            }
-        }
+        let found = Along::find(&self.project, run)?;
+        left_out.extend(found.left_out);
         let along: String =
-            along.iter().filter(|name| !name.contains('\n')).map(|name| format!("{name}\n")).collect();
+            found.names.iter().filter(|name| !name.contains('\n')).map(|name| format!("{name}\n")).collect();
         write(&self.folder.join("along"), &along)?;
         let tree = line(run(&["write-tree"])?);
         let head = theirs.and_then(|theirs| theirs.head.as_deref());
@@ -731,39 +700,12 @@ impl Theirs {
     }
 }
 
-/// Folders of dependencies inside an ignored folder, and whether it holds anything else.
-fn look_inside(project: &Path, name: &str) -> (Vec<String>, bool) {
-    let (mut found, mut has_more) = (Vec::new(), false);
-    let mut open = vec![name.to_owned()];
-    while let Some(folder) = open.pop() {
-        for entry in fs::read_dir(project.join(&folder)).into_iter().flatten().flatten() {
-            let last = entry.file_name().to_string_lossy().into_owned();
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                has_more = true;
-            } else if DEPENDENCIES.contains(&last.as_str()) {
-                found.push(format!("{folder}{last}/"));
-            } else if !fills_itself(&last) {
-                open.push(format!("{folder}{last}/"));
-            }
-        }
-    }
-    (found, has_more)
-}
-
-fn fills_itself(folder: &str) -> bool {
-    NEVER_WORK.contains(&folder) || MADE_AGAIN.contains(&folder)
-}
-
 fn start_of(copy: &str) -> String {
     format!("refs/start/{copy}")
 }
 
-fn split(list: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn split(list: &[u8]) -> impl Iterator<Item = &[u8]> {
     list.split(|byte| *byte == 0).filter(|entry| !entry.is_empty())
-}
-
-fn names(list: &[u8]) -> impl Iterator<Item = String> {
-    split(list).filter_map(|name| std::str::from_utf8(name).ok()).map(str::to_owned)
 }
 
 fn line(output: Vec<u8>) -> String {

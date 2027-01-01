@@ -361,8 +361,9 @@ impl Reader {
     }
 }
 
-fn read_usage(usage: Option<&Value>, to: &mut Emitter) {
-    let Some(usage) = usage else { return };
+/// `place` is an event, a message or a whole answer.
+fn read_usage(place: Option<&Value>, to: &mut Emitter) {
+    let Some((place, usage)) = place.and_then(|place| Some((place, place.at("usage")?))) else { return };
     let before = to.last_usage();
     let count = |name: &str| usage.at(name).and_then(Read::count);
     let (read, written) = (count("cache_read_input_tokens"), count("cache_creation_input_tokens"));
@@ -379,7 +380,7 @@ fn read_usage(usage: Option<&Value>, to: &mut Emitter) {
             .or_else(|| count("output_tokens_details.reasoning_tokens"))
             .unwrap_or(before.reasoning),
     });
-    read_cost(usage, to);
+    read_cost(usage, place.at("provider_metadata"), to);
 }
 
 fn stop(word: &str, details: Option<&Value>, to: &mut Emitter) -> Result<(), Trouble> {
@@ -402,7 +403,7 @@ impl Decoder for Reader {
         match event.text("type").unwrap_or_default() {
             "message_start" => {
                 to.start(event.text("message.model"), event.text("message.id"));
-                read_usage(event.at("message.usage"), to);
+                read_usage(event.at("message"), to);
             }
             "content_block_start" => {
                 to.start(None, None);
@@ -417,7 +418,7 @@ impl Decoder for Reader {
             }
             "content_block_stop" => self.end_block(index, to),
             "message_delta" => {
-                read_usage(event.at("usage"), to);
+                read_usage(Some(event), to);
                 if let Some(word) = event.text("delta.stop_reason") {
                     stop(word, event.at("delta.stop_details"), to)?;
                 }
@@ -434,7 +435,7 @@ impl Decoder for Reader {
             self.start_block(index, block, to);
             self.end_block(index, to);
         }
-        read_usage(answer.at("usage"), to);
+        read_usage(Some(answer), to);
         stop(answer.text("stop_reason").unwrap_or_default(), answer.at("stop_details"), to)
     }
 }

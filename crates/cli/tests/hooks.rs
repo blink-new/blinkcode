@@ -343,6 +343,8 @@ async fn words_to_the_model_are_not_in_the_conversation() {
     say(&terminal, "/hooks");
     let screen = terminal.wait_for("Additional context sent to the model").unwrap();
     assert!(!is_quiet(&screen) && screen.contains("From a hook:"), "{screen}");
+    // 4P39: that line is for the model.
+    assert!(!screen.contains("from the program") && sent.contains("(This is from the program"), "{screen}");
     assert!(sent.contains("From a hook of the person:"), "{sent}");
     terminal.press(Key::Escape).unwrap();
     let screen = terminal.wait_until("the page to close", is_idle).unwrap();

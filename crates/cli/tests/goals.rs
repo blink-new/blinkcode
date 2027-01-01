@@ -299,3 +299,22 @@ async fn work_with_a_budget_says_that_the_price_is_missing() {
     }
     assert!(stage.asked().is_empty());
 }
+
+/// AGENT-273: a provider that is closed for five hours ends the round at once, with the time. Nobody asks
+/// it again every minute, and the goal can go on later.
+#[tokio::test]
+async fn a_goal_rests_when_a_provider_is_closed_for_hours() {
+    let closed = Reply::error(429, json!({"error": {"message": "Usage limit reached"}}));
+    let stage = Stage::new([closed.with_header("retry-after", "18000")]).await;
+    let ended = stage.run(&["-p", "/goal all tests pass", "--output-format", "json"]).await;
+    let result = ended.result();
+    assert_eq!(stage.asked().len(), 1, "{result}");
+    assert!(
+        ended.code != Some(0) && result["error"]["message"].as_str().unwrap().contains("5 hours"),
+        "{result}"
+    );
+    stage.model.push(Reply::text("Nobody can.\nGOAL: impossible"));
+    let id = result["session_id"].as_str().unwrap();
+    stage.run(&["-p", "/goal go on", "--resume", id]).await;
+    assert!(last_text(&stage.asked()[1]).contains("all tests pass"));
+}

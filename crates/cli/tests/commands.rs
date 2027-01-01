@@ -20,6 +20,14 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
+/// 4P28: whoever comes from Codex hears of both ways back.
+#[test]
+fn resume_names_the_last_session_too() {
+    let output = blinkcode(&["resume"]);
+    let said = text(&output.stderr);
+    assert!(said.contains("blinkcode --resume") && said.contains("blinkcode --continue"), "{said}");
+}
+
 #[test]
 fn it_says_its_version() {
     for flag in ["--version", "-V"] {

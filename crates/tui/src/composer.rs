@@ -366,6 +366,13 @@ impl Composer {
         self.insert(&typed(text).into());
     }
 
+    /// Without what stands before these bytes, such as the command that the rest is for.
+    pub fn drop_start(&mut self, until: usize) {
+        self.change(Last::Other);
+        self.now.words.replace(0..until, &Words::default());
+        self.now.cursor = self.now.cursor.saturating_sub(until);
+    }
+
     pub fn paste(&mut self, text: &str) {
         self.put(&Words::pasted(text));
     }

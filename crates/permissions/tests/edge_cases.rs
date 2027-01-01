@@ -223,9 +223,10 @@ fn a_disk_is_never_written() {
     let world = World::new();
     let engine =
         world.engine(RuleSet::new().with(Behavior::Allow, "Bash").with(Behavior::Allow, "Edit"), true);
-    for mode in [Default, Plan, Auto, Bypass] {
+    for mode in [Default, Plan, Auto] {
         assert_eq!(world.run(&engine, mode, "echo x > /dev/sda").action, Deny);
     }
+    assert_eq!(world.run(&engine, Bypass, "echo x > /dev/sda").action, Ask, "nobody is refused there by us");
 }
 
 /// AGENT-242: what changes files is refused while a plan is made, and the rest finds a disk it

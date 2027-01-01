@@ -18,18 +18,29 @@ impl App {
         self.open_page(Page::new("Skills", About::Skills(Composer::default())));
     }
 
-    /// Those that fit what is typed, by their names and then by what they are for.
+    /// Those that fit what is typed: by their names, then by what they are for, where that begins with it first, and
+    /// then those that have each of the words somewhere.
     fn skills_found(&self, filter: &Composer) -> Vec<&CustomCommand> {
-        let words = filter.full_text();
-        let (words, wanted) = (words.trim(), search::query(words.trim()));
-        let fits = |custom: &&CustomCommand| {
-            let near = fuzzy::nearness(words, &custom.name).filter(|near| *near > Nearness::Scattered);
-            (near.is_some() || search::contains(&custom.description, &wanted)).then_some(Reverse(near))
+        let text = filter.full_text();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let wanted = search::query(&words.join(" "));
+        let fits = |custom: &CustomCommand| {
+            // A name has signs where somebody types spaces.
+            let near = fuzzy::nearness(&words.concat(), &custom.name);
+            let near = near.filter(|near| *near > Nearness::Scattered);
+            let has =
+                |word| [&custom.name, &custom.description].iter().any(|text| search::contains(text, word));
+            let at = match near {
+                Some(_) => 0,
+                None => search::word_at(&custom.description, &wanted)
+                    .or_else(|| wanted.split(' ').all(has).then_some(usize::MAX))?,
+            };
+            Some((Reverse(near), at))
         };
         let mut found: Vec<_> =
-            self.custom.iter().filter_map(|custom| Some((fits(&custom)?, custom))).collect();
+            self.custom.iter().filter_map(|custom| Some((fits(custom)?, custom))).collect();
         if !words.is_empty() {
-            found.sort_by_key(|(near, _)| *near);
+            found.sort_by_key(|(fit, _)| *fit);
         }
         found.into_iter().map(|(_, custom)| custom).collect()
     }

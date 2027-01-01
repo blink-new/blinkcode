@@ -186,10 +186,19 @@ impl Place {
     fn not_the_provider(&self, refusal: &Refusal) -> ModelError {
         let status = refusal.status.unwrap_or(200);
         let id = refusal.request_id.as_ref().map(|id| format!(", request {id}")).unwrap_or_default();
-        let message = self.clean(&format!(
-            "A proxy or firewall answered instead of {} ({status}{id}). Check whether it requires sign-in or blocks {}.",
-            self.provider, self.url
-        ));
+        let message = self.clean(&if status >= 500 {
+            format!(
+                "{} didn't answer, a web page came instead ({status}{id}). This usually ends soon. If it doesn't, \
+                 check whether a proxy or firewall blocks {}.",
+                self.provider, self.url
+            )
+        } else {
+            format!(
+                "A proxy or firewall answered instead of {} ({status}{id}). Check whether it requires sign-in or \
+                 blocks {}.",
+                self.provider, self.url
+            )
+        });
         match status {
             // The saved key may be fine, so nobody is asked to sign in again.
             401 | 500.. => {
@@ -252,7 +261,8 @@ impl Place {
     }
 
     fn compose(&self, said: &Said, status: Option<u16>, request_id: Option<&str>, kind: Kind) -> String {
-        let mut text = self.clean(&said.message);
+        // A gateway hands on the page of whoever stands behind it, in its own error.
+        let mut text = self.clean(before_page(&said.message));
         if text.is_empty() {
             text = match kind {
                 Kind::SignIn => format!("{} rejected the key", self.provider),
@@ -342,8 +352,28 @@ fn is_invisible(c: char) -> bool {
 }
 
 fn looks_like_html(text: &str) -> bool {
-    let start = text.trim_start().get(..15).unwrap_or(text.trim_start()).to_lowercase();
-    start.starts_with("<!doctype") || start.starts_with("<html") || start.starts_with("<head")
+    !text.trim().is_empty() && before_page(text).is_empty()
+}
+
+/// What stands before a web page. Nobody wants to read the page itself. A sentence can speak of `<html>` too, so one
+/// tag alone is no page: the next one follows right behind it, or its end comes.
+fn before_page(text: &str) -> &str {
+    let small = text.to_ascii_lowercase();
+    let is_page = |at: usize| {
+        let rest = &small[at..];
+        let begins = |tag: &str| {
+            let after = rest.strip_prefix(tag)?;
+            after.starts_with(|next: char| next.is_whitespace() || next == '>').then_some(after)
+        };
+        let has_more = |after: &str| {
+            let inside = after.split_once('>').map_or("", |(_, inside)| inside);
+            inside.trim_start().starts_with('<') || inside.contains("</html>") || inside.contains("</head>")
+        };
+        begins("<!doctype").is_some()
+            || ["<html", "<head"].iter().any(|tag| begins(tag).is_some_and(has_more))
+    };
+    let page = text.match_indices('<').map(|(at, _)| at).find(|at| is_page(*at));
+    page.map_or(text, |at| text[..at].trim().trim_end_matches([':', '-', ',']).trim_end())
 }
 
 fn first_link(text: &str) -> Option<String> {
@@ -589,6 +619,7 @@ mod tests {
             ModelError::Unavailable { .. } => "unavailable",
             ModelError::Offline { .. } => "offline",
             ModelError::NotRunning { .. } => "not running",
+            ModelError::Limit { .. } => "limit",
         }
     }
 
@@ -767,6 +798,33 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// MODEL-050: a gateway puts the page of the server behind it into its own error.
+    #[test]
+    fn a_web_page_inside_an_error_is_not_shown_either() {
+        let page = "<html><head><title>502</title></head><body>bad gateway</body></html>";
+        for (message, start) in [
+            (page.to_owned(), "Blink is unavailable right now (Blink, 502"),
+            (format!("Upstream failed: {page}"), "Upstream failed (Blink, 502"),
+            (format!("<!DOCTYPE HTML>{page}"), "Blink is unavailable right now (Blink, 502"),
+        ] {
+            let body = json!({"error": {"message": message, "type": "api_error"}});
+            for error in [refused(502, body.to_string()), refused(502, message.clone())] {
+                let text = error.to_string();
+                assert!(!text.contains('<') && !text.contains("bad gateway"), "{text}");
+                assert!(text.contains("502") && error.may_retry(), "{text}");
+            }
+            let text = refused(502, body.to_string()).to_string();
+            assert!(text.starts_with(start), "{text}");
+            assert!(!place().failed_inside(&body).to_string().contains('<'));
+        }
+        // A tag in a sentence is no page.
+        let sentence = "Your prompt contains <html>, which isn't allowed. Nor is <head> or <b>";
+        let text = refused(400, json!({"error": {"message": sentence}}).to_string()).to_string();
+        assert!(text.contains(sentence), "{text}");
+        let text = refused(400, json!({"error": {"message": "unexpected <head_x> in a < b"}}).to_string());
+        assert!(text.to_string().contains("a < b"), "{text}");
     }
 
     /// MODEL-051, MODEL-052

@@ -3,10 +3,12 @@
 
 mod common;
 
-use blinkcode_permissions::{Action, Call, Deed, Does, Facts, RuleSet};
+use std::path::Path;
+
+use blinkcode_permissions::{Action, Call, Deed, Does, Facts, PermissionEngine, RuleSet};
 use blinkcode_protocol::{
     Access, AnsweredBy,
-    PermissionMode::{Auto, Default},
+    PermissionMode::{AcceptEdits, Auto, Default},
 };
 use common::World;
 use serde_json::Value;
@@ -213,4 +215,42 @@ fn rules_that_are_too_broad_for_a_judge() {
         assert_eq!(world.run(&engine, Default, line).action, Action::Allow, "{line}");
         assert_eq!(world.run(&engine, Auto, line).action, in_auto, "{line}");
     }
+}
+
+/// Whoever allowed `Edit(//**)` allowed a change of the programs that others start, and then the judge would never be
+/// asked about one.
+#[test]
+fn rules_for_any_file_are_too_broad_for_a_judge() {
+    let world = World::new();
+    let allow = blinkcode_config::Behavior::Allow;
+    // A folder on Windows begins with its drive. Elsewhere one more `/` says that it begins at the top of the disk.
+    let named = format!("Edit({}{}/**)", if cfg!(windows) { "" } else { "/" }, world.out.display());
+    let change = |engine: &PermissionEngine, tool: &str, file: &Path, mode| {
+        let access = Access::Write { paths: vec![file.to_owned()] };
+        let got = engine.decide(&Call { tool, input: &Value::Null, access: &access, mode });
+        (got.action, got.answered_by)
+    };
+    let (program, elsewhere) = (world.home.join("bin/x"), world.out.join("x"));
+    for broad in ["Edit", "Write", "Edit(//**)", "Edit(~/**)", "Write(//**/*)", "Edit(//**/x)", "Edit(~/*/*)"]
+    {
+        let engine = world.engine(RuleSet::new().with(allow, broad), false);
+        let left_out: Vec<&str> = engine.too_broad_for_auto().iter().map(|rule| rule.text.as_str()).collect();
+        assert_eq!(left_out, [broad]);
+        assert_eq!(change(&engine, "Write", &program, Auto), (Action::Ask, AnsweredBy::Judge), "{broad}");
+        for mode in [Default, AcceptEdits] {
+            assert_eq!(change(&engine, "Write", &program, mode).0, Action::Allow, "{broad} {mode:?}");
+        }
+        let readme = world.root.join("README.md");
+        assert_eq!(change(&engine, "Write", &readme, Auto).0, Action::Allow, "{broad}");
+    }
+    for fine in [named.as_str(), "Edit(**)", "Edit(docs/**)", "Edit(~/notes/**)", "Read", "Read(//**)"] {
+        let engine = world.engine(RuleSet::new().with(allow, fine), false);
+        assert!(engine.too_broad_for_auto().is_empty(), "{fine}");
+    }
+    let engine = world.engine(RuleSet::new().with(allow, &named), false);
+    assert_eq!(change(&engine, "Write", &elsewhere, Auto).0, Action::Allow);
+    let refuses = RuleSet::new().with(blinkcode_config::Behavior::Deny, "Edit(//**)");
+    let engine = world.engine(refuses, false);
+    assert!(engine.too_broad_for_auto().is_empty());
+    assert_eq!(change(&engine, "Write", &elsewhere, Auto).0, Action::Deny);
 }

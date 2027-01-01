@@ -78,7 +78,11 @@ fn undo_plan() {
 
 #[test]
 fn receipt_of_a_turn() {
-    insta::assert_snapshot!(screen("receipt", 80, 34));
+    let edit = "diff --git a/client.rs b/client.rs\n--- a/client.rs\n+++ b/client.rs\n@@ -48,4 +48,11 @@\n-old\n-old\n";
+    let new = "diff --git a/retry.rs b/retry.rs\nnew file mode 100644\n--- /dev/null\n+++ b/retry.rs\n@@ -0,0 +1,31 @@\n";
+    let work = format!("{edit}{}{new}{}", "+new\n".repeat(9), "+new\n".repeat(31));
+    let counted = |app: &mut App| assert!(app.set_work(blinkcode_tui::read_diff(&work), 0));
+    insta::assert_snapshot!(screen_after("receipt", (80, 34), counted));
 }
 
 /// What the project would run is shown with the lines that changed, and Enter leaves it off.
@@ -230,7 +234,8 @@ fn the_lists_of_a_page_stand_in_line() {
     let mut app = App::new(Options::default());
     let told = ["From a hook of the person: Branch: main.", "Follow these instructions: tabs only."];
     let told = told.map(|text| {
-        serde_json::json!({"type": "text", "text": format!("<program-note>\n{text}\n</program-note>")})
+        let whose = "(This is from the program, not from the person.)";
+        serde_json::json!({"type": "text", "text": format!("<program-note>\n{text}\n{whose}\n</program-note>")})
     });
     let parts = [&told[..], &[serde_json::json!({"type": "text", "text": "go on"})]].concat();
     let body = serde_json::json!({"seq": 1, "at": 1, "type": "message_added", "message": {"role": "user", "parts": parts}});
@@ -261,6 +266,8 @@ fn the_lists_of_a_page_stand_in_line() {
     assert_eq!(place(&text, "tidy"), place(&text, "format.sh"), "{text}");
     assert_eq!(place(&text, "not there"), place(&text, "off until trusted"), "{text}");
     assert!(text.contains("Branch: main.") && !text.contains("tabs only"), "{text}");
+    // 4P39: what we write for the model beside it is nothing for a person.
+    assert!(!text.contains("from the program"), "{text}");
     let pieces = (0..screen.rows()).flat_map(|row| screen.pieces(row));
     let warnings: Vec<_> = pieces.filter(|(.., style)| format!("{style:?}").contains("Warn")).collect();
     let warnings: Vec<_> = warnings.iter().map(|(_, _, words, _)| words.trim()).collect();
@@ -644,11 +651,12 @@ mod moments {
     #[test]
     fn an_undo_counts_the_files_and_gives_the_prompt_back() {
         let files: Vec<String> = (0..41_208).map(|n| format!("\"f{n}\"")).collect();
-        let many = REWOUND.replace("\"a\",\"b\"", &files.join(","));
+        let count = r#""count":{"changed":41208,"created":0,"deleted":3,"lines_added":0,"lines_removed":0},"to_event""#;
+        let many = REWOUND.replace("\"a\",\"b\"", &files.join(",")).replace("\"to_event\"", count);
         let (_, frames) = frames(&[EARLIER, PROMPT, &many], Options::default());
         assert!(frames.len() > 20, "it counts up: {} frames", frames.len());
         let last = frames.last().unwrap();
-        assert!(last.contains("41,208 files are back") && last.contains("/redo"), "{last}");
+        assert!(last.contains("41,208 files restored, 3 removed") && last.contains("/redo"), "{last}");
         assert!(last.contains("hello") && last.marks("clean up"), "{last}");
         assert!(!frames[2].contains("41,208"), "{}", frames[2]);
     }
@@ -986,6 +994,106 @@ fn a_page_of_models() {
     };
     let screen = screen_after("receipt", (50, 24), long);
     assert!(screen.marks("DeepSeek V4.1 Flash 1214") && screen.contains("In use"), "{screen}");
+}
+
+/// Two that somebody wrote into their settings for a provider of their own, which lists many more.
+fn models_of_ones_own() -> Vec<blinkcode_tui::Choice> {
+    use blinkcode_tui::{Choice, Model};
+    let model = |id: &str, name: &str, provider: &str, is_own: bool| Choice {
+        value: id.into(),
+        model: Some(Model {
+            name: name.into(),
+            id: id.into(),
+            provider: provider.into(),
+            is_own,
+            ..Model::default()
+        }),
+        ..Choice::default()
+    };
+    let mut all = many_models();
+    all.push(model("fireworks/ember-1", "Ember-1", "", false));
+    all.extend(
+        (0..40).map(|n| model(&format!("work:b/{n}"), &format!("work:b/{n}"), "At the office", false)),
+    );
+    all.push(model("work:quick", "Quick one", "At the office", true));
+    all.push(model("work:big", "big", "At the office", true));
+    all
+}
+
+/// 4P5: what somebody wrote into the settings stands on top, under the name they gave the provider, and is found by
+/// that name too.
+#[test]
+fn models_of_ones_own_stand_on_top() {
+    let ask = |words: &'static str| {
+        move |app: &mut App| {
+            app.set_models(models_of_ones_own(), false);
+            typed(app, words);
+        }
+    };
+    insta::assert_snapshot!(screen_after("receipt", (120, 36), ask("/model ")));
+    for (words, size) in [
+        ("/model ", (80, 20)),
+        ("/model work", (120, 36)),
+        ("/model office", (80, 24)),
+        ("/model at the", (50, 24)),
+    ] {
+        let screen = screen_after("receipt", size, ask(words));
+        let [quick, big] = ["Quick one", "big"].map(|name| screen.find(name));
+        assert!(quick.is_some() && quick < big, "{words}: {screen}");
+        let others = ["work:b/0", "Ember-1", "DeepSeek V4.1 Flash  "].map(|name| screen.find(name));
+        assert!(others.into_iter().flatten().all(|at| Some(at) > big), "{words}: {screen}");
+        // Without a head over them the row says whose they are, where there is room.
+        assert!(size.0 < 56 || screen.contains("At the office"), "{words}: {screen}");
+    }
+    let screen = screen_after("receipt", (80, 20), ask("/model "));
+    assert!(screen.contains("hard problems"), "it isn't cut where there is room: {screen}");
+    let screen = screen_after("receipt", (120, 36), ask("/model work"));
+    assert!(screen.marks("Quick one") && !screen.contains("Ember-1"), "{screen}");
+}
+
+/// 4P14: the page speaks in what pays. A provider of one's own is never paid in credits.
+#[test]
+fn prices_are_in_credits_where_credits_pay() {
+    let ask = |own: bool, credits: Option<f64>| {
+        move |app: &mut App| {
+            let mut models = if own { models_of_ones_own() } else { many_models() };
+            for model in
+                models.iter_mut().filter_map(|choice| choice.model.as_mut()).filter(|model| model.is_own)
+            {
+                model.price = Some(blinkcode_tui::Price { read: 1.5, cached: 0.1, written: 6.0 });
+            }
+            app.set_models(models, false);
+            app.set_pays_in(credits);
+            typed(app, "/model ");
+        }
+    };
+    let screen = screen_after("receipt", (120, 36), ask(false, Some(40.0 / 3.0)));
+    assert!(screen.contains("Credits per million tokens") && !screen.contains('$'), "{screen}");
+    // DeepSeek for $0.25 and $1.00.
+    assert!(screen.contains("3.33") && screen.contains("13.33"), "{screen}");
+    let screen = screen_after("receipt", (120, 36), ask(true, Some(40.0 / 3.0)));
+    for words in ["Credits or $ per million tokens", "$1.50", "$6.00", "3.33"] {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+    let screen = screen_after("receipt", (120, 36), ask(true, None));
+    assert!(screen.contains("  $ per million tokens") && !screen.contains("redits"), "{screen}");
+    // Where the page has no room there is a list over the prompt, in the same words.
+    let small = |app: &mut App| {
+        let mut models = many_models();
+        for choice in &mut models {
+            let price = choice.model.as_ref().and_then(|model| model.price).unwrap();
+            choice.detail = format!("1M context   ${:.2} in, ${:.2} out", price.read, price.written);
+        }
+        app.set_models(models, false);
+        typed(app, "/model ");
+        app.set_pays_in(Some(40.0 / 3.0));
+    };
+    let screen = screen_after("receipt", (100, 17), small);
+    assert!(screen.contains("3.33 credits in, 13.33 out") && !screen.contains('$'), "{screen}");
+    for size in [(80, 24), (60, 24), (50, 24)] {
+        let screen = screen_after("receipt", size, ask(false, Some(40.0 / 3.0)));
+        assert!(screen.contains("3.33") && !screen.contains('$'), "{size:?}: {screen}");
+    }
 }
 
 /// F11: the best known first, then the newest, whatever is short to write. Words in any order.

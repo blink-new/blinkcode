@@ -152,7 +152,7 @@ async fn import_one(settings: &dyn Settings, keys: &Keys, found: &Found) -> Impo
         };
     }
     match add_json(settings, keys, found.scope, &found.name, &found.definition).await {
-        Ok(Added { file, kept }) => Imported::Added { file, kept },
+        Ok(Added { file, kept, .. }) => Imported::Added { file, kept },
         Err(error) => Imported::Skipped { reason: error.to_string() },
     }
 }

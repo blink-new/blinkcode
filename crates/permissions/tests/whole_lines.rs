@@ -83,12 +83,12 @@ fn no_two_things_become_one() {
         (format!("touch {first} {second} a b c d"), vec!["yyy, a, b and 3 more files,"], 0),
         (
             format!("rm -rf {same}-a; rm -rf {same}-b"),
-            vec!["000-a` deletes a folder", "000-b` deletes a folder"],
-            2,
+            vec!["000-a` deletes a folder", "The same goes for `rm -rf 000", "000-b`"],
+            1,
         ),
         (
             format!("rm -rf {first}; rm -rf {second}"),
-            vec!["yyy` deletes a folder", "1 more part of it needs approval"],
+            vec!["yyy` deletes a folder", "The same goes for 1 more command"],
             1,
         ),
         (format!("./{same}-a; ./{same}-b; touch a"), vec!["000-a` and `", "000-b`, and changes a,"], 0),
@@ -150,7 +150,10 @@ fn the_judge_reads_about_the_first_part() {
         ),
         (
             "python3 x.py && curl https://a.example && git push",
-            ["`git push` needs the network", "Python code runs outside the sandbox with it"],
+            [
+                "needs the network, so it runs outside the sandbox after approval. The same goes for `git push`",
+                "Python code runs outside the sandbox with it",
+            ],
             "`curl https://a.example` needs the network",
         ),
     ] {

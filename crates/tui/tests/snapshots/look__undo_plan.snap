@@ -3,12 +3,12 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"undo\", 80, 32)"
 ---
 
-      B   orders   on main    41 files changed  +6 −2.9k   /diff turn  /undo
+      B   Blink Code   ~/code/orders   on main
           Clean up the project, there is too much old stuff in it.
 
           longer mentions them.
 
-                                                                        4.6s
+          2 changed, 1 new, 38 deleted   +6 −2.9k   /undo               4.6s
 
       ?   40 files go back, 1 stays yours, 1 can't
           Back to before “Clean up the project, there is too much old stuf…”

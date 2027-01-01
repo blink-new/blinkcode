@@ -434,9 +434,11 @@ async fn the_sign_in_stays_on_the_page() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BROWSER", "true")]);
     terminal.wait_for("Sign in with Blink").unwrap();
     terminal.press(Key::Enter).unwrap();
-    let screen = terminal.wait_for("Finish signing in in your browser").unwrap();
+    let screen = terminal.wait_for("Waiting for you to sign in in the browser").unwrap();
     assert!(
-        screen.contains("or paste a Blink key (blnk_ak_") && screen.contains("/auth/cli?port="),
+        screen.contains("or paste a Blink key (blnk_ak_")
+            && screen.contains("/auth/cli?port=")
+            && screen.contains("Then this goes on by itself"),
         "{screen}"
     );
     // 2N3: a computer with a clipboard of its own must not lose what is in it to a test.
@@ -453,13 +455,15 @@ async fn the_sign_in_stays_on_the_page() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("How do you want to connect?").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Finish signing in in your browser").unwrap();
+    terminal.wait_for("Waiting for you to sign in in the browser").unwrap();
     terminal.paste("not a key").unwrap();
     terminal.wait_for("9 characters").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal
         .wait_until("what is wrong with it", |screen| {
-            screen.contains("Finish signing in") && !screen.contains("characters") && screen.contains(" ! ")
+            screen.contains("Waiting for you to sign in")
+                && !screen.contains("characters")
+                && screen.contains(" ! ")
         })
         .unwrap();
     terminal.paste(NEW).unwrap();
@@ -879,4 +883,54 @@ async fn plan_credits_are_named_once_in_one_line() {
     assert!(first.stderr.contains("Paid from your plan credits · blinkcode usage"), "{}", first.stderr);
     assert!(!first.stderr.contains("3.33"), "{}", first.stderr);
     assert!(!second.stderr.contains("lan credits"), "{}", second.stderr);
+}
+
+/// 5A4: the model that somebody chose has no key here, so no session starts. Each way out of that leads to a prompt
+/// that is answered: the sign-in, a key of one's own, and a key that came from another window, with `/new`.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_could_not_start_can_go_on_from_there() {
+    for way in ["/login", "own key", "/new"] {
+        let (stage, other) = (Stage::new([]).await, gateway(&["z-ai/glm-5.4", "tiny"]).await);
+        settings(&stage, &openrouter_at(&other));
+        take_all(&stage);
+        let terminal = open(&stage, &["--model", "openrouter:z-ai/glm-5.4"], &[NOBODY, NO_LOCAL, OVER_SSH]);
+        terminal.wait_for("Use my own API key").unwrap();
+        terminal.wait_for("enter choose").unwrap();
+        if way == "own key" {
+            terminal.type_text("2").unwrap();
+            terminal.wait_for("Paste your API key").unwrap();
+            terminal.paste("sk-or-v1-mine").unwrap();
+            terminal.wait_for("13 characters").unwrap();
+            terminal.press(Key::Enter).unwrap();
+            first_answer(&terminal, &other);
+            assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
+            assert_eq!(leave(terminal), 0);
+            continue;
+        }
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        // A prompt is held, and not lost.
+        say(&terminal, "fix the bug");
+        terminal.wait_for("Nobody is signed in    /login").unwrap();
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        if way == "/new" {
+            let login = ["login", "openrouter", "--with-key", "--save-in-file"];
+            let kept = alone(&stage, &login, Some("sk-or-v1-mine")).await;
+            assert_eq!(kept.code, Some(0), "{}", kept.stderr);
+            say(&terminal, "/new");
+            first_answer(&terminal, &other);
+        } else {
+            say(&terminal, "/login");
+            finish_in_browser(&terminal);
+            first_answer(&terminal, &stage.model);
+        }
+        let screen = terminal.screen();
+        assert!(!screen.contains("Nobody is signed in"), "{way}: {screen}");
+        // Commands are heard again, too.
+        say(&terminal, "/context");
+        terminal.wait_for("In use").unwrap();
+        terminal.press(Key::Escape).unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
 }

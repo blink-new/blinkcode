@@ -64,7 +64,8 @@ impl Lock {
         Ok(Self { _file: file })
     }
 
-    /// Whether some program has it. A disk that can't lock says no.
+    /// Whether some program has it. A disk that can't lock says no. A free one is taken for a moment, which
+    /// [`take_after_a_moment`](Self::take_after_a_moment) waits out.
     pub fn is_held(path: &Path) -> bool {
         fsio::open_ours(path, fsio::private_file().read(true))
             .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))

@@ -50,6 +50,8 @@ fn expected(class: &str, mode: PermissionMode, sandbox: bool, rules: bool) -> Op
         _ => vec![Ask],
     };
     Some(match (class, mode) {
+        // Full access asks before something writes over a disk, as before a critical path goes.
+        ("never", Bypass) => vec![Ask],
         ("never", _) => vec![Deny],
         ("refused", Bypass) if !sandbox => vec![Allow],
         ("refused", _) => vec![Deny],

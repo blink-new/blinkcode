@@ -20,13 +20,13 @@ use std::{
 };
 
 use blinkcode_api::{FileChange, ToolError, holds_a_home};
-use blinkcode_protocol::EventBody;
+use blinkcode_protocol::{EventBody, report::FileCount};
 use rusqlite::params;
 
 use super::{
     BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
     OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
-    belongs::{self, Root},
+    belongs::{self, History, IsOpen, Root},
     db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
     hand,
     place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
@@ -55,6 +55,7 @@ pub(crate) struct Core {
     put_back: Mutex<HashMap<PathBuf, Option<String>>>,
     /// Histories of other folders in which this session has changes too.
     elsewhere: Vec<PathBuf>,
+    is_open: IsOpen,
     dir: PathBuf,
     pub session: SessionWriter,
     pub limits: ChangeLimits,
@@ -134,7 +135,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Core {
     pub fn open(
-        (db, elsewhere): (Db, Vec<PathBuf>),
+        History { db, elsewhere, is_open }: History,
         session: SessionWriter,
         roots: Vec<PathBuf>,
         limits: ChangeLimits,
@@ -151,6 +152,7 @@ impl Core {
             ready: AtomicBool::new(db.fact("ready")? == 1),
             dir,
             elsewhere,
+            is_open,
             person: Person::default(),
             put_back: Mutex::default(),
             session,
@@ -181,7 +183,7 @@ impl Core {
     }
 
     /// The folders of the program itself, which may have been made only now.
-    fn own(&self) -> Own {
+    pub fn own(&self) -> Own {
         let real = |folder: &PathBuf| project::real(folder).unwrap_or_else(|_| folder.clone());
         Own { folders: self.limits.own.iter().map(real).collect(), roots: self.roots() }
     }
@@ -920,6 +922,7 @@ impl Core {
         let (bytes, ..) =
             read.ok_or_else(|| failed("the file keeps changing during reads. Try again later.".into()))?;
         locked(seen).insert(real.to_owned(), db::hash(&bytes));
+        locked(&self.put_back).remove(real);
         Ok(bytes)
     }
 
@@ -1189,15 +1192,17 @@ impl Core {
             // A command that still runs has changed more by now.
             self.look(None, None)?;
         }
+        self.plan_known(to_event, scope)
+    }
+
+    /// The same by what is known already, right after another plan has looked at the project.
+    pub fn plan_known(&self, to_event: u64, scope: RewindScope) -> Result<RewindPlan> {
         let known = self.known_since(&locked(&self.db), to_event)?;
         Ok(self.plan_files(known, to_event, scope)?.0)
     }
 
-    /// The same for the files, by what is known already: for whoever only counts and can't wait. A look that
-    /// goes on beside it holds up nobody here, so this reads with a connection of its own.
-    pub fn plan_known(&self, to_event: u64) -> Result<RewindPlan> {
-        let known = self.known_since(&Db::open(&self.dir)?, to_event)?;
-        Ok(self.plan_files(known, to_event, RewindScope::Files)?.0)
+    pub fn rows_since(&self, event: u64) -> Result<Vec<Row>> {
+        Db::open(&self.dir)?.rows_since(self.session.id().as_str(), event)
     }
 
     fn known_since(&self, db: &Db, to_event: u64) -> Result<KnownSince> {
@@ -1381,6 +1386,29 @@ impl Core {
         Ok(Kept { state, extra: place::extra_of(&file, &meta) })
     }
 
+    /// What going back does to the files somebody works on, or else to those that are ignored. A folder comes and
+    /// goes with its files.
+    fn count(&self, restores: &[Restore], repository: bool) -> FileCount {
+        let mut ignored = super::Ignored::new(self.path(""));
+        let mut counts = [FileCount::default(), FileCount::default()];
+        for one in restores {
+            let folder = |state: &FileState| matches!(state, FileState::Folder { .. });
+            let (now, to) = (&one.now.state, &one.to.state);
+            if folder(now) || folder(to) {
+                continue;
+            }
+            let count = &mut counts[usize::from(ignored.has(&one.path))];
+            match (now, to) {
+                (_, FileState::Absent) => count.deleted += 1,
+                (FileState::Absent, _) => count.created += 1,
+                _ => count.changed += 1,
+            }
+        }
+        let [mut work, by_the_way] = counts;
+        work.created += u64::from(repository);
+        if work == FileCount::default() { by_the_way } else { work }
+    }
+
     pub fn rewind(&self, plan: &RewindPlan, on_conflict: OnConflict) -> Result<RewindReport> {
         let conversation = plan.scope != RewindScope::Files;
         let last = self.session.last_seq();
@@ -1388,7 +1416,8 @@ impl Core {
             return Err(StoreError::NoSuchEvent { event: plan.to_event, last });
         }
         if plan.scope == RewindScope::Conversation {
-            let body = EventBody::Rewound { to_event: plan.to_event, files: Vec::new(), conversation };
+            let (to_event, files, count) = (plan.to_event, Vec::new(), None);
+            let body = EventBody::Rewound { to_event, files, conversation, count };
             let event = Some(self.session.append(None, body)?.event.seq);
             return Ok(RewindReport { event, ..RewindReport::default() });
         }
@@ -1425,7 +1454,8 @@ impl Core {
         if restores.len() > MOST_NAMES {
             names.push(format!("and {} more", restores.len() - MOST_NAMES));
         }
-        let body = EventBody::Rewound { to_event: plan.to_event, files: names, conversation };
+        let count = Some(self.count(&restores, now.repository.is_some()));
+        let body = EventBody::Rewound { to_event: plan.to_event, files: names, conversation, count };
         let change = {
             let rows: Vec<Difference> =
                 restores.iter().map(|r| (self.name(&r.path), r.now.clone(), r.to.clone())).collect();
@@ -1683,13 +1713,44 @@ impl Core {
 
     // ---- Answers ----
 
+    pub fn changes_after(&self) -> Result<Vec<u64>> {
+        let db = locked(&self.db);
+        let mut query =
+            db.db.prepare("SELECT event FROM changes WHERE session = ?1 AND done = 1 ORDER BY event")?;
+        let events = query.query_map([self.session.id().as_str()], |row| row.get::<_, i64>(0))?;
+        Ok(events.map(|event| event.map(|event| event as u64)).collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The files of the session, by name. A folder is none.
+    pub fn touched(&self) -> Result<Vec<(PathBuf, Touch)>> {
+        let rows = locked(&self.db).rows_since(self.session.id().as_str(), 0)?;
+        let own = self.own();
+        let is_folder = |kept: &Kept| matches!(kept.state, FileState::Folder { .. });
+        let mut all: BTreeMap<String, Touch> = BTreeMap::new();
+        for row in rows {
+            if !row.ours
+                || row.rather_theirs
+                || self.is_own_work(&row, &own)
+                || is_folder(&row.before)
+                || is_folder(&row.after)
+            {
+                continue;
+            }
+            let was_edited = row.source == ChangeSource::Edit;
+            let touch = all.entry(row.path).or_default();
+            touch.last = row.at;
+            touch.was_edited |= was_edited;
+        }
+        Ok(all.into_iter().map(|(name, touch)| (self.path(&name), touch)).collect())
+    }
+
     /// Recorded for a command, and it was the program itself, which wrote its own files meanwhile.
-    fn is_own_work(&self, row: &Row, own: &Own) -> bool {
+    pub fn is_own_work(&self, row: &Row, own: &Own) -> bool {
         row.source == ChangeSource::Command && own.has(&self.path(&row.path))
     }
 
-    pub fn changed_since(&self, event: u64) -> Result<Vec<ChangedFile>> {
-        let rows = locked(&self.db).rows_since(self.session.id().as_str(), event)?;
+    pub fn changed_between(&self, event: u64, until: Option<u64>) -> Result<Vec<ChangedFile>> {
+        let rows = locked(&self.db).rows_between(self.session.id().as_str(), event, until)?;
         let contents = self.contents()?;
         let mut all: BTreeMap<String, (Kept, Kept, ChangeSource)> = BTreeMap::new();
         let own = self.own();
@@ -1757,17 +1818,24 @@ impl Core {
         Ok(())
     }
 
-    /// The commands of a program that is gone. Its session is ours now, so none can run.
+    /// The commands of programs that are gone: of this session, which is ours now, and of others that nobody has
+    /// open. What has changed until now may be their work. What changes later isn't, also when one of them was
+    /// left running, or everything that ever happens in this folder would be.
     pub fn end_old_watches(&self) -> Result<()> {
-        let session = self.session.id().to_string();
-        let left: i64 = locked(&self.db).db.query_row(
-            "SELECT COUNT(*) FROM watches WHERE session = ?1",
-            [&session],
-            |row| row.get(0),
-        )?;
-        if left > 0 {
-            self.look(None, None)?;
-            locked(&self.db).db.execute("DELETE FROM watches WHERE session = ?1", [&session])?;
+        let ours = self.session.id().as_str();
+        let mut old: Vec<String> = {
+            let db = locked(&self.db);
+            let mut query = db.db.prepare("SELECT DISTINCT session FROM watches")?;
+            query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        old.retain(|session| session == ours || !(self.is_open)(session));
+        if old.is_empty() {
+            return Ok(());
+        }
+        self.look(None, None)?;
+        let db = locked(&self.db);
+        for session in &old {
+            db.db.execute("DELETE FROM watches WHERE session = ?1", [session])?;
         }
         Ok(())
     }
@@ -1807,6 +1875,15 @@ impl Drop for Pending {
     }
 }
 
+/// What the session did to a file.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Touch {
+    /// When it did that last.
+    pub last: u64,
+    /// A tool wrote it by name, and not only commands.
+    pub was_edited: bool,
+}
+
 /// What the history says about the time since an event.
 struct KnownSince {
     rows: Vec<Row>,
@@ -1833,7 +1910,7 @@ struct Step {
     saved: Vec<Saved>,
 }
 
-struct Own {
+pub struct Own {
     folders: Vec<PathBuf>,
     roots: Vec<PathBuf>,
 }
@@ -1917,7 +1994,7 @@ impl Links {
 }
 
 /// Whether two states are the same to the person. A clone is only read when all else agrees.
-fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
+pub fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
     let (
         FileState::File { content: x, bytes: n, mode: p },
         FileState::File { content: y, bytes: m, mode: q },
@@ -2048,7 +2125,7 @@ mod tests {
 
     fn journal(store: &Store, session: &SessionWriter, root: &Path) -> Arc<Core> {
         let db = Db::open(&store.data().join("changes/p")).unwrap();
-        Core::open((db, Vec::new()), session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
+        Core::open(History::alone(db), session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
     }
 
     fn start(dir: &Path) -> (Store, SessionWriter, PathBuf) {
@@ -2088,7 +2165,8 @@ mod tests {
                     .transaction(|db| db::put_change(db, &core.origin("c", None), source, &rows, false))
                     .unwrap();
                 if source == ChangeSource::Rewind {
-                    let body = EventBody::Rewound { to_event: 1, files: vec![], conversation: true };
+                    let body =
+                        EventBody::Rewound { to_event: 1, files: vec![], conversation: true, count: None };
                     let text = serde_json::to_string(&body).unwrap();
                     locked(&core.db)
                         .db
@@ -2185,7 +2263,7 @@ mod tests {
         fs::write(root.join("a"), "old").unwrap();
         let limits = ChangeLimits { disk: 10, ..ChangeLimits::default() };
         let core = Core::open(
-            (Db::open(&store.data().join("changes/p")).unwrap(), Vec::new()),
+            History::alone(Db::open(&store.data().join("changes/p")).unwrap()),
             session,
             vec![root.clone()],
             limits,
@@ -2211,7 +2289,7 @@ mod tests {
             let (store, session, root) = start(dir.path());
             let limits = ChangeLimits { lasts, ..ChangeLimits::default() };
             let core = Core::open(
-                (Db::open(&store.data().join("changes/p")).unwrap(), Vec::new()),
+                History::alone(Db::open(&store.data().join("changes/p")).unwrap()),
                 session,
                 vec![root.clone()],
                 limits,

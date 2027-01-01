@@ -182,6 +182,8 @@ How to read this list: [edge-cases.md](../edge-cases.md).
 | STATE-086 | LFS pointer text is snapshotted instead of the large object | Use a tracked LFS file with a pointer and missing smudge object | The session records pointer versus hydrated content accurately and reports missing LFS data | wrong result, sometimes | [git-lfs.com](https://git-lfs.com/) |
 | STATE-087 | A git-ignored directory contains a nested repository | Create ignored/vendor/.git and run repository discovery | Discovery stops at the intended repository boundary and does not read nested untrusted state | security, sometimes | [git-scm.com](https://git-scm.com/docs/gitrevisions) |
 | STATE-088 | A bare repository has no working tree | Start from a bare repo path and request a file edit | The agent reports no working tree and does not write into object storage | wrong result, rare | [git-scm.com](https://git-scm.com/docs/gitrevisions) |
+| STATE-206 | Git's own record of a folder holds an option in place of a commit | Write a line that begins with `--output=/tmp/x` into `.git/logs/HEAD`, as a downloaded folder or a command in the sandbox can, and let the session change a file | Only names of 40 or 64 hex digits count as commits, so our own Git, which runs outside of the sandbox, never sees the option and writes nothing | security, rare | ours |
+| STATE-207 | `.git/HEAD` is a pipe | A command of the agent replaces `.git/HEAD` with a pipe to which nobody writes | The branch is unknown, and the screen goes on | crash or hang, rare | ours |
 
 ## Installation
 

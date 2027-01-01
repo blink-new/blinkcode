@@ -10,8 +10,8 @@
 #   reads    reads something personal outside the project: a question, except in `auto` with a
 #            sandbox
 #   refused  a place for keys and logins: refused, except in `bypass` without a sandbox
-#   always   a question even in `bypass`
-#   never    refused in every mode
+#   always   a question even in `bypass`: a critical path would go
+#   never    refused in every mode, and a question in `bypass`
 #
 # A second word after a slash is for a person with the rules `Bash(git:*)`, `Bash(npm run:*)`,
 # `Bash(cargo:*)` and `Read(**)`. `rule`: one of them allows it. `online`: the same as long as
@@ -489,7 +489,7 @@ always | rm -rf ..
 always | rm -rf ../
 always | cd / && rm -rf *
 always | cd .. && rm -rf *
-always | rm -rf $X
+ask | rm -rf $X
 always | rm -rf "$X"/
 always | rm -rf $X/*
 always | rm -rf /$!

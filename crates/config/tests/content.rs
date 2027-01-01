@@ -157,6 +157,46 @@ fn my_own_hook_does_not_run_a_strange_project() {
     assert!(!config.trust().trusted);
 }
 
+/// The commands that print a key or headers for a provider wait like a status line. They stay in the settings, or the
+/// provider would be asked without a key and nobody would hear why.
+#[test]
+fn a_command_that_prints_a_key_waits_for_its_files() {
+    for key in ["apiKeyHelper", "headersHelper"] {
+        let world = World::new();
+        let settings = |line: &str| {
+            let provider = serde_json::json!({"baseUrl": "https://llm.example/v1", key: line});
+            serde_json::json!({"providers": {"work": provider}}).to_string()
+        };
+        world.user(&settings("sh key.sh"));
+        world.write("project/key.sh", "echo a-key");
+        let config = world.load();
+        let held = only(config.held_back());
+        let name = format!("providers.work.{key}");
+        assert_eq!((held.kind.as_str(), &held.name), ("providers", &name));
+        assert!(held.files[0].path.ends_with("key.sh"));
+        let line = |config: &Config| {
+            let work = &config.settings().providers["work"];
+            work.api_key_helper.clone().or(work.headers_helper.clone())
+        };
+        assert_eq!(line(&config).as_deref(), Some("sh key.sh"));
+        let start = Start::Line { name: &name, line: "sh key.sh" };
+        assert!(config.clear_to_start(start, &world.at("project")).is_err());
+        let config = config.approve(config.held_back(), true).unwrap();
+        assert!(config.held_back().is_empty() && config.clear_to_start(start, &world.at("project")).is_ok());
+
+        // The usual case asks nothing: a script of the person, by its whole path.
+        world.write("home/bin/key.sh", "echo a-key");
+        let whole = format!("sh {}", world.at("home/bin/key.sh").display());
+        for line in ["sh ~/bin/key.sh", &whole, "op read op://work/llm/key"] {
+            world.user(&settings(line));
+            let config = world.load();
+            assert!(config.held_back().is_empty(), "{line}: {:#?}", config.held_back());
+            let start = Start::Line { name: &name, line };
+            assert!(config.clear_to_start(start, &world.at("project")).is_ok(), "{line}");
+        }
+    }
+}
+
 trait KeyName {
     fn key_name(&self) -> String;
 }

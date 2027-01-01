@@ -60,6 +60,31 @@ fn a_skill_is_found_and_put_into_the_prompt() {
     assert!(format!("{:?}", person.sent()).contains("/team-291 for May"));
 }
 
+/// 4P23: what somebody types stands at the top where it is the name, or where a skill is for that first of all.
+#[test]
+fn the_skill_for_it_stands_on_top() {
+    let skill = |(name, description): (&str, &str)| blinkcode_tui::CustomCommand {
+        name: name.into(),
+        argument: String::new(),
+        description: description.into(),
+        finds: false,
+    };
+    let mut person = Person::new();
+    let all = [
+        ("acme-delegate", "Hands work to another agent and opens the pull request at the end"),
+        ("both", "Pull the newest state and answer each request"),
+        ("pull-request", "Does it"),
+        ("ship", "Open a pull request for this branch"),
+        ("weather", "Tells the weather"),
+    ];
+    person.app.set_commands(all.map(skill).to_vec());
+    run(&mut person, "/skills");
+    let page = person.types("pull request");
+    let at = |name: &str| page.lines().position(|row| row.contains(name));
+    let order = ["/pull-request", "/ship", "/acme-delegate", "/both"].map(at);
+    assert!(order.is_sorted() && order.iter().all(Option::is_some) && page.contains("4 of 5"), "{page}");
+}
+
 /// Somebody can be quicker than the skills are read. The page has them as soon as they are there.
 #[test]
 fn a_page_that_was_opened_early_gets_its_skills() {

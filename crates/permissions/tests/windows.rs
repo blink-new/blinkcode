@@ -66,11 +66,12 @@ fn every_name_of_a_file_on_windows() {
             );
         }
     }
-    // Where Git is installed nobody here knows, and a rule may be about that place.
+    // Where Git is installed nobody here knows, and a rule may be about that place. Full access goes by rules that
+    // surely fit.
     let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Read(docs/**)"), false);
     for path in ["/etc/passwd", "/usr/x", "/proc/self/cwd/docs/a.md"] {
-        for mode in [AcceptEdits, Bypass] {
-            assert_eq!(world.run(&engine, mode, &format!("cat {path}")).action, Ask, "{path}");
+        for (mode, action) in [(AcceptEdits, Ask), (Bypass, Allow)] {
+            assert_eq!(world.run(&engine, mode, &format!("cat {path}")).action, action, "{path} {mode:?}");
         }
     }
     let engine = world.engine(RuleSet::new(), false);

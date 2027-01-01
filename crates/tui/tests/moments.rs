@@ -295,6 +295,13 @@ fn the_state_line_says_what_it_waits_for() {
     person.waits(45_000);
     let screen = person.screen();
     assert!(screen.contains("Nothing from the model for 45s"), "{screen}");
+    // The line, or the model? Neither word is from the model, so the time goes on.
+    for (is_connecting, words) in
+        [(true, "Connecting to Blink for 45s"), (false, "Sent to Blink, nothing back for 45s")]
+    {
+        person.sees(None, json!({"type": "waiting", "provider": "Blink", "is_connecting": is_connecting}));
+        assert!(person.screen().contains(words), "{}", person.screen());
+    }
     person.sees(
         None,
         json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529). The fault is at the provider, not here"}),
@@ -493,6 +500,48 @@ fn without_a_network_the_question_comes_back() {
     assert!(matches!(&sent[..], [Command::Prompt { parts }] if parts.len() == 1), "{sent:?}");
 }
 
+/// 4P13: the same when the person ends it, whatever it waited for. With an answer there is nothing to send again.
+#[test]
+fn whoever_stops_the_waiting_has_their_words_again() {
+    let stops = |person: &mut Person| {
+        person.press(Code::Escape);
+        person.sent();
+        person.sees(
+            None,
+            json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 2_400}),
+        );
+        person.screen()
+    };
+    let mut person = working();
+    loses_the_network(&mut person);
+    let screen = stops(&mut person);
+    assert!(screen.contains("Stopped after 2.4s. Press Enter to send your message again."), "{screen}");
+    assert_eq!(screen.matches("split the work").count(), 2, "above and in the line: {screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::Prompt { parts: Vec::new() }]);
+
+    let busy =
+        json!({"type": "retrying", "attempt": 1, "max_attempts": 5, "delay_ms": 9_000, "reason": "busy"});
+    let connects = json!({"type": "waiting", "provider": "a.example", "is_connecting": true});
+    for waits in [&busy, &connects] {
+        let mut person = working();
+        person.sees(None, waits.clone());
+        assert!(stops(&mut person).contains("Press Enter to send your message again."), "{waits}");
+    }
+
+    let mut person = working();
+    person.sees(None, busy.clone());
+    person.types("and another thing");
+    let screen = stops(&mut person);
+    assert!(!screen.contains("Press Enter") && screen.contains("and another thing"), "{screen}");
+
+    let mut person = working();
+    person.sees(None, busy);
+    person.sees(None, json!({"type": "text_delta", "text": "I see."}));
+    let screen = stops(&mut person);
+    assert!(!screen.contains("Press Enter") && screen.contains("Ask a follow-up"), "{screen}");
+}
+
 /// Whoever has written something else meanwhile keeps that.
 #[test]
 fn without_a_network_nothing_is_written_over() {
@@ -622,7 +671,7 @@ fn the_lists_of_prompts_have_a_title_and_keys() {
         assert!(person.press(Code::Escape).contains("@ files"));
         person.waits(10_000);
     };
-    opens(&[Key { ctrl: true, ..Key::new(Code::Char('r')) }], "History");
+    opens(&[Key { ctrl: true, ..Key::new(Code::Char('r')) }], "Prompts in this folder");
     opens(&[Code::Escape.into(), Code::Escape.into()], "Go back to before a prompt");
 }
 
@@ -855,19 +904,27 @@ fn an_answer_to_a_command_waits_for_whoever_asked() {
     assert!(!person.screen().contains("esc again"));
 }
 
-/// Two things are saved one after the other. The answer to the first came late, and kept the one to the second away.
+/// Two things are saved, and their answers can come in any order. The one to the last wish stays.
 #[test]
 fn an_older_answer_keeps_no_newer_one_out() {
-    let mut person = Person::new();
-    let wanted = person.app.notices();
-    person.app.say_unless_newer("Thinking low, also for new sessions", wanted);
-    person.app.say_unless_newer("verbose, from now on", wanted);
-    assert!(person.screen().contains("verbose, from now on"), "{}", person.screen());
+    let (older, newer) = ("Thinking low, also for new sessions", "verbose, from now on");
+    for is_in_order in [true, false] {
+        let mut person = Person::new();
+        let (first, second) = (person.app.wish(), person.app.wish());
+        let answers = [(older, first), (newer, second)];
+        let order = if is_in_order { [0, 1] } else { [1, 0] };
+        order.iter().for_each(|at| person.app.say_unless_newer(answers[*at].0, answers[*at].1));
+        let screen = person.screen();
+        assert!(screen.contains(newer) && !screen.contains(older), "{is_in_order}: {screen}");
 
-    // What was wanted later stays.
-    let wanted = person.app.notices();
-    person.app.say("Copied the selection");
-    person.app.say_unless_newer("light, from now on", wanted);
-    let screen = person.screen();
-    assert!(screen.contains("Copied the selection") && !screen.contains("light, from now on"), "{screen}");
+        // What is said at once counts from then on.
+        let wish = person.app.wish();
+        person.app.say("Copied the selection");
+        person.app.say_unless_newer("light, from now on", wish);
+        let screen = person.screen();
+        assert!(
+            screen.contains("Copied the selection") && !screen.contains("light, from now on"),
+            "{screen}"
+        );
+    }
 }

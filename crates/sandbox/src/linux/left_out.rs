@@ -75,8 +75,7 @@ pub fn settled(
         index.as_ref().is_none_or(|names| has(names, inside))
     };
     let settle = |(place, filler): &(PathBuf, Filler)| {
-        let is_file = matches!(filler, Filler::File(_));
-        (place.clone(), if is_file && is_known(place) { Filler::Folder } else { *filler })
+        (place.clone(), if filler.is_file() && is_known(place) { Filler::Folder } else { *filler })
     };
     missing.iter().map(settle).collect()
 }
@@ -102,7 +101,7 @@ pub fn left_out(missing: &[(PathBuf, Filler)], is_open: IsOpen<'_>) -> BTreeMap<
     let mut lines: BTreeMap<PathBuf, String> = BTreeMap::new();
     for (place, _) in missing.iter().filter(|(place, filler)| {
         // Git leaves empty folders out by itself, and never lists what lies in `.git`.
-        matches!(filler, Filler::File(_)) && !place.iter().any(|part| part == ".git")
+        filler.is_file() && !place.iter().any(|part| part == ".git")
     }) {
         let Some(repository) = around(place, is_open) else { continue };
         let list = repository.all.join("info/exclude");

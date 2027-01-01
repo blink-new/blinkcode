@@ -12,15 +12,14 @@ use support::*;
 /// Somebody with our review, or with a skill of their own that has its name.
 fn with_review(is_ours: bool) -> Person {
     let mut person = Person::new();
-    let description = if is_ours { "A fresh agent looks" } else { "As we do it" };
-    let review = CustomCommand {
-        name: REVIEW.into(),
-        argument: String::new(),
-        description: description.into(),
-        finds: is_ours,
-    };
-    person.app.set_commands(vec![review]);
+    person.app.set_commands(commands(is_ours));
     person
+}
+
+fn commands(is_ours: bool) -> Vec<CustomCommand> {
+    let description = if is_ours { "A fresh agent looks" } else { "As we do it" };
+    let name = REVIEW.into();
+    vec![CustomCommand { name, argument: String::new(), description: description.into(), finds: is_ours }]
 }
 
 /// What the screen asks for, with its number.
@@ -124,4 +123,38 @@ fn a_review_of_their_own_stays_theirs() {
     person.press(Code::Enter);
     assert_eq!(prompts(&mut person), ["/review"]);
     assert_eq!(asked(&mut person), None);
+}
+
+/// The commands come a moment after the screen. Whoever has typed the space by then gets the list all the same, and
+/// one that was closed, or words that were typed behind it, stay as they are.
+#[test]
+fn a_list_opens_for_what_was_typed_before_the_commands_came() {
+    for (typed, query) in [
+        ("/review ", Some("")),
+        ("/review --commit ", Some("--commit ")),
+        ("/review the tests", None),
+        ("/rev", None),
+    ] {
+        let mut person = Person::new();
+        person.types(typed);
+        assert_eq!(asked(&mut person), None);
+        person.app.set_commands(commands(true));
+        assert_eq!(
+            asked(&mut person).map(|(_, query)| query).as_deref(),
+            query,
+            "{typed}: {}",
+            person.screen()
+        );
+    }
+    let mut person = Person::new();
+    person.types("/review ");
+    person.app.set_commands(commands(false));
+    assert_eq!(asked(&mut person), None, "a skill of the person with this name has no list");
+
+    let mut person = with_review(true);
+    person.types("/review ");
+    person.press(Code::Escape);
+    asked(&mut person);
+    person.app.set_commands(commands(true));
+    assert_eq!(asked(&mut person), None, "it was closed: {}", person.screen());
 }

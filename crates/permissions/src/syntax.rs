@@ -162,6 +162,8 @@ pub(crate) enum Change {
     /// `${name:-…}`
     Default(Pieces),
     Length,
+    /// `${name:?…}`: the shell stops when it is empty.
+    Guarded(Pieces),
     /// Everything else in `${…}`; the pieces may hold commands.
     Other(Pieces),
 }
@@ -1293,7 +1295,12 @@ impl Parser {
                 }
             }
         }
-        let change = if fills_in && !listed { Change::Default(inside) } else { Change::Other(inside) };
+        let change = match change {
+            _ if listed => Change::Other(inside),
+            ":?" => Change::Guarded(inside),
+            _ if fills_in => Change::Default(inside),
+            _ => Change::Other(inside),
+        };
         Ok(Piece::Variable { name, quoted, change })
     }
 

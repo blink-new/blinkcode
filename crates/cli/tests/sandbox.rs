@@ -693,6 +693,30 @@ async fn nobody_hears_of_the_folders_that_protect_a_project() {
     assert_eq!((second.stdout.as_str(), second.stderr.as_str()), ("Hi.\n", ""));
 }
 
+/// The model looked into these folders, and took them for a part of the project.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_hears_once_which_folders_are_only_of_the_sandbox() {
+    let words = "[Only there, and empty, because of the sandbox: ";
+    let stage = Stage::apart().await;
+    stage.write(".vscode/tasks.json", "{}");
+    let got = call_with(&stage, PLAIN, &[run("echo hello"), run("ls -A"), run("ls -A .claude")]).await;
+    let (said, told) = got[1].split_once(words).unwrap();
+    assert!(said.contains(".claude\n") && told.contains("`.claude`"), "{got:?}");
+    assert!(said.contains(".vscode\n") && !told.contains(".vscode"), "the project has that one: {got:?}");
+    assert!(!got[0].contains(words) && !got[2].contains(words), "{got:?}");
+
+    // The person sees what the command printed, and nothing else.
+    plan(&stage, &[run("ls -A")]);
+    let terminal = open(&stage, &[]);
+    say(&terminal, "look");
+    terminal.wait_for("Done.").unwrap();
+    terminal.press(Key::Ctrl('o')).unwrap();
+    let screen = terminal.wait_for(".claude").unwrap();
+    assert!(screen.contains(".mcp.json") && !screen.contains("because of"), "{screen}");
+    assert_eq!(results(&stage)[0].matches(words).count(), 1);
+}
+
 /// F-0526
 #[tokio::test]
 async fn a_background_command_is_looked_at_and_ended_with_its_children() {
@@ -1164,6 +1188,36 @@ async fn single_places_are_opened_and_closed_for_commands() {
     assert_eq!(std::fs::read_to_string(aws("config")).unwrap(), "region\n", "{got:#?}");
     let told = "sandbox.readable counts only in your own settings";
     assert!(ended.stderr.contains(told), "{}", ended.stderr);
+}
+
+/// F-0471: who closes a folder closes what is in it, under every name it has. Two parts hold this: the rules give the
+/// sandbox the real path beside the name, and the sandbox finds it by itself. So this goes red only when both are gone.
+#[tokio::test]
+async fn a_folder_that_is_closed_by_a_link_is_closed_by_its_real_path() {
+    let stage = Stage::apart().await;
+    at_home(&stage, "real/key", "SECRET\n");
+    let home = stage.home.path().canonicalize().unwrap();
+    std::os::unix::fs::symlink(home.join("real"), home.join("private")).unwrap();
+    let read = |folder: &str| format!("cat '{}'", home.join(folder).join("key").display());
+    for (places, is_closed) in
+        [(json!([]), false), (json!(["~/private/"]), true), (json!(["~/private"]), true)]
+    {
+        let settings = json!({"sandbox": {"unreadable": places}});
+        at_home(&stage, "blinkcode/settings.json", &settings.to_string());
+        let calls = [
+            // No rule of ours can read these two, so only the walls can hold them.
+            hidden(&stage, &read("real")),
+            hidden(&stage, &read("private")),
+            ("Read", json!({"file_path": home.join("real/key")})),
+            ("Read", json!({"file_path": home.join("private/key")})),
+            run("echo works"),
+        ];
+        let got = call(&stage, &calls).await;
+        for (number, text) in got[..4].iter().enumerate() {
+            assert_eq!(text.contains("SECRET"), !is_closed, "{number} with {places}: {got:#?}");
+        }
+        assert_eq!(got[4], "works\n", "with {places}: {got:#?}");
+    }
 }
 
 /// F-0471: a file with keys is a question, and here nobody can answer it. Who names the file has answered it,

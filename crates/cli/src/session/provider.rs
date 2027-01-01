@@ -2,15 +2,16 @@
 
 use std::sync::Arc;
 
-use blinkcode_account::{ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, choose_key};
+use blinkcode_account::{Environment, Hosts, NoKey};
 use blinkcode_config::Config;
 use blinkcode_models::{Client, Endpoint};
 use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
-use super::{BLINK, Failure, Notes, other_provider, own_models, own_providers, usage};
+use super::{BLINK, Failure, Notes, other_provider, own_models, own_providers, printed, usage};
 use crate::{
+    blink_key::{self, Chosen},
     exit::Exit,
     first,
     headless::args::RunArgs,
@@ -52,6 +53,7 @@ pub async fn connect(
     let options = |provider: &str| {
         let mut options = own_models::options(cli, config, provider);
         options.masker = notes.masker.clone();
+        options.prints = Some(printed::by(config, provider, &notes.live));
         options
     };
     let of_blink = named.strip_prefix("blink:");
@@ -69,10 +71,7 @@ pub async fn connect(
         return Ok(Provider { name, model, client, key_source, net, is_stand_in: false, search: Vec::new() });
     }
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
-    let profiles = Profiles::of_this_person().map_err(usage)?;
-    let active = ActiveProfile::at(config.paths().data.join("profile")).get().map_err(usage)?;
-    let request = KeyRequest { key: None, profile: cli.profile.clone(), active };
-    let chosen = match choose_key(&request, &environment, &profiles) {
+    let chosen = match blink_key::chosen(config, cli.profile.as_deref()) {
         Ok(chosen) => chosen,
         Err(NoKey::SignedOut) => {
             return Err(Failure { exit: Exit::SignIn, message: first::for_a_script(config).await });
@@ -82,22 +81,36 @@ pub async fn connect(
             return Err(Failure { exit, message: error.to_string() });
         }
     };
-    if !chosen.passed_over.is_empty() {
-        notes.set_up(chosen.explain());
+    config.policy().workspace(chosen.workspace_id().unwrap_or("of this key")).map_err(usage)?;
+    let key_source = chosen.source().to_string();
+    let mut endpoint = own_providers::blink(config, &hosts);
+    let is_printed = matches!(chosen, Chosen::Helper);
+    if let Chosen::Key(chosen) = chosen {
+        if !chosen.passed_over.is_empty() {
+            notes.set_up(chosen.explain());
+        }
+        endpoint = endpoint.with_key(chosen.key);
+        endpoint.account = chosen.workspace_id;
     }
-    config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
-    let mut endpoint = own_providers::blink(config, &hosts).with_key(chosen.key.clone());
-    endpoint.account = chosen.workspace_id;
     let origin = hosts.ai("").origin().ascii_serialization();
     let client = Client::new(endpoint, net.clone(), options(BLINK));
+    if is_printed {
+        client.sign_in_by(blink_key::renews(config, &notes.live));
+    }
     // After another sign-in the search is on its account, too.
     let payer = client.clone();
-    let search = BlinkSearch::new(net.clone(), &origin, move || payer.signed_in_key());
+    let search = BlinkSearch::new(net.clone(), &origin, move |was_refused| {
+        let payer = payer.clone();
+        async move {
+            let key = payer.key_to_send(was_refused).await.map_err(|error| error.to_string())?;
+            key.ok_or_else(|| "not signed in".into())
+        }
+    });
     Ok(Provider {
         name: BLINK.into(),
         model: client.full_name(of_blink.unwrap_or(named)),
         client,
-        key_source: chosen.source.to_string(),
+        key_source,
         net,
         is_stand_in: false,
         search: vec![Arc::new(search)],

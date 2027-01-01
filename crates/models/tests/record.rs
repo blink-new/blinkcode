@@ -4,11 +4,12 @@
 
 mod support;
 
-use blinkcode_models::decode;
-use blinkcode_protocol::FinishReason;
+use std::path::Path;
+
+use blinkcode_models::Endpoint;
 use blinkcode_testkit::{FakeModel, Reply};
 use serde_json::{Value, json};
-use support::{Answer, recorder, scrub::Scrubber};
+use support::{recorder, scrub::Scrubber};
 
 const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTEST";
 
@@ -53,9 +54,14 @@ fn script() -> [Reply; 6] {
         ]),
         events(&[
             json!({"type": "message_start", "message": {"id": "msg_secret_7", "model": "m", "usage": {"input_tokens": 9}}}),
-            block(0, json!({"type": "tool_use", "id": "toolu_secret_8", "name": "Read", "input": {}})),
-            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": arguments}}),
+            block(
+                0,
+                json!({"type": "thinking", "thinking": "First the file.", "signature": "c2VjcmV0LXNlYWw"}),
+            ),
             json!({"type": "content_block_stop", "index": 0}),
+            block(1, json!({"type": "tool_use", "id": "toolu_secret_8", "name": "Read", "input": {}})),
+            json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": arguments}}),
+            json!({"type": "content_block_stop", "index": 1}),
             end("tool_use"),
             json!({"type": "message_stop"}),
         ]),
@@ -67,12 +73,17 @@ fn script() -> [Reply; 6] {
     ]
 }
 
+fn at(gateway: &FakeModel) -> Endpoint {
+    let mut endpoint = Endpoint::blink();
+    endpoint.base_url = format!("{}/api/v1/ai", gateway.url());
+    endpoint
+}
+
 #[tokio::test]
 async fn six_calls_become_six_files_without_anything_of_the_account() {
     let gateway = FakeModel::start(script()).await.unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let address = format!("{}/api/v1/ai", gateway.url());
-    recorder::record(&address, KEY, folder.path(), &|_| {}).await.unwrap();
+    recorder::record(&at(&gateway), KEY, folder.path(), &|_| {}).await.unwrap();
 
     let requests = gateway.requests();
     assert_eq!(requests.len(), 6);
@@ -80,30 +91,21 @@ async fn six_calls_become_six_files_without_anything_of_the_account() {
     for request in requests.iter().step_by(2) {
         assert!(request.body.to_string().contains("iVBORw0KGgo"), "the picture is in {}", request.path);
     }
-    for (name, format, model) in recorder::FORMS {
+    recorder::check(folder.path()).unwrap();
+    for (name, ..) in recorder::FORMS {
         for turn in 1..=2 {
             let file = std::fs::read_to_string(folder.path().join(format!("{name}-{turn}.sse"))).unwrap();
             for left in ["secret", "812", "1798640773", "c2Vjcm", KEY] {
                 assert!(!file.contains(left), "{left} is in {name}-{turn}: {file}");
             }
-            let mut answer = Answer::default();
-            for event in decode(format, model, None, file.as_bytes()) {
-                answer.push(&event.unwrap());
-            }
-            let reason = if turn == 1 { FinishReason::ToolCalls } else { FinishReason::Stop };
-            assert_eq!(answer.finish_reason(), Some(reason), "{name}-{turn}");
-            let message = answer.into_message();
-            if turn == 1 {
-                let call = message.tool_calls().next().unwrap();
-                assert_eq!(
-                    (call.name.as_str(), call.arguments.as_str()),
-                    ("Read", r#"{"file_path":"note.txt"}"#)
-                );
-            } else {
-                assert_eq!(message.plain_text(), "Red, heron.");
-            }
         }
     }
+}
+
+/// F-0384, with what real models said.
+#[test]
+fn every_form_gives_a_thought_a_call_and_an_answer_about_a_picture() {
+    recorder::check(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/forms")).unwrap();
 }
 
 /// A model that goes on calling tools can't spend more than was agreed.
@@ -112,8 +114,7 @@ async fn it_stops_when_an_answer_is_not_what_was_planned() {
     let [first, ..] = script();
     let gateway = FakeModel::start([first.clone(), first]).await.unwrap();
     let folder = tempfile::tempdir().unwrap();
-    let address = format!("{}/api/v1/ai", gateway.url());
-    let why = recorder::record(&address, KEY, folder.path(), &|_| {}).await.unwrap_err();
+    let why = recorder::record(&at(&gateway), KEY, folder.path(), &|_| {}).await.unwrap_err();
     assert!(why.contains("another way than planned"), "{why}");
     assert_eq!(gateway.requests().len(), 2);
 }

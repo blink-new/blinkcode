@@ -4,6 +4,120 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+## [0.1.5] - 2027-01-01
+
+**Please update: this version closes gaps in the questions about commands.** It also lets an agent work on a branch of its own with `--worktree`, shows and changes permission rules on a page, and has `/status`, `/diff` and `/usage` say what you asked for on one page each.
+
+### Security
+
+- A rule or a yes for one command no longer counts for what stands beside it in the same line. A command that can find keys, logins or what a rule refuses asks for itself, except in full access.
+- A `deny` rule with a pipe, such as `Bash(curl * | bash*)`, now refuses what it names.
+- `deny` and `ask` rules also fit other spellings of the same command, such as `/bin/rm` for `rm`, options in another order, and `$HOME` for `~`.
+- A command asks when its code names a file with keys, except in full access. Code that names a place of keys and logins, such as `~/.ssh`, doesn't run outside the sandbox together with another command.
+- In `auto`, a permission to change any file, such as `Edit` or `Edit(~/**)`, no longer counts: a change outside the project is judged there.
+- In a session in your home folder, programs on your `PATH`, start-up files and missing places of keys are protected too.
+- On Linux, settings in `~/.config` and `~/.local` stay protected when something else stands in the place of these folders.
+- The command of `headersHelper` starts only after a look at the files it runs. A new or changed script in the project waits for your approval.
+
+### Added
+
+- `blinkcode --worktree fix` works in a folder and on a branch of its own, and your folder stays as it is. `#12` as the name starts from a pull request. `blinkcode worktree list` and `remove` look after them.
+- On `/permissions` you can add a rule with `a`, remove one with `x` and bring it back with `u`. It counts from the agent's next call on.
+- `/init` has the agent write an `AGENTS.md` for your project, or shows what it would change in yours.
+- `/import` brings over what OpenCode and Codex are set up with, after your yes and without leaving the session.
+- `/plan` with words plans those first. `/mention` opens the list of files.
+- In the list of `/resume`, `ctrl+a` shows the sessions of all folders.
+- `apiKeyHelper` in the settings runs a command that prints your key, for Blink or for another provider. It runs again when the key gets old or is refused.
+- What you send while a question waits stands below it until you have answered.
+- The screen says what it waits for when nothing comes back for three seconds, and `/status` how long the last answer took.
+- `--append-agent-prompt "…"` adds instructions for every agent of a run, and not for the main one.
+- A question about a command that can throw work away names the other agents with changes in the same folder.
+- The name of a session stands in the first row.
+
+### Changed
+
+**Full access works as in Claude Code.** It asks only for what your own `ask` rules name, when a hook asks, and before a command deletes your home folder, your disk or a whole project. What your `deny` rules name is refused without a question, and places of keys and logins, such as `~/.ssh`, stay closed, as before. The question about deletions can miss one that is hidden in a program, so it doesn't replace a backup.
+
+#### Pages
+
+- The top of the window and `/diff` show one list: the files this session changed and nobody has committed. Press `c` for all changes since the last commit, and `s` to come back.
+- `/status` is one page. `/doctor` has its own, with only what doesn't work and what to do about it.
+- `/usage` counts in credits when your plan's credits pay. A provider of your own stands beside it in dollars.
+- `/model` shows your own models on top, and prices in what pays for them. The conversation says where another model begins to answer.
+- The start page says what waits for you, such as `4 servers need a sign-in, 3 don't work · /mcp`.
+
+#### Going back
+
+- After `/undo` and `/rewind` the prompt that comes back is marked. What you type takes its place, and an arrow key goes into it.
+- `/undo` says how many ignored files go back, and `ctrl+o` shows the names of all files. Afterwards a line says how many were restored and how many removed.
+- "Go back further" says for each prompt what going back to exactly there brings back.
+- A turn whose files were taken back says "undone", until `/redo` brings them back.
+
+#### Names and words
+
+- `/` finds skills and commands by what they are for when no name fits. `@` shows files before agents.
+- `--permission-mode` takes the names on the screen, such as `ask-first` and `full-access`. The old ones still work.
+- `blinkcode import` asks for settings and MCP servers one after the other, and you can name the servers you want.
+- After `/login` a line says who pays now.
+- `/resume` shows which session is open in another window, and opens it as a copy.
+- On Linux, the agent and `/status` are told which empty folders are there only because of the sandbox.
+- When Blink Code itself breaks, it says so in one line, with the place of the report and the command that goes on with your session. The report quotes nothing of your conversation or files.
+
+#### Speed
+
+- A session with long thoughts, or with much from other agents, opens up to three times as fast and takes less than half the memory.
+- Requests to Blink of up to 8 MB are sent packed, so a long conversation arrives sooner on a slow line.
+- An agent that may use only some MCP servers isn't told about the others.
+
+### Fixed
+
+#### Work and sessions
+
+- On a new computer, the first request has the level that `--effort` or the settings name.
+- On Linux, a project is found again with its sessions after you rename or move its folder.
+- On Linux, the agent no longer asks before it deletes temporary folders of its own commands.
+- "✓ Passed" stands only beside a command that ran a check, also for a goal.
+- `/diff turn` shows the files as they were before the turn and after it, and leaves out a turn you took back.
+- Undo asks about what a command went on changing after Blink Code was closed.
+- Esc while it tries to reach the model again gives your message back.
+- `blinkcode resume --last` goes on with the last session.
+- No agent starts when the folder of the session is gone.
+- What was said in an erased session is gone at once, also from the files beside the list of sessions. Each start clears what an earlier version left there.
+
+#### Models, money and sign-in
+
+- A limit in dollars holds when the credits of your plan pay, when a dearer model stands in, and after `/login` to another account.
+- With the Vercel AI Gateway, GPT models cost what the gateway says.
+- A model name that your provider doesn't list takes a second Enter. A slip no longer becomes the model of all new sessions.
+- A model that failed at once no longer stands under "Used lately".
+- Without a sign-in, commands that need a session say so and name `/login`. They showed nothing, or waited for ever.
+- The sign-in with the browser says that it waits and goes on by itself.
+- `/logout` also reaches a Blink model that stands in for another one.
+- When macOS keeps your terminal from a computer in your network, the error says where to allow it.
+
+#### MCP servers, skills and hooks
+
+- `/status`, `/doctor`, `/mcp` and `blinkcode doctor` say the same about each server.
+- The model hears when a server that failed can be used again.
+- `blinkcode mcp add name npx -y server` works without `--`. A timeout below 1,000 counts as seconds.
+- A server you remove on `/mcp` is no longer chosen again at once.
+- A hook whose script is missing is named from the start.
+- A skill that isn't found says "not found", and not "failed".
+
+#### Screen and typing
+
+- After you sent words to a question of an agent, the next sentence never answers another one.
+- A change you are asked about stands there whole when it fits into the window. `ctrl+o` shows all of it.
+- A failed command shows the line with the error, not only the end of its output.
+- The top of the window names the branch you are on, also after it changed.
+- A long project path leaves room for the name of the session, and keeps its end in the list of all folders.
+- `/review` opens its list when you type it right after the start.
+- A rule no longer asks about a command that it can't be about, and a question says each reason once.
+- What fits best stands first: `@lib` offers the folder `lib/`, and `/mode ask` chooses "Ask first".
+- A pasted name that is no command here is answered at once. A second Enter sends it as a message.
+- `/` begins a command in the list of prompts to go back to.
+- `--plain --continue` waits for the session before it shows `/usage`, `/status`, `/hooks` or `/permissions`.
+
 ## [0.1.4] - 2026-12-31
 
 Work in Zed with `blinkcode acp`, change the provider in the middle of a session with `/model`, and see every open session with `blinkcode agents`. `--continue` also finds a session whose program was killed. While you are writing, no key answers a question. Go to it with ↑ or ↓. Go back to any prompt with `/rewind`; `/redo` asks before it takes away newer work. The screen stays calm while the agent works, and most of a small window belongs to the conversation.

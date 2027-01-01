@@ -12,11 +12,12 @@ use std::{
 };
 
 use blinkcode_api::{FileChange, FileJournal};
+use blinkcode_protocol::report::FileCount;
 #[cfg(unix)]
 use blinkcode_protocol::report::RewindAction;
 use blinkcode_store::{
-    BaselineState, ChangeJournal, ChangeLimits, FileState, OnConflict, RewindScope, SessionWriter, Store,
-    StoreError, UncoveredReason,
+    BaselineState, ChangeJournal, ChangeLimits, FileState, OnConflict, RewindScope, SessionWriter, Skips,
+    Store, StoreError, UncoveredReason,
 };
 use common::*;
 
@@ -332,6 +333,15 @@ fn a_step_back_is_known_to_the_next_edit() {
     // What somebody else does after that is still told.
     fs::remove_file(&new).unwrap();
     assert!(work.write(vec![(new, Some("again"))]).unwrap_err().contains("deleted after the last read"));
+    // So is that of a file the person made where the undo had taken one away, once the agent has read it.
+    let second = work.prompt();
+    work.write(vec![(work.root.join("new.txt"), Some("mine"))]).unwrap();
+    work.back(second);
+    work.put("new.txt", "by hand");
+    has_read(&work.journal, &work.root.join("new.txt"));
+    fs::remove_file(work.root.join("new.txt")).unwrap();
+    let refused = work.write(vec![(work.root.join("new.txt"), Some("again"))]).unwrap_err();
+    assert!(refused.contains("deleted after the last read"), "{refused}");
     let third = work.prompt();
     work.edit("a.txt", "five").unwrap();
     work.back(third);
@@ -746,8 +756,14 @@ fn undo_goes_with_a_folder_that_moves() {
     work.command(|| work.put("new.txt", "same"));
     let Work { place, session, journal, root } = work;
     drop(journal);
-    if fs::metadata(&root).unwrap().created().is_err() {
-        return; // This disk can't tell one folder from another.
+    // Without it the disk can't tell one folder from another. In CI it has to, or this would show nothing.
+    #[cfg(unix)]
+    let born = blinkcode_config::OnDisk::at(&root).unwrap().born;
+    #[cfg(not(unix))]
+    let born = fs::metadata(&root).unwrap().created().ok();
+    if born.is_none() {
+        assert!(std::env::var_os("CI").is_none(), "this disk doesn't keep when a folder was made");
+        return;
     }
     let moved = root.with_file_name("renamed");
     fs::rename(&root, &moved).unwrap();
@@ -808,6 +824,40 @@ fn a_history_from_before_stays_with_its_folder() {
         let journal = place.store.journal(&session, vec![folder], ChangeLimits::default()).unwrap();
         let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
         assert_eq!(plan.files.len(), usize::from(!is_copy));
+    }
+}
+
+/// Static programs up to 0.1.3 never knew when a folder was made. What they wrote without it goes on, and knows it
+/// from then on: with the folder in the history, and also without that and without its number.
+#[test]
+fn a_history_without_the_moment_goes_on_and_learns_it() {
+    for has_folder in [true, false] {
+        let work = Work::with(ChangeLimits::default(), |_| {});
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        work.command(|| work.put("new.txt", "same"));
+        let Work { place, session, journal, root } = work;
+        drop(journal);
+        let changes = fs::read_dir(place.store.data().join("changes")).unwrap().next().unwrap().unwrap();
+        let open = || rusqlite::Connection::open(changes.path().join("undo-v1.sqlite")).unwrap();
+        let without = if has_folder {
+            "UPDATE folder SET identity = NULL"
+        } else {
+            "DROP TABLE folder; DROP TABLE elsewhere; UPDATE known SET number = 0 WHERE path = ''"
+        };
+        open().execute_batch(without).unwrap();
+        let file = session.path().with_file_name("project.json");
+        let mut known: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let moment = known.as_object_mut().unwrap().remove("folder");
+        fs::write(&file, known.to_string()).unwrap();
+
+        let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+        let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        assert_eq!((plan.files.len(), plan.uncovered.len()), (1, 0), "{has_folder}: {plan:?}");
+        drop(journal);
+        let learned: Option<String> =
+            open().query_row("SELECT identity FROM folder", [], |row| row.get(0)).unwrap();
+        assert_eq!(learned.as_deref(), moment.as_ref().and_then(|moment| moment.as_str()), "{has_folder}");
     }
 }
 
@@ -921,6 +971,53 @@ fn a_command_that_outlives_the_program_stays_in_the_record() {
     let journal = place.store.journal(&session, vec![root], ChangeLimits::default()).unwrap();
     journal.prepare().unwrap();
     assert_eq!(journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts.len(), 1);
+    // From here on nobody watches it any more, and what comes is nobody's here.
+    let later = add(&session, user("go on"));
+    fs::write(place.project.join("mine.txt"), "x").unwrap();
+    assert_eq!(journal.plan_rewind(later, RewindScope::Files).unwrap().files, []);
+    assert_eq!(watches(&place), 0);
+}
+
+fn watches(place: &Place) -> i64 {
+    let changes = fs::read_dir(place.store.data().join("changes")).unwrap().next().unwrap().unwrap();
+    let db = rusqlite::Connection::open(changes.path().join("undo-v1.sqlite")).unwrap();
+    db.query_row("SELECT COUNT(*) FROM watches", [], |row| row.get(0)).unwrap()
+}
+
+/// Nobody ever opens that session again, but others of the same folder. The first of them ends its watch, so
+/// what the person does for weeks isn't written down as the work of a command that is long gone. One that is
+/// open in another window keeps its own.
+#[test]
+fn another_session_ends_the_watch_of_one_that_is_gone() {
+    for is_open in [false, true] {
+        let work = Work::with(ChangeLimits::default(), |_| {});
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        let mut watch = work.journal.watch_command("slow", "make", LONG).unwrap();
+        watch.goes_on(false, LONG).unwrap().unwrap();
+        work.put("late.txt", "x");
+        let Work { place, session, journal, root } = work;
+        let id = session.id().clone();
+        // A program that is gone holds nothing any more.
+        let held = is_open.then_some((watch, journal, session));
+
+        let next = place.start();
+        let other = place.store.journal(&next, vec![root.clone()], ChangeLimits::default()).unwrap();
+        other.prepare().unwrap();
+        assert_eq!(watches(&place), i64::from(is_open));
+        fs::write(root.join("mine.txt"), "x").unwrap();
+        other.prepare().unwrap();
+        drop(other);
+        drop(held);
+
+        let session = place.store.resume(&id).unwrap();
+        let journal = place.store.journal(&session, vec![root], ChangeLimits::default()).unwrap();
+        journal.prepare().unwrap();
+        let asked = journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts;
+        let names: Vec<_> = asked.iter().map(|one| one.path.file_name().unwrap()).collect();
+        assert_eq!(names, if is_open { vec!["late.txt", "mine.txt"] } else { vec!["late.txt"] });
+        assert_eq!(watches(&place), 0);
+    }
 }
 
 /// Git goes on with a file that it knows, also when an ignore file names it later. A person knows it too.
@@ -948,6 +1045,38 @@ fn a_file_in_git_is_listed_whatever_ignores_it() {
     let shown = work.journal.describe(&plan, "do it".into(), 9);
     let named: Vec<_> = shown.files.iter().map(|file| (file.path.as_str(), file.is_ignored)).collect();
     assert_eq!(named, [("fixture.log", false), ("other.log", true)]);
+}
+
+/// 4P36: what is ignored is the work of the session only when a tool wrote it by name. A file that is as it was again
+/// has been touched all the same: meanwhile somebody may have committed it.
+#[test]
+fn the_files_of_the_session_are_known_by_name_and_last_change() {
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("kept.txt"), "one").unwrap();
+    });
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    let touched = || {
+        let files = work.journal.touched().unwrap().into_iter();
+        let name = |path: PathBuf| path.file_name().unwrap().to_str().unwrap().to_owned();
+        files.map(|(path, last)| (name(path), last)).unzip::<_, _, Vec<_>, Vec<_>>()
+    };
+    assert_eq!(touched().0, Vec::<String>::new());
+    work.edit("wanted.log", "a tool wrote it").unwrap();
+    work.command(|| {
+        work.put("kept.txt", "two");
+        work.put("noise.log", "noise");
+        work.put("deep/made.txt", "made");
+    });
+    let (names, before) = touched();
+    assert_eq!(names, ["made.txt", "kept.txt", "wanted.log"]);
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+    let (names, after) = touched();
+    assert_eq!(names, ["made.txt", "kept.txt", "wanted.log"]);
+    assert!(before.iter().zip(&after).all(|(before, after)| before < after), "{before:?} {after:?}");
+    assert!(work.journal.changed_since(0).unwrap().is_empty());
 }
 
 /// The program writes its own files while a command runs. Where its folders lie in the project, that is not
@@ -1607,4 +1736,50 @@ fn a_project_with_an_accent_works_in_every_spelling() {
         assert_eq!(fs::read(made.join("Sub/Note.txt")).unwrap(), b"one", "{folder}");
         assert_eq!(fs::read_dir(&made).unwrap().count(), 1, "{folder}");
     }
+}
+
+/// Step by step backwards, each number is what changed since then: a file that is as it was doesn't count, and
+/// neither does what the caller leaves out.
+#[test]
+fn counting_backwards_knows_each_step() {
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+    });
+    work.journal.prepare().unwrap();
+    let mut prompts = Vec::new();
+    for step in 0..5 {
+        prompts.push(work.prompt());
+        match step {
+            0 => work.edit("a.txt", "one\ntwo\n").unwrap(),
+            1 => {
+                work.command(|| {
+                    work.put("b.txt", "new\n");
+                    work.put("b.log", "noise\n");
+                });
+            }
+            2 => {
+                work.command(|| fs::remove_file(work.root.join("b.txt")).unwrap());
+            }
+            3 => work.edit("a.txt", "one\n").unwrap(),
+            _ => {}
+        }
+    }
+    let count = |changed, created, deleted, lines_added, lines_removed| FileCount {
+        changed,
+        created,
+        deleted,
+        lines_added,
+        lines_removed,
+    };
+    let steps = |skips: &Skips<'_>| -> Vec<FileCount> {
+        let mut all = work.journal.backwards(prompts[0], LONG, skips).unwrap();
+        prompts.iter().rev().map(|prompt| all.since(*prompt).unwrap()).collect()
+    };
+    let nothing = FileCount::default();
+    let wanted = [nothing, count(1, 0, 0, 0, 1), count(1, 0, 1, 0, 2), count(1, 0, 0, 0, 1), nothing];
+    assert_eq!(steps(&|_, is_ignored| is_ignored), wanted);
+    let log = |count: FileCount| FileCount { created: 1, lines_added: 1, ..count };
+    let with_log = [wanted[0], wanted[1], wanted[2], log(wanted[3]), log(wanted[4])];
+    assert_eq!(steps(&|_, _| false), with_log);
 }

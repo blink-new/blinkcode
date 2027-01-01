@@ -35,7 +35,6 @@ use crate::{
     listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
-    meter::Wish,
     receipt::Mark,
     record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
@@ -515,7 +514,8 @@ impl Agent {
         let hooks = look_at(&mut self.start_hooks).unwrap_or_default().context.into_iter().map(from_hook);
         // The toolset of the agent remembers what the model was told. This one is thrown away.
         let info = self.info();
-        let servers = self.host.shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
+        let servers = self.host.shared.parts.servers.as_ref();
+        let servers = servers.map(|servers| servers.for_agent(&info, self.host.tools.allowed()));
         let told = servers.as_ref().and_then(|servers| servers.update());
         texts.extend(hooks.chain(told).map(|note| from_program(&note)));
         let Some(servers) = servers.filter(|servers| servers.has_any()) else { return (Vec::new(), texts) };
@@ -931,7 +931,15 @@ impl Agent {
         let model = &self.using.model;
         let cost = match self.info().price {
             Some(price) if price.input > 0.0 => {
-                format!("That costs about ${:.2}.", tokens as f64 * price.input / 1e6)
+                let usd = tokens as f64 * price.input / 1e6;
+                match self.host.shared.parts.catalog.credits_for_a_dollar(model).map(|credits| usd * credits)
+                {
+                    Some(credits) if credits < 0.01 => "That costs under 0.01 credits.".to_owned(),
+                    Some(credits) => {
+                        format!("That costs about {} credits.", (credits * 100.0).round() / 100.0)
+                    }
+                    None => format!("That costs about ${usd:.2}."),
+                }
             }
             Some(_) => return,
             None => "Nobody knows what it costs.".to_owned(),
@@ -977,16 +985,19 @@ impl Agent {
                     () = shared.parts.catalog.look_for_price(&self.using.model) => info = self.info(),
                 }
             }
-            let wish = Wish {
-                price: shared.parts.catalog.dearest(&self.using.model, input),
-                input,
-                cached: self.surely_cached(input),
-                output: longest_answer(&info, input).into(),
-            };
+            let has_limit = self.host.purses.need_a_price();
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                () = shared.parts.catalog.look_who_pays(&self.using.model, has_limit) => {}
+            }
+            let cached = self.surely_cached(input);
+            let output = longest_answer(&info, input).into();
+            let wish = self.host.wish(&self.using.model, (input, cached), output);
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                reserved = self.host.set_aside(wish) => reserved.map_err(Stop::Budget)?,
+                reserved = self.host.set_aside(&self.using.model, wish) => reserved.map_err(Stop::Budget)?,
             };
             let mut request = self.request(&info, input);
             // Nobody may write more than what is left pays for.
@@ -1149,7 +1160,6 @@ impl Agent {
             temperature: None,
             max_output_tokens: info.max_output_tokens.map(|_| longest_answer(info, input)),
             output_schema: None,
-            needs_price: false,
         }
     }
 
@@ -1397,6 +1407,7 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::BadRequest { .. } => (ErrorKind::BadRequest, None),
         ModelError::Unavailable { .. } | ModelError::NotRunning { .. } => (ErrorKind::Unavailable, None),
         ModelError::Offline { .. } => (ErrorKind::Offline, None),
+        ModelError::Limit { .. } => return Stop::Budget(message),
     };
     Stop::Failed { kind, message, url }
 }

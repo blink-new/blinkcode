@@ -129,6 +129,51 @@ fn files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     paths.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
 }
 
+/// MODEL-340, 4P14: credits paid until somebody signed in to an account with money in it. The page of models knows before the
+/// next answer, and so does what a limit sets aside.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_sign_in_the_new_account_says_what_pays() {
+    let stage = signed_in().await;
+    stage.has_models(&[(MODEL, 200_000), ("zai/glm-5.4", 200_000)]);
+    let left = |balance: f64| {
+        let left = json!({"data": {"remaining": balance, "plan_credits": 100}});
+        stage.model.route("/api/v1/ai/credits", Reply::json(left));
+    };
+    left(0.0);
+    let terminal = open(&stage, &["--max-budget-usd", "0.10"], &OVER_SSH);
+    terminal.wait_for("Blink Pro").unwrap();
+    let opens = |words: &str| {
+        terminal.type_text("/model ").unwrap();
+        terminal.wait_for(words).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    };
+    opens("Credits per million tokens");
+    let paid = json!({"prompt_tokens": 1_000, "completion_tokens": 10, "cost": 0.0035, "credits": 0.014,
+        "paid_with": "plan_credits"});
+    stage.model.push(Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "By credits."}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": paid}),
+    ]));
+    say(&terminal, "one");
+    terminal.wait_for("By credits.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+
+    left(50.0);
+    say(&terminal, "/login");
+    finish_in_browser(&terminal);
+    wait_for_words(&terminal, "You are signed in, and wsp_1 pays");
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    opens("  $ per million tokens");
+    stage.model.push(Reply::text("By the balance."));
+    say(&terminal, "two");
+    terminal.wait_for("By the balance.").unwrap();
+    let most = |call: usize| stage.asked()[call]["max_tokens"].as_u64().unwrap();
+    assert!(most(0) <= 6_000, "3.33 times the price: {}", most(0));
+    assert_eq!(most(1), 8_000, "all that the model can, at the price itself");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// Somebody else's money is spent only after a yes, and the way out is marked.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_workspace_pays_only_after_a_yes() {
@@ -298,6 +343,50 @@ async fn logout_reaches_an_account_that_came_later() {
     terminal.wait_for("wrong key over here").unwrap();
     assert!(!terminal.screen().contains("You are signed out."), "{}", terminal.screen());
     assert_eq!(leave(terminal), 0);
+}
+
+/// F-0005: the session runs on another provider and Blink only stands in. After a sign-out it doesn't any
+/// more, also when the session went over to Blink and back in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_reaches_a_model_that_only_stands_in() {
+    for goes_over in [false, true] {
+        let stage = signed_in().await;
+        stage.has_models(&[("zai/glm-5.4", 200_000)]);
+        let here = FakeModel::start([]).await.unwrap();
+        here.route(
+            "/v1/models",
+            Reply::json(json!({"data": [{"id": "heron-9", "context_length": 200_000}]})),
+        );
+        let folder = stage.home.path().join("blinkcode");
+        std::fs::create_dir_all(&folder).unwrap();
+        let own = json!({
+            "providers": {"here": {"baseUrl": format!("{}/v1", here.url())}}, "fallbackModels": ["zai/glm-5.4"],
+        });
+        std::fs::write(folder.join("settings.json"), own.to_string()).unwrap();
+        // The first provider is out for every question, so the stand-in is asked at once.
+        let gone = || Reply::error(404, json!({"error": {"code": "model_not_found", "message": "gone"}}));
+        let terminal = open(&stage, &["--model", "here:heron-9"], &OVER_SSH);
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        here.push(gone());
+        stage.model.push(Reply::text("I stand in."));
+        say(&terminal, "first");
+        terminal.wait_for("I stand in.").unwrap();
+        assert_eq!(keys_of(&stage), [KEY]);
+        if goes_over {
+            say(&terminal, "/model blink:zai/glm-5.4");
+            wait_for_model(&terminal, "glm-5.4");
+            say(&terminal, "/model here:heron-9");
+            wait_for_model(&terminal, "heron-9");
+        }
+        say(&terminal, "/logout");
+        terminal.wait_for("Signed out of").unwrap();
+        here.push(gone());
+        stage.model.push(Reply::text("I still stand in."));
+        say(&terminal, "second");
+        terminal.wait_for("You signed out of Blink").unwrap();
+        assert_eq!(keys_of(&stage).len(), 1, "nothing goes out after the sign-out");
+        assert_eq!(leave(terminal), 0);
+    }
 }
 
 /// F-0014: one line when the balance is nearly used up, once, and the turn goes on.

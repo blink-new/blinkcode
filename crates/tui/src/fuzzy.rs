@@ -110,9 +110,12 @@ fn score_letters<T: PartialEq + Copy + Into<char>>(
         return None;
     }
     let is_gap = |letter: T| matches!(letter.into(), '/' | '\\' | '_' | '-' | '.' | ' ' | ':');
-    let name = text.iter().rposition(|letter| matches!((*letter).into(), '/' | '\\')).map_or(0, |at| at + 1);
+    let is_slash = |letter: &T| matches!((*letter).into(), '/' | '\\');
+    // A folder ends with one, and has a name like a file.
+    let end = text.len() - usize::from(text.last().is_some_and(is_slash));
+    let name = text[..end].iter().rposition(is_slash).map_or(0, |at| at + 1);
     // Of two files with the same name the one nearer to the top of the project is meant more often.
-    let folders = text[..name].iter().filter(|letter| matches!((**letter).into(), '/' | '\\')).count();
+    let folders = text[..name].iter().filter(|letter| is_slash(letter)).count();
     // The name says more than the folders: when the whole query fits there, look only there.
     let in_name = fits(query, &text[name..], &lower);
     let from = if in_name { name } else { 0 };
@@ -282,6 +285,11 @@ mod tests {
         assert_eq!(first("pack", &files), "package.json");
         assert_eq!(first("pack", &files[..2]), "examples/package.json");
         assert_eq!(first("typack", &files), "examples/typescript/package.json");
+        // A folder is found by its name as a file is.
+        let files =
+            ["examples/mvc/controllers/user/views/list.hbs", "examples/mvc/lib/", "lib/", "lib/view.js"];
+        assert_eq!(first("lib", &files), "lib/");
+        assert_eq!(first("lib", &files[..2]), "examples/mvc/lib/");
         assert_eq!(
             first("orders", &["ocr/readers.rs", "src/deep/down/orders.rs"]),
             "src/deep/down/orders.rs"
