@@ -1,6 +1,8 @@
 ---
 title: Get started with Blink Code
 description: Install Blink Code, the open-source AI coding agent for your terminal, connect a model, and make your first change. Works with Claude, GPT, Gemini, DeepSeek and local models.
+sidebar:
+  label: Get started
 ---
 
 Blink Code is an open-source AI coding agent that runs in your terminal. It reads your code, edits files, runs commands and checks its own work. It works with the model you choose.
@@ -34,6 +36,10 @@ The first time, it asks where your models come from:
 
 You can change it at any time with `/model`.
 
+Then you are ready:
+
+![The start of Blink Code: its name in large letters, the model, the folder, and a field for the first request.](../../.github/readme/start-dark.png)
+
 ## 3. Ask for something
 
 Write what you want, as you would to a colleague, and press Enter. Good first questions:
@@ -44,22 +50,28 @@ Explain how login works
 Fix the failing test
 ```
 
-Type `@` to point at a file. Paste a screenshot to show what you mean.
+Type `@` to point at a file.
 
 ## 4. Say yes or no
 
 Blink Code changes files in your project and runs your tests without asking. You can take all of that back.
 
-It asks before a command that reaches further, such as `git push` or `npm install`. You see the command and the reason. Then you choose yes or no. On Windows it asks before every command that changes something.
+It asks before a command that reaches further, such as `git push` or `npm install`. You see the command and the reason. Then you choose yes or no.
+
+![Blink Code asks before it pushes to Git. The choices are yes once, yes without asking again in this project, no, and no with what to do instead.](../../.github/readme/approve-dark.png)
+
+On Windows it asks before every command that changes something.
 
 Press Shift+Tab to give it more or less freedom:
 
 | Mode | What it does |
 |---|---|
-| **Accept edits** | Changes your project, and asks about the rest. This is how you start |
+| **Accept edits** | Changes your project, and asks about the rest. This is how you usually start |
 | **Plan mode** | Reads your code and writes a plan. Changes nothing until you say yes |
 | **Auto mode** | Another model answers the questions, and asks you when it isn't sure |
 | **Ask first** | Asks before each change |
+
+[More about permissions](permissions.md)
 
 ## 5. Look at the result, or take it back
 
