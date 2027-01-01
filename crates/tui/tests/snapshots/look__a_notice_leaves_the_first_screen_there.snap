@@ -19,7 +19,7 @@ expression: of_any_version(&screen.text())
 
           @ files    / commands    ? help    alt+p model
 
-          3 setup notes · /doctor
+          3 things to check in your setup · /doctor
 
 
 

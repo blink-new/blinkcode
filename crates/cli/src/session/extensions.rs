@@ -81,6 +81,9 @@ const EVENTS: [&str; 16] = [
     "PostCompact",
 ];
 
+/// In the note about a hook whose script is missing, behind its name and its event.
+pub const HOOK_GONE: &str = " can't run: ";
+
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
 /// With `bare` only those of the company run.
 ///
@@ -117,6 +120,13 @@ pub fn hooks(
         // A guard that is missing is a gap, and the company counts on its own.
         let speaks_up =
             GUARDING_EVENTS.contains(&found.event.as_str()) || found.origin.level == Level::Company;
+        // It stays on the list: one that guards says so itself at the first call it should have stopped.
+        if let Some(script) = config.missing_script(&found) {
+            let (hook, event) = (found.shown(), &found.event);
+            let text =
+                format!("Hook `{hook}` for {event}{HOOK_GONE}{} isn't there · /hooks", script.display());
+            notes.take(Note { text, speaks_up: false });
+        }
         match ready((&current, live), extensions, folder, found, Variables::new()) {
             Ok(hook) => list.push(hook),
             Err(text) => notes.take(Note { text, speaks_up }),

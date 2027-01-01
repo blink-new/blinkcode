@@ -49,7 +49,7 @@ async fn the_persons_own_files_need_no_yes_wherever_they_start() {
         terminal.wait_for("Ask first").unwrap();
         say(&terminal, "hello");
         let screen = terminal.wait_for("Good morning.").unwrap();
-        for words in ["off until you trust", "/trust", "/doctor", "setup notes"] {
+        for words in ["off until you trust", "/trust", "/doctor", "to check in your setup"] {
             assert!(!screen.contains(words), "{words} in {place}: {screen}");
         }
         assert_has_all(&stage.asked()[at], place);

@@ -39,6 +39,8 @@ pub enum About {
     Usage(Box<Usage>),
     /// What the session runs on.
     Status(Status),
+    /// What doesn't work, from outside the screen, once it is there.
+    Doctor(Option<Vec<String>>),
     /// The keys, in as many columns as there is room for.
     Keys,
     /// All calls of the conversation, to go to one of them.

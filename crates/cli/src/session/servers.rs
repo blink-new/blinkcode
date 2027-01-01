@@ -24,9 +24,15 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         return;
     }
     let results = ground.outputs.join("servers");
-    let servers = SessionServers::start(&ground.config, &ground.found, results, ground.attended);
+    let servers = SessionServers::start(
+        &ground.config,
+        &ground.found,
+        results,
+        ground.attended,
+        ground.live.has_screen(),
+    );
     if let Some(servers) = servers {
-        draft.handles.servers = Some(servers.0.clone());
+        draft.handles.servers = Some(servers.servers.clone());
         draft.start["mcp_servers"] = shown(&servers);
         draft.parts.servers = Some(servers);
     }
@@ -43,7 +49,11 @@ const GOODBYE: Duration = Duration::from_secs(3);
 
 /// The same servers a person sees and changes in a view, so what they do there counts at the
 /// next step of the model.
-pub struct SessionServers(pub Servers);
+pub struct SessionServers {
+    pub servers: Servers,
+    /// The screen shows how each is at any moment, so nothing is kept about how they were at the start.
+    is_on_screen: bool,
+}
 
 impl SessionServers {
     /// Their names, and how far each is. They only begin when a session starts.
@@ -58,7 +68,7 @@ impl SessionServers {
             ServerState::Connecting => "connecting",
             _ => "connected",
         };
-        self.0.list().into_iter().map(|server| (server.name, state(server.state))).collect()
+        self.servers.list().into_iter().map(|server| (server.name, state(server.state))).collect()
     }
 
     /// Begins to start them and waits for none. `None` when there are none, not even one that waits
@@ -70,17 +80,21 @@ impl SessionServers {
         found: &Extensions,
         results: PathBuf,
         may_get_some: bool,
+        is_on_screen: bool,
     ) -> Option<Arc<Self>> {
         let servers = servers::start_for(&ServerFiles::found(config.clone(), found), Some(results));
-        (may_get_some || !servers.list().is_empty()).then(|| Arc::new(Self(servers)))
+        (may_get_some || !servers.list().is_empty()).then(|| Arc::new(Self { servers, is_on_screen }))
     }
 }
 
 #[async_trait::async_trait]
 impl blinkcode_engine::Servers for SessionServers {
     async fn ready(&self) -> Vec<String> {
-        self.0.mcp.settled(PATIENCE).await;
-        let told = self.0.mcp.servers().into_iter().filter_map(|server| {
+        self.servers.mcp.settled(PATIENCE).await;
+        if self.is_on_screen {
+            return Vec::new();
+        }
+        let told = self.servers.mcp.servers().into_iter().filter_map(|server| {
             let why = match server.state {
                 ServerState::Connecting => {
                     "is starting. Its tools will be available when it's ready".to_owned()
@@ -100,22 +114,22 @@ impl blinkcode_engine::Servers for SessionServers {
 
     fn for_agent(&self, model: &ModelInfo, may_use: Option<MayUse>) -> Arc<dyn ToolSource> {
         let rereads_cheaply = model.price.is_some_and(|price| price.rereads_cheaply());
-        let tools = self.0.mcp.toolset(model.context_window).rereads_cheaply(rereads_cheaply);
+        let tools = self.servers.mcp.toolset(model.context_window).rereads_cheaply(rereads_cheaply);
         Arc::new(OfAgent { tools: tools.of_those(may_use), knows_of_notes: AtomicBool::new(false) })
     }
 
     fn starting(&self) -> Vec<String> {
-        let servers = self.0.mcp.servers().into_iter();
+        let servers = self.servers.mcp.servers().into_iter();
         servers.filter(|server| server.state == ServerState::Connecting).map(|server| server.name).collect()
     }
 
     async fn read(&self, mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
-        let read = self.0.mcp.read_mention(mention).await?;
+        let read = self.servers.mcp.read_mention(mention).await?;
         Some(read.map_err(|error| error.to_string()))
     }
 
     async fn end(&self) {
-        tokio::time::timeout(GOODBYE, self.0.mcp.shutdown()).await.ok();
+        tokio::time::timeout(GOODBYE, self.servers.mcp.shutdown()).await.ok();
     }
 }
 

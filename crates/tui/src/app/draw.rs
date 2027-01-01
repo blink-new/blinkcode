@@ -17,7 +17,7 @@ use crate::{
     },
     menu::{LEAST_ROWS, MOST_ROWS},
     quiet::QUIET_MS,
-    receipt,
+    receipt, servers,
     style::{Ink, Style},
     transcript::one_line,
 };
@@ -271,6 +271,7 @@ impl App {
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
             set_up: self.set_up,
+            servers: servers::waiting_for_somebody(&self.servers),
             others_have: self.others_have.as_ref().map(|(what, place)| (&**what, *place)),
             is_before: false,
             has_alt: self.has_alt,

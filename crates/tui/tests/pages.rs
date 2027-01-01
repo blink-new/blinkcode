@@ -15,22 +15,36 @@ fn run(person: &mut Person, command: &str) -> String {
     person.press(Code::Enter)
 }
 
-/// 3N4: setup messages on both pages use inline code. Session titles are literal.
+/// 3N4: setup messages use inline code, and session titles are literal. 4P16: the messages stand on `/doctor`, and
+/// `/status` only says how many there are.
 #[test]
-fn status_and_doctor_keep_code_out_of_the_session_name() {
-    for command in ["/status", "/doctor"] {
-        let mut person = Person::new();
-        run(&mut person, command);
-        person.app.show_status(vec![
+fn status_and_doctor_share_nothing_twice() {
+    let more = || {
+        vec![
             ("Session".into(), "try `echo`".into()),
             ("Problem".into(), "Run `ollama serve`.".into()),
             ("Note".into(), "Set `baseUrl` under `providers`.".into()),
-        ]);
-        let page = person.screen();
-        for words in ["try `echo`", "Run ollama serve.", "Set baseUrl under providers."] {
-            assert!(page.contains(words), "{words}: {page}");
-        }
+        ]
+    };
+    let mut person = Person::new();
+    run(&mut person, "/status");
+    person.app.show_status(more());
+    let page = person.screen();
+    for words in ["try `echo`", "2 things to check in your setup · /doctor"] {
+        assert!(page.contains(words), "{words}: {page}");
     }
+    assert!(!page.contains("ollama"), "{page}");
+
+    let mut person = Person::new();
+    assert!(!run(&mut person, "/doctor").contains("works"), "nobody knows yet");
+    person.app.show_status(more());
+    let page = person.screen();
+    for words in ["What doesn't work", "• Run ollama serve.", "• Set baseUrl under providers."] {
+        assert!(page.contains(words), "{words}: {page}");
+    }
+    assert!(!page.contains("try `echo`"), "{page}");
+    person.app.show_status(Vec::new());
+    assert!(person.screen().contains("Everything in your setup works"), "{}", person.screen());
 }
 
 /// Esc goes back to exactly where one was: the place in the conversation, and what is written.

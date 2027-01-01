@@ -96,10 +96,17 @@ impl App {
         self.effects.extend([Effect::Status, Effect::Usage { days: false }]);
     }
 
+    pub(super) fn open_doctor(&mut self) {
+        self.open_page(Page::new("What doesn't work", About::Doctor(None)));
+        self.effects.push(Effect::Status);
+    }
+
     /// What only the outside knows about the session.
     pub fn show_status(&mut self, more: Vec<(String, String)>) {
-        if let Some(About::Status(status)) = self.page.as_mut().map(|page| &mut page.about) {
-            status.more = Some(more);
+        match self.page.as_mut().map(|page| &mut page.about) {
+            Some(About::Status(status)) => status.more = Some(more),
+            Some(About::Doctor(notes)) => *notes = Some(usage_look::notes_among(more)),
+            _ => {}
         }
     }
 
@@ -122,7 +129,7 @@ impl App {
             ("Mode", foot::mode_name(self.mode)),
             ("Sandbox", &sandbox),
         ];
-        usage_look::status(status, &own, &servers::in_words(&self.servers), &self.meter, width)
+        usage_look::status(status, &own, &servers::counted(&self.servers), &self.meter, width)
     }
 
     /// The agent has to look what fills the conversation, and until then the bar is there.
@@ -228,6 +235,10 @@ impl App {
                 rows: self.status_rows(status, width),
                 aside: format!("Blink Code {}", env!("CARGO_PKG_VERSION")),
                 keys: vec![('d', if status.has_details { "overview" } else { "details" })],
+                ..Sheet::default()
+            },
+            About::Doctor(notes) => Sheet {
+                rows: usage_look::doctor(notes.as_deref(), &servers::troubles(&self.servers), width),
                 ..Sheet::default()
             },
             About::Context(context) => Sheet {
@@ -365,6 +376,7 @@ impl App {
                 | About::Planned { .. }
                 | About::Usage(_)
                 | About::Status(_)
+                | About::Doctor(_)
                 | About::Skills(_)
                 | About::Rules(_)
                 | About::Settings(_)

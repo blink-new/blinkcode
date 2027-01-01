@@ -542,7 +542,7 @@ async fn a_long_list_of_notes_does_not_hide_the_conversation() {
     let screen = terminal.wait_for("Apples are red.").unwrap();
     assert!(screen.contains("about apples"), "{screen}");
     // The start page says how many there are. Over a conversation they would only be in the way.
-    assert!(!screen.contains("setup notes") && !screen.contains("wrong1"), "{screen}");
+    assert!(!screen.contains("to check in your setup") && !screen.contains("wrong1"), "{screen}");
 }
 
 /// No screen opens for a session that isn't there: one line says it, and the shell goes on.

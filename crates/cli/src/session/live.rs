@@ -10,7 +10,7 @@ use blinkcode_config::{Behavior, Config, Level, Origin, Severity};
 use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::PermissionMode;
 
-use super::Note;
+use super::{Note, extensions::HOOK_GONE};
 use crate::{out, servers::Offer};
 
 /// Shared by all that ask what holds in a session.
@@ -81,11 +81,21 @@ impl State {
         now.into_iter().filter(|note| !before.contains(note)).for_each(|note| self.take(note));
     }
 
+    /// It failed because it isn't there, and that was said before.
+    fn is_about_a_missing_hook(&self, text: &str) -> bool {
+        let is_gone = |hook: &str| {
+            self.set_up
+                .iter()
+                .any(|note| note.strip_prefix(hook).is_some_and(|rest| rest.starts_with(HOOK_GONE)))
+        };
+        text.split_once(" failed: ").is_some_and(|(hook, _)| is_gone(hook))
+    }
+
     fn take(&mut self, note: Note) {
         let text = out::short(&note.text);
         if note.speaks_up {
             self.news.push(text);
-        } else if !self.set_up.contains(&text) {
+        } else if !self.set_up.contains(&text) && !self.is_about_a_missing_hook(&text) {
             self.news.extend(self.tells_all.then(|| text.clone()));
             self.set_up.push(text);
         }
@@ -104,6 +114,11 @@ impl Live {
             broken: None,
         };
         Arc::new(Self { has_screen, state: Mutex::new(state) })
+    }
+
+    /// Whether a person sees the notes on pages of their own.
+    pub fn has_screen(&self) -> bool {
+        self.has_screen
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

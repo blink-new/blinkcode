@@ -57,11 +57,12 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("steps", &["todos", "todo"], "", "Show or hide steps"),
     builtin("view", &["focus", "verbose"], "how much", "Choose how much detail to show"),
+    builtin("status", &["pwd", "cwd"], "", "Show session settings and where they come from"),
     builtin(
-        "status",
-        &["doctor", "checkup", "debug-config", "warnings", "pwd", "cwd"],
+        "doctor",
+        &["checkup", "debug-config", "warnings"],
         "",
-        "Show session settings and where they come from",
+        "Show what doesn't work and how to repair it",
     ),
     builtin(
         "usage",
@@ -352,6 +353,7 @@ pub fn only_shows(text: &str) -> bool {
         Asked::Help
         | Asked::Skills
         | Asked::Status
+        | Asked::Doctor
         | Asked::Changelog
         | Asked::Usage
         | Asked::Hooks
@@ -398,6 +400,8 @@ pub enum Asked {
     Help,
     Skills,
     Status,
+    /// What doesn't work.
+    Doctor,
     Changelog,
     Usage,
     Login,
@@ -474,6 +478,7 @@ pub fn read(line: &str) -> Asked {
         "logout" => Asked::Logout,
         "plan" => Asked::Plan,
         "status" => Asked::Status,
+        "doctor" => Asked::Doctor,
         "changelog" => Asked::Changelog,
         "copy" => Asked::Copy,
         "search" => Asked::Search(rest.to_owned()),

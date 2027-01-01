@@ -151,8 +151,7 @@ async fn of_servers(config: Option<&Config>) -> Vec<(State, String)> {
     let root = config.project().root.clone();
     let found = servers::show::tried_for_a_person(&servers::ServerFiles::new(config.clone())).await;
     let found: Vec<_> = found.into_iter().map(|server| view(server, &root)).collect();
-    let mut lines = blinkcode_tui::servers_in_words(&found).into_iter();
-    let count = lines.next().map(|line| (State::Good, line));
+    let count = (!found.is_empty()).then(|| (State::Good, blinkcode_tui::servers_counted(&found)));
     let reasons = found.iter().filter_map(|server| {
         let why = match &server.state {
             // Here nobody can type `/mcp`.

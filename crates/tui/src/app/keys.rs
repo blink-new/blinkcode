@@ -978,6 +978,7 @@ impl App {
                 self.effects.push(Effect::SignOut);
             }
             Asked::Status => self.open_status(),
+            Asked::Doctor => self.open_doctor(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
             Asked::Rules => self.effects.push(Effect::Rules),
@@ -2338,8 +2339,8 @@ mod tests {
             let menu = app.menu.take().unwrap();
             menu.items.iter().map(|item| item.label.clone()).collect::<Vec<_>>()
         };
-        assert_eq!(rows("/doctor")[0], "/doctor");
+        assert_eq!(rows("/pwd")[0], "/pwd");
         assert_eq!(rows("/stat")[..2], ["/status", "/statusline"]);
-        assert!(!rows("/").contains(&"/doctor".to_owned()), "the list of all has each of them once");
+        assert!(!rows("/").contains(&"/pwd".to_owned()), "the list of all has each of them once");
     }
 }

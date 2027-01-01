@@ -120,10 +120,15 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         terminal
     });
     let [first, terminal] = &terminals;
-    let screen = terminal.wait_for("setup notes · /doctor").unwrap();
+    let screen = terminal.wait_for("things to check in your setup · /doctor").unwrap();
     let home = stage.home.path().to_str().unwrap();
-    assert_eq!(more_than(&screen, &first.screen()), ["2 setup notes · /doctor"], "{screen}");
+    assert_eq!(
+        more_than(&screen, &first.screen()),
+        ["2 things to check in your setup · /doctor"],
+        "{screen}"
+    );
     assert!(!screen.contains("SKILL.md") && !screen.contains(home), "{screen}");
+    terminal.wait_for("1 server doesn't work · /mcp").unwrap();
 
     let screen = ask(terminal);
     let more = more_than(&screen, &ask(first));
@@ -169,7 +174,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     let terminal = open(stage, &[ASKS, &["--continue"]].concat(), &[]);
     terminal.wait_for("Good morning.").unwrap();
     let screen = terminal.wait_until("an empty prompt", is_idle).unwrap();
-    assert!(!screen.contains("setup notes"), "{screen}");
+    assert!(!screen.contains("to check in your setup"), "{screen}");
     say(&terminal, "/doctor");
     terminal.wait_for("modle").unwrap();
 }
@@ -205,7 +210,7 @@ async fn plain_lines_and_doctor_say_as_little() {
     let stage = Stage::new([good_morning()]).await;
     live_in(stage.home.path());
     let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
-    terminal.wait_for("2 setup notes · /doctor").unwrap();
+    terminal.wait_for("2 things to check in your setup · /doctor").unwrap();
     terminal.type_text("hello\r").unwrap();
     let screen = terminal.wait_for("Good morning.").unwrap();
     assert!(!screen.contains("shared-memory") && !screen.contains("SKILL.md"), "{screen}");
@@ -242,7 +247,7 @@ async fn a_guard_that_does_not_work_speaks_up() {
     stage.model.push(good_morning());
     let terminal = open(&stage, ASKS, &[]);
     // An unknown event, and a list of domains that opens nothing.
-    terminal.wait_for("2 setup notes · /doctor").unwrap();
+    terminal.wait_for("2 things to check in your setup · /doctor").unwrap();
     let mut screen = String::new();
     for words in [
         "There is no event PermisionRequest, so its hooks never run. Did you mean PermissionRequest?",
@@ -367,4 +372,35 @@ async fn the_mode_on_the_screen_is_the_one_of_the_session() {
     next.wait_for("Auto mode on").unwrap();
     own_command(&next, 1);
     assert_eq!(shown(&next), ["Auto mode"], "{}", next.screen());
+}
+
+/// 4P16: whether a server works is known in one place, and every page says it with the same words. What doesn't
+/// work stands on `/doctor`, each thing once, and a hook whose script isn't there is among it from the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_page_says_the_same_about_what_does_not_work() {
+    let stage = Stage::new([good_morning()]).await;
+    let hook = json!([{"hooks": [{"type": "command", "command": "~/.claude/hooks/gone.sh"}]}]);
+    let settings = json!({"mcpServers": {"gone": {"command": "/no/such/program"}}, "hooks": {"Stop": hook}});
+    put(stage.home.path(), "blinkcode/settings.json", &settings.to_string());
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("1 server doesn't work · /mcp").unwrap();
+    terminal.wait_for("1 thing to check in your setup · /doctor").unwrap();
+    // The hook fails at the end of the turn, and the server was waited for before it.
+    ask(&terminal);
+
+    say(&terminal, "/doctor");
+    let screen = terminal.wait_for("What doesn't work").unwrap();
+    let screen = if screen.contains('•') { screen } else { terminal.wait_for("•").unwrap() };
+    let text = in_one_line(&screen);
+    assert!(text.contains("• MCP server gone: program isn't installed · /mcp"), "{screen}");
+    assert!(text.contains("• Hook ~/.claude/hooks/gone.sh for Stop can't run: "), "{screen}");
+    assert_eq!(screen.matches('•').count(), 2, "each once: {screen}");
+    close_the_page(&terminal);
+    say(&terminal, "/mcp");
+    terminal.wait_for("program isn't installed").unwrap();
+    close_the_page(&terminal);
+    say(&terminal, "/status");
+    let screen = terminal.wait_for("1 doesn't work").unwrap();
+    assert!(!screen.contains("connected") && !screen.contains("isn't installed"), "{screen}");
+    terminal.wait_for("1 thing to check in your setup · /doctor").unwrap();
 }

@@ -143,7 +143,7 @@ async fn a_setting_without_effect_says_so() {
             "sessions": {"keepDays": 30}, "plansDirectory": "plans"}),
     );
     let terminal = open(&stage, ASKS, &[]);
-    let screen = terminal.wait_for("3 setup notes · /doctor").unwrap();
+    let screen = terminal.wait_for("3 things to check in your setup · /doctor").unwrap();
     assert!(screen.contains("sessions.keepDays"), "{screen}");
     assert!(!screen.contains("telemetry") && !screen.contains("language"), "{screen}");
     say(&terminal, "/doctor");

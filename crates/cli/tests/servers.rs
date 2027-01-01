@@ -853,14 +853,14 @@ async fn one_that_does_not_connect_has_its_reason_and_can_be_removed() {
     assert_eq!(holds(), 1);
 
     let doctor = stage.run(&["doctor"]).await.stdout;
-    assert!(doctor.contains("1 of 2 connected"), "{doctor}");
+    assert!(doctor.contains("1 connected, 1 doesn't work"), "{doctor}");
     assert!(doctor.contains("maps: no-such-program isn't installed"), "{doctor}");
     let doctor = stage.run(&["doctor", "--json"]).await.stdout;
     assert!(doctor.contains(r#""part":"servers""#), "{doctor}");
 
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
-    say(&terminal, "/status");
+    say(&terminal, "/doctor");
     terminal.wait_for("maps: no-such-program isn't installed").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();

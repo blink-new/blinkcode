@@ -3,6 +3,7 @@
 use super::{
     bar::{bar, percent, percents},
     signs::{GAP, POINT},
+    start::notes_in_words,
 };
 use crate::{
     format::{self, Spent, credits, dollars, in_credits},
@@ -458,7 +459,7 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
 pub fn status(
     status: &Status,
     own: &[(&str, &str)],
-    servers: &[String],
+    servers: &str,
     meter: &Meter,
     width: usize,
 ) -> Vec<Line> {
@@ -475,7 +476,6 @@ pub fn status(
     let is_account = |name: &str| name == "Sign-in";
     // Of what comes from outside, these belong to the first look.
     const FIRST: [&str; 4] = ["Session", "Come back", "Instructions", "Company"];
-    let is_note = |name: &str| matches!(name, "Problem" | "Note");
     if status.has_details {
         let rest = more.iter().filter(|(name, value)| {
             !is_account(name) && !is_note(name) && !FIRST.contains(&&**name) && !value.is_empty()
@@ -499,22 +499,45 @@ pub fn status(
         "Session" => rows_of(name, &text::shorten(value, width.saturating_sub(page.names))),
         _ => rows_of(name, value),
     }));
-    for (at, line) in servers.iter().enumerate() {
-        out.extend(rows_of(if at == 0 { "Servers" } else { "" }, line));
+    if !servers.is_empty() {
+        out.extend(rows_of("MCP servers", servers));
+    }
+    if let count @ 1.. = more.iter().filter(|(name, _)| is_note(name)).count() {
+        out.extend(rows_of("Setup", &notes_in_words(count)));
     }
     out.push(Line::default());
     out.extend(page.context());
-    // Whoever comes from `/doctor` wants these.
-    let mut notes = more.iter().filter(|(name, _)| is_note(name)).peekable();
-    if notes.peek().is_some() {
-        out.extend([Line::default(), Line::new("Setup notes", TEXT.bold())]);
-    }
-    for (_, note) in notes {
+    out
+}
+
+/// What of the lines from outside the screen is about something that doesn't work.
+pub fn notes_among(more: Vec<(String, String)>) -> Vec<String> {
+    more.into_iter().filter(|(name, _)| is_note(name)).map(|(_, note)| note).collect()
+}
+
+pub fn is_note(name: &str) -> bool {
+    matches!(name, "Problem" | "Note")
+}
+
+/// `/doctor`: only what doesn't work, each once and with what to do. The servers stand there as they are now.
+pub fn doctor(notes: Option<&[String]>, servers: &[String], width: usize) -> Vec<Line> {
+    let Some(notes) = notes else { return vec![Line::new("…", SOFT)] };
+    let mut out = Vec::new();
+    for note in servers.iter().chain(notes) {
         let point = Line::new(&format!("{POINT} "), SOFT);
         wrap(&Line::with_code(&text::prose(note), TEXT), width, &point, &Line::new("  ", SOFT), &mut out);
     }
+    if out.is_empty() {
+        out.push(Line::new(NOTHING_WRONG, TEXT));
+    }
+    let more = Line::with_code(MORE_CHECKS, SOFT);
+    out.push(Line::default());
+    wrap(&more, width, &Line::default(), &Line::default(), &mut out);
     out
 }
+
+pub const NOTHING_WRONG: &str = "Everything in your setup works";
+const MORE_CHECKS: &str = "`blinkcode doctor` in your shell also checks the network and your sign-in";
 
 #[cfg(test)]
 mod tests {

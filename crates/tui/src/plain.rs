@@ -22,11 +22,15 @@ use crate::{
     commands::{self, Asked, BUILTINS},
     format,
     goals::{self, Goals},
-    look::{start::notes_in_words, usage::read_out},
+    look::{
+        start::notes_in_words,
+        usage::{NOTHING_WRONG, is_note, notes_among, read_out},
+    },
     meter::Meter,
     own_folder::without_cd,
     pages, plan,
     question::{Asker, Permission},
+    servers::{Server, counted, troubles},
     takeover,
     terminal::{Arrived, Ended, Host, Inbox, columns},
     text,
@@ -59,6 +63,8 @@ enum Waiting {
 /// What has been said, and what is waited for. No input or output of its own.
 #[derive(Debug, Default)]
 pub struct Plain {
+    /// As they are now.
+    servers: Vec<Server>,
     /// How wide the terminal is. 0: nobody knows.
     columns: usize,
     waiting: Vec<Waiting>,
@@ -517,7 +523,7 @@ impl Plain {
                 }
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
-                asked @ (Asked::Status | Asked::Hooks | Asked::Rules | Asked::Usage) => {
+                asked @ (Asked::Status | Asked::Doctor | Asked::Hooks | Asked::Rules | Asked::Usage) => {
                     self.wants = Some(asked);
                     return;
                 }
@@ -658,7 +664,21 @@ pub fn run_plain(
     let mut out = io::stdout();
     loop {
         let rows = match plain.wants.take() {
-            Some(Asked::Status) => host.status(),
+            Some(Asked::Status) => {
+                let count =
+                    plain.servers.iter().take(1).map(|_| ("MCP servers".into(), counted(&plain.servers)));
+                let rows = host.status().into_iter().filter(|(name, _)| !is_note(name));
+                rows.chain(count).collect()
+            }
+            Some(Asked::Doctor) => {
+                let mut lines = troubles(&plain.servers);
+                lines.extend(notes_among(host.status()));
+                if lines.is_empty() {
+                    lines.push(NOTHING_WRONG.into());
+                }
+                lines.iter().for_each(|line| plain.say(text::prose(&text::spoken(line))));
+                Vec::new()
+            }
             Some(Asked::Hooks) => {
                 host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
                 Vec::new()
@@ -681,8 +701,6 @@ pub fn run_plain(
             _ => Vec::new(),
         };
         for (name, value) in rows {
-            let value =
-                if matches!(name.as_str(), "Problem" | "Note") { text::spoken(&value) } else { value };
             plain.say(text::prose(&format!("{name}: {value}")));
         }
         for text in plain.out.drain(..) {
@@ -716,6 +734,7 @@ pub fn run_plain(
                 Arrived::SetUp(notes) if !std::mem::replace(&mut knows_of_notes, true) => {
                     plain.say(notes_in_words(notes));
                 }
+                Arrived::Servers(servers) => plain.servers = servers,
                 Arrived::ServerDown(Some(words)) => plain.say(text::prose(&words)),
                 _ => {}
             }
