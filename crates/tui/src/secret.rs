@@ -201,10 +201,10 @@ impl SecretCard {
                 self.problem = None;
                 field.key(key);
             }
-            Code::Char(digit @ '1'..='9') if !(key.ctrl || key.alt) => {
-                if self.mark(digit as usize - '1' as usize) {
-                    return self.take();
-                }
+            Code::Char(digit @ '1'..='9')
+                if !(key.ctrl || key.alt) && self.mark(digit as usize - '1' as usize) =>
+            {
+                return self.take();
             }
             _ => {}
         }
