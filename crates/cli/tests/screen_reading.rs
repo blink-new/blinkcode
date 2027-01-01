@@ -573,10 +573,9 @@ async fn the_head_and_the_page_of_changes_say_the_same() {
     terminal.wait_until("nothing to be left", is_quiet).unwrap();
 }
 
-/// 2A10: what lay there when the session began isn't its work, also when somebody goes on with it later.
-#[tokio::test(flavor = "multi_thread")]
+/// A repository in which somebody had begun something.
 #[cfg(unix)]
-async fn the_head_leaves_out_what_lay_there_before() {
+async fn where_work_lies() -> Stage {
     let stage = Stage::apart().await;
     let git = "git -c user.name=t -c user.email=t@example.com";
     stage.write("a.txt", "one\n");
@@ -587,11 +586,130 @@ async fn the_head_leaves_out_what_lay_there_before() {
     assert!(done.unwrap().success());
     stage.write("theirs.txt", "one\ntwo\nthree\n");
     stage.write("notes.md", "remember\nthis\n");
+    stage
+}
+
+/// The model changes one line of `a.txt`.
+#[cfg(unix)]
+fn edits(stage: &Stage) {
     let path = stage.project.path().join("a.txt");
     let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
     stage.model.push(Reply::tool_calls(&[("r1", "Read", json!({"file_path": path}))]));
     stage.model.push(Reply::tool_calls(&[("e1", "Edit", edit)]));
     stage.model.push(Reply::text("It is changed."));
+}
+
+/// Stands in front of Git and tells what changed only when somebody lets it.
+#[cfg(unix)]
+struct SlowGit(std::path::PathBuf);
+
+#[cfg(unix)]
+impl SlowGit {
+    fn new(stage: &Stage) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let place = stage.home.path().join("shims");
+        std::fs::create_dir_all(&place).unwrap();
+        let script = r#"#!/bin/sh
+here=$(dirname "$0")
+PATH="${PATH#*:}"
+case " $* " in
+  *" diff "*) : > "$here/waits"; while [ ! -e "$here/go" ]; do sleep 0.02; done ;;
+esac
+git "$@"
+code=$?
+case " $* " in *" ls-files "*) : > "$here/told" ;; esac
+exit $code
+"#;
+        std::fs::write(place.join("git"), script).unwrap();
+        std::fs::set_permissions(place.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self(place)
+    }
+
+    /// The variable with which a program finds it first.
+    fn path(&self) -> String {
+        format!("{}:{}", self.0.display(), std::env::var("PATH").unwrap())
+    }
+
+    async fn waits(&self) {
+        until_there(&self.0.join("waits")).await;
+    }
+
+    /// Lets it go on, until it has told everything once.
+    async fn tells(&self) {
+        std::fs::write(self.0.join("go"), "").unwrap();
+        until_there(&self.0.join("told")).await;
+    }
+}
+
+#[cfg(unix)]
+async fn until_there(file: &std::path::Path) {
+    let began = std::time::Instant::now();
+    while !file.exists() {
+        assert!(began.elapsed() < HANGS, "{} never came", file.display());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// What stands in the head when Git has answered. Before that it offers only the changes of the turn.
+#[cfg(unix)]
+fn wait_for_the_count_of_git(terminal: &Terminal, count: &str) {
+    let all = format!("{count}   /diff  /undo");
+    let counts = |screen: &str| screen.lines().take(3).any(|row| row.contains(&all));
+    terminal.wait_until(&format!("the head to say {all:?}"), counts).unwrap();
+}
+
+/// 2A10: Git gives its first answer only after the first turn. What lay there isn't the work of the session all the
+/// same, and what the session did meanwhile is.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_slow_git_makes_nothing_the_work_of_the_session() {
+    let stage = where_work_lies().await;
+    edits(&stage);
+    let git = SlowGit::new(&stage);
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[("PATH", &git.path())]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    git.waits().await;
+    say(&terminal, "change it");
+    terminal.wait_for("It is changed.").unwrap();
+    wait_for_the_end(&terminal);
+    let of_turn = |screen: &str| screen.lines().take(3).any(|row| row.contains("1 file changed  +1 −1"));
+    terminal.wait_until("the count of the turn", of_turn).unwrap();
+    git.tells().await;
+    wait_for_the_count_of_git(&terminal, "1 file changed  +1 −1");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 2A10: Git gives its first answer while a command runs that has made a file already. That file is the work of the
+/// session.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_slow_git_takes_no_file_from_a_command_that_runs() {
+    let stage = where_work_lies().await;
+    let git = SlowGit::new(&stage);
+    let command = "echo made > made.txt; while [ ! -e .git/end ]; do sleep 0.02; done";
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", json!({"command": command}))]));
+    stage.model.push(Reply::text("It is made."));
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[("PATH", &git.path())]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    git.waits().await;
+    say(&terminal, "make it");
+    until_there(&stage.project.path().join("made.txt")).await;
+    git.tells().await;
+    // Not needed for the answer to be right, only for a wrong one to have its time.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stage.write(".git/end", "");
+    terminal.wait_for("It is made.").unwrap();
+    wait_for_the_end(&terminal);
+    wait_for_the_count_of_git(&terminal, "1 file changed  +1");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 2A10: what lay there when the session began isn't its work, also when somebody goes on with it later.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_head_leaves_out_what_lay_there_before() {
+    let stage = where_work_lies().await;
+    edits(&stage);
     let head = |screen: &str| screen.lines().take(3).collect::<String>();
     let is_ours = |screen: &str| head(screen).contains("1 file changed  +1 −1");
     let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
@@ -599,7 +717,7 @@ async fn the_head_leaves_out_what_lay_there_before() {
     say(&terminal, "change it");
     terminal.wait_for("It is changed.").unwrap();
     wait_for_the_end(&terminal);
-    terminal.wait_until("the head to count the change", is_ours).unwrap();
+    wait_for_the_count_of_git(&terminal, "1 file changed  +1 −1");
     // It stays when the folder is looked at once more.
     terminal.type_text("!echo looked").unwrap();
     let is_typed = |screen: &str| screen.lines().any(|row| row.trim().ends_with("echo looked"));
