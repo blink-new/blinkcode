@@ -7,13 +7,15 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::{Command, Event, EventBody, HostEvent, OpenFrom, OpenSession, Opened};
+use blinkcode_protocol::{
+    Command, Event, EventBody, HostEvent, OpenFrom, OpenSession, Opened, PermissionMode,
+};
 use serde_json::Value;
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
     headless::args::RunArgs,
-    session::{Assembled, Failure, Request, assemble},
+    session::{Assembled, Failure, Live, Request, assemble},
 };
 
 /// How long all sessions together may take to end. One stops its commands and hooks in 5 seconds.
@@ -107,6 +109,8 @@ async fn run(
         has_screen: attended,
         reads_first: false,
         folder: Some(folder),
+        priced: &[],
+        goes_on: None,
     };
     let assembled = match assemble(request).await {
         Ok(assembled) => assembled,
@@ -120,10 +124,13 @@ async fn run(
     // `scratch` holds temporary files and must live as long as the session.
     let Assembled { session, session_id, start, scratch: _scratch, held, live, handles, .. } = assembled;
     let waiting = held.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
-    let mut next = Some(HostEvent::Opened(opened(&name, session_id, &start, live.news(), waiting)));
+    let mut opened = opened(&name, session_id, &start, live.news(), waiting);
+    opened.modes = MODES.into_iter().filter(|mode| may_change_to(*mode, handles.begins_in, &live)).collect();
+    let mut next = Some(HostEvent::Opened(opened));
     let mut is_ending = false;
     // While another provider is made ready, events go on and later commands wait.
     let mut switching: Option<JoinHandle<Command>> = None;
+    let mut rest = None;
     // Mistakes in the settings that came in while the session runs.
     let mut news = VecDeque::new();
     loop {
@@ -142,11 +149,15 @@ async fn run(
                 // Nobody holds the other end any more: the client is gone.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_ending = command == Command::Shutdown;
+                let has_no_turn = matches!(command, Command::Compact { .. });
                 if matches!(command, Command::SetModel { .. }) {
                     let switch = handles.switch.clone();
                     switching = Some(tokio::spawn(async move { switch.ready(command).await }));
                 } else {
                     session.send(command).await;
+                }
+                if has_no_turn {
+                    rest = Some(Box::pin(session.idle()));
                 }
             }
             // Room first and then the event, so that a slow reader holds back nothing else.
@@ -167,10 +178,30 @@ async fn run(
                 }
                 None => break,
             },
+            // Last, so that everything said before is heard before.
+            () = async { if let Some(rest) = &mut rest { rest.await } }, if rest.is_some() && next.is_none() => {
+                rest = None;
+                next = Some(HostEvent::Idle { session: name.clone() });
+            }
         }
     }
+    drop(rest);
     drop(commands);
     events.send(HostEvent::Closed { session: name }).await.ok();
+}
+
+const MODES: [PermissionMode; 6] = [
+    PermissionMode::Default,
+    PermissionMode::AcceptEdits,
+    PermissionMode::Plan,
+    PermissionMode::Auto,
+    PermissionMode::DontAsk,
+    PermissionMode::Bypass,
+];
+
+/// What the engine will say to such a change, so that a client offers nothing that is refused.
+fn may_change_to(mode: PermissionMode, begins_in: PermissionMode, live: &Live) -> bool {
+    (mode != PermissionMode::Bypass || begins_in == PermissionMode::Bypass) && live.may_use_mode(mode).is_ok()
 }
 
 fn opened(session: &str, id: String, start: &Value, notes: Vec<String>, waiting: Vec<String>) -> Opened {
@@ -182,6 +213,7 @@ fn opened(session: &str, id: String, start: &Value, notes: Vec<String>, waiting:
         model: word("model"),
         effort: serde_json::from_value(start["effort"].clone()).ok(),
         permission_mode: serde_json::from_value(start["permission_mode"].clone()).unwrap_or_default(),
+        modes: Vec::new(),
         tools: known("tools").unwrap_or_default(),
         notes,
         waiting,
@@ -199,6 +231,8 @@ fn arguments(open: &OpenSession) -> RunArgs {
         effort: open.effort,
         permission_mode: open.permission_mode,
         max_budget_usd: open.max_budget_usd,
+        allowed_tools: open.allowed_tools.clone(),
+        disallowed_tools: open.disallowed_tools.clone(),
         add_dir: open.add_dir.iter().map(|folder| Path::new(&open.cwd).join(folder)).collect(),
         ..RunArgs::default()
     };

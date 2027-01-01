@@ -32,6 +32,12 @@ pub enum EventBody {
         cwd: String,
         model: String,
         permission_mode: PermissionMode,
+        /// How long the model thinks, when that was chosen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
+        /// Whose model it is, when it isn't one of the Blink gateway.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
         version: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forked_from: Option<String>,

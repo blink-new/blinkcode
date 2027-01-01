@@ -2,10 +2,16 @@
 
 mod support;
 
-use blinkcode_api::{ModelError, ToolOutput};
-use blinkcode_engine::{Limits, ModelInfo};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use blinkcode_api::{ModelError, Tool, ToolOutput};
+use blinkcode_engine::{Limits, ModelInfo, Servers, ToolSource};
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, TurnOutcome, Usage,
+    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, Schedule, ToolSpec,
+    TurnOutcome, Usage, When,
 };
 use support::*;
 
@@ -583,6 +589,49 @@ async fn what_would_be_sent_is_what_is_sent() {
     assert_eq!(stage.requests()[1].messages.last().unwrap().plain_text(), "again");
 }
 
+/// Another model answers than before, and nobody chose that. What the person had planned would tell it the whole
+/// conversation, so it waits for their next word, or until they choose a model.
+#[tokio::test]
+async fn nothing_starts_by_itself_with_a_model_nobody_chose() {
+    let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    for waits_for_person in [false, true] {
+        let mut stage = Stage::new([say("called")]);
+        let next = now() + 300;
+        let schedule = Schedule {
+            id: "s1".into(),
+            prompt: "call them".into(),
+            when: When::Once,
+            next: Some(next),
+            rounds: 0,
+            spent_usd: 0.0,
+            budget_usd: 5.0,
+            own_budget: false,
+            until: None,
+        };
+        stage.resume = Some(blinkcode_engine::Resume {
+            messages: vec![Message::user("the task"), Message::assistant("half of it")],
+            turn: 1,
+            waits_for_person,
+            schedules: vec![schedule],
+            ..Default::default()
+        });
+        let session = stage.start();
+        if waits_for_person {
+            while now() < next {
+                tokio::task::yield_now().await;
+            }
+            // The list is the answer to this, so the session has seen that it is time.
+            session.send(Command::Schedule { words: String::new() }).await;
+            wait_for(&session, "the list", |body| matches!(body, EventBody::Schedules { .. })).await;
+            session.idle().await;
+            assert_eq!(stage.requests(), []);
+            session.send(Command::SetModel { model: "main".into() }).await;
+        }
+        until_turn_ends(&session).await;
+        assert!(stage.requests()[0].messages.last().unwrap().plain_text().contains("call them"));
+    }
+}
+
 /// Words that are larger than the window are cut, before a yes as after it, and never what the program
 /// puts in front of them. Here the conversation isn't empty, as after a takeover.
 #[tokio::test]
@@ -632,4 +681,61 @@ async fn a_resumed_session_sends_the_same_history_and_keeps_its_spending() {
     assert_eq!(before[..], after[..before.len()]);
     assert_eq!(after.last().unwrap().plain_text(), "two");
     assert!((session.spent().usd - 3.21).abs() < 1e-9);
+}
+
+/// A server that has started a moment after its tools were counted.
+#[derive(Default)]
+struct JustNow(Arc<AtomicBool>);
+
+#[async_trait::async_trait]
+impl Servers for JustNow {
+    async fn ready(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn for_agent(&self, _: &ModelInfo) -> Arc<dyn ToolSource> {
+        Arc::new(Self(Arc::clone(&self.0)))
+    }
+
+    fn starting(&self) -> Vec<String> {
+        if self.0.load(Ordering::SeqCst) { Vec::new() } else { vec!["big".into()] }
+    }
+
+    async fn end(&self) {}
+}
+
+impl ToolSource for JustNow {
+    fn update(&self) -> Option<String> {
+        self.0.store(true, Ordering::SeqCst);
+        None
+    }
+
+    fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        Vec::new()
+    }
+
+    fn take(&self, _: &str) -> Option<Arc<dyn Tool>> {
+        None
+    }
+
+    fn find(&self, _: &str) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+}
+
+/// It stands among those that start, so whoever shows this asks again. It used to stand nowhere.
+#[tokio::test]
+async fn a_server_that_starts_while_the_context_is_counted_is_not_lost() {
+    let mut stage = Stage::new([]);
+    stage.servers = Some(Arc::new(JustNow::default()));
+    let session = stage.start();
+    for expected in [vec!["big".to_owned()], Vec::new()] {
+        session.send(Command::Context).await;
+        let report = loop {
+            if let EventBody::Context { report } = session.next_event().await.unwrap().body {
+                break report;
+            }
+        };
+        assert_eq!(report.starting, expected);
+    }
 }

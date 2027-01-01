@@ -9,10 +9,12 @@
 //! loaded.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
     io,
     path::{Component, Path, PathBuf},
+    sync::mpsc,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -20,13 +22,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Config, Extensions, Hook, HookGroup, Kind as Thing, Level, McpEntry, McpServer, Origin, Plugin,
+    Config, Extensions, Hook, HookGroup, HookKind, Kind as Thing, Level, McpEntry, McpServer, Origin, Plugin,
     PluginPart, PluginPin, Problem, Severity, Start, State, Switch, WriteError,
     check::{Check, clean},
     files::{self, Unread},
     git,
     instructions::normal,
     jsonc::{self, Edit, Node},
+    runs::{self, lines_of_hook},
     shape::Shaped,
 };
 
@@ -34,6 +37,10 @@ use crate::{
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 200 << 20;
 const DEEPEST: usize = 24;
+/// So long an answer about the newest version may take after the plugin itself is there.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// So many places elsewhere in its repository can the links of a plugin lead to.
+const MOST_LINKS: usize = 200;
 /// The marketplace of plugins that were installed from a folder or repository directly.
 const DIRECT: &str = "direct";
 
@@ -65,6 +72,81 @@ pub struct MarketplaceInfo {
     pub problem: Option<String>,
 }
 
+/// A plugin that the settings switch on and that isn't installed here. Those of Claude Code count too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    /// `name@marketplace`
+    pub id: String,
+    /// What switches it on.
+    pub origin: Origin,
+    /// Whether it is known where to get it.
+    pub has_source: bool,
+}
+
+/// A program that knows the errors in files of a language. A plugin says how to start it, and the
+/// person installs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LanguageServer {
+    pub name: String,
+    /// The name of a program, looked for like any other.
+    pub command: String,
+    pub args: Vec<String>,
+    /// File endings without the dot, and the name the protocol has for their language.
+    pub endings: Vec<(String, String)>,
+    pub settings: Value,
+}
+
+impl LanguageServer {
+    fn read(name: &str, entry: &Value) -> Result<Self, &'static str> {
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        let command = entry.get("command").and_then(text).ok_or("it names no program")?;
+        // A file of the plugin or of the project would need the same check as a hook before each start.
+        if command.contains(['/', '\\', '$']) || command.contains(char::is_whitespace) {
+            return Err("only programs that are installed on this computer can be used");
+        }
+        let endings = entry.get("extensionToLanguage").and_then(Value::as_object);
+        let endings: Vec<(String, String)> = endings
+            .into_iter()
+            .flatten()
+            .filter_map(|(ending, language)| {
+                Some((ending.trim_start_matches('.').to_lowercase(), text(language)?))
+            })
+            .collect();
+        if endings.is_empty() {
+            return Err("it doesn't say which files it is for");
+        }
+        if entry.get("diagnostics") == Some(&Value::Bool(false)) {
+            return Err("it asks not to show errors, and nothing else of it is used");
+        }
+        let args = entry.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(text);
+        Ok(Self {
+            name: name.to_owned(),
+            command,
+            args: args.collect(),
+            endings,
+            settings: ["settings", "initializationOptions"]
+                .iter()
+                .find_map(|key| entry.get(*key).cloned())
+                .unwrap_or_default(),
+        })
+    }
+
+    /// Fields that would change what it does, and that have no effect here.
+    fn without_effect(entry: &Value) -> Vec<&'static str> {
+        let both = entry.get("settings").is_some();
+        let mut fields = vec!["env", "workspaceFolder"];
+        fields.extend(both.then_some("initializationOptions"));
+        fields.retain(|key| entry.get(*key).is_some());
+        fields
+    }
+
+    /// For the question before the install.
+    pub fn line(&self) -> String {
+        let line = [std::slice::from_ref(&self.command), &self.args].concat().join(" ");
+        format!("language server {}: {}", clean(&self.name), clean(&line))
+    }
+}
+
 /// One plugin a marketplace offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -86,6 +168,13 @@ pub struct Fetched {
     /// Everything it would run once it is on: hooks and MCP servers as command lines, and what its
     /// skills may do without a question.
     pub runs: Vec<String>,
+    /// What each of its skills may do without a question, by [`place_in`]. It stands in `runs` too, and is
+    /// kept with the install: only what a yes named counts later.
+    rights: BTreeMap<String, Vec<String>>,
+    /// It is the version this project asks for.
+    pub is_pinned: bool,
+    /// The newest version, when that is another one and the marketplace said so in time.
+    pub newest: Option<String>,
     /// Other plugins it needs, from the same marketplace.
     pub needs: Vec<String>,
     /// Those of them that aren't installed yet, and what they need in turn. They are installed with
@@ -93,7 +182,14 @@ pub struct Fetched {
     pub with: Vec<Fetched>,
     /// The company's words for this question.
     pub message: Vec<String>,
+    /// What of it has no effect here, and what is wrong with it. Said now and not at every start.
+    pub notes: Vec<String>,
     draft: Draft,
+}
+
+/// Where a file of a plugin is, the same before and after the install.
+pub(crate) fn place_in(plugin: &Path, file: &Path) -> String {
+    file.strip_prefix(plugin).unwrap_or(file).to_string_lossy().replace('\\', "/")
 }
 
 /// A folder that goes away unless it is used.
@@ -127,6 +223,9 @@ struct Record {
     current: bool,
     #[serde(default)]
     needs: Vec<String>,
+    /// The rights of its skills that were shown before the yes. `None` when nobody was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved: Option<BTreeMap<String, Vec<String>>>,
     /// Installed because another plugin needs it.
     #[serde(default)]
     by_need: bool,
@@ -223,12 +322,62 @@ impl Config {
         let mut seen: Vec<Hook> = Vec::with_capacity(hooks.len());
         for hook in hooks {
             if !seen.iter().any(|there| {
-                there.event == hook.event && there.matcher == hook.matcher && there.handler == hook.handler
+                // The same line in two plugins names two files.
+                let is_same_place = there.plugin == hook.plugin;
+                is_same_place
+                    && there.event == hook.event
+                    && there.matcher == hook.matcher
+                    && there.handler == hook.handler
             }) {
                 seen.push(hook);
             }
         }
         seen
+    }
+
+    /// Those of a skill that count when it is used: none when hooks are off, and only those of a
+    /// source the company lets through.
+    pub fn hooks_of_skill(&self, skill: &crate::Skill) -> Vec<Hook> {
+        let of_company = skill.entry.origin.level == Level::Company;
+        let may_bring =
+            skill.entry.plugin.is_some() || self.policy().may_customize(crate::Customization::Hooks);
+        let counts = !self.settings().disable_all_hooks && !self.policy().company_hooks_only() && may_bring;
+        if of_company || counts { skill.hooks.clone() } else { Vec::new() }
+    }
+
+    /// A yes of this hook can answer a question about permissions. Not where a company lets only its own rules
+    /// allow anything.
+    pub fn may_answer(&self, hook: &Hook) -> bool {
+        const ASKED: [&str; 2] = ["PreToolUse", "PermissionRequest"];
+        let level = hook.origin.level;
+        ASKED.contains(&hook.event.as_str())
+            && matches!(hook.handler.kind, HookKind::Command | HookKind::Http)
+            && (level == Level::Company || !self.policy().company_rules_only())
+    }
+
+    /// A sum that is another one as soon as the file of a skill changes, or a script beside it that its hooks run.
+    /// What they only write there, such as a log, doesn't count.
+    pub fn version_of(&self, skill: &crate::Skill) -> String {
+        let place = skill.folder.display().to_string();
+        let fill = |text: &mut String| {
+            *text = text.replace("${CLAUDE_SKILL_DIR}", &place).replace("$CLAUDE_SKILL_DIR", &place);
+        };
+        let mut sums: Vec<String> =
+            fs::read(&skill.entry.origin.file).iter().map(|text| files::hash(text)).collect();
+        for hook in &skill.hooks {
+            let mut lines = lines_of_hook(&hook.handler);
+            for line in &mut lines {
+                fill(&mut line.text);
+                line.args.iter_mut().flatten().for_each(fill);
+            }
+            let root = hook.plugin.as_ref().map_or(&skill.folder, |(_, folder)| folder);
+            let real = files::canonical(root).unwrap_or_else(|_| root.clone());
+            let runs =
+                runs::find(&lines, self.project(), Some(root), std::slice::from_ref(&self.project().cwd));
+            let beside = runs.files.iter().filter(|path| path.starts_with(root) || path.starts_with(&real));
+            sums.extend(beside.filter_map(|path| Some(files::hash(&fs::read(path).ok()?))));
+        }
+        files::hash(sums.concat().as_bytes())
     }
 
     /// Every MCP server, also those that are off, refused or wait for a yes. Start only those
@@ -266,6 +415,12 @@ impl Config {
             }
         }
         servers
+    }
+
+    /// Language servers of plugins that are on.
+    pub fn language_servers(&self, extensions: &Extensions) -> Vec<LanguageServer> {
+        let on = extensions.plugins.iter().filter(|plugin| plugin.state.is_on());
+        on.flat_map(Plugin::language_servers).collect()
     }
 
     /// Commands of plugins, skills and agents that run files of the project nobody said yes to.
@@ -366,6 +521,13 @@ impl Config {
     }
 }
 
+impl Plugin {
+    /// The language servers it describes.
+    pub fn language_servers(&self) -> Vec<LanguageServer> {
+        parts_of(self).language_servers
+    }
+}
+
 impl Extensions {
     /// Counts what each plugin brings, once everything was found.
     pub(crate) fn count_parts(&mut self) {
@@ -440,6 +602,70 @@ impl Plugins<'_> {
             .collect())
     }
 
+    /// Marketplaces that only the settings name, with their address. Nothing of them was fetched yet.
+    pub fn marketplaces_to_fetch(&self) -> Result<Vec<(String, String)>, PluginError> {
+        let here = self.read()?.marketplaces;
+        Ok(self.named_marketplaces().into_iter().filter(|(name, _)| !here.contains_key(name)).collect())
+    }
+
+    /// Those of the settings, and those that Claude Code wrote down for this person. A project can't lead
+    /// a name that the person knows to another address.
+    fn named_marketplaces(&self) -> BTreeMap<String, String> {
+        let settings = self.config.settings();
+        let ours = settings.marketplaces.iter();
+        let mut all: BTreeMap<String, String> =
+            ours.filter_map(|(name, it)| Some((name.clone(), address_of(it.source.as_ref()?)?))).collect();
+        if settings.claude_files != Some(false)
+            && let Some(home) = &self.config.paths().home
+            && let Ok(content) = files::read(&home.join(".claude/plugins/known_marketplaces.json"), 4 << 20)
+            && let Ok(Value::Object(known)) = serde_json::from_slice(&content.bytes)
+        {
+            let known = known.iter();
+            all.extend(known.filter_map(|(name, it)| Some((name.clone(), address_of(it.get("source")?)?))));
+        }
+        all.retain(|name, _| is_plain(name));
+        all
+    }
+
+    /// Plugins to offer: switched on in the settings, and not installed.
+    pub fn missing(&self) -> Result<Vec<Missing>, PluginError> {
+        let (here, named) = (self.read()?.marketplaces, self.named_marketplaces());
+        let missing = self.config.missing_plugins().into_iter();
+        Ok(missing
+            .map(|(id, _)| {
+                let market = id.split_once('@').map(|(_, market)| market).unwrap_or_default();
+                Missing {
+                    origin: self.config.switch(Thing::Plugin, &id).map(|(_, by)| by).unwrap_or_default(),
+                    has_source: here.contains_key(market) || named.contains_key(market),
+                    id: clean(&id),
+                }
+            })
+            .collect())
+    }
+
+    /// Gets the list of a marketplace that only the settings name. Nothing of it is installed.
+    fn fetch_named(&self, market: &str) -> Result<(), PluginError> {
+        if self.read()?.marketplaces.contains_key(market) {
+            return Ok(());
+        }
+        let Some(source) = self.named_marketplaces().remove(market) else { return Ok(()) };
+        let place = Source::read(&source, &self.config.project().root, self.config)?;
+        self.config.policy().plugin_source(&place.address())?;
+        let draft = self.draft()?;
+        let commit = place.fetch_list(&draft.0, self.web)?;
+        if read_marketplace(&draft.0)?.name != market {
+            return refused(format!("The marketplace at {} is not called {market}.", clean(&source)));
+        }
+        // Read from another folder later.
+        let source =
+            if let Source::Folder { path, .. } = &place { path.display().to_string() } else { source };
+        self.change(|installed| {
+            replace_folder(&draft.0, &self.root.join("marketplaces").join(market))?;
+            installed.marketplaces.insert(market.to_owned(), Known { source, commit, auto_update: false });
+            Ok(())
+        })
+    }
+
     /// Adds a marketplace: `owner/repo`, `owner/repo#branch`, a Git address, the web address of its
     /// `marketplace.json`, or a folder. At
     /// project level it goes into the shared settings, so that others get it too.
@@ -447,7 +673,7 @@ impl Plugins<'_> {
         let place = Source::read(source, &self.config.project().cwd, self.config)?;
         self.config.policy().plugin_source(&place.address())?;
         let draft = self.draft()?;
-        let commit = place.fetch(&draft.0, self.web)?;
+        let commit = place.fetch_list(&draft.0, self.web)?;
         let list = read_marketplace(&draft.0)?;
         let name = list.name.clone();
         self.change(|installed| {
@@ -466,12 +692,15 @@ impl Plugins<'_> {
     /// Fetches the newest list of a marketplace. Installed plugins stay as they are.
     pub fn update_marketplace(&self, name: &str) -> Result<(), PluginError> {
         let Some(known) = self.read()?.marketplaces.get(name).cloned() else {
+            if self.named_marketplaces().contains_key(name) {
+                return self.fetch_named(name);
+            }
             return refused(format!("There is no marketplace `{}`.", clean(name)));
         };
         let place = Source::read(&known.source, &self.config.project().cwd, self.config)?;
         self.config.policy().plugin_source(&place.address())?;
         let draft = self.draft()?;
-        let commit = place.fetch(&draft.0, self.web)?;
+        let commit = place.fetch_list(&draft.0, self.web)?;
         if read_marketplace(&draft.0)?.name != name {
             return refused(format!(
                 "The marketplace at {} has another name now. Remove `{name}` and add it again.",
@@ -520,6 +749,39 @@ impl Plugins<'_> {
         self.fetch_whole(what, None)
     }
 
+    /// The same in the version that counts in this project, when it asks for one. The newest would be
+    /// installed and not used here.
+    pub fn fetch_for_here(&self, what: &str) -> Result<Fetched, PluginError> {
+        let Some(pin) = self.config.settings().plugin_pins.get(what) else { return self.fetch(what) };
+        if let Some((_, market)) = what.split_once('@') {
+            self.fetch_named(market)?;
+        }
+        // Asked for beside it. An old version can have a hole that the newest hasn't.
+        let newest = self.ask_for_newest(what);
+        let mut fetched = self.fetch_whole(what, Some(pin))?;
+        let newest = newest.and_then(|newest| newest.recv_timeout(PATIENCE).ok().flatten());
+        fetched.newest = newest.filter(|newest| *newest != fetched.version);
+        Ok(fetched)
+    }
+
+    /// The version a marketplace has now, whatever our copy of its list says. Gets only the list and the
+    /// plugin's manifest.
+    fn ask_for_newest(&self, id: &str) -> Option<mpsc::Receiver<Option<String>>> {
+        let (name, market) = id.split_once('@')?;
+        let known = self.read().ok()?.marketplaces.get(market)?.source.clone();
+        let of_market = Source::read(&known, &self.config.project().cwd, self.config).ok()?;
+        self.config.policy().plugin_source(&of_market.address()).ok()?;
+        let (config, name, draft) = (self.config.clone(), name.to_owned(), self.draft().ok()?);
+        // One that is only a list at a web address was read when it was added.
+        let kept = self.offers(market).ok().filter(|_| matches!(of_market, Source::Web(_)));
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Nobody may be waiting any more.
+            tell.send(of_market.newest_of(&name, kept, &config, &draft.0)).ok();
+        });
+        Some(told)
+    }
+
     fn fetch_whole(&self, what: &str, pin: Option<&PluginPin>) -> Result<Fetched, PluginError> {
         let mut fetched = self.fetch_pinned(what, pin)?;
         let mut seen = HashSet::from([fetched.id.clone()]);
@@ -544,26 +806,25 @@ impl Plugins<'_> {
             .split_once('@')
             .filter(|(name, market)| is_plain(name) && is_plain(market) && *market != DIRECT);
         let mut address = None;
-        let (mut place, listed, market) = match named {
+        // Its files lie in the marketplace itself.
+        let mut is_inside = false;
+        let (mut place, mut listed, market) = match named {
             Some((name, market)) => {
+                self.fetch_named(market)?;
                 let list = self.offers(market)?;
                 let Some(listed) = list.plugins.into_iter().find(|listed| listed.name == name) else {
                     return refused(format!(
                         "The marketplace {market} has no plugin `{name}`. `update` fetches its newest list."
                     ));
                 };
-                let known = self
-                    .read()?
-                    .marketplaces
-                    .get(market)
-                    .map(|known| known.source.clone())
-                    .unwrap_or_default();
-                self.config.policy().plugin_source(
-                    &Source::read(&known, &self.config.project().cwd, self.config)?.address(),
-                )?;
-                let base = self.root.join("marketplaces").join(market);
-                address = Some(known);
-                (Source::listed(&listed.source, &base, list.root.as_deref())?, Some(listed), market)
+                let known = self.read()?.marketplaces.get(market).cloned();
+                let (source, commit) = known.map(|known| (known.source, known.commit)).unwrap_or_default();
+                let of_market = Source::read(&source, &self.config.project().cwd, self.config)?;
+                self.config.policy().plugin_source(&of_market.address())?;
+                address = Some(source);
+                is_inside = listed.source.is_string();
+                let place = of_market.listed(&listed.source, commit, list.root.as_deref())?;
+                (place, Some(listed), market)
             }
             None => (Source::read(what, &self.config.project().cwd, self.config)?, None, DIRECT),
         };
@@ -575,17 +836,25 @@ impl Plugins<'_> {
         if let (Some(pin), Source::Git { commit, .. }) = (pin, &mut place) {
             commit.clone_from(&pin.commit);
         }
-        if !matches!((&place, named), (Source::Folder(_), Some(_))) {
+        if !is_inside {
             self.config.policy().plugin_source(&place.address())?;
         }
         let whole = self.draft()?;
-        let mut commit = place.fetch(&whole.0, self.web)?;
-        let inner = place.inside(&whole.0)?;
-        if let (Source::Folder(_), Some(_)) = (&place, named) {
-            commit = self.read()?.marketplaces.get(market).and_then(|known| known.commit.clone());
+        let (commit, mut notes) = place.fetch(&whole.0, self.web)?;
+        // The list as it was with these files, which a project may ask for in an older version.
+        if is_inside
+            && let Some(name) = listed.as_ref().map(|listed| listed.name.clone())
+            && let Ok(list) = read_marketplace(&whole.0)
+        {
+            listed = list.plugins.into_iter().find(|there| there.name == name).or(listed);
         }
+        let inner = place.inside(&whole.0)?;
         let draft = self.draft()?;
-        copy_tree(&inner, &draft.0)?;
+        copy_tree(&inner, &draft.0, None)?;
+        if let Some(listed) = &listed {
+            write_manifest(&draft.0, listed, is_inside && inner == files::canonical(&whole.0)?)?;
+        }
+        write_commands(&draft.0)?;
         let manifest = read_manifest(&draft.0)?;
         let name = listed
             .as_ref()
@@ -617,15 +886,25 @@ impl Plugins<'_> {
         let parts = parts_of(&plugin);
         let mut runs: Vec<String> = parts.hooks.iter().map(|hook| hook_line(None, hook)).collect();
         runs.extend(parts.servers.iter().map(|server| server_line(None, &server.name, &server.entry)));
+        runs.extend(parts.language_servers.iter().map(LanguageServer::line));
         // On for this look only, whatever the switches say about a plugin with this name.
         let bare =
             Plugin { id: "new@new".into(), folder: draft.0.clone(), state: State::On, ..Plugin::default() };
         let inner = self.config.extensions_of(bare);
+        notes.extend(not_here(&manifest.whole, &draft.0));
+        let problems = parts.problems.iter().chain(&inner.problems);
+        notes.extend(problems.map(|problem| {
+            let file = problem.origin.file.strip_prefix(&draft.0).unwrap_or(&problem.origin.file);
+            format!("{}: {}", clean(&file.display().to_string()), problem.message)
+        }));
+        notes.dedup();
+        let mut rights = BTreeMap::new();
         for skill in &inner.skills {
             let own = format!("skill {}", skill.entry.name.trim_start_matches("new:"));
             runs.extend(skill.hooks.iter().map(|hook| hook_line(Some(&own), hook)));
             if !skill.allowed_tools.is_empty() {
                 runs.push(format!("{own} without a question: {}", clean(&skill.allowed_tools.join(", "))));
+                rights.insert(place_in(&draft.0, &skill.entry.origin.file), skill.allowed_tools.clone());
             }
         }
         for agent in &inner.agents {
@@ -653,15 +932,15 @@ impl Plugins<'_> {
             version,
             commit,
             sha256,
-            source: match (&place, address) {
-                // It lies in our copy of the marketplace, which says nothing to a person.
-                (Source::Folder(_), Some(address)) => address,
-                _ => place.address(),
-            },
+            source: address.filter(|_| is_inside).unwrap_or_else(|| place.address()),
             runs,
+            is_pinned: pin.is_some(),
+            newest: None,
+            rights,
             needs,
             with: Vec::new(),
             message,
+            notes,
             draft,
         })
     }
@@ -669,16 +948,17 @@ impl Plugins<'_> {
     /// Installs what was fetched, and what it needs, and switches it on at this level. At
     /// project level the exact version is written down, so that everybody gets the same files.
     pub fn install(&self, fetched: Fetched, level: Level) -> Result<Config, PluginError> {
-        let edits = self.put_whole(&fetched, level)?;
+        let edits = self.put_whole(&fetched, level, true)?;
         Ok(self.config.write(level, &edits)?)
     }
 
     /// Puts exactly the files that were shown in their place, and gives the settings for them.
-    fn put_whole(&self, fetched: &Fetched, level: Level) -> Result<Vec<Edit>, PluginError> {
+    /// `was_shown` says that the person has seen what it is and said yes.
+    fn put_whole(&self, fetched: &Fetched, level: Level, was_shown: bool) -> Result<Vec<Edit>, PluginError> {
         let mut edits = Vec::new();
         // What it needs first: a plugin is never there without it.
         for one in fetched.with.iter().rev().chain([fetched]) {
-            self.put(one, one.id != fetched.id)?;
+            self.put(one, one.id != fetched.id, was_shown)?;
             edits.push(Edit::Set(vec!["enabled".into(), "plugins".into(), one.id.clone()], json!(true)));
             if level == Level::Project {
                 let mut pin = json!({ "sha256": one.sha256 });
@@ -691,16 +971,24 @@ impl Plugins<'_> {
         Ok(edits)
     }
 
-    fn put(&self, fetched: &Fetched, by_need: bool) -> Result<(), PluginError> {
+    fn put(&self, fetched: &Fetched, by_need: bool, was_shown: bool) -> Result<(), PluginError> {
         self.change(|installed| {
+            // The same files keep the yes they once had.
+            let same = |there: &&Record| there.id == fetched.id && there.sha256 == fetched.sha256;
+            let before = installed.plugins.iter().find(same).and_then(|there| there.approved.clone());
+            // A version for one project doesn't take the place of the one that counts elsewhere.
+            let has_other =
+                |there: &Record| there.id == fetched.id && there.current && there.sha256 != fetched.sha256;
+            let current = !(fetched.is_pinned && installed.plugins.iter().any(has_other));
             let record = Record {
                 id: fetched.id.clone(),
                 version: fetched.version.clone(),
                 commit: fetched.commit.clone(),
                 sha256: fetched.sha256.clone(),
                 source: fetched.source.clone(),
-                current: true,
+                current,
                 needs: fetched.needs.clone(),
+                approved: was_shown.then(|| fetched.rights.clone()).or(before),
                 by_need: by_need
                     && !installed.plugins.iter().any(|there| there.id == fetched.id && !there.by_need),
             };
@@ -712,7 +1000,7 @@ impl Plugins<'_> {
             installed
                 .plugins
                 .iter_mut()
-                .filter(|there| there.id == record.id)
+                .filter(|there| current && there.id == record.id)
                 .for_each(|there| there.current = false);
             installed.plugins.push(record);
             Ok(())
@@ -721,32 +1009,8 @@ impl Plugins<'_> {
 
     /// Installs the version a trusted project asks for. Refuses other files than those.
     pub fn install_missing(&self, id: &str, pin: Option<&PluginPin>) -> Result<(), PluginError> {
-        let market = id.split_once('@').map(|(_, market)| market).unwrap_or_default();
-        if !self.read()?.marketplaces.contains_key(market)
-            && let Some(source) = self
-                .config
-                .settings()
-                .marketplaces
-                .get(market)
-                .and_then(|entry| address_of(entry.source.as_ref()?))
-        {
-            let place = Source::read(&source, &self.config.project().root, self.config)?;
-            self.config.policy().plugin_source(&place.address())?;
-            let draft = self.draft()?;
-            let commit = place.fetch(&draft.0, self.web)?;
-            if read_marketplace(&draft.0)?.name != market {
-                return refused(format!("The marketplace at {source} is not called {market}."));
-            }
-            self.change(|installed| {
-                replace_folder(&draft.0, &self.root.join("marketplaces").join(market))?;
-                installed
-                    .marketplaces
-                    .insert(market.to_owned(), Known { source, commit, auto_update: false });
-                Ok(())
-            })?;
-        }
         let fetched = self.fetch_whole(id, pin)?;
-        self.put_whole(&fetched, Level::User)?;
+        self.put_whole(&fetched, Level::User, false)?;
         Ok(())
     }
 
@@ -960,7 +1224,10 @@ impl Plugins<'_> {
 
     fn offers(&self, market: &str) -> Result<Listing, PluginError> {
         if !is_plain(market) || !self.read()?.marketplaces.contains_key(market) {
-            return refused(format!("There is no marketplace `{}`. Add it first.", clean(market)));
+            return refused(format!(
+                "There is no marketplace `{}`. Add it first with `blinkcode plugin marketplace add owner/repo`.",
+                clean(market)
+            ));
         }
         read_marketplace(&self.root.join("marketplaces").join(market))
     }
@@ -974,6 +1241,7 @@ impl Plugins<'_> {
             commit: record.commit.clone(),
             sha256: record.sha256.clone(),
             source: record.source.clone(),
+            approved: record.approved.clone(),
             data: self.data_folder(&record.id).unwrap_or_default(),
             state: State::Off(Origin::default()),
             folder,
@@ -1122,6 +1390,144 @@ fn read_manifest(folder: &Path) -> Result<Manifest, PluginError> {
     })
 }
 
+/// In a manifest we wrote: only the skills it lists count, and not the whole folder `skills`.
+const ONLY_LISTED: &str = "blinkcode:onlyListedSkills";
+
+/// A marketplace can describe a plugin that has no manifest, and add parts to one that has. What
+/// counts then is written into our copy, so that one file says what the plugin is.
+fn write_manifest(folder: &Path, listed: &Listed, is_whole_market: bool) -> Result<(), PluginError> {
+    let own = read_json(&folder.join(MANIFEST))?.filter(Value::is_object);
+    let has_own = own.is_some();
+    let mut whole = own.unwrap_or_else(|| json!({}));
+    let mut changed = false;
+    let keys: &[&str] = if has_own {
+        &["commands", "agents", "skills", "hooks", "outputStyles"]
+    } else {
+        &[
+            "name",
+            "version",
+            "description",
+            "commands",
+            "agents",
+            "skills",
+            "hooks",
+            "outputStyles",
+            "mcpServers",
+            "lspServers",
+            "userConfig",
+            "dependencies",
+            "themes",
+            "monitors",
+            "channels",
+        ]
+    };
+    for key in keys {
+        let Some(theirs) = listed.entry.get(*key).filter(|value| !value.is_null()) else { continue };
+        let usual = usual_folder(key).filter(|usual| folder.join(usual).is_dir());
+        // A list in a manifest takes the place of the usual folder, and here it adds to it.
+        let ours = whole
+            .get(*key)
+            .cloned()
+            .or_else(|| usual.filter(|_| has_own).map(|usual| json!([format!("./{usual}")])));
+        whole[*key] = match ours {
+            None => theirs.clone(),
+            Some(ours) => {
+                let list = |value: Value| match value {
+                    Value::Array(items) => items,
+                    one => vec![one],
+                };
+                Value::Array([list(ours), list(theirs.clone())].concat())
+            }
+        };
+        changed = true;
+    }
+    if is_whole_market && listed.entry.get("skills").is_some_and(Value::is_array) {
+        whole[ONLY_LISTED] = json!(true);
+        changed = true;
+    }
+    if changed {
+        files::write(&folder.join(MANIFEST), &serde_json::to_vec_pretty(&whole).map_err(io::Error::from)?)?;
+    }
+    Ok(())
+}
+
+/// A manifest can hold the whole text of a command. In our copy that is a file like any other.
+fn write_commands(folder: &Path) -> Result<(), PluginError> {
+    let Some(mut whole) = read_json(&folder.join(MANIFEST))? else { return Ok(()) };
+    let Some(commands) = whole.get_mut("commands").and_then(Value::as_object_mut) else { return Ok(()) };
+    let mut changed = false;
+    for (index, command) in commands.values_mut().enumerate() {
+        let Some(content) = command.get("content").and_then(Value::as_str) else { continue };
+        // Every JSON value is one in YAML too.
+        let head = [
+            ("description", "description"),
+            ("argumentHint", "argument-hint"),
+            ("model", "model"),
+            ("allowedTools", "allowed-tools"),
+        ]
+        .iter()
+        .filter_map(|(theirs, ours)| Some(format!("{ours}: {}\n", command.get(*theirs)?)))
+        .collect::<String>();
+        let name = format!(".claude-plugin/commands/{index}.md");
+        files::write(&folder.join(&name), format!("---\n{head}---\n{content}").as_bytes())?;
+        *command = json!({ "source": format!("./{name}") });
+        changed = true;
+    }
+    if changed {
+        files::write(&folder.join(MANIFEST), &serde_json::to_vec_pretty(&whole).map_err(io::Error::from)?)?;
+    }
+    Ok(())
+}
+
+/// The folder that is looked at when the manifest says nothing. One for skills always is.
+fn usual_folder(key: &str) -> Option<&'static str> {
+    match key {
+        "commands" => Some("commands"),
+        "agents" => Some("agents"),
+        "outputStyles" => Some("output-styles"),
+        _ => None,
+    }
+}
+
+/// Parts of the public format that have no effect in this version, in words for the person.
+fn not_here(whole: &Value, folder: &Path) -> Vec<String> {
+    let inner = |key: &str| whole.get(key).or_else(|| whole.get("experimental")?.get(key)).is_some();
+    let mut notes = Vec::new();
+    for (key, usual, what) in [
+        ("themes", "themes", "color themes"),
+        ("monitors", "monitors/monitors.json", "monitors, which watch something in the background"),
+        ("workflows", "workflows", "workflows"),
+        ("channels", "", "channels for messages"),
+    ] {
+        if inner(key) || !usual.is_empty() && folder.join(usual).exists() {
+            notes.push(format!("It brings {what}. This version can't use them."));
+        }
+    }
+    if folder.join("settings.json").is_file() {
+        notes.push("It brings settings in `settings.json`. This version doesn't use them.".into());
+    }
+    if folder.join("bin").is_dir() {
+        notes.push("It brings programs in `bin`. Commands don't find them by their name alone.".into());
+    }
+    let commands = whole.get("commands").and_then(Value::as_object).into_iter().flatten();
+    for (name, command) in commands {
+        let more = ["description", "argumentHint", "model", "allowedTools"];
+        if more.iter().any(|key| command.get(*key).is_some()) {
+            let name = clean(name);
+            notes
+                .push(format!("Of the command {name} only its file counts, and not what the manifest adds."));
+        }
+    }
+    if let Some(asks) = whole.get("userConfig").and_then(Value::as_object).filter(|asks| !asks.is_empty()) {
+        let names: Vec<&str> = asks.keys().map(String::as_str).collect();
+        notes.push(format!(
+            "It has settings of its own: {}. This version can't ask for them.",
+            clean(&names.join(", "))
+        ));
+    }
+    notes
+}
+
 struct Listing {
     name: String,
     root: Option<String>,
@@ -1133,6 +1539,8 @@ struct Listed {
     description: String,
     version: Option<String>,
     source: Value,
+    /// All that the marketplace says about it.
+    entry: Value,
 }
 
 fn read_marketplace(folder: &Path) -> Result<Listing, PluginError> {
@@ -1155,6 +1563,7 @@ fn read_marketplace(folder: &Path) -> Result<Listing, PluginError> {
             version: text(entry, "version"),
             name,
             source,
+            entry: entry.clone(),
         })
     });
     let root = value.get("metadata").and_then(|meta| text(meta, "pluginRoot"));
@@ -1174,7 +1583,11 @@ fn address_of(source: &Value) -> Option<String> {
 /// Where files come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Source {
-    Folder(PathBuf),
+    Folder {
+        path: PathBuf,
+        /// The marketplace it is part of. Its links may lead to other files of that.
+        market: Option<PathBuf>,
+    },
     Git {
         url: String,
         /// A branch or tag.
@@ -1208,7 +1621,7 @@ impl Source {
         if looks_local {
             let folder = normal(&config.paths().resolve(cwd, text));
             return if folder.is_dir() {
-                Ok(Self::Folder(folder))
+                Ok(Self::Folder { path: folder, market: None })
             } else {
                 refused(format!("There is no folder {}.", folder.display()))
             };
@@ -1238,20 +1651,44 @@ impl Source {
         }
     }
 
-    /// Reads the `source` of a plugin in a marketplace.
-    fn listed(source: &Value, base: &Path, root: Option<&str>) -> Result<Self, PluginError> {
+    /// Reads the `source` of a plugin in this marketplace, which is known as it was at `commit`.
+    fn listed(
+        &self,
+        source: &Value,
+        commit: Option<String>,
+        root: Option<&str>,
+    ) -> Result<Self, PluginError> {
         let text = |key: &str| source.get(key).and_then(Value::as_str).map(str::to_owned);
         if let Some(path) = source.as_str() {
-            let inside = normal(Path::new(path.trim_start_matches("./")));
-            let rooted = root.map_or(base.to_owned(), |root| base.join(root.trim_start_matches("./")));
-            let folder = normal(&rooted.join(inside));
-            let real = files::canonical(&folder).map_err(|_| {
-                PluginError::Refused(format!("The marketplace has no folder `{}`.", clean(path)))
-            })?;
-            return if real.starts_with(files::canonical(base)?) {
-                Ok(Self::Folder(real))
-            } else {
-                refused("The plugin's path leaves the marketplace.")
+            let plain = |path: &str| path.trim_start_matches("./").trim_matches('/').to_owned();
+            let inside = [root.map(plain).unwrap_or_default(), plain(path)].join("/");
+            let leaves = Path::new(path)
+                .components()
+                .any(|part| matches!(part, Component::ParentDir | Component::RootDir | Component::Prefix(_)));
+            if leaves {
+                return refused("The plugin's path leaves the marketplace.");
+            }
+            return match self {
+                Self::Folder { path: base, .. } => {
+                    let real = files::canonical(&base.join(inside.trim_matches('/'))).map_err(|_| {
+                        PluginError::Refused(format!("The marketplace has no folder `{}`.", clean(path)))
+                    })?;
+                    let base = files::canonical(base)?;
+                    if real.starts_with(&base) {
+                        Ok(Self::Folder { path: real, market: Some(base) })
+                    } else {
+                        refused("The plugin's path leaves the marketplace.")
+                    }
+                }
+                Self::Git { url, reference, .. } => Ok(Self::Git {
+                    url: url.clone(),
+                    reference: reference.clone(),
+                    commit,
+                    inside: Some(inside.trim_matches('/').to_owned()),
+                }),
+                Self::Web(url) => refused(format!(
+                    "The marketplace says that the plugin lies beside it, and {url} is only a list."
+                )),
             };
         }
         let kind = text("source").unwrap_or_default();
@@ -1285,7 +1722,7 @@ impl Source {
 
     fn address(&self) -> String {
         match self {
-            Self::Folder(path) => path.display().to_string(),
+            Self::Folder { path, .. } => path.display().to_string(),
             Self::Git { url, reference: Some(reference), .. } => format!("{url}#{reference}"),
             Self::Git { url, .. } | Self::Web(url) => url.clone(),
         }
@@ -1294,7 +1731,7 @@ impl Source {
     /// What a plugin that doesn't say its name is called: like its folder or its repository.
     fn last_name(&self) -> Option<String> {
         match self {
-            Self::Folder(folder) => Some(folder.file_name()?.to_string_lossy().into_owned()),
+            Self::Folder { path, .. } => Some(path.file_name()?.to_string_lossy().into_owned()),
             Self::Git { url, inside, .. } => {
                 let path = inside.as_deref().unwrap_or(url).trim_end_matches('/');
                 let name = path.rsplit(['/', ':', '\\']).next()?;
@@ -1304,8 +1741,42 @@ impl Source {
         }
     }
 
-    /// Puts the files into an empty folder and says which commit they are.
-    fn fetch(&self, target: &Path, web: Web<'_>) -> Result<Option<String>, PluginError> {
+    /// The version of one plugin of this marketplace as it is now. `kept` is its list when it is known.
+    fn newest_of(&self, name: &str, kept: Option<Listing>, config: &Config, work: &Path) -> Option<String> {
+        let [list, repo] = ["list", "plugin"].map(|part| work.join(part));
+        fs::create_dir_all(&list).and_then(|()| fs::create_dir_all(&repo)).ok()?;
+        let (commit, listing) = match kept {
+            Some(kept) => (None, kept),
+            None => (self.fetch_list(&list, Web(None)).ok()?, read_marketplace(&list).ok()?),
+        };
+        let listed = listing.plugins.into_iter().find(|listed| listed.name == name)?;
+        let place = self.listed(&listed.source, commit, listing.root.as_deref()).ok()?;
+        config
+            .policy()
+            .plugin_source(&place.address())
+            .ok()
+            .or_else(|| listed.source.as_str().map(|_| ()))?;
+        let (folder, commit) = match &place {
+            Self::Folder { path, .. } => (path.clone(), None),
+            Self::Web(_) => return None,
+            Self::Git { url, reference, commit, inside } => {
+                let repo = Repository::get(&repo, url, reference.as_deref(), commit.as_deref()).ok()?;
+                let inside = inside.as_deref().unwrap_or_default();
+                repo.take(format!("{inside}/{MANIFEST}").trim_start_matches('/'));
+                (repo.folder.join(inside), Some(repo.commit))
+            }
+        };
+        // A link would lead to a file of this computer.
+        let root = files::canonical(&folder).ok()?;
+        let is_inside = files::canonical(&folder.join(MANIFEST)).is_ok_and(|real| real.starts_with(&root));
+        let own = is_inside.then(|| read_manifest(&folder).ok()?.version).flatten();
+        let version = own.or(listed.version).or(commit.map(|commit| commit.chars().take(12).collect()))?;
+        Some(clean(&version))
+    }
+
+    /// Puts only the list of a marketplace into an empty folder. The plugins come when they are wanted:
+    /// some marketplaces are part of a repository of gigabytes.
+    fn fetch_list(&self, target: &Path, web: Web<'_>) -> Result<Option<String>, PluginError> {
         match self {
             Self::Web(url) => {
                 let Web(Some(download)) = web else {
@@ -1315,58 +1786,54 @@ impl Source {
                 files::write(&target.join(MARKETPLACE), &list)?;
                 Ok(None)
             }
-            Self::Folder(folder) => {
-                copy_tree(folder, target)?;
+            Self::Folder { path, .. } => {
+                copy_list(path, target)?;
                 Ok(None)
             }
             Self::Git { url, reference, commit, .. } => {
-                if let Some(bad) = reference.iter().chain(commit).find(|name| {
-                    name.starts_with('-')
-                        || name.chars().any(|letter| letter.is_whitespace() || letter.is_control())
-                }) {
-                    return refused(format!("`{}` is not a branch, tag or commit.", clean(bad)));
-                }
-                if let Some(commit) = commit.as_ref().filter(|commit| {
-                    commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-                }) {
-                    return refused(format!("`{}` is not a whole commit id.", clean(commit)));
-                }
-                let repo = target.join("repo");
-                let repo_text = repo.to_string_lossy().into_owned();
-                let mut clone = vec![
-                    "clone",
-                    "--quiet",
-                    "--no-checkout",
-                    "--no-tags",
-                    "--template=",
-                    "--no-recurse-submodules",
-                ];
-                if commit.is_none() {
-                    clone.extend(["--depth", "1", "--single-branch"]);
-                    if let Some(reference) = reference {
-                        clone.extend(["--branch", reference]);
+                let repo = Repository::get(target, url, reference.as_deref(), commit.as_deref())?;
+                repo.take(MARKETPLACE);
+                copy_list(&repo.folder, target)?;
+                fs::remove_dir_all(&repo.folder)?;
+                Ok(Some(repo.commit))
+            }
+        }
+    }
+
+    /// Puts the files into an empty folder, and says which commit they are and what was left out.
+    fn fetch(&self, target: &Path, web: Web<'_>) -> Result<(Option<String>, Vec<String>), PluginError> {
+        match self {
+            Self::Web(_) => Ok((self.fetch_list(target, web)?, Vec::new())),
+            Self::Folder { path, market } => Ok((None, copy_tree(path, target, market.as_deref())?)),
+            Self::Git { url, reference, commit, inside } => {
+                let repo = Repository::get(target, url, reference.as_deref(), commit.as_deref())?;
+                let whole = Draft(target.with_extension("whole"));
+                let inside = inside.as_deref().filter(|inside| !inside.is_empty());
+                let left_out = if let Some(inside) = inside {
+                    // The list too: it can say something about the plugin.
+                    repo.take(MARKETPLACE);
+                    copy_list(&repo.folder, &whole.0)?;
+                    repo.take_with_links(inside);
+                    let folder = files::canonical(&repo.folder.join(inside)).map_err(|_| {
+                        PluginError::Refused(format!("The repository has no folder `{}`.", clean(inside)))
+                    })?;
+                    if !folder.starts_with(files::canonical(&repo.folder)?) {
+                        return refused("The plugin's path leaves the repository.");
                     }
-                }
-                clone.extend(["--", url, &repo_text]);
-                git(target, &clone)?;
-                git(&repo, &["checkout", "--quiet", "--detach", commit.as_deref().unwrap_or("HEAD"), "--"])?;
-                let head = git(&repo, &["rev-parse", "HEAD"])?.trim().to_owned();
-                if commit.as_ref().is_some_and(|commit| !commit.eq_ignore_ascii_case(&head)) {
-                    return refused("Git gave another commit than the one asked for.");
-                }
-                let whole = target.with_extension("whole");
-                fs::create_dir_all(&whole)?;
-                let whole = Draft(whole);
-                copy_tree(&repo, &whole.0)?;
+                    copy_tree(&folder, &whole.0.join(inside), Some(&repo.folder))?
+                } else {
+                    git(&repo.folder, &["checkout", "--quiet", "--detach", &repo.commit, "--"])?;
+                    copy_tree(&repo.folder, &whole.0, None)?
+                };
                 replace_folder(&whole.0, target)?;
-                Ok(Some(head))
+                Ok((Some(repo.commit), left_out))
             }
         }
     }
 
     /// The plugin's own folder inside what was fetched.
     fn inside(&self, whole: &Path) -> Result<PathBuf, PluginError> {
-        let Self::Git { inside: Some(inside), .. } = self else { return Ok(whole.to_owned()) };
+        let Self::Git { inside: Some(inside), .. } = self else { return Ok(files::canonical(whole)?) };
         let folder = files::canonical(&whole.join(inside)).map_err(|_| {
             PluginError::Refused(format!("The repository has no folder `{}`.", clean(inside)))
         })?;
@@ -1385,60 +1852,194 @@ fn git(folder: &Path, args: &[&str]) -> Result<String, PluginError> {
     }
 }
 
-/// Copies the files of a folder. Leaves `.git` out, takes the content of links that stay inside,
-/// and refuses everything that could write or read elsewhere.
-fn copy_tree(from: &Path, to: &Path) -> Result<(), PluginError> {
-    let root = files::canonical(from)?;
-    let mut count = (0usize, 0u64);
-    copy_folder(&root, &root, to, 0, &mut count)
+/// A repository of somebody else at one commit, without its history and with none of its files yet.
+struct Repository {
+    folder: PathBuf,
+    commit: String,
 }
 
-fn copy_folder(
-    root: &Path,
-    from: &Path,
-    to: &Path,
-    depth: usize,
-    count: &mut (usize, u64),
-) -> Result<(), PluginError> {
-    if depth > DEEPEST {
-        return refused("Its folders are nested too deep.");
+impl Repository {
+    fn get(
+        target: &Path,
+        url: &str,
+        reference: Option<&str>,
+        commit: Option<&str>,
+    ) -> Result<Self, PluginError> {
+        if let Some(bad) = reference.iter().chain(&commit).find(|name| {
+            name.starts_with('-') || name.chars().any(|letter| letter.is_whitespace() || letter.is_control())
+        }) {
+            return refused(format!("`{}` is not a branch, tag or commit.", clean(bad)));
+        }
+        if let Some(commit) =
+            commit.filter(|commit| commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return refused(format!("`{}` is not a whole commit id.", clean(commit)));
+        }
+        let folder = target.join("repo");
+        let shown = folder.to_string_lossy().into_owned();
+        // The content of files comes only when they are taken. A server that can't do that sends all.
+        let light = ["--quiet", "--no-tags", "--filter=blob:none"];
+        let clone = |more: &[&str]| {
+            let usual = ["clone", "--no-checkout", "--template=", "--no-recurse-submodules"];
+            git(target, &[&usual, &light[..], more, &["--", url, &shown]].concat())
+        };
+        let newest = [
+            &["--depth", "1", "--single-branch"][..],
+            &reference.map_or(vec![], |name| vec!["--branch", name]),
+        ]
+        .concat();
+        match commit {
+            None => {
+                clone(&newest)?;
+            }
+            Some(commit) => {
+                let get = || {
+                    git(target, &["init", "--quiet", "--template=", &shown])?;
+                    git(&folder, &["remote", "add", "origin", url])?;
+                    git(&folder, &[&["fetch", "--depth", "1"], &light[..], &["origin", commit]].concat())
+                };
+                // Some servers give no single commit away.
+                if get().is_err() {
+                    fs::remove_dir_all(&folder).ok();
+                    clone(&[])?;
+                }
+            }
+        }
+        let head = git(&folder, &["rev-parse", &format!("{}^{{commit}}", commit.unwrap_or("HEAD"))])?;
+        let head = head.trim().to_owned();
+        if commit.is_some_and(|commit| !commit.eq_ignore_ascii_case(&head)) {
+            return refused("Git gave another commit than the one asked for.");
+        }
+        Ok(Self { folder, commit: head })
     }
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let (path, name) = (entry.path(), entry.file_name());
-        if name == ".git" {
-            continue;
+
+    /// Writes one file or folder of it. False when there is none.
+    fn take(&self, path: &str) -> bool {
+        let path = format!(":(top,literal){path}");
+        git(&self.folder, &["checkout", "--quiet", &self.commit, "--", &path]).is_ok()
+    }
+
+    /// The same, with the files its links lead to elsewhere in the repository.
+    fn take_with_links(&self, path: &str) {
+        let mut wanted = BTreeSet::from([path.to_owned()]);
+        // Links to links end soon, or somebody means harm. What isn't taken is left out and named.
+        for _ in 0..5 {
+            wanted.retain(|path| self.take(path));
+            let missing =
+                wanted.iter().flat_map(|path| self.missing_behind_links(&self.folder.join(path), 0));
+            wanted = missing.filter(|path| !path.is_empty()).take(MOST_LINKS).collect();
         }
-        let shown = || clean(&path.strip_prefix(root).unwrap_or(&path).display().to_string());
-        let mut kind = entry.file_type()?;
-        if kind.is_symlink() {
-            let inside = files::canonical(&path).is_ok_and(|real| real.starts_with(root));
-            if !inside {
-                return refused(format!("`{}` is a link that leaves the plugin.", shown()));
-            }
-            kind = fs::metadata(&path)?.file_type();
-            if kind.is_dir() {
-                return refused(format!("`{}` is a link to a folder. Plugins can only link files.", shown()));
+    }
+
+    fn missing_behind_links(&self, folder: &Path, depth: usize) -> Vec<String> {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten().take(MOST_FILES);
+        let mut missing = Vec::new();
+        for entry in entries {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && depth < DEEPEST => {
+                    missing.extend(self.missing_behind_links(&path, depth + 1));
+                }
+                Ok(kind) if kind.is_symlink() && !path.exists() => {
+                    let to = fs::read_link(&path).map(|to| normal(&folder.join(to)));
+                    let inside = to.ok().and_then(|to| Some(to.strip_prefix(&self.folder).ok()?.to_owned()));
+                    missing.extend(inside.map(|to| to.to_string_lossy().replace('\\', "/")));
+                }
+                _ => {}
             }
         }
-        if kind.is_dir() {
-            copy_folder(root, &path, &to.join(&name), depth + 1, count)?;
-        } else if kind.is_file() {
-            count.0 += 1;
-            count.1 += fs::metadata(&path)?.len();
-            if count.0 > MOST_FILES || count.1 > MOST_BYTES {
+        missing
+    }
+}
+
+/// Copies the list of a marketplace, unless it is a link to a file of somebody else. Without a list
+/// the reader says so.
+fn copy_list(from: &Path, to: &Path) -> Result<(), PluginError> {
+    let root = files::canonical(from)?;
+    let real = files::canonical(&root.join(MARKETPLACE)).ok().filter(|real| real.starts_with(&root));
+    if let Some(list) = real.and_then(|real| fs::read(real).ok()) {
+        files::write(&to.join(MARKETPLACE), &list)?;
+    }
+    Ok(())
+}
+
+/// Copies the files of a folder. Leaves `.git` out, and takes the content of links that stay in it,
+/// or in the marketplace it is part of. Gives back the links that lead elsewhere, which aren't there.
+fn copy_tree(from: &Path, to: &Path, market: Option<&Path>) -> Result<Vec<String>, PluginError> {
+    let from = files::canonical(from)?;
+    let mut copy = Copy {
+        root: market.map_or_else(|| Ok(from.clone()), files::canonical)?,
+        from: from.clone(),
+        files: 0,
+        bytes: 0,
+        left_out: Vec::new(),
+    };
+    copy.folder(&from, to, &mut vec![from.clone()])?;
+    Ok(copy.left_out)
+}
+
+/// Git's own folder, which can hold an address with a key in it. On most Macs and on Windows `.GIT` is
+/// the same folder, and Windows has a short name for it.
+fn is_git(name: &std::ffi::OsStr) -> bool {
+    name.eq_ignore_ascii_case(".git") || cfg!(windows) && name.eq_ignore_ascii_case("git~1")
+}
+
+struct Copy {
+    root: PathBuf,
+    from: PathBuf,
+    files: usize,
+    bytes: u64,
+    left_out: Vec<String>,
+}
+
+impl Copy {
+    /// `above` are the real folders on the way here, so that a link to one of them doesn't go on
+    /// for ever.
+    fn folder(&mut self, from: &Path, to: &Path, above: &mut Vec<PathBuf>) -> Result<(), PluginError> {
+        if above.len() > DEEPEST {
+            return refused("Its folders are nested too deep.");
+        }
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let (path, name) = (entry.path(), entry.file_name());
+            if is_git(&name) {
+                continue;
+            }
+            let shown = clean(&path.strip_prefix(&self.from).unwrap_or(&path).display().to_string());
+            let mut kind = entry.file_type()?;
+            if kind.is_symlink() {
+                let real = files::canonical(&path).ok().filter(|real| {
+                    let inside = real.strip_prefix(&self.root).ok();
+                    inside.is_some_and(|inside| !inside.iter().any(is_git))
+                });
+                let Some(real) = real.filter(|real| !above.contains(real)) else {
+                    self.left_out.push(format!("`{shown}` is a link that leads out of it. It was left out."));
+                    continue;
+                };
+                kind = fs::metadata(&real)?.file_type();
+            }
+            // Folders count too: links between them can make more ways than there are files.
+            self.files += 1;
+            self.bytes += if kind.is_file() { fs::metadata(&path)?.len() } else { 0 };
+            if self.files > MOST_FILES || self.bytes > MOST_BYTES {
                 return refused(format!(
-                    "It is too large: the limit is {MOST_FILES} files and {} MB.",
+                    "It is too large: the limit is {MOST_FILES} files and folders, and {} MB.",
                     MOST_BYTES >> 20
                 ));
             }
-            fs::copy(&path, to.join(&name))?;
-        } else {
-            return refused(format!("`{}` is not a normal file.", shown()));
+            if kind.is_dir() {
+                above.push(files::canonical(&path)?);
+                self.folder(&path, &to.join(&name), above)?;
+                above.pop();
+            } else if kind.is_file() {
+                fs::copy(&path, to.join(&name))?;
+            } else {
+                return refused(format!("`{shown}` is not a normal file."));
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// One hash for the names and contents of all files.
@@ -1513,6 +2114,7 @@ fn versions_in(cache: &Path) -> Vec<PathBuf> {
 struct Parts {
     hooks: Vec<Hook>,
     servers: Vec<McpServer>,
+    language_servers: Vec<LanguageServer>,
     problems: Vec<Problem>,
 }
 
@@ -1549,23 +2151,32 @@ fn parts_of(plugin: &Plugin) -> Parts {
     let mut leaving: Vec<String> = more.flat_map(|value| inside_paths(&plugin.folder, value).1).collect();
     for (key, usual) in [("hooks", "hooks/hooks.json"), ("mcpServers", ".mcp.json")] {
         sources.push((key, plugin.folder.join(usual), None));
-        match manifest.whole.get(key) {
-            Some(value @ Value::Object(_)) => {
-                sources.push((key, plugin.folder.join(MANIFEST), Some(value.clone())))
+        let named = match manifest.whole.get(key) {
+            Some(Value::Array(items)) => items.clone(),
+            other => other.cloned().into_iter().collect(),
+        };
+        for one in named {
+            if one.is_object() {
+                sources.push((key, plugin.folder.join(MANIFEST), Some(one)));
+                continue;
             }
-            Some(other) => {
-                let (paths, wrong) = inside_paths(&plugin.folder, other);
-                let more = paths.into_iter().filter(|path| !path.ends_with(usual));
-                sources.extend(more.map(|path| (key, path, None)));
-                leaving.extend(wrong);
+            if one.as_str().is_some_and(|name| [".mcpb", ".dxt"].iter().any(|end| name.ends_with(end))) {
+                leaving.push(format!(
+                    "`{}` is a bundle, which this version can't open.",
+                    clean(&one.to_string())
+                ));
+                continue;
             }
-            None => {}
+            let (paths, wrong) = inside_paths(&plugin.folder, &one);
+            let more = paths.into_iter().filter(|path| !path.ends_with(usual));
+            sources.extend(more.map(|path| (key, path, None)));
+            leaving.extend(wrong);
         }
     }
     let manifest = plugin.folder.join(MANIFEST);
     parts.problems.extend(leaving.into_iter().map(|why| problem_at(&manifest, why)));
     for (key, file, inline) in sources {
-        let value = match inline.map(Some).map_or_else(|| read_json(&file), Ok) {
+        let mut value = match inline.map(Some).map_or_else(|| read_json(&file), Ok) {
             Ok(Some(value)) => value,
             Ok(None) => continue,
             Err(why) => {
@@ -1573,20 +2184,30 @@ fn parts_of(plugin: &Plugin) -> Parts {
                 continue;
             }
         };
+        if key == "hooks" && value.as_object_mut().is_some_and(|map| map.remove("modules").is_some()) {
+            let why =
+                "It brings a mod, which is code for the screen of Claude Code. This version can't run it.";
+            parts.problems.push(Problem { severity: Severity::Hint, ..problem_at(&file, why.into()) });
+        }
         let inner = value.get(key).cloned().unwrap_or(value);
         let node = Node::from_value(&json!({ key: inner }));
         let mut check = Check::new(Origin { level: Level::Plugin, file: file.clone(), line: 0 }, None);
         let node = check.object(node, crate::check::fields_of(&crate::Settings::SHAPE), "");
-        parts.problems.append(&mut check.problems);
+        // Said when it was installed, and nothing of it has changed since.
+        let known = check.problems.into_iter();
+        parts.problems.extend(known.map(|problem| Problem { severity: Severity::Hint, ..problem }));
         let Some(node) = node.get(key) else { continue };
         let origin = Origin { level: Level::Plugin, file, line: 0 };
         if key == "hooks" {
             let events: BTreeMap<String, Vec<HookGroup>> =
                 serde_json::from_value(node.to_value()).unwrap_or_default();
+            // Nothing the person can change, so it is said at the install and not at every start. One that was meant to
+            // refuse something is always said.
             let unknown = events.keys().filter_map(|event| crate::config::unknown_event(event));
-            let problems =
-                unknown.map(|(severity, message)| Problem { severity, ..problem_at(&origin.file, message) });
-            parts.problems.extend(problems);
+            parts.problems.extend(unknown.map(|(severity, message)| {
+                let severity = if severity == Severity::Gap { severity } else { Severity::Hint };
+                Problem { severity, ..problem_at(&origin.file, message) }
+            }));
             for (event, groups) in events {
                 for group in groups {
                     parts.hooks.extend(group.hooks.into_iter().map(|handler| Hook {
@@ -1614,7 +2235,42 @@ fn parts_of(plugin: &Plugin) -> Parts {
             }));
         }
     }
+    let file = plugin.folder.join(".lsp.json");
+    let listed = [read_json(&file).ok().flatten(), manifest_of(plugin).get("lspServers").cloned()];
+    for value in listed.into_iter().flatten() {
+        for one in if let Value::Array(items) = value { items } else { vec![value] } {
+            let one = match one.as_str() {
+                Some(name) => inside_paths(&plugin.folder, &json!(name))
+                    .0
+                    .first()
+                    .and_then(|path| read_json(path).ok()?),
+                None => Some(one),
+            };
+            let one = one.map(|one| one.get("lspServers").cloned().unwrap_or(one));
+            for (name, entry) in one.as_ref().and_then(Value::as_object).into_iter().flatten() {
+                let mut hint = |message: String| {
+                    parts.problems.push(Problem { severity: Severity::Hint, ..problem_at(&file, message) });
+                };
+                match LanguageServer::read(name, entry) {
+                    Ok(server) => {
+                        for key in LanguageServer::without_effect(entry) {
+                            let name = clean(name);
+                            hint(format!("`{key}` of the language server {name} has no effect here."));
+                        }
+                        parts.language_servers.push(server);
+                    }
+                    Err(why) => {
+                        hint(format!("The language server {} isn't used: {why}.", clean(name)));
+                    }
+                }
+            }
+        }
+    }
     parts
+}
+
+fn manifest_of(plugin: &Plugin) -> Value {
+    read_manifest(&plugin.folder).unwrap_or_default().whole
 }
 
 fn problem_at(file: &Path, message: String) -> Problem {
@@ -1678,12 +2334,37 @@ const MORE: [(&str, Thing); 4] = [
     ("outputStyles", Thing::OutputStyle),
 ];
 
-/// Folders and files with skills, commands, agents and styles that a manifest names besides
-/// the usual ones.
-pub(crate) fn more_places(folder: &Path) -> Vec<(Thing, PathBuf)> {
-    let Ok(manifest) = read_manifest(folder) else { return Vec::new() };
-    MORE.into_iter()
-        .filter_map(|(key, kind)| Some((inside_paths(folder, manifest.whole.get(key)?).0, kind)))
-        .flat_map(|(paths, kind)| paths.into_iter().map(move |path| (kind, path)))
-        .collect()
+/// Where the parts of a plugin are, as its manifest says it.
+#[derive(Default)]
+pub(crate) struct Named {
+    /// Folders and files, and the name when the manifest gives one.
+    pub places: Vec<(Thing, PathBuf, Option<String>)>,
+    /// Kinds whose usual folder isn't looked at, because the manifest lists them.
+    pub instead: Vec<Thing>,
+}
+
+pub(crate) fn named_places(folder: &Path) -> Named {
+    let Ok(manifest) = read_manifest(folder) else { return Named::default() };
+    let whole = &manifest.whole;
+    let mut named = Named::default();
+    for (key, kind) in MORE {
+        let Some(value) = whole.get(key) else { continue };
+        if usual_folder(key).is_some() || whole.get(ONLY_LISTED) == Some(&Value::Bool(true)) {
+            named.instead.push(kind);
+        }
+        if let (Thing::Command, Value::Object(map)) = (kind, value) {
+            for (name, one) in map {
+                let source = one.get("source").cloned().unwrap_or_default();
+                let paths = inside_paths(folder, &source).0.into_iter();
+                named.places.extend(paths.map(|path| (kind, path, Some(name.clone()))));
+            }
+            continue;
+        }
+        named.places.extend(inside_paths(folder, value).0.into_iter().map(|path| (kind, path, None)));
+    }
+    // One file at the top is the whole plugin.
+    if whole.get("skills").is_none() && !folder.join("skills").is_dir() && folder.join("SKILL.md").is_file() {
+        named.places.push((Thing::Skill, folder.to_owned(), None));
+    }
+    named
 }

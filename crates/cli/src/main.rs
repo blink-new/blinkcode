@@ -2,6 +2,8 @@
 //! in a file or folder of its own, and starts what it needs itself.
 
 mod account;
+mod acp;
+mod agents;
 mod app_server;
 mod auth;
 mod blink_key;
@@ -32,7 +34,9 @@ mod review;
 mod secret_field;
 mod servers;
 mod session;
+mod sessions;
 mod streams;
+mod swarm;
 mod typos;
 mod uninstall;
 mod update;
@@ -88,15 +92,23 @@ enum Command {
     Mcp(servers::command::Arguments),
     /// Control sessions with JSON messages over stdin and stdout
     AppServer,
+    /// Connect Zed and other editors that use the Agent Client Protocol
+    Acp(acp::Arguments),
     /// Ask a new agent to review uncommitted changes, a branch, a commit or a pull request
     Review(Box<review::Arguments>),
     /// Generate a shell completion script
     Completion(completion::Arguments),
+    /// Split a large job between several agents, and get one checked result
+    Swarm(swarm::Arguments),
     /// Try undo by deleting and restoring a copy of your project
     Dare(dare::Arguments),
     /// Manage plugins and marketplaces
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
+    /// List, find, name, export, import, archive and delete sessions
+    Sessions(sessions::Arguments),
+    /// Show what is open in every window and script, and what it waits for
+    Agents(agents::Arguments),
     /// Preview and import settings from OpenCode and Codex
     Import(import::Arguments),
     /// Check for updates, install a version or restore the previous one
@@ -165,10 +177,14 @@ fn main() -> Exit {
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::AppServer) => app_server::run(),
+        Some(Command::Acp(arguments)) => acp::run(&arguments),
         Some(Command::Review(arguments)) => review::run(*arguments),
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
+        Some(Command::Swarm(arguments)) => swarm::run(arguments),
         Some(Command::Dare(arguments)) => dare::run(&arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
+        Some(Command::Sessions(arguments)) => sessions::run(arguments),
+        Some(Command::Agents(arguments)) => agents::run(arguments),
         Some(Command::Import(arguments)) => import::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Purge(arguments)) => purge::run(&arguments),

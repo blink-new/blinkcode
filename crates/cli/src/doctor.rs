@@ -23,7 +23,7 @@ use crate::{
     exit::Exit,
     import,
     interactive::servers::view,
-    out, servers,
+    out, plugin, servers,
     session::{self, company},
     without_blink::{self, Other},
 };
@@ -292,7 +292,11 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         );
         found.add("settings", State::Note, says);
     }
-    let elsewhere = [import::found(&config), servers::elsewhere(&config).map(|offer| offer.in_words())];
+    let elsewhere = [
+        import::found(&config),
+        servers::elsewhere(&config).map(|offer| offer.in_words()),
+        plugin::missing(&config),
+    ];
     for says in elsewhere.into_iter().flatten() {
         found.add("settings", State::Note, says);
     }

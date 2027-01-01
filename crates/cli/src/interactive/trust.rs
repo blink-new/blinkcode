@@ -152,6 +152,12 @@ impl Waiting {
         Some(shown(config, things))
     }
 
+    /// Whether the person trusts all of this folder. Not before the session has started.
+    pub fn is_trusted(&self) -> bool {
+        let held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().is_some_and(|held| held.config.trust().trusted)
+    }
+
     /// The person said yes to these, by their place in what the screen was given.
     pub fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
         let mut waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);

@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use blinkcode_protocol::Command;
+use blinkcode_protocol::{Command, PermissionMode};
 
 pub use clipboard::{Copied, base64};
 pub use door::{Door, Entrance};
@@ -154,10 +154,12 @@ pub enum Ended {
         draft: Words,
         /// The next one is on the same screen.
         look: Look,
+        /// What stands on it.
+        mode: PermissionMode,
     },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
-    Elsewhere { draft: Words, goes_on: bool },
+    Elsewhere { draft: Words, goes_on: bool, look: Look },
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
@@ -166,7 +168,7 @@ pub enum Ended {
 
 fn elsewhere(app: &App) -> Ended {
     let (draft, goes_on) = app.left_behind();
-    Ended::Elsewhere { draft, goes_on }
+    Ended::Elsewhere { draft, goes_on, look: app.look() }
 }
 
 /// The large name of the first screen has moved.
@@ -424,7 +426,7 @@ impl Window<'_> {
                     Effect::Quit => return Ok(Ended::Left),
                     Effect::Switch(session) => {
                         let (draft, _) = app.left_behind();
-                        return Ok(Ended::Switched { session, draft, look: app.look() });
+                        return Ok(Ended::Switched { session, draft, look: app.look(), mode: app.mode() });
                     }
                     Effect::Session(wish) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -437,10 +439,17 @@ impl Window<'_> {
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
+                    Effect::FindReviews { asked, query } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let sessions = host.reviews(&query);
+                            inbox.system(Message::Sessions { asked, sessions });
+                        });
+                    }
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
-                    Effect::Drop { text, paths } => self.read_dropped(text, paths),
+                    Effect::Drop { whose, text, paths } => self.read_dropped(whose, text, paths),
                     Effect::FindPaths { asked, folder, word } => {
                         let inbox = self.inbox.clone();
                         thread::spawn(move || {
@@ -477,7 +486,11 @@ impl Window<'_> {
                             let said = match host.keep_choice(&choices) {
                                 Ok(None) => format!("{said}, also for new sessions"),
                                 Ok(Some(others)) => format!("{said}, for this session. {others}"),
-                                Err(why) => format!("{said}, for this session: {why}"),
+                                // Whatever else was said since.
+                                Err(why) => {
+                                    return inbox
+                                        .system(Message::Said(format!("{said}, for this session: {why}")));
+                                }
                             };
                             inbox.system(Message::Saved { said, notices });
                         });
@@ -575,16 +588,16 @@ impl Window<'_> {
                         self.codes.extend(small.codes());
                         self.is_dirty = true;
                     }
-                    Effect::TakeClipboard => {
+                    Effect::TakeClipboard(whose) => {
                         let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
                         thread::spawn(move || {
                             inbox.system(match clipboard::take() {
                                 clipboard::Taken::Picture(bytes) => {
                                     let files =
                                         Some(vec![attach::picture("from the clipboard", &bytes, draws)]);
-                                    Message::Dropped { text: String::new(), files }
+                                    Message::Dropped { whose, text: String::new(), files }
                                 }
-                                clipboard::Taken::Text(text) => Message::Pasted(text),
+                                clipboard::Taken::Text(text) => Message::Pasted { whose, text },
                                 clipboard::Taken::Nothing(why) => Message::Said(why),
                             });
                         });
@@ -850,8 +863,8 @@ impl Window<'_> {
                         self.is_dirty = true;
                     }
                 }
-                Message::Pasted(text) => {
-                    app.input(Input::Paste(text));
+                Message::Pasted { whose, text } => {
+                    app.pasted(whose.as_deref(), text);
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
@@ -948,8 +961,8 @@ impl Window<'_> {
                     app.say(&text);
                     self.is_dirty = true;
                 }
-                Message::Dropped { text, files } => {
-                    app.dropped(&text, files);
+                Message::Dropped { whose, text, files } => {
+                    app.dropped(whose.as_deref(), &text, files);
                     self.is_dirty = true;
                 }
                 Message::Copied { what, how } => {
@@ -1171,11 +1184,11 @@ impl Window<'_> {
         }
     }
 
-    fn read_dropped(&self, text: String, paths: Vec<String>) {
+    fn read_dropped(&self, whose: Option<String>, text: String, paths: Vec<String>) {
         let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
         thread::spawn(move || {
             let files = attach::read(&paths, draws);
-            inbox.system(Message::Dropped { text, files });
+            inbox.system(Message::Dropped { whose, text, files });
         });
     }
 
@@ -1283,14 +1296,13 @@ impl Window<'_> {
     }
 }
 
-/// Typed before the keyboard was ours: Enter came as a line feed. The text is kept, but not the
-/// Enter, because nobody saw a prompt when it was pressed. Answers of the terminal may follow
+/// Typed before the keyboard was ours: Enter came as a line feed. The text is kept, but no Enter behind
+/// it or alone, because nobody saw a prompt when it was pressed. Answers of the terminal may follow
 /// in the same read.
 fn drop_early_enter(bytes: &mut Vec<u8>) {
     let typed = bytes.iter().position(|byte| *byte == 0x1b).unwrap_or(bytes.len());
-    if typed > 1 && bytes[typed - 1] == b'\n' {
-        bytes.remove(typed - 1);
-    }
+    let text = bytes[..typed].iter().rposition(|byte| *byte != b'\n').map_or(0, |last| last + 1);
+    bytes.drain(text..typed);
 }
 
 /// Milliseconds since 1970 that never go back.
@@ -1407,7 +1419,10 @@ mod tests {
             ("fix the bug\n\x1b[?62c", "fix the bug\x1b[?62c"),
             ("a\nb\n", "a\nb"),
             ("\x1b[?62c", "\x1b[?62c"),
-            ("\n", "\n"),
+            ("fix the bug\n\n", "fix the bug"),
+            // Behind the question whose key it is, one more Enter stood in the prompt as an empty line.
+            ("\n", ""),
+            ("\n\n\x1b[?62c", "\x1b[?62c"),
             ("", ""),
         ] {
             let mut bytes = given.as_bytes().to_vec();

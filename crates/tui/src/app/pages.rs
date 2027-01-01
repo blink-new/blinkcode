@@ -166,9 +166,19 @@ impl App {
                 document.height(width);
                 Sheet { rows: document.drawn().cloned().collect(), ..Sheet::default() }
             }
-            About::Changes(files) => {
-                let mut sheet = Sheet { enter: "open", ..Sheet::default() };
-                for file in files {
+            About::Changes(changes) => {
+                let keys = changes.keys().map(|(letter, does, _)| (letter, does)).collect();
+                let mut sheet = Sheet { enter: changes.enter(marked), keys, ..Sheet::default() };
+                if changes.files.is_empty() {
+                    text::wrap(
+                        &Line::new(&changes.says, SOFT),
+                        width,
+                        &Line::default(),
+                        &Line::default(),
+                        &mut sheet.rows,
+                    );
+                }
+                for file in &mut changes.files {
                     if sheet.rows.last().is_some_and(|line| !line.is_empty()) && file.open == Some(true) {
                         sheet.rows.push(Line::default());
                     }
@@ -276,9 +286,18 @@ impl App {
                     self.open_call(item, Find::default());
                 }
             }
-            (About::Changes(files), Did::Choice(at)) => {
-                if let Some(file) = files.get_mut(at) {
+            (About::Changes(changes), Did::Choice(at)) => {
+                if !changes.enter(at).is_empty()
+                    && let Some(file) = changes.files.get_mut(at)
+                {
                     file.open = Some(file.open != Some(true));
+                }
+            }
+            (About::Changes(changes), Did::Key(letter, _)) => {
+                let since = changes.keys().find(|(key, ..)| *key == letter).map(|(.., since)| since);
+                if let Some(since) = since {
+                    self.changes_asked = Some(since.clone());
+                    self.look_at_changes(since);
                 }
             }
             (About::Servers(servers), Did::Key(' ', at)) => servers.tick(at, &self.servers),
@@ -674,12 +693,7 @@ impl App {
         let is_high = screen.rows() >= HIGH;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
         let head = if self.is_inline || !is_high { 0 } else { self.draw_header(screen, place) };
-        let mut sheet = self.sheet(&mut page.about, page.selected, place.width);
-        if let About::Changes(files) = &page.about
-            && files.get(page.selected).is_some_and(|file| file.open == Some(true))
-        {
-            sheet.enter = "close";
-        }
+        let sheet = self.sheet(&mut page.about, page.selected, place.width);
         // The title and the keys, each with a blank row. In a very low window only the content.
         let height = bottom.saturating_sub(head);
         let around = if height >= 8 { 2 } else { 0 };
@@ -730,7 +744,7 @@ impl App {
         }
         if let About::Call(call) = &page.about {
             let shown = page.scroll..page.scroll + room;
-            for (row, cols, is_shown) in call.find.marks().filter(|(row, ..)| shown.contains(row)) {
+            for (row, cols, is_shown) in call.find.marks(shown) {
                 let paper = if is_shown { Paper::CurrentMatch } else { Paper::Match };
                 let (row, cols) = (first + row - page.scroll, place.left + cols.start..place.left + cols.end);
                 screen.highlight(cols.start, row, cols.end, paper);

@@ -34,6 +34,8 @@ pub enum Agent {
 }
 
 impl Agent {
+    pub const ALL: [Self; 3] = [Self::ClaudeCode, Self::Codex, Self::OpenCode];
+
     /// As it is written in our session files.
     pub fn id(self) -> &'static str {
         match self {

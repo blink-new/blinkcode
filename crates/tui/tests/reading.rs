@@ -38,13 +38,14 @@ fn a_thought_goes_when_the_next_step_comes() {
     let thinks = |person: &mut Person, text: &str| {
         person.sees(None, json!({"type": "reasoning_delta", "text": text}));
         let screen = person.screen();
-        assert!(screen.contains("Thinking    ") && screen.contains(text), "{screen}");
+        assert!(screen.contains("Thinking    ") && screen.contains(text.trim()), "{screen}");
     };
-    thinks(&mut person, "The bridge is older");
+    thinks(&mut person, "The bridge is older.\n");
     calls(&mut person, "c1", "Read", json!({"file_path": "map.txt"}), "a road", Value::Null);
+    person.waits(2_000);
     let screen = person.screen();
     assert!(screen.contains("map.txt") && !screen.contains("The bridge is older"), "{screen}");
-    thinks(&mut person, "Then over the bridge");
+    thinks(&mut person, "Then over the bridge.\n");
     person.sees(None, json!({"type": "text_delta", "text": "Take the bridge."}));
     let parts = json!([
         {"type": "reasoning", "text": "Then over the bridge"}, {"type": "text", "text": "Take the bridge."}
@@ -765,10 +766,10 @@ fn the_number_of_calls_is_never_an_old_one() {
     assert!(list.contains("map.txt") && !list.contains("sea.txt") && !list.contains("ls beach"), "{list}");
 }
 
-/// 3W3: what it thinks stands in one row, cut behind a word, and the clock and the key in it don't move meanwhile.
+/// 3W3, 4S5: what it has thought stands in one row, cut behind a word, and the clock and the key in it don't move.
 #[test]
 fn a_thought_has_one_row() {
-    let thought = "Let me read it. Also note \"make two separate edits in one turn\", so use Edit with an array of edits";
+    let thought = "Let me read it. Also note \"make two separate edits in one turn\", so use Edit with an array of edits. ";
     for width in [60, 90, 120] {
         let mut person = Person::with_agents(0);
         person.size = (width, 40);
@@ -781,17 +782,18 @@ fn a_thought_has_one_row() {
             places.push(row.find("esc stop").unwrap());
             if let Some((_, said)) = row.split_once("esc stop") {
                 let said = said.trim().trim_end_matches('…');
-                assert!(!said.is_empty(), "{width}\n{screen}");
                 let is_whole = |rest: &str| rest.is_empty() || rest.starts_with(' ');
                 let rest = thought.split_once(said).map_or("", |(_, rest)| rest);
                 assert!(
-                    thought.contains(said) && is_whole(rest),
+                    said.is_empty() || thought.contains(said) && is_whole(rest),
                     "{width}: {said:?} ends in a word\n{screen}"
                 );
             }
         }
         places.dedup();
         assert_eq!(places.len(), 1, "the key stays in its place at {width}: {places:?}");
+        person.waits(2_000);
+        assert!(person.screen().contains("esc stop    Also note"), "{width}\n{}", person.screen());
     }
     // With all details it is there in full, and still only one row says that it thinks.
     let mut person = Person::with_agents(0);

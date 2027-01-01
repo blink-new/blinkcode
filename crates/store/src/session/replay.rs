@@ -34,12 +34,17 @@ pub struct Replay {
     pub plan: Option<String>,
     /// A goal that was not reached yet.
     pub goal: Option<Goal>,
-    /// Prompts that were still to come by themselves.
+    /// Prompts that were still to come by themselves. A fork has only its own: the others come in
+    /// the session they were planned in, and would come twice.
     pub schedules: Vec<Schedule>,
     /// The last one chosen. Going back in the conversation does not change it back.
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub permission_mode: Option<PermissionMode>,
+    /// That mode was chosen while the session went on, and isn't just the one it began with.
+    pub mode_was_chosen: bool,
+    /// Whose model it is, when it isn't one of the Blink gateway.
+    pub provider: Option<String>,
     pub cwd: Option<PathBuf>,
     /// The highest turn number so far.
     pub turn: u64,
@@ -160,6 +165,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                 state.follow_commands(body, is_own);
             }
             if is_own {
+                state.follow_schedules(record.known());
                 state.follow_swarm(reader, record);
             }
         }
@@ -364,6 +370,17 @@ fn answer_every_call(
 }
 
 impl Replay {
+    fn follow_schedules(&mut self, body: Option<&EventBody>) {
+        match body {
+            Some(EventBody::Scheduled { schedule }) => {
+                self.schedules.retain(|known| known.id != schedule.id);
+                self.schedules.push(schedule.clone());
+            }
+            Some(EventBody::Unscheduled { id, .. }) => self.schedules.retain(|known| known.id != *id),
+            _ => {}
+        }
+    }
+
     /// A swarm is state and not conversation: going back in the conversation doesn't undo it.
     fn follow_swarm(&mut self, reader: &SessionReader, record: Record) {
         let is_step = matches!(record.known(), Some(EventBody::Swarm(_)));
@@ -419,10 +436,12 @@ impl Replay {
                 spent.usage += *usage;
                 spent.usd += cost.map_or(0.0, |c: Cost| c.usd);
             }
-            Some(EventBody::SessionStarted { cwd, model, permission_mode, .. }) if ours => {
+            Some(EventBody::SessionStarted { cwd, model, permission_mode, effort, provider, .. }) if ours => {
+                (self.effort, self.provider) = (*effort, provider.clone());
                 self.cwd = Some(cwd.into());
                 self.model = Some(model.clone());
-                self.permission_mode = Some(*permission_mode);
+                // Said again when the session goes on with something else. Another mode is an event of its own.
+                self.permission_mode.get_or_insert(*permission_mode);
             }
             Some(EventBody::AgentStarted { id, name, model, kind, folder, .. }) => {
                 self.agents += 1;
@@ -443,21 +462,18 @@ impl Replay {
                 let of_it = self.crew.iter_mut().filter(|agent| agent.id == *id);
                 of_it.for_each(|agent| agent.is_done = !cut_off);
             }
-            Some(EventBody::Scheduled { schedule }) => {
-                self.schedules.retain(|known| known.id != schedule.id);
-                self.schedules.push(schedule.clone());
-            }
             Some(EventBody::Goal { goal, .. }) => self.goal = Some(goal.clone()),
             Some(EventBody::GoalEnded { goal, end, .. }) => {
                 let is_over = matches!(end, GoalEnd::Reached | GoalEnd::Impossible);
                 self.goal = (!is_over).then(|| goal.clone());
             }
-            Some(EventBody::Unscheduled { id, .. }) => self.schedules.retain(|known| known.id != *id),
             Some(EventBody::FolderChanged { folder }) if ours => self.folder = Some(folder.clone()),
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),
-            Some(EventBody::PermissionModeChanged { mode }) if ours => self.permission_mode = Some(*mode),
+            Some(EventBody::PermissionModeChanged { mode }) if ours => {
+                (self.permission_mode, self.mode_was_chosen) = (Some(*mode), true);
+            }
             _ => {}
         }
     }

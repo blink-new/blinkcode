@@ -39,6 +39,10 @@ impl SessionHost for Notes {
     fn find_tools(&self, _: &str) -> Vec<ToolSpec> {
         Vec::new()
     }
+
+    fn is_listed(&self, _: &str) -> bool {
+        false
+    }
     fn background_started(&self, id: &str, title: &str) {
         self.started.lock().unwrap().push((id.into(), title.into()));
     }

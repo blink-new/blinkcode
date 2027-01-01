@@ -537,8 +537,9 @@ impl Client {
     /// Fetches the model list and keeps it on disk. Returns how many models there are.
     pub async fn refresh_models(&self) -> Result<usize, ModelError> {
         let Some(url) = self.0.endpoint.list_url() else { return Ok(0) };
+        let asked = self.0.catalog.ask();
         let answer = self.get_json(&url, false).await?;
-        match self.0.catalog.accept(&answer) {
+        match self.0.catalog.accept(&asked, &answer) {
             Ok(count) => Ok(count),
             // The list is in use; the next start fetches it again.
             Err(CatalogError::NotSaved(_)) => Ok(self.0.catalog.list().len()),

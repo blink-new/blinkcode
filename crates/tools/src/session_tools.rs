@@ -282,7 +282,7 @@ impl Task {
         Self {
             spec: spec(
                 "Task",
-                "Give separate work to a subagent. It knows only `prompt`. Several calls in one answer run side by side.",
+                "Give separate work to a subagent. It knows only `prompt`. Several in one answer run side by side.",
                 json!({
                     "description": {"type": "string"},
                     "prompt": {"type": "string"},
@@ -434,14 +434,21 @@ impl Tool for ToolSearch {
         if found.is_empty() {
             return Ok(ToolOutput::text("No tool fits. Try other words, or do it with the tools you have."));
         }
-        let lines: Vec<String> = found
-            .iter()
-            .map(|tool| {
+        let (listed, others): (Vec<_>, Vec<_>) =
+            found.into_iter().partition(|tool| context.session.is_listed(&tool.name));
+        let mut text = Vec::new();
+        if !listed.is_empty() {
+            let names: Vec<String> = listed.into_iter().map(|tool| tool.name).collect();
+            text.push(format!("In your list of tools already, so call them directly:\n{}", names.join("\n")));
+        }
+        if !others.is_empty() {
+            let lines = others.iter().map(|tool| {
                 json!({"name": tool.name, "description": tool.description, "arguments": tool.input_schema})
                     .to_string()
-            })
-            .collect();
-        Ok(ToolOutput::text(format!("Run these with CallTool:\n{}", lines.join("\n"))))
+            });
+            text.push(format!("Run these with CallTool:\n{}", lines.collect::<Vec<_>>().join("\n")));
+        }
+        Ok(ToolOutput::text(text.join("\n\n")))
     }
 }
 

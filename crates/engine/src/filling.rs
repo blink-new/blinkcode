@@ -124,6 +124,10 @@ pub(crate) fn about(call: &ToolCall) -> String {
 impl Agent {
     pub fn show_filling(&mut self) {
         let info = self.info();
+        // Asked before their tools are counted: one that starts meanwhile then stands here, and the page asks again.
+        // The other way round it would stand nowhere.
+        let servers = self.host.shared.parts.servers.as_ref();
+        let starting = servers.map(|servers| servers.starting()).unwrap_or_default();
         let (tools, texts) = self.still_to_come();
         let filling = self.filling(tools, &texts);
         // Before the first request nothing was counted, and what goes before the first prompt isn't there yet.
@@ -138,7 +142,7 @@ impl Agent {
             used,
             is_estimate: !self.history.was_counted(),
             parts,
-            starting: self.host.shared.parts.servers.as_ref().map(|all| all.starting()).unwrap_or_default(),
+            starting,
             advice,
         };
         self.host.emit(EventBody::Context { report });

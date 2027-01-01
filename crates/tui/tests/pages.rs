@@ -99,8 +99,17 @@ fn it_can_be_read_in_every_window() {
         let mut person = Person::with_agents(0);
         person.size = size;
         let mut seen = run(&mut person, "/help");
-        for _ in 0..400 {
-            seen.push_str(&person.press(Code::Down));
+        // To the end, however long the list is, where it can be read. Empty rows look alike in a small window.
+        let most = if size.0 < 20 { 400 } else { 4_000 };
+        let mut alike = 0;
+        for _ in 0..most {
+            let before = person.screen();
+            let now = person.press(Code::Down);
+            alike = if now == before { alike + 1 } else { 0 };
+            if alike == 10 {
+                break;
+            }
+            seen.push_str(&now);
         }
         assert!(size.0 < 20 || size.1 < 3 || seen.contains("/exit"), "{size:?}");
         assert!(!person.press(Code::Escape).contains("esc back"));
@@ -130,6 +139,57 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
     assert!(!person.press(Code::Escape).contains("a.txt"));
 }
 
+/// 2A9, 2F23: a key for each of the other moments. What isn't there is said on the page, where the keys lead on.
+#[test]
+fn from_one_kind_of_changes_a_key_leads_to_the_others() {
+    let mut person = Person::with_agents(0);
+    let since = blinkcode_tui::Since::Commit;
+    let picture = "diff --git a/a.png b/a.png\nindex 1..2 100644\nBinary files a/a.png and b/a.png differ\n";
+    let text = "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    person.app.show_changes(&since, Ok(Some(format!("{picture}{text}"))));
+    // 2A17: there is nothing in it to be shown, so nothing is offered.
+    let page = person.screen();
+    assert!(page.contains("b branch    t last turn    esc back"), "{page}");
+    assert!(!page.contains("enter ") && !page.contains("c last commit"), "{page}");
+    assert!(person.press(Code::Down).contains("enter fold    b branch"), "{}", person.screen());
+
+    let asked = |person: &mut Person| {
+        let effects = person.app.take_effects();
+        effects.into_iter().rev().find_map(|effect| match effect {
+            Effect::Changes(since) => Some(since),
+            _ => None,
+        })
+    };
+    assert!(person.press(Code::Char('b')).contains("b.txt"), "it stays until the other is there");
+    let branch = asked(&mut person).unwrap();
+    assert_eq!(branch, blinkcode_tui::Since::Branch);
+    person.app.show_changes(&branch, Err("No main branch to compare against".into()));
+    let page = person.screen();
+    assert!(page.contains("Changed on this branch") && page.contains("No main branch to compare"), "{page}");
+    assert!(page.contains("c last commit    t last turn    esc back"), "{page}");
+    let page = person.press(Code::Char('t'));
+    assert!(page.contains("Nothing changed in the last turn") && page.contains("b branch"), "{page}");
+
+    // Git can take a while. What was asked for last is what is shown.
+    person.press(Code::Char('b'));
+    person.press(Code::Char('c'));
+    person.app.show_changes(&branch, Ok(Some(text.into())));
+    assert!(person.screen().contains("Nothing changed in the last turn"), "{}", person.screen());
+    person.app.show_changes(&since, Ok(Some(picture.into())));
+    assert!(person.screen().contains("a.png"), "{}", person.screen());
+
+    // Whoever has left meanwhile isn't brought back.
+    person.press(Code::Char('b'));
+    person.press(Code::Escape);
+    person.app.show_changes(&branch, Ok(Some(text.into())));
+    assert!(!person.screen().contains("b.txt"), "{}", person.screen());
+    person.types("/diff");
+    person.press(Code::Enter);
+    assert_eq!(asked(&mut person), Some(since.clone()));
+    person.app.show_changes(&since, Ok(Some(text.into())));
+    assert!(person.screen().contains("b.txt"), "{}", person.screen());
+}
+
 /// A file with more changes than the window has rows can be read to its end, and so can the files behind it. The
 /// mark follows, so Enter closes the one that is seen.
 #[test]
@@ -139,6 +199,7 @@ fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
         format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{lines} @@\n{added}")
     };
     let mut person = Person::with_agents(0);
+    person.size = (90, 30);
     let files: String = (1..=40).map(|n| file(&format!("f{n}.txt"), 2)).collect();
     person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file("long.txt", 80) + &files)));
     person.screen();
@@ -162,7 +223,7 @@ fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
 
     let end = person.press(Code::End);
     assert!(end.contains("f40.txt") && !end.contains("long.txt"), "{end}");
-    (0..2).for_each(|_| drop(person.press(Code::PageUp)));
+    person.press(Code::PageUp);
     let above = person.press(Code::Up);
     assert!(
         !above.contains("f40.txt") && !above.contains("long.txt"),
@@ -502,7 +563,12 @@ fn a_server_that_started_before_the_report_was_there_is_counted() {
     assert_eq!(person.sent(), [Command::Context]);
     let mut report = filling();
     report["report"]["starting"] = json!(["quick"]);
+    // Its tools can be counted already, and then it stands on the page once.
+    let counted = json!({"kind": "server", "name": "quick", "tokens": 300});
+    report["report"]["parts"].as_array_mut().unwrap().push(counted);
     person.sees(None, report.clone());
+    let screen = person.screen();
+    assert!(screen.contains("quick") && !screen.contains("quick is starting"), "{screen}");
     assert_eq!(person.sent(), [Command::Context], "it runs already");
     person.sees(None, report);
     assert_eq!(person.sent(), []);

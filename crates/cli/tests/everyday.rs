@@ -120,13 +120,15 @@ async fn all_agents_are_stopped_with_one_key_pressed_twice() {
     alt(&terminal, 'x');
     let screen = terminal.wait_for("alt+x again stops 3 agents").unwrap();
     assert!(screen.marks("my draft"), "{screen}");
+    // The model hears that they were stopped, at once or one after the other, and has something to say about it.
+    parts.iter().for_each(|_| stage.model.push(Reply::text("They stopped.")));
+    stage.model.answer_to("my draft", Reply::text("I am still here."));
     alt(&terminal, 'x');
     let foot = |screen: &str| screen.lines().rev().find(|row| row.contains("Ask first")).map(str::to_owned);
     terminal
         .wait_until("nobody to be at work", |screen| foot(screen).is_some_and(|row| !row.contains("agent")))
         .unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
-    stage.model.push(Reply::text("I am still here."));
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("I am still here.").unwrap();
 }
@@ -489,7 +491,12 @@ async fn a_session_that_ended_leaves_nothing_open() {
         terminal.wait_until("an empty prompt", is_idle).unwrap();
     };
     clear();
-    let (_, files) = count();
+    // A session opens its files one after the other, on a busy computer some of them late.
+    let counts = (0..20).map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        count().1
+    });
+    let files = counts.max().unwrap();
     (0..6).for_each(|_| clear());
     assert_eq!(count().0, 1, "one thread reads the keyboard");
     // A connection or a file of the moment comes and goes, on a busy computer several at once. What stays is a leak.

@@ -48,6 +48,14 @@ pub struct Price {
     pub output: f64,
 }
 
+impl Price {
+    /// What was read before costs at most a twentieth. One that costs nothing at all runs here, and pays
+    /// with time.
+    pub fn rereads_cheaply(&self) -> bool {
+        self.input > 0.0 && self.cached_input * 20.0 <= self.input
+    }
+}
+
 /// The money for one call.
 #[async_trait::async_trait]
 pub trait Purse: Send + Sync {

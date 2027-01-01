@@ -49,6 +49,12 @@ impl Toolbox {
         Self { own, servers, may_use: Some(Arc::new(may_use)) }
     }
 
+    /// For one who may change files and not make any.
+    pub fn only_for_edits(self) -> Self {
+        let narrow = |tool: Arc<dyn Tool>| tool.only_for_edits().unwrap_or(tool);
+        Self { own: self.own.into_iter().map(narrow).collect(), ..self }
+    }
+
     /// The same tools in the same order, for one who goes on from a copy of the conversation.
     pub fn copy(&self) -> Self {
         Self { own: self.own.clone(), servers: self.servers.clone(), may_use: self.may_use.clone() }

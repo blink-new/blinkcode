@@ -6,7 +6,7 @@
 mod changes;
 mod chosen;
 mod commands;
-mod earlier;
+pub mod earlier;
 mod effort;
 mod folder;
 mod hooks;
@@ -15,8 +15,10 @@ pub mod look;
 mod news;
 mod own_line;
 mod paying;
+mod place;
 mod preview;
 mod pull_request;
+mod reviews;
 mod rules_page;
 mod server_here;
 pub mod servers;
@@ -39,12 +41,14 @@ use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionM
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
 use blinkcode_tui::{
-    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, run_plain,
+    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, mode_name,
+    run_plain,
 };
 use chosen::{Chosen, Source};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
+pub use folder::{ago, branch};
 use paying::Paying;
 use serde_json::Value;
 use server_here::ServerHere;
@@ -66,7 +70,8 @@ use crate::{
     },
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, Switch, assemble, payer::Payer},
+    session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
+    sessions,
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -113,7 +118,13 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             args.resume = None;
             (!folder::has_sessions(&here)).then(|| "No session to resume in this folder".to_owned())
         }
-        Some(text) => folder::session_named(text, &here).err(),
+        Some(text) => match sessions::look_for(text, &here) {
+            Ok(()) => None,
+            Err(why) => {
+                out::error(&why);
+                return Exit::Usage;
+            }
+        },
         None if args.continue_last && !folder::has_sessions(&here) => {
             Some("No session to resume in this folder".to_owned())
         }
@@ -158,8 +169,14 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return Exit::Usage;
     }
     let mut chooses = chooses;
-    let mut chosen = Source::Start;
+    let begins_with_earlier = args.resume.is_some() || args.continue_last;
+    let mut chosen = if begins_with_earlier { Source::File(None) } else { Source::Start };
     loop {
+        place::settle(&args);
+        // It can go on in another folder than it was started in.
+        if let Ok(here) = std::env::current_dir() {
+            (wanted.entrance.folder, wanted.entrance.branch) = (folder::name(&here), folder::branch(&here));
+        }
         let begins = Begins {
             waits: waits.take(),
             goes_on: std::mem::take(&mut goes_on),
@@ -168,19 +185,24 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         };
         match one_session(&args, screen, &wanted, begins) {
             Next::Leave(exit) => return exit,
-            Next::Elsewhere { session, model, draft, waits_for_answer } => {
+            Next::Elsewhere { session, model, draft, waits_for_answer, look, chosen: before } => {
+                wanted.entrance.look = look;
+                chosen = Source::Before(before);
                 args.model = model.or(args.model);
-                args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
-                (args.continue_last, args.fork_session) = (false, false);
+                // A copy in which nothing was said is gone, and the one it was made of opens again.
+                if session.is_some() {
+                    args.resume = session;
+                    (args.continue_last, args.fork_session) = (false, false);
+                }
                 goes_on = waits_for_answer && args.resume.is_some();
                 waits = Some(draft);
             }
-            Next::Session { session, draft, look, chosen: before } => {
+            Next::Session { session, draft, look, mode, chosen: before } => {
                 waits = Some(draft);
                 // The screen stays the same one.
                 wanted.entrance.look = look;
-                chosen = if session.is_some() { Source::File } else { Source::Before(before) };
+                chosen = if session.is_some() { Source::File(Some(mode)) } else { Source::Before(before) };
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
                 (args.continue_last, args.fork_session) = (false, false);
@@ -197,6 +219,8 @@ enum Next {
         session: Option<String>,
         draft: Words,
         look: Look,
+        /// What stood on the screen.
+        mode: PermissionMode,
         /// What the person had set in the one before.
         chosen: Chosen,
     },
@@ -207,6 +231,9 @@ enum Next {
         draft: Words,
         /// The last prompt got no answer, and is sent again.
         waits_for_answer: bool,
+        look: Look,
+        /// What else the person had set.
+        chosen: Chosen,
     },
 }
 
@@ -276,6 +303,9 @@ fn make_folder_of(file: &std::path::Path) -> bool {
     file.parent().is_some_and(|folder| std::fs::create_dir_all(folder).is_ok())
 }
 
+/// Below the line that says how the copy is called.
+const IN_A_COPY: &str = "The original is open in another window, which doesn't see what you say here";
+
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Arc<Session>,
@@ -291,6 +321,10 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
+    /// The mode of the command line or the settings, to which the person can go.
+    begins_in: PermissionMode,
+    /// The mode it has from its first moment, when that isn't the same one.
+    goes_on_in: Option<PermissionMode>,
     /// The kinds of agents, those of the person and ours.
     kinds: [Vec<(String, String)>; 2],
     is_bare: bool,
@@ -309,15 +343,37 @@ struct Started {
     /// The commands of the session.
     background: Background,
     writer: SessionWriter,
+    /// A copy that goes again when nothing was done in it.
+    is_copy: bool,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
 
 /// With a task, that goes out before the person has read anything.
-async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, kinds, handles } =
-        assemble(Request { args, attended: true, has_screen: true, reads_first: !has_task, folder: None })
-            .await?;
+async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Started, Failure> {
+    let Assembled {
+        session,
+        session_id,
+        start,
+        scratch,
+        config,
+        model,
+        live,
+        held,
+        skills,
+        kinds,
+        handles,
+        ..
+    } = assemble(Request {
+        args,
+        attended: true,
+        has_screen: true,
+        reads_first: !has_task,
+        folder: None,
+        priced: &[],
+        goes_on: Some(goes_on),
+    })
+    .await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -329,8 +385,10 @@ async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
+    // Of two modes this is the one that tells how far the person may go. The session says the other one itself.
+    let begins_in = serde_json::json!(handles.begins_in);
     for (kind, field) in facts {
-        let value = &start[if field == "mode" { "permission_mode" } else { field }];
+        let value = if field == "mode" { &begins_in } else { &start[field] };
         let event = serde_json::json!({"seq": 0, "at": 0, "type": kind, field: value});
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
@@ -338,6 +396,9 @@ async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
     let mut facts = own_line::Facts::new(&start, &config);
     for event in &before {
         facts.event(event);
+    }
+    if handles.is_copy {
+        before.push(notice(IN_A_COPY.into()));
     }
     Ok(Started {
         session: Arc::new(session),
@@ -354,6 +415,8 @@ async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
         has_stand_in: handles.has_stand_in,
         switch: handles.switch,
         start,
+        begins_in: handles.begins_in,
+        goes_on_in: handles.goes_on_in,
         kinds,
         is_bare: args.bare,
         facts,
@@ -363,6 +426,7 @@ async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
         servers: handles.servers,
         background: handles.background,
         writer: handles.writer,
+        is_copy: handles.is_copy,
         _scratch: scratch,
     })
 }
@@ -460,13 +524,14 @@ fn show(
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
     Next::Leave(match ended {
-        Ok(Ended::Switched { session, draft, look }) => {
+        Ok(Ended::Switched { session, draft, look, mode }) => {
             // Also of a session that takes longer to end than anybody waits.
-            return Next::Session { session, draft, look, chosen: background.chosen().clone() };
+            return Next::Session { session, draft, look, mode, chosen: background.chosen().clone() };
         }
-        Ok(Ended::Elsewhere { draft, goes_on }) => {
-            let model = paying.chosen();
-            return Next::Elsewhere { session: again, model, draft, waits_for_answer: goes_on };
+        Ok(Ended::Elsewhere { draft, goes_on, look }) => {
+            let (model, chosen) = (paying.chosen(), background.chosen().clone().with_another_model());
+            let waits_for_answer = goes_on;
+            return Next::Elsewhere { session: again, model, draft, waits_for_answer, look, chosen };
         }
         Ok(Ended::Left) => exit,
         Ok(Ended::Gone) => Exit::Failed,
@@ -523,14 +588,23 @@ async fn relay(
     mut commands: mpsc::Receiver<Command>,
     background: OnScreen,
 ) -> Over {
-    let is_its_own = matches!(source, Source::File);
-    if let Source::Before(before) = source {
-        *background.chosen() = before;
-    }
-    let mut now = match start(&args, has_task).await {
+    // From the shell there is a command line for it, and nothing stood on the screen before.
+    let (is_its_own, shown) = match source {
+        Source::Start => (false, None),
+        Source::Before(before) => {
+            *background.chosen() = before;
+            (false, None)
+        }
+        Source::File(shown) => (true, shown),
+    };
+    // The command line goes before the session it opens, and not before those that come later.
+    let as_left = !(is_its_own && shown.is_none() && args.mode().is_some());
+    let goes_on = GoesOn { as_left, chosen: background.chosen().mode(), shown };
+    let mut now = match start(&args, has_task, goes_on).await {
         Ok(mut started) => {
             if is_its_own {
-                *background.chosen() = Chosen::of(&started.before, &started.client);
+                let chosen = Chosen::of(&started.before, &started.switch);
+                *background.chosen() = if shown.is_none() { chosen.without(&args) } else { chosen };
             }
             inbox.payer(Some(started.client.endpoint().title().to_owned()));
             paying.hold(started.payer.take(), started.switch.is_on_blink());
@@ -550,7 +624,25 @@ async fn relay(
         }
     };
     background.is_now(&now.started);
-    let chosen = background.chosen().clone();
+    let mut chosen = background.chosen().clone();
+    if is_its_own && now.started.has_stand_in {
+        // The start has said so already.
+        chosen = chosen.with_another_model();
+    }
+    let refused = chosen.take_refused(&now.started.live, &now.started.switch).await;
+    refused.into_iter().for_each(|why| inbox.send(notice(why)));
+    paying.goes_on(now.started.switch.new_payer(), now.started.switch.is_on_blink());
+    chosen.goes_on_in(now.started.goes_on_in, is_its_own);
+    *background.chosen() = chosen.clone();
+    if is_its_own {
+        // Nobody should find out by a file that was changed.
+        let begins = now.started.begins_in;
+        let (before, after) = (shown.unwrap_or(begins), chosen.mode().unwrap_or(begins));
+        if after != before {
+            let whose = if chosen.mode().is_some() { ", as in that session" } else { " in this session" };
+            inbox.send(notice(format!("{}{whose}", mode_name(after))));
+        }
+    }
     for command in chosen.commands() {
         now.started.session.send(command).await;
     }
@@ -610,9 +702,11 @@ async fn relay(
                         if now.started.facts.event(&event) {
                             now.tell.send_replace(now.started.facts.clone());
                         }
-                        if now.changing.event(&event.body) {
-                            now.changed.send_replace(());
-                        }
+                        let may_have_changed = now.changing.event(&event.body);
+                        now.changed.send_if_modified(|running| {
+                            *running = now.changing.running();
+                            may_have_changed
+                        });
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
                             inbox.preview(request_id, path, change.text, change.is_new);
                         }
@@ -648,6 +742,7 @@ async fn relay(
                         | Command::Schedule { .. }
                 );
                 now.was_used |= begins_work;
+                now.started.is_copy &= changes_nothing(&command);
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -660,6 +755,12 @@ async fn relay(
                             // Nothing was said in it, so it leaves no trace.
                             tokio::spawn(takeover::end(old, true));
                             now.was_used = true;
+                            // What the person has chosen until now comes along, before anything runs.
+                            let chosen = background.chosen().clone();
+                            for command in chosen.commands() {
+                                let command = now.started.switch.ready(command).await;
+                                now.started.session.send(command).await;
+                            }
                             now.started.session.send(prompt).await;
                         }
                     }
@@ -683,7 +784,28 @@ async fn relay(
     inbox.close();
     // The program would end before this does, and leave a session nobody asked for.
     takeover.withdraw().await;
-    Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used), cut_off }
+    let Started { id, is_copy, writer, .. } = now.started;
+    if is_copy {
+        tokio::task::spawn_blocking(move || writer.discard()).await.ok();
+    }
+    Over { exit: Exit::Done, again: id.filter(|_| now.was_used && !is_copy), cut_off }
+}
+
+/// After these alone nobody misses the session. A new one is on the other side: it counts as work.
+fn changes_nothing(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Shutdown
+            | Command::Interrupt
+            | Command::Usage
+            | Command::Context
+            | Command::SetModel { .. }
+            | Command::SetEffort { .. }
+            | Command::SetPermissionMode { .. }
+            | Command::PlanRewind { .. }
+            | Command::ShowTakeover { .. }
+            | Command::DeclineTakeover { .. }
+    )
 }
 
 /// The session on the screen.
@@ -696,7 +818,7 @@ struct Current {
     /// The facts for the person's own status line.
     tell: watch::Sender<own_line::Facts>,
     /// Rings when files may have changed.
-    changed: watch::Sender<()>,
+    changed: watch::Sender<usize>,
     changing: changes::Changing,
 }
 
@@ -747,11 +869,10 @@ impl Current {
         let (tell, told) = watch::channel(started.facts.clone());
         let folder = started.facts.folder().to_owned();
         tokio::spawn(pull_request::keep(folder.clone(), told.clone(), inbox.clone()));
-        let (changed, rings) = watch::channel(());
-        tokio::spawn(changes::keep(folder, rings, inbox.clone()));
-        if was_used {
-            changed.send_replace(());
-        }
+        let (changed, rings) = watch::channel(0);
+        let (root, session) = (started.config.project().root.clone(), Arc::downgrade(&started.session));
+        let counting = changes::keep(folder, root, session, was_used, rings, inbox.clone(), waiting.clone());
+        tokio::spawn(counting);
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
         let mut current =
             Self { started, was_used, notes: 0, tell, changed, changing: changes::Changing::default() };

@@ -215,7 +215,8 @@ impl Crew for Fake {
         self.0.changed.notify_waiters();
     }
 
-    /// Commands of the tests: `has <file> <text>`, `lacks <file>`, `hangs` and `nonsense`.
+    /// Commands of the tests: `has <file> <text>`, `lacks <file>`, `calls <file> <api>`, which wants
+    /// the last word of a file in another one, `hangs` and `nonsense`.
     async fn run(&self, command: &str, place: &Place, stop: &CancellationToken) -> Result<Ran, String> {
         self.0.checks.lock().unwrap().push(command.to_owned());
         let ran = |code: i32, output: String| Ok(Ran { exit_code: Some(code), output });
@@ -229,6 +230,14 @@ impl Crew for Fake {
                     fs::write(place.cwd.join("left-by-check"), "x").unwrap();
                     if !content.contains(text) {
                         return ran(1, format!("expected {text} in {file}, found {content:?}"));
+                    }
+                }
+                ["calls", file, api] => {
+                    let read = |name| fs::read_to_string(place.cwd.join(name)).unwrap_or_default();
+                    let (caller, api) = (read(file), read(api));
+                    let called = caller.split_whitespace().last().unwrap_or("nothing");
+                    if !api.contains(called) {
+                        return ran(1, format!("{called} isn't defined"));
                     }
                 }
                 ["lacks", file] if place.cwd.join(file).exists() => {
@@ -269,6 +278,10 @@ impl Crew for Fake {
         self.0.changed.notify_waiters();
     }
 
+    fn refuse(&self, why: String) {
+        self.say(why);
+    }
+
     fn model(&self, name: &str) -> Result<String, String> {
         if name == "unknown" { Err("There is no model unknown.".into()) } else { Ok(name.to_owned()) }
     }
@@ -288,6 +301,10 @@ impl Crew for Fake {
 
     fn spent(&self) -> f64 {
         *self.0.spent.lock().unwrap()
+    }
+
+    fn is_at_limit(&self) -> bool {
+        self.spent() >= *self.0.limit.lock().unwrap()
     }
 
     async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept> {
@@ -570,6 +587,10 @@ impl SessionHost for Nobody {
     }
     fn find_tools(&self, _: &str) -> Vec<ToolSpec> {
         Vec::new()
+    }
+
+    fn is_listed(&self, _: &str) -> bool {
+        false
     }
     fn background_started(&self, _: &str, _: &str) {}
     fn background_event(&self, _: &str, _: String, _: bool) {}

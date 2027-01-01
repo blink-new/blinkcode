@@ -137,6 +137,30 @@ fn wait_until_ready(store: &Store) {
     }
 }
 
+/// F-0495: "nothing" is never said before everything was read, whoever reads it.
+#[test]
+fn the_first_search_of_all_finds_what_is_there() {
+    let place = Place::new();
+    for _ in 0..300 {
+        talk(&place, &place.project, &["the marzipan question"]);
+    }
+    for ending in ["sqlite", "sqlite-wal", "sqlite-shm"] {
+        let _ = fs::remove_file(index_file(&place).with_extension(ending));
+    }
+    let at_once = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                // As four programs, which know nothing of each other.
+                let store = Store::open(place.store.data()).unwrap();
+                at_once.wait();
+                let query = SearchQuery { text: "marzipan".into(), project: None, limit: 1000 };
+                assert_eq!(store.search(&query).unwrap().len(), 300);
+            });
+        }
+    });
+}
+
 /// Work of the person's own is kept from the first command on, by its name, until a prompt says more.
 #[test]
 fn a_session_of_commands_alone_is_listed() {
@@ -276,7 +300,9 @@ fn an_index_that_is_behind_catches_up() {
 }
 
 fn sessions_folder(data: &Path) -> std::path::PathBuf {
-    fs::read_dir(data.join("sessions")).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap()
+    // `.open` is beside it, with what is open now.
+    let is_project = |path: &std::path::PathBuf| path.is_dir() && !path.ends_with(".open");
+    fs::read_dir(data.join("sessions")).unwrap().map(|e| e.unwrap().path()).find(is_project).unwrap()
 }
 
 /// STATE-002: whatever happens to the index, the list is complete at once and the search soon.
@@ -334,8 +360,7 @@ fn a_damaged_session_is_marked_and_the_others_are_fine() {
     let place = Place::new();
     let bad = talk(&place, &place.project, &["bad", "x"]);
     talk(&place, &place.project, &["good"]);
-    let sessions = place.store.data().join("sessions");
-    let folder = fs::read_dir(&sessions).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    let folder = sessions_folder(place.store.data());
     let path = folder.join(format!("{bad}.jsonl"));
     fs::copy(&path, folder.join(format!("{bad} (conflicted copy).jsonl"))).unwrap();
     fs::create_dir(folder.join("folder.jsonl")).unwrap();
@@ -364,8 +389,7 @@ fn a_damaged_session_is_marked_and_the_others_are_fine() {
 fn a_new_session_is_first_whatever_the_clock_says() {
     let place = Place::new();
     let old = talk(&place, &place.project, &["from the future"]);
-    let sessions = place.store.data().join("sessions");
-    let folder = fs::read_dir(&sessions).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    let folder = sessions_folder(place.store.data());
     let path = folder.join(format!("{old}.jsonl"));
     let text = fs::read_to_string(&path).unwrap();
     let at =
@@ -595,7 +619,7 @@ fn cleaning_keeps_what_is_wanted() {
         dry_run: true,
     };
     let sessions = store.data().join("sessions");
-    let folder = fs::read_dir(&sessions).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    let folder = sessions_folder(place.store.data());
     let ago = std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
     let age = |name: String| {
         fs::File::options().write(true).open(folder.join(name)).unwrap().set_modified(ago).unwrap()
@@ -677,7 +701,7 @@ fn a_read_only_data_folder_still_lists() {
     let id = talk(&place, &place.project, &["still here"]);
     let _ = fs::remove_file(index_file(&place));
     let sessions = place.store.data().join("sessions");
-    let folder = fs::read_dir(&sessions).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    let folder = sessions_folder(place.store.data());
     let mode = |mode| {
         [&folder, &sessions].map(|p| fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap())
     };

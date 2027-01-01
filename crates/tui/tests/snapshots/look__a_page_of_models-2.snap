@@ -2,10 +2,6 @@
 source: crates/tui/tests/look.rs
 expression: "screen_after(\"receipt\", (80, 24), ask)"
 ---
-
-      B   orders   on main       2 files changed  +40 −2   /diff turn  /undo
-
-
           Choose a model                                $ per million tokens
       ›    Type a model or its maker
           Model                              Good for        Input    Output
@@ -18,6 +14,11 @@ expression: "screen_after(\"receipt\", (80, 24), ask)"
           GPT-6.3 Astra                      hard problems  $8.00   $40.00
           Gemini 4 Neon                      fast answers   $3.00   $15.00
           GPT-6 Luna                         small tasks    $0.056   $0.2248
+
+
+
+
+
           Type to find 352 others
           deepseek/deepseek-v4.1-flash   1M context   sees pictures and PDFs
           In use

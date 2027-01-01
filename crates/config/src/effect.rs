@@ -39,7 +39,6 @@ pub const IDLE: &[Idle] = &[
         ),
         ..idle("sessions.keepDays")
     },
-    idle("sessions.undoMegabytes"),
     idle("worktree.base"),
     idle("worktree.link"),
     idle("worktree.only"),

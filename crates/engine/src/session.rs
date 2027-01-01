@@ -56,11 +56,16 @@ pub struct SessionOptions {
     pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub model: String,
+    /// Whose model it is, when it isn't one of the Blink gateway. Only for the session file.
+    pub provider: Option<String>,
     /// Thinks in plan mode, in place of `model`. Agents and their limits still go by `model`.
     pub plan_model: Option<String>,
     /// `None` leaves the choice to the model's own default.
     pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
+    /// The mode it has from its first moment, when a person comes back to a session, or goes on from another one, that
+    /// had another one. They can still go to `permission_mode`.
+    pub goes_on_in: Option<PermissionMode>,
     /// The mode was chosen before everything was known. When this gives a sentence for the
     /// person, the session goes back to asking first, unless they have changed the mode by then.
     pub second_look: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
@@ -104,9 +109,11 @@ impl SessionOptions {
             session_id,
             cwd,
             model,
+            provider: None,
             plan_model: None,
             effort: None,
             permission_mode: PermissionMode::Default,
+            goes_on_in: None,
             second_look: None,
             system_prompt: String::new(),
             opening: None,
@@ -161,6 +168,8 @@ pub struct Resume {
     pub spent: Spent,
     /// Who used what.
     pub usage: UsageReport,
+    /// The mode its file ends with. When it goes on in another one, the file says so.
+    pub mode: Option<PermissionMode>,
     /// How many agents it had started.
     pub agents: u64,
     /// The same agents one by one.
@@ -174,6 +183,11 @@ pub struct Resume {
     /// It was held in another program, so its model has not read `opening`. It goes in front of
     /// the next prompt.
     pub needs_opening: bool,
+    /// Another model, mode or folder than before, so the session file is told again.
+    pub is_changed: bool,
+    /// Another model answers than the one it had, and nobody chose that. So nothing starts by itself before the
+    /// person has sent something or chosen a model.
+    pub waits_for_person: bool,
     /// Prompts that were still to come by themselves.
     pub schedules: Vec<Schedule>,
     /// A goal that was not reached yet. It goes on when the person says so.
@@ -229,8 +243,13 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
-        let refused = parts.permissions.may_use(options.permission_mode).err();
-        let mode = if refused.is_some() { PermissionMode::Default } else { options.permission_mode };
+        let allowed = |mode| match parts.permissions.may_use(mode) {
+            Ok(()) => (mode, None),
+            Err(reason) => (PermissionMode::Default, Some(reason)),
+        };
+        let (begins, refused) = allowed(options.permission_mode);
+        let (mode, refused) = options.goes_on_in.map_or((begins, refused), allowed);
+        let left = options.resume.as_ref().and_then(|resume| resume.mode);
         let mut resume = options.resume;
         let session_id = options.session_id.clone();
         let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
@@ -266,33 +285,38 @@ impl Session {
             heard_person: Mutex::default(),
             is_prepared: AtomicBool::new(false),
             mode: Mutex::new(mode),
-            may_bypass: mode == PermissionMode::Bypass,
+            may_bypass: begins == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
             asking: Asking::default(),
             last_request: AtomicU64::new(0),
             parts,
         });
-        if resume.is_none() {
+        if resume.as_ref().is_none_or(|resume| resume.is_changed) {
             shared.outbox.emit(
                 None,
                 EventBody::SessionStarted {
                     session_id: options.session_id,
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
-                    permission_mode: mode,
+                    permission_mode: begins,
+                    effort: options.effort,
+                    provider: options.provider,
                     version: options.version,
                     forked_from: None,
                 },
             );
+        }
+        if mode != begins || left.is_some_and(|left| left != mode) {
+            shared.outbox.emit(None, EventBody::PermissionModeChanged { mode });
         }
         if let Some(reason) = refused {
             let text = format!("This session asks before each change. {reason}");
             shared.outbox.emit(None, EventBody::Notice { text });
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
-        let window = shared.parts.catalog.info(&wanted.model).context_window;
-        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        let info = shared.parts.catalog.info(&wanted.model);
+        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
         let host = AgentHost::make(Arc::clone(&shared), |host| {
             host.wanted = Mutex::new(wanted);
             host.plan_model = Mutex::new(options.plan_model);
@@ -306,6 +330,7 @@ impl Session {
         // A session that begins with a plan.
         agent.take_over_settings();
         agent.compaction = options.compaction;
+        let waits_for_person = resume.as_ref().is_some_and(|resume| resume.waits_for_person);
         let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
         let (schedules, changes) = Schedules::resume(earlier);
         let goal = resume.as_ref().and_then(|resume| resume.goal.clone()).map(Pursuit::new);
@@ -332,7 +357,7 @@ impl Session {
         }
         agent.opening_rest = options.opening_rest.filter(|_| agent.opening_due).map(tokio::spawn);
         if let Some(look) = options.second_look {
-            let (shared, first) = (Arc::downgrade(&shared), options.permission_mode);
+            let (shared, first) = (Arc::downgrade(&shared), mode);
             tokio::spawn(async move {
                 if let Some(why) = look.await
                     && let Some(shared) = shared.upgrade()
@@ -350,6 +375,7 @@ impl Session {
             resting: Some(agent),
             idle: Vec::new(),
             held: false,
+            waits_for_person,
             swarm,
             schedules,
             goal,
@@ -397,6 +423,12 @@ impl Session {
     /// Takes the keys of this session out of text that didn't come through it, such as a saved output.
     pub fn masker(&self) -> Masker {
         self.shared.masker.clone()
+    }
+
+    /// The files that are different from how the session found them, as the person would write them.
+    pub async fn changed_files(&self) -> Vec<String> {
+        let files = Arc::clone(&self.shared.parts.files);
+        tokio::task::spawn_blocking(move || files.changed_files()).await.unwrap_or_default()
     }
 
     /// The settings changed: these hooks count from now on.
@@ -465,6 +497,8 @@ struct Desk {
     idle: Vec<oneshot::Sender<()>>,
     /// A turn was stopped or failed. Notices wait until the person says something.
     held: bool,
+    /// See [`Resume::waits_for_person`].
+    waits_for_person: bool,
     swarm: SwarmDesk,
     schedules: Schedules,
     goal: Option<Pursuit>,
@@ -498,7 +532,9 @@ impl Desk {
             tokio::select! {
                 order = self.received.recv() => match order {
                     None | Some(Order::Command(Command::Shutdown)) => break,
-                    Some(Order::Command(command @ (Command::PlanRewind { .. } | Command::Rewind { .. }))) => {
+                    Some(Order::Command(
+                        command @ (Command::PlanRewind { .. } | Command::Rewind { .. }),
+                    )) => {
                         self.rewind(command).await;
                     }
                     Some(Order::Command(command)) => self.handle(command),
@@ -514,11 +550,12 @@ impl Desk {
                 },
                 done = finished(&mut self.running) => self.rest(done),
                 Some(_) = self.beside.join_next() => {}
-                () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
+                () = Schedules::wait(self.schedules.next()),
+                    if self.running.is_none() && !self.waits_for_person => self.start_due(),
                 Some(_) = self.own.join_next() => {}
                 () = self.host.woken.notified(), if self.running.is_none() => {
                     self.take_in_own();
-                    if !self.held {
+                    if !self.held && !self.waits_for_person {
                         self.start_if_needed();
                     }
                 }
@@ -539,6 +576,14 @@ impl Desk {
         ) {
             *lock(&shared.heard_person) = Some(Instant::now());
         }
+        self.waits_for_person &= !match &command {
+            Command::Prompt { .. } | Command::SetModel { .. } | Command::Swarm(_) => true,
+            // Alone they only show what there is.
+            Command::Goal { words } | Command::Loop { words } | Command::Schedule { words } => {
+                !words.trim().is_empty() && !words.trim_start().starts_with("stop")
+            }
+            _ => false,
+        };
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
             // Words in place of a yes are no yes.

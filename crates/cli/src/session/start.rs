@@ -19,7 +19,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         "provider": provider.name,
         "key_source": provider.key_source,
         "effort": provider.client.effort(&provider.model, options.effort).level(),
-        "permission_mode": options.permission_mode,
+        "permission_mode": options.goes_on_in.unwrap_or(options.permission_mode),
         "tools": tools.collect::<Vec<_>>(),
         "version": options.version,
         "budget_usd": options.limits.usd,

@@ -28,8 +28,7 @@ pub async fn after(
     let mut changed: Vec<Changed> = changed.into_iter().collect();
     super::format::after(shared, context, &mut output, &mut changed).await;
     let Some(servers) = &shared.options.language_servers else { return output };
-    let mode = context.session.permission_mode();
-    let Some(confinement) = (shared.options.helpers)(mode, Helper::Found) else { return output };
+    let Some(confinement) = shared.hold(context, Helper::Found) else { return output };
     let mut found = Vec::new();
     for file in changed.into_iter().take(MOST_FILES) {
         let before = file.before.as_deref();

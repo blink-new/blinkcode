@@ -310,23 +310,26 @@ async fn enter_after_a_key_sends_it_to_nobody_but_the_likely_one() {
         terminal.wait_for("Whose key is this?").unwrap();
         // This one belongs to the paste.
         terminal.press(Key::Enter).unwrap();
+        // As fast as a person, and not once it has counted: many in one moment are a paste, whose line breaks stay in
+        // the prompt that comes next.
+        let enter = || {
+            terminal.press(Key::Enter).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            false
+        };
         if is_known {
             terminal.wait_for("It looks like a key of DeepSeek.").unwrap();
             terminal.wait_for("enter choose").unwrap();
             assert_eq!(other.requests().len(), 0, "nobody has got it");
             // An Enter counts a second after the key was taken. Until then it can be pressed as often as one likes.
-            let press = |screen: &str| {
-                terminal.press(Key::Enter).unwrap();
-                !screen.contains("Whose key is this?")
-            };
-            terminal.wait_until("Enter to choose the one that is marked", press).unwrap();
+            let is_gone = |screen: &str| !screen.contains("Whose key is this?");
+            terminal
+                .wait_until("Enter to choose the one that is marked", |now| is_gone(now) || enter())
+                .unwrap();
         } else {
             terminal.wait_for("1 to 4 choose").unwrap();
-            let press = |screen: &str| {
-                terminal.press(Key::Enter).unwrap();
-                screen.contains("Press 1, 2, 3 or 4: whose key is it?")
-            };
-            terminal.wait_until("what to press", press).unwrap();
+            let is_said = |screen: &str| screen.contains("Press 1, 2, 3 or 4: whose key is it?");
+            terminal.wait_until("what to press", |now| is_said(now) || enter()).unwrap();
             assert!(terminal.screen().contains("1   OpenAI"), "{}", terminal.screen());
             // An arrow marks the first one, and after it no Enter is on its way any more.
             terminal.press(Key::Down).unwrap();
@@ -566,8 +569,11 @@ async fn the_first_page_in_the_scrollback() {
     terminal.press(Key::Down).unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.press(Key::Down).unwrap();
-    let screen = terminal.wait_until("the second to be marked", |_| true).unwrap();
-    assert_eq!(screen.matches("How do you want to connect?").count(), 1, "{screen}");
+    // A look in the middle of drawing sees only a part of it.
+    let is_one_page = |screen: &str| {
+        screen.matches("How do you want to connect?").count() == 1 && screen.contains("esc quit")
+    };
+    terminal.wait_until("one page, and all of it", is_one_page).unwrap();
     assert!(!String::from_utf8_lossy(&terminal.raw_output()).contains("\u{1b}[?1049h"));
     terminal.press(Key::Enter).unwrap();
     first_answer(&terminal, &other);

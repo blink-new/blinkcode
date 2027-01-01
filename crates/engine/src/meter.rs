@@ -78,6 +78,7 @@ struct State {
     /// In billionths of a dollar, because ten thousand small sums must add up exactly.
     spent_nano: u64,
     reserved_nano: u64,
+    is_at_limit: bool,
     reserved_tokens: u64,
 }
 
@@ -91,6 +92,9 @@ pub(crate) struct Wish {
     pub cached: u64,
     /// The longest answer, with the thinking before it.
     pub output: u64,
+    /// It is for a model that stands in. When that one is too dear, there may still be room for the one that was
+    /// asked for.
+    pub stands_in: bool,
 }
 
 impl Wish {
@@ -267,7 +271,7 @@ impl Purse for Wallet<'_> {
         // First, or the call would stand in its own way.
         drop(lock(&self.aside).take());
         // What one provider has in its cache no other one has.
-        let aside = self.host.set_aside(Wish { price, cached: 0, ..self.wish }).await?;
+        let aside = self.host.set_aside(Wish { price, cached: 0, stands_in: true, ..self.wish }).await?;
         let most = aside.most_output;
         *lock(&self.aside) = Some(aside);
         Ok(most)
@@ -326,8 +330,15 @@ impl Meter {
 
     /// The person gives more, or less. Calls that wait look again.
     pub fn set_usd(&self, limit: Option<f64>) {
-        lock(&self.state).limits.usd = limit;
+        let mut state = lock(&self.state);
+        (state.limits.usd, state.is_at_limit) = (limit, false);
+        drop(state);
         self.settled.notify_waiters();
+    }
+
+    /// A call had no room in here, and nobody has given more since.
+    pub fn is_at_limit(&self) -> bool {
+        lock(&self.state).is_at_limit
     }
 
     pub fn read(&self) -> Reading {
@@ -347,7 +358,7 @@ impl Meter {
 
 impl State {
     /// The longest answer the limits pay for. `None` when a running call has to end first.
-    fn room_for(&self, wish: &Wish) -> Result<Option<u64>, String> {
+    fn room_for(&mut self, wish: &Wish) -> Result<Option<u64>, String> {
         let least = wish.least_answer();
         let mut output = wish.output;
         if let Some(limit) = self.limits.tokens {
@@ -373,6 +384,7 @@ impl State {
             };
             let (limit, costs) = (nano(limit), wish.nano(least));
             if self.spent_nano + costs > limit {
+                self.is_at_limit |= !wish.stands_in;
                 return Err(format!(
                     "The limit of {} is reached: {} is spent, and the next call costs at least {}.",
                     in_words(limit),
@@ -485,7 +497,7 @@ mod tests {
     /// A call with so many tokens in, and an answer of 8,000 at most.
     fn wish(input: f64, output: f64, tokens: u64, cached: u64) -> Wish {
         let price = Some(Price { input, cached_input: input / 10.0, output });
-        Wish { price, input: tokens, cached, output: 8_000 }
+        Wish { price, input: tokens, cached, output: 8_000, stands_in: false }
     }
 
     fn reported(usd: f64) -> Option<Cost> {
@@ -506,6 +518,17 @@ mod tests {
             "The limit of $1.00 is reached: $0.69 is spent, and the next call costs at least $0.60."
         );
         assert!(meter.reserve(&wish(3.0, 15.0, 190_000, 180_000)).await.is_ok(), "cached tokens are cheaper");
+    }
+
+    #[tokio::test]
+    async fn a_stand_in_that_is_too_dear_leaves_room_for_the_model_that_was_asked() {
+        let meter = Meter::new(dollars_limit(1.0), Spent { usd: 0.69, ..Spent::default() });
+        let dear = wish(3.0, 15.0, 190_000, 0);
+        assert!(meter.reserve(&Wish { stands_in: true, ..dear }).await.is_err());
+        assert!(!meter.is_at_limit());
+        assert!(meter.reserve(&wish(0.3, 1.5, 190_000, 0)).await.is_ok());
+        assert!(meter.reserve(&dear).await.is_err());
+        assert!(meter.is_at_limit());
     }
 
     /// An answer never costs more than what is left, whoever else is at work.

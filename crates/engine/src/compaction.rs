@@ -563,6 +563,7 @@ pub(crate) async fn ask_beside(
             input,
             cached,
             output: request.max_output_tokens.unwrap_or_else(|| longest_answer(info, input)).into(),
+            stands_in: false,
         };
         let reservation = host.set_aside(wish).await?;
         let call = Call { host, info, input, live: false };

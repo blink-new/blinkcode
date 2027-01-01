@@ -2,6 +2,7 @@
 
 mod support;
 
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Input, Key, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
@@ -39,10 +40,10 @@ fn enter_closes_a_file_that_is_open() {
     let mut person = Person::with_agents(0);
     let file = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n";
     person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file.into())));
-    assert!(person.screen().contains("enter close"), "{}", person.screen());
+    assert!(person.screen().contains("enter fold"), "{}", person.screen());
     person.waits(1_000);
     person.screen();
-    assert!(person.press(Code::Enter).contains("enter open"));
+    assert!(person.press(Code::Enter).contains("enter unfold"));
 }
 
 /// Many files have the same name, so a question names the folder in the project. Outside of it, all of the path.
@@ -135,6 +136,7 @@ fn a_review_shows_code_as_code() {
 #[test]
 fn an_earlier_prompt_goes_when_the_next_one_is_in_sight() {
     let mut person = Person::with_agents(0);
+    person.size = (90, 30);
     let long: String = (1..=40).map(|n| format!("- point {n}\n")).collect();
     person.sees(None, message("assistant", &long));
     assert!(person.screen().contains("split the work"));
@@ -342,4 +344,34 @@ fn what_enter_and_tab_do_while_it_works() {
         assert_eq!(screen.contains(view), is_there, "{view}\n{screen}");
     }
     assert!(!person.screen().contains(" view"), "{}", person.screen());
+}
+
+/// 4S10: the list of calls opens with the mark on the last one. That row was never in the window, and the mark with it.
+#[test]
+fn the_last_call_of_a_long_list_can_be_seen() {
+    for rows in [24, 36] {
+        let mut person = Person::with_agents(0);
+        person.size = (100, rows);
+        for n in 1..=40 {
+            let (id, command) = (format!("c{n}"), format!("make part{n:02}"));
+            let call = json!({"id": id, "name": "Bash", "arguments": "{}"});
+            let access = json!({"kind": "execute", "command": command, "cwd": "/work/shop"});
+            person.sees(None, json!({"type": "tool_started", "call": call, "access": access, "title": ""}));
+            let result = json!({"call_id": id, "content": [{"type": "text", "text": "done"}]});
+            person.sees(
+                None,
+                json!({"type": "tool_finished", "call_id": id, "result": result, "duration_ms": 20}),
+            );
+        }
+        person.screen();
+        person.ctrl('o');
+        let screen = person.press(Code::Char('l'));
+        let marked =
+            |screen: &str, name: &str| screen.lines().any(|row| row.marks("Run") && row.contains(name));
+        assert!(marked(&screen, "part40"), "{screen}");
+        assert!(!screen.contains("more ↓"), "{screen}");
+        person.press(Code::Up);
+        let screen = person.press(Code::Down);
+        assert!(marked(&screen, "part40"), "{screen}");
+    }
 }

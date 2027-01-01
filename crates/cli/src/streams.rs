@@ -121,3 +121,24 @@ enum Never {}
 async fn next_signal(_: &mut Option<Never>) -> Option<Exit> {
     tokio::signal::ctrl_c().await.ok().map(|()| Exit::Interrupted)
 }
+
+/// Writes each thing that comes as a line, until nothing comes any more or nobody reads. False when
+/// the reader went away; then the sender sees that nobody takes anything.
+pub fn write_lines<T: Send + 'static>(
+    mut things: mpsc::Receiver<T>,
+    line: impl Fn(&T) -> String + Send + 'static,
+) -> tokio::task::JoinHandle<bool> {
+    let mut printer = Printer::start();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                () = printer.reader_gone() => return false,
+                thing = things.recv() => match thing {
+                    Some(thing) => printer.line(line(&thing)).await,
+                    None => return printer.close().await,
+                },
+            }
+        }
+    })
+}

@@ -103,8 +103,7 @@ impl NotebookEdit {
         Self {
             spec: spec(
                 "NotebookEdit",
-                "Change one cell of a Jupyter notebook. `insert` puts a new cell behind cell_id, or first \
-                 without one.",
+                "Change a cell of a Jupyter notebook. `insert` adds one after cell_id, or first without it.",
                 json!({
                     "file_path": {"type": "string"},
                     "cell_id": {"type": "string"},

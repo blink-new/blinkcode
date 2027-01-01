@@ -36,6 +36,17 @@ impl App {
             self.is_answering = false;
             self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
             self.take_again();
+            if !self.questions.is_armed() || !matches!(input, Input::Key(_)) {
+                self.wrote_at = self.now;
+            }
+        }
+        // Writing moves nothing. Whatever else somebody does may have made the conversation shorter.
+        if !matches!(
+            input,
+            Input::Key(Key { code: Code::Char(_) | Code::Backspace, ctrl: false, alt: false, .. })
+        ) && !matches!(input, Input::Mouse(Mouse { kind: MouseKind::Move, .. }) | Input::Focus(_))
+        {
+            self.transcript.let_go();
         }
         match input {
             Input::Key(key) => self.key(key),
@@ -49,7 +60,7 @@ impl App {
                 self.focused_at = is_front.then_some(self.now);
                 self.is_in_front = Some(is_front);
             }
-            Input::PasteKey => self.effects.push(Effect::TakeClipboard),
+            Input::PasteKey => self.effects.push(Effect::TakeClipboard(self.shown_agent.clone())),
         }
         self.second = None;
     }
@@ -130,6 +141,8 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
+        } else if self.is_between() && matches!(key.code, Code::Char('1'..='9') | Code::Enter) {
+            // Meant for the question that is about to come, which nobody has read yet.
         } else if self.has_page() {
             self.page_key(key);
         } else if self.agent_list.is_some() {
@@ -215,7 +228,7 @@ impl App {
         if paths.is_empty() {
             self.draft.paste(text);
         } else {
-            self.effects.push(Effect::Drop { text: text.to_owned(), paths });
+            self.effects.push(Effect::Drop { whose: self.shown_agent.clone(), text: text.to_owned(), paths });
         }
     }
 
@@ -419,7 +432,9 @@ impl App {
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
-            Code::Char('v') if key.ctrl => self.effects.push(Effect::TakeClipboard),
+            Code::Char('v') if key.ctrl => {
+                self.effects.push(Effect::TakeClipboard(self.shown_agent.clone()));
+            }
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),
@@ -650,6 +665,7 @@ impl App {
             self.draft.take();
             // It goes out as one text, so with a paste in it no word of it counts as the person's.
             let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
+            self.sent.push(Sent { parts: vec![Part::Text { text: text.clone() }], waits: true });
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
@@ -798,7 +814,8 @@ impl App {
                 return true;
             }
             Asked::Elsewhere(why) => {
-                self.answered = Some(text.to_owned());
+                // No letter of it can be corrected, so the line is free again.
+                self.draft.take();
                 self.say(why);
                 return true;
             }
@@ -876,11 +893,10 @@ impl App {
                 }
                 Err(why) => self.say(&why),
             },
-            Asked::Changes(Since::Turn(turn)) => match self.transcript.changes_of_turn(turn) {
-                Some(files) => self.show_files(&Since::Turn(turn), files),
-                None => self.say("There is no such turn in this session"),
-            },
-            Asked::Changes(since) => self.effects.push(Effect::Changes(since)),
+            Asked::Changes(since) => {
+                self.changes_asked = None;
+                self.look_at_changes(since);
+            }
             Asked::Keys(action) => {
                 // It stands in place of the prompt as long as it waits.
                 self.rekeying = Some(action);
@@ -908,6 +924,10 @@ impl App {
                 }),
                 None => self.say("Nothing to redo"),
             },
+            Asked::Rewind if self.transcript.prompts().next().is_none() => {
+                self.say("No prompt to go back to yet");
+            }
+            Asked::Rewind => self.open_prompts(),
             Asked::Agents => self.open_agents(),
             Asked::Steps => self.show_steps(),
             Asked::View(view) => {
@@ -1103,7 +1123,14 @@ impl App {
         // Sessions are found by what was said in them, so by any number of words. Modes have names of two, and
         // models are found by the words of theirs.
         let takes_words = ["resume", "mode", "model", "keys"].iter().any(|command| is(command, name));
-        ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
+        // Words for a reviewer start it at once. Only a commit is chosen from one more list.
+        let finds = self.finds(name) && (rest.is_empty() || rest.starts_with(commands::COMMIT));
+        ((is_one_word && is_known) || takes_words || finds).then(|| before.len() - rest.len())
+    }
+
+    /// Our review, and not a skill of the person with its name.
+    fn finds(&self, name: &str) -> bool {
+        self.custom.iter().any(|custom| custom.finds && custom.name == name)
     }
 
     pub(super) fn arguments(&self) -> Vec<Item> {
@@ -1325,6 +1352,13 @@ impl App {
             self.effects.push(Effect::FindSessions { asked: self.asked, query });
             return;
         }
+        if kind == Kind::Argument && self.finds(self.command_name()) {
+            if let Some(menu) = &mut self.menu {
+                (menu.is_searching, menu.nothing) = (true, Some("No commit with these words"));
+            }
+            self.effects.push(Effect::FindReviews { asked: self.asked, query });
+            return;
+        }
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(&query),
             Kind::Skill => self.custom_commands().collect(),
@@ -1473,11 +1507,12 @@ impl App {
         }
     }
 
-    /// Sessions that fit, for the list that asked.
+    /// Sessions that fit, or what can be reviewed, for the list that asked.
     pub fn found_sessions(&mut self, asked: u64, sessions: Vec<commands::Choice>) {
         let item = |session: commands::Choice| {
             let label = session.label.unwrap_or_else(|| session.value.clone());
-            Item { value: Some(session.value), ..Item::new(label, session.detail) }
+            let goes_on = session.value.ends_with(' ');
+            Item { value: Some(session.value), ..Item::new(label, session.detail) }.that_wants_more(goes_on)
         };
         self.list_is_here(asked, Kind::Argument, sessions.into_iter().map(item).collect(), true);
     }
@@ -1507,9 +1542,12 @@ impl App {
             _ => false,
         };
         if waits {
-            self.key_waits = Some(key);
+            // A review costs something, so only an Enter that has seen how much there is to read is a yes.
+            let is_a_yes = self.finds(self.command_name());
+            self.key_waits = (!is_a_yes).then_some(key);
             return true;
         }
+        let finds = self.finds(self.command_name());
         let Some(menu) = &mut self.menu else { return false };
         match key.code {
             Code::Up => menu.go(false),
@@ -1538,6 +1576,8 @@ impl App {
             Code::Tab => self.take_item(false),
             // There is nothing to choose from at all, and the list says so.
             Code::Enter if menu.kind == Kind::Argument && menu.query.is_empty() && menu.count() == 0 => {}
+            // The yes to a review is for what stands in its row, and that is on its way.
+            Code::Enter if menu.kind == Kind::Argument && finds && menu.is_searching => {}
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 // In a sentence Enter sends, unless somebody has chosen in the list. A command whose letters
                 // only happen to be in what was typed isn't taken either.
@@ -1609,7 +1649,8 @@ impl App {
                 // Whatever can take words after it waits for them, unless its whole name was typed by hand
                 // and says enough.
                 let is_whole = menu.query.eq_ignore_ascii_case(item.sought_name())
-                    && !matches!(commands::read(&item.label), Asked::Wrong(_));
+                    && !matches!(commands::read(&item.label), Asked::Wrong(_))
+                    && !self.finds(item.sought_name());
                 self.draft.complete(menu.from, item.sought_name());
                 if may_run && (!item.wants_more || is_whole) {
                     self.send_choice(&typed);
@@ -1627,8 +1668,13 @@ impl App {
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);
                 self.draft.hold_behind(usize::MAX);
-                self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
-                if may_run {
+                let value = item.value.as_ref().unwrap_or(&item.label);
+                self.draft.complete(menu.from, value);
+                if item.wants_more {
+                    // The next list, with what it can be.
+                    self.menu = Some(Menu::new(Kind::Argument, menu.from));
+                    self.search(value.clone());
+                } else if may_run {
                     self.level_beside = level;
                     self.send_choice(&typed);
                     self.level_beside = None;
@@ -1705,7 +1751,6 @@ impl App {
         if key.code == Code::Tab && !key.shift && !key.burst && self.questions.put_off() {
             return;
         }
-        let is_first = self.draft.is_empty();
         let answer = match key.code {
             _ if !matches!(
                 key,
@@ -1733,18 +1778,20 @@ impl App {
             Code::Enter if counts && self.questions.words().is_some() => self.questions.send_words(),
             Code::Enter if counts => self.questions.choose(),
             Code::Escape if counts => self.questions.step_back(),
-            Code::Char(digit @ '1'..='9') if counts && is_first => {
+            Code::Char(digit @ '1'..='9') if counts => {
                 let index = digit as usize - '1' as usize;
                 if self.questions.mark(index) { self.questions.choose() } else { None }
             }
-            Code::Char('y') if counts && is_first && self.questions.takes_y() => {
+            // The first letter of a word, when something stands there.
+            Code::Char('y') if counts && self.draft.is_empty() && self.questions.takes_y() => {
                 self.questions.answer(Decision::Allow)
             }
-            Code::Char('1'..='9') if is_first && self.questions.is_next_step() => {
+            Code::Char('1'..='9') if self.questions.is_next_step() => {
                 self.questions.key_pressed(self.now);
                 None
             }
             _ => {
+                self.wrote_at = self.now;
                 self.questions.key_pressed(self.now);
                 // Alt+y is also how Esc and a quick y arrive.
                 if !(key.alt || key.code == Code::Enter) {
@@ -1755,6 +1802,8 @@ impl App {
             }
         };
         if let Some(question::Answered { request_id, decision, frees_edits }) = answer {
+            let has_more = self.questions.is_empty() && self.transcript.has_waiting(2);
+            self.answered_one = (has_more && !frees_edits).then_some(self.now);
             if frees_edits {
                 // Before the answer, so that it holds for the next edit already.
                 self.commands.push(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits });
@@ -1940,8 +1989,12 @@ mod tests {
     fn skills() -> Vec<CustomCommand> {
         const WORDS: [&str; 7] =
             ["blender", "commercial", "director", "kstack", "skill-creator", "app-store", "text-to-speech"];
-        let named =
-            |name: String| CustomCommand { name, argument: String::new(), description: String::new() };
+        let named = |name: String| CustomCommand {
+            name,
+            argument: String::new(),
+            description: String::new(),
+            finds: false,
+        };
         let three = |n: usize| [WORDS[n % 7], WORDS[n / 7 % 7], WORDS[n / 49 % 7]].join("-");
         (0..300).map(|n| named(format!("{}-{n}", three(n)))).collect()
     }
@@ -1984,10 +2037,11 @@ mod tests {
                 name: format!("{}-maker", name.to_lowercase()),
                 argument: String::new(),
                 description: String::new(),
+                finds: false,
             };
             let got = after(&typed, [skills(), vec![longer]].concat(), true);
             let why = commands::elsewhere(name).unwrap();
-            assert_eq!(got, [typed, why.to_owned(), NOTHING.to_owned()]);
+            assert_eq!(got, [String::new(), why.to_owned(), NOTHING.to_owned()], "{typed}");
         }
         let own = after("/kstack-kstack-kstack-171", skills(), true);
         assert!(own[2].contains("Prompt"), "typed whole, it runs: {own:?}");
@@ -2038,7 +2092,7 @@ mod tests {
     /// The next slash begins a new line, and nothing of two commands goes to the model.
     #[test]
     fn a_slash_after_an_answer_begins_a_new_line() {
-        for first in ["/nonsense now", "/vim", "/effort 7"] {
+        for first in ["/nonsense now", "/effort 7"] {
             let mut app = App::new(Options::default());
             typed(&mut app, &[letters(first), vec![Code::Enter]].concat());
             assert_eq!(app.draft.text(), first, "it stays, to be put right");
@@ -2087,6 +2141,7 @@ mod tests {
             let mut app = App::new(Options::default());
             let skill = |n: usize| CustomCommand {
                 name: format!("team-app-store-screens-{n:03}"),
+                finds: false,
                 argument: String::new(),
                 description: "Use when the user asks to compare the weekly numbers | or shares a link. "
                     .repeat(5),

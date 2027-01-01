@@ -3,7 +3,8 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"takeover\", 80, 24)"
 ---
 
-      B   Blink Code   ~/code/orders   on main
+
+
 
 
       ?   Claude Code stopped here 6 minutes ago, at its usage limit
@@ -20,8 +21,8 @@ expression: "screen(\"takeover\", 80, 24)"
       2   See what would be sent
       3   Start fresh
 
+          ↑↓ move    enter choose    esc start fresh
 
       ›    Or ask for something else       @ files    / commands    ? help
-
 
           deepseek-v4.1-flash  high    ?  Ask first on            0% context

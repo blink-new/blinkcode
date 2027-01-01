@@ -20,6 +20,9 @@ use crate::{
 const MAX_IN_FULL: usize = 90;
 /// What the descriptions of all servers may take in every request, however large the window is.
 const TOKENS_IN_FULL: u64 = 5_000;
+/// The same for a model that reads what it knows again for next to nothing. Names would only cost it the
+/// time of a search there.
+const TOKENS_WHEN_CHEAP: u64 = 25_000;
 /// Characters of names in one note. When they don't fit with a line for each, they stand there without,
 /// and what doesn't fit then is found by a search.
 const NAMES_IN_NOTE: usize = 12_000;
@@ -31,7 +34,8 @@ const FOUND_AT_ONCE: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolSearch {
     /// When the descriptions together pass this share of the context window, in percent, or 5,000
-    /// tokens, or there are more tools than providers take.
+    /// tokens (25,000 for a model that [`rereads_cheaply`](Toolset::rereads_cheaply)), or there are more
+    /// tools than providers take.
     Auto(u8),
     Always,
     Never,
@@ -53,6 +57,7 @@ pub struct Toolset {
     mcp: Weak<Inner>,
     search: ToolSearch,
     context_window: u64,
+    rereads_cheaply: bool,
     shown: Arc<Mutex<Shown>>,
 }
 
@@ -82,7 +87,12 @@ impl Shown {
 
 impl Toolset {
     pub(crate) fn new(mcp: Weak<Inner>, search: ToolSearch, context_window: u64) -> Self {
-        Self { mcp, search, context_window, shown: Arc::default() }
+        Self { mcp, search, context_window, rereads_cheaply: false, shown: Arc::default() }
+    }
+
+    /// Whether the model pays next to nothing for what it has read before.
+    pub fn rereads_cheaply(self, rereads_cheaply: bool) -> Self {
+        Self { rereads_cheaply, ..self }
     }
 
     fn shown(&self) -> MutexGuard<'_, Shown> {
@@ -208,7 +218,8 @@ impl Toolset {
             ToolSearch::Never => true,
             ToolSearch::Always => false,
             ToolSearch::Auto(percent) => {
-                let most = (self.context_window * u64::from(percent) / 100).min(TOKENS_IN_FULL);
+                let most = if self.rereads_cheaply { TOKENS_WHEN_CHEAP } else { TOKENS_IN_FULL };
+                let most = (self.context_window * u64::from(percent) / 100).min(most);
                 now.len() <= MAX_IN_FULL && tokens <= most
             }
         };

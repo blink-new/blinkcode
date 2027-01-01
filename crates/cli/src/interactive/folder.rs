@@ -13,9 +13,7 @@ use blinkcode_api::holds_a_home;
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRetention, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
-use blinkcode_store::{
-    ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary, Store, StoreError, open_output,
-};
+use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
     AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleRow,
     ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted, is_usual_file,
@@ -24,7 +22,7 @@ use blinkcode_tui::{
 };
 use ignore::WalkBuilder;
 
-use super::{changes, ideas, look, news, paying::Paying, settings, trust::Waiting};
+use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
     models, out, presence,
@@ -33,6 +31,7 @@ use crate::{
         offered::{Offered, SoFar, offered},
         zero_retention,
     },
+    sessions,
     usage::spent,
 };
 
@@ -207,29 +206,7 @@ impl Host for Folder {
     }
 
     fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
-        let store = || Store::open(Paths::from_env().map_err(|error| error.to_string())?.data).map_err(said);
-        let current = |store: &Store| {
-            let id = self.waiting.session_id().and_then(|id| id.parse::<SessionId>().ok());
-            id.filter(|id| store.read(id).is_ok()).ok_or("Nothing was saved yet. Say something first")
-        };
-        match wish {
-            SessionWish::Open(text) => session_named(text, &self.path)
-                .map(SessionReply::Go)
-                .map_err(|why| format!("{why}. /resume and a space lists them")),
-            SessionWish::Fork => {
-                let store = store()?;
-                let id = current(&store)?;
-                let title = store.name_of_copy(&id).ok();
-                let new = NewSession { cwd: self.path.clone(), title, ..NewSession::default() };
-                let copy = store.fork(&id, ForkPoint::End, new).map_err(said)?;
-                Ok(SessionReply::Go(copy.id().to_string()))
-            }
-            SessionWish::Rename(name) => {
-                let store = store()?;
-                store.rename(&current(&store)?, name).map_err(said)?;
-                Ok(SessionReply::Said(format!("It is called “{name}” now")))
-            }
-        }
+        sessions::fulfil(wish, self.waiting.session_id().as_deref(), &self.path)
     }
 
     fn output(&self, file: &str) -> Result<AllOutput, String> {
@@ -246,7 +223,11 @@ impl Host for Folder {
     }
 
     fn changes(&self, since: &Since) -> Result<Option<String>, String> {
-        changes::of(&self.path, since)
+        changes::of(&self.path, since, self.waiting.is_trusted())
+    }
+
+    fn reviews(&self, query: &str) -> Vec<Choice> {
+        reviews::list(&self.path, query, self.waiting.is_trusted())
     }
 
     fn shortcuts(&self) -> String {
@@ -542,27 +523,6 @@ fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> V
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 
-/// `Retry payments that time out   2 hours ago   $0.41`
-fn said(error: StoreError) -> String {
-    format!("It didn't work: {error}")
-}
-
-/// The id of the session that a person means.
-pub fn session_named(text: &str, here: &Path) -> Result<String, String> {
-    let data = Paths::from_env().map_err(|error| error.to_string())?.data;
-    let found = Store::open(data).and_then(|store| {
-        let project = store.project(here)?.id;
-        store.find(text, Some(&project))
-    });
-    found.map(|id| id.to_string()).map_err(|error| match error {
-        StoreError::NoSuchSession(_) | StoreError::BadSessionId(_) => {
-            format!("No session is called “{text}”")
-        }
-        StoreError::AmbiguousName(_) => format!("More than one session is called “{text}”"),
-        error => format!("It can't be opened: {error}"),
-    })
-}
-
 /// Whether there is a session to go on with in this folder.
 pub fn has_sessions(here: &Path) -> bool {
     let latest = || {
@@ -588,7 +548,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, ..Choice::default() }
 }
 
-fn ago(ms: u64) -> String {
+pub fn ago(ms: u64) -> String {
     let minutes = ms / 60_000;
     let (count, what) = match minutes {
         0 => return "just now".into(),

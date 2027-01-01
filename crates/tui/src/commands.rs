@@ -12,10 +12,14 @@ pub struct CustomCommand {
     /// What may follow, such as `[file]`. Empty when nothing does.
     pub argument: String,
     pub description: String,
+    /// What can follow comes from outside, as for our review: [`crate::Effect::FindReviews`].
+    pub finds: bool,
 }
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
 pub const REVIEW: &str = "review";
+/// Behind it the commits are listed.
+pub const COMMIT: &str = "--commit ";
 
 /// After `/keys`, in place of an action.
 pub const RESET_KEYS: &str = "reset";
@@ -41,7 +45,8 @@ const fn builtin(
 
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
-    builtin("undo", &["rewind", "checkpoint"], "", "Undo the last turn, including file changes"),
+    builtin("undo", &[], "", "Undo the last turn, including file changes"),
+    builtin("rewind", &["checkpoint"], "", "Go back to an earlier prompt"),
     builtin("diff", &["changes"], "since", "Show changes since the last commit, branch or turn"),
     builtin("redo", &[], "", "Redo the last undo"),
     builtin(
@@ -90,6 +95,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("resume", &["sessions", "continue"], "words", "Resume a session"),
     builtin("fork", &["branch"], "", "Continue in a copy of this session"),
     builtin("rename", &["name"], "name", "Rename this session"),
+    builtin("export", &["save"], "file.md", "Save the conversation as Markdown or JSON"),
     builtin("new", &["clear", "reset"], "", "Start a new session and keep this one"),
     builtin("exit", &["quit"], "", "Exit and keep this session for later"),
 ];
@@ -106,8 +112,7 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["init"], "Ask the agent to write an AGENTS.md for this project"),
     (&["plugin", "plugins"], "Run blinkcode plugin in your shell to manage plugins"),
     (&["reload-plugins", "reload-skills"], "Use /new to load them again in a new session"),
-    (&["export"], "Use /copy for the last answer or ctrl+o for the rest"),
-    (&["archive", "delete"], "Run blinkcode purge in your shell to delete sessions"),
+    (&["archive", "delete"], "Run blinkcode sessions in your shell for that"),
     (&["feedback", "bug", "share"], "Run blinkcode report in your shell to preview one"),
     (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode -c"),
     (&["import"], "Run blinkcode import in your shell to copy settings"),
@@ -372,6 +377,8 @@ pub enum SessionWish {
     /// Go on in a copy.
     Fork,
     Rename(String),
+    /// The file, or nothing for a name of our own.
+    Export(String),
 }
 
 /// What came of a [`SessionWish`].
@@ -416,6 +423,8 @@ pub enum Asked {
     Search(String),
     Exit,
     Redo,
+    /// The list of prompts to go back to.
+    Rewind,
     Plan,
     Agents,
     /// The kinds of agents that can be started.
@@ -467,6 +476,7 @@ pub fn read(line: &str) -> Asked {
         "search" => Asked::Search(rest.to_owned()),
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
+        "rewind" => Asked::Rewind,
         "statusline" => Asked::Line(rest.to_owned()),
         "agents" if !matches!(name, "agents" | "subagents") => Asked::Agents,
         "agents" => Asked::Kinds,
@@ -499,6 +509,7 @@ pub fn read(line: &str) -> Asked {
         "fork" => Asked::Session(SessionWish::Fork),
         "rename" if rest.is_empty() => Asked::Wrong("Which name? /rename the refund bug".into()),
         "rename" => Asked::Session(SessionWish::Rename(rest.to_owned())),
+        "export" => Asked::Session(SessionWish::Export(rest.to_owned())),
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
         "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),

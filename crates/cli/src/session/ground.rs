@@ -11,7 +11,7 @@ use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Level, Paths}
 use blinkcode_models::Profile;
 
 use super::{
-    BLINK, Failure, Live, Notes, Request, other_provider, own_models, own_providers,
+    BLINK, Before, Failure, GoesOn, Live, Notes, Request, other_provider, own_models, own_providers,
     parts::{look_for_new, not_there},
     provider::{Provider, connect},
     saved::{Saved, open_session},
@@ -31,6 +31,7 @@ pub struct Ground<'a> {
     pub cli: &'a RunArgs,
     /// Whether somebody is there to answer questions.
     pub attended: bool,
+    pub goes_on: Option<GoesOn>,
     pub notes: Notes,
     pub cwd: PathBuf,
     /// The settings at the start.
@@ -54,9 +55,11 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen, reads_first, folder } = request;
+        let Request { args: cli, attended, has_screen, reads_first, folder, priced, goes_on } = request;
         let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
+        // Whoever has a program between them and us wouldn't read that they are in a copy.
+        let may_copy = has_screen && folder.is_none();
         let cwd = folder.map_or_else(std::env::current_dir, Ok);
         let cwd = cwd.map_err(|error| usage(format!("This folder can't be read: {error}")))?;
         let paths = Paths::from_env().map_err(usage)?;
@@ -67,8 +70,21 @@ impl<'a> Ground<'a> {
         if let Some(mode) = cli.mode() {
             config.may_use_mode(mode).map_err(usage)?;
         }
-        let provider = who_answers(cli, &config, reads_first, &notes).await?;
-        let saved = open_session(cli, &config.paths().data, cwd.clone())?;
+        let data = config.paths().data.clone();
+        let open = || open_session(cli, &data, cwd.clone(), may_copy);
+        // One that goes on says which model it had. A new one leaves no file when nobody answers.
+        let earlier = (cli.resume.is_some() || cli.continue_last).then(open).transpose()?;
+        let before = earlier.as_ref().and_then(|saved| saved.before.as_ref());
+        let provider = match who_answers(cli, &config, before, reads_first, &notes, priced).await {
+            Err(failure) => {
+                if let Some(copy) = earlier.filter(|saved| cli.fork_session || saved.is_copy) {
+                    copy.writer.discard().ok();
+                }
+                return Err(failure);
+            }
+            Ok(provider) => provider,
+        };
+        let saved = earlier.map_or_else(open, Ok)?;
         let waits = [config.held_back(), found.held_back(), instructions.held_back()].concat();
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
@@ -79,6 +95,7 @@ impl<'a> Ground<'a> {
         Ok(Self {
             cli,
             attended,
+            goes_on,
             notes,
             cwd,
             config,
@@ -190,23 +207,66 @@ async fn ask_chosen(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) 
     })
 }
 
+/// Whether the company lets this model answer.
+fn allowed(config: &Config, provider: &Provider) -> Result<(), Failure> {
+    config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
+    provider.client.retention_problem(&provider.model).map_or(Ok(()), |problem| Err(usage(problem)))
+}
+
+/// The model a session had before, or why it can't have it again.
+async fn as_before(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
+    match ask_chosen(cli, config, named, notes).await? {
+        Asked::Answers(provider) => allowed(config, &provider).map(|()| provider),
+        Asked::Gone(Gone { what, help, exit, .. }) => {
+            Err(Failure { exit, message: format!("{what}. {help}") })
+        }
+    }
+}
+
 async fn who_answers(
     cli: &RunArgs,
     config: &Config,
+    before: Option<&Before>,
     reads_first: bool,
     notes: &Notes,
+    priced: &[String],
 ) -> Result<Provider, Failure> {
     let settings = config.settings();
-    let provider = connect_to_model(cli, config, reads_first, notes).await?;
-    config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
-    if let Some(problem) = provider.client.retention_problem(&provider.model) {
-        return Err(usage(problem));
+    let named = settings.model.as_deref().unwrap_or(DEFAULT_MODEL);
+    // What the company set beats what a session had.
+    let is_company = config.origin("model").is_some_and(|origin| origin.level == Level::Company);
+    let earlier =
+        before.filter(|_| cli.model.is_none() && !is_company).and_then(|before| before.model(config));
+    let (earlier, lost) = match earlier.filter(|earlier| earlier != named) {
+        None => (None, None),
+        Some(earlier) => match as_before(cli, config, &earlier, notes).await {
+            Ok(provider) => (Some(provider), None),
+            // Else what was said in it would go to somebody else, and nobody knew before.
+            Err(Failure { exit, message }) if !reads_first => {
+                let message = format!("This session had the model {earlier}. {message}");
+                return Err(Failure { exit, message });
+            }
+            Err(failure) => (None, Some((earlier, failure.message))),
+        },
+    };
+    let provider = match earlier {
+        Some(provider) => provider,
+        None => connect_to_model(cli, config, reads_first, notes).await?,
+    };
+    allowed(config, &provider)?;
+    let is_stand_in = provider.is_stand_in || lost.is_some();
+    let provider = Provider { is_stand_in, ..provider };
+    if let Some((earlier, why)) = lost {
+        notes.speak_up(format!("Not {earlier} as before, but {}: {why}", provider.model));
     }
     let client = &provider.client;
     // While the rest of the session gets ready and the person still types.
     client.open_early();
+    let own = format!("{}:", provider.name);
+    let others = priced.iter().map(|name| name.strip_prefix(&own).unwrap_or(name));
+    let has_price = |name: &str| client.model(name).prices.is_some();
     let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
-    if has_limit && client.model(&provider.model).prices.is_none() {
+    if (has_limit || !priced.is_empty()) && !others.chain([provider.model.as_str()]).all(has_price) {
         // A limit in dollars needs the price. Without it the engine says so and stops.
         client.refresh_models().await.ok();
     } else {
