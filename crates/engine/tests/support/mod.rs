@@ -586,6 +586,10 @@ impl ModelCatalog for Catalog {
         }
     }
 
+    fn small_beside(&self, model: &str) -> Option<String> {
+        (model == "main").then(|| SMALL.to_owned())
+    }
+
     fn find(&self, name: &str) -> Result<String, String> {
         if name == "nobody-has-it" {
             return Err("There is no model nobody-has-it.".into());

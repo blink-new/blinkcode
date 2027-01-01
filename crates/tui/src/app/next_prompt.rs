@@ -35,7 +35,9 @@ impl App {
     pub(super) fn ask_for_next(&mut self, outcome: TurnOutcome) {
         let is_wanted = self.next_prompt.unwanted < UNWANTED || self.meter.prompts.is_multiple_of(RARE);
         let has_room = self.can_offer() && !self.has_page() && self.questions.is_empty();
-        let is_over = outcome == TurnOutcome::Done && self.turn.is_none() && self.count_in_line() == 0;
+        // The next one may have gone out just now, and its turn hasn't begun.
+        let waits = self.count_in_line() > 0 || !self.line.sent.is_empty();
+        let is_over = outcome == TurnOutcome::Done && self.turn.is_none() && !waits;
         if self.look.suggests && is_wanted && has_room && is_over {
             self.next_prompt.is_coming = true;
             self.commands.push(Command::SuggestNext);
@@ -82,7 +84,8 @@ impl App {
         if std::mem::take(&mut self.next_prompt.is_coming) {
             self.commands.push(Command::DropSuggestion);
         }
-        if self.next_prompt.text.take().is_some() {
+        // A turn that begins by itself says nothing about whether they wanted it.
+        if self.next_prompt.text.take().is_some() && !self.draft.is_empty() {
             self.count_next(self.next_prompt.unwanted.saturating_add(1));
         }
     }

@@ -6,10 +6,8 @@ use super::{Draft, Ground, parts::look_for_new};
 pub async fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let settings = ground.config.settings();
     // Nothing else asks it, and its provider need not be made ready for nothing.
-    let Some(named) = settings.small_model.as_ref().filter(|_| settings.prompt_suggestions != Some(false))
-    else {
-        return;
-    };
+    let is_wanted = ground.attended && settings.prompt_suggestions != Some(false);
+    let Some(named) = settings.small_model.as_ref().filter(|_| is_wanted) else { return };
     let ready = draft.handles.switch.name_of(named).await;
     if let Ok(model) = &ready {
         let (_, client, there) = draft.handles.switch.providers.of(model);

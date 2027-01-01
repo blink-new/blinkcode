@@ -32,6 +32,7 @@ use super::{
     paying::Paying,
     reviews, settings,
     trust::Waiting,
+    unwanted,
 };
 use crate::{
     debug_log,
