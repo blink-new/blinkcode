@@ -1,5 +1,4 @@
 //! A program that was killed right after a prompt: what was said is there, wherever somebody looks for it.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, reason = "only tests use this")]
 
 mod support;
@@ -16,7 +15,16 @@ async fn killed() -> Stage {
     person::say(&terminal, "the newer work");
     stage.until_asked(2).await;
     let id = terminal.process_id().unwrap().to_string();
-    assert!(std::process::Command::new("kill").args(["-9", &id]).status().unwrap().success());
+    let mut kill = if cfg!(windows) {
+        let mut kill = std::process::Command::new("taskkill");
+        kill.args(["/F", "/PID"]);
+        kill
+    } else {
+        let mut kill = std::process::Command::new("kill");
+        kill.arg("-9");
+        kill
+    };
+    assert!(kill.arg(&id).output().unwrap().status.success());
     terminal.wait_for_exit().unwrap();
     stage.model.push(Reply::text("Went on."));
     stage

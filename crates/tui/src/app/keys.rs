@@ -915,13 +915,9 @@ impl App {
                 Some((plan, false)) => self.open_words("The last plan, not approved", &plan),
                 None => self.say("No plan yet    shift+tab switch to Plan mode"),
             },
-            Asked::Redo => match self.redo.take() {
-                Some(to_event) => self.commands.push(Command::Rewind {
-                    to_event,
-                    files: true,
-                    conversation: true,
-                    overwrite: Vec::new(),
-                }),
+            // The plan tells whether it would take something away that came since. See `planned`.
+            Asked::Redo => match self.redo {
+                Some(to_event) => self.commands.push(Command::PlanRewind { to_event: Some(to_event) }),
                 None => self.say("Nothing to redo"),
             },
             Asked::Rewind if self.transcript.prompts().next().is_none() => {
@@ -1816,7 +1812,27 @@ impl App {
         self.page = None;
         self.panels += 1;
         let (number, in_frame) = (self.panels, false);
-        self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default(), number, in_frame });
+        // Whoever asks for the last undo to be undone doesn't ask for newer work to go, so Enter alone leaves it.
+        let selected = match &what {
+            What::Undo(plan) if plan.new_work.is_some() => what.count() - 1,
+            _ => 0,
+        };
+        self.panel = Some(Panel { what, selected, quiet: Quiet::default(), number, in_frame });
+    }
+
+    /// What going back would do is known. A redo that takes nothing away but what it redoes needs no question.
+    pub(super) fn planned(&mut self, plan: RewindPlan) {
+        if self.redo != Some(plan.to_event) || plan.new_work.is_some() {
+            return self.open(What::Undo(plan));
+        }
+        self.uncounted = plan.ignored;
+        self.commands.push(Command::Rewind {
+            to_event: plan.to_event,
+            files: true,
+            conversation: true,
+            overwrite: Vec::new(),
+            new_work: false,
+        });
     }
 
     pub(super) fn panel_is_armed(&self) -> bool {
@@ -1837,6 +1853,7 @@ impl App {
                 return;
             }
             self.say(match what {
+                Some(What::Undo(plan)) if plan.new_work.is_some() => "Nothing was changed. /redo asks again",
                 Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
                 Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
                 Some(What::Payer(_)) => "Nothing was changed. You are asked again after the next prompt",
@@ -1943,7 +1960,14 @@ impl App {
                     let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
                     let to_event = plan.to_event;
                     self.uncounted = plan.ignored;
-                    self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
+                    let new_work = plan.new_work.is_some();
+                    self.commands.push(Command::Rewind {
+                        to_event,
+                        files,
+                        conversation,
+                        overwrite,
+                        new_work,
+                    });
                 }
                 Some(undo::Act::Further) => self.open_prompts(),
                 Some(undo::Act::Leave) | None => {}

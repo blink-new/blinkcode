@@ -235,6 +235,8 @@ pub struct RewindWish {
     pub conversation: bool,
     /// Files somebody else changed since, to put back all the same.
     pub overwrite: Vec<String>,
+    /// A redo may take away what came after the step back.
+    pub new_work: bool,
 }
 
 /// The session after it went back.

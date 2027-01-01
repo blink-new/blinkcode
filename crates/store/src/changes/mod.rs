@@ -342,6 +342,7 @@ impl ChangeJournal {
                 .collect(),
             notes,
             is_only: false,
+            new_work: None,
         }
     }
 

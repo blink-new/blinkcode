@@ -10,12 +10,12 @@ use std::{
 use blinkcode_api::FileJournal;
 use blinkcode_engine::{Does, Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
-    Event,
+    Event, EventBody,
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    BaselineState, ChangeJournal, ChangedFile, CommandChanges, CommandWatch, FileState, OnConflict,
-    RewindScope, SessionWriter, StoreError,
+    BaselineState, ChangeJournal, ChangedFile, CommandChanges, CommandWatch, EventKind, FileState,
+    OnConflict, Record, RewindScope, SessionWriter, StoreError,
 };
 
 use crate::presence;
@@ -187,7 +187,9 @@ impl Files for ProjectFiles {
         let text = at.map(|at| prompts[at].text.clone()).unwrap_or_default();
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
         let plan = self.journal.describe(&plan, text, SHOWN);
-        Ok(report::RewindPlan { is_only, prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
+        let new_work = self.new_work(to_event, !plan.conflicts.is_empty())?;
+        let prompts = at.map(|at| (prompts.len() - at) as u64);
+        Ok(report::RewindPlan { is_only, prompts, new_work, ..plan })
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
@@ -199,6 +201,15 @@ impl Files for ProjectFiles {
         };
         let plan = self.journal.plan_rewind(wish.to_event, scope).map_err(words)?;
         let names = self.journal.describe(&plan, String::new(), 0).conflicts;
+        if !wish.new_work
+            && let Some(new) = self.new_work(wish.to_event, !names.is_empty())?
+        {
+            return Err(format!(
+                "Nothing was changed. {} came after the step back, and a redo would take that away. On the screen \
+                 /redo asks first. A program says yes with `\"new_work\": true`.",
+                new.in_words()
+            ));
+        }
         let conflicts = plan.conflicts.iter().zip(&names);
         let overwrite: Vec<PathBuf> = conflicts
             .filter(|(_, name)| wish.overwrite.contains(name))
@@ -221,6 +232,29 @@ impl Files for ProjectFiles {
 }
 
 impl ProjectFiles {
+    /// What was done after a step back, when this event is one. `None` when going back to before it takes nothing
+    /// away, and when it is no step back: whoever undoes a prompt wants what came after it to go.
+    fn new_work(&self, step: u64, has_changed_by_hand: bool) -> Result<Option<report::NewWork>, String> {
+        let reader = self.session.reader().map_err(words)?;
+        let Some(at) = reader.position(step).filter(|at| reader.kind(*at) == Some(EventKind::Rewound)) else {
+            return Ok(None);
+        };
+        let mut new = report::NewWork::default();
+        if at + 1 < reader.len() {
+            let is_own = |record: &Record| matches!(record.known(), Some(EventBody::OwnStarted { .. }));
+            let since = reader.records(at + 1..reader.len()).map_err(words)?;
+            new.commands = since.iter().filter(|record| is_own(record)).count() as u64;
+            let prompts = reader.prompts().map_err(words)?;
+            new.prompts = prompts.iter().filter(|prompt| prompt.seq > step).count() as u64;
+            let plan = self.journal.plan_known(step + 1, patience()).map_err(words)?;
+            let plan = self.journal.describe(&plan, String::new(), SHOWN);
+            new.file_count = plan.file_count - plan.ignored;
+            new.files = plan.files.into_iter().filter(|file| !file.is_ignored).collect();
+        }
+        let is_new = new.commands + new.prompts + new.file_count > 0;
+        Ok((is_new || has_changed_by_hand).then_some(new))
+    }
+
     /// What the session has changed and is still other than it was.
     fn ours(&self) -> Result<Vec<ChangedFile>, StoreError> {
         let mut files = self.journal.changed_since(0)?;

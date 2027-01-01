@@ -936,7 +936,7 @@ impl App {
                     *shown = Some(takeover::Shown::new(text));
                 }
             }
-            EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
+            EventBody::RewindPlanned { plan } => self.planned(plan),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "not answered");
                 let agent = self.asker(event.agent_id);
@@ -1262,12 +1262,10 @@ impl App {
             self.plan = before.and_then(|(_, plan)| plan.clone());
             self.plans.push((seq, self.plan.clone()));
         }
-        // After a return everything is as it was, and no note says that something was undone.
-        if !is_redo {
-            let (now, uncounted) = (self.now, std::mem::take(&mut self.uncounted));
-            let known = files.saturating_sub(uncounted);
-            self.transcript_of(None).files_are_back(if known == 0 { files } else { known }, now);
-        }
+        // Also after a return: what was there before it can be had again, and nobody guesses that.
+        let (now, uncounted) = (self.now, std::mem::take(&mut self.uncounted));
+        let known = files.saturating_sub(uncounted);
+        self.transcript_of(None).files_are_back(if known == 0 { files } else { known }, now);
     }
 
     /// The conversation went on, also when that is only read from a file: what a step back had put into the

@@ -676,8 +676,8 @@ mod moments {
             let field = rows.iter().rposition(|row| row.contains('›')).unwrap();
             let above = rows[..field].concat();
             assert_eq!(above.contains("clean up"), count % 2 == 0, "after {count} steps:\n{last}");
-            // Only what is undone now is told, and its prompt stands in the line.
-            assert_eq!(last.matches("1 file is back").count(), count % 2, "{last}");
+            // Only the last step is told, each time with the way back. What is undone now stands in the line.
+            assert_eq!(last.matches("1 file is back   /redo returns").count(), 1, "{last}");
             assert_eq!(rows[field..].concat().contains("clean up"), count % 2 == 1, "{last}");
         }
     }

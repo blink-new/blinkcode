@@ -25,6 +25,13 @@ pub fn rows(
     height: usize,
 ) -> (Vec<Line>, usize) {
     let choices = choices(plan);
+    let only_new = plan.new_work.as_ref().map(|new| RewindPlan {
+        files: new.files.clone(),
+        file_count: new.file_count,
+        ignored: 0,
+        ..plan.clone()
+    });
+    let plan = only_new.as_ref().unwrap_or(plan);
     // What stays and what is lost is always shown; the files that go back share the rest.
     let exceptions = exceptions(plan, width);
     let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
@@ -40,11 +47,16 @@ pub fn rows(
         }
     };
     let mut out = vec![Line::new(&title(plan), TEXT.bold())];
-    // It is the beginning of what the model reads, with our marks around a paste.
-    let prompt = text::prose(plan.prompt.replace(BROUGHT.0, "").trim()).replace('\n', " ");
-    out.push(Line::new(&text::shorten(&format!("Back to before “{prompt}"), width.saturating_sub(1)), SOFT));
-    if let Some(line) = out.last_mut() {
-        line.push("”", SOFT);
+    if plan.new_work.is_some() {
+        out.push(Line::new(&text::shorten("After that, another /redo brings this work back", width), SOFT));
+    } else {
+        // It is the beginning of what the model reads, with our marks around a paste.
+        let prompt = text::prose(plan.prompt.replace(BROUGHT.0, "").trim()).replace('\n', " ");
+        let line = format!("Back to before “{prompt}");
+        out.push(Line::new(&text::shorten(&line, width.saturating_sub(1)), SOFT));
+        if let Some(line) = out.last_mut() {
+            line.push("”", SOFT);
+        }
     }
     if let Some(prompts) = plan.prompts.filter(|prompts| *prompts > 1 && has_air) {
         out.push(Line::new(&format!("The conversation loses {prompts} prompts and their answers"), SOFT));
@@ -138,6 +150,12 @@ pub fn known(plan: &RewindPlan) -> u64 {
 }
 
 fn title(plan: &RewindPlan) -> String {
+    if let Some(new) = &plan.new_work {
+        return match new.file_count + new.prompts + new.commands {
+            0 => "You changed what the redo would bring back".to_owned(),
+            _ => format!("{} since then would go", new.in_words()),
+        };
+    }
     if plan.file_count == 0 && plan.conflicts.is_empty() && plan.uncovered.is_empty() {
         let is_sure = plan.notes.is_empty();
         return if is_sure { "No file changed since then" } else { "No file goes back" }.to_owned();
@@ -202,7 +220,9 @@ pub enum Act {
 pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
     let go = |files, conversation, overwrite| Act::Go { files, conversation, overwrite };
     let mut out = Vec::new();
-    if plan.file_count == 0 && plan.conflicts.is_empty() {
+    if plan.new_work.is_some() {
+        out.push((Choice::new("Redo all the same", ""), go(true, true, false)));
+    } else if plan.file_count == 0 && plan.conflicts.is_empty() {
         out.push((Choice::new("Go back to there", ""), go(true, true, false)));
     } else {
         out.push((Choice::new("Undo files and conversation", ""), go(true, true, false)));
@@ -212,10 +232,11 @@ pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
     if !plan.conflicts.is_empty() {
         let what = if plan.conflicts.len() == 1 { "the one" } else { "those" };
         let whose = if plan.maybe_yours.is_empty() { "you changed" } else { "that may be yours" };
-        let label = format!("Undo all, also {what} {whose} (a copy is kept)");
+        let verb = if plan.new_work.is_some() { "Redo" } else { "Undo" };
+        let label = format!("{verb} all, also {what} {whose} (a copy is kept)");
         out.push((Choice::new(label, ""), go(true, true, true)));
     }
-    if !plan.is_only {
+    if !plan.is_only && plan.new_work.is_none() {
         out.push((Choice::new("Go back further", ""), Act::Further));
     }
     out.push((Choice::new("Leave everything as it is", "esc"), Act::Leave));

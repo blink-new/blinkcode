@@ -336,7 +336,7 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 **Going back** (`/rewind`, or Esc twice with an empty prompt) lists every prompt with what would go: how many files are different since, and how many prompts and answers. Choosing one shows the plan for it, file by file, and nothing has changed until the person picks the files, the conversation or both.
 
-Undo and redo move files and conversation together, or either alone. They work without Git. A file that somebody else changed since is a conflict: it stays as it is unless the person says otherwise, and even then its present content is saved first.
+Undo and redo move files and conversation together, or either alone. They work without Git. `/redo` goes at once when nothing came after the step back. When something did (a prompt, a command of the person, a changed file, also one changed by hand), it names what would go and asks, with the mark on leaving everything as it is. Where nobody can be asked, such a redo isn't made without a yes that says so (`new_work`). A file that somebody else changed since is a conflict: it stays as it is unless the person says otherwise, and even then its present content is saved first.
 
 **Work of the person during a command.** No system tells who wrote a file. So a file that changed while a command ran stays as well, and is named, when nothing speaks for the command: it was written a second or more after the start, alone, as text, and neither the command nor a list that programs keep has its name. When the terminal was in front all the time, nobody else can have written it, and nothing is asked.
 
