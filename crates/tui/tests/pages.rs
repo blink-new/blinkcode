@@ -218,7 +218,7 @@ fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
         format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{lines} @@\n{added}")
     };
     let mut person = Person::with_agents(0);
-    person.size = (90, 30);
+    person.size = (90, 26);
     let files: String = (1..=40).map(|n| file(&format!("f{n}.txt"), 2)).collect();
     person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file("long.txt", 80) + &files)));
     person.screen();

@@ -694,10 +694,10 @@ impl Permission {
         let mut subject = Vec::new();
         self.places("", 100_000, &mut subject);
         subject.extend(self.purpose(one_row(columns)));
-        self.subject(None, 100_000, &mut subject);
+        self.subject(100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
-        self.facts(None, 100_000, &mut facts);
+        self.facts(100_000, &mut facts);
         lines.extend(facts.iter().map(|line| line.text.clone()));
         lines.push(self.how_to_answer());
         lines

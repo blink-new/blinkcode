@@ -3,9 +3,6 @@ source: crates/tui/tests/look.rs
 expression: "screen_after(\"receipt\", (120, 36), ask)"
 ---
 
-      B   Blink Code   ~/code/orders   on main
-
-
           Choose a model                                                                        $ per million tokens
 
       ›    Type a model, its maker or its provider
@@ -29,6 +26,9 @@ expression: "screen_after(\"receipt\", (120, 36), ask)"
           Claude Opus 5.6                         long tasks                        1M            $4.0         $20.0
           Claude Sonnet 5.6                       everyday work                     1M            $2.0         $10.0
           +2 older
+
+          OpenAI
+          GPT-6.3 Astra                           hard problems                     1M            $8.0         $40.0
 
           deepseek/deepseek-v4.1-flash   1M context   $0.25 in, $1.00 out   sees pictures and PDFs
           In use

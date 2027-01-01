@@ -3,7 +3,9 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"working-turn\", 110, 44)"
 ---
 
-      B   Blink Code   ~/code/orders   on main
+
+
+    ~/code/orders   on main                                                                         v0.1.5
 
 
       ›   The client ignores Retry-After when the server sends a date. Fix it and prove it with a test.
@@ -35,8 +37,6 @@ expression: "screen(\"working-turn\", 110, 44)"
           Write       tests/retry.rs                                                                   +31
           Run         cargo test retry                                                                 12s
                       running 4 tests
-
-
 
      ▂▄▆  Working    18s    esc stop
 

@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::report::ContextReport;
 
-use super::{draw::HIGH, *};
+use super::*;
 use crate::{
     areas::Hit,
     choices,
@@ -746,9 +746,8 @@ impl App {
             _ => false,
         };
         let follows = grows && page.below() == 0;
-        let is_high = screen.rows() >= HIGH;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
-        let head = if self.is_inline || !is_high { 0 } else { self.draw_header(screen, place) };
+        let head = self.page_top(screen);
         let sheet = self.sheet(&mut page.about, page.selected, place.width);
         // The title and the keys, each with a blank row. In a very low window only the content.
         let height = bottom.saturating_sub(head);

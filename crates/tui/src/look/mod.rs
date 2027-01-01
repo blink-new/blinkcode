@@ -5,7 +5,6 @@ pub mod context;
 pub mod conversation;
 pub mod foot;
 pub mod frame;
-pub mod logo;
 pub mod models;
 pub mod rows;
 pub mod side;

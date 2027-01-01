@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: of_any_version(&shown)
 ---
 
-      B   Blink Code
+
 
 
 
