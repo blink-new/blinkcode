@@ -2,7 +2,9 @@
 
 use std::future::Future;
 
-use blinkcode_account::{Account, ActiveProfile, Environment, Hosts, Profiles};
+use blinkcode_account::{
+    Account, ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, choose_key,
+};
 use blinkcode_config::{Config, Options, Paths};
 use blinkcode_net::{Net, Settings};
 
@@ -48,6 +50,12 @@ impl Here {
             config,
             environment,
         })
+    }
+
+    /// Nobody is signed in to Blink, and no key of it is set.
+    pub fn is_signed_out(&self) -> bool {
+        let request = KeyRequest { active: self.active.get().ok().flatten(), ..KeyRequest::default() };
+        matches!(choose_key(&request, &self.environment, &self.profiles), Err(NoKey::SignedOut))
     }
 }
 

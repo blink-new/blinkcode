@@ -1,11 +1,18 @@
 //! The decision.
 
+<<<<<<< 9fea99d0
 mod online;
 
 pub use online::{Busy, Listener, Listeners, Opens, Variables};
 
 use std::{
     ffi::{OsStr, OsString},
+=======
+mod whole;
+
+use std::{
+    borrow::Cow,
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -256,8 +263,9 @@ struct Finding {
     rule: Option<Rule>,
     destructive: bool,
     answered_by: AnsweredBy,
-    /// `why` without the words of the agent, where it has some.
-    plain: Option<&'static str>,
+    /// What a judge reads in the place of `why`: without a reason in the agent's words, and of a line only its first
+    /// part that needs a yes. It knows the others by what they do.
+    for_judge: Option<Cow<'static, str>>,
     /// The file it is about, for the rule that is offered.
     file: Option<FileUse>,
     /// The hosts and ports it is about, for the same.
@@ -279,7 +287,7 @@ impl Finding {
             rule: None,
             destructive: false,
             answered_by: AnsweredBy::Judge,
-            plain: None,
+            for_judge: None,
             file: None,
             opens: Opens::default(),
         }
@@ -558,7 +566,11 @@ impl PermissionEngine {
     }
 
     fn view<'e>(&'e self, extra: Option<&'e Ready>) -> View<'e> {
+<<<<<<< 9fea99d0
         View { engine: self, extra, leaves: false, mode: PermissionMode::Default }
+=======
+        View { engine: self, extra, leaves: false, is_auto: false, shows_edit: false }
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
     }
 
     fn refusal(&self, spot: &Spot, writes: bool) -> Option<&Rule> {
@@ -668,7 +680,15 @@ struct View<'e> {
     extra: Option<&'e Ready>,
     /// The line gives a reason to run outside the sandbox.
     leaves: bool,
+<<<<<<< 9fea99d0
     mode: PermissionMode,
+=======
+    /// In `auto` the judge stands where a person would be asked, and a rule that lets anything run
+    /// would leave it nothing to judge.
+    is_auto: bool,
+    /// A direct file edit already shows the path and diff beside the question.
+    shows_edit: bool,
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
 }
 
 impl<'e> View<'e> {
@@ -687,7 +707,10 @@ impl<'e> View<'e> {
         }
         Evaluation {
             action: Action::Deny,
-            reason: format!("{} No rule allows it, and in this mode nobody is asked.", evaluation.reason),
+            reason: format!(
+                "{} No rule allows this, and Allowed only doesn't ask for approval.",
+                sentence(&evaluation.reason)
+            ),
             offer: None,
             ..evaluation
         }
@@ -703,7 +726,7 @@ impl<'e> View<'e> {
             Access::Write { paths } => self.files(call, paths, true),
             Access::Network { url } => self.page(call, url),
             Access::Mcp { server, .. } => {
-                self.mode_or_ask(call, format!("what {server} offers needs your yes in this mode"))
+                self.mode_or_ask(call, format!("a tool from {server} needs approval in this mode"))
             }
             Access::None | Access::Execute { .. } if self.engine.careful => Finding::careful(),
             Access::None | Access::Execute { .. } => {
@@ -821,21 +844,14 @@ impl<'e> View<'e> {
                 is_renewed: false,
                 only_names: false,
             };
-            let finding = self.file(call.mode, &file, self.tool_allowed(call));
+            let finding = Self { shows_edit: true, ..self }.file(call.mode, &file, self.tool_allowed(call));
             worst = Some(match worst {
                 Some(worst) if finding.level < worst.level => worst,
                 Some(worst) if finding.level == worst.level => worst.at_least(finding.answered_by),
                 _ => finding,
             });
         }
-        match worst {
-            // The question shows the change itself.
-            Some(finding) if finding.why.ends_with("which needs your yes in this mode") => {
-                Finding { why: "changing files needs your yes in this mode".into(), ..finding }
-            }
-            Some(finding) => finding,
-            None => self.mode_or_ask(call, "it doesn't say which files it touches".into()),
-        }
+        worst.unwrap_or_else(|| self.mode_or_ask(call, "it doesn't say which files it touches".into()))
     }
 
     /// What holds for one file, whoever touches it.
@@ -1034,7 +1050,7 @@ impl<'e> View<'e> {
                 let why = match file.place {
                     Where::Unknown => {
                         format!(
-                            "it reads {}, and nobody can know before it runs which file that is",
+                            "it reads {}, but the exact file is unknown until the command runs",
                             file.shown
                         )
                     }
@@ -1061,10 +1077,13 @@ impl<'e> View<'e> {
         }
         let why = match file.place {
             Where::Unknown | Where::Below(_) | Where::Listed(_) => {
-                format!("it changes {}, and nobody can know before it runs which file that is", file.shown)
+                format!("it changes {}, but the exact file is unknown until the command runs", file.shown)
+            }
+            Where::At(_) if fine(in_reach) && self.shows_edit => {
+                "this mode asks before changing files".into()
             }
             Where::At(_) if fine(in_reach) => {
-                format!("it changes {}, which needs your yes in this mode", file.shown)
+                format!("this command changes {}, {BY_MODE}", file.shown)
             }
             Where::At(_) => format!("it changes {}, which is outside the project", file.shown),
         };
@@ -1190,15 +1209,15 @@ impl<'e> View<'e> {
             let host = host.unwrap_or_else(|| url.to_owned());
             return Finding::new(
                 Answer::Ask,
-                format!("it opens {host}, which is on this computer or in your own network"),
+                format!("it opens {host}, which is on this computer or the local network"),
             );
         }
         if let Some(ready) = site(Behavior::Allow, false) {
             return allowed(&ready.rule);
         }
         let why = match (call.tool, &host) {
-            ("WebSearch", _) | (_, None) => "going online needs your yes in this mode".into(),
-            (_, Some(host)) => format!("it opens {host}, and going online needs your yes in this mode"),
+            ("WebSearch", _) | (_, None) => "this mode asks before going online".into(),
+            (_, Some(host)) => format!("this mode asks before connecting to {host}"),
         };
         self.mode_or_ask(call, why)
     }
@@ -1256,7 +1275,7 @@ impl<'e> View<'e> {
             ..deeds::of(part, judged.unwrap_or_default(), &self.engine.places)
         };
         Some(Facts {
-            why: sentence(finding.plain.unwrap_or(&finding.why)),
+            why: sentence(finding.for_judge.as_deref().unwrap_or(&finding.why)),
             does: judged.map(|judged| judged.iter().map(deed).collect()),
         })
     }
@@ -1264,15 +1283,22 @@ impl<'e> View<'e> {
     /// The worst of all parts of a line.
     fn line(self, mode: PermissionMode, line: &str, judged: &[Judged], leaves: Option<&str>) -> Finding {
         let mut worst: Option<Finding> = None;
+        let mut asks: Vec<(usize, Finding)> = Vec::new();
         // What someone allowed in all projects says nothing about a program that this one names.
         let whole = self.whole_line(line, judged.iter().any(|part| part.by_project));
         // One yes opens all of them, so one question names all of them.
         let mut opens = Opens::default();
         for (index, part) in judged.iter().enumerate() {
             let finding = self.part(mode, judged, index, whole);
+<<<<<<< 9fea99d0
             opens.join(&finding.opens);
+=======
+            if finding.level == Answer::Ask {
+                asks.push((index, finding.clone()));
+            }
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
-                worst = Some(if judged.len() > 1 && finding.level != Answer::Fine {
+                worst = Some(if judged.len() > 1 && finding.level == Answer::Deny {
                     Finding { why: name_the_part(&part.shown, &finding.why), ..finding }
                 } else {
                     finding
@@ -1282,14 +1308,9 @@ impl<'e> View<'e> {
             {
                 // A rule says more than "it only reads".
                 worst = Some(finding);
-            } else if let Some(worst) = &mut worst {
-                let asks = finding.level == Answer::Ask;
-                worst.destructive |= finding.destructive && asks;
-                if asks {
-                    worst.answered_by = worst.answered_by.max(finding.answered_by);
-                }
             }
         }
+<<<<<<< 9fea99d0
         let finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
         let finding = if finding.level == Answer::Ask && finding.opens != opens {
             match self.opening(judged, opens) {
@@ -1303,6 +1324,27 @@ impl<'e> View<'e> {
         } else {
             finding
         };
+=======
+        // One yes is for all of them, so all of them say what it takes.
+        let destructive = asks.iter().any(|(_, finding)| finding.destructive);
+        let answered_by = asks.iter().map(|(_, finding)| finding.answered_by).max().unwrap_or_default();
+        if worst.as_ref().is_some_and(|worst| worst.level == Answer::Ask) {
+            let for_judge = asks.first().map(|(index, first)| match judged {
+                [_] => first.why.clone().into(),
+                _ => name_the_part(&judged[*index].shown, &first.why).into(),
+            });
+            asks.sort_by_key(|(index, finding)| std::cmp::Reverse(self.weight(&judged[*index], finding)));
+            let why = self.about_all(mode, judged, &asks);
+            // A rule that asks isn't forgotten because another part is worse.
+            let rule = asks.iter().find_map(|(_, finding)| finding.rule.clone());
+            worst = asks.into_iter().next().map(|(_, first)| Finding { why, for_judge, rule, ..first });
+        }
+        let mut finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
+        if finding.level != Answer::Fine {
+            finding.destructive |= destructive;
+            finding = finding.at_least(answered_by);
+        }
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
         if finding.level == Answer::Deny || mode == PermissionMode::Bypass && self.engine.sandbox.may_leave {
             return finding;
         }
@@ -1327,6 +1369,7 @@ impl<'e> View<'e> {
             } else {
                 (Answer::Ask, with_more(format!("{LEAVES}: “{}”", reason.trim()), started.as_deref()))
             };
+<<<<<<< 9fea99d0
             let destructive = finding.destructive;
             return Finding { destructive, answered_by, plain: Some(LEAVES), ..Finding::new(level, why) };
         }
@@ -1346,6 +1389,19 @@ impl<'e> View<'e> {
                 let why = with_more(with_more(finding.why.clone(), along.as_deref()), told.as_deref());
                 Finding { why, answered_by, ..finding }
             }
+=======
+            let for_judge = Some(LEAVES.into());
+            return Finding { destructive, answered_by, for_judge, ..Finding::new(level, why) };
+        }
+        // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
+        if finding.level == Answer::Fine
+            && mode != PermissionMode::Bypass
+            && judged.iter().any(|part| self.leaves(part))
+            && judged.iter().any(|part| self.goes_along(part))
+        {
+            let why = "part of this command must run outside the sandbox, so the rest runs there too";
+            return Finding::new(Answer::Ask, why);
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
         }
     }
 
@@ -1469,16 +1525,14 @@ impl<'e> View<'e> {
         });
         let careful = self.engine.careful.then(Finding::careful);
         let unkept = (part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all)).then(|| {
-            let why = "it runs outside the sandbox, where nothing keeps the places that your settings close";
+            let why = "this command runs outside the sandbox, so blocked files and folders aren't protected";
             Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person)
         });
         let veiled = part.files.iter().find(|file| file.veiled);
         let veiled = veiled.filter(|_| self.rules(Behavior::Deny).any(|ready| ready.path.is_some()));
         let veiled = veiled.map(|file| {
-            let why = format!(
-                "it names {}, and only it can follow that. One of your rules may refuse it",
-                file.shown
-            );
+            let why =
+                format!("only the command itself can tell where {} leads. A rule may block it.", file.shown);
             Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook)
         });
         let by_rule = applying(Behavior::Ask, Applies::Perhaps)
@@ -1666,7 +1720,7 @@ impl<'e> View<'e> {
             Effect::Unsure => {
                 let why = part.uncovered.as_ref().or(part.hidden.as_ref()).unwrap_or(&part.why);
                 let why = if why == GOES_ONLINE {
-                    "it goes online, which needs your yes in this mode"
+                    "this command needs approval to go online in this mode"
                 } else {
                     why
                 };
@@ -1735,12 +1789,21 @@ impl<'e> View<'e> {
             files.map(|file| self.file(mode, file, None)).find(|finding| finding.level != Answer::Fine);
         match (file, rule) {
             (None, Some(rule)) => allowed(rule),
+<<<<<<< 9fea99d0
             (Some(finding), Some(_)) => finding,
             (file, None) => {
                 let why = with_more(self.why_outside(part), starts);
                 let leaving =
                     Finding::new(Answer::Ask, why).at_least(self.let_out_by(std::slice::from_ref(part)));
                 file.map_or(leaving.clone(), |file| besides(leaving, file))
+=======
+            (None, None) if part.why == GOES_ONLINE => Finding::new(
+                Answer::Ask,
+                "this command needs the network, so it runs outside the sandbox after approval",
+            ),
+            (None, None) => {
+                Finding::new(Answer::Ask, "this command only works outside the sandbox, so it needs approval")
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
             }
         }
     }
@@ -2016,13 +2079,17 @@ impl<'e> View<'e> {
     }
 }
 
+<<<<<<< 9fea99d0
 const LEAVES: &str =
     "it wants to run outside the sandbox, where it can read and change whatever you can, your keys too";
+=======
+const LEAVES: &str = "it wants to run outside the sandbox";
+const BY_MODE: &str = "so this mode asks for approval";
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
 const STAYS: &str = "your settings let no command run outside the sandbox (`sandbox.allowUnconfined`)";
 const PLANS_STAY: &str = "in plan mode no command runs outside the sandbox";
 const WHILE_PLANNING: &str = "and nothing is changed while a plan is made";
-const CAREFUL: &str =
-    "one of your rules or settings can't be read, so every call needs your yes until it is corrected";
+const CAREFUL: &str = "Blink Code can't read a rule or setting. Every call needs approval until it's fixed.";
 
 /// `docker compose up` and its like.
 fn has_compose_files(part: &Judged) -> bool {
@@ -2117,12 +2184,16 @@ fn whose(rule: &Rule) -> &'static str {
     }
 }
 
-/// A reason as a sentence of its own.
-fn sentence(why: &str) -> String {
+fn capitalized(why: &str) -> String {
     let mut letters = why.chars();
     let first = letters.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+    format!("{first}{}", letters.as_str())
+}
+
+/// Complete the sentence when more text follows.
+fn sentence(why: &str) -> String {
     let end = if why.ends_with(['.', '”', '!', '?']) { "" } else { "." };
-    format!("{first}{}{end}", letters.as_str())
+    format!("{}{end}", capitalized(why))
 }
 
 fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Evaluation {
@@ -2132,7 +2203,7 @@ fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Eva
             Answer::Ask => Action::Ask,
             Answer::Deny => Action::Deny,
         },
-        reason: sentence(&finding.why),
+        reason: if finding.level == Answer::Ask { capitalized(&finding.why) } else { sentence(&finding.why) },
         rule: finding.rule,
         hold,
         offer,
@@ -2144,8 +2215,11 @@ fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Eva
 
 /// The part of a line that is the cause takes the place of "it".
 fn name_the_part(part: &str, why: &str) -> String {
-    let part = short(part);
-    if let Some(rest) = why.strip_prefix("it ") {
+    named(&short(part), why)
+}
+
+fn named(part: &str, why: &str) -> String {
+    if let Some(rest) = why.strip_prefix("it ").or_else(|| why.strip_prefix("this command ")) {
         return format!("`{part}` {rest}");
     }
     match why.strip_suffix(" it") {

@@ -227,6 +227,62 @@ fn an_unknown_word_asks_only_about_what_it_can_become() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A yes is for a whole line, so the question names all of it that matters, and the worst first. A yes for good is
+/// offered only when it answers this very question.
+#[test]
+fn a_question_speaks_about_the_whole_line() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), true);
+    let mut wrong = Vec::new();
+    for (line, wanted) in [
+        (
+            "mkdir -p assets && python3 - <<'PY'\nprint(1)\nPY",
+            "This command runs Python code and changes assets, so this mode asks for approval",
+        ),
+        ("mkdir assets", "This command changes assets, so this mode asks for approval"),
+        ("touch a && touch b && touch c", "This command changes a, b and c, so this mode asks for approval"),
+        ("touch a b c d e", "This command changes a, b, c and 2 more files, so this mode asks for approval"),
+        ("bash -c 'rm file'", "This command deletes file, so this mode asks for approval"),
+        (
+            "node -e 'x()' && make && tee log",
+            "This command runs JavaScript code and `make`, and changes log, so this mode asks for approval",
+        ),
+        (
+            "touch 'a, so nothing is changed'",
+            "This command changes 'a, so nothing is changed', so this mode asks for approval",
+        ),
+        ("touch a && rm -rf src", "`rm -rf src` deletes a folder and everything in it. It also changes a."),
+        (
+            "npm test && rm -rf src",
+            "`rm -rf src` deletes a folder and everything in it. It also runs `npm test`.",
+        ),
+        (
+            "python3 x.py && git push",
+            "`git push` needs the network, so it runs outside the sandbox after approval. Python code runs outside the sandbox with it, and can read and change whatever you can.",
+        ),
+        (
+            "(google-chrome --headless & echo $! >/tmp/c.pid) && node <<'JS'\nx()\nJS\nkill \"$(cat /tmp/c.pid)\"",
+            "`kill '$(…)'` only works outside the sandbox, so it needs approval. `google-chrome --headless` and JavaScript code run outside the sandbox with it, and can read and change whatever you can.",
+        ),
+        (
+            "curl -o a.jpg https://a.example/1; python3 x.py",
+            "`curl -o a.jpg https://a.example/1` needs the network, so all of this runs outside the sandbox after approval. Python code runs outside the sandbox with it, and can read and change whatever you can. It also changes a.jpg.",
+        ),
+    ] {
+        let got = world.run(&engine, Default, line);
+        if (got.action, got.reason.as_str()) != (Ask, wanted) {
+            wrong.push(format!("{line}\n   got {:?} {}\n  want {wanted}", got.action, got.reason));
+        }
+        if let Some(offer) = &got.offer {
+            let then = world.run(&world.engine(allow(&[&offer.rule]), true), Default, line);
+            if then.action != Allow {
+                wrong.push(format!("{line}: {} promises too much: {}", offer.rule, then.reason));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// SAFE-040 AGENT-110: patterns start from the disk, the home folder or the folder of
 /// the rule, and a refused file stays closed to every tool and command.
 #[test]
@@ -569,6 +625,7 @@ fn servers_agents_and_skills() {
         let access = Access::Mcp { server: server.into(), tool: tool.into() };
         call(&world.engine(rules, false), &format!("mcp__{server}__{tool}"), Value::Null, access)
     };
+    assert_eq!(mcp(RuleSet::new(), "a", "read").reason, "A tool from a needs approval in this mode");
     assert_eq!(mcp(allow(&["mcp__a__*"]), "a", "read").action, Allow);
     assert_eq!(mcp(allow(&["mcp__a"]), "a", "read").action, Allow);
     assert_eq!(mcp(allow(&["mcp__a"]), "ab", "read").action, Ask);
@@ -905,24 +962,24 @@ fn reasons_are_clear() {
     let world = World::new();
     let engine = world.engine(allow(&["Bash(git:*)"]), false);
     for (command, reason) in [
-        ("rm -rf src", "It deletes a folder and everything in it."),
-        ("ls && rm -rf src", "`rm -rf src` deletes a folder and everything in it."),
-        ("rm -rf ~", "It takes your whole home folder HOME."),
-        ("cat OUT/secret.txt", "It reads OUT/secret.txt, which is outside the project."),
-        ("cat .env | head", "`cat .env` reads .env, which can hold keys or passwords."),
-        ("ls && evil x", "`evil x` isn't a command we know, so it can do anything."),
-        ("./evil", "It starts a program of its own, which can do anything."),
-        ("git status; echo x | npm test", "`npm test` can change files and start other programs."),
-        ("echo 'a", "It can't be checked: a quote is not closed."),
-        ("git push --force", "It overwrites or removes what is on the server."),
-        ("curl https://example.com", "It goes online, which needs your yes in this mode."),
-        ("sort --foo x", "It has the option `--foo`, and what that does isn't known."),
-        ("echo x > a.txt", "It changes a.txt, which needs your yes in this mode."),
+        ("rm -rf src", "It deletes a folder and everything in it"),
+        ("ls && rm -rf src", "`rm -rf src` deletes a folder and everything in it"),
+        ("rm -rf ~", "It deletes the entire home folder HOME"),
+        ("cat OUT/secret.txt", "It reads OUT/secret.txt, which is outside the project"),
+        ("cat .env | head", "`cat .env` reads .env, which can hold keys or passwords"),
+        ("ls && evil x", "`evil x` isn't a command we know, so it can do anything"),
+        ("./evil", "It starts a program of its own, which can do anything"),
+        ("git status; echo x | npm test", "`npm test` can change files and start other programs"),
+        ("echo 'a", "It can't be checked: a quote is not closed"),
+        ("git push --force", "It overwrites or removes what is on the server"),
+        ("curl https://example.com", "This command needs approval to go online in this mode"),
+        ("sort --foo x", "It has the option `--foo`, and what that does isn't known"),
+        ("echo x > a.txt", "This command changes a.txt, so this mode asks for approval"),
         ("git status", "Your rule `Bash(git:*)` allows it."),
-        ("evil $X", "It depends on `$X`, which nobody can know before it runs."),
+        ("evil $X", "It depends on `$X`, which nobody can know before it runs"),
         (
             "echo x > .git/config",
-            "It changes .git/config, which can start programs or decide what is allowed.",
+            "It changes .git/config, which can start programs or decide what is allowed",
         ),
     ] {
         let got = world.run(&engine, Default, &world.fill(command)).reason;
@@ -932,14 +989,23 @@ fn reasons_are_clear() {
     for (command, reason) in [
         (
             "curl https://example.com",
+<<<<<<< 9fea99d0
             "It wants to reach example.com. Only that opens, and your files stay behind the sandbox.",
+=======
+            "This command needs the network, so it runs outside the sandbox after approval",
+>>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
         ),
         ("git fetch && git push", "Your rule `Bash(git push:*)` refuses `git push`."),
     ] {
         assert_eq!(world.run(&held, Default, command).reason, reason, "{command}");
     }
     let edit = touch(&held, "Edit", Default, &world.root.join("README.md"));
-    assert_eq!(edit.reason, "Changing files needs your yes in this mode.");
+    assert_eq!(edit.reason, "This mode asks before changing files");
+    let careful = touch(&held.asking_about_all(), "Edit", Default, &world.root.join("README.md"));
+    assert_eq!(
+        careful.reason,
+        "Blink Code can't read a rule or setting. Every call needs approval until it's fixed."
+    );
 }
 
 /// What "don't ask again for …" says next to the exact rule.
@@ -1051,6 +1117,10 @@ fn closed_places() {
         }
         assert_eq!(world.run(&held, mode, "make").action, Allow, "{mode:?}: the sandbox keeps them");
     }
+    // F20: the verdict itself must explain the risk, including for a part of a command.
+    let warning = "runs outside the sandbox, so blocked files and folders aren't protected";
+    assert_eq!(world.run(&held, Bypass, "git push").reason, format!("This command {warning}"));
+    assert_eq!(world.run(&held, Bypass, "ls && git push").reason, format!("`git push` {warning}"));
     assert_eq!(world.run(&open, Bypass, "cat docs/a.md").action, Ask);
     assert_eq!(world.run(&open, Bypass, "ls -la && cat README.md").action, Allow, "it only reads");
     let free = world.engine(RuleSet::new(), false);

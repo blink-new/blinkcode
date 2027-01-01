@@ -105,7 +105,7 @@ impl SandboxRunner {
         #[cfg(unix)]
         return unix::why_unconfined();
         #[cfg(not(unix))]
-        Some("Commands can't be confined on Windows, so you are asked about each one.")
+        Some("Blink Code has no sandbox on Windows, so each command needs approval.")
     }
 }
 
@@ -221,7 +221,7 @@ mod unix {
         pub hidden: &'a [PathBuf],
         pub shown: &'a [PathBuf],
         pub ours: &'a [PathBuf],
-        pub at_home: &'a [(PathBuf, &'static str)],
+        pub at_home: &'a [plan::AtHome],
         pub kept: &'a [plan::Kept],
         /// Sockets of programs outside that the person opened.
         pub sockets: &'a [PathBuf],
@@ -300,9 +300,7 @@ mod unix {
             });
             let answer = tried.join().unwrap_or_else(|_| Err("trying it out failed".into()));
             answer.err().map(|why| {
-                format!(
-                    "Commands can't be confined on this computer, so you are asked about each one: {why}."
-                )
+                format!("The sandbox is unavailable on this computer, so each command needs approval: {why}.")
             })
         };
         ANSWER.get_or_init(find).as_deref()

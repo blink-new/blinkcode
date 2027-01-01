@@ -100,7 +100,7 @@ async fn the_browser_brings_a_code_that_is_exchanged_once() {
     assert!(browse("127.0.0.1", port, "/favicon.ico").await.starts_with("HTTP/1.1 404"));
     let path = back(&sign_in, "code=c0de&workspace_id=wsp_evil");
     let page = browse("127.0.0.1", port, &path).await;
-    assert!(page.starts_with("HTTP/1.1 200") && page.contains("You are signed in"), "{page}");
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("You're signed in"), "{page}");
     assert!(!page.contains("c0de"));
     assert!(browse("127.0.0.1", port, &path).await.contains("You can close this page"));
 
@@ -125,7 +125,7 @@ async fn a_browser_that_prefers_ipv6_works_too() {
     }
     let server = service("pro", vec![new_key()]).await;
     let sign_in = account(&server).sign_in(SignInKind::Workspace, LONG).await.unwrap();
-    assert!(browse("::1", sign_in.port(), &back(&sign_in, "code=c")).await.contains("You are signed in"));
+    assert!(browse("::1", sign_in.port(), &back(&sign_in, "code=c")).await.contains("You're signed in"));
     sign_in.finish().await.unwrap();
 }
 
@@ -180,13 +180,10 @@ async fn a_failed_exchange_is_not_repeated() {
         let server = service("pro", vec![reply, new_key()]).await;
         let sign_in = account(&server).sign_in(SignInKind::Workspace, LONG).await.unwrap();
         let page = browse("127.0.0.1", sign_in.port(), &back(&sign_in, "code=c")).await;
-        assert!(page.contains("That did not work"), "{page}");
+        assert!(page.contains("Sign-in failed"), "{page}");
         let error = sign_in.finish().await.unwrap_err();
         assert!(matches!(error, SignInError::Exchange(_)), "{error:?}");
-        assert!(
-            error.to_string().starts_with("The sign-in could not be finished. Start it again. "),
-            "{error}"
-        );
+        assert!(error.to_string().starts_with("Sign-in failed ("), "{error}");
         assert_eq!(exchanges(&server).len(), 1);
     }
 }

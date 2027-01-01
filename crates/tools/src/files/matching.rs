@@ -7,7 +7,7 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use similar::{DiffOp, TextDiff};
+use similar::DiffOp;
 
 #[derive(Debug, PartialEq)]
 pub struct Matched {
@@ -280,8 +280,8 @@ fn replacement(
     };
     let mut out: Vec<String> = Vec::with_capacity(given.len());
     // Lines the model did not change keep what the file has, spaces and quotes included.
-    for op in TextDiff::from_slices(wanted, &given).ops() {
-        match *op {
+    for op in crate::compare::lines(wanted, &given) {
+        match op {
             DiffOp::Equal { old_index, len, .. } => {
                 out.extend(file.lines[at + old_index..][..len].iter().map(|line| (*line).to_owned()));
             }

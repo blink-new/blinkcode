@@ -65,10 +65,56 @@ async fn usage_shows_what_is_left_in_credits() {
 
     say(&terminal, "/status");
     let screen = terminal.wait_for("Acme, BLINK_API_KEY").unwrap();
-    for words in ["blinkcode --resume ", "AGENTS.md", "Ask first", "% full"] {
+    for words in ["blinkcode --resume ", "Ask first", "% full"] {
         assert!(screen.contains(words), "{words}: {screen}");
     }
+    // A long folder goes on in the next row.
+    let close: String = screen.split_whitespace().collect();
+    assert!(close.contains("AGENTS.md"), "{screen}");
     assert!(!screen.contains("Servers"), "there are none: {screen}");
+}
+
+/// The balance pays before the credits, but these paid for the session: money was added since, or there was too
+/// little for a call. The page says who paid, and who pays next.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_says_who_paid_and_who_pays_next() {
+    let stage = Stage::new([]).await;
+    stage.model.route("/api/v1/plan", Reply::json(json!({"plan": max()})));
+    let credits = json!({"data": {"remaining": 18.16, "plan_credits": 970}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(credits));
+    let terminal = open(&stage, ASKS, &[]);
+    ask(&stage, &terminal);
+    say(&terminal, "/usage");
+    let screen = terminal.wait_for("AI balance").unwrap();
+    for words in
+        ["0.1 credits from your plan   1 prompt", "$18.16   pays next while it lasts, then your plan credits"]
+    {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+}
+
+/// What was spent has one place, `/usage`. A limit on this computer is another thing, and `/status` says of what.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_two_sums_have_the_same_words() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, max());
+    let details = |words: &str| {
+        let terminal = open(&stage, ASKS, &[]);
+        terminal.wait_for("Ask first").unwrap();
+        say(&terminal, "/status");
+        terminal.wait_for("Acme, BLINK_API_KEY").unwrap();
+        terminal.type_text("d").unwrap();
+        let screen = terminal.wait_for(words).unwrap();
+        assert_eq!(leave(terminal), 0);
+        screen
+    };
+    let screen = details("Trust");
+    assert!(!screen.contains("today") && !screen.contains("Spent"), "{screen}");
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, r#"{"budget": {"dayUsd": 5}}"#).unwrap();
+    let screen = details("of $5.00 today");
+    assert!(screen.contains("$0.00 of $5.00 today, $0.00 this month, on this computer"), "{screen}");
 }
 
 /// An older service doesn't know the limit, so nothing is said about it.
@@ -81,6 +127,96 @@ async fn what_the_account_does_not_say_is_left_out() {
     say(&terminal, "/usage");
     let screen = terminal.wait_for("970 left").unwrap();
     assert!(!screen.contains("used") && !screen.contains("resets") && !screen.contains("1,000"), "{screen}");
+}
+
+/// The balance paid a part of it, and how much isn't said. So the credits are not all there was.
+#[tokio::test(flavor = "multi_thread")]
+async fn credits_that_paid_only_a_part_do_not_look_like_all() {
+    let usage = json!({"prompt_tokens": 9_000, "completion_tokens": 40, "cost": 0.5, "credits": 0.1,
+        "paid_with": "both"});
+    let reply = Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "Hello."}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": usage}),
+    ]);
+    let stage = Stage::new([reply]).await;
+    has_plan(&stage, max());
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.wait_for("/help lists the commands").unwrap();
+    terminal.type_text("hi\r").unwrap();
+    terminal.wait_for("Finished").unwrap();
+    terminal.type_text("/usage\r").unwrap();
+    let screen = terminal.wait_for("Last 7 days: ").unwrap();
+    assert!(screen.contains("Last 7 days: over 0.1 credits"), "{screen}");
+}
+
+/// A price of one's own says what a call is worth. Who paid for it is still known.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_price_of_ones_own_does_not_hide_that_credits_paid() {
+    let stage = Stage::new([paid_in_credits("Hello.")]).await;
+    has_plan(&stage, max());
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let price = json!({"models": {MODEL: {"price": {"input": 1.0, "output": 1.0}}}});
+    std::fs::write(file, price.to_string()).unwrap();
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.wait_for("/help lists the commands").unwrap();
+    terminal.type_text("hi\r").unwrap();
+    terminal.wait_for("Finished").unwrap();
+    terminal.type_text("/usage\r").unwrap();
+    let screen = terminal.wait_for("Last 7 days: ").unwrap();
+    assert!(screen.contains("Last 7 days: 0.1 credits") && !screen.contains('$'), "{screen}");
+}
+
+/// Moves a session back to a version that didn't write down who paid.
+fn by_an_old_version(folder: &std::path::Path) -> usize {
+    let mut changed = 0;
+    for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+        if path.is_dir() {
+            changed += by_an_old_version(&path);
+        } else if path.extension().is_some_and(|ending| ending == "jsonl") {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let own = format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"));
+            assert!(text.contains(&own), "{text}");
+            std::fs::write(&path, text.replace(&own, "\"version\":\"0.1.1\"")).unwrap();
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// 2L1: up to 0.1.2 nobody wrote down who paid. For somebody with credits those were no dollars, and how many
+/// credits it was is not known, so that is said. Whoever has only dollars paid in dollars.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_old_version_did_not_write_down_is_not_made_up() {
+    let usage = json!({"prompt_tokens": 9_000, "completion_tokens": 40, "cost": 0.5});
+    let stage = Stage::new([]).await;
+    let reply = Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "Hello."}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": usage}),
+    ]);
+    stage.model.push(reply);
+    stage.run(&["-p", "hi"]).await;
+    assert_eq!(by_an_old_version(stage.home.path()), 1);
+    let shown = |args: &[&str], words: &str| {
+        let terminal = open(&stage, &[&["--plain", "--permission-mode", "default"], args].concat(), &[]);
+        terminal.wait_for("/help lists the commands").unwrap();
+        terminal.type_text("/usage\r").unwrap();
+        terminal.wait_for(words).unwrap()
+    };
+    stage.model.route("/api/v1/plan", Reply::json(json!({"plan": null})));
+    let dollars = json!({"data": {"remaining": 5.0, "plan_credits": 0}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(dollars));
+    shown(&[], "Last 7 days: $0.50");
+
+    has_plan(&stage, max());
+    let screen = shown(&[], "Last 7 days: ");
+    assert!(screen.contains("Last 7 days: payment not recorded, test/model 100%"), "{screen}");
+    let screen = shown(&["--continue"], "Last 7 days: ");
+    assert!(screen.contains("This session: payment not recorded") && !screen.contains('$'), "{screen}");
+    stage.model.push(paid_in_credits("Hello."));
+    stage.run(&["-p", "hi"]).await;
+    let screen = shown(&[], "Last 7 days: ");
+    assert!(screen.contains("Last 7 days: 0.1 credits, some not recorded"), "{screen}");
 }
 
 /// The same for somebody who hears the screen.

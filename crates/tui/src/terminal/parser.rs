@@ -97,7 +97,7 @@ impl Parser {
                 self.since = now;
                 return out;
             }
-            out.push(key(Code::Enter));
+            out.push(end_of_burst());
         }
         if let Some(reported) = self.escape_reported.take()
             && self.bytes.is_empty()
@@ -159,7 +159,7 @@ impl Parser {
         }
         if self.held_enter {
             self.held_enter = false;
-            out.push(key(Code::Enter));
+            out.push(end_of_burst());
         } else if let Some(text) = self.paste.take() {
             self.paste_ended = false;
             out.push(paste(&text));
@@ -330,6 +330,11 @@ fn step(bytes: &[u8], has_protocol: bool) -> Step {
         },
         0x1b => Step::Take(1, vec![key(Code::Escape)]),
         _ => {
+            // Esc, and right behind it the first key of tmux or `screen`. Nobody presses Alt and Ctrl together here but
+            // with Z, which brings back what was undone.
+            if matches!(second, 0x01..=0x07 | 0x0b | 0x0c | 0x0e..=0x19) {
+                return Step::Take(1, vec![key(Code::Escape)]);
+            }
             let text = burst_length(&bytes[1..]).unwrap_or(1);
             let letters = std::str::from_utf8(&bytes[1..=text]).map_or(1, |text| text.chars().count());
             if has_protocol || letters > 1 {
@@ -355,6 +360,11 @@ fn with_alt(report: Report) -> Report {
 
 fn key(code: Code) -> Report {
     Report::Input(Input::Key(Key::new(code)))
+}
+
+/// The Enter that came with the text before it. It was held back, and is still a part of that.
+fn end_of_burst() -> Report {
+    Report::Input(Input::Key(Key { burst: true, ..Key::new(Code::Enter) }))
 }
 
 fn ctrl(letter: char) -> Key {
@@ -760,6 +770,41 @@ mod tests {
             [Report::Input(Input::Key(key))] => *key,
             other => panic!("{bytes:?} gave {other:?}"),
         }
+    }
+
+    /// 2K18: Esc and at once a key with Ctrl are two keys, also where the terminal hands both over in one piece.
+    #[test]
+    fn esc_and_a_control_key_are_two_keys() {
+        for letter in ['a', 'b', 'c', 'g', 'n', 'p', 't'] {
+            let bytes = [0x1b, letter as u8 - b'a' + 1];
+            assert_eq!(
+                read(&bytes),
+                [key(Code::Escape), Report::Input(Input::Key(ctrl(letter)))],
+                "{letter}"
+            );
+        }
+        assert!(
+            one(b"\x1b\x1a").alt && one(b"\x1b\x7f").alt && one(b"\x1b\r").alt,
+            "these mean something with Alt"
+        );
+    }
+
+    /// S1: the Enter that was held back came with the text before it, however it is let go.
+    #[test]
+    fn an_enter_that_was_held_back_still_belongs_to_its_burst() {
+        let is_burst = |reports: &[Report]| {
+            let enter =
+                |report: &&Report| matches!(report, Report::Input(Input::Key(Key { code: Code::Enter, .. })));
+            let enters: Vec<_> = reports.iter().filter(enter).collect();
+            assert_eq!(enters.len(), 1, "{reports:?}");
+            matches!(enters[0], Report::Input(Input::Key(Key { burst: true, .. })))
+        };
+        assert!(is_burst(&read(b"!echo demo\r")), "by the clock");
+        let mut parser = Parser::default();
+        let mut out = parser.feed(b"!echo demo\r", 0);
+        out.extend(parser.feed(b"\x1b[A", 5));
+        assert!(is_burst(&out), "by the next key");
+        assert!(!is_burst(&read(b"\r")), "one by itself is a key");
     }
 
     /// Ctrl+_ as an old terminal writes it, and as one does that can tell keys apart.

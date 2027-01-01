@@ -13,14 +13,14 @@ expression: "of_any_version(&screen(\"first-start\", 110, 30))"
 
 
 
-              deepseek-v4.1-flash  high                                                   v0.1.2
+              deepseek-v4.1-flash  high                                                   vvvvvv
               ~/code/orders   on main
 
 
                 ›    What should we work on?
 
 
-                    @ files    / commands    ? help    alt+p model    esc esc go back
+                    @ files    / commands    ? help    alt+p model
 
 
 
@@ -30,4 +30,4 @@ expression: "of_any_version(&screen(\"first-start\", 110, 30))"
 
 
 
-                    ▸▸ Ask first on (shift+tab change)                                0% context
+                    ?  Ask first on (shift+tab change)                                0% context

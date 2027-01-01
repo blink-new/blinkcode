@@ -204,7 +204,7 @@ async fn a_provider_describes_its_models() {
     for said in [
         "`compatibility` of the provider `corp`: `flavour`",
         "`corp` can't set messages",
-        "`nowhere` in the settings has no `baseUrl`",
+        "Missing provider URL for `nowhere`",
     ] {
         assert!(ended.stderr.contains(said), "{said} in {}", ended.stderr);
     }
@@ -234,14 +234,23 @@ async fn a_provider_describes_its_models() {
         list.stdout
     );
     let ended = run(&["-p", "go", "--model", "nowhere:a"]).await;
-    assert!(ended.code == Some(2) && ended.stderr.contains("has no `baseUrl`"), "{}", ended.stderr);
+    assert!(
+        ended.code == Some(2) && ended.stderr.contains("Set `baseUrl` in your provider settings"),
+        "{}",
+        ended.stderr
+    );
 }
 
 /// F-0011: `blinkcode login corp` was a sign-in that nothing used.
 #[tokio::test]
 async fn a_key_saved_for_an_address_of_ones_own_is_used_there() {
     let stage = Stage::new([]).await;
-    let server = provider([Reply::text("one"), Reply::text("two")]).await;
+    // It is asked once whether the key works, and says what is missing.
+    let needs = Reply::error(400, json!({"error": {"message": "messages is required"}}));
+    let server = provider([needs, Reply::text("one"), Reply::text("two")]).await;
+    for path in ["/v1/responses", "/v1/messages", "/anthropic/v1/messages", "/model/info"] {
+        server.route(path, Reply::error(404, json!({})));
+    }
     settings(&stage, &json!({"providers": {"corp": {"baseUrl": format!("{}/v1", server.url())}}}));
     let saved = stage.run_with_stdin(&["login", "corp", "--with-key", "--in-file"], "sk-of-the-corp").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
@@ -251,7 +260,7 @@ async fn a_key_saved_for_an_address_of_ones_own_is_used_there() {
     assert_eq!(run().await.stdout, "two\n", "without a key it goes on without one");
     let requests = asked(&server);
     let keys: Vec<_> = requests.iter().map(|request| request.header("authorization")).collect();
-    assert_eq!(keys, [Some("Bearer sk-of-the-corp"), None]);
+    assert_eq!(keys[keys.len() - 2..], [Some("Bearer sk-of-the-corp"), None]);
 }
 
 /// No command can see the data folder, so the file for keys lies there. It was beside the settings.
@@ -278,7 +287,7 @@ async fn saved_keys_move_to_the_data_folder_at_the_next_start() {
     stage.model.push(Reply::text("Hi."));
     let ended = stage.run(&["-p", "hi"]).await;
     assert_eq!((ended.code, old.exists()), (Some(0), true));
-    assert!(ended.stderr.contains("could not be moved"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("Couldn't move saved keys"), "{}", ended.stderr);
 }
 
 /// F-0382, MODEL-138: DeepSeek refuses a request in which one answer lacks its thinking.

@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{
-    Clock, PATIENCE, Setup,
+    Clock, PATIENCE, Setup, clipboard,
     inbox::{Inbox, Message},
     modes::{self, Kind},
     parser::{Answer, Parser, Report},
@@ -201,6 +201,14 @@ impl Hall {
             Message::Resized => self.is_dirty |= self.is_shown && self.kind != Kind::Bare,
             Message::Continued => self.begin_again()?,
             Message::Suspend => self.suspend()?,
+            Message::Copied { how, .. } => {
+                self.connect.copied(&how);
+                if let (Kind::Bare, Some(words)) = (self.kind, self.connect.said_of_copy()) {
+                    self.say(words)?;
+                }
+                self.is_dirty = self.kind != Kind::Bare;
+            }
+            Message::Codes(bytes) => system::write_all(&bytes)?,
             // Nothing has begun yet, so there is nothing to save.
             Message::Signal(signal) => system::end_by(signal),
             Message::Gone => return Err(io::ErrorKind::BrokenPipe.into()),
@@ -222,7 +230,7 @@ impl Hall {
     }
 
     fn input(&mut self, input: Input, now: u64) -> io::Result<()> {
-        let had_key = self.connect.has_key();
+        let (had_key, was_lost) = (self.connect.has_key(), self.connect.way_out().is_some());
         let picked = match input {
             Input::Mouse(mouse) => {
                 let area = self.screen.areas.iter().find(|area| area.covers(mouse.col, mouse.row));
@@ -235,13 +243,19 @@ impl Hall {
             Input::Focus(_) => return Ok(()),
             input => self.connect.input(input, now),
         };
+        if let Some(address) = self.connect.take_copy() {
+            clipboard::copy_beside(&self.inbox, address, String::new());
+        }
         if let Some(picked) = picked {
             (self.picked)(self.number, picked);
         } else if self.kind == Kind::Bare {
             return match (had_key, self.connect.has_key()) {
                 (false, true) => self.say(Connect::TYPING),
                 (true, false) => self.say("It is dropped."),
-                _ => Ok(()),
+                _ => match self.connect.way_out() {
+                    Some(words) if !was_lost => self.say(&format!("{words}.").replace("?.", "?")),
+                    _ => Ok(()),
+                },
             };
         }
         self.is_dirty = self.kind != Kind::Bare;

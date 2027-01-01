@@ -1,6 +1,7 @@
 //! Everything Blink Code knows about language models and how to reach them.
 //!
 //! - [`Client`]: the `ModelClient` for one endpoint. One for all sessions is enough.
+//! - [`Providers`]: several of them in one session.
 //! - [`Fallback`]: a client, and others that answer when its model can't.
 //! - [`Endpoint`]: where models are and how to sign in there. Blink's gateway is the default.
 //! - [`Client::decide`]: yes-or-no questions about a text, answered with probabilities.
@@ -23,20 +24,22 @@ mod own;
 mod pictures;
 mod price;
 mod profile;
+mod providers;
 mod reading;
 mod short;
 mod sse;
 mod wire;
 
 pub use catalog::{Catalog, CatalogError, GUESSED_WINDOW, ModelInfo};
-pub use client::{Client, ClientOptions, Variables};
+pub use client::{ASKS_BEHIND, Client, ClientOptions, Variables, ZeroRetention};
 pub use decision::{Answer, Decided, DecisionRequest, Question};
 pub use endpoint::{Dialect, Endpoint, Format, Key, Marks, ReasoningStyle, is_passed_on};
-pub use estimate::{estimate_message, estimate_request, estimate_tokens};
+pub use estimate::{estimate_message, estimate_request, estimate_tokens, estimate_tool};
 pub use fallback::Fallback;
 pub use own::Own;
 pub use price::{Prices, Rates, Tier};
 pub use profile::{ChosenEffort, EditForm, Efforts, Profile, Replay, Temperature, Thinking};
+pub use providers::Providers;
 pub use reading::{decode, decode_pieces};
 pub use short::{RECOMMENDED, full_name, short_names};
 pub use sse::{EventTooLarge, MAX_EVENT_BYTES, SseEvent, SseReader};

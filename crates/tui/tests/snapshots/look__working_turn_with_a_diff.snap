@@ -44,4 +44,4 @@ expression: "screen(\"working-turn\", 110, 44)"
       ›    Say more while it works                                       @ files    / commands    ? help
 
 
-          deepseek-v4.1-flash  high    ▸▸ Ask first on                                          4% context
+          deepseek-v4.1-flash  high    ?  Ask first on                                          4% context

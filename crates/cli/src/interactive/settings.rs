@@ -1,7 +1,7 @@
 //! `/config`: the switches of its page, and `key=value` for every setting there is.
 
-use blinkcode_config::{Config, Level, Notify};
-use blinkcode_protocol::Command;
+use blinkcode_config::{Config, Edit, Level, Notify, Origin};
+use blinkcode_protocol::{Command, PermissionMode};
 use blinkcode_tui::settings::{Configured, Kept, Switch};
 use serde_json::Value;
 
@@ -15,9 +15,9 @@ pub fn kept(config: &Config) -> Kept {
     let screen = &config.settings().screen;
     // In the order in which Enter goes through them.
     let (notify, next) = match screen.notify.unwrap_or_default() {
-        Notify::Auto => ("auto, as well as this terminal can", "bell"),
-        Notify::Bell => ("the bell", "desktop"),
-        Notify::Desktop => ("a notice of the desktop", "off"),
+        Notify::Auto => ("auto: a notification, or a bell if your terminal can't show one", "bell"),
+        Notify::Bell => ("bell", "desktop"),
+        Notify::Desktop => ("desktop notification", "off"),
         Notify::Off => ("off", "auto"),
     };
     let has_mouse = screen.mouse != Some(false);
@@ -44,7 +44,7 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
         let now = setting.value.as_ref().map_or("not set".to_owned(), plain);
         let choices = match setting.choices.as_slice() {
             [] => String::new(),
-            all => format!(". It can be {}", all.join(", ")),
+            all => format!(". Choose from {}.", all.join(", ")),
         };
         return Ok(said(format!("{key} is {now}{choices}")));
     }
@@ -56,12 +56,20 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
     let stronger = setting.origin.as_ref().filter(|origin| origin.level > Level::User);
     if let (Some(origin), false) = (stronger, matches!(setting.value, Some(Value::Array(_)))) {
         let place = out::short(&format!("{}, {origin}", origin.level.name()));
-        return Ok(said(format!("Written, but another file counts more here: {place}")));
+        return Ok(said(format!("Saved, but {place} overrides this setting")));
     }
-    let now =
-        setting.value.as_ref().map_or("not set any more".to_owned(), |value| format!("is {}", plain(value)));
+    if key == "permissions.defaultMode"
+        && new.settings().permissions.default_mode == Some(PermissionMode::Bypass)
+    {
+        // Much follows from it, so the answer is about that and not about the name.
+        return Ok(said(match new.may_use_mode(PermissionMode::Bypass) {
+            Ok(()) => "Every new session starts with full access".to_owned(),
+            Err(why) => out::short(&format!("Saved, but {why}")),
+        }));
+    }
+    let now = setting.value.as_ref().map_or("is unset".to_owned(), |value| format!("is {}", plain(value)));
     Ok(Configured {
-        said: format!("{key} {now}, {}", from_when(key)),
+        said: format!("{key} {now} · {}", from_when(key)),
         look: key.starts_with("screen.").then(|| look::of(&new)),
         engine: match key {
             "model" => new.settings().model.clone().map(|model| Command::SetModel { model }),
@@ -69,6 +77,41 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
             _ => None,
         },
     })
+}
+
+/// Writes what was chosen for this session to the person's own file, or takes it out. Gives who decides for new
+/// sessions when that is somebody else.
+pub fn keep(config: &Config, choices: &[(&'static str, Option<String>)]) -> Result<Option<String>, String> {
+    let edit = |(key, value): &(&str, Option<String>)| {
+        let path = key.split('.').map(str::to_owned).collect();
+        match value {
+            Some(value) => Edit::Set(path, value.as_str().into()),
+            None => Edit::Remove(path),
+        }
+    };
+    let edits: Vec<_> = choices.iter().map(edit).collect();
+    let new = config.write(Level::User, &edits).map_err(|error| error.to_string())?;
+    let mut others = Vec::new();
+    for (key, value) in choices {
+        let setting = new.look_up(key).map_err(|error| error.to_string())?;
+        let stronger = setting.origin.filter(|origin| origin.level > Level::User);
+        if let (Some(origin), Some(now)) = (stronger, setting.value)
+            && now.as_str() != value.as_deref()
+        {
+            others.push(format!("New ones use {}: {} sets it", plain(&now), who(&origin)));
+        }
+    }
+    Ok((!others.is_empty()).then(|| others.join(". ")))
+}
+
+/// Who wrote it, in a sentence.
+fn who(origin: &Origin) -> String {
+    let file = origin.file.display().to_string();
+    match origin.level {
+        Level::Company => "your company".to_owned(),
+        Level::Environment => file.trim_matches(['<', '>', '$']).to_owned(),
+        _ => out::short(&file),
+    }
 }
 
 fn said(words: String) -> Configured {
@@ -80,7 +123,7 @@ fn from_when(key: &str) -> &'static str {
     let at_the_start = ["screen.mouse", "screen.fullScreen", "screen.screenReader"].contains(&key);
     let live = ["screen.", "permissions.allow", "permissions.ask", "permissions.deny"];
     let is_live = ["model", "effort"].contains(&key) || live.iter().any(|start| key.starts_with(start));
-    if is_live && !at_the_start { "from now on" } else { "from the next start of blinkcode" }
+    if is_live && !at_the_start { "applies now" } else { "restart Blink Code to apply" }
 }
 
 /// Texts without quotes, and lists with commas, as a person types them.

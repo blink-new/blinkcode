@@ -169,9 +169,20 @@ impl fmt::Debug for Masker {
 impl Masker {
     /// For keys that no command ever gets: they are hidden as they are, and in no other form.
     pub fn new(known: impl IntoIterator<Item = Secret>) -> Self {
-        let mut all = Known::default();
-        all.add(known.into_iter().filter(|secret| secret.0.len() >= SHORTEST_KNOWN).collect(), false);
-        Self { known: Arc::new(RwLock::new(Arc::new(all))) }
+        let masker = Self::default();
+        masker.add(known);
+        masker
+    }
+
+    /// From now on these are hidden too, as with [`new`](Self::new).
+    pub fn add(&self, more: impl IntoIterator<Item = Secret>) {
+        let now = self.now();
+        let is_new = |secret: &Secret| secret.0.len() >= SHORTEST_KNOWN && !now.whole.contains(secret);
+        let more: Vec<Secret> = more.into_iter().filter(is_new).collect();
+        if !more.is_empty() {
+            let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
+            Arc::make_mut(&mut known).add(more, false);
+        }
     }
 
     /// For the output of a command that has these values. It is meant for nobody else, so it hides
@@ -394,6 +405,20 @@ mod tests {
     use super::*;
 
     const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTwxyz";
+
+    /// The provider of a session can change, and its key with it.
+    #[test]
+    fn a_key_that_comes_later_is_hidden_in_a_stream_that_runs() {
+        let masker = Masker::new([Secret::new("first-key-123")]);
+        let mut stream = masker.stream();
+        let mut shown = stream.push("first-key-123 second-key-456 ");
+        masker.clone().add([Secret::new("second-key-456"), Secret::new("first-key-123")]);
+        shown += &stream.push("and second-k");
+        shown += &stream.push("ey-456");
+        shown += &stream.finish();
+        assert_eq!(shown, "[hidden] second-key-456 and [hidden]");
+        assert_eq!(masker.mask("first-key-123, second-key-456"), "[hidden], [hidden]");
+    }
 
     #[test]
     fn printing_a_secret_shows_only_its_kind_and_end() {

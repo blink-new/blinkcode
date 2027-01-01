@@ -32,8 +32,6 @@ pub struct Ask {
     words: Vec<Composer>,
     /// The page with all answers was there long enough to be read.
     pub may_send: bool,
-    /// Esc was pressed once with something to lose.
-    is_leaving: bool,
 }
 
 /// What a key did.
@@ -43,7 +41,7 @@ pub enum Done {
     Send(Vec<String>),
     /// Nothing is sent.
     Leave,
-    /// Another key like this one leaves, and what was written is gone.
+    /// What was written would be gone, so this has to be the second key like it.
     Warn,
 }
 
@@ -61,7 +59,6 @@ impl Ask {
             chosen: vec![Vec::new(); count],
             words: (0..count).map(|_| Composer::default()).collect(),
             may_send: false,
-            is_leaving: false,
         }
     }
 
@@ -100,10 +97,8 @@ impl Ask {
         let is_plain = !(key.shift || key.alt || key.ctrl);
         if key.code == Code::Escape {
             let loses = (0..self.questions.len()).any(|at| self.is_answered(at));
-            let is_sure = std::mem::replace(&mut self.is_leaving, true);
-            return Some(if loses && !is_sure { Done::Warn } else { Done::Leave });
+            return Some(if loses { Done::Warn } else { Done::Leave });
         }
-        self.is_leaving = false;
         let last = self.last();
         match key.code {
             Code::Left if is_plain && self.is_form() && self.is_at_edge(false) => self.go(false),
@@ -114,9 +109,13 @@ impl Ask {
                 self.marked[self.at] = self.mark().saturating_sub(1);
             }
             Code::Down if self.mark() < last => self.marked[self.at] += 1,
-            Code::Enter if is_plain => return self.enter(),
-            Code::Char(' ') if self.is_multi() && !self.is_writing() => self.toggle(self.mark()),
-            Code::Char(digit @ '1'..='9') if is_plain && !self.is_writing() => {
+            Code::Enter if key.is_alone() => return self.enter(),
+            Code::Char(' ') if key.is_alone() && self.is_multi() && !self.is_writing() => {
+                self.toggle(self.mark());
+            }
+            // Held down, it was meant for the question before.
+            Code::Char('1'..='9') if key.repeat && !self.is_writing() => {}
+            Code::Char(digit @ '1'..='9') if key.is_alone() && !self.is_writing() => {
                 let row = digit as usize - '1' as usize;
                 if row < last || self.is_last_page() && row == last {
                     return self.choose(row);
@@ -149,7 +148,6 @@ impl Ask {
     }
 
     pub fn paste(&mut self, text: &str) {
-        self.is_leaving = false;
         let last = self.last();
         if let Some(words) = self.words.get_mut(self.at) {
             words.paste(text);
@@ -167,7 +165,6 @@ impl Ask {
 
     /// A row that was named or clicked: chosen at once, or opened on the last page.
     pub fn choose(&mut self, row: usize) -> Option<Done> {
-        self.is_leaving = false;
         self.marked[self.at] = row.min(self.last());
         if self.is_multi() && row < self.last() {
             self.toggle(row);
@@ -183,7 +180,6 @@ impl Ask {
 
     /// Question number `at`, or behind the last one the page with all answers.
     pub fn open(&mut self, at: usize) {
-        self.is_leaving = false;
         self.at = at.min(self.questions.len());
     }
 
@@ -529,7 +525,6 @@ mod tests {
         assert!(ask.is_answered(0), "and they count as the answer");
         assert_eq!(ask.key(Key::new(Code::Escape)), Some(Done::Warn));
         assert!(shown(&mut ask, 80, 30).contains("neither"));
-        assert_eq!(ask.key(Key::new(Code::Escape)), Some(Done::Leave));
         assert_eq!(form().key(Key::new(Code::Escape)), Some(Done::Leave), "with nothing to lose");
     }
 

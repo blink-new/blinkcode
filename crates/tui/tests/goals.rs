@@ -32,6 +32,55 @@ fn stops(id: &str) -> Vec<Command> {
     vec![Command::Schedule { words: format!("stop {id}") }]
 }
 
+/// F-0269: a session with nothing but a goal that rests says so, though nothing was said in it yet.
+#[test]
+fn a_goal_that_rests_has_its_row_before_anything_was_said() {
+    let mut person = Person::new();
+    let ended = json!({"type": "goal_ended", "goal": goal(0), "end": "stopped", "reason": "the program was closed",
+        "proved": false});
+    person.sees(None, json!({"type": "goal", "goal": goal(0)}));
+    person.sees(None, ended);
+    let screen = close(&person.screen());
+    assert!(
+        screen.contains("Goal all tests pass") && screen.contains("rests /goal go on continues it"),
+        "{screen}"
+    );
+}
+
+/// F-0270: the row of a loop stands above the prompt. The prompt and what is below it stay where they are when the row
+/// comes, while a round runs, and when it goes.
+#[test]
+fn the_row_of_a_loop_moves_nothing_below_it() {
+    for (cols, rows) in [(120, 36), (60, 24), (60, 16)] {
+        let mut person = Person::with_agents(0);
+        person.size = (cols, rows);
+        person.turn_ends();
+        person.types("half a thought");
+        let foot = |person: &mut Person| {
+            let screen = person.screen();
+            let at = screen.lines().position(|row| row.contains("half a thought")).unwrap();
+            let below = screen.lines().skip(at).map(|row| row.trim_end().to_owned()).collect::<Vec<_>>();
+            (at, below, screen.contains("Loop") && screen.contains("prompt of s1"))
+        };
+        let before = foot(&mut person);
+        let every = json!({"kind": "every", "seconds": 300});
+        person.sees(None, planned("s1", HOUR, &every));
+        let with_row = foot(&mut person);
+        assert!(with_row.2 && !before.2, "{}", person.screen());
+        assert_eq!((with_row.0, &with_row.1), (before.0, &before.1), "{cols}x{rows}");
+        person.sees(None, json!({"type": "turn_started", "turn": 2}));
+        let at_work = foot(&mut person);
+        assert_eq!((at_work.0, at_work.2), (before.0, true), "{}", person.screen());
+        person.turn_ends();
+        person.sees(
+            None,
+            json!({"type": "unscheduled", "id": "s1", "reason": "you ended it", "by_person": true}),
+        );
+        let after = foot(&mut person);
+        assert_eq!((after.0, &after.1), (before.0, &before.1), "{cols}x{rows}");
+    }
+}
+
 /// F-0269: `/goal` alone shows all of it, its time moves on, and Esc closes the page and not the work. One key
 /// stops the goal, and one lets it go on.
 #[test]

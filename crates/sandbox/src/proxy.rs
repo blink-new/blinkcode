@@ -138,9 +138,11 @@ impl Policy {
         }
         self.refuse(host);
         Some(if self.session.rules.borrow().denies(host) {
-            format!("the settings of the sandbox close {host}")
+            format!("The settings of the sandbox close {host}.")
+        } else if self.only.as_ref().is_some_and(|only| !only.allows(host)) {
+            format!("This command isn't allowed to connect to {host}.")
         } else {
-            format!("the sandbox doesn't allow {host}. Ask the person to allow this domain")
+            format!("The sandbox doesn't allow {host}. Ask the person to allow this domain.")
         })
     }
 
@@ -408,8 +410,7 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
             _ if !policy.session.rules.borrow().means(host) => {
                 policy.refuse(host);
                 return Err(No::by_the_rules(format!(
-                    "{host} is not a name of the internet, which is all that `*` allows. Ask the person to \
-                     allow this domain"
+                    "`*` allows only public domains, and {host} isn't one. Ask the person to allow this domain."
                 )));
             }
             _ => {}

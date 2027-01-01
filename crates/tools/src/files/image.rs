@@ -9,6 +9,7 @@ use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder,
     imageops::FilterType,
 };
+use serde_json::json;
 
 /// Providers refuse more than 5 MB of Base64.
 const LARGEST: usize = 3_600_000;
@@ -29,7 +30,12 @@ impl Picture {
         if self.size != self.was {
             text.push_str(&format!(", shown at {}×{}", self.size.0, self.size.1));
         }
-        ToolOutput { content: vec![ToolContent::Text { text }, self.content()], ..ToolOutput::default() }
+        let display = Some(json!({"summary": format!("picture, {width}×{height}")}));
+        ToolOutput {
+            content: vec![ToolContent::Text { text }, self.content()],
+            display,
+            ..ToolOutput::default()
+        }
     }
 
     pub fn content(self) -> ToolContent {

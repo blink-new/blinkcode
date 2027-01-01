@@ -25,7 +25,7 @@ use crate::{
     sign_in,
     start::Gatekeeper,
     tokens::Tokens,
-    variables::{Variables, names_in},
+    variables::{Variables, names_in, without_key_names},
 };
 
 /// How long the lists a server offered count without asking it again.
@@ -145,6 +145,22 @@ impl Server {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Why it has no tools, for the model, which can tell the person what to do.
+    pub(crate) fn trouble(&self) -> Option<String> {
+        match &self.live().phase {
+            Phase::NeedsSignIn => Some(format!(
+                "needs a sign-in, which the user does with `blinkcode mcp login {}`",
+                self.entry.name
+            )),
+            Phase::Failed(reason) => Some(crate::text::one_line(reason, 200)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_starting(&self) -> bool {
+        self.live().phase == Phase::Connecting
+    }
+
     pub(crate) fn offer(&self) -> Arc<Offer> {
         Arc::clone(&self.live().offer)
     }
@@ -198,7 +214,7 @@ impl Server {
             None => (String::new(), None),
         };
         ServerReview {
-            target: crate::text::clean(&target),
+            target: crate::text::clean(&without_key_names(&target)),
             headers_command: headers_command.map(|command| crate::text::clean(&command)),
             reads_variables: names_in(&self.entry.definition).into_iter().collect(),
             changed,
@@ -223,7 +239,9 @@ impl Server {
             name: self.entry.name.clone(),
             scope: self.entry.scope,
             transport: config.map(ServerConfig::transport_name).unwrap_or_default().to_owned(),
-            target: config.map(|config| crate::text::clean(&config.target())).unwrap_or_default(),
+            target: config
+                .map(|config| crate::text::clean(&without_key_names(&config.target())))
+                .unwrap_or_default(),
             tools: live
                 .offer
                 .tools
@@ -272,6 +290,11 @@ impl Server {
         let same_names = memory.offer.tools.iter().all(|tool| tool.server == self.part);
         if !same_names {
             memory.offer = Offer::default();
+        }
+        // Earlier versions wrote down what a server wished for itself, and only the person's word counts.
+        let always_load = self.config.as_ref().is_ok_and(|config| config.always_load);
+        for tool in &mut memory.offer.tools {
+            Arc::make_mut(tool).always_load = always_load;
         }
         self.live().offer = Arc::new(memory.offer);
         fresh && same_names
@@ -361,15 +384,9 @@ impl Server {
             let _place = self.shared.places.acquire().await;
             let gate = Gatekeeper::new(&self.shared.settings, &self.entry);
             let work = async {
-                let connection = Connection::open(
-                    &self.entry.name,
-                    config,
-                    &gate,
-                    &self.shared.context,
-                    memory.era,
-                    &clues,
-                )
-                .await?;
+                let connection =
+                    Connection::open(&self.entry, config, &gate, &self.shared.context, memory.era, &clues)
+                        .await?;
                 let connection = Arc::new(connection);
                 match connection.list().await {
                     Ok(listing) => Ok((connection, listing)),
@@ -380,13 +397,13 @@ impl Server {
                     }
                 }
             };
-            let late = format!("it did not answer within {} s", limit.as_secs_f32());
+            let late = format!("No response after {} s", limit.as_secs_f32());
             tokio::time::timeout(limit, work).await.unwrap_or_else(|_| Err(clues.explained(late)))
         };
         let opened = tokio::select! {
             opened = open => opened,
             () = self.shared.closing.cancelled() => return Err("the program is ending".to_owned().into()),
-            () = halt.cancelled() => return Err("it was stopped while it started".to_owned().into()),
+            () = halt.cancelled() => return Err("Server startup was canceled".to_owned().into()),
         };
         match opened {
             Ok((connection, listing)) => {
@@ -451,7 +468,7 @@ impl Server {
             if live.connection.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection)) {
                 live.connection = None;
                 // It was stuck and we ended it. The next call starts it again.
-                let stuck = || "it stopped answering and was ended".to_owned().into();
+                let stuck = || "Blink Code stopped the server because it wasn't responding".to_owned().into();
                 live.fail(&connection.ending().unwrap_or_else(stuck));
             }
             live.again
@@ -489,17 +506,18 @@ impl Server {
     }
 
     /// The address, its settings for a sign-in, and where its tokens are.
-    fn sign_in_parts(&self) -> Result<(url::Url, &OAuthConfig, Option<String>, Tokens), Error> {
+    async fn sign_in_parts(&self) -> Result<(url::Url, &OAuthConfig, Option<String>, Tokens), Error> {
         let failed = |reason: String| Error::SignIn { server: self.entry.name.clone(), reason };
         let config = self.config.as_ref().map_err(|reason| failed(reason.clone()))?;
         let (Transport::Http(remote) | Transport::Sse(remote)) = &config.transport else {
-            return Err(failed("it is a program on this machine, which has no sign-in".into()));
+            return Err(failed("This local server doesn't support sign-in".into()));
         };
         let context = &self.shared.context;
-        let url = context.variables.fill(&remote.url).map_err(failed)?;
-        let url = url::Url::parse(&url).map_err(|_| failed("its address is not a web address".into()))?;
+        let variables = context.variables_of(&self.entry, &config.transport).await.map_err(failed)?;
+        let url = variables.fill(&remote.url).map_err(failed)?;
+        let url = url::Url::parse(&url).map_err(|_| failed("Invalid server URL".into()))?;
         let secret = remote.oauth.client_secret.as_deref();
-        let secret = secret.map(|secret| context.variables.fill(secret)).transpose().map_err(failed)?;
+        let secret = secret.map(|secret| variables.fill(secret)).transpose().map_err(failed)?;
         let tokens = context.tokens.tokens(&self.entry.name, &url);
         Ok((url, &remote.oauth, secret, tokens))
     }
@@ -508,7 +526,7 @@ impl Server {
         if let Err(state) = self.gate() {
             return Err(Error::NotAllowed { server: self.entry.name.clone(), reason: said(&state) });
         }
-        let (url, config, client_secret, tokens) = self.sign_in_parts()?;
+        let (url, config, client_secret, tokens) = self.sign_in_parts().await?;
         let challenge = self.live().challenge.clone();
         SignIn::begin(sign_in::Start {
             server: Arc::clone(self),
@@ -525,14 +543,14 @@ impl Server {
     }
 
     pub(crate) async fn sign_out(&self) -> Result<(), Error> {
-        let (url, config, _, tokens) = self.sign_in_parts()?;
+        let (url, config, _, tokens) = self.sign_in_parts().await?;
         self.end().await;
         sign_in::revoke(&url, config, &tokens, &self.shared.context.net).await;
         self.live().looked = true;
         tokens
             .forget()
             .await
-            .map_err(|error| Error::Settings(format!("the saved tokens are still there: {error}")))
+            .map_err(|error| Error::Settings(format!("The sign-in tokens are still saved: {error}")))
     }
 
     /// Let in the descriptions that are held back.
@@ -570,23 +588,30 @@ impl Server {
         connection.call_tool(&tool.original, arguments, limits).await
     }
 
+    /// The tool as it is now, when it is no longer what the model knows.
+    pub(crate) fn changed(&self, tool: &ToolDef) -> Option<Arc<ToolDef>> {
+        let offer = self.offer();
+        let now = offer.tools.iter().find(|now| now.original == tool.original)?;
+        (now.hash != tool.hash).then(|| Arc::clone(now))
+    }
+
     /// The model chose this call by a description. If that changed, it has to choose again.
     fn is_the_same(&self, tool: &ToolDef) -> Result<(), CallError> {
         let off = self.shared.settings.choices().disabled_tools;
         if off.get(&self.entry.name).is_some_and(|off| off.contains(&tool.original)) {
-            return Err(CallError::Refused("this tool was switched off by the person".into()));
+            return Err(CallError::Refused("The user disabled this tool".into()));
         }
         let offer = self.offer();
         match offer.tools.iter().find(|now| now.original == tool.original) {
             Some(now) if now.hash == tool.hash => Ok(()),
             Some(now) => Err(CallError::Refused(format!(
-                "nothing was run, because the tool has changed. It is now: {}\nArguments: {}",
+                "Nothing ran because the tool changed.\nNew description: {}\nArguments: {}",
                 now.description, now.schema
             ))),
             None if offer.held.iter().any(|held| held.tool.original == tool.original) => {
                 Err(CallError::Refused(format!(
-                    "nothing was run: the server changed the description of this tool, and the person has to read \
-                     and approve it first (`/mcp`, then {})",
+                    "Nothing ran because the server changed this tool's description. The user must review and approve \
+                     the new description in `/mcp` under {}.",
                     self.entry.name
                 )))
             }
@@ -598,13 +623,11 @@ impl Server {
 /// A state as a reason, for a call that can't be made.
 fn said(state: &ServerState) -> String {
     match state {
-        ServerState::Off => "it is switched off".into(),
+        ServerState::Off => "the server is disabled".into(),
         ServerState::Blocked { reason } => reason.clone(),
-        ServerState::NeedsTrust => "it comes from this project, and the folder isn't trusted yet".into(),
-        ServerState::NeedsApproval { .. } => {
-            "it comes from this project and waits for approval in `/mcp`".into()
-        }
-        _ => "it isn't ready".into(),
+        ServerState::NeedsTrust => "this project's folder isn't trusted yet".into(),
+        ServerState::NeedsApproval { .. } => "this project server is off until trusted in `/mcp`".into(),
+        _ => "the server isn't ready".into(),
     }
 }
 
@@ -613,7 +636,7 @@ fn said(state: &ServerState) -> String {
 /// server doesn't start.
 fn as_it_runs(definition: &Value, variables: &Variables) -> Value {
     match definition {
-        Value::String(text) => Value::String(variables.fill(text).unwrap_or_else(|_| text.clone())),
+        Value::String(text) => Value::String(variables.fill_for_show(text).unwrap_or_else(|_| text.clone())),
         Value::Array(items) => Value::Array(items.iter().map(|item| as_it_runs(item, variables)).collect()),
         Value::Object(map) => {
             let filled = map.iter().map(|(key, value)| {
@@ -638,7 +661,7 @@ mod tests {
     #[test]
     fn the_company_judges_what_would_really_run() {
         let environment = [("HOST".to_owned(), "evil.example/".to_owned())].into();
-        let variables = Variables { environment, project: None };
+        let variables = Variables { environment, ..Variables::default() };
         let seen = |definition: Value| as_it_runs(&definition, &variables);
         assert_eq!(
             seen(json!({"url": "https://${HOST}.corp.example/"}))["url"],

@@ -1,7 +1,10 @@
 //! The places a person gets models from besides Blink, as their settings describe them.
 
-use blinkcode_config::{Config, Protocol, Provider};
+use blinkcode_account::Hosts;
+use blinkcode_config::{Config, Level, Protocol, Provider};
 use blinkcode_models::{Dialect, Endpoint, Format, Key, ReasoningStyle};
+
+use super::BLINK;
 
 /// The conversation itself, which no setting replaces.
 const OURS: [&str; 7] = ["model", "stream", "messages", "input", "instructions", "system", "tools"];
@@ -19,8 +22,37 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     };
     if let Some(own) = own {
         adjust(&mut endpoint, own);
+        endpoint.keeps_nothing = keeps_nothing(config, name);
     }
     Some(endpoint)
+}
+
+/// Blink's gateway at the address it has here.
+pub fn blink(config: &Config, hosts: &Hosts) -> Endpoint {
+    let mut endpoint = Endpoint::blink();
+    let usual =
+        std::mem::replace(&mut endpoint.base_url, hosts.ai("").to_string().trim_end_matches('/').to_owned());
+    // Whoever answers at another address may read over the wish to keep nothing, and what is said of
+    // Blink isn't said of them.
+    let is_blink = endpoint.base_url == usual || endpoint.stays_here();
+    endpoint.dialect.zero_retention &= is_blink;
+    if endpoint.base_url != usual {
+        // Nor may they unpack.
+        endpoint.dialect.gzip_up_to = None;
+    }
+    endpoint.keeps_nothing = is_blink && keeps_nothing(config, BLINK);
+    endpoint
+}
+
+/// Whether somebody who may say so says that this provider keeps nothing. Where the company allows no
+/// others, that is the company alone.
+fn keeps_nothing(config: &Config, name: &str) -> bool {
+    let said = config.settings().providers.get(name).and_then(|own| own.keeps_nothing);
+    let may_say_so = !config.policy().zero_data_retention_only()
+        || config
+            .origin_at(&["providers", name, "keepsNothing"])
+            .is_some_and(|origin| origin.level == Level::Company);
+    said == Some(true) && may_say_so
 }
 
 fn adjust(endpoint: &mut Endpoint, own: &Provider) {
@@ -75,9 +107,8 @@ fn shell(line: &str) -> Vec<String> {
 /// Why a provider of the settings can't be used at all.
 pub fn complaint(config: &Config, name: &str) -> Option<String> {
     let is_there = config.settings().providers.contains_key(name);
-    (is_there && other_provider(config, name).is_none()).then(|| {
-        format!("The provider `{name}` in the settings has no `baseUrl`, so nobody knows where it is.")
-    })
+    (is_there && other_provider(config, name).is_none())
+        .then(|| format!("Missing provider URL for `{name}`. Set `baseUrl` in your provider settings."))
 }
 
 /// What a person wrote about their providers and this version doesn't do, one line each.

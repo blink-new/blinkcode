@@ -157,7 +157,7 @@ async fn servers_come_from_the_files_and_wait_for_the_person() {
     mcp.reload();
     until("the team's server is there", || state("team") == Some(ServerState::Connected)).await;
 
-    add_json(&*files, Scope::User, "mine", &bench.server("mine")).unwrap();
+    add_json(&*files, &bench.keys(), Scope::User, "mine", &bench.server("mine")).await.unwrap();
     mcp.reload();
     until("mine is there", || state("mine") == Some(ServerState::Connected)).await;
     assert!(std::fs::read_to_string(top.join("config/settings.json")).unwrap().contains("\"mine\""));
@@ -177,7 +177,7 @@ async fn servers_come_from_the_files_and_wait_for_the_person() {
     mcp.reload();
     assert!(matches!(state("team"), Some(ServerState::Blocked { .. })), "{:?}", state("team"));
 
-    remove(&*files, None, "mine").unwrap();
+    remove(&*files, &bench.keys(), None, "mine").await.unwrap();
     mcp.reload();
     assert_eq!(state("mine"), None);
     mcp.shutdown().await;

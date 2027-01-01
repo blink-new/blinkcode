@@ -19,22 +19,22 @@ pub fn before_install(fetched: &Fetched, before: Option<&str>, as_json: bool) {
         out::line(&whole.to_string());
         return;
     }
-    fetched.message.iter().for_each(|text| out::note(text));
+    fetched.message.iter().for_each(|text| out::literal_note(text));
     for (index, one) in std::iter::once(fetched).chain(&fetched.with).enumerate() {
         let commit = one.commit.as_ref().map(|commit| format!(", commit {}", short(commit)));
         let replaces = before.filter(|_| index == 0).map(|old| format!(" in place of {old}"));
         let needed = if index == 0 { "" } else { "It needs: " };
         let words =
             [replaces.unwrap_or_default(), format!(" from {}", one.source), commit.unwrap_or_default()];
-        out::note(&format!("{needed}{} {}{}", one.id, one.version, words.concat()));
+        out::literal_note(&format!("{needed}{} {}{}", one.id, one.version, words.concat()));
         if !one.description.is_empty() {
-            out::note(&format!("  {}", one.description));
+            out::literal_note(&format!("  {}", one.description));
         }
         if one.runs.is_empty() {
-            out::note("  It runs nothing by itself.");
+            out::literal_note("  It runs nothing by itself.");
         } else {
-            out::note("  Once it is on, it runs this with all your rights:");
-            one.runs.iter().for_each(|line| out::note(&format!("  - {line}")));
+            out::literal_note("  When enabled, this plugin runs the following with all your permissions:");
+            one.runs.iter().for_each(|line| out::literal_note(&format!("  - {line}")));
         }
     }
 }
@@ -78,7 +78,7 @@ pub fn state(state: &State) -> String {
     match state {
         State::Off(origin) => format!("off in {origin}"),
         State::Refused(why) => format!("off: {why}"),
-        State::Held => "waits for your yes. Open `blinkcode` here and type /trust".into(),
+        State::Held => "off until you trust it. Open `blinkcode` here and run /trust.".into(),
         _ => "on".into(),
     }
 }

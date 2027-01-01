@@ -15,7 +15,7 @@ fn propose(id: &str) -> Script {
 
 fn stage(scripts: impl IntoIterator<Item = Script>) -> Stage {
     let mut stage = Stage::new(scripts).with(FakeTool::echo("Edit").writes());
-    stage.later_tools = vec![std::sync::Arc::new(ShowPlan::new())];
+    stage.more_tools = vec![std::sync::Arc::new(ShowPlan::new())];
     stage.mode = PermissionMode::Plan;
     stage
 }
@@ -81,6 +81,49 @@ async fn words_right_after_an_interrupt_are_not_lost() {
     assert_eq!(outcome(&events), TurnOutcome::Done);
     let last = stage.requests()[1].messages.last().unwrap().plain_text();
     assert!(last.ends_with("in two steps please"), "{last}");
+}
+
+/// Esc on a plan ends the turn. The model hears that nobody approved it and that nothing ran: a plan can't have
+/// partly run.
+#[tokio::test]
+async fn a_plan_that_was_closed_ran_nothing() {
+    let stage = stage([propose("p1"), say("In two steps.")]);
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    wait_for(&session, "the plan", is_proposed).await;
+    session.send(Command::Interrupt).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    assert!(events.iter().any(|event| matches!(event.body, EventBody::PlanAnswered { approved: false, .. })));
+    session.send(prompt_of("in two steps please")).await;
+    until_turn_ends(&session).await;
+    let asked = stage.requests();
+    let told: Vec<_> = asked[1].messages.iter().flat_map(|message| &message.parts).collect();
+    let told = told.iter().find_map(|part| match part {
+        blinkcode_protocol::Part::ToolResult(result) => Some(text_of(result)),
+        _ => None,
+    });
+    let told = told.unwrap().to_owned();
+    assert!(told.contains("did not approve") && told.contains("nothing was changed"), "{told}");
+    assert!(!told.contains("partly run") && !told.contains("user") && !told.contains(" you"), "{told}");
+}
+
+/// The time a person thinks about a plan is theirs, and not that of the call.
+#[tokio::test(start_paused = true)]
+async fn thinking_about_a_plan_is_no_time_of_the_call() {
+    let stage = stage([propose("p1"), say("Done.")]);
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    let id = id_of(wait_for(&session, "the plan", is_proposed).await.body);
+    tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+    let answer = PlanAnswer::Approve { mode: PermissionMode::Default, plan: None };
+    session.send(Command::AnswerPlan { request_id: id, answer }).await;
+    let events = until_turn_ends(&session).await;
+    let took = events.iter().find_map(|event| match event.body {
+        EventBody::ToolFinished { duration_ms, .. } => Some(duration_ms),
+        _ => None,
+    });
+    assert!(took.unwrap() < 90_000, "{took:?}");
 }
 
 /// F-0620: what the person wrote into the plan is what the model gets, and what is kept.
@@ -248,4 +291,55 @@ async fn an_empty_plan_or_one_at_the_wrong_time_is_refused() {
         };
         assert_eq!(count(&events, opened), 0);
     }
+}
+
+fn models(stage: &Stage) -> Vec<String> {
+    stage.requests().iter().map(|request| request.model.clone()).collect()
+}
+
+/// F-0367: the plan comes from its own model and the work from the usual one, again at the next plan.
+/// Whoever chooses a model during a plan has it from then on, for plans too.
+#[tokio::test]
+async fn a_plan_has_a_model_of_its_own() {
+    let mut stage = stage([propose("p1"), say("Done."), say("A plan."), say("Another."), say("One more.")]);
+    stage.plan_model = Some("strong".into());
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    let plan = id_of(wait_for(&session, "the plan", is_proposed).await.body);
+    let answer = PlanAnswer::Approve { mode: PermissionMode::AcceptEdits, plan: None };
+    session.send(Command::AnswerPlan { request_id: plan, answer }).await;
+    let events = until_turn_ends(&session).await;
+    let changed = |event: &blinkcode_protocol::Event| matches!(&event.body, EventBody::ModelChanged { model } if model == "main");
+    assert!(events.iter().any(changed), "the screen is told");
+    assert_eq!(models(&stage), ["strong", "main"]);
+
+    let plan_again = Command::SetPermissionMode { mode: PermissionMode::Plan };
+    session.send(plan_again.clone()).await;
+    session.send(prompt_of("and now?")).await;
+    until_turn_ends(&session).await;
+    session.send(Command::SetModel { model: "chosen".into() }).await;
+    session.send(prompt_of("think again")).await;
+    until_turn_ends(&session).await;
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
+    session.send(plan_again).await;
+    session.send(prompt_of("once more")).await;
+    until_turn_ends(&session).await;
+    assert_eq!(models(&stage)[2..], ["strong", "chosen", "chosen"]);
+}
+
+/// A dear model for the plan is no leave to start agents on it: they go by the model of the work.
+#[tokio::test]
+async fn a_strong_plan_opens_no_door_to_dear_agents() {
+    let task = json!({"description": "look", "prompt": "look", "model": "strong"}).to_string();
+    let mut stage = with_agents([call(&[("a", "Task", &task)]), say("I look myself.")]);
+    stage.mode = PermissionMode::Plan;
+    stage.plan_model = Some("strong".into());
+    stage
+        .prices
+        .insert("strong".into(), blinkcode_engine::Price { input: 30.0, cached_input: 3.0, output: 150.0 });
+    stage.play("plan it").await;
+    let asked = stage.requests();
+    assert_eq!(asked[0].model, "strong");
+    let said = text_of(&results(&asked[1])[0]);
+    assert!(said.contains("strong costs more than the model you use"), "{said}");
 }

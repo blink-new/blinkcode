@@ -66,6 +66,7 @@ pub struct Question {
     at: Option<usize>,
     /// Those that got a yes of their own.
     trusted: Vec<usize>,
+    /// Pages scrolled in what would run.
     pub scroll: usize,
 }
 
@@ -212,7 +213,13 @@ impl Held {
             wrap(&Line::new(&one_line, TEXT), width, &indent, &indent, out);
         }
         for unclear in &self.unclear {
-            wrap(&Line::new(&text::prose(unclear).replace('\n', " "), WARN), width, &indent, &indent, out);
+            wrap(
+                &Line::with_code(&text::prose(unclear).replace('\n', " "), WARN),
+                width,
+                &indent,
+                &indent,
+                out,
+            );
         }
         for file in &self.files {
             file.rows(width, out);

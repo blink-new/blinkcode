@@ -525,6 +525,7 @@ fn context() -> ToolContext {
         files: Arc::new(Nobody),
         session: Arc::new(Nobody),
         secrets: Default::default(),
+        notes_steps: false,
     }
 }
 

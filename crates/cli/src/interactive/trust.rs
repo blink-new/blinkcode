@@ -2,21 +2,21 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use blinkcode_config::{Config, HeldBack, Instructions, RunFile};
-use blinkcode_tui::{self as tui, ServerOrder, Trusted};
-use similar::TextDiff;
+use blinkcode_protocol::Masker;
+use blinkcode_tui::{self as tui, Trusted};
 use tokio::sync::Notify;
 
 use super::{
-    hooks,
+    hooks, rules_page,
     servers::Desk,
     status::{self, About},
 };
-use crate::session::refuses;
+use crate::session::{BLINK, SESSION_START, refuses};
 
 /// Longer than any session takes to start. It only keeps a thread from waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -57,13 +57,33 @@ impl Waiting {
         waiting.as_ref()?.about.start["session_id"].as_str().map(str::to_owned)
     }
 
-    /// What the person wants with a server. A sign-in takes as long as it takes, and nothing else
-    /// waits for it.
-    pub fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
-        let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let desk = waiting.as_ref().and_then(|held| held.servers.clone());
-        drop(waiting);
-        desk.ok_or("There are no servers in this session")?.do_this(name, order)
+    /// The name of a model of this session for a file, where nobody knows which provider the session began with.
+    /// Only Blink's stand there without one.
+    pub fn name_in_a_file(&self, model: &str) -> String {
+        let name = self.ask(|held| {
+            let (provider, _, there) = held.about.providers.of(model);
+            Some(if provider == BLINK { there.to_owned() } else { format!("{provider}:{there}") })
+        });
+        name.unwrap_or_else(|| model.to_owned())
+    }
+
+    /// The servers of the session, once it has started. What is done with them can take long, such as
+    /// a sign-in, and nothing else waits for that.
+    pub fn desk(&self) -> Result<Desk, String> {
+        let held = self.started();
+        held.as_ref()
+            .and_then(|held| held.servers.clone())
+            .ok_or("There are no servers in this session".into())
+    }
+
+    /// Belongs on a thread of its own: somebody who asks while the session starts waits until it has.
+    fn started(&self) -> MutexGuard<'_, Option<Held>> {
+        let (held, started) = &*self.0;
+        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        started
+            .wait_timeout_while(held, PATIENCE, |held| held.is_none())
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
     }
 
     /// The settings were written, and count at once.
@@ -73,8 +93,7 @@ impl Waiting {
         }
     }
 
-    /// What `/status` says. Somebody who asks while the session starts gets the answer once it has,
-    /// so this belongs on a thread of its own.
+    /// What `/status` says.
     pub fn status(&self) -> Vec<(String, String)> {
         self.ask(|held| status::rows(&held.about, &held.config))
     }
@@ -84,17 +103,26 @@ impl Waiting {
         self.ask(|held| hooks::rows(&held.about.live.now(), held.about.is_bare))
     }
 
+    /// The rules as they count now, those that were given in this session, too.
+    pub fn rules(&self) -> Vec<tui::RuleRow> {
+        self.ask(|held| {
+            let rules = held.about.rules.as_ref().map(|look| look()).unwrap_or_default();
+            rules_page::rows(&held.about.live.now(), rules)
+        })
+    }
+
     /// The kinds of agents, those of the person and ours.
     pub fn kinds(&self) -> [Vec<(String, String)>; 2] {
         self.ask(|held| held.about.kinds.clone())
     }
 
+    /// Takes keys out of what the screen reads from a file.
+    pub fn masker(&self) -> Masker {
+        self.ask(|held| held.about.masker.clone())
+    }
+
     fn ask<T: Default>(&self, about: impl Fn(&Held) -> T) -> T {
-        let (held, started) = &*self.0;
-        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
-        let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
-        held.as_ref().map_or_else(T::default, about)
+        self.started().as_ref().map_or_else(T::default, about)
     }
 
     /// What waits right now. A hook or its script may have changed since the start. `None` before the
@@ -114,16 +142,22 @@ impl Waiting {
         Some(shown(config, things))
     }
 
+    /// Whether the person trusts all of this folder. Not before the session has started.
+    pub fn is_trusted(&self) -> bool {
+        let held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().is_some_and(|held| held.config.trust().trusted)
+    }
+
     /// The person said yes to these, by their place in what the screen was given.
     pub fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
         let mut waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(Held { config, things, about, .. }) = waiting.as_mut() else {
-            return Err("the session hasn't started yet".into());
+            return Err("The session hasn't started yet".into());
         };
         let chosen: Vec<HeldBack> = which.iter().filter_map(|at| things.get(*at)).cloned().collect();
         // All of nothing would be a yes to the whole project.
         if chosen.is_empty() {
-            return Err("nothing was chosen".into());
+            return Err("Select what you want to trust".into());
         }
         let all = chosen.len() == things.len();
         let next = if all { config.trust_project_with(&chosen, true) } else { config.approve(&chosen, true) };
@@ -143,11 +177,17 @@ const LOOKED_UP: [&str; 3] = ["hooks", "permissions", "statusLine"];
 
 fn counts_when(chosen: &[HeldBack]) -> String {
     let at_once = chosen.iter().filter(|held| LOOKED_UP.contains(&held.kind.as_str())).count();
-    let they = if chosen.len() == 1 { "It counts" } else { "They count" };
+    // The start is over, so a hook for it comes a little later.
+    if chosen.iter().all(|held| held.kind == "hooks" && held.name == SESSION_START) {
+        let they = if chosen.len() == 1 { "It runs" } else { "They run" };
+        return format!("{they} with your next prompt.");
+    }
+    let they = if chosen.len() == 1 { "It takes effect" } else { "They take effect" };
     match at_once {
-        0 => format!("{they} from the next start of blinkcode"),
-        count if count == chosen.len() => format!("{they} from now on"),
-        _ => "Hooks and rules count from now on, the rest from the next start of blinkcode".to_owned(),
+        0 => format!("{they} when you restart Blink Code."),
+        count if count == chosen.len() => format!("{they} now."),
+        _ => "Hooks, rules and the status line take effect now, and the rest when you restart Blink Code."
+            .to_owned(),
     }
 }
 
@@ -188,10 +228,8 @@ pub fn thing(held: &HeldBack, root: &Path) -> tui::Held {
 fn changed(file: &RunFile, root: &Path) -> tui::HeldFile {
     let path = file.path.strip_prefix(root).unwrap_or(&file.path).display().to_string();
     let before = file.before.as_deref();
-    let change = file
-        .now
-        .as_deref()
-        .map(|now| TextDiff::from_lines(before.unwrap_or(""), now).unified_diff().to_string());
+    let change =
+        file.now.as_deref().map(|now| blinkcode_tools::compare::unified(before.unwrap_or(""), now, 3, None));
     tui::HeldFile { path, is_new: before.is_none(), change }
 }
 
@@ -201,6 +239,8 @@ mod tests {
     use std::fs;
 
     use blinkcode_config::{Options, Paths};
+    use blinkcode_models::{Client, ClientOptions, Endpoint, Providers};
+    use blinkcode_net::Net;
 
     use super::*;
     use crate::session::Live;
@@ -230,6 +270,16 @@ mod tests {
             live: Arc::clone(&live),
             kinds: Default::default(),
             is_bare: false,
+            masker: Masker::default(),
+            rules: None,
+            providers: Providers::new(
+                BLINK,
+                Client::new(
+                    Endpoint::blink(),
+                    Net::new(blinkcode_net::Settings::default()),
+                    ClientOptions::default(),
+                ),
+            ),
         };
         waiting.hold(config, Vec::new(), about, None, Arc::default());
         (waiting, live)

@@ -20,4 +20,4 @@ pub use homes::holds_a_home;
 pub use model::{ModelClient, ModelError, ModelStream};
 pub use session::{AgentRequest, Isolation, SecretWish, SessionHost};
 pub use shell::shell_line;
-pub use tool::{CallSecrets, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
+pub use tool::{CallSecrets, GoesOn, SecretWant, Tool, ToolContext, ToolError, ToolOutput};

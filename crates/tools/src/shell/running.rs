@@ -23,6 +23,7 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{
+    STEP,
     beside::{Beside, Place},
     clean::{Cleaner, Found},
     output::{Gap, Output},
@@ -115,6 +116,7 @@ struct Facts {
     last_output: Option<Instant>,
     folder: Option<PathBuf>,
     missed: Missed,
+    steps: Vec<Vec<i32>>,
     /// Someone returns the end of this command as a result, so no note is needed.
     watched: usize,
     host: Option<Arc<dyn SessionHost>>,
@@ -336,6 +338,11 @@ impl Running {
         output.file().map(Path::to_owned)
     }
 
+    /// How many bytes that file has, and whether they are all there were.
+    pub fn saved(&self) -> (u64, bool) {
+        lock(&self.output).saved()
+    }
+
     /// What came since the last call, and whether its start is missing.
     pub fn take_fresh(&self) -> (String, bool) {
         let mut facts = lock(&self.facts);
@@ -354,6 +361,11 @@ impl Running {
     /// Known when the shell has ended.
     pub fn missed(&self) -> Missed {
         lock(&self.facts).missed.clone()
+    }
+
+    /// How each step of the line ended, see [`ToolOutput::steps`](blinkcode_api::ToolOutput::steps).
+    pub fn steps(&self) -> Vec<Vec<i32>> {
+        lock(&self.facts).steps.clone()
     }
 
     /// How long nothing has come, and the unfinished line at the end.
@@ -670,7 +682,7 @@ impl Driver {
         if let Some(command) = &mut self.command
             && let Err(error) = command.stop(GRACE).await
         {
-            lock(&self.running.output).line(&format!("[could not be stopped: {error}]"));
+            lock(&self.running.output).line(&format!("[couldn't stop the command: {error}]"));
         }
     }
 
@@ -700,12 +712,15 @@ impl Driver {
                     fresh(&mut facts, &piece, "");
                 }
                 Found::Command(body) => {
-                    if let Some(path) = body.strip_prefix(&*self.folder_mark) {
-                        let path = String::from_utf8_lossy(path);
+                    if let Some(said) = body.strip_prefix(&*self.folder_mark) {
+                        let said = String::from_utf8_lossy(said);
                         // A folder can have a secret for its name, and then nobody follows there.
-                        let is_plain = |hidden: &MaskStream| hidden.masker().mask(&path) == path;
-                        if self.hidden.iter().all(is_plain) {
-                            facts.folder = Some(PathBuf::from(path.into_owned()));
+                        let is_plain = |hidden: &MaskStream| hidden.masker().mask(&said) == said;
+                        if let Some(codes) = said.strip_prefix(STEP) {
+                            let codes = codes.split(' ').filter_map(|code| code.parse().ok());
+                            facts.steps.push(codes.collect());
+                        } else if self.hidden.iter().all(is_plain) {
+                            facts.folder = Some(PathBuf::from(said.into_owned()));
                         }
                     }
                 }

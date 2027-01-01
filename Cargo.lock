@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -297,7 +297,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "similar 3.3.0",
  "tar",
  "tempfile",
  "tokio",
@@ -312,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-account"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -336,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-api"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "blinkcode-protocol",
@@ -351,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-config"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "blinkcode-protocol",
  "globset",
@@ -371,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-engine"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "blinkcode-api",
@@ -396,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-judge"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -416,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-lsp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "blinkcode-api",
  "serde_json",
@@ -427,15 +426,17 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-mcp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "blinkcode-account",
  "blinkcode-api",
  "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
  "blinkcode-testkit",
+ "getrandom 0.4.4",
  "http",
  "process-wrap",
  "rmcp",
@@ -453,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-models"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "blinkcode-api",
@@ -474,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-net"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "blinkcode-testkit",
  "bytes",
@@ -498,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-permissions"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "blinkcode-config",
  "blinkcode-protocol",
@@ -516,9 +517,10 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-protocol"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aho-corasick",
+ "icu_properties",
  "serde",
  "serde_json",
  "zeroize",
@@ -526,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-sandbox"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -542,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-store"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "blake3",
  "blinkcode-api",
@@ -565,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-swarm"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "blinkcode-api",
@@ -582,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-testkit"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "flate2",
@@ -594,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-tools"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -628,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-tui"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "blinkcode-protocol",
@@ -649,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-update"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "blinkcode-net",
  "blinkcode-testkit",
@@ -897,6 +899,7 @@ dependencies = [
  "anstyle",
  "clap_lex",
  "strsim",
+ "terminal_size",
 ]
 
 [[package]]
@@ -4155,6 +4158,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5206,7 +5219,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "proc-macro2",

@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, HashMap};
 use blinkcode_config::Paths;
 use blinkcode_protocol::{EventBody, Part, Role, Usage};
 use blinkcode_store::{SessionReader, Store};
-use blinkcode_tui::{format::Spent as Paid, usage::Week};
+use blinkcode_tui::{
+    format::{Spent as Paid, records_who_paid},
+    usage::Week,
+};
 use clap::ValueEnum;
 use jiff::{Timestamp, ToSpan, ZonedDateTime, tz::TimeZone};
 use serde_json::{Value, json};
@@ -44,6 +47,10 @@ struct Sum {
     /// The credits of a plan that paid for a part of `usd`, and what was paid in dollars.
     credits: f64,
     in_dollars: f64,
+    /// Worth so many dollars, and nobody wrote down who paid.
+    unrecorded: f64,
+    /// The balance paid a part beside the credits, and nobody told how much.
+    has_rest: bool,
 }
 
 impl Sum {
@@ -53,6 +60,8 @@ impl Sum {
         self.without_price += other.without_price;
         self.credits += other.credits;
         self.in_dollars += other.in_dollars;
+        self.unrecorded += other.unrecorded;
+        self.has_rest |= other.has_rest;
     }
 
     /// Equal parts that together are the whole again, to the last token.
@@ -71,6 +80,8 @@ impl Sum {
             without_price: part(self.without_price, at),
             credits: self.credits / count as f64,
             in_dollars: self.in_dollars / count as f64,
+            unrecorded: self.unrecorded / count as f64,
+            has_rest: self.has_rest,
         };
         (0..count).map(of).collect()
     }
@@ -143,9 +154,10 @@ pub fn week() -> Option<Week> {
     models.sort_by(|a, b| b.1.total_cmp(&a.1));
     let paid = Paid {
         usd: total.usd,
-        has_unknown: total.without_price > 0,
+        has_unknown: total.without_price > 0 || total.has_rest,
         credits: total.credits,
         in_dollars: total.in_dollars,
+        unrecorded: total.unrecorded,
     };
     Some(Week { days: days.collect(), spent: paid, models })
 }
@@ -212,6 +224,10 @@ fn read(
 ) -> Result<(), Failure> {
     // The usage of a call comes just before its answer. Each agent has calls of its own.
     let mut waiting: HashMap<Option<String>, Sum> = HashMap::new();
+    let first = reader.records(0..1)?;
+    let is_recorded = !first.iter().any(|record| {
+        matches!(record.known(), Some(EventBody::SessionStarted { version, .. }) if !records_who_paid(version))
+    });
     for at in 0..reader.len() {
         use blinkcode_store::EventKind::{Message, Usage as Used};
         if !matches!(reader.kind(at), Some(Message | Used)) {
@@ -226,9 +242,15 @@ fn read(
                 Some(EventBody::UsageUpdated { model, usage, cost, .. }) => {
                     let without_price = u64::from(cost.is_none());
                     let mut paid = Paid::default();
-                    paid.add(*cost);
-                    let Paid { usd, credits, in_dollars, .. } = paid;
-                    let sum = Sum { usage: *usage, usd, without_price, credits, in_dollars };
+                    if is_recorded {
+                        paid.add(*cost)
+                    } else {
+                        paid.add_unrecorded(*cost)
+                    }
+                    let Paid { usd, credits, in_dollars, unrecorded, has_unknown } = paid;
+                    let has_rest = has_unknown && cost.is_some();
+                    let usage = *usage;
+                    let sum = Sum { usage, usd, without_price, credits, in_dollars, unrecorded, has_rest };
                     let time = Timestamp::from_millisecond(i64::try_from(record.at).unwrap_or(i64::MAX))?;
                     let day = time.to_zoned_datetime(zone.clone()).date().to_string();
                     spent.total.add(&sum);

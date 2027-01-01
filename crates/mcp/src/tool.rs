@@ -1,7 +1,7 @@
 //! A tool of a server, as the engine sees it.
 
 use std::{
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
 };
 
@@ -13,18 +13,19 @@ use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
     connection::CallError, manager::Inner, offer::ToolDef, schema::check_arguments, server::Server,
-    text::one_line,
+    text::one_line, toolset::Told,
 };
 
 pub(crate) struct McpTool {
     spec: ToolSpec,
     def: Arc<ToolDef>,
     mcp: Weak<Inner>,
+    told: Told,
 }
 
 impl McpTool {
-    pub(crate) fn new(def: Arc<ToolDef>, mcp: Weak<Inner>) -> Self {
-        Self { spec: def.spec(), def, mcp }
+    pub(crate) fn new(def: Arc<ToolDef>, mcp: Weak<Inner>, told: Told) -> Self {
+        Self { spec: def.spec(), def, mcp, told }
     }
 }
 
@@ -61,8 +62,17 @@ impl Tool for McpTool {
         let mcp = self.mcp.upgrade().ok_or_else(gone)?;
         let server = mcp.by_part(&self.def.server).ok_or_else(gone)?;
         let title = self.title(&input);
+        if let Some(now) = server.changed(&self.def) {
+            let text = format!(
+                "nothing was run, because the tool has changed. It is now: {}\nArguments: {}",
+                now.description, now.schema
+            );
+            self.told.tell(now);
+            return Err(ToolError::Failed(text));
+        }
         // Its own, because a call that goes on in the background outlives the turn.
         let cancel = CancellationToken::new();
+        let inner = Arc::clone(&mcp);
         let work = Work {
             id: format!("{}{}", context.call_id, self.def.part),
             def: Arc::clone(&self.def),
@@ -83,7 +93,8 @@ impl Tool for McpTool {
             }
             result = &mut call => result.map_err(stopped)?,
             () = after(background_after) => {
-                let id = format!("mcp_{}", context.call_id);
+                let number = inner.in_background.fetch_add(1, Ordering::Relaxed) + 1;
+                let id = format!("mcp_{number}");
                 let session = Arc::clone(&context.session);
                 session.background_started(&id, &title);
                 let note_id = id.clone();
@@ -127,11 +138,11 @@ impl Work {
         };
         let answer = self.server.call(&self.def, input, &self.cancel, &progress).await;
         let result = answer.map_err(|error| failed(&self.server.entry.name, error))?;
-        let (content, is_error) = self.mcp.shelf.result(&self.id, result, self.def.result_limit);
+        let (content, is_error, display) = self.mcp.shelf.result(&self.id, result, self.def.result_limit);
         if is_error {
             return Err(ToolError::Failed(plain(&content)));
         }
-        Ok(ToolOutput { content, ..ToolOutput::default() })
+        Ok(ToolOutput { content, display, ..ToolOutput::default() })
     }
 }
 

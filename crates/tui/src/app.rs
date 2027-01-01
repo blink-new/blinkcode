@@ -1,7 +1,11 @@
 //! The state of the screen. Events and keys go in; frames and commands come out. Nothing
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
@@ -9,6 +13,7 @@ use blinkcode_protocol::{
 };
 use serde::Deserialize;
 
+mod again;
 mod agent_keys;
 mod clicking;
 mod draw;
@@ -18,17 +23,23 @@ mod models;
 mod own_keys;
 mod pages;
 mod paying;
+mod prompts;
 mod reading;
 mod reading_page;
 mod selecting;
+mod skills_page;
 mod waiting;
 
+use again::{Again, Once};
+pub(crate) use key_page::key_name;
 pub use keys::{OWN_LEVEL, RESULTS};
+pub use prompts::Prompt;
 use reading::Reading;
-pub use reading_page::Call;
+use reading_page::CallPlaces;
+pub use reading_page::{Call, Rest};
 
 use crate::{
-    agents::{Agent, AgentList, Agents},
+    agents::{Agent, AgentList, Agents, Worker},
     ansi,
     areas::Area,
     ask::Ask,
@@ -39,22 +50,24 @@ use crate::{
     diff::Diff,
     format, fuzzy,
     goals::{self, Goals},
+    history::Past,
     hooks::{self, HookRow},
     input::{Code, Input, Key},
     look::{foot, frame::Place, signs, wordmark},
     menu::{Kind, Menu},
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
-    page::{About, Page},
+    page::{About, Changes, Page},
     payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
+    rules_page::{self, RuleRow},
     screen::Screen,
-    servers::{Server, ServerOrder},
+    servers::{OtherServer, Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
-    style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, Paper, SOFT, TEXT, WARN},
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
@@ -75,8 +88,14 @@ const OWN_LINES: usize = 3;
 const SAID_MS: u64 = 3_000;
 /// What somebody asked for stays until they do something else.
 const UNTIL_A_KEY: u64 = u64::MAX;
-/// How long the second press that leaves may take.
-const LEAVE_MS: u64 = 2_000;
+
+/// Long enough to be read.
+fn time_to_read(words: &str) -> u64 {
+    SAID_MS + words.len() as u64 * 40
+}
+
+/// What full access means, when somebody goes to it.
+const FULL_ACCESS: &str = "Full access allows edits and commands without approval, even outside the sandbox";
 
 /// How long the mark stays lit after a sign from the model.
 const BEAT_MS: u64 = 400;
@@ -120,6 +139,8 @@ pub struct Look {
     pub still: bool,
     /// The widest a line of an answer gets.
     pub text_width: Option<usize>,
+    /// Rows for each event of the wheel. Without it a notch moves three, as far as the terminal is known.
+    pub wheel_rows: Option<usize>,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
     /// The window keeps the name it has.
@@ -128,6 +149,8 @@ pub struct Look {
     /// What each answer and the session cost stands on the screen all the time.
     pub cost: bool,
     pub view: View,
+    /// The steps of the work stand above the prompt. No setting says that, only the person while they work.
+    pub steps: bool,
 }
 
 /// The pull request of the branch, with its checks.
@@ -138,6 +161,39 @@ pub struct PullRequest {
     pub passed: usize,
     pub failed: usize,
     pub running: usize,
+}
+
+/// What holds the commands of the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sandbox {
+    Holds {
+        /// A yes, a rule or a mode can let one run outside.
+        may_leave: bool,
+    },
+    /// There is none, or the settings switch it off.
+    Missing,
+    /// There is none, and without one no command may run. Says why.
+    NothingRuns(String),
+}
+
+impl Sandbox {
+    /// For `/status`. What the person types after `!` runs outside in every mode, so this is about the agent.
+    fn in_words(&self, mode: PermissionMode) -> String {
+        match (self, mode) {
+            (Self::Missing, _) => "Off. Any command that runs can read and change anything you can".into(),
+            (Self::NothingRuns(why), _) => format!("Not available, so the agent runs no commands. {why}"),
+            (_, PermissionMode::Plan) => {
+                "On. The agent's commands write only to temporary folders of this session".into()
+            }
+            (Self::Holds { may_leave: false }, _) => {
+                "On, and no command of the agent runs outside it".into()
+            }
+            (_, PermissionMode::Bypass) => "On, but commands may run outside it without asking".into(),
+            (_, PermissionMode::DontAsk) => "On. Only a rule lets a command of the agent run outside it".into(),
+            _ => "On. The agent's commands write only to allowed folders, unless you, a rule or a hook allows more"
+                .into(),
+        }
+    }
 }
 
 /// How somebody who looks elsewhere is told that they are needed.
@@ -173,7 +229,14 @@ struct Retry {
     times: u32,
     /// The reason stands in the conversation.
     is_told: bool,
+    /// The first one of these.
+    since: u64,
+    is_offline: bool,
 }
+
+/// So long nobody is told more about a missing network than the row over the prompt says. A person's turn is
+/// over by then.
+const QUIET_MS: u64 = 60_000;
 
 /// Whoever waits this long wants to know why.
 const LONG_WAIT_MS: u64 = 5_000;
@@ -200,25 +263,42 @@ pub struct App {
     /// The list of agents is on screen.
     agent_list: Option<AgentList>,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
-    /// one waits in `parked`, together with its draft.
+    /// one waits in `parked`, together with its prompt.
     shown_agent: Option<String>,
-    parked: (Transcript, Composer),
-    /// Prompts for after this turn. They are here until then, so they can still be changed.
+    parked: (Transcript, Prompt),
+    /// What the model hasn't read yet.
+    sent: Vec<prompts::Sent>,
+    /// What came back into the line because there was no network.
+    again: Option<Words>,
+    /// The turn is ending for that reason.
+    is_offline: bool,
+    /// The server on this computer that has the model isn't running.
+    server_down: Option<String>,
+    /// Prompts for after this turn. They are here until then, so they can still be changed. This and the rest of
+    /// what is in [`Prompt`] belong to the conversation on the screen.
     queue: Vec<Composer>,
     draft: Composer,
     commands: Vec<Command>,
     effects: Vec<Effect>,
     /// A line above the prompt that goes away by itself, and until when.
     said: Option<(String, u64)>,
+    /// Why the last prompt came back. It goes with the next one.
+    refused: Option<String>,
     /// A command was run and no key pressed since, so what is said now is its answer.
     is_answering: bool,
-    /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
-    leaving_until: u64,
+    /// A key was pressed that does something only the second time.
+    pressed_once: Option<Once>,
+    /// What the key that is handled now does, because it is the second one.
+    second: Option<Again>,
+    /// A command was run on the first screen, so what is told there may be its answer.
+    has_asked: bool,
+    /// The command that goes out now was written by a row of a list.
+    is_chosen: bool,
     /// The first letter of the prompt is a slash that was typed, not pasted.
     is_command: bool,
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
-    /// The last plan the person approved, and one that has no answer yet.
-    plan: Option<String>,
+    /// The last plan and whether the person approved it, and one that has no answer yet.
+    plan: Option<(String, bool)>,
     proposed: Option<String>,
     is_editing_plan: bool,
     selecting: selecting::Selecting,
@@ -229,21 +309,23 @@ pub struct App {
     /// A command that was just answered with words and still stands in the prompt.
     answered: Option<String>,
     custom: Vec<CustomCommand>,
+    /// The kinds of agents, those of the person and ours.
+    kinds: [Vec<(String, String)>; 2],
     /// Up was the last key, and there was no earlier prompt yet.
     asked_for_older: bool,
     /// How many panels there have been.
     panels: u64,
     /// How many notices.
     notices: u64,
-    /// Until then the same key stops all agents.
-    stopping_all_until: u64,
     /// The steps of the work stand above the prompt.
     shows_steps: bool,
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
-    /// Enter was pressed for a model before anybody knew which there are.
-    enter_waits: bool,
+    /// Enter or Tab came before the list had what fits the words. It counts when that is there.
+    key_waits: Option<Key>,
+    /// The files with the person's own themes are being read.
+    themes_come: bool,
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
     /// unless somebody has set them otherwise.
     has_alt: bool,
@@ -252,6 +334,8 @@ pub struct App {
     is_signed_out: bool,
     /// So many notes about the set-up of the person the start page names.
     set_up: usize,
+    /// What other programs have for the person, and the command that shows it. Only the very first start says it.
+    others_have: Option<(String, &'static str)>,
     /// What the empty prompt suggests at the start.
     idea: Option<String>,
     /// What came with the version that runs for the first time.
@@ -264,7 +348,7 @@ pub struct App {
     /// What the project would run, and may not yet.
     held: HeldBack,
     /// Unknown until somebody has looked.
-    sandbox: Option<bool>,
+    sandbox: Option<Sandbox>,
     look: Look,
     /// Themes from files, and what was read in each.
     themes: Vec<(ThemeFile, Result<Arc<OwnTheme>, String>)>,
@@ -274,17 +358,20 @@ pub struct App {
     menu: Option<Menu>,
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
-    /// Earlier prompts, newest last, and which of them is in the editor.
-    history: Vec<Words>,
-    /// The same for what the person ran after `!`.
-    own_history: Vec<Words>,
+    /// Earlier prompts, and what the person ran after `!`, newest last, and which of them is in the editor.
+    history: Vec<Past>,
     browsing: Option<usize>,
+    /// Those among them that were emptied and never sent. Up brings one back, and nobody looks for them.
+    emptied: Vec<Past>,
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
     /// What stood in the prompt when a key opened a command. It comes back afterwards.
     covered: Option<Composer>,
     /// What is chosen in that list is for every session, because it was opened from the page of settings.
     keeps_choice: bool,
+    to_keep: Option<pages::ToKeep>,
+    /// The level that is chosen together with a model, in one Enter.
+    level_beside: Option<Effort>,
     /// When a letter was last put into the prompt.
     typed_at: u64,
     shortcuts: Shortcuts,
@@ -299,8 +386,6 @@ pub struct App {
     is_inline: bool,
     /// Drafts put aside for later with the names of their files, the newest last.
     aside: Vec<(String, Composer)>,
-    /// A second Esc until then does more.
-    escaping_until: u64,
     /// The mode that was asked for last, until the engine says which one holds.
     wanted_mode: Option<PermissionMode>,
     focused_at: Option<u64>,
@@ -313,8 +398,16 @@ pub struct App {
     waits: waiting::Waits,
     /// Since when somebody is asked something.
     asked_since: Option<u64>,
+    /// How often the conversation on the screen can have changed. It counts, so that nobody compares.
+    changes: u64,
+    /// Where its calls stand, for the pages about them.
+    call_places: CallPlaces,
+    /// Rows for each event of the wheel in this terminal.
+    wheel: usize,
     /// Something to look at, over the conversation.
     page: Option<Page>,
+    /// What a key on the page of the changes has asked for last. Any other answer comes too late.
+    changes_asked: Option<Since>,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
@@ -326,6 +419,8 @@ pub struct App {
     given_back: Option<Words>,
     /// How full the conversation was after which event, for the way back.
     contexts: Vec<(u64, u64)>,
+    /// The last plan after which event, for the same.
+    plans: Vec<(u64, Option<(String, bool)>)>,
     panel: Option<Panel>,
     paying: paying::Paying,
     /// Commands of the person that run, the newest last.
@@ -351,6 +446,11 @@ pub enum Effect {
     },
     /// Find sessions for the list; answer with [`App::found_sessions`].
     FindSessions {
+        asked: u64,
+        query: String,
+    },
+    /// Find what can be reviewed; answer with [`App::found_sessions`].
+    FindReviews {
         asked: u64,
         query: String,
     },
@@ -399,6 +499,11 @@ pub enum Effect {
         key: &'static str,
         value: String,
     },
+    /// Read all that this call printed from its file; answer with [`App::output_is_read`].
+    ReadOutput {
+        call: String,
+        file: String,
+    },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
     /// Do this with a server; what came of it is said with [`App::say`].
@@ -423,6 +528,10 @@ pub enum Effect {
     },
     /// Show what is new.
     Changelog,
+    /// Look for servers of other tools; answer with [`App::set_more_servers`].
+    MoreServers,
+    /// Add these, as they stand on the screen; answer with [`App::servers_said`].
+    AddServers(Vec<OtherServer>),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Look what waits for a yes right now; answer with [`App::ask_for_trust`].
@@ -433,11 +542,25 @@ pub enum Effect {
     Configure(String),
     /// Collect the hooks that count; answer with [`App::show_hooks`].
     Hooks,
+    /// Collect the rules that count; answer with [`App::show_rules`].
+    Rules,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
         action: &'static str,
     },
+    /// Keep these settings for new sessions, too, and say so; answer with [`App::say`].
+    KeepChoice {
+        choices: Vec<(&'static str, Option<String>)>,
+        /// What was chosen, in the words of the screen.
+        said: String,
+    },
+    /// New sessions think as long as their model does by itself. This one stays at its level.
+    OwnLevel {
+        stays: Effort,
+    },
+    /// All keys as they were at first; answer with [`App::set_shortcuts`].
+    ResetKeys,
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
     /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
@@ -549,13 +672,21 @@ impl App {
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
+            sent: Vec::new(),
+            again: None,
+            is_offline: false,
+            server_down: None,
             queue: Vec::new(),
             draft: Composer::default(),
             commands: Vec::new(),
             effects: Vec::new(),
             said: None,
+            refused: None,
             is_answering: false,
-            leaving_until: 0,
+            pressed_once: None,
+            second: None,
+            has_asked: false,
+            is_chosen: false,
             is_command: false,
             plan: None,
             proposed: None,
@@ -566,18 +697,20 @@ impl App {
             confirmed_message: None,
             answered: None,
             custom: Vec::new(),
+            kinds: Default::default(),
             asked_for_older: false,
             panels: 0,
             notices: 0,
-            stopping_all_until: 0,
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
-            enter_waits: false,
+            key_waits: None,
+            themes_come: false,
             has_alt: true,
             payer: String::new(),
             is_signed_out: false,
             set_up: 0,
+            others_have: None,
             idea: None,
             news: String::new(),
             may_move: false,
@@ -592,11 +725,13 @@ impl App {
             menu: None,
             asked: 0,
             history: Vec::new(),
-            own_history: Vec::new(),
             browsing: None,
+            emptied: Vec::new(),
             unsent: None,
             covered: None,
             keeps_choice: false,
+            to_keep: None,
+            level_beside: None,
             typed_at: 0,
             shortcuts: Shortcuts::default(),
             rekeying: None,
@@ -605,7 +740,6 @@ impl App {
             is_counting: false,
             is_inline: false,
             aside: Vec::new(),
-            escaping_until: 0,
             wanted_mode: None,
             focused_at: None,
             is_in_front: None,
@@ -613,13 +747,18 @@ impl App {
             reading: None,
             waits: waiting::Waits::default(),
             asked_since: None,
+            changes: 0,
+            call_places: CallPlaces::default(),
+            wheel: keys::NOTCH,
             page: None,
+            changes_asked: None,
             receipt: None,
             redo: None,
             rewound: None,
             uncounted: 0,
             given_back: None,
             contexts: Vec::new(),
+            plans: Vec::new(),
             panel: None,
             paying: paying::Paying::default(),
             own: Vec::new(),
@@ -674,12 +813,14 @@ impl App {
     }
 
     pub fn event(&mut self, event: Event) {
+        self.changes += 1;
         if !self.has_clock {
             self.now = self.now.max(event.at);
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
         self.waits.hear(&event, self.now);
+        self.meter.hear(&event);
         match &event.body {
             EventBody::SessionStarted { permission_mode: mode, .. } => {
                 self.began_with_all = *mode == PermissionMode::Bypass;
@@ -693,16 +834,20 @@ impl App {
         let listed = self.listed_plans();
         let said = self.goals.hear(&event);
         self.follow_plans(&listed);
+        self.transcript_of(None).hides_mark = self.goals.is_set();
         if let Some(said) = said {
             self.transcript_of(None).note(&said.text, said.style);
             if matches!(event.body, EventBody::GoalEnded { .. }) {
                 self.notify(said.text);
             }
         }
+        // In a session that goes on, an event tells when it was. The clock only knows when it was read.
+        let happened = if event.at > 0 { event.at.min(self.now) } else { self.now };
         match event.body {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
+                    agent.meter.is_unrecorded = self.meter.is_unrecorded;
                     agent.meter.add(None, &model, usage, cost);
                     (agent.meter.context, agent.meter.window) = (usage.context(), context_window);
                 }
@@ -760,6 +905,7 @@ impl App {
             }
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
+                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "not answered");
                 let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
@@ -768,14 +914,25 @@ impl App {
                 self.notify("A plan needs your approval".to_owned());
                 let shown = Plan::new(request_id, &plan, &self.options.forbidden_modes);
                 self.questions.add(Pending::Plan(shown));
+                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Plan", "not approved");
                 self.proposed = Some(plan);
             }
             EventBody::PlanAnswered { request_id, approved, plan } => {
                 self.withdraw(&request_id);
                 let proposed = self.proposed.take();
-                if approved {
-                    self.plan = plan.or(proposed);
-                    self.transcript.note("You approved the plan. /plan shows it again", SOFT);
+                let note = match (approved, self.mode) {
+                    (true, _) => "You approved the plan. /plan shows it again",
+                    (false, PermissionMode::Plan) => {
+                        "Plan not approved. Plan mode is still on    /plan shows it again"
+                    }
+                    (false, _) => "Plan not approved    /plan shows it again",
+                };
+                let transcript = self.transcript_of(event.agent_id.as_deref());
+                if let Some(plan) = plan.or(proposed) {
+                    transcript.plan_answered(&plan, approved);
+                    transcript.note(note, SOFT);
+                    self.plan = Some((plan, approved));
+                    self.plans.push((event.seq, self.plan.clone()));
                 }
             }
             EventBody::PermissionResolved { request_id, allowed, by } => {
@@ -787,27 +944,38 @@ impl App {
                 }
                 self.withdraw(&request_id);
             }
-            EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
-            EventBody::AgentStarted { id, name, model, task, .. } => {
-                let mut agent = Agent::new(id, name, model, task, self.now);
+            EventBody::QuestionAnswered { request_id, .. } => {
+                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "answered");
+                self.withdraw(&request_id);
+            }
+            EventBody::AgentStarted { id, name, model, task, kind, .. } => {
+                let mut agent = Agent::new(id, name, model, task, happened);
+                agent.kind = kind;
                 agent.transcript.set_folder(&self.folder);
-                let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
-                agent.called_at = main.asked_for_agent(&agent.name);
+                let worker = Worker {
+                    kind: agent.kind.clone().unwrap_or_default(),
+                    model: agent.model.clone(),
+                    title: self.model_title(&agent.model),
+                };
+                // The call stands in the conversation of whoever asked, which can be another agent.
+                let asked = self.transcript_of(event.agent_id.as_deref()).agent_began(&agent.name, worker);
+                agent.called_at = asked.filter(|_| is_main);
                 self.agents.add(agent);
             }
             EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
-                let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
-                    agent.ended = Some((now, ok, transcript::report_of(&summary).to_owned()));
+                    agent.ended = Some((happened, ok, transcript::report_of(&summary).to_owned()));
                     agent.was_stopped = stopped;
                 }
             }
             EventBody::Rewound { to_event, files, conversation } => {
-                self.rewound(event.seq, to_event, files.len() as u64, conversation);
+                let files = files.len() as u64;
+                self.in_main_prompt(|app| app.rewound(event.seq, to_event, files, conversation));
             }
-            body if is_main => self.main_event(body),
+            body if is_main => self.in_main_prompt(|app| app.main_event(body)),
             body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
         }
+        self.ask_for_the_rest();
     }
 
     /// The whole reason, once, where it stays.
@@ -867,7 +1035,9 @@ impl App {
             EventBody::PermissionDenied { call, reason, .. } => transcript.refused(&call, &reason),
             EventBody::Retrying { .. } => transcript.void_live(),
             EventBody::TodosChanged { todos } => transcript.todos(&todos),
-            EventBody::Notice { text } => transcript.note(&text, SOFT),
+            EventBody::Notice { text } | EventBody::WaitsForMoney { reason: Some(text) } => {
+                transcript.note(&text, SOFT);
+            }
             EventBody::Error { message, .. } => transcript.note(&message, BAD),
             _ => {}
         }
@@ -882,7 +1052,13 @@ impl App {
             turn.retry = None;
         }
         match body {
-            EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
+            EventBody::SessionStarted { cwd, model, permission_mode, forked_from, .. } => {
+                if forked_from.is_some() {
+                    // What was used until here belongs to the session this one is a copy of.
+                    self.meter.begin_anew();
+                    // What a step back had put into the line belongs to that one as well.
+                    self.take_back_what_was_given();
+                }
                 self.transcript_of(None).set_folder(&cwd);
                 (self.folder, self.command_folder) = (cwd, None);
                 self.model = model;
@@ -890,6 +1066,7 @@ impl App {
                 self.models_again();
             }
             EventBody::TurnStarted { .. } => {
+                self.refused = None;
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
                     self.panel = None;
                 }
@@ -904,22 +1081,24 @@ impl App {
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => {
                 self.take_back_what_was_given();
+                self.was_read(&message);
                 self.transcript_of(None).message(&message, now);
             }
-            EventBody::PromptsReturned { prompts } => {
-                // Words for the agent never become part of a command.
-                let command = self.draft.is_own().then(|| std::mem::take(&mut self.draft));
+            EventBody::PromptsReturned { prompts, reason } => {
+                if let Some(reason) = reason {
+                    // While other work goes on, its clock comes back after a moment.
+                    self.say(&reason);
+                    self.refused = Some(reason);
+                }
+                self.was_returned(&prompts);
+                let mut back = Composer::default();
                 for prompt in prompts {
-                    if !self.draft.is_empty() {
-                        self.draft.put(&"\n".into());
+                    if !back.is_empty() {
+                        back.put(&"\n".into());
                     }
-                    self.draft.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
+                    back.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
                 }
-                if let Some(command) = command {
-                    let waited = std::mem::replace(&mut self.draft, command);
-                    self.keep_aside(waited);
-                    self.say("Saved the unsent message as a draft    ctrl+s restore from an empty prompt");
-                }
+                self.give_back(back);
             }
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
@@ -946,16 +1125,17 @@ impl App {
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
-            EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
+            EventBody::Retrying { attempt, max_attempts, delay_ms, reason, offline, .. } => {
                 self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
                     let before = turn.retry.take();
-                    let (times, is_told) =
-                        before.map_or((1, false), |retry| (retry.times + 1, retry.is_told));
-                    let at = now + delay_ms;
-                    turn.retry = Some(Retry { attempt, of: max_attempts, at, reason, times, is_told });
+                    let (times, is_told, since) =
+                        before.map_or((1, false, now), |retry| (retry.times + 1, retry.is_told, retry.since));
+                    let (at, of, is_offline) = (now + delay_ms, max_attempts, offline);
+                    turn.retry = Some(Retry { attempt, of, at, reason, times, is_told, since, is_offline });
                     // Two quick tries are nothing to speak of.
-                    if times > 2 || delay_ms >= LONG_WAIT_MS {
+                    let is_long = times > 2 || delay_ms >= LONG_WAIT_MS;
+                    if if offline { now - since >= QUIET_MS } else { is_long } {
                         self.tell_why_it_waits();
                     }
                 }
@@ -973,19 +1153,31 @@ impl App {
             }
             // The effort of the new one is told right after it, if it has such a setting.
             EventBody::ModelChanged { model } => {
-                (self.model, self.effort) = (model, None);
+                (self.model, self.effort) = (model.clone(), None);
                 self.models_again();
+                self.has_taken_over(&model);
             }
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
                 if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
-                    self.say(
-                        "Full access allows edits and commands without approval, even outside the sandbox",
-                    );
+                    self.say(FULL_ACCESS);
+                } else if mode != PermissionMode::Bypass {
+                    // What is said about a mode goes with it.
+                    self.said.take_if(|(said, _)| said == FULL_ACCESS);
                 }
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
+                self.keep_what_counts();
             }
-            EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
+            EventBody::Notice { text } => {
+                self.drop_refused();
+                if self.has_asked && self.transcript_of(None).has_not_begun() {
+                    // A note would stand on the first screen for as long as that is there.
+                    self.say(&text);
+                } else {
+                    self.transcript_of(None).note(&text, SOFT);
+                }
+            }
+            EventBody::WaitsForMoney { reason: Some(why) } => self.transcript_of(None).note(&why, SOFT),
             EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
@@ -993,6 +1185,12 @@ impl App {
             // Without a word it is one of an earlier program, and that was said at the start.
             EventBody::BackgroundFinished { note, .. } if !note.is_empty() => {
                 self.transcript_of(None).note(&note, SOFT);
+            }
+            // The end of the turn says it, together with what to do.
+            EventBody::Error { kind: ErrorKind::Offline, .. } if !self.goals.is_round() => {
+                self.note_error(ErrorKind::Offline, None);
+                self.transcript_of(None).end_live(now);
+                self.is_offline = true;
             }
             EventBody::Error { kind, message, url } => {
                 self.note_error(kind, url.as_deref());
@@ -1012,7 +1210,9 @@ impl App {
         self.rewound = Some((seq, is_redo));
         self.take_back_what_was_given();
         if conversation {
-            if let Some(prompt) = self.transcript_of(None).rewind(seq, to_event)
+            let set_a_goal = self.goals.rewound(seq, to_event).map(Words::from);
+            let prompt = self.transcript_of(None).rewind(seq, to_event);
+            if let Some(prompt) = set_a_goal.or(prompt)
                 && self.draft.is_empty()
             {
                 // The words that led there can be changed and sent again.
@@ -1022,6 +1222,9 @@ impl App {
             let before = self.contexts.iter().rev().find(|(at, _)| *at < to_event);
             self.meter.context = before.map_or(0, |(_, tokens)| *tokens);
             self.contexts.push((seq, self.meter.context));
+            let before = self.plans.iter().rev().find(|(at, _)| *at < to_event);
+            self.plan = before.and_then(|(_, plan)| plan.clone());
+            self.plans.push((seq, self.plan.clone()));
         }
         // After a return everything is as it was, and no note says that something was undone.
         if !is_redo {
@@ -1079,6 +1282,7 @@ impl App {
                 };
                 self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
             }
+            TurnOutcome::Failed if std::mem::take(&mut self.is_offline) => self.offer_again(),
             TurnOutcome::Failed => self.transcript_of(None).note(&format!("Failed after {took}"), BAD),
             TurnOutcome::TurnLimit => self.transcript_of(None).note("Stopped at the turn limit", WARN),
             TurnOutcome::BudgetLimit => self.transcript_of(None).note("Stopped at the budget", WARN),
@@ -1115,10 +1319,13 @@ impl App {
         } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
             self.notify("Stopped before the work was done".to_owned());
         }
-        // After a stop nothing goes out by itself: the person had a reason.
-        if outcome == TurnOutcome::Done && !self.queue.is_empty() {
+        // After a stop nothing goes out by itself: the person had a reason. The turn may have been done just then.
+        let was_stopped = self.turn.as_ref().is_some_and(|turn| turn.is_stopping);
+        if outcome == TurnOutcome::Done && !was_stopped && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
             self.send_parts(next.take());
+            // The turn it begins is the next one, and that comes at once.
+            self.sent.iter_mut().for_each(|sent| sent.waits = false);
         } else {
             self.take_back_queue();
         }
@@ -1213,14 +1420,12 @@ impl App {
 
     /// What became of a copy. Claims only what is known.
     pub fn copied(&mut self, what: &str, how: &Copied) {
-        match how {
-            Copied::Yes => self.say(&format!("Copied {what}")),
-            Copied::Sent => self.say(&format!("Sent {what} to the terminal's clipboard")),
-            Copied::File(path) => {
-                self.say(&format!("Too long for the terminal's clipboard. It is in {path}"))
-            }
-            Copied::No(why) => self.say(&format!("Not copied: {why}")),
-        }
+        self.say(&how.words(what));
+    }
+
+    /// With the list of earlier sessions open.
+    pub fn choose_session(&mut self) {
+        self.type_command("/resume ");
     }
 
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also
@@ -1250,13 +1455,28 @@ impl App {
     }
 
     /// Whether commands run inside walls. The last line says so for as long as the session lasts.
-    pub fn set_sandbox(&mut self, holds: bool) {
-        self.sandbox = Some(holds);
+    pub fn set_sandbox(&mut self, sandbox: Sandbox) {
+        self.sandbox = Some(sandbox);
     }
 
     /// How many notes about their set-up the person finds in `/doctor`. Only the start page says it.
     pub fn set_up(&mut self, notes: usize) {
         self.set_up = notes;
+    }
+
+    /// The start page says this in the place of that number, and where to go: `/mcp`.
+    /// The server on this computer that has the model isn't running, and this is what to do. `None` as soon as it
+    /// runs. A turn that needs it says so itself.
+    pub fn server_down(&mut self, words: Option<String>) {
+        let has_begun = self.is_inline || !self.transcript_of(None).has_not_begun();
+        match words {
+            Some(words) if has_begun && self.turn.is_none() => self.transcript_of(None).note(&words, SOFT),
+            words => self.server_down = words.filter(|_| !has_begun),
+        }
+    }
+
+    pub fn others_have(&mut self, what: String, place: &'static str) {
+        self.others_have = Some((what, place));
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.
@@ -1272,6 +1492,12 @@ impl App {
         self.held = held;
     }
 
+    /// How the screen is now, with all that was chosen on it. The next session is on the same one.
+    pub(crate) fn look(&self) -> Look {
+        let theme = self.themes.iter().find(|(file, _)| file.name == self.look.theme);
+        Look { theme_file: theme.map(|(file, _)| file.clone()), steps: self.shows_steps, ..self.look.clone() }
+    }
+
     pub fn set_look(&mut self, look: Look) {
         if let Some(file) = &look.theme_file {
             self.add_theme(file);
@@ -1280,6 +1506,7 @@ impl App {
             self.say(&why);
         }
         self.options.still |= look.still;
+        self.shows_steps |= look.steps;
         self.agents.has_cost = look.cost;
         self.look = look;
         self.transcript.set_view(self.look.view);
@@ -1344,19 +1571,13 @@ impl App {
 
     /// All servers as they are now. A view of one that is open changes with it.
     pub fn set_servers(&mut self, servers: Vec<Server>) {
-        self.servers = servers;
-        if self.is_choosing_server() {
-            self.list_again();
-        } else if self.menu.is_none() {
-            // They come a moment after the start, and somebody may be waiting.
-            self.offer_what_follows("mcp");
-        }
+        self.change_servers(|app| app.servers = servers);
         let Some(panel) = &mut self.panel else { return };
         let What::Server(shown, _) = &mut panel.what else { return };
         match self.servers.iter().find(|server| server.name == shown.name) {
-            Some(server) if **shown == *server => {}
+            Some(server) if **shown == (Server { is_leaving: shown.is_leaving, ..server.clone() }) => {}
             Some(server) => {
-                **shown = server.clone();
+                **shown = Server { is_leaving: shown.is_leaving, ..server.clone() };
                 panel.selected = panel.selected.min(panel.what.count() - 1);
                 // Other choices may stand there now, so it has to be seen again before a key counts.
                 self.panels += 1;
@@ -1395,26 +1616,86 @@ impl App {
     /// The answer to [`Effect::FindThemes`]: all files with themes, each name only once.
     pub fn set_themes(&mut self, files: &[ThemeFile]) {
         files.iter().for_each(|file| self.add_theme(file));
+        self.themes_come = false;
         if self.is_choosing_theme() {
             self.list_again();
+            if let Some(key) = self.key_waits.take() {
+                self.menu_key(key);
+            }
         }
     }
 
-    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none.
-    pub fn show_changes(&mut self, since: &Since, found: Result<String, String>) {
-        match found {
-            Ok(unified) => self.show_files(since, changes::read(&unified)),
-            Err(why) => self.say(&why),
+    fn look_at_changes(&mut self, since: Since) {
+        match since {
+            Since::Turn(turn) => match self.transcript.changes_of_turn(turn) {
+                Some(files) => self.show_files(&since, files),
+                None => self.no_changes(&since, "There is no such turn in this session"),
+            },
+            since => self.effects.push(Effect::Changes(since)),
         }
+    }
+
+    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none. Without Git there is `None`,
+    /// and then the last turn is what one can look at.
+    pub fn show_changes(&mut self, since: &Since, found: Result<Option<String>, String>) {
+        let no_git = "This folder isn't in a Git repository";
+        let is_from_a_page = self.changes_asked.is_some();
+        if is_from_a_page && !(self.changes_asked.as_ref() == Some(since) && self.is_on_changes()) {
+            // Whoever has gone on meanwhile isn't interrupted.
+            return;
+        }
+        match found {
+            Ok(Some(unified)) => self.show_files(since, changes::read(&unified)),
+            Ok(None) if *since == Since::Commit && !is_from_a_page => {
+                match self.transcript.changes_of_turn(None) {
+                    Some(files) if !files.is_empty() => self.show_files(&Since::Turn(None), files),
+                    _ => self.say(&format!("{no_git}, and no file was changed in this session")),
+                }
+            }
+            Ok(None) => self.no_changes(since, no_git),
+            Err(why) => self.no_changes(since, &why),
+        }
+    }
+
+    fn is_on_changes(&self) -> bool {
+        matches!(&self.page, Some(Page { about: About::Changes(_), .. }))
     }
 
     fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>) {
         if files.is_empty() {
             let title = since.title();
-            return self.say(&format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
+            return self.no_changes(since, &format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
         }
         let (title, files) = transcript::changes(&since.title(), files);
-        self.open_page(Page::new(&title, About::Changes(files)));
+        let changes = Changes { since: since.clone(), files, says: String::new() };
+        self.open_page(Page::new(&title, About::Changes(changes)));
+    }
+
+    /// On the page of the changes it stands there, and the keys lead on. Without a page it is one line.
+    fn no_changes(&mut self, since: &Since, why: &str) {
+        if self.changes_asked.is_none() {
+            return self.say(why);
+        }
+        let changes = Changes { since: since.clone(), files: Vec::new(), says: why.to_owned() };
+        self.open_page(Page::new(&since.title(), About::Changes(changes)));
+    }
+
+    /// The models have names now, so the rows of the calls that started an agent say them, in all conversations.
+    fn name_models(&mut self) {
+        let ids: HashSet<&String> = self.agents.in_order().iter().map(|agent| &agent.model).collect();
+        let titles: HashMap<String, String> =
+            ids.into_iter().map(|id| (id.clone(), self.model_title(id))).collect();
+        if titles.is_empty() {
+            return;
+        }
+        self.agents.transcripts().chain([&mut self.transcript, &mut self.parked.0]).for_each(|transcript| {
+            transcript.name_models(&titles);
+        });
+    }
+
+    /// The kinds of agents for the list behind `@`: those of the person with what they are for, then ours.
+    pub fn set_kinds(&mut self, kinds: [Vec<(String, String)>; 2]) {
+        self.kinds = kinds;
     }
 
     /// The kinds of agents there are: those of the person with what they are for, then ours.
@@ -1440,19 +1721,26 @@ impl App {
                 "\nAdd a file to `.claude/agents` or `.blinkcode/agents` to define a custom agent\n",
             );
         }
-        self.open_words("Agents", &page);
+        self.open_page(Page::in_columns("Agents", &page));
     }
 
-    /// The hooks that count, and all that the model was told beside the words of the person.
+    pub fn show_rules(&mut self, rows: &[RuleRow]) {
+        let has_none = matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_)));
+        let does = commands::about_mode(self.mode, !has_none);
+        self.open_words("Permissions", &rules_page::page(foot::mode_name(self.mode), &does, rows));
+    }
+
+    /// The hooks that count, and what they have told the model. Its instruction files are listed in `/context`.
     pub fn show_hooks(&mut self, rows: &[HookRow]) {
         let mut page = hooks::page(rows);
-        for (at, told) in self.transcript.told().enumerate() {
+        let of_hooks = self.transcript.told().filter(|told| told.starts_with(hooks::FROM_A_HOOK));
+        for (at, told) in of_hooks.enumerate() {
             if at == 0 {
                 page.push_str("\n**Additional context sent to the model**\n");
             }
             page.push_str(&format!("\n{}\n", crate::pages::block(told)));
         }
-        self.open_words("Hooks", &page);
+        self.open_page(Page::in_columns("Hooks", &page));
     }
 
     /// Asks about what waits right now. `None` when nobody looked, and then it is what was known.
@@ -1476,6 +1764,7 @@ impl App {
         match reply {
             // The person began something in the meantime, and nothing takes them away from it.
             Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
+            Ok(SessionReply::Go(_)) if !self.own.is_empty() => self.say("Not now: your command still runs"),
             Ok(SessionReply::Go(id)) => self.go(Some(id)),
             Ok(SessionReply::Said(words)) => self.say(&words),
             Err(why) => self.say(&why),
@@ -1494,10 +1783,21 @@ impl App {
 
     /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
-        // Long enough to be read.
-        let until = self.now + SAID_MS + text.len() as u64 * 40;
+        let until = self.now + time_to_read(text);
+        // Whatever asked for a second press isn't there any more, so that press does nothing.
+        self.pressed_once = None;
         self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
         self.notices += 1;
+    }
+
+    /// What is said in passing, or else why the last prompt came back. That one has the words of a hook, so nothing in
+    /// it is a sign of ours.
+    fn passing(&self) -> Option<Line> {
+        let refused = self.refused.as_deref();
+        let said = self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str());
+        let words = said.or(refused.filter(|_| self.turn.is_none()))?;
+        let clean = text::prose(words);
+        Some(if Some(words) == refused { Line::new(&clean, WARN) } else { Line::with_code(&clean, SOFT) })
     }
 
     /// How much has been said until now, for [`Self::say_unless_newer`].

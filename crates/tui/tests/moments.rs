@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_protocol::{Command, PermissionMode};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Code, Effect, Input, Key, Mouse, MouseKind};
+use blinkcode_tui::{Code, Effect, Input, Key, Look, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
 
@@ -206,6 +206,47 @@ fn five_hundred_wheel_events_end_with_the_finger() {
     assert_eq!(person.app.wakes_at(), None);
 }
 
+/// 3W1: a notch of the wheel moves three rows, however many events the terminal sends for it, in the conversation, on a
+/// page and in all of an output. Rows that somebody has chosen count for each event.
+#[test]
+fn a_notch_of_the_wheel_moves_three_rows_everywhere() {
+    let rows_moved = |person: &mut Person, events: usize| {
+        let number = |screen: &str| {
+            let row = screen.lines().find_map(|row| row.trim().strip_prefix("line ")?.parse::<usize>().ok());
+            row.unwrap_or_else(|| panic!("no line in {screen}"))
+        };
+        let before = number(&person.screen());
+        for _ in 0..events {
+            person.app.input(Input::Mouse(Mouse { kind: MouseKind::WheelUp, col: 20, row: 9 }));
+        }
+        before - number(&person.screen())
+    };
+    let lines: String = (0..300).map(|n| format!("line {n}\n")).collect();
+    for (events, chosen, moved) in [(1, None, 3), (3, None, 3), (3, Some(2), 6), (1, Some(1), 1)] {
+        let mut person = Person::new();
+        person.app.set_wheel(events);
+        person.app.set_look(Look { wheel_rows: chosen, ..Look::default() });
+        person.sees(None, message("assistant", &format!("```\n{lines}```")));
+        assert_eq!(rows_moved(&mut person, events), moved, "the conversation, {events} {chosen:?}");
+
+        person.app.open_words("Lines", &format!("```\n{lines}```"));
+        person.screen();
+        person.press(Code::End);
+        assert_eq!(rows_moved(&mut person, events), moved, "a page, {events} {chosen:?}");
+        person.press(Code::Escape);
+
+        person.sees(None, json!({"type": "own_started", "id": "o", "command": "cat lines"}));
+        person.sees(
+            None,
+            json!({"type": "own_finished", "id": "o", "how": "ended", "exit_code": 0, "output": lines,
+                "duration_ms": 5}),
+        );
+        person.ctrl('o');
+        person.press(Code::End);
+        assert_eq!(rows_moved(&mut person, events), moved, "ctrl+o, {events} {chosen:?}");
+    }
+}
+
 /// TUI-118, TUI-119: the first of 5,000 messages is there, also after a summary.
 #[test]
 fn everything_that_was_said_can_be_reached() {
@@ -253,7 +294,7 @@ fn the_state_line_says_what_it_waits_for() {
     let mut person = working();
     person.waits(45_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for    45s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for 45s"), "{screen}");
     person.sees(
         None,
         json!({"type": "retrying", "attempt": 3, "max_attempts": 10, "delay_ms": 8_000, "reason": "The service is overloaded (529). The fault is at the provider, not here"}),
@@ -272,7 +313,7 @@ fn the_state_line_says_what_it_waits_for() {
     assert!(person.sent().is_empty(), "once is enough");
     person.waits(12_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for    12s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for 12s"), "{screen}");
     let call = json!({"id": "c", "name": "Bash", "arguments": "{\"command\":\"make all\"}"});
     person.sees(
         None,
@@ -307,6 +348,46 @@ fn the_state_line_names_what_isnt_the_model() {
     }
 }
 
+/// Who is stopped while a call waits for money never hears that it goes on. The row goes with the turn or the agent all
+/// the same, and the next one begins without it.
+#[test]
+fn a_wait_for_money_ends_with_whoever_waited() {
+    const WAITS: &str = "Waiting for another call";
+    let begins = || json!({"type": "waits_for_money", "reason": "Only $0.05 of today's $1.00 is left"});
+    let mut person = Person::with_agents(1);
+    let row = |person: &mut Person| {
+        person.waits(3_000);
+        person.screen().contains(WAITS)
+    };
+    // The agent beside waits, and the main one doesn't.
+    person.sees(Some("a1"), begins());
+    assert!(!row(&mut person));
+    let look = |person: &mut Person| {
+        person.ctrl('t');
+        assert!(person.press(Code::Enter).contains("Message agent 1"), "{}", person.screen());
+        let waits = row(person);
+        person.press(Code::Escape);
+        waits
+    };
+    assert!(look(&mut person), "{}", person.screen());
+    let ended = json!({"type": "agent_finished", "id": "a1", "ok": false, "summary": "x", "stopped": true});
+    person.sees(None, ended);
+    // Somebody writes to it, and it goes on.
+    person.starts("a1", "agent 1", "part 1 of the work");
+    assert!(!look(&mut person), "{}", person.screen());
+
+    person.sees(None, message("assistant", "I go on."));
+    person.sees(None, begins());
+    assert!(row(&mut person), "{}", person.screen());
+    person.sees(
+        None,
+        json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 9_000}),
+    );
+    assert!(!row(&mut person), "{}", person.screen());
+    person.sees(None, json!({"type": "turn_started", "turn": 2}));
+    assert!(!row(&mut person), "{}", person.screen());
+}
+
 /// What the model has gone on beside is no reason to wait: an agent or a hook in the background.
 #[test]
 fn nobody_waits_for_what_runs_in_the_background() {
@@ -316,7 +397,7 @@ fn nobody_waits_for_what_runs_in_the_background() {
     person.sees(None, message("user", "The agent has begun."));
     person.waits(20_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing from the model for    20s"), "{screen}");
+    assert!(screen.contains("Nothing from the model for 20s"), "{screen}");
 
     // Once it is over, the model has the word again.
     person.sees(None, json!({"type": "compaction_started"}));
@@ -349,6 +430,7 @@ fn the_reason_to_wait_is_whole_and_stays() {
     }
     for delay in [2_000, 4_000, 8_000] {
         let screen = fails(&mut person, delay);
+        assert!(screen.contains("Say more for when it goes on"), "nothing works now: {screen}");
         assert_eq!(words(&screen).matches(reason).count(), 1, "{screen}");
     }
     let mut quick = working();
@@ -363,6 +445,83 @@ fn the_reason_to_wait_is_whole_and_stays() {
         assert_eq!(words(&screen).matches(reason).count(), 1, "{screen}");
         assert!(screen.contains("Stopped after 26s"), "{screen}");
     }
+}
+
+fn loses_the_network(person: &mut Person) {
+    for delay in [500, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000] {
+        person.sees(
+            None,
+            json!({"type": "retrying", "attempt": 1, "max_attempts": 0, "delay_ms": delay, "offline": true,
+                "reason": "This computer is offline, so it can't reach a.example"}),
+        );
+        let screen = person.screen();
+        assert!(screen.contains("Offline. Trying again in"), "{screen}");
+        assert!(!screen.contains("This computer is offline"), "the row over the prompt is enough: {screen}");
+        person.waits(delay);
+    }
+}
+
+fn ends_offline(person: &mut Person) -> String {
+    person.sees(None, json!({"type": "error", "kind": "offline", "message": "This computer is offline."}));
+    person
+        .sees(None, json!({"type": "turn_finished", "turn": 1, "outcome": "failed", "duration_ms": 36_000}));
+    person.screen()
+}
+
+/// 3N1: one line says it, and what was asked stands in the line again. Enter sends it once more, and it isn't in
+/// the conversation twice.
+#[test]
+fn without_a_network_the_question_comes_back() {
+    let mut person = working();
+    loses_the_network(&mut person);
+    let screen = ends_offline(&mut person);
+    assert_eq!(screen.matches("offline").count(), 1, "{screen}");
+    assert!(screen.contains("Press Enter to send your message again."), "{screen}");
+    assert_eq!(screen.matches("split the work").count(), 2, "above and in the line: {screen}");
+    assert!(!screen.contains("Failed after"), "{screen}");
+    assert_eq!(person.sent(), []);
+    let screen = person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::Prompt { parts: Vec::new() }]);
+    assert_eq!(screen.matches("split the work").count(), 1, "{screen}");
+
+    // Changed words are new ones.
+    let mut person = working();
+    ends_offline(&mut person);
+    person.types(" now");
+    person.press(Code::Enter);
+    let sent = person.sent();
+    assert!(matches!(&sent[..], [Command::Prompt { parts }] if parts.len() == 1), "{sent:?}");
+}
+
+/// Whoever has written something else meanwhile keeps that.
+#[test]
+fn without_a_network_nothing_is_written_over() {
+    let mut person = working();
+    person.types("and another thing");
+    let screen = ends_offline(&mut person);
+    assert!(screen.contains("takes the last one along") && screen.contains("and another thing"), "{screen}");
+    assert_eq!(screen.matches("split the work").count(), 1, "{screen}");
+}
+
+/// 3N6: said where one looks before the first word, and gone when the server runs.
+#[test]
+fn a_server_that_is_not_running_is_said_on_the_start_page() {
+    let words =
+        "Ollama isn't running at http://127.0.0.1:11434. Start it with `ollama serve`, or open the app.";
+    let mut person = Person::new();
+    person.app.server_down(Some(words.into()));
+    let screen = person.screen();
+    assert!(screen.contains("Ollama isn't running"), "{screen}");
+    person.app.server_down(None);
+    assert!(!person.screen().contains("Ollama"));
+
+    // In a conversation it is a line like any other, and a turn says it by itself.
+    let mut person = working();
+    person.app.server_down(Some(words.into()));
+    assert!(!person.screen().contains("Ollama"));
+    person.turn_ends();
+    person.app.server_down(Some(words.into()));
+    assert!(person.screen().contains("Ollama isn't running"));
 }
 
 /// TUI-325, TUI-326: titles of any kind take one row each.
@@ -416,15 +575,16 @@ fn a_stop_gives_back_what_was_queued() {
     let sent = format!("{:?}", person.sent());
     assert!(sent.contains(r"then run the tests\nand say how it went"), "one message, in their order: {sent}");
 
-    // What is being written stays as it is. The next Esc on an empty prompt takes the other one back.
+    // What is being written stays as it is. The other one is put aside, and nothing sends it.
     let mut person = working();
     queue(&mut person, "later");
     person.types("half a tho");
     let screen = stopped(&mut person);
-    assert!(screen.marks("half a tho") && screen.contains("Next        later"), "{screen}");
+    assert!(screen.marks("half a tho") && screen.contains("Saved the unsent message"), "{screen}");
+    assert!(!screen.contains("Next   "), "{screen}");
     person.ctrl('u');
-    let screen = person.press(Code::Escape);
-    assert!(screen.marks("later") && !screen.contains("Next   "), "{screen}");
+    let screen = person.ctrl('s');
+    assert!(screen.marks("later"), "{screen}");
     assert_eq!(person.sent(), []);
 }
 
@@ -466,7 +626,8 @@ fn the_lists_of_prompts_have_a_title_and_keys() {
     opens(&[Code::Escape.into(), Code::Escape.into()], "Go back to before a prompt");
 }
 
-/// SAFE-070: the question is whole in a tiny window, and one answer counts once.
+/// SAFE-070: in a window without room for the question no answer counts, and in the smallest that has it one answer
+/// counts once.
 #[test]
 fn a_question_survives_a_tiny_window() {
     let mut person = working();
@@ -474,7 +635,13 @@ fn a_question_survives_a_tiny_window() {
     person.screen();
     person.size = (20, 4);
     let screen = person.screen();
-    assert!(screen.contains("make release") || screen.contains("Run this command?"), "{screen}");
+    assert!(screen.contains("Make the window"), "{screen}");
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+    person.size = (20, 9);
+    let screen = person.screen();
+    assert!(screen.contains("make release") && screen.contains("Yes, run it"), "{screen}");
     person.waits(1_000);
     person.press(Code::Enter);
     person.press(Code::Enter);
@@ -609,10 +776,11 @@ fn an_open_list_follows_what_it_lists() {
     };
     let mut person = Person::new();
     person.app.set_servers(servers(json!("starting")));
-    person.types("/mcp ");
+    person.types("/mcp");
+    person.press(Code::Enter);
     assert!(person.press(Code::Down).marks("second   starting"), "{}", person.screen());
     person.app.set_servers(servers(json!({"failed": "It ended"})));
-    assert!(person.screen().marks("second   failed"), "{}", person.screen());
+    assert!(person.screen().marks("second   It ended"), "{}", person.screen());
 
     let mut person = Person::new();
     person.types("/theme ");
@@ -620,8 +788,35 @@ fn an_open_list_follows_what_it_lists() {
     let mine =
         |name: &str| blinkcode_tui::ThemeFile { name: name.into(), place: "yours".into(), text: "{}".into() };
     person.app.set_themes(&[mine("night"), mine("fog")]);
-    let screen = person.screen();
-    assert!(screen.marks("dark") && screen.contains("night"), "{screen}");
+    assert!(person.screen().marks("dark"), "{}", person.screen());
+    let is_there = (0..8).any(|_| person.press(Code::Down).marks("night"));
+    assert!(is_there, "{}", person.screen());
+}
+
+/// Whoever types faster than the files are read gets their theme all the same. When there is none, Enter says so,
+/// and a second one doesn't wait.
+#[test]
+fn a_theme_named_before_the_files_were_read_is_found() {
+    let chosen = |person: &mut Person| {
+        let saves = |effect: &Effect| matches!(effect, Effect::Save { value, .. } if value == "sea");
+        person.app.take_effects().iter().any(saves)
+    };
+    let asks = || {
+        let mut person = Person::new();
+        person.types("/theme sea");
+        let screen = person.press(Code::Enter);
+        assert!(!chosen(&mut person) && !screen.contains("There is no theme"), "{screen}");
+        person
+    };
+    let mut person = asks();
+    let text = r##"{"theme": {"background": "#101a2a", "text": "#e0e8f0", "textMuted": "#8890a8"}}"##;
+    let sea = blinkcode_tui::ThemeFile { name: "sea".into(), place: "yours".into(), text: text.into() };
+    person.app.set_themes(&[sea]);
+    assert!(chosen(&mut person), "{}", person.screen());
+    let mut person = asks();
+    person.app.set_themes(&[]);
+    assert!(!chosen(&mut person) && person.screen().contains("There is no theme sea"), "{}", person.screen());
+    assert!(asks().press(Code::Enter).contains("There is no theme sea"));
 }
 
 /// The models come a moment after the start. The page is there for whoever is quicker, and says so; they come
@@ -646,9 +841,9 @@ fn models_that_come_late_show_without_another_key() {
 fn an_answer_to_a_command_waits_for_whoever_asked() {
     let mut person = Person::with_agents(0);
     person.turn_ends();
-    person.types("/mcp nowhere");
+    person.types("/redo");
     let answer = person.press(Code::Enter);
-    let said = "No servers configured";
+    let said = "Nothing to redo";
     assert!(answer.contains(said), "{answer}");
     person.waits(600_000);
     assert!(person.screen().contains(said));

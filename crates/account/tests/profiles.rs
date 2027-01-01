@@ -189,16 +189,16 @@ fn the_command_line_wins_then_the_variable_then_the_profile() {
 
     let (key, source, words) = choose(&profiles, None, nothing()).unwrap();
     assert_eq!((key.as_str(), source), (ONE, KeySource::Profile("default".into())));
-    assert_eq!(words, "Using the saved sign-in \"default\".");
+    assert_eq!(words, "Using the saved sign-in \"default\"");
 
     let (key, _, words) = choose(&profiles, Some(TWO), nothing()).unwrap();
     assert_eq!(key, TWO);
     assert_eq!(
         words,
-        "Using the key in the BLINK_API_KEY variable. It wins over the saved sign-in \"default\", which has a different key."
+        "Using the key from BLINK_API_KEY. It overrides the different key from the saved sign-in \"default\"."
     );
     let same = choose(&profiles, Some(ONE), nothing()).unwrap().2;
-    assert_eq!(same, "Using the key in the BLINK_API_KEY variable.");
+    assert_eq!(same, "Using the key from BLINK_API_KEY");
 
     let given = KeyRequest { key: Some(format!(" {LIMITED}\n")), ..nothing() };
     assert_eq!(choose(&profiles, Some(TWO), given).unwrap().1, KeySource::CommandLine);
@@ -224,7 +224,7 @@ fn a_named_profile_that_is_gone_never_falls_back_to_another() {
 
     profiles.remove("work").unwrap();
     let error = choose(&profiles, None, switched()).unwrap_err().to_string();
-    assert_eq!(error, "There is no saved sign-in named \"work\". There is: default.");
+    assert_eq!(error, "No saved sign-in named \"work\". Saved sign-ins: default.");
     active.set(None).unwrap();
     active.set(None).unwrap();
     assert_eq!(choose(&profiles, None, switched()).unwrap().0, ONE);
@@ -234,11 +234,11 @@ fn a_named_profile_that_is_gone_never_falls_back_to_another() {
 fn without_any_key_the_next_step_is_said() {
     let (_home, profiles) = home();
     let error = choose(&profiles, None, KeyRequest::default()).unwrap_err();
-    assert_eq!(error.to_string(), "You are not signed in. Run `blinkcode login`, or set BLINK_API_KEY.");
+    assert_eq!(error.to_string(), "You're not signed in. Run `blinkcode login` or set BLINK_API_KEY.");
     let error =
         choose(&profiles, Some("blnk_sk_0123456789abcdef"), KeyRequest::default()).unwrap_err().to_string();
     assert!(
-        error.starts_with("The key from BLINK_API_KEY can't be used. That is a project's secret key."),
+        error.starts_with("BLINK_API_KEY: That's a project's secret key and can't run models."),
         "{error}"
     );
     assert!(!error.contains("0123456789"));

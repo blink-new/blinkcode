@@ -344,7 +344,7 @@ fn run_locked(runner: &SandboxRunner, command: &str, copy: &Path) -> Result<i32,
         .worker_threads(2)
         .enable_all()
         .build()
-        .map_err(|error| format!("The program could not start its threads: {error}"))?;
+        .map_err(|error| format!("Blink Code couldn't start its worker threads: {error}"))?;
     let request = CommandRequest {
         command: command.to_owned(),
         cwd: copy.to_owned(),

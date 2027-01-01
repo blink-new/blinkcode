@@ -9,7 +9,7 @@ use crate::{
         frame,
         signs::{self, GAP, VERBS},
     },
-    style::{ACCENT, BAD, GOOD, Ink, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, GOOD, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line},
     transcript::one_line,
 };
@@ -22,7 +22,8 @@ pub fn hides(receipt: &Receipt) -> bool {
 
 /// When the head of the window says what changed (`is_told`), the receipt doesn't say it again.
 pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width: usize, out: &mut Vec<Line>) {
-    let has_proof = !receipt.checks.is_empty() || !receipt.unproved.is_empty() || receipt.review.is_some();
+    let has_words = !receipt.unproved.is_empty() || !receipt.unknown.is_empty();
+    let has_proof = !receipt.checks.is_empty() || has_words || receipt.review.is_some();
     let told = Receipt { files: FileCount::default(), ..receipt.clone() };
     let rest = if is_told { &told } else { receipt };
     if !has_proof {
@@ -62,7 +63,7 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
     let mut say = |verb: &str, style: Style, words: &str| {
         // What a reviewer is content with can be passed over.
         let words =
-            with_code(&text::prose(words).replace('\n', " "), if style == SOFT { SOFT } else { TEXT });
+            Line::with_code(&text::prose(words).replace('\n', " "), if style == SOFT { SOFT } else { TEXT });
         frame::fact(verb, style, &words, width, out);
     };
     if let Some(review) = &receipt.review {
@@ -70,6 +71,9 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
     }
     for claim in &receipt.unproved {
         say("Unchecked", WARN, claim);
+    }
+    for what in &receipt.unknown {
+        say("Not known", SOFT, what);
     }
     let has_failed = receipt.checks.iter().any(|check| check.exit_code != 0);
     out[first].sign = Some(match receipt.checks.is_empty() {
@@ -97,21 +101,6 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
     if !(is_told && facts.is_empty()) {
         out.push(files(rest, facts, width));
     }
-}
-
-/// Words with code between backticks, which get the color of code instead of the signs.
-fn with_code(words: &str, style: Style) -> Line {
-    let mut line = Line::default();
-    let mut rest = words;
-    while let Some((before, (code, after))) =
-        rest.split_once('`').and_then(|(before, rest)| Some((before, rest.split_once('`')?)))
-    {
-        line.push(before, style);
-        line.push(code, Style { ink: Ink::Type, ..style });
-        rest = after;
-    }
-    line.push(rest, style);
-    line
 }
 
 /// `5 passed   pytest -q                    0.3s`
@@ -160,6 +149,7 @@ pub fn is_all_proved(receipt: &Receipt) -> bool {
     !receipt.checks.is_empty()
         && receipt.checks.iter().all(|check| check.exit_code == 0)
         && receipt.unproved.is_empty()
+        && receipt.unknown.is_empty()
         && receipt.review.as_ref().is_none_or(|review| review.passed)
 }
 

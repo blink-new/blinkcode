@@ -219,8 +219,7 @@ async fn only_the_companys_rules_allow_wherever_others_stand() {
         for (company, wanted) in [(&none, true), (&only, false)] {
             let (made, ended) = is_made(company, own, project.as_ref(), args).await;
             assert_eq!(made, wanted, "{way} with {company}: {}{}", ended.stdout, ended.stderr);
-            let is_told =
-                ended.stderr.contains("because your company lets only its own rules allow anything");
+            let is_told = ended.stderr.contains("Only your company's rules can grant permission");
             assert_eq!(is_told, !wanted && way.contains("hook"), "{way} with {company}: {}", ended.stderr);
         }
     }

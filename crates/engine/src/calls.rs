@@ -3,10 +3,10 @@
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use blinkcode_api::{CallSecrets, Confinement, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{CallSecrets, Confinement, GoesOn, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, AnsweredBy, Decision, EventBody, Masker, PermissionMode, ScriptSum, SecretUse, ToolCall,
     ToolContent, ToolResult,
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::{
     sync::{Semaphore, mpsc},
     task::{JoinSet, spawn_blocking},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -22,6 +23,7 @@ use crate::{
     Does, Files, PermissionCheck, Verdict, Watch,
     agent::from_program,
     arguments::parse_arguments,
+    checks,
     crew::TASK,
     hooks::{Moment, Permission, Said},
     host::{AgentHost, Answered, PermissionQuestion},
@@ -90,6 +92,15 @@ impl AgentHost {
         cancel: &CancellationToken,
     ) -> CallsDone {
         self.hear_of_hooks().await;
+        // It knows the tool from last time, or from the instructions of the project.
+        let is_missing =
+            |call: &ToolCall| call.name.contains("mcp__") && self.tools.take(&call.name).is_err();
+        if calls.iter().any(is_missing) {
+            tokio::select! {
+                _ = blinkcode_api::SessionHost::wait_for_tools(&**self) => {}
+                () = cancel.cancelled() => {}
+            }
+        }
         let mut plans = self.plan(&calls);
         let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
         self.ask_about_many(&mut plans).await;
@@ -204,7 +215,7 @@ impl AgentHost {
             if let Access::Write { paths } = &access {
                 lock(&self.touched).wrote(paths, false);
             }
-            let text = format!("A hook of the person refused this call, so it was not run. {reason}");
+            let text = crate::hooks::blocked_call(&reason);
             return self.finish(&id, refused(text), Duration::ZERO, None);
         }
         if let Some(input) = before.updated_input.take() {
@@ -241,6 +252,8 @@ impl AgentHost {
             }
             _ => None,
         };
+        context.notes_steps =
+            matches!(&access, Access::Execute { command, .. } if checks::hides_a_check(command));
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
@@ -251,10 +264,9 @@ impl AgentHost {
         let mut took = Duration::ZERO;
         let mut opened = Vec::new();
         let (mut result, display) = loop {
-            let started = Instant::now();
             let run =
                 self.run_allowed(&ready, &access, secrets.as_ref(), context.clone(), &mut pieces, &cancel);
-            let Ok(outcome) = run.await else {
+            let Ok((outcome, lasted)) = run.await else {
                 let result = match opened.is_empty() {
                     true => not_run(&id),
                     false => ToolResult::error(
@@ -264,7 +276,7 @@ impl AgentHost {
                 };
                 return self.finish(&id, result, took, None);
             };
-            took += started.elapsed();
+            took += lasted;
             let refused = refused_hosts(&outcome, &access);
             let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
             if !opened.is_empty() {
@@ -301,7 +313,8 @@ impl AgentHost {
         self.finish(&id, result, took, with_told(display, told))
     }
 
-    /// One run of a call that was let through. An error when somebody stopped it before it ran.
+    /// One run of a call that was let through, and how long it worked. An error when somebody stopped it before
+    /// it ran.
     async fn run_allowed(
         self: &Arc<Self>,
         ready: &Ready,
@@ -310,7 +323,7 @@ impl AgentHost {
         mut context: ToolContext,
         pieces: &mut mpsc::UnboundedReceiver<String>,
         cancel: &CancellationToken,
-    ) -> Result<Result<ToolOutput, ToolError>, Interrupted> {
+    ) -> Result<(Result<ToolOutput, ToolError>, Duration), Interrupted> {
         let watch = self.watch(&ready.call.id, access, &context.confinement, cancel).await?;
         let (began, started) = (self.shared.evidence.now(), Instant::now());
         let handed = secrets.filter(|want| !want.has_them).map(|want| self.shared.secrets.hand_over(want));
@@ -318,8 +331,9 @@ impl AgentHost {
             context.secrets = handed.for_call();
         }
         let of_call = context.secrets.clone();
+        let asked = self.waited.so_far();
         let outcome = self.drive(ready, context, pieces, cancel).await;
-        let took = started.elapsed();
+        let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let Some(handed) = handed.filter(|_| !of_call.were_taken()) {
             self.shared.secrets.put_back(handed);
         }
@@ -329,7 +343,7 @@ impl AgentHost {
             lock(&self.touched).ended(&self.shared.masker.mask(command), *code);
         }
         self.note_evidence(access, &outcome, (began, took), watch).await;
-        Ok(outcome)
+        Ok((outcome, took))
     }
 
     /// Asks for the hosts that a command was refused before it failed. It starts again from the beginning
@@ -459,8 +473,12 @@ impl AgentHost {
         match (access, outcome) {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
             (Access::Execute { command, .. }, outcome) => {
+                let goes_on = outcome.as_ref().ok().and_then(|output| output.goes_on.clone());
                 let changed = match watch {
-                    Some(watch) => spawn_blocking(move || watch.finish()).await.ok().flatten(),
+                    Some(watch) => match goes_on {
+                        Some(goes_on) => self.watch_behind(watch, goes_on).await,
+                        None => spawn_blocking(move || watch.finish()).await.ok().flatten(),
+                    },
                     None => Some(0),
                 };
                 lock(&self.touched).ran(changed);
@@ -471,14 +489,46 @@ impl AgentHost {
                     // for that reason alone.
                     Ok(ToolOutput { exit_code: Some(code), .. })
                         if *code != 0 && self.mode() == PermissionMode::Plan => {}
-                    Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
-                        evidence.ran(command, *code, &text_in(content), began, changed, took);
+                    Ok(ToolOutput { exit_code: Some(code), content, steps, .. }) => {
+                        evidence.ran(command, (*code, steps), &text_in(content), began, changed, took);
                     }
                     _ if changed => evidence.changed(),
                     _ => {}
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Its command goes on in the background, and the watch with it.
+    async fn watch_behind(
+        &self,
+        mut watch: Box<dyn Watch>,
+        GoesOn { id, began_there }: GoesOn,
+    ) -> Option<usize> {
+        let (watch, changed) = spawn_blocking(move || {
+            let changed = watch.goes_on(began_there);
+            (watch, changed)
+        })
+        .await
+        .ok()?;
+        lock(&self.behind).insert(id.clone(), watch);
+        // It can have ended meanwhile, and then nobody else ends the watch.
+        if !lock(&self.background).contains_key(&id) {
+            self.end_watch(&id);
+        }
+        changed
+    }
+
+    pub(crate) fn end_watch(&self, id: &str) {
+        if let Some(watch) = lock(&self.behind).remove(id) {
+            let shared = Arc::clone(&self.shared);
+            spawn_blocking(move || {
+                // What was checked before may be worth nothing now.
+                if watch.finish().is_some_and(|changed| changed > 0) {
+                    shared.evidence.changed();
+                }
+            });
         }
     }
 
@@ -510,6 +560,7 @@ impl AgentHost {
             files: Arc::clone(&self.place.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
             secrets: CallSecrets::default(),
+            notes_steps: false,
         }
     }
 
@@ -732,7 +783,7 @@ impl AgentHost {
         let Open { verdict, may_run, secret, scripts } = open;
         let (reason, mut suggested_rule, mut answered_by) = match (*verdict).clone() {
             Verdict::Ask { reason, suggested_rule, answered_by, .. } => (reason, suggested_rule, answered_by),
-            _ => ("A hook wants you to decide.".into(), None, AnsweredBy::Hook),
+            _ => ("A hook requires approval".into(), None, AnsweredBy::Hook),
         };
         let (destructive, leaves_sandbox) = match verdict {
             Verdict::Ask { destructive, leaves_sandbox, .. } => (*destructive, *leaves_sandbox),
@@ -748,21 +799,22 @@ impl AgentHost {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
             let said = self.call_hooks("PermissionRequest", ready, access, more, cancel).await;
             if let Some(reason) = said.block {
-                return Err(self.deny(ready, access, format!("A hook of the person said no. {reason}")));
+                return Err(self.deny(ready, access, crate::hooks::blocked_call(&reason)));
             }
             if said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::Hook {
                 return Ok(false);
             }
         }
         if !self.shared.is_attended() {
-            let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
+            let end = if reason.ends_with(['.', '?', '!']) { "" } else { "." };
+            let reason = format!("This needs approval, and this run can't ask for it. {reason}{end}");
             return Err(self.deny(ready, access, reason));
         }
         if self.id.is_some() && was_refused {
-            let reason = "The person already said no to exactly this call in this session.".into();
+            let reason = "This call was already declined in this session".into();
             return Err(self.deny(ready, access, reason));
         }
-        let title = format!("{} needs your permission", ready.call.name);
+        let title = format!("{} needs approval", ready.call.name);
         let fields = json!({"notification_type": "permission_prompt", "message": reason, "title": title});
         self.hooks_aside("Notification", "permission_prompt".into(), fields);
         let question = PermissionQuestion {
@@ -841,6 +893,9 @@ impl AgentHost {
 
     /// Every call ends here, once, whether it ran or not.
     fn finish(&self, id: &str, mut result: ToolResult, took: Duration, display: Option<Value>) -> ToolResult {
+        // Esc came before it, and the screen says that in its own words.
+        let is_stopped = display.is_none() && result == not_run(id);
+        let display = display.or_else(|| is_stopped.then(|| json!({"stopped": true, "words": ""})));
         clean(&mut result, &self.shared.masker);
         self.emit(EventBody::ToolFinished {
             call_id: id.to_owned(),
@@ -945,10 +1000,17 @@ fn to_result(
             (ToolResult { call_id: id.into(), content, is_error: output.is_error }, output.display)
         }
         Err(ToolError::Failed(text)) => (ToolResult::error(id, text), None),
-        Err(ToolError::Interrupted(text)) => {
-            (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), None)
+        Err(ToolError::Interrupted(text)) => stopped(id, &text, json!({"words": text})),
+        Err(ToolError::Stopped(output)) => {
+            stopped(id, &text_in(&output.content), output.display.unwrap_or_else(|| json!({})))
         }
     }
+}
+
+/// To the model it is an error. The screen doesn't call it one, because somebody wanted it.
+fn stopped(id: &str, text: &str, mut display: Value) -> (ToolResult, Option<Value>) {
+    display["stopped"] = true.into();
+    (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), Some(display))
 }
 
 /// Makes a result fit for the model, the screen and the disk.

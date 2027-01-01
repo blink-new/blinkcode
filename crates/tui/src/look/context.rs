@@ -12,7 +12,7 @@ use super::{
 use crate::{
     format,
     meter::Meter,
-    style::{ACCENT, SOFT, Style, TEXT},
+    style::{SOFT, Style, TEXT},
     text::{self, Line, wrap},
     transcript,
 };
@@ -43,7 +43,7 @@ pub struct Context {
 pub fn rows(context: &Context, meter: &Meter, folders: [&str; 2], is_busy: bool, width: usize) -> Vec<Line> {
     let page = Page { folders, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
     let Some(report) = &context.report else {
-        let mut out = page.how_full(meter.context, meter.window, None);
+        let mut out = page.how_full(meter.context, meter.window, None, false);
         let words = if is_busy { "Context appears after this step" } else { "…" };
         out.extend([Line::default(), Line::new(words, SOFT)]);
         return out;
@@ -51,9 +51,13 @@ pub fn rows(context: &Context, meter: &Meter, folders: [&str; 2], is_busy: bool,
     if context.has_details {
         return page.every_part(report);
     }
-    let mut out = page.how_full(report.used, report.window, report.summary_at);
-    out.extend([Line::default(), Line::new("Context", TEXT.bold())]);
+    let mut out = page.how_full(report.used, report.window, report.summary_at, report.is_estimate);
+    // The bar above is a share of the window, and these are shares of what is used of it.
+    let mut heading = Line::new(&format!("{:<1$}", "Context", page.names), TEXT.bold());
+    heading.push(&format!("% of the {} in use", format::count(report.used)), SOFT);
+    out.extend([Line::default(), cut(heading, width)]);
     out.extend(groups(report).iter().map(|group| page.group(group, report.used)));
+    out.extend(page.starting(report));
     if !report.advice.is_empty() {
         out.push(Line::default());
     }
@@ -72,6 +76,7 @@ struct Group<'a> {
 }
 
 const OURS: &str = "Blink Code";
+const SERVERS: &str = "MCP servers";
 
 fn name_of(kind: ContextKind) -> &'static str {
     match kind {
@@ -82,7 +87,7 @@ fn name_of(kind: ContextKind) -> &'static str {
         ContextKind::Attachment | ContextKind::Pictures => "Attached",
         ContextKind::Instructions | ContextKind::Notes => "Instructions",
         ContextKind::Skill | ContextKind::Skills => "Skills",
-        ContextKind::Server => "MCP servers",
+        ContextKind::Server => SERVERS,
         ContextKind::Program | ContextKind::Tool | ContextKind::Facts => OURS,
     }
 }
@@ -111,7 +116,7 @@ struct Page<'a> {
 
 impl Page<'_> {
     /// `In use   ███░░░░░   38% full`, and the numbers below it.
-    fn how_full(&self, used: u64, window: u64, summary_at: Option<u64>) -> Vec<Line> {
+    fn how_full(&self, used: u64, window: u64, summary_at: Option<u64>, is_estimate: bool) -> Vec<Line> {
         if window == 0 {
             // Nothing was sent yet, so nobody knows how much fits.
             return vec![self.named("In use", &Line::new("…", SOFT))];
@@ -119,6 +124,7 @@ impl Page<'_> {
         let share = (used as f64 / window as f64).min(1.0);
         let bar = bar(share, "full", self.width.saturating_sub(self.names));
         let numbers = [
+            ((if is_estimate { "about " } else { "" }).to_owned(), SOFT),
             (format!("{} of {}", format::count(used), format::count(window)), TEXT),
             (summary_at.map(|at| format!(", summarized at {}", format::count(at))).unwrap_or_default(), SOFT),
         ];
@@ -152,6 +158,21 @@ impl Page<'_> {
         self.fitting_behind(row, &largest)
     }
 
+    /// `MCP servers        …          github is starting`: what nobody can count yet.
+    fn starting(&self, report: &ContextReport) -> Option<Line> {
+        let all: Vec<_> = report.starting.iter().map(|name| text::exact(name)).collect();
+        let words = match &*all {
+            [] => return None,
+            [one] => format!("{one} is starting"),
+            all if all.len() <= NAMED => format!("{} are starting", all.join(", ")),
+            all => format!("{} servers are starting", all.len()),
+        };
+        let names = self.names;
+        let row = format!("{SERVERS:<names$}{:>NUMBER$}{GAP}    {GAP}", "…");
+        let row = Line::new(&row, SOFT);
+        Some(self.fitting_behind(row, &[(words, SOFT)]))
+    }
+
     /// Every part, the largest first.
     fn every_part(&self, report: &ContextReport) -> Vec<Line> {
         let row = |part: &ContextPart| {
@@ -160,7 +181,14 @@ impl Page<'_> {
             line.push(&self.label(part, self.width.saturating_sub(line.width()).max(1)), TEXT);
             cut(line, self.width)
         };
-        let mut out: Vec<Line> = report.parts.iter().take(PARTS).map(row).collect();
+        let names = self.names;
+        let starting = |name: &String| {
+            let row = format!("{:>NUMBER$}{GAP}{SERVERS:<names$}{} is starting", "…", text::exact(name));
+            cut(Line::new(&row, SOFT), self.width)
+        };
+        // Those stand above a long list, where they are seen.
+        let mut out: Vec<Line> = report.starting.iter().map(starting).collect();
+        out.extend(report.parts.iter().take(PARTS).map(row));
         let rest = report.parts.get(PARTS..).unwrap_or_default();
         if !rest.is_empty() {
             let tokens = rest.iter().map(|part| part.tokens).sum();
@@ -188,11 +216,7 @@ impl Page<'_> {
 
     /// What stands between backticks is something to type.
     fn advice(&self, advice: &str) -> Line {
-        let mut line = Line::default();
-        for (at, words) in self.near(&text::exact(advice)).split('`').enumerate() {
-            line.push(words, if at % 2 == 1 { ACCENT } else { SOFT });
-        }
-        line
+        Line::with_code(&self.near(&text::exact(advice)), SOFT)
     }
 
     /// Nobody needs to read the folder they are in.

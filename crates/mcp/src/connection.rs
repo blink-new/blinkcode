@@ -27,8 +27,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Host, Launch, Refusal, ServerConfig, Transport,
+    Host, Launch, Refusal, ServerConfig, ServerEntry, Transport,
     client::{Client, Progress},
+    keys::Keys,
     offer::{Listing, MAX_OTHERS, MAX_TOOLS},
     process::{LastOutput, Process},
     remote::{Site, Trouble},
@@ -73,6 +74,16 @@ pub(crate) struct Context {
 }
 
 impl Context {
+    /// The variables with the keys of this server, read for each start and not remembered.
+    pub(crate) async fn variables_of(
+        &self,
+        entry: &ServerEntry,
+        transport: &Transport,
+    ) -> Result<Variables, String> {
+        let keys = Keys::new(self.tokens.place.clone()).read(entry, transport).await?;
+        Ok(Variables { keys, ..Variables::clone(&self.variables) })
+    }
+
     fn client(&self, name: &str) -> Arc<Client> {
         Arc::new(Client::new(
             name,
@@ -115,7 +126,7 @@ impl From<Refusal> for Failure {
 
 impl Failure {
     pub(crate) fn sign_in(challenge: String) -> Self {
-        Self { challenge: Some(challenge), ..Self::from("it needs a sign-in".to_owned()) }
+        Self { challenge: Some(challenge), ..Self::from("Sign-in required".to_owned()) }
     }
 }
 
@@ -150,20 +161,22 @@ pub(crate) enum CallError {
 impl Connection {
     /// Start the server and agree on a version. The caller limits the time.
     pub(crate) async fn open(
-        name: &str,
+        entry: &ServerEntry,
         config: &ServerConfig,
         gate: &Gatekeeper,
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
     ) -> Result<Self, Failure> {
+        let name = entry.name.as_str();
+        let variables = &context.variables_of(entry, &config.transport).await?;
         let remote = match &config.transport {
             Transport::Stdio(launch) => {
-                return Self::open_program(name, launch, gate, context, era, clues).await;
+                return Self::open_program(name, launch, gate, context, variables, era, clues).await;
             }
             Transport::Http(remote) | Transport::Sse(remote) => remote,
         };
-        let site = Site::new(name, remote, gate, &context.variables, &context.net, &context.tokens).await?;
+        let site = Site::new(name, remote, gate, variables, &context.net, &context.tokens).await?;
         let handshake = ClientLifecycleMode::Initialize;
         if matches!(config.transport, Transport::Http(_)) {
             let mode = if era == Some(Era::Handshake) { handshake.clone() } else { any_version() };
@@ -193,6 +206,7 @@ impl Connection {
         launch: &Launch,
         gate: &Gatekeeper,
         context: &Context,
+        variables: &Variables,
         era: Option<Era>,
         clues: &Clues,
     ) -> Result<Self, Failure> {
@@ -203,8 +217,7 @@ impl Connection {
         };
         let mut failure = None;
         for mode in modes {
-            let (process, stdout, stdin) =
-                Process::start(gate.clear().await?, launch, &context.variables).await?;
+            let (process, stdout, stdin) = Process::start(gate.clear().await?, launch, variables).await?;
             let stray = Stray::default();
             clues.set(&stray, process.output());
             let transport = Lines::new(stdout, stdin, stray.clone());
@@ -224,7 +237,7 @@ impl Connection {
                 }
             }
         }
-        Err(failure.unwrap_or_else(|| "it could not be started".to_owned().into()))
+        Err(failure.unwrap_or_else(|| "Couldn't start the server".to_owned().into()))
     }
 
     async fn keep(
@@ -632,7 +645,7 @@ impl Connection {
             tokio::select! {
                 biased;
                 () = limits.cancel.cancelled() => {
-                    waiting.give_up("cancelled by the person");
+                    waiting.give_up("Canceled by the user");
                     self.check_life();
                     return Err(CallError::Cancelled);
                 }
@@ -817,7 +830,7 @@ impl Watch {
     }
 
     async fn ending(&mut self) -> Failure {
-        let closed = || "it closed the connection".to_owned();
+        let closed = || "Server closed the connection".to_owned();
         match self {
             Self::Process(process, stray) => {
                 let reason = process.ending().await.unwrap_or_else(closed);
@@ -858,14 +871,17 @@ pub(crate) fn explain_start(error: &ClientInitializeError) -> String {
     match error {
         ClientInitializeError::NoCompatibleProtocolVersion { server_supported, .. } => {
             let versions: Vec<&str> = server_supported.iter().map(ProtocolVersion::as_str).collect();
-            format!("it speaks only MCP {}, which we don't know", one_line(&versions.join(", "), 100))
+            format!(
+                "No compatible MCP version. The server only supports MCP {}.",
+                one_line(&versions.join(", "), 100)
+            )
         }
         ClientInitializeError::JsonRpcError(error) => {
-            format!("it refused to start: {}", one_line(&error.message, 300))
+            format!("Server refused to start: {}", one_line(&error.message, 300))
         }
         ClientInitializeError::LegacyFallbackFailed { fallback, .. } => explain_start(fallback),
-        ClientInitializeError::ConnectionClosed(_) => "it closed the connection".into(),
-        error => format!("it didn't start as MCP asks: {}", one_line(&error.to_string(), 300)),
+        ClientInitializeError::ConnectionClosed(_) => "Server closed the connection".into(),
+        error => format!("MCP initialization failed: {}", one_line(&error.to_string(), 300)),
     }
 }
 
@@ -873,7 +889,7 @@ fn explain(error: &ServiceError) -> String {
     match error {
         ServiceError::McpError(error) => one_line(&error.message, 1_000),
         ServiceError::TransportClosed => "the connection is closed".into(),
-        ServiceError::TransportSend(_) => "it no longer takes messages".into(),
+        ServiceError::TransportSend(_) => "Server stopped accepting messages".into(),
         error => one_line(&error.to_string(), 300),
     }
 }

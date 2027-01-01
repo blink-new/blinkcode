@@ -10,14 +10,15 @@ use crate::{
         conversation::{self, Reader},
         foot::{self, Foot},
         frame::{self, ledger, put_row, put_sign},
-        rows::step_rows,
+        rows::{TO_READ, step_rows},
         signs::{GAP, NARROW, VERBS},
         start::{self, Head, Start},
         wordmark,
     },
+    menu::{LEAST_ROWS, MOST_ROWS},
     quiet::QUIET_MS,
     receipt,
-    style::Ink,
+    style::{Ink, Style},
     transcript::one_line,
 };
 
@@ -33,11 +34,26 @@ const START: usize = 14;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
 
+/// What the two keys do with a prompt while the model works.
+const NOW_OR_LATER: &str = "enter send now    tab after this";
+/// Cells for what the model thinks right now.
+const LEAST_THOUGHT: usize = 16;
+
+/// A blank row at the edge of the window, where there is room for one.
+fn air_below(screen: &Screen) -> usize {
+    usize::from(screen.rows() >= HIGH)
+}
+
 impl App {
     /// Draw the state a moment later, when an open question takes answers.
     pub fn settle_for_picture(&mut self, screen: &mut Screen) {
         self.draw(screen);
-        self.shown_at(self.now.saturating_sub(QUIET_MS));
+        let before = self.now.saturating_sub(QUIET_MS);
+        self.shown_at(before);
+        if let Some(page) = &mut self.page {
+            page.quiet = Quiet::default();
+            page.quiet.shown(before);
+        }
         self.set_time(self.now);
         self.draw(screen);
     }
@@ -82,7 +98,9 @@ impl App {
                 && !matches!(panel.what, What::Takeover(_, Some(_)));
         }
         let floor = self.own_lines_top(screen);
-        let is_page = self.draw_page(screen, &place, floor) || self.draw_models(screen, &place, floor);
+        let is_page = self.draw_page(screen, &place, floor)
+            || self.draw_server(screen, &place, floor)
+            || self.draw_models(screen, &place, floor);
         if !is_page && self.draw_start(screen, floor) {
             self.draw_own_lines(screen, &self.start_place(screen), floor);
         } else {
@@ -95,6 +113,25 @@ impl App {
         self.draw_pointer(screen);
     }
 
+    /// One server, in place of the page it was chosen on. False when none is open.
+    fn draw_server(&mut self, screen: &mut Screen, place: &Place, floor: usize) -> bool {
+        let is_open = matches!(self.panel, Some(Panel { what: What::Server(..), .. }));
+        if !is_open || !self.questions.is_empty() {
+            return false;
+        }
+        let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= LOW));
+        let head = if self.is_inline || screen.rows() < HIGH { 0 } else { self.draw_header(screen, place) };
+        let armed = self.panel_is_armed();
+        if let Some(Panel { what: What::Server(server, scroll), selected, .. }) = &self.panel {
+            let height = bottom.saturating_sub(head);
+            let count = server.choices().0.len();
+            // In the terminal's own scrollback it takes no more rows than it needs.
+            let rows = server.rows(*selected, *scroll, armed, place.width, height, !self.is_inline);
+            frame::card(screen, place, bottom, rows, (*selected, count));
+        }
+        true
+    }
+
     /// The conversation, below it whatever has the keyboard, and the last line at the foot.
     fn draw_session(&mut self, screen: &mut Screen, place: &Place, floor: usize) {
         let mut bottom = self.draw_meter(screen, place, floor);
@@ -102,8 +139,13 @@ impl App {
         let count = self.panel.as_ref().map_or(0, |panel| panel.what.count());
         let height = bottom.saturating_sub(4);
         let armed = self.panel_is_armed();
-        let asks = |screen: &mut Screen, rows, selected| {
-            let top = frame::card(screen, place, bottom, rows, (selected, count));
+        let mut is_cut = false;
+        let mut asks = |screen: &mut Screen, (rows, mark): (Vec<Line>, usize), selected| {
+            // As with the questions of the agent: what has no room can't be read, and takes no answer.
+            is_cut = rows.len() > bottom;
+            let (rows, mark, count) =
+                if is_cut { (choices::too_small(place.width, bottom), 0, 0) } else { (rows, mark, count) };
+            let top = frame::card(screen, place, bottom, (rows, mark), (selected, count));
             put_sign(screen, place, top, signs::QUESTION);
             top
         };
@@ -122,10 +164,6 @@ impl App {
                 choices::end(&mut rows, choices::keys("choose", "leave it", armed, place.width), height);
                 asks(screen, (rows, mark), *selected)
             }
-            Some(Panel { what: What::Server(server, scroll), selected, .. }) => {
-                let rows = server.rows(*selected, *scroll, armed, place.width, height);
-                frame::card(screen, place, bottom, rows, (*selected, count))
-            }
             _ if self.agent_list.is_some() => {
                 let first = if self.is_inline || screen.rows() < HIGH { 0 } else { 4 };
                 if self.draw_side(screen, place, first, bottom) {
@@ -138,8 +176,11 @@ impl App {
             _ if self.reading.is_some() => self.draw_reading(screen, place, bottom),
             _ => self.draw_prompt(screen, place, bottom, false),
         };
+        if let Some(panel) = self.panel.as_mut().filter(|_| is_cut) {
+            panel.in_frame = false;
+        }
         let above = bottom;
-        if !self.queue.is_empty() {
+        if !self.queue.is_empty() || self.on_its_way().next().is_some() {
             bottom = self.draw_queue(screen, place, bottom.saturating_sub(1));
         }
         bottom = self.draw_steps(screen, place, bottom);
@@ -165,17 +206,23 @@ impl App {
             && self.shown_agent.is_none()
             && self.turn.is_none()
             && self.queue.is_empty()
+            // Its row has no place there, and a goal that rests is what one came back for.
+            && !self.goals.has_goal()
             && self.waits_for_money().is_none();
         if self.is_inline || !is_quiet || floor < START || !self.transcript.has_not_begun() {
             return false;
         }
         let place = self.start_place(screen);
         let head = Head::largest(&place, screen.rows());
-        let notes: Vec<Line> = if self.transcript.is_empty() {
+        let mut notes: Vec<Line> = if self.transcript.is_empty() {
             Vec::new()
         } else {
             self.transcript.view(place.width, MOST_NOTES + 1).iter().map(|row| row.line.clone()).collect()
         };
+        if let Some(words) = &self.server_down {
+            let none = Line::default();
+            wrap(&Line::new(&text::prose(words), SOFT), place.width, &none, &none, &mut notes);
+        }
         if notes.len() > MOST_NOTES || self.transcript.is_scrolled() {
             // They matter more than a name in large letters.
             return false;
@@ -189,12 +236,12 @@ impl App {
         let field_end = usual + rows + 2;
         arranged.draw(screen, &place, rows - 1, floor, since);
         self.draw_prompt(screen, &place, field_end, true);
-        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+        if let Some(said) = self.passing() {
             // For as long as it is there, it covers what stands below the field.
             let mut rows = Vec::new();
             let none = Line::default();
-            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
-            rows.truncate(4);
+            wrap(&said, place.width, &none, &none, &mut rows);
+            rows.truncate(floor.saturating_sub(field_end + 1));
             for row in field_end..(field_end + rows.len() + 1).min(floor) {
                 screen.paint(place.mark, row, place.right, TEXT);
                 screen.areas.retain(|area| area.row != row);
@@ -221,6 +268,7 @@ impl App {
             payer: &self.payer,
             is_signed_out: self.is_signed_out,
             set_up: self.set_up,
+            others_have: self.others_have.as_ref().map(|(what, place)| (&**what, *place)),
             is_before: false,
             has_alt: self.has_alt,
             news: &self.news,
@@ -231,13 +279,13 @@ impl App {
     /// `room` cells, or not at all. Then whether that is all that the last turn changed.
     fn changed(&self, room: usize) -> Option<(Line, bool)> {
         let works = self.turn.is_some();
-        let of_turn = self.transcript.changed(works)?;
+        let of_turn = self.transcript.changed(works);
         let diff = if self.in_folder.is_some() { DIFF } else { DIFF_TURN };
-        let files = self.in_folder.filter(|_| works || !self.is_counting).unwrap_or(of_turn);
+        let files = self.in_folder.filter(|_| works || !self.is_counting).or(of_turn)?;
         if files == FileCount::default() {
             return None;
         }
-        let is_all = files == of_turn;
+        let is_all = Some(files) == of_turn;
         let can_undo = !works && self.transcript.offers_undo();
         let line = |commands: &[&str], is_short: bool| {
             let mut line = receipt::total(&files, is_short);
@@ -308,8 +356,10 @@ impl App {
 
     /// On the same left edge as the line above them.
     fn draw_own_lines(&self, screen: &mut Screen, place: &Place, floor: usize) {
+        // Right below the last row of ours. That one stands at the very end of a low window.
+        let first = floor - air_below(screen);
         for (at, line) in self.own_lines.iter().enumerate().take(screen.rows() - floor) {
-            screen.put_line(place.left, floor - 1 + at, place.right, line);
+            screen.put_line(place.left, first + at, place.right, line);
         }
     }
 
@@ -332,10 +382,17 @@ impl App {
     }
 
     fn draw_foot(&self, screen: &mut Screen, place: &Place, bottom: usize, has_model: bool) -> usize {
-        // A blank row at the edge of the window, where there is room for one.
-        let air = usize::from(screen.rows() >= HIGH);
-        let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
-        Foot { has_model, ..self.foot() }.draw(screen, place, row);
+        let Some(row) = bottom.checked_sub(1 + air_below(screen)) else { return 0 };
+        // Nothing may move under a pointer that is about to click an answer a second time. So what is said
+        // under a question takes this row, and none of its own.
+        match self.said.as_ref().filter(|(_, until)| *until > self.now && !self.questions.is_empty()) {
+            Some((said, _)) => {
+                let said = text::prose(said).replace('\n', " ");
+                let line = Line::with_code(&said, SOFT).shortened(place.width, SOFT);
+                screen.put_line(place.left, row, place.right, &line);
+            }
+            None => Foot { has_model, ..self.foot() }.draw(screen, place, row),
+        }
         row
     }
 
@@ -348,7 +405,12 @@ impl App {
             mode: self.mode_is_known.then_some(self.mode),
             model: self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
-            has_no_walls: self.sandbox == Some(false),
+            view: match self.look.view {
+                View::Normal => None,
+                View::Verbose => Some("verbose view"),
+                View::Focus => Some("focus view"),
+            },
+            has_no_walls: matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_))),
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
             meter,
@@ -383,21 +445,37 @@ impl App {
         row
     }
 
-    /// Prompts for after this turn, over the line, where they were typed.
+    /// Over the line, where they were typed: what was sent and nobody has read, and then the prompts for after this
+    /// turn.
     fn draw_queue(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         const MOST: usize = 3;
-        let shown = self.queue.len().min(MOST).min(bottom / 4);
+        const TAKES_BACK: &str = "up takes it back";
+        // It has gone out, so nothing here takes it back.
+        let sent = self.on_its_way().map(|sent| {
+            let words = Words::of(&sent.parts.iter().collect::<Vec<_>>()).into_text();
+            (
+                "Sent",
+                if words.trim().is_empty() { "a picture".to_owned() } else { words },
+                "read after this step",
+            )
+        });
+        let queued = self.queue.iter().enumerate().map(|(at, queued)| {
+            let hint = if at + 1 == self.queue.len() { TAKES_BACK } else { "" };
+            (if at == 0 { "Next" } else { "Then" }, queued.for_editor(), hint)
+        });
+        let all: Vec<_> = sent.chain(queued).collect();
         let mut row = bottom;
-        for (at, queued) in self.queue.iter().enumerate().rev().take(shown) {
+        for (name, words, hint) in all.iter().rev().take(MOST.min(bottom / 4)) {
             row -= 1;
-            let mut line = frame::label(if at == 0 { "Next" } else { "Then" }, SOFT);
-            let text = text::prose(&queued.for_editor()).replace('\n', " ");
-            let hint = if at + 1 == self.queue.len() { "up takes it back" } else { "" };
+            let mut line = frame::label(name, SOFT);
+            // Of a paste of megabytes only the beginning is seen.
+            let end = words.char_indices().nth(1_000).map_or(words.len(), |(at, _)| at);
+            let text = text::prose(&words[..end]).replace('\n', " ");
             line.push(&text::shorten(&text, place.width.saturating_sub(VERBS + hint.len() + 2)), TEXT);
             line.push(&" ".repeat(place.width.saturating_sub(line.width() + hint.len())), TEXT);
             line.push(hint, SOFT);
             screen.put_line(place.left, row, place.right, &line);
-            if !hint.is_empty() {
+            if *hint == TAKES_BACK {
                 let cols = place.right.saturating_sub(hint.len())..place.right;
                 screen.areas.push(Area::new(row, cols, Hit::Key(Code::Up.into())));
             }
@@ -434,6 +512,9 @@ impl App {
 
     /// The field to write in ends right above `bottom`. Gives the first row that is used.
     fn draw_prompt(&mut self, screen: &mut Screen, place: &Place, bottom: usize, is_start: bool) -> usize {
+        if let Some(action) = self.rekeying {
+            return self.draw_wait_for_key(screen, place, bottom, action);
+        }
         let rows = self.draft.rows(place.width);
         let (col, row) = self.draft.place(&rows);
         // Long prompts scroll inside their part of the screen, with the cursor in view.
@@ -471,11 +552,56 @@ impl App {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
             }
         }
+        // Both would stand at the end of the first row, and the paste says it only while the cursor is beside it.
+        let mut is_taken = false;
+        if self.draft.is_beside_paste() && self.menu.is_none() {
+            let (from, at) = (place.right.saturating_sub(2 + text::width(TO_READ)), top + row - skipped);
+            if place.left + rows[row].line.width() + 3 < from {
+                let end = screen.put(from, at, place.right, TO_READ, SOFT.on(Paper::Field));
+                let key = Key { ctrl: true, ..Key::new(Code::Char('o')) };
+                screen.areas.push(Area::new(at, from..end, Hit::Key(key)));
+                is_taken = at == top;
+            }
+        }
+        let has_room = place.left + col + text::width(NOW_OR_LATER) + 5 < place.right;
+        if self.has_two_ways() && has_room && !is_taken {
+            let mut from = place.right - text::width(NOW_OR_LATER) - 2;
+            for part in NOW_OR_LATER.split_inclusive(' ') {
+                let is_key = matches!(part.trim(), "enter" | "tab");
+                let style = if is_key { ACCENT.bold() } else { SOFT };
+                from = screen.put(from, top, place.right, part, style.on(Paper::Field));
+            }
+        }
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
         let above = self.draw_pictures(screen, place, first);
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
         above
+    }
+
+    /// While it works a prompt can go out at once or wait for the end, and nothing else has the end of its first row.
+    fn has_two_ways(&self) -> bool {
+        let is_prompt = !self.draft.is_blank() && !self.draft.is_own() && !self.is_command;
+        let is_free = self.menu.is_none() && self.panel.is_none() && !self.has_covered_draft();
+        self.turn.is_some() && self.shown_agent.is_none() && is_prompt && is_free
+    }
+
+    /// The next key is for `/keys` and writes nothing, so there is no prompt and no cursor.
+    fn draw_wait_for_key(
+        &mut self,
+        screen: &mut Screen,
+        place: &Place,
+        bottom: usize,
+        action: &str,
+    ) -> usize {
+        let pad = usize::from(screen.rows() >= HIGH);
+        let first = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
+        let mut line = Line::new(&format!("Press the new key to {}", key_name(action)), TEXT);
+        line.push("    esc cancel", SOFT);
+        frame::put_in_field(screen, place, first + pad, &line);
+        self.places.prompt = (first + pad, 1, place.left);
+        self.places.prompt_skipped = 0;
+        first
     }
 
     /// Where a command of the person's own runs, and what can't be seen of it, are known before Enter.
@@ -525,8 +651,8 @@ impl App {
             &format!("Message {name}    esc back")
         } else if self.panel.is_some() {
             "Or ask for something else"
-        } else if self.turn.is_some() {
-            "Say more while it works"
+        } else if let Some(turn) = &self.turn {
+            if turn.retry.is_some() { "Say more for when it goes on" } else { "Say more while it works" }
         } else if is_start || self.transcript.has_not_begun() {
             self.idea.as_deref().unwrap_or("What should we work on?")
         } else {
@@ -590,19 +716,21 @@ impl App {
     /// The list stands over whatever is there: in the rows `below` the field when there is room, or else
     /// above the row `above`. So the field never moves.
     fn draw_menu(&self, screen: &mut Screen, place: &Place, above: usize, below: std::ops::Range<usize>) {
-        let Some(menu) = self.menu.as_ref().filter(|_| self.questions.is_empty()) else { return };
-        let (rows, mark) = menu.rows(place.width.saturating_sub(2));
-        // By the most it can have: it never changes sides while it gets shorter.
-        let is_below = crate::menu::MOST_ROWS + 1 < below.len();
-        // The title and the keys, each with a blank row, where there is room for them.
-        let has_room = |around: &usize| {
-            crate::menu::MOST_ROWS + 2 * around < if is_below { below.len() - 1 } else { above }
-        };
-        let around = menu.title().map(|_| 2).filter(has_room).unwrap_or(0);
+        let Some(menu) = self.menu.as_ref().filter(|_| self.list_has_keyboard()) else { return };
+        // By the window alone: it never changes sides while it gets shorter.
+        let is_below = LEAST_ROWS + 1 < below.len();
+        let room = if is_below { below.len() - 1 } else { above };
+        // The title and the keys, each with a blank row, where there is room for them. What completes a word in a
+        // sentence has neither: there Tab and Enter mean what they mean everywhere.
+        let has_title = menu.title().is_some() && MOST_ROWS + 4 < room;
+        let around = if has_title { 2 } else { 0 };
+        let keys = if menu.is_search() { menu.rows_for_keys(room - around) } else { 0 };
+        let most = if is_below || keys > 0 { room - around - keys } else { MOST_ROWS };
+        let (rows, mark) = menu.rows(place.width.saturating_sub(2), most.min(MOST_ROWS));
         let (top, end) = if is_below {
             (below.start + 1, below.end)
         } else {
-            (above.saturating_sub(rows.len() + 2 * around + 1), above)
+            (above.saturating_sub(rows.len() + around + keys + 1), above)
         };
         let skipped = if is_below { 0 } else { rows.len().saturating_sub(above) };
         for row in top.saturating_sub(1)..end {
@@ -611,9 +739,11 @@ impl App {
         }
         if let Some(title) = menu.title().filter(|_| around > 0) {
             put_row(screen, place, top, &Line::new(&text::shorten(title, place.width), TEXT.bold()));
+        }
+        if keys > 0 {
             let choose = [("↑↓", "move"), ("enter", "choose"), ("esc", "back")];
-            let keys = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
-            put_row(screen, place, top + around + rows.len() + 1, &keys);
+            let words = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
+            put_row(screen, place, top + around + rows.len() + keys - 1, &words);
         }
         let top = top + around;
         frame::put_rows(screen, place, top, rows.get(skipped..).unwrap_or_default());
@@ -697,10 +827,6 @@ impl App {
             line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS + sign.len())), TEXT);
             below.extend([Line::default(), line]);
         }
-        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
-            let said = text::prose(said).replace('\n', " ");
-            below.extend([Line::default(), Line::new(&text::shorten(&said, place.width), SOFT)]);
-        }
         let mut panel = self.questions.rows(place.width, height.saturating_sub(below.len()));
         panel.rows.extend(below);
         panel
@@ -712,10 +838,10 @@ impl App {
         // A blank row stands below it, where there is room.
         let air = usize::from(screen.rows() >= LOW);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
-        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+        if let Some(said) = self.passing() {
             let none = Line::default();
             let mut rows = Vec::new();
-            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            wrap(&said, place.width, &none, &none, &mut rows);
             rows.truncate(4);
             let top = row.saturating_sub(rows.len() - 1);
             for (at, line) in rows.iter().enumerate() {
@@ -749,7 +875,8 @@ impl App {
         let mut line = Line::new(&text::shorten(&what, place.width), ACCENT.bold());
         line.push_line(&command);
         if let Some(since) = since {
-            line.push(&format!("    {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
+            let gap = if what.ends_with(" for") { " " } else { "    " };
+            line.push(&format!("{gap}{}", format::elapsed(self.now.saturating_sub(since))), SOFT);
         }
         let mut end = screen.put_line(place.left, row, place.right, &line);
         let back = Key { ctrl: true, ..Key::new(Code::Char('b')) };
@@ -772,6 +899,12 @@ impl App {
             let after = screen.put(from, row, place.right, name, ACCENT.bold());
             end = screen.put(after, row, place.right, does, SOFT);
             screen.areas.push(Area::new(row, from..end, Hit::Key(key)));
+        }
+        // Behind the clock and the keys, so that those never move while it writes. Less than this says nothing.
+        let from = end + GAP.len() + 1;
+        let room = place.right.saturating_sub(from);
+        if let Some(thought) = self.transcript.thought().filter(|_| own.is_none() && room >= LEAST_THOUGHT) {
+            screen.put(from, row, place.right, &text::shorten_words(&thought, room), SOFT.italic());
         }
         row
     }
@@ -809,7 +942,8 @@ impl App {
             let wait = format::elapsed((retry.at.saturating_sub(self.now) + 999).max(1_000));
             let count =
                 if retry.of > 0 { format!(", {} of {}", retry.attempt, retry.of) } else { String::new() };
-            return (format!("Trying again in {wait}{count}"), None);
+            let why = if retry.is_offline { "Offline. " } else { "" };
+            return (format!("{why}Trying again in {wait}{count}"), None);
         }
         if turn.is_stopping {
             return ("Stopping".to_owned(), Some(turn.since));

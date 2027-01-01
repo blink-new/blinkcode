@@ -24,6 +24,8 @@ pub struct RetryPolicy {
     pub longest_asked: Duration,
     /// How long to wait for a network. Meanwhile nothing counts as an attempt.
     pub longest_offline: Duration,
+    /// The same for a person who sits there. It is enough for a tunnel, or for a laptop that wakes up.
+    pub offline_with_a_person: Duration,
 }
 
 impl RetryPolicy {
@@ -52,6 +54,7 @@ impl Default for RetryPolicy {
             longest_wait: Duration::from_secs(60),
             longest_asked: Duration::from_secs(15 * 60),
             longest_offline: Duration::from_secs(12 * 60 * 60),
+            offline_with_a_person: Duration::from_secs(30),
         }
     }
 }
@@ -66,8 +69,26 @@ const DEAR_USD: f64 = 1.0;
 /// "In zero seconds" is taken at its word this often in a row. Whoever goes on saying it is only busy.
 const AT_ONCE: u32 = 3;
 
+/// A server on this computer that was just started, or is starting again, is there after this.
+const STARTS: Duration = Duration::from_secs(1);
+
 /// Without a network we look for one at least this often.
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
+
+/// Nobody waits so much longer than they meant to, unless the computer slept meanwhile.
+const SLEPT: Duration = Duration::from_secs(60);
+
+/// There is no network.
+#[derive(Debug)]
+struct Offline {
+    since: SystemTime,
+    /// When that was seen last, and how long to wait from then on.
+    seen: SystemTime,
+    wait: Duration,
+    /// How often it was tried and for how long, since the computer woke up last.
+    times: u32,
+    tried: Duration,
+}
 
 /// The failures of one model call.
 #[derive(Debug, Default)]
@@ -81,8 +102,13 @@ pub(crate) struct Failures {
     since: Option<Instant>,
     cuts: Vec<Duration>,
     dear: u32,
-    /// Since when there is no network, and how often that was seen.
-    offline: Option<(SystemTime, u32)>,
+    offline: Option<Offline>,
+    /// Somebody sits there and sees that nothing happens.
+    pub is_watched: bool,
+    /// The last thing was that a server on this computer isn't running.
+    not_running: bool,
+    /// How many tries the person was told there are.
+    told: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -108,6 +134,11 @@ impl Failures {
             return self.wait_for_network(policy);
         }
         self.offline = None;
+        if let ModelError::NotRunning { .. } = error {
+            let was_told = std::mem::replace(&mut self.not_running, true);
+            return if was_told { Next::GiveUp(None) } else { Next::Wait(STARTS) };
+        }
+        self.not_running = false;
         if let Some(late) = lasted.filter(|lasted| *lasted >= LATE) {
             self.cuts.push(late);
             if let Some(after) = self.same_cut() {
@@ -144,12 +175,28 @@ impl Failures {
 
     /// Nothing was sent, so nothing was lost: looking again soon costs nothing.
     fn wait_for_network(&mut self, policy: &RetryPolicy) -> Next {
-        let (since, times) = self.offline.unwrap_or((SystemTime::now(), 0));
-        self.offline = Some((since, times + 1));
-        if since.elapsed().unwrap_or_default() >= policy.longest_offline {
-            return Next::GiveUp(Some(format!("That was so for {}.", in_words(policy.longest_offline))));
+        let now = SystemTime::now();
+        let new = || Offline { since: now, seen: now, wait: Duration::ZERO, times: 0, tried: Duration::ZERO };
+        let mut offline = self.offline.take().unwrap_or_else(new);
+        let passed = now.duration_since(offline.seen).unwrap_or_default();
+        if passed > offline.wait + SLEPT {
+            // The network needs a moment after the computer.
+            (offline.times, offline.tried) = (0, Duration::ZERO);
+        } else {
+            offline.tried += passed;
         }
-        Next::Wait(policy.first_wait.saturating_mul(1 << times.min(5)).min(LOOK_AGAIN))
+        let since = now.duration_since(offline.since).unwrap_or_default();
+        let next = if self.is_watched && offline.tried >= policy.offline_with_a_person {
+            Next::GiveUp(Some("When it is back, “go on” is enough.".into()))
+        } else if since >= policy.longest_offline {
+            Next::GiveUp(Some(format!("That was so for {}.", in_words(policy.longest_offline))))
+        } else {
+            offline.wait = policy.first_wait.saturating_mul(1 << offline.times.min(5)).min(LOOK_AGAIN);
+            Next::Wait(offline.wait)
+        };
+        (offline.seen, offline.times) = (now, offline.times + 1);
+        self.offline = Some(offline);
+        next
     }
 
     /// How long it is still tried in any case.
@@ -157,17 +204,32 @@ impl Failures {
         policy.at_least.saturating_sub(self.since.map_or(Duration::ZERO, |since| since.elapsed()))
     }
 
-    /// About how many attempts there will be at most, for the screen.
-    pub fn most(&self, policy: &RetryPolicy) -> u32 {
-        let more = self.left(policy).as_secs().div_ceil(policy.longest_wait.as_secs().max(1));
-        policy.attempts.max(self.count + u32::try_from(more).unwrap_or(u32::MAX))
+    /// How many tries there are at most, for the screen, or 0 when nobody can say. It gets smaller where the
+    /// waits are long, and never larger.
+    pub fn most(&mut self, policy: &RetryPolicy) -> u32 {
+        let left = self.left(policy);
+        // As if each wait from here on were the shortest it can be.
+        let (mut covered, mut more) = (Duration::ZERO, 0);
+        while covered < left && more < 1_000 {
+            covered += self.doubled(policy, self.waits + more) / 2;
+            more += 1;
+        }
+        let most = policy.attempts.max(self.count + more.saturating_sub(1));
+        let most = most.min(*self.told.get_or_insert(most));
+        self.told = Some(most);
+        // Who says "at once" again and again gets more tries than that.
+        if self.count > most { 0 } else { most }
+    }
+
+    /// Our own wait for the first time, the second and so on.
+    fn doubled(&self, policy: &RetryPolicy, times: u32) -> Duration {
+        policy.first_wait.saturating_mul(1 << times.saturating_sub(1).min(20)).min(policy.longest_wait)
     }
 
     /// Spread out, so that two hundred agents refused in the same moment don't come back in
     /// the same moment.
     fn wait(&self, policy: &RetryPolicy, asked: Option<Duration>) -> Duration {
-        let doubled =
-            policy.first_wait.saturating_mul(1 << (self.waits - 1).min(20)).min(policy.longest_wait);
+        let doubled = self.doubled(policy, self.waits);
         match asked {
             None => doubled / 2 + doubled.mul_f64(random()),
             Some(asked) => {
@@ -240,10 +302,50 @@ mod tests {
             assert!(wait <= LOOK_AGAIN, "{wait:?}");
         }
         assert_eq!(failures.count, 0);
-        failures.offline = Some((SystemTime::now() - policy.longest_offline, 9));
+        failures.offline.as_mut().unwrap().since -= policy.longest_offline;
         assert!(matches!(failures.next(&policy, &offline, None, 0.0), Next::GiveUp(Some(_))));
         wait_after(&mut failures, None);
-        assert_eq!((failures.count, failures.offline), (1, None));
+        assert_eq!((failures.count, failures.offline.is_none()), (1, true));
+    }
+
+    /// 3N1: whoever sits there gets their words back after half a minute. A computer that slept meanwhile has
+    /// looked for its network for no time at all.
+    #[test]
+    fn a_person_does_not_wait_long_for_a_network() {
+        let policy = RetryPolicy::default();
+        let offline = ModelError::Offline { message: "no network".into() };
+        // The clock of the test goes by the waits.
+        let tried = |failures: &mut Failures, sleeps_at: Option<u32>| {
+            let (mut waited, mut times) = (Duration::ZERO, 0);
+            while let Next::Wait(wait) = failures.next(&policy, &offline, None, 0.0) {
+                (waited, times) = (waited + wait, times + 1);
+                let sleep =
+                    if Some(times) == sleeps_at { Duration::from_secs(3_600) } else { Duration::ZERO };
+                failures.offline.as_mut().unwrap().seen -= wait + sleep;
+                if waited > Duration::from_secs(600) {
+                    break;
+                }
+            }
+            waited.as_secs()
+        };
+        let watched = || Failures { is_watched: true, ..Failures::default() };
+        let usual = tried(&mut watched(), None);
+        assert!((30..45).contains(&usual), "{usual} s");
+        let slept = tried(&mut watched(), Some(5));
+        assert!((usual + 10..80).contains(&slept), "{slept} s");
+        assert!(tried(&mut Failures::default(), None) > 600, "nobody sits there");
+    }
+
+    /// One more try after a moment, and then the person hears what to start.
+    #[test]
+    fn a_server_that_is_not_running_is_tried_once_more() {
+        let gone = ModelError::NotRunning { message: "Ollama isn't running.".into() };
+        let mut failures = Failures::default();
+        let mut next = |error: &ModelError| failures.next(&RetryPolicy::default(), error, None, 0.0);
+        assert_eq!([next(&gone), next(&gone)], [Next::Wait(STARTS), Next::GiveUp(None)]);
+        // It was there in between.
+        assert!(matches!(next(&busy(None)), Next::Wait(_)));
+        assert_eq!(next(&gone), Next::Wait(STARTS));
     }
 
     /// MODEL-240, MODEL-243, MODEL-245
@@ -288,12 +390,34 @@ mod tests {
                 let Next::Wait(wait) = failures.next(&policy, &busy(second), None, 0.0) else {
                     panic!("it gave up after {waited:?}");
                 };
-                waited += wait;
                 times += 1;
-                failures.since = Instant::now().checked_sub(waited);
                 assert!(failures.most(&policy) >= times);
+                waited += wait;
+                failures.since = Instant::now().checked_sub(waited);
             }
             assert!(waited < policy.at_least + Duration::from_secs(120) && times < 40, "{waited:?} {times}");
+        }
+    }
+
+    /// Quick refusals use up tries and hardly any time. "1 of 11, 2 of 12, 3 of 13" has no end for whoever reads
+    /// it.
+    #[test]
+    fn the_number_of_tries_to_come_never_grows() {
+        for (attended, asked) in
+            [(true, None), (false, None), (true, Some(1)), (false, Some(0)), (false, Some(1))]
+        {
+            let policy = RetryPolicy::with_a_person(attended);
+            let (mut failures, mut waited, mut told) = (Failures::default(), Duration::ZERO, Vec::new());
+            while let Next::Wait(wait) =
+                failures.next(&policy, &busy(asked.map(Duration::from_secs)), None, 0.0)
+            {
+                told.push((failures.count, failures.most(&policy)));
+                waited += wait;
+                failures.since = Instant::now().checked_sub(waited);
+            }
+            assert!(told[0].1 >= policy.attempts, "{told:?}");
+            assert!(told.is_sorted_by(|(_, before), (_, after)| before >= after), "{told:?}");
+            assert!(told.iter().all(|(count, most)| *most == 0 || count <= most), "{told:?}");
         }
     }
 

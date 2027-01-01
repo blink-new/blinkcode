@@ -50,6 +50,26 @@ async fn a_call_waits_for_the_answer_and_shows_what_will_run() {
     assert_eq!(stage.tools[0].count(), 1);
 }
 
+/// The time in which a question stood open is the person's, and not the turn's.
+#[tokio::test]
+async fn a_turn_does_not_count_the_time_of_a_question() {
+    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+        .with(FakeTool::echo("Bash"))
+        .asks_about("Bash");
+    let (session, began) = (stage.start(), std::time::Instant::now());
+    session.send(prompt_of("go")).await;
+    let question = wait_for(&session, "the question", is_question).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    answer(&session, request_id(&question), Decision::Allow).await;
+    let events = until_turn_ends(&session).await;
+    let all = began.elapsed().as_millis() as u64;
+    let took = events.iter().find_map(|event| match event.body {
+        EventBody::TurnFinished { duration_ms, .. } => Some(duration_ms),
+        _ => None,
+    });
+    assert!(took.is_some_and(|took| took + 690 <= all), "{took:?} of {all}");
+}
+
 /// While a question is open, a link can come to lead elsewhere. The yes was for the place it
 /// was asked about, so the new one is a new question.
 #[tokio::test]
@@ -199,7 +219,7 @@ async fn without_a_person_a_question_is_a_no_at_once() {
     assert_eq!(count(&events, is_question), 0);
     assert_eq!(count(&events, |body| matches!(body, EventBody::PermissionDenied { .. })), 2);
     let sent = results(&stage.requests()[1]);
-    assert!(text_of(&sent[0]).contains("nobody is here to give it"));
+    assert!(text_of(&sent[0]).contains("this run can't ask for it"));
     assert!(text_of(&sent[1]).contains("A rule forbids Rm."));
     assert_eq!(stage.tools[0].count() + stage.tools[1].count(), 0);
 }
@@ -225,6 +245,7 @@ async fn an_interrupt_leaves_a_history_every_provider_accepts() {
     session.send(Command::Interrupt).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    assert_eq!(stopped(&events), ["b", "c"], "the screen doesn't call them failed");
     session.send(prompt_of("something else")).await;
     until_turn_ends(&session).await;
     let request = &stage.requests()[1];
@@ -343,7 +364,7 @@ async fn an_interrupt_gives_unread_words_back() {
     let returned =
         wait_for(&session, "the words", |body| matches!(body, EventBody::PromptsReturned { .. })).await;
     assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Interrupted);
-    let EventBody::PromptsReturned { prompts } = returned.body else { panic!() };
+    let EventBody::PromptsReturned { prompts, .. } = returned.body else { panic!() };
     assert_eq!(prompts.len(), 2);
     assert_eq!(stage.requests().len(), 1, "nothing new is sent");
 }
@@ -407,6 +428,38 @@ async fn work_goes_on_when_the_network_is_back() {
     assert_eq!(told, 12, "four times as often as a call is tried here");
 }
 
+/// 3N1: somebody sits there, so it ends soon and says so, and an empty prompt sends the same once more. Whoever
+/// works on a goal, or where nobody can answer, goes on looking for a network.
+#[tokio::test]
+async fn whoever_waits_without_a_network_can_send_it_again() {
+    let offline =
+        || refuse(blinkcode_api::ModelError::Offline { message: "This computer is offline".into() });
+    let stage = |attended| {
+        let mut stage = Stage::new((0..12).map(|_| offline()).chain([say("Back again.")]));
+        stage.attended = attended;
+        stage.retry.offline_with_a_person = std::time::Duration::from_millis(5);
+        stage
+    };
+    let watched = stage(true);
+    let session = watched.start();
+    session.send(prompt_of("hello")).await;
+    let mut ended = until_turn_ends(&session).await;
+    let error = ended.iter().find_map(|event| match &event.body {
+        EventBody::Error { kind: ErrorKind::Offline, message, .. } => Some(message.clone()),
+        _ => None,
+    });
+    assert_eq!(error.as_deref(), Some("This computer is offline. When it is back, “go on” is enough."));
+    while outcome(&ended) == TurnOutcome::Failed {
+        session.send(Command::Prompt { parts: Vec::new() }).await;
+        ended = until_turn_ends(&session).await;
+    }
+    assert_eq!(messages(&ended).last().unwrap().plain_text(), "Back again.");
+    let requests = watched.requests();
+    assert!(requests.iter().all(|request| *request == requests[0]), "nothing was said twice");
+
+    assert_eq!(outcome(&stage(false).play("go").await), TurnOutcome::Done);
+}
+
 /// MODEL-245, MODEL-248, MODEL-021
 #[tokio::test]
 async fn when_retries_end_the_words_are_kept_and_can_be_sent_again() {
@@ -421,7 +474,7 @@ async fn when_retries_end_the_words_are_kept_and_can_be_sent_again() {
         EventBody::Error { kind: ErrorKind::Unavailable, message, .. } => Some(message.clone()),
         _ => None,
     });
-    assert_eq!(error.as_deref(), Some("the network failed It was sent 4 times."));
+    assert_eq!(error.as_deref(), Some("the network failed. It was sent 4 times."));
     assert_eq!(messages(&events).last().unwrap().plain_text(), "Half an");
     session.send(Command::Prompt { parts: Vec::new() }).await;
     until_turn_ends(&session).await;
@@ -481,6 +534,48 @@ async fn a_new_model_takes_over_a_call_that_waits() {
     assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
     assert_eq!(stage.requests()[1].model, "second");
     assert_eq!(session.spent().calls, 1, "MODEL-044: an error instead of an answer costs nothing");
+}
+
+/// MODEL-221: in the middle of the work somebody chooses a model that reads less at once. Room is
+/// made before it is asked, and it gets the tools that were made for it.
+#[tokio::test]
+async fn a_model_with_a_smaller_window_is_asked_only_after_room_was_made() {
+    let gate = Arc::new(Notify::new());
+    // One step that was read, so that there is something to sum up, and one that was not.
+    let read = call(&[("a", "Edit", "{}")]);
+    let long = call(&[("b", "Bash", "{}")]).counts(60_000);
+    let stage = Stage::new([read, long, say("Done by the small one.")])
+        .with(FakeTool::echo("Bash").waits_for(&gate))
+        .with(FakeTool::echo("Edit"))
+        .with(FakeTool::echo("apply_patch"));
+    *stage.model.summaries.lock().unwrap() = [say("What was done so far.")].into();
+    let session = stage.start();
+    session.send(prompt_of("run it")).await;
+    let is_bash =
+        |body: &EventBody| matches!(body, EventBody::ToolStarted { call, .. } if call.name == "Bash");
+    wait_for(&session, "the tool", is_bash).await;
+    session.send(Command::SetModel { model: SMALL.into() }).await;
+    gate.notify_one();
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let place = |wanted: fn(&EventBody) -> bool| events.iter().position(|event| wanted(&event.body)).unwrap();
+    let changed = place(|body| matches!(body, EventBody::ModelChanged { .. }));
+    let made = place(|body| matches!(body, EventBody::Compacted { .. }));
+    let answered =
+        events.iter().rposition(|event| matches!(event.body, EventBody::UsageUpdated { .. })).unwrap();
+    assert!(changed < made && made < answered, "{changed} {made} {answered}");
+    let requests = stage.requests();
+    assert_eq!(
+        requests.iter().map(|request| request.model.as_str()).collect::<Vec<_>>(),
+        ["main", "main", SMALL]
+    );
+    let text: String = requests[2].messages.iter().map(|message| message.plain_text()).collect();
+    assert!(text.contains("What was done so far.") && text.contains("run it"), "{text}");
+    let tools = |at: usize| requests[at].tools.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        (tools(1), tools(2)),
+        (vec!["Bash".into(), "Edit".into()], vec!["Bash".into(), "apply_patch".into()])
+    );
 }
 
 /// MODEL-024, MODEL-025: the price may come after the end, or the end may never come.
@@ -637,7 +732,7 @@ async fn a_loop_ends_at_its_budget_and_asks_nobody() {
     );
     assert_eq!((stage.requests().len(), stage.tools[0].count()), (2, 0));
     let refused = text_of(&results(&stage.requests()[1])[0]);
-    assert!(refused.contains("nobody is here to give it"), "{refused}");
+    assert!(refused.contains("this run can't ask for it"), "{refused}");
     session.send(prompt_of("are you there?")).await;
     until_turn_ends(&session).await;
     assert_eq!(stage.requests().len(), 3);

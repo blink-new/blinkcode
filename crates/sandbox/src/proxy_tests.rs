@@ -162,13 +162,14 @@ async fn only_allowed_hosts_can_be_reached() {
     assert_eq!(ask("--proxytunnel http://allowed.test/").await, (0, "hello from allowed.test\n".into()));
     assert_eq!(session.refused(), [""; 0]);
 
+    let refusal = "The sandbox doesn't allow refused.test. Ask the person to allow this domain.";
     let (_, said) = ask("http://refused.test/").await;
-    assert!(said.contains("doesn't allow refused.test"), "{said}");
+    assert!(said.contains(refusal), "{said}");
     assert_eq!(session.refused(), ["refused.test"]);
     let (code, said) = ask("--proxytunnel http://refused.test/").await;
     assert!(code != 0 && said.contains("403"), "{said}");
     let (_, said) = ask("-L http://allowed.test/on").await;
-    assert!(said.contains("doesn't allow refused.test"), "{said}");
+    assert!(said.contains(refusal), "{said}");
     // The name in the address counts, not the one in a header.
     let (_, said) = ask("-H 'Host: refused.test' http://allowed.test/").await;
     assert_eq!(said, "hello from allowed.test\n");
@@ -326,7 +327,7 @@ async fn a_command_without_the_network_does_not_find_the_proxy() {
     assert!(proxy.starts_with("http://sandbox:") && proxy.contains("@127.0.0.1:"), "{proxy}");
     // It has a password of its own, which only notes what it wanted.
     let (_, said) = session.run(&format!("{CURL} http://allowed.test/"), Some(false)).await;
-    assert!(said.contains("doesn't allow allowed.test"), "{said}");
+    assert!(said.contains("This command isn't allowed to connect to allowed.test."), "{said}");
     assert_eq!(session.refused(), ["allowed.test"]);
 
     let ask = format!("{CURL} -x {proxy} http://allowed.test/");
@@ -617,7 +618,10 @@ async fn a_star_opens_nothing_inside_a_company() {
     let ask = async |host: &str| session.run(&format!("{CURL} http://{host}/"), Some(true)).await;
     for host in ["intranet", "git.corp", "db.internal"] {
         let (_, said) = ask(host).await;
-        assert!(said.contains("not a name of the internet"), "{host}: {said}");
+        let refusal = format!(
+            "`*` allows only public domains, and {host} isn't one. Ask the person to allow this domain."
+        );
+        assert!(said.contains(&refusal), "{host}: {said}");
         assert_eq!(session.refused(), [host]);
     }
     assert_eq!(*heard.lock().unwrap(), [""; 0]);
@@ -776,7 +780,8 @@ async fn a_command_with_hosts_of_its_own_reaches_those_and_no_others() {
         (&[], "allowed.test"),
     ] {
         let (reached, said) = reaches(only, host).await;
-        assert!(!reached && said.contains("Ask the person"), "{said}");
+        assert!(!reached && said.contains("This command isn't allowed to connect to"), "{said}");
+        assert!(!said.contains("Ask the person to allow this domain"), "{said}");
         let asked = if host.contains("-L") { "refused.test" } else { host };
         assert_eq!(session.refused(), [asked], "a yes can add it to the list");
     }
@@ -788,7 +793,7 @@ async fn a_command_with_hosts_of_its_own_reaches_those_and_no_others() {
     assert_eq!(session.refused(), ["refused.test"]);
     session.runner.set_network_policy(NetworkPolicy::with_denied_domains(["*"], ["allowed.test"]));
     let (reached, said) = reaches(&["allowed.test"], "allowed.test").await;
-    assert!(!reached && said.contains("the settings of the sandbox close allowed.test"), "{said}");
+    assert!(!reached && said.contains("The settings of the sandbox close allowed.test."), "{said}");
     assert_eq!(session.refused(), ["allowed.test"], "whoever asks the person sees the rule first");
 }
 

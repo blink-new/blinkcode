@@ -72,7 +72,7 @@ pub(crate) fn alias(name: &str, folder: &Path) -> Option<String> {
     let file = paths::common_folder(&git)?.join("config");
     let settings = read_settings(&paths::small_text(&file).known()?)?;
     let set = settings.into_iter().find(|set| set.is_alias_of(name))?;
-    Some(format!("it is a name that {} gives to `{}`", shown(&file, &folder), short(&set.value?)))
+    Some(format!("it runs the alias `{1}` from {0}", shown(&file, &folder), short(&set.value?)))
 }
 
 /// What was found for a list or for Git, and a folder.
@@ -130,7 +130,7 @@ impl Look<'_> {
             let text = match paths::small_text(&file) {
                 Text::Missing => continue,
                 _ if list.words.is_empty() => {
-                    return Err(Found { why: format!("it can start what {} holds", shown()), covered: true });
+                    return Err(Found { why: format!("it can run code from {}", shown()), covered: true });
                 }
                 Text::Unreadable => {
                     let why = format!("it reads {}, which can name a program and can't be checked", shown());
@@ -139,7 +139,7 @@ impl Look<'_> {
                 Text::Is(text) => text,
             };
             if let Some(line) = text.lines().find(|line| names_a_program(line, &list.words)) {
-                let why = format!("it starts a program that {} names: `{}`", shown(), short(line));
+                let why = format!("it starts a program listed in {}: `{}`", shown(), short(line));
                 return Err(Found { why, covered: false });
             }
         }
@@ -358,7 +358,7 @@ impl Git<'_> {
                     }
                 }
                 _ if set.names_a_program(self.command) => {
-                    return Err(format!("it starts a program that {shown} names: `{}`", set.shown()));
+                    return Err(format!("it starts a program listed in {shown}: `{}`", set.shown()));
                 }
                 _ => {}
             }

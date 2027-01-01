@@ -1,16 +1,36 @@
 //! Commands that only show something open a page over the conversation, and nothing of it stays.
 
+#![allow(clippy::unwrap_used, reason = "a test that can't read its own servers should fail")]
+
 mod support;
 
 use blinkcode_protocol::{Command, Effort};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{App, Code, Input, Options};
+use blinkcode_tui::{App, Code, Effect, Input, Mouse, MouseKind, Options, Server, ServerState};
 use serde_json::json;
 use support::*;
 
 fn run(person: &mut Person, command: &str) -> String {
     person.types(command);
     person.press(Code::Enter)
+}
+
+/// 3N4: setup messages on both pages use inline code. Session titles are literal.
+#[test]
+fn status_and_doctor_keep_code_out_of_the_session_name() {
+    for command in ["/status", "/doctor"] {
+        let mut person = Person::new();
+        run(&mut person, command);
+        person.app.show_status(vec![
+            ("Session".into(), "try `echo`".into()),
+            ("Problem".into(), "Run `ollama serve`.".into()),
+            ("Note".into(), "Set `baseUrl` under `providers`.".into()),
+        ]);
+        let page = person.screen();
+        for words in ["try `echo`", "Run ollama serve.", "Set baseUrl under providers."] {
+            assert!(page.contains(words), "{words}: {page}");
+        }
+    }
 }
 
 /// Esc goes back to exactly where one was: the place in the conversation, and what is written.
@@ -96,7 +116,7 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
         let lines: String = (0..40).map(line).collect();
         format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1,40 +1,40 @@\n{lines}")
     };
-    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(file("a.txt") + &file("b.txt")));
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file("a.txt") + &file("b.txt"))));
     let page = person.screen();
     assert!(page.marks("Edit        a.txt") && page.contains("b.txt") && !page.contains("new 3"), "{page}");
     person.press(Code::Down);
@@ -108,6 +128,223 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
     person.screen();
     assert!(!person.press(Code::Enter).contains("new 3"));
     assert!(!person.press(Code::Escape).contains("a.txt"));
+}
+
+/// 2A9, 2F23: a key for each of the other moments. What isn't there is said on the page, where the keys lead on.
+#[test]
+fn from_one_kind_of_changes_a_key_leads_to_the_others() {
+    let mut person = Person::with_agents(0);
+    let since = blinkcode_tui::Since::Commit;
+    let picture = "diff --git a/a.png b/a.png\nindex 1..2 100644\nBinary files a/a.png and b/a.png differ\n";
+    let text = "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    person.app.show_changes(&since, Ok(Some(format!("{picture}{text}"))));
+    // 2A17: there is nothing in it to be shown, so nothing is offered.
+    let page = person.screen();
+    assert!(page.contains("b branch    t last turn    esc back"), "{page}");
+    assert!(!page.contains("enter ") && !page.contains("c last commit"), "{page}");
+    assert!(person.press(Code::Down).contains("enter fold    b branch"), "{}", person.screen());
+
+    let asked = |person: &mut Person| {
+        let effects = person.app.take_effects();
+        effects.into_iter().rev().find_map(|effect| match effect {
+            Effect::Changes(since) => Some(since),
+            _ => None,
+        })
+    };
+    assert!(person.press(Code::Char('b')).contains("b.txt"), "it stays until the other is there");
+    let branch = asked(&mut person).unwrap();
+    assert_eq!(branch, blinkcode_tui::Since::Branch);
+    person.app.show_changes(&branch, Err("No main branch to compare against".into()));
+    let page = person.screen();
+    assert!(page.contains("Changed on this branch") && page.contains("No main branch to compare"), "{page}");
+    assert!(page.contains("c last commit    t last turn    esc back"), "{page}");
+    let page = person.press(Code::Char('t'));
+    assert!(page.contains("Nothing changed in the last turn") && page.contains("b branch"), "{page}");
+
+    // Git can take a while. What was asked for last is what is shown.
+    person.press(Code::Char('b'));
+    person.press(Code::Char('c'));
+    person.app.show_changes(&branch, Ok(Some(text.into())));
+    assert!(person.screen().contains("Nothing changed in the last turn"), "{}", person.screen());
+    person.app.show_changes(&since, Ok(Some(picture.into())));
+    assert!(person.screen().contains("a.png"), "{}", person.screen());
+
+    // Whoever has left meanwhile isn't brought back.
+    person.press(Code::Char('b'));
+    person.press(Code::Escape);
+    person.app.show_changes(&branch, Ok(Some(text.into())));
+    assert!(!person.screen().contains("b.txt"), "{}", person.screen());
+    person.types("/diff");
+    person.press(Code::Enter);
+    assert_eq!(asked(&mut person), Some(since.clone()));
+    person.app.show_changes(&since, Ok(Some(text.into())));
+    assert!(person.screen().contains("b.txt"), "{}", person.screen());
+}
+
+/// A file with more changes than the window has rows can be read to its end, and so can the files behind it. The
+/// mark follows, so Enter closes the one that is seen.
+#[test]
+fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
+    let file = |name: &str, lines: usize| {
+        let added: String = (1..=lines).map(|n| format!("+{name} line {n}\n")).collect();
+        format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{lines} @@\n{added}")
+    };
+    let mut person = Person::with_agents(0);
+    let files: String = (1..=40).map(|n| file(&format!("f{n}.txt"), 2)).collect();
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file("long.txt", 80) + &files)));
+    person.screen();
+    person.waits(1_000);
+    person.screen();
+    let mut seen = person.press(Code::Enter);
+    (0..7).for_each(|_| seen.push_str(&person.press(Code::PageDown)));
+    for n in 1..=80 {
+        assert!(seen.contains(&format!("long.txt line {n}\n")), "{n}: {seen}");
+    }
+    // Whoever closes it from its middle still has it before them, and not another one.
+    (0..4).for_each(|_| drop(person.press(Code::PageUp)));
+    person.waits(1_000);
+    assert!(!person.screen().contains("Edit "), "{}", person.screen());
+    let closed = person.press(Code::Enter);
+    assert!(closed.marks("Edit        long.txt") && !closed.contains("line 3"), "{closed}");
+    person.waits(1_000);
+    person.screen();
+    let open = person.press(Code::Enter);
+    assert!(open.marks("Edit        long.txt") && open.contains("long.txt line 3"), "{open}");
+
+    let end = person.press(Code::End);
+    assert!(end.contains("f40.txt") && !end.contains("long.txt"), "{end}");
+    (0..2).for_each(|_| drop(person.press(Code::PageUp)));
+    let above = person.press(Code::Up);
+    assert!(
+        !above.contains("f40.txt") && !above.contains("long.txt"),
+        "an arrow goes on from there: {above}"
+    );
+    let wheel = Mouse { kind: MouseKind::WheelUp, col: 5, row: 9 };
+    (0..40).for_each(|_| person.app.input(Input::Mouse(wheel)));
+    assert!(person.screen().marks("Edit        long.txt"), "{}", person.screen());
+}
+
+/// What other tools have, with the whole of every command, before anything of it runs here.
+fn other(name: &str, target: &str, is_ticked: bool, problem: Option<&str>) -> serde_json::Value {
+    json!({"name": name, "from": ["Claude Code", "Codex"], "target": target, "is_ticked": is_ticked,
+        "problem": problem})
+}
+
+fn more(found: &[serde_json::Value]) -> blinkcode_tui::MoreServers {
+    serde_json::from_value(json!({ "found": found })).unwrap()
+}
+
+fn here(names: &[&str]) -> Vec<blinkcode_tui::Server> {
+    let one = |name: &&str| json!({"name": name, "scope": "yours", "target": "run it", "state": "ready"});
+    serde_json::from_value(names.iter().map(one).collect()).unwrap()
+}
+
+fn added(person: &mut Person) -> Vec<String> {
+    let orders = person.app.take_effects().into_iter().filter_map(|effect| match effect {
+        blinkcode_tui::Effect::AddServers(which) => Some(which),
+        _ => None,
+    });
+    orders.flatten().map(|server| server.name).collect()
+}
+
+/// `/mcp` opens at once, also without a server. Those of other tools come a moment later: one key ticks them
+/// all, Enter adds the ticked ones, and one with a problem is never among them.
+#[test]
+fn the_servers_of_other_tools_are_added_with_two_keys() {
+    let mut person = Person::new();
+    let page = run(&mut person, "/mcp");
+    assert!(page.contains("Servers") && page.contains("esc back"), "{page}");
+    let command = "npx -y @example/files --root /srv/a/long/folder --and /another/one --read-only";
+    person.app.set_more_servers(more(&[
+        other("web", "https://a.example/mcp", true, None),
+        other("files", command, false, None),
+        other("broken", "", false, Some("It names no program")),
+    ]));
+    let page = person.screen();
+    assert!(page.contains("Found in Claude Code and Codex"), "{page}");
+    assert!(page.contains("a select all") && !page.contains("enter add"), "it was not read yet: {page}");
+    person.waits(1_000);
+    assert!(person.screen().contains("enter add"), "{}", person.screen());
+    let page = person.press(Code::Char('a'));
+    let whole: String = page.split_whitespace().collect();
+    assert!(
+        page.contains("enter add")
+            && page.contains("2 selected")
+            && page.contains("a clear all")
+            && whole.contains(&command.replace(' ', "")),
+        "to be read: {page}"
+    );
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert_eq!(added(&mut person), ["web", "files"]);
+    // A second Enter adds nothing twice.
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert_eq!(added(&mut person), [""; 0]);
+    person.app.servers_said(Ok("Added web, files. Keys are in the system keychain.".into()));
+    person.app.set_servers(here(&["files", "web"]));
+    person.app.set_more_servers(more(&[other("broken", "", false, Some("It names no program"))]));
+    let page = person.screen();
+    assert!(page.contains("Keys are in the system keychain.") && page.contains("starts when used"));
+    assert!(page.marks("files"), "the first one: {page}");
+    assert_eq!(person.press(Code::Escape).lines().filter(|row| row.contains("keychain")).count(), 0);
+    assert_eq!(person.sent(), []);
+}
+
+/// With servers here the mark stands on the first of them, where Enter opens it. After `a` it adds.
+#[test]
+fn a_and_enter_add_them_from_anywhere() {
+    let mut person = Person::new();
+    person.app.set_servers(here(&["one", "two"]));
+    run(&mut person, "/mcp");
+    person.app.set_more_servers(more(&[
+        other("broken", "", false, Some("It names no program")),
+        other("files", "npx files", false, None),
+    ]));
+    assert!(person.screen().contains("1 more to add"), "{}", person.screen());
+    person.waits(1_000);
+    assert!(person.press(Code::Char('a')).contains("enter add"), "{}", person.screen());
+    person.waits(1_000);
+    let page = person.press(Code::Enter);
+    assert!(page.contains("Adding 1…"), "{page}");
+    assert_eq!(added(&mut person), ["files"]);
+}
+
+/// Servers come and go while somebody looks: the mark stays on the same one. When that one is gone, an Enter
+/// that was meant for it does nothing.
+#[test]
+fn the_mark_stays_on_the_same_server() {
+    let mut person = Person::new();
+    person.app.set_servers(here(&["one", "two"]));
+    run(&mut person, "/mcp");
+    person.app.set_more_servers(more(&[other("web", "https://a.example/mcp", false, None)]));
+    person.press(Code::Down);
+    assert!(person.press(Code::Down).marks("○ web"), "{}", person.screen());
+    person.app.set_servers(here(&["one", "two", "three"]));
+    assert!(person.screen().marks("○ web"), "{}", person.screen());
+    person.press(Code::Up);
+    assert!(person.screen().marks("three"), "{}", person.screen());
+    person.waits(1_000);
+    person.app.set_servers(here(&["one", "two"]));
+    person.press(Code::Enter);
+    assert!(!person.screen().contains("Restart server"), "{}", person.screen());
+}
+
+/// A server opens over the page, and Esc goes back to it.
+#[test]
+fn a_server_opens_over_the_page() {
+    let mut person = Person::new();
+    person.app.set_servers(here(&["one", "two"]));
+    run(&mut person, "/mcp");
+    person.press(Code::Down);
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert!(person.screen().contains("Restart server"), "{}", person.screen());
+    person.waits(1_000);
+    let page = person.press(Code::Escape);
+    assert!(page.marks("two") && page.contains("esc back"), "{page}");
+    let after = person.press(Code::Escape);
+    assert!(!after.contains("starts when used"), "{after}");
 }
 
 /// A name can have letters of two cells and signs of three bytes, and is cut between two of them at any width.
@@ -182,7 +419,7 @@ fn filling() -> serde_json::Value {
     "model": "m", "window": 200_000, "summary_at": 180_000, "used": used, "parts": parts,
     "advice": [
         "`/compact` makes about 47k tokens of room and keeps a summary.",
-        "Your own set-up adds about 19k tokens to every request.",
+        "Your setup adds about 19k tokens to each request",
         "Keep in ~/code/orders/AGENTS.md what is always needed. The rest can be a skill, which is read when it is used.",
         "Switch off the MCP server mcp|github while you don't need it: `/mcp`",
     ]}})
@@ -257,5 +494,91 @@ fn the_context_fits_every_window() {
         person.sees(None, odd.clone());
         person.screen();
         person.press(Code::Char('d'));
+    }
+}
+
+/// Where no browser opens, the address is what somebody needs. It stands on the page, on both sides of it.
+#[test]
+fn the_address_for_money_can_be_read() {
+    use blinkcode_tui::usage::{Account, News};
+    let page = "https://cloud.example/ai/balance?workspace=wrk_1";
+    let mut person = Person::new();
+    person.types("/usage");
+    person.press(Code::Enter);
+    let account = Account { credits_left: Some(74.0), page: Some(page.into()), ..Account::default() };
+    person.app.learn_usage(News::Account(Some(account)));
+    assert!(!person.screen().contains(page), "it was not asked for: {}", person.screen());
+    assert!(person.press(Code::Char('a')).contains(page), "{}", person.screen());
+    assert!(person.press(Code::Char('d')).contains(page), "{}", person.screen());
+    let opened = person.app.take_effects().into_iter().any(|effect| effect == Effect::Open(page.into()));
+    assert!(opened, "a browser is asked for all the same");
+}
+
+/// Before the first word it is our own estimate and says so, and a server that is still starting has no number.
+/// Once it runs the agent looks again.
+#[test]
+fn the_context_before_the_first_word() {
+    let mut person = Person::new();
+    let server = |state: ServerState| Server { name: "mcp|slow".into(), state, ..Server::default() };
+    person.app.set_servers(vec![server(ServerState::Starting)]);
+    run(&mut person, "/context");
+    assert_eq!(person.sent(), [Command::Context]);
+    let mut report = filling();
+    report["report"]["is_estimate"] = true.into();
+    report["report"]["starting"] = json!(["mcp|slow"]);
+    person.sees(None, report.clone());
+    insta::assert_snapshot!(person.screen());
+    assert!(person.press(Code::Char('d')).contains("mcp|slow is starting"));
+    for cols in 1..130 {
+        person.size = (cols, 40);
+        person.screen();
+    }
+    assert_eq!(person.sent(), []);
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [Command::Context]);
+    person.sees(None, filling());
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [], "nothing is waited for any more");
+}
+
+/// The word that a server runs can overtake the report that still waits for it. Then the agent looks once more, and
+/// not for ever when it says the same again.
+#[test]
+fn a_server_that_started_before_the_report_was_there_is_counted() {
+    let mut person = Person::new();
+    let server = |state: ServerState| Server { name: "quick".into(), state, ..Server::default() };
+    person.app.set_servers(vec![server(ServerState::Starting)]);
+    run(&mut person, "/context");
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [Command::Context]);
+    let mut report = filling();
+    report["report"]["starting"] = json!(["quick"]);
+    person.sees(None, report.clone());
+    assert_eq!(person.sent(), [Command::Context], "it runs already");
+    person.sees(None, report);
+    assert_eq!(person.sent(), []);
+}
+
+/// 2K15: a page says in every window that there is more below, as long as there is, also where its keys fill their row.
+#[test]
+fn a_page_says_that_there_is_more_below() {
+    for command in ["/usage", "/status", "/help"] {
+        for width in [44, 60, 80, 120] {
+            let mut person = Person::with_agents(0);
+            person.turn_ends();
+            person.size = (width, 24);
+            person.types(command);
+            let mut before = person.press(Code::Enter);
+            loop {
+                let now = person.press(Code::Down);
+                if now == before {
+                    break;
+                }
+                // Something came into view at the foot, so there was more before.
+                assert!(before.contains("more ↓"), "{command} at {width}\n{before}");
+                before = now;
+            }
+            assert!(!before.contains("more ↓"), "{command} at {width}: it is the end\n{before}");
+        }
     }
 }

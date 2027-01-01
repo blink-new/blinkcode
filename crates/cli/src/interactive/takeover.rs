@@ -110,7 +110,7 @@ impl Takeover {
             && let Some(store) = &self.store
             && let Err(error) = store.decline(&offered.from)
         {
-            say(inbox, format!("Your answer could not be saved, so you will be asked again: {error}"));
+            say(inbox, format!("Couldn't save your answer: {error}. Blink Code will ask again."));
         }
         self.too_late();
     }
@@ -154,7 +154,7 @@ impl Takeover {
         if let Some(store) = &self.store
             && let Err(error) = store.taken_over(&offered.from)
         {
-            say(inbox, format!("It could not be saved that you took this over: {error}"));
+            say(inbox, format!("Couldn't save the takeover: {error}"));
         }
         Some((ready.started, Command::Prompt { parts: words(&offered.from) }))
     }
@@ -184,7 +184,8 @@ impl Takeover {
                 fork_session: false,
                 ..self.args.clone()
             };
-            let started = match start(&args).await {
+            // What the start has to say about the model stands on the screen of the session before.
+            let started = match start(&args, false).await {
                 Ok(started) => started,
                 Err(failure) => {
                     // Else it would stay, and pass for one of the person's own the next time.
@@ -308,6 +309,12 @@ fn message_in_words(message: &Message, out: &mut String) {
                 writeln!(out, "[picture, {media_type}, {} bytes]", data.len() / 4 * 3)
             }
             Part::ToolCall(call) => writeln!(out, "{} {}", call.name, call.arguments),
+            Part::LateTools { tools, .. } => {
+                for tool in tools {
+                    writeln!(out, "(loaded) {}: {}\n{}", tool.name, tool.description, tool.input_schema).ok();
+                }
+                Ok(())
+            }
             Part::ToolResult(result) => {
                 for content in &result.content {
                     match content {

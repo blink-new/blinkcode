@@ -14,7 +14,9 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandRequest, Confinement, SecretWant, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{
+    CommandRequest, Confinement, GoesOn, SecretWant, Tool, ToolContext, ToolError, ToolOutput,
+};
 use blinkcode_protocol::{Access, Masker, ToolSpec};
 use output::{Gap, Output};
 use regex::Regex;
@@ -275,7 +277,12 @@ impl Bash {
         let log = if outlives { self.own_log(&id, &context.confinement)? } else { None };
         let mark = format!("7773;{:016x};", random());
         let mut request = CommandRequest {
-            command: wrapped(&args.command, &mark, args.tty, log.as_ref().map(|(path, _)| path.as_path())),
+            command: wrapped(
+                &args.command,
+                &mark,
+                (args.tty, context.notes_steps),
+                log.as_ref().map(|(path, _)| path.as_path()),
+            ),
             cwd: folder.to_owned(),
             // In a terminal somebody answers, so programs may ask.
             env: ENVIRONMENT
@@ -395,7 +402,8 @@ impl Bash {
         let id = &running.id;
         let alone = alone(&context.confinement);
         let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
-        Ok(output(join(&said, &note), gap, None, running))
+        let goes_on = Some(GoesOn { id: id.clone(), began_there: true });
+        Ok(ToolOutput { goes_on, ..output(&said, &note, gap, None, running) })
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
@@ -439,7 +447,8 @@ impl Bash {
         };
         let note = format!("[{why} as {id}. {then}]", id = running.id);
         let (said, gap) = running.text();
-        output(join(&said, &note), gap, None, running)
+        let goes_on = Some(GoesOn { id: running.id.clone(), began_there: false });
+        ToolOutput { goes_on, ..output(&said, &note, gap, None, running) }
     }
 
     /// Follow the shell to where it ended, and say so.
@@ -455,6 +464,9 @@ impl Bash {
     }
 }
 
+/// Stands before a step in what the shell says at its end. No folder begins like that.
+const STEP: &str = "step ";
+
 /// Not for security, but so that no output can pretend to be the shell.
 fn random() -> u64 {
     RandomState::new().build_hasher().finish()
@@ -462,7 +474,15 @@ fn random() -> u64 {
 
 /// The command as the shell gets it. First of all it can't wait for input that never comes,
 /// and at its end it says where it is. The text of the command itself stays as it was allowed.
-fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) -> String {
+///
+/// With `notes_steps` it also says how each step ended. The command must not notice: a word of `case` runs nothing, so
+/// `$?`, `PIPESTATUS` and `$_` stay as they are, and nothing is printed before the end.
+fn wrapped(
+    command: &str,
+    mark: &str,
+    (terminal, notes_steps): (bool, bool),
+    writes_to: Option<&Path>,
+) -> String {
     let place = if cfg!(windows) { "$(pwd -W 2>/dev/null || pwd)" } else { "$PWD" };
     let mut lines = String::new();
     if !terminal {
@@ -472,19 +492,34 @@ fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) 
     if let Some(path) = writes_to {
         lines.push_str(&format!("exec >>'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
     }
-    format!("{lines}trap 'printf \"\\033]{mark}%s\\007\" \"{place}\"' EXIT\n{command}")
+    let folder = format!("printf \"\\033]{mark}%s\\007\" \"{place}\"");
+    lines.push_str(&format!("trap '{folder}' EXIT"));
+    if notes_steps {
+        // Other shells know no arrays. They never read these words, and `()` would be a mistake for some of them even
+        // here. On the same line, so that a shell gives every line of the command the number it had.
+        lines.push_str(&format!(
+            "; if [ -n \"${{BASH_VERSION-}}\" ]; then eval '__steps=()'; \
+             trap 'printf \"\\033]{mark}{STEP}%s\\007\" \"${{__steps[@]-}}\" \"$? ${{PIPESTATUS[*]-}}\"; {folder}' EXIT; \
+             trap 'case \"${{__steps[${{#__steps[@]}}]:=$? ${{PIPESTATUS[*]-}}}}\" in esac' DEBUG; fi"
+        ));
+    }
+    format!("{lines}\n{command}")
 }
 
 async fn interrupted(running: &Running) -> ToolError {
     running.stop("interrupted");
     running.all_ended().await;
-    let (said, _) = running.text();
-    let said = if said.trim().is_empty() {
+    let (said, gap) = running.text();
+    let printed = if said.trim().is_empty() {
         "It had printed nothing.".to_owned()
     } else {
         format!("It had printed:\n{said}")
     };
-    ToolError::Interrupted(format!("stopped after {} s. {said}", running.started.elapsed().as_secs()))
+    let text = format!("stopped after {} s. {printed}", running.started.elapsed().as_secs());
+    let mut display = about(&said, "", gap, None, running);
+    // The screen says by itself that it was stopped, and when.
+    display["words"] = said.into();
+    ToolError::Stopped(Box::new(ToolOutput { display: Some(display), ..ToolOutput::text(text) }))
 }
 
 fn finished(
@@ -501,7 +536,7 @@ fn finished(
     let mut notes = format!("{notes}{told}");
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return output(join(said, &notes), gap, Some(code), running);
+        return output(said, &notes, gap, Some(code), running);
     }
     notes.push_str(&format!("[exit code {code}{}]", meaning(code)));
     // What a program prints counts only for one that doesn't know of our proxy.
@@ -522,7 +557,7 @@ fn finished(
     }
     let refused_hosts = if may_run_again { missed.hosts } else { Vec::new() };
     let is_error = failed(running, code);
-    ToolOutput { is_error, refused_hosts, ..output(join(&said, &notes), gap, Some(code), running) }
+    ToolOutput { is_error, refused_hosts, ..output(&said, &notes, gap, Some(code), running) }
 }
 
 /// Why nobody answered on this computer, when it can be that a server of the agent runs all the same. The
@@ -552,24 +587,35 @@ fn failed(running: &Running, code: i32) -> bool {
 }
 
 /// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
-fn output(mut text: String, gap: Option<Gap>, code: Option<i32>, running: &Running) -> ToolOutput {
+fn output(said: &str, notes: &str, gap: Option<Gap>, code: Option<i32>, running: &Running) -> ToolOutput {
+    let mut notes = notes.to_owned();
     if !running.lost.is_empty() {
         let names = running.lost.join(", ");
         let note = format!("[not set outside the sandbox, because a file of the project sets it: {names}]");
-        text = join(&text, &note);
+        notes = join(&notes, &note);
     }
-    // The screen shows the end, and says how much there is before it.
+    let display = about(said, &notes, gap, code, running);
+    let steps = running.steps();
+    ToolOutput { display: Some(display), exit_code: code, steps, ..ToolOutput::text(join(said, &notes)) }
+}
+
+/// For the screen: it shows the end, says how much there is before it, and finds all of it in the file. `notes` are
+/// our own words behind what the command printed.
+fn about(said: &str, notes: &str, gap: Option<Gap>, code: Option<i32>, running: &Running) -> Value {
     let mut display = json!({
         "kind": "command",
         "shell_id": running.id,
         "exit_code": code,
         "file": running.file(),
+        "notes": notes.trim_end().lines().count(),
     });
     if let Some(gap) = gap {
-        let after = text[gap.end..].trim_end().lines().count();
+        let after = join(&said[gap.end..], notes).trim_end().lines().count();
         display["left_out"] = json!({"lines": gap.lines, "after": after});
+        let (bytes, is_all) = running.saved();
+        display["saved"] = json!({"bytes": bytes, "all": is_all});
     }
-    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
+    display
 }
 
 /// Who can connect to a server of this command. Models don't know it.
@@ -808,7 +854,13 @@ impl Tool for BashOutput {
             Phase::Ended(code) if !running.was_stopped() => Some(code),
             _ => None,
         };
-        Ok(output(join(&text, &state), gap, code, &running))
+        let mut done = output(&text, &state, gap, code, &running);
+        // What was cut here lies in a file of its own.
+        if let (Some(display), Some(file)) = (&mut done.display, shown.file()) {
+            let (bytes, is_all) = shown.saved();
+            (display["file"], display["saved"]) = (json!(file), json!({"bytes": bytes, "all": is_all}));
+        }
+        Ok(done)
     }
 }
 
@@ -904,5 +956,101 @@ impl Tool for KillShell {
         running.stop(BY_THE_MODEL);
         running.all_ended().await;
         Ok(ToolOutput::text(format!("Stopped {} ({}).", running.id, running::short(&running.command))))
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, reason = "a test may panic")]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// What people and models write, with a program that ends with 3 for their tests.
+    const LINES: [&str; 28] = [
+        "sh -c 'exit 3'",
+        "sh -c 'echo a; exit 3' 2>&1 | tail -20",
+        "sh -c 'exit 3' > f 2>&1; code=$?; tail -5 f; echo \"exit $code\"",
+        "sh -c 'exit 3' | tail -1; echo \"exit ${PIPESTATUS-none}\"",
+        "sh -c 'exit 3' | tee f | tail -1 && echo yes || echo no",
+        "sh -c 'exit 3' || true",
+        "sh -c 'exit 3' && echo ok || echo bad",
+        "sh -c 'exit 3' | cat; exit 4",
+        "false && echo a; echo b",
+        "cd / && sh -c 'exit 3' 2>&1 | tail -1",
+        "(cd / && sh -c 'exit 3') 2>&1 | tail -1; echo x",
+        "out=$(sh -c 'echo a; exit 3' 2>&1); echo \"$out\" | tail -1",
+        "source ./env.sh && sh -c 'exit 3' 2>&1 | tail -5",
+        ". ./env.sh && sh -c 'exit 3' 2>&1 | tail -5",
+        "sh -c 'exit 3' & wait; echo x",
+        "echo one two; echo \"last was $_\"",
+        "mkdir -p a/b && cd $_ && pwd | sed 's/.*a.b/ab/'",
+        "set -e; sh -c 'exit 3' | tail -1; false; echo never",
+        "set -o pipefail; sh -c 'exit 3' | tail -1; echo $?",
+        "set -eu; echo $?",
+        "f() { echo in; false; }; f; echo after",
+        "{ sh -c 'exit 3'; echo inner; } > g; cat g",
+        "if sh -c 'exit 3'; then echo a; else echo b; fi",
+        "for i in 1 2 3; do echo $i; done | tail -1",
+        "set -a; X=1; env | grep -c __steps; true",
+        "nosuchprogram 2>&1 | tail -2",
+        "echo a\nnosuchprogram\necho $?",
+        "exec sh -c 'exit 5'",
+    ];
+
+    #[derive(Debug, PartialEq)]
+    struct Said {
+        text: String,
+        code: Option<i32>,
+        folder: Option<String>,
+    }
+
+    /// What the line said without what we say ourselves, and the steps that were noted.
+    fn said(shell: &[&str], line: &str, notes_steps: bool) -> (Said, Vec<String>) {
+        let place = tempfile::tempdir().unwrap();
+        std::fs::write(place.path().join("env.sh"), "A=1; export A\nready() { true; }\nready\n").unwrap();
+        let line = wrapped(line, "7773;x;", (false, notes_steps), None);
+        let args = shell[1..].iter().copied().chain(["-c", &line]);
+        let output = Command::new(shell[0]).args(args).current_dir(place.path()).output().unwrap();
+        assert!(output.stderr.is_empty(), "both go one way");
+        let text = String::from_utf8(output.stdout).unwrap();
+        // The same folder has two names on a Mac.
+        let root = place.path().canonicalize().unwrap().display().to_string();
+        let text = text.replace(&root, "").replace(&place.path().display().to_string(), "");
+        let marks = Regex::new("\u{1b}\\]7773;x;([^\u{7}]*)\u{7}").unwrap();
+        let (steps, folders): (Vec<_>, Vec<_>) = marks
+            .captures_iter(&text)
+            .map(|mark| mark[1].to_owned())
+            .partition(|mark| mark.starts_with(STEP));
+        assert!(folders.len() < 2, "{folders:?}");
+        let text = marks.replace_all(&text, "").into_owned();
+        (Said { text, code: output.status.code(), folder: folders.into_iter().next() }, steps)
+    }
+
+    /// Whoever writes a line can't tell whether its steps were noted, in any shell that may run it. Bash alone notes
+    /// them. The others don't read a word of that: a computer without Bash gets the same as ever.
+    #[test]
+    fn no_shell_shows_that_steps_are_noted() {
+        let shells: [&[&str]; 5] =
+            [&["bash"], &["env", "SHELLOPTS=nounset", "bash"], &["dash"], &["busybox", "sh"], &["zsh", "-f"]];
+        let is_there = |shell: &&&[&str]| {
+            let args = shell[1..].iter().copied().chain(["-c", "true"]);
+            Command::new(shell[0]).args(args).output().is_ok_and(|output| output.status.success())
+        };
+        let shells: Vec<_> = shells.iter().filter(is_there).collect();
+        println!("{shells:?}");
+        assert!(
+            shells.iter().any(|shell| shell[0] == "bash") && shells.len() > 2,
+            "no other shell here: {shells:?}"
+        );
+        for shell in shells {
+            for line in LINES {
+                let ((plain, none), (noted, steps)) = (said(shell, line, false), said(shell, line, true));
+                assert_eq!(plain, noted, "{shell:?}: {line}");
+                assert!(none.is_empty(), "{shell:?}: {line}");
+                let has_steps = shell.contains(&"bash") && !line.starts_with("exec");
+                assert_eq!(!steps.is_empty(), has_steps, "{shell:?}: {line}: {steps:?}");
+            }
+        }
     }
 }

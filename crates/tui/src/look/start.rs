@@ -40,6 +40,8 @@ pub struct Start<'a> {
     pub notes: Vec<Line>,
     /// So many notes about the set-up of the person wait in `/doctor`.
     pub set_up: usize,
+    /// What other programs have for the person, and the command that shows it.
+    pub others_have: Option<(&'a str, &'static str)>,
 }
 
 /// Where the parts of the first screen stand.
@@ -149,7 +151,7 @@ impl Head {
 }
 
 /// For somebody who has never seen it.
-pub const WHAT_IT_IS: &str = "An AI agent that writes, runs and fixes code in this folder";
+pub const WHAT_IT_IS: &str = "An AI agent that writes and runs code in this folder";
 
 fn what_it_is(width: usize) -> Drawn {
     Drawn::new(Line::new(&text::shorten(WHAT_IT_IS, width), TEXT))
@@ -285,7 +287,12 @@ impl Start<'_> {
             out.push(news);
         }
         out.extend(rows.into_iter().map(Drawn::new));
-        if self.set_up > 0 {
+        if let Some((what, place)) = self.others_have {
+            let what = text::shorten(what, width.saturating_sub(place.len() + 3));
+            let mut row = Drawn::new(Line::default());
+            row.push(&format!("{what} · {place}"), SOFT, Hit::Run(place));
+            out.push(row);
+        } else if self.set_up > 0 {
             let mut row = Drawn::new(Line::default());
             row.push(&notes_in_words(self.set_up), SOFT, Hit::Run("/doctor"));
             out.push(row);
@@ -311,10 +318,9 @@ fn keys(width: usize, has_alt: bool) -> Drawn {
         } else {
             ("/model", " switch model", Hit::List("/model "))
         },
-        ("esc esc", " go back", Hit::Run("/undo")),
     ];
     let wide = GAP.len() + 1;
-    for at in [4, 3, 0, 0] {
+    for at in [3, 0, 0] {
         let needs: usize = keys.iter().map(|(key, does, _)| key.len() + does.len() + wide).sum();
         if needs <= width + wide {
             break;

@@ -47,11 +47,36 @@ pub enum ModelError {
     /// This computer has no network. Nothing is wrong with the request or the provider.
     #[error("{message}")]
     Offline { message: String },
+    /// A server on this computer that isn't running. Somebody has to start it, so waiting is no use.
+    #[error("{message}")]
+    NotRunning { message: String },
 }
 
 impl ModelError {
+    /// The same, with one more sentence for the person.
+    pub fn with(mut self, more: &str) -> Self {
+        let (Self::SignIn { message }
+        | Self::Payment { message, .. }
+        | Self::RateLimited { message, .. }
+        | Self::ContextTooLong { message }
+        | Self::Refused { message, .. }
+        | Self::BadRequest { message }
+        | Self::Unavailable { message, .. }
+        | Self::Offline { message }
+        | Self::NotRunning { message }) = &mut self;
+        let end = if message.ends_with(['.', '!', '?']) { "" } else { "." };
+        message.push_str(&format!("{end} {more}"));
+        self
+    }
+
     pub fn may_retry(&self) -> bool {
-        matches!(self, Self::RateLimited { .. } | Self::Unavailable { .. } | Self::Offline { .. })
+        matches!(
+            self,
+            Self::RateLimited { .. }
+                | Self::Unavailable { .. }
+                | Self::Offline { .. }
+                | Self::NotRunning { .. }
+        )
     }
 
     pub fn status(&self) -> Option<u16> {

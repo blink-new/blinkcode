@@ -15,14 +15,19 @@ use blinkcode_config::{Config, Instructions, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
 use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::Masker;
+use blinkcode_tui::ServerState;
 use blinkcode_update::{How, Name, Reach, install_method, this_version};
 use serde_json::json;
 
 use crate::{
+    account::Failure,
     auth,
     exit::Exit,
-    import, out,
+    import,
+    interactive::servers::view,
+    out, servers,
     session::{self, company},
+    without_blink::{self, Other},
 };
 
 /// A proxy that is there answers at once.
@@ -95,7 +100,7 @@ pub fn run(arguments: &Arguments) -> Exit {
                 State::Problem => "PROBLEM",
             };
             let says = masker.mask(says).replace('\n', "\n                    ");
-            out::line(&format!("{state:<8} {part:<10} {says}"));
+            out::advice(&format!("{state:<8} {part:<10} {says}"));
         }
     }
     if findings.has_problem() { Exit::Failed } else { Exit::Done }
@@ -126,12 +131,38 @@ async fn look() -> Findings {
     let config = look_here(&mut found);
     let net = Net::new(Settings::from_env());
     proxy(&mut found, &environment, &net).await;
-    match Hosts::from_environment(&environment) {
-        Ok(hosts) => sign_in(&mut found, &environment, config.as_ref(), &Account::new(net, hosts)).await,
-        Err(error) => found.add("network", State::Problem, error.to_string()),
+    let account = async {
+        match Hosts::from_environment(&environment) {
+            Ok(hosts) => sign_in(&mut found, &environment, config.as_ref(), &Account::new(net, hosts)).await,
+            Err(error) => found.add("network", State::Problem, error.to_string()),
+        }
+    };
+    let ((), servers) = tokio::join!(account, of_servers(config.as_ref()));
+    for (state, says) in servers {
+        found.add("servers", state, says);
     }
     helpers(&mut found);
     found
+}
+
+/// Each server is started and ended again, as a session would do it. Only then is it known what is wrong.
+async fn of_servers(config: Option<&Config>) -> Vec<(State, String)> {
+    let Some(config) = config else { return Vec::new() };
+    let root = config.project().root.clone();
+    let found = servers::show::tried_for_a_person(&servers::ServerFiles::new(config.clone())).await;
+    let found: Vec<_> = found.into_iter().map(|server| view(server, &root)).collect();
+    let mut lines = blinkcode_tui::servers_in_words(&found).into_iter();
+    let count = lines.next().map(|line| (State::Good, line));
+    let reasons = found.iter().filter_map(|server| {
+        let why = match &server.state {
+            // Here nobody can type `/mcp`.
+            ServerState::NeedsSignIn => format!("needs a sign-in · blinkcode mcp login {}", server.name),
+            ServerState::Starting => "no answer in 10 s".to_owned(),
+            _ => server.trouble()?,
+        };
+        Some((State::Note, format!("{}: {why}", server.name)))
+    });
+    count.into_iter().chain(reasons).collect()
 }
 
 fn program(found: &mut Findings) {
@@ -209,7 +240,14 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         let there = folder.ancestors().find(|part| part.exists());
         let says = format!("{what} are in {}", folder.display());
         if there.is_some_and(|folder| !may_write(folder)) {
-            found.add("folders", State::Problem, format!("{says}, which can't be written"));
+            found.add(
+                "folders",
+                State::Problem,
+                format!(
+                    "Can't write to the {what} folder at {}. Check your write permissions.",
+                    folder.display()
+                ),
+            );
         } else {
             found.add("folders", State::Good, says);
         }
@@ -232,7 +270,7 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         found.add("settings", state, format!("{}: {}", problem.origin, problem.message));
     }
     if config.problems().is_empty() && rules.problems().is_empty() {
-        found.add("settings", State::Good, "every file can be read");
+        found.add("settings", State::Good, "All settings files are readable");
     }
     extensions(found, &config);
     for rules in config.company_rules() {
@@ -247,13 +285,24 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     if !config.spending_limits().is_empty() {
         found.add("spending", State::Good, session::spent_in_words(&config));
     }
-    if let Some(says) = import::found(&config) {
+    for open in servers::keys::open(&config) {
+        let says = format!(
+            "The key for MCP server {} is stored in plain text in {}, where every command can read it. \
+             Store it in an environment variable and use `${{NAME}}`.",
+            open.server,
+            open.file.display()
+        );
+        found.add("settings", State::Note, says);
+    }
+    let elsewhere = [import::found(&config), servers::elsewhere(&config).map(|offer| offer.in_words())];
+    for says in elsewhere.into_iter().flatten() {
         found.add("settings", State::Note, says);
     }
     if !config.held_back().is_empty() {
         let names: Vec<_> =
             config.held_back().iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
-        let says = format!("This folder isn't trusted, so what it brings is off: {}", names.join(", "));
+        let says =
+            format!("This folder isn't trusted. Run /trust to review what's disabled: {}.", names.join(", "));
         found.add("trust", State::Note, says);
     }
     Some(config)
@@ -272,7 +321,7 @@ fn extensions(found: &mut Findings, config: &Config) {
     if let Some(first) = hints.first() {
         let more =
             if hints.len() > 1 { format!(" And {} more like it.", hints.len() - 1) } else { String::new() };
-        let says = format!("Only to know: {}: {}{more}", first.origin, first.message);
+        let says = format!("{}: {}{more}", first.origin, first.message);
         found.add("skills", State::Note, says);
     }
     let instructions = Instructions::load(config, &session::refuses(config));
@@ -310,17 +359,17 @@ async fn proxy(found: &mut Findings, environment: &Environment, net: &Net) {
         let connect = tokio::net::TcpStream::connect(address.clone());
         match tokio::time::timeout(PROXY_TIME, connect).await {
             Ok(Ok(_)) => {
-                found.add("network", State::Good, format!("the proxy of {name} answers at {address}"))
+                found.add("network", State::Good, format!("The proxy set by {name} responded at {address}"))
             }
             Ok(Err(error)) => {
-                let says = format!("The proxy of {name} can't be reached at {address}: {error}");
+                let says = format!("Can't reach the proxy set by {name} at {address}: {error}");
                 found.add("network", State::Problem, says);
             }
             Err(_) => {
                 found.add(
                     "network",
                     State::Problem,
-                    format!("The proxy of {name} doesn't answer at {address}"),
+                    format!("The proxy set by {name} didn't respond at {address}"),
                 );
             }
         }
@@ -351,23 +400,22 @@ async fn sign_in(
     });
     let chosen = match chosen {
         Ok(chosen) => chosen,
-        // `provider:model` brings a key of its own. A Blink model has a slash before any colon.
-        Err(NoKey::SignedOut)
-            if config
-                .and_then(|config| config.settings().model.as_deref()?.split_once(':'))
-                .is_some_and(|(provider, _)| !provider.contains('/')) =>
-        {
-            let says = "You are not signed in to Blink, and your model comes from another provider.";
-            return found.add("sign-in", State::Note, says);
+        Err(error) => {
+            if matches!(error, NoKey::SignedOut)
+                && let Some(config) = config
+                && let Some(other) = without_blink::find(config, environment).await
+            {
+                return other_provider(found, other).await;
+            }
+            return found.add("sign-in", State::Problem, error.to_string());
         }
-        Err(error) => return found.add("sign-in", State::Problem, error.to_string()),
     };
     found.add("sign-in", State::Good, format!("{} {}", chosen.explain(), chosen.key));
     match account.standing(&chosen.key).await {
         Ok(standing) => {
             let host = account.hosts().ai("/");
             let host = host.host_str().unwrap_or_default();
-            found.add("network", State::Good, format!("{host} answers"));
+            found.add("network", State::Good, format!("{host} responded"));
             let workspace =
                 standing.workspace.as_ref().map(|one| format!("{}, ", one.name)).unwrap_or_default();
             let plan = standing.key.plan.as_deref().unwrap_or("unknown");
@@ -386,6 +434,23 @@ async fn sign_in(
     }
 }
 
+/// Nobody is signed in to Blink, and nobody has to be.
+async fn other_provider(found: &mut Findings, other: Result<Other, Failure>) {
+    let other = match other {
+        Ok(other) => other,
+        Err(failure) => return found.add("sign-in", State::Problem, failure.words),
+    };
+    found.add("sign-in", State::Good, other.explain());
+    match other.check().await {
+        Ok(()) if other.key().is_none() => {}
+        Ok(()) => found.add("network", State::Good, format!("{} accepts your key", other.title())),
+        Err(problem) => {
+            let part = if problem.is_refused { "account" } else { "network" };
+            found.add(part, State::Problem, problem.words);
+        }
+    }
+}
+
 /// Programs that are not part of ours and make it better. Nothing is started.
 fn helpers(found: &mut Findings) {
     match in_path(if cfg!(windows) { "git.exe" } else { "git" }) {
@@ -393,7 +458,7 @@ fn helpers(found: &mut Findings) {
         None => found.add(
             "helpers",
             State::Note,
-            "There is no git in PATH. Undo works without it, but the model isn't told the branch and your changes.",
+            "Git isn't on your PATH. Undo still works, but the model won't see your branch or changes.",
         ),
     }
 }

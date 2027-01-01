@@ -4,6 +4,7 @@
 //! - [`Profiles`] reads and writes the file the `blink` CLI also uses.
 //! - [`Account::sign_in`] signs a person in with the browser, here or on another machine.
 //! - [`ProviderKeys`] finds the keys of other providers.
+//! - [`SecretPlace`] keeps other secrets, such as sign-ins of MCP servers.
 //! - [`Account`] asks the service: is this key good, which plan, how much money, and what is the
 //!   exact next step when something is missing.
 //!
@@ -21,10 +22,12 @@ mod keychain;
 mod long_secret;
 mod profiles;
 mod provider_keys;
+mod secret_place;
 #[cfg(target_os = "macos")]
 mod security_tool;
 mod service;
 mod sign_in;
+mod stand_in;
 mod standing;
 
 pub use browser::open_browser;
@@ -36,6 +39,7 @@ pub use key::{KeyKind, PastedKeyProblem, clean_pasted_key};
 pub use keychain::{Keychain, SystemKeychain};
 pub use profiles::{Profile, Profiles};
 pub use provider_keys::{ProviderKey, ProviderKeyError, ProviderKeySource, ProviderKeys, usual_variable};
+pub use secret_place::{Kept, NotKept, SecretPlace, Vault, VaultError};
 pub use service::Account;
 pub use sign_in::{KeyLife, PasteError, PasteField, Place, SignIn, SignInError, SignInKind, SignedIn};
 pub use standing::{

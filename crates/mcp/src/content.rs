@@ -9,6 +9,7 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blinkcode_protocol::ToolContent;
 use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
+use serde_json::{Value, json};
 
 use crate::text::{clean, one_line, shortened};
 
@@ -47,13 +48,14 @@ impl Shelf {
         }
     }
 
-    /// Everything the tool answered, in reading order, and whether it is an error.
+    /// Everything the tool answered, in reading order, whether it is an error, and for the screen where the whole of
+    /// it is when it was cut.
     pub(crate) fn result(
         &self,
         id: &str,
         result: CallToolResult,
         limit: Option<usize>,
-    ) -> (Vec<ToolContent>, bool) {
+    ) -> (Vec<ToolContent>, bool, Option<Value>) {
         let mut page = Page::new(self, id);
         // The same data comes twice from most servers: as text and as JSON.
         if result.content.is_empty()
@@ -77,7 +79,8 @@ impl Shelf {
                 _ => page.text("[content of a kind we don't know]"),
             }
         }
-        (page.finish(limit), result.is_error.unwrap_or(false))
+        let (content, display) = page.finish(limit);
+        (content, result.is_error.unwrap_or(false), display)
     }
 
     pub(crate) fn resource(&self, id: &str, contents: Vec<ResourceContents>) -> Vec<ToolContent> {
@@ -85,7 +88,7 @@ impl Shelf {
         for resource in contents {
             page.resource(resource);
         }
-        page.finish(None)
+        page.finish(None).0
     }
 
     pub(crate) fn block(&self, id: &str, block: ContentBlock) -> Vec<ToolContent> {
@@ -180,13 +183,17 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn finish(self, limit: Option<usize>) -> Vec<ToolContent> {
+    fn finish(self, limit: Option<usize>) -> (Vec<ToolContent>, Option<Value>) {
         let limit = limit.unwrap_or(0).clamp(self.shelf.limit, MOST_CHARACTERS.max(self.shelf.limit));
         let length = self.text.chars().count();
-        let mut content = Vec::new();
+        let (mut content, mut display) = (Vec::new(), None);
         if length > limit {
             let place = match self.shelf.save(self.id, "txt", self.text.as_bytes()) {
-                Ok(path) => format!("The whole result is in {}", path.display()),
+                Ok(path) => {
+                    let saved = json!({"bytes": self.text.len(), "all": true});
+                    display = Some(json!({"file": path, "saved": saved}));
+                    format!("The whole result is in {}", path.display())
+                }
                 Err(error) => format!("The whole result could not be saved ({error})"),
             };
             let end: String = self.text.chars().skip(length - limit / 5).collect();
@@ -202,7 +209,7 @@ impl<'a> Page<'a> {
         if content.is_empty() {
             content.push(ToolContent::Text { text: "(no output)".into() });
         }
-        content
+        (content, display)
     }
 }
 

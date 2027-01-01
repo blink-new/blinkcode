@@ -18,7 +18,7 @@ use blinkcode_api::{Tool, ToolError, ToolOutput};
 use blinkcode_config::{Cleared, Config, Paths, Start};
 use blinkcode_mcp::{
     Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Refusal, Sample, SampleRequest,
-    Scope, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
+    Scope, SecretPlace, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
 };
 use blinkcode_protocol::{Access, ToolContent};
 use nothing::context;
@@ -187,6 +187,11 @@ impl Bench {
         Self { folder, settings, person, mcp, tools, cancel: CancellationToken::new() }
     }
 
+    /// Where `mcp add` puts keys, with the folder of `connect` and without a keychain.
+    pub fn keys(&self) -> blinkcode_mcp::Keys {
+        blinkcode_mcp::Keys::new(SecretPlace::new(None, &self.path("data")))
+    }
+
     /// The same person opens the program again.
     pub async fn restart(&mut self) {
         self.mcp.shutdown().await;
@@ -250,9 +255,8 @@ impl Bench {
 
     pub fn tool(&self, name: &str) -> Arc<dyn Tool> {
         self.tools.update();
-        let tools = self.tools.tools();
-        let found = tools.into_iter().find(|tool| tool.spec().name == name);
-        found.unwrap_or_else(|| panic!("no tool {name} among {:?}", self.names()))
+        let known = || panic!("no tool {name} among {:?}", self.tools.names());
+        self.tools.take(name).unwrap_or_else(known)
     }
 
     pub async fn run(&self, tool: &Arc<dyn Tool>, input: Value) -> Result<ToolOutput, ToolError> {

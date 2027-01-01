@@ -13,6 +13,16 @@ pub fn has_begun(screen: &str) -> bool {
     screen.lines().any(names_it)
 }
 
+/// The turn with this answer is over: how long it took stands below it. A window drawn in pieces can have the answer
+/// before the row that says how to stop it.
+pub fn is_over(screen: &str, answer: &str) -> bool {
+    let below = screen.split_once(answer).map_or("", |(_, below)| below);
+    let is_time = |row: &str| {
+        row.trim().strip_suffix('s').is_some_and(|time| time.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    below.lines().any(is_time) && !screen.contains("esc stop")
+}
+
 /// There is a choice with these words, such as `1 Yes`, and a key takes one now.
 pub fn is_chosen(screen: &str, words: &str) -> bool {
     has_choice(screen, words) && takes_keys(screen)

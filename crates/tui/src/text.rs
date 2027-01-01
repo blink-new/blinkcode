@@ -8,7 +8,10 @@ use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::{look::signs::Sign, style::Style};
+use crate::{
+    look::signs::Sign,
+    style::{Ink, Style},
+};
 
 pub const TAB_WIDTH: usize = 4;
 
@@ -100,6 +103,17 @@ pub fn shorten(text: &str, max: usize) -> Cow<'_, str> {
     Cow::Borrowed(text)
 }
 
+/// The same for a sentence: cut behind a word, unless that would leave less than half.
+pub fn shorten_words(text: &str, max: usize) -> Cow<'_, str> {
+    let cut = shorten(text, max);
+    let Some(kept) = cut.strip_suffix('…').filter(|kept| kept.len() < text.len()) else { return cut };
+    let is_whole = text[kept.len()..].starts_with(char::is_whitespace);
+    match kept.rfind(char::is_whitespace).filter(|at| !is_whole && *at > kept.len() / 2) {
+        Some(at) => Cow::Owned(format!("{}…", kept[..at].trim_end())),
+        None => cut,
+    }
+}
+
 /// Cut the middle out of a path or an address, whose end says the most.
 pub fn shorten_middle(text: &str, max: usize) -> Cow<'_, str> {
     if width(text) <= max || max < 8 {
@@ -175,15 +189,8 @@ fn is_hidden(letter: char, previous: char, exact: bool) -> bool {
     match letter {
         '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
         '\u{200b}' => exact || !may_break_here(previous),
-        '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{180e}' | '\u{ad}' => exact,
-        '\u{200c}' | '\u{200d}' => exact && previous.is_ascii(),
-        '\u{e0000}'..='\u{e007f}' => exact && previous != '\u{1f3f4}' && !is_tag(previous),
-        _ => false,
+        _ => exact && blinkcode_protocol::hides(letter, previous),
     }
-}
-
-fn is_tag(letter: char) -> bool {
-    matches!(letter, '\u{e0020}'..='\u{e007f}')
 }
 
 /// What a command printed, the way a terminal would have left it: escape codes are gone, and
@@ -298,10 +305,43 @@ pub struct Run {
     pub link: Option<std::sync::Arc<str>>,
 }
 
+/// The same message for a screen reader, without the color or the backticks.
+pub fn spoken(words: &str) -> String {
+    Line::with_code(&prose(words), Style::default()).text
+}
+
 impl Line {
     pub fn new(text: &str, style: Style) -> Self {
         let mut line = Self::default();
         line.push(text, style);
+        line
+    }
+
+    /// Inline code in Blink Code's messages. Commands, paths, prompts and output use `new` verbatim.
+    pub fn with_code(words: &str, style: Style) -> Self {
+        let mut line = Self::default();
+        for mut rest in words.split_inclusive('\n') {
+            while let Some((before, tail)) = rest.split_once('`')
+                && let Some((code, after)) = tail.split_once('`')
+            {
+                line.push(before, style);
+                line.push(code, Style { ink: Ink::Type, ..style });
+                rest = after;
+            }
+            line.push(rest, style);
+        }
+        line
+    }
+
+    /// Fit a message on one row after its inline code has been laid out.
+    pub fn shortened(self, width: usize, style: Style) -> Self {
+        if self.width() <= width {
+            return self;
+        }
+        let mut line = self.slice(0, byte_at(&self.text, width.saturating_sub(1)));
+        if width > 0 {
+            line.push("…", style);
+        }
         line
     }
 
@@ -470,6 +510,21 @@ fn may_break(start: &str, previous: &str, next: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn inline_code_keeps_the_surrounding_style_and_unmatched_ticks() {
+        let style = crate::style::WARN.bold();
+        let line = Line::with_code("Try `écho 合` or `ls`.\nOne ` here\nand ` there", style);
+        assert_eq!(line.text, "Try écho 合 or ls.\nOne ` here\nand ` there");
+        let code = Style { ink: Ink::Type, ..style };
+        assert_eq!(line.runs[1].style, code);
+        assert_eq!(line.runs[1].end, "Try écho 合".len());
+        assert_eq!(line.runs[2].style, style);
+        assert_eq!(line.runs[3].style, code);
+        let short = line.shortened(11, style);
+        assert_eq!(short.text, "Try écho …");
+        assert_eq!(short.runs[1].style, code);
+    }
+
     fn rows(text: &str, width: usize) -> Vec<String> {
         let mut out = Vec::new();
         wrap(&Line::new(text, Style::default()), width, &Line::default(), &Line::default(), &mut out);
@@ -512,6 +567,7 @@ mod tests {
     #[test]
     fn hidden_characters_are_spelled_out_where_somebody_decides() {
         assert_eq!(exact("echo ok \u{202e}txt.exe"), "echo ok <U+202E>txt.exe");
+        assert_eq!(exact("rm a\u{200f}b \u{3164}"), "rm a<U+200F>b <U+3164>");
         assert_eq!(
             exact("git push\u{200b}\u{2060}\u{e0068} origin"),
             "git push<U+200B><U+2060><U+E0068> origin"

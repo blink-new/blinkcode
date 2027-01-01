@@ -5,7 +5,10 @@ use blinkcode_protocol::{
 };
 use serde_json::Value;
 
-use crate::repeat::RepeatWatch;
+use crate::{
+    envelope::{self, CALL_TOOL},
+    repeat::RepeatWatch,
+};
 
 /// An answer while it arrives.
 pub(crate) struct Draft {
@@ -67,11 +70,14 @@ impl Draft {
             }
             ModelEvent::ToolCallStart { index, id, name } => {
                 let mut shown = self.end_of_words();
-                shown.push(EventBody::ToolCallDelta {
-                    call_id: id.clone(),
-                    name: name.clone(),
-                    arguments: String::new(),
-                });
+                // Which tool is in an envelope is known once its name was written.
+                if name != CALL_TOOL {
+                    shown.push(EventBody::ToolCallDelta {
+                        call_id: id.clone(),
+                        name: name.clone(),
+                        arguments: String::new(),
+                    });
+                }
                 self.parts.push(DraftPart::Call {
                     index,
                     call: ToolCall { id, name, arguments: String::new() },
@@ -81,9 +87,19 @@ impl Draft {
             }
             ModelEvent::ToolCallDelta { index, arguments } => self
                 .open_call(index)
-                .map(|(call, _)| {
+                .and_then(|(call, _)| {
+                    let is_new = call.name == CALL_TOOL && envelope::name_in(&call.arguments).is_none();
                     call.arguments.push_str(&arguments);
-                    EventBody::ToolCallDelta { call_id: call.id.clone(), name: call.name.clone(), arguments }
+                    if call.name != CALL_TOOL {
+                        let (call_id, name) = (call.id.clone(), call.name.clone());
+                        return Some(EventBody::ToolCallDelta { call_id, name, arguments });
+                    }
+                    let name = envelope::name_in(&call.arguments).filter(|_| is_new)?;
+                    Some(EventBody::ToolCallDelta {
+                        call_id: call.id.clone(),
+                        name,
+                        arguments: String::new(),
+                    })
                 })
                 .into_iter()
                 .collect(),
@@ -150,8 +166,8 @@ impl Draft {
                     parts.push(Part::Text { text: self.masker.mask(&text).into_owned() });
                 }
                 DraftPart::Reasoning { text, opaque } => parts.push(Part::Reasoning { text, opaque }),
-                DraftPart::Call { call, closed: false, .. } => cut_calls.push(call),
-                DraftPart::Call { call, .. } => parts.push(Part::ToolCall(call)),
+                DraftPart::Call { call, closed: false, .. } => cut_calls.push(envelope::open(call)),
+                DraftPart::Call { call, .. } => parts.push(Part::ToolCall(envelope::open(call))),
             }
         }
         Answer { message: Message { role: Role::Assistant, parts }, cut_calls, finish }

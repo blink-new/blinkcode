@@ -7,160 +7,163 @@ use clap::{Args, ValueEnum};
 
 /// Printed below the options.
 pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage, 3 sign-in, 4 payment, 5 turn limit, \
-                              6 budget limit,\n7 provider not available, 8 refused, 9 answer doesn't fit the \
+                              6 budget limit, 7 provider not available, 8 refused, 9 answer doesn't fit the \
                               schema, 10 out of time, 11 a review found something, 130 and 143 interrupted, 141 reader gone";
 
 /// What to do and how. The program adds its subcommands beside it.
 #[derive(Debug, Clone, Default, Args)]
 pub struct RunArgs {
-    /// What to do. Put it before options that take several values, or behind `--`
+    /// Put the prompt before options that take multiple values or after `--`
     pub prompt: Option<String>,
 
-    /// Do the task without the screen, print the answer and exit
+    /// Run without the interactive screen, print the answer and exit
     #[arg(short = 'p', long)]
     pub print: bool,
 
-    /// What to print: the answer, one JSON object at the end, or every event as a JSON line
+    /// Print the answer as text, one final JSON object or one JSON object per event
     #[arg(long, value_enum, default_value_t, value_name = "FORMAT")]
     pub output_format: OutputFormat,
 
-    /// What to read: text, or commands as JSON lines
+    /// Read text or one JSON command per line
     #[arg(long, value_enum, default_value_t, value_name = "FORMAT")]
     pub input_format: InputFormat,
 
-    /// With stream-json, also print text while it is written
+    /// Stream partial text with stream-json
     #[arg(long)]
     pub include_partial_messages: bool,
 
-    /// With stream-json, also print when hooks run and how they end
+    /// Include hook start and finish events with stream-json
     #[arg(long)]
     pub include_hook_events: bool,
 
-    /// With stream-json on both sides, print each prompt back when its turn begins
+    /// Echo each prompt when its turn starts with stream-json input and output
     #[arg(long)]
     pub replay_user_messages: bool,
 
-    /// Somebody answers: questions come as events and wait for an answer on stdin. Needs
-    /// stream-json on both sides
+    /// Send questions as events and wait for answers on stdin. Use stream-json for
+    /// both input and output.
     #[arg(long)]
     pub attended: bool,
 
-    /// Hold the answer to a JSON Schema: a file, or the schema itself
+    /// Require the answer to match a JSON Schema supplied as a file or inline
     #[arg(long, visible_alias = "json-schema", value_name = "FILE|JSON")]
     pub output_schema: Option<String>,
 
-    /// Write the answer to this file too
+    /// Also save the answer to this file
     #[arg(short = 'o', long, value_name = "FILE")]
     pub output_last_message: Option<PathBuf>,
 
-    /// Go on with the last session of this folder
+    /// Continue the most recent session in this folder
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     pub continue_last: bool,
 
-    /// Go on with a session, by its id, the beginning of its id, or its name
-    #[arg(short = 'r', long, value_name = "SESSION")]
+    /// Resume a session by ID, ID prefix or name, or choose one from a list
+    #[arg(short = 'r', long, value_name = "SESSION", num_args = 0..=1, default_missing_value = "")]
     pub resume: Option<String>,
 
-    /// With --continue or --resume, work on a copy and leave the session as it is
+    /// Use --continue or --resume on a copy and keep the original session intact
     #[arg(long)]
     pub fork_session: bool,
 
-    /// The id for a new session
+    /// Set the new session ID
     #[arg(long, value_name = "ID")]
     pub session_id: Option<String>,
 
-    /// The name for a new session
+    /// Name the new session
     #[arg(short = 'n', long, value_name = "NAME")]
     pub name: Option<String>,
 
-    /// Leave no session file behind
+    /// Skip saving the session file
     #[arg(long, visible_alias = "ephemeral", conflicts_with_all = ["continue_last", "resume"])]
     pub no_session_persistence: bool,
 
-    /// The model. `provider:model` takes it from another provider of your settings
+    /// Choose a model or use `provider:model` to select a configured provider
     #[arg(long, value_name = "NAME")]
     pub model: Option<String>,
 
-    /// Models to ask, in this order, when the first one can't answer
+    /// Try these models in order if the first one can't answer
     #[arg(long, value_delimiter = ',', value_name = "NAMES")]
     pub fallback_model: Vec<String>,
 
-    /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max
+    /// Set reasoning effort to off, minimal, low, medium, high, xhigh or max
     #[arg(long, value_parser = effort, value_name = "LEVEL")]
     pub effort: Option<Effort>,
 
-    /// What may happen without a question: default, acceptEdits, plan, auto, dontAsk or bypass
+    /// Choose a permission mode from default, acceptEdits, plan, auto, dontAsk or bypass
     #[arg(long, value_parser = permission_mode, value_name = "MODE")]
     pub permission_mode: Option<PermissionMode>,
 
-    /// The same as --permission-mode bypass: no questions. Commands run in the sandbox. One that gives a reason
-    /// leaves it unasked, and the project's hooks and scripts that it starts run outside with it
+    /// Use --permission-mode bypass. A command that gives a reason leaves the sandbox without asking, and the
+    /// project's hooks and scripts that it starts run outside with it
     #[arg(long, conflicts_with = "permission_mode")]
     pub dangerously_skip_permissions: bool,
 
-    /// Rules for what runs without a question, such as "Bash(git log *)" Read
+    /// Allow matching actions without asking, such as "Bash(git log *)" Read
     #[arg(long, visible_alias = "allowedTools", num_args = 1.., value_name = "RULE")]
     pub allowed_tools: Vec<String>,
 
-    /// Rules for what never runs. A bare tool name takes the tool away
+    /// Block matching actions. Use a tool name alone to disable it.
     #[arg(long, visible_alias = "disallowedTools", num_args = 1.., value_name = "RULE")]
     pub disallowed_tools: Vec<String>,
 
-    /// The only built-in tools to offer, separated by commas. Empty for none
+    /// Offer only these built-in tools, separated by commas. Leave empty for none.
     #[arg(long, value_name = "NAMES")]
     pub tools: Option<String>,
 
-    /// Leave these out for this run: web-search, agents, notes
+    /// Disable features for this run (web-search, agents, notes)
     #[arg(long, value_enum, value_delimiter = ',', value_name = "NAMES")]
     pub without: Vec<Extra>,
 
-    /// Only the built-in tools: no hooks, skills, agents, instructions, notes or MCP servers of
-    /// yours or the project. Settings, sign-in and the company's rules still count
+    /// Use only built-in tools, skipping your own and project hooks, skills, agents,
+    /// instructions, notes and MCP servers. Settings, sign-in and company rules still apply.
     #[arg(long, visible_alias = "safe")]
     pub bare: bool,
 
-    /// More folders to read and change
+    /// Allow reading and editing additional folders
     #[arg(long, num_args = 1.., value_name = "FOLDER")]
     pub add_dir: Vec<PathBuf>,
 
-    /// Stop after this many model calls for a prompt
+    /// Limit model calls per prompt
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..), value_name = "N")]
     pub max_turns: Option<u32>,
 
-    /// Stop before the run costs more than this, subagents included
+    /// Stop this run before it costs more than this, including subagents
+    ///
+    /// No answer may be longer than the rest of the money pays for. Two things nobody can promise: what is read is
+    /// estimated until the provider has counted it, and a provider can ignore the longest answer it was given.
     #[arg(long, value_parser = dollars, value_name = "DOLLARS")]
     pub max_budget_usd: Option<f64>,
 
-    /// Stop after this many tokens, read and written together
+    /// Stop this run after this many tokens, input and output together
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..), value_name = "N")]
     pub max_tokens: Option<u64>,
 
-    /// Stop after this time, such as 90s, 30m or 2h
+    /// Stop after a duration such as 90s, 30m or 2h
     #[arg(long, value_parser = duration, value_name = "TIME")]
     pub max_time: Option<Duration>,
 
-    /// Use this text in place of our own instructions
+    /// Replace the default instructions with this text
     #[arg(long, value_name = "TEXT")]
     pub system_prompt: Option<String>,
 
-    /// The same, from a file
+    /// Replace the default instructions with the contents of a file
     #[arg(long, value_name = "FILE", conflicts_with = "system_prompt")]
     pub system_prompt_file: Option<PathBuf>,
 
-    /// Add this text to the instructions
+    /// Append this text to the instructions
     #[arg(long, value_name = "TEXT")]
     pub append_system_prompt: Option<String>,
 
-    /// The same, from a file. Its text comes first
+    /// Append instructions from a file before any additional text
     #[arg(long, value_name = "FILE")]
     pub append_system_prompt_file: Option<PathBuf>,
 
-    /// More settings for this run: a file, or JSON
+    /// Load additional settings from a file or inline JSON for this run
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
-    /// Whose settings, instructions and skills count: user, project, local, or some of them with
-    /// commas. Refusals and limits of the others stay
+    /// Choose settings, instruction and skill sources (user, project, local), separated by
+    /// commas. Deny rules and limits from other sources still apply.
     #[arg(long, value_parser = blinkcode_config::Levels::read, value_name = "SOURCES")]
     pub setting_sources: Option<blinkcode_config::Levels>,
 
@@ -177,43 +180,54 @@ pub struct RunArgs {
     #[arg(skip)]
     pub has_hidden_field: bool,
 
-    /// Attach a file, or a folder's list of names
+    /// Attach a file or a folder listing
     #[arg(short = 'f', long = "file", value_name = "FILE")]
     pub file: Vec<PathBuf>,
 
-    /// Attach a picture
+    /// Attach an image
     #[arg(short = 'i', long = "image", value_name = "FILE")]
     pub image: Vec<PathBuf>,
 
-    /// MCP servers for this run, beside yours: a file in the form of .mcp.json, or JSON
+    /// Add MCP servers for this run from a .mcp.json file or inline JSON
     #[arg(long, num_args = 1.., value_name = "FILE|JSON")]
     pub mcp_config: Vec<String>,
 
-    /// Agents the model may start: a file, or JSON such as
+    /// Define agents the model can start using a file or inline JSON, such as
     /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
     #[arg(long, value_name = "FILE|JSON")]
     pub agents: Option<String>,
 
-    /// Let what this folder brings count for this run: its hooks, servers, rules and settings. In the
-    /// build of a pull request that is what the base branch brings, never what its author changed
+    /// Trust this folder's hooks, servers, rules and settings for this run. Pull request builds
+    /// use only the base branch's versions.
     #[arg(long)]
     pub trust: bool,
 
-    /// The saved sign-in to use
+    /// Choose a saved sign-in
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,
 
-    /// Write down what the program does. For some parts only: --debug=model,hooks or --debug=!model
+    /// Log debug information. Filter with --debug=model,hooks or --debug=!model.
     #[arg(long, value_parser = crate::debug_log::wanted, value_name = "PARTS", num_args = 0..=1, require_equals = true, default_missing_value = "all")]
     pub debug: Option<crate::debug_log::Wanted>,
 
-    /// The same, into this file
+    /// Write debug logs to this file
     #[arg(long, value_name = "FILE")]
     pub debug_file: Option<PathBuf>,
 
-    /// Say on stderr what happens
+    /// Print progress to stderr
     #[arg(long)]
     pub verbose: bool,
+}
+
+/// Said where nobody can choose from the list.
+pub const WHICH_SESSION: &str =
+    "--resume needs a session here: --resume <ID or name>. Use --continue for the most recent one.";
+
+impl RunArgs {
+    /// `--resume` alone: the person wants to choose from the list.
+    pub fn wants_the_list(&self) -> bool {
+        self.resume.as_deref().is_some_and(|text| text.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]

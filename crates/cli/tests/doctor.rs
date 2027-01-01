@@ -100,7 +100,7 @@ async fn a_folder_that_cannot_be_written_is_named() {
     let ended = stage.run(&["doctor"]).await;
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(ended.code, Some(1), "{}", ended.stdout);
-    assert!(says(&ended, "PROBLEM", "folders", "can't be written"), "{}", ended.stdout);
+    assert!(says(&ended, "PROBLEM", "folders", "Check your write permissions"), "{}", ended.stdout);
 }
 
 #[tokio::test]

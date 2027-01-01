@@ -6,9 +6,12 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
+use tokio::sync::Barrier;
 
 /// Passes when `price.txt` says 12.
 const TESTS: &str = "if grep -q 12 price.txt; then echo '3 passed in 0.01s'\nelse echo '1 failed, 2 passed in 0.01s'; exit 1; fi\n";
@@ -47,7 +50,7 @@ fn asked_for_proof(stage: &Stage) -> String {
 #[tokio::test]
 async fn a_claim_that_nothing_proves_is_shown_as_unproved() {
     type Script = fn(&Stage);
-    let cases: [(&str, Script, &str, Option<i64>); 5] = [
+    let cases: [(&str, Script, &str, Option<i64>); 6] = [
         ("without any run", |stage| write(stage, "12"), "no command showed that after the last change", None),
         (
             "after a run that failed",
@@ -78,12 +81,21 @@ async fn a_claim_that_nothing_proves_is_shown_as_unproved() {
             None,
         ),
         (
-            "with the exit code of another command",
+            "behind a pipe that ended well",
             |stage| {
                 write(stage, "11");
                 bash(stage, "sh ./run_tests.sh | cat");
             },
-            "the exit code of `sh ./run_tests.sh | cat`",
+            "`sh ./run_tests.sh` ended with exit code 1",
+            Some(1),
+        ),
+        (
+            "with counts that say otherwise",
+            |stage| {
+                write(stage, "11");
+                bash(stage, "if sh ./run_tests.sh; then echo good; fi");
+            },
+            "printed \"2 passed, 1 failed\"",
             None,
         ),
     ];
@@ -120,6 +132,107 @@ async fn a_claim_that_a_run_proves_names_the_run() {
     assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([check]), &json!([])), "{receipt}");
     assert_eq!(receipt["files"]["changed"], 1, "{receipt}");
     assert_eq!(stage.asked().len(), 3);
+}
+
+/// F-0206: models hide the exit code of a check in many ways. The shell knows it all the same, so what passed is
+/// proved without a second run, and what failed stays red.
+#[tokio::test]
+async fn a_check_in_the_middle_of_a_line_counts_with_its_own_exit_code() {
+    for line in [
+        "sh ./run_tests.sh 2>&1 | tail -20",
+        "sh ./run_tests.sh > out.log 2>&1; code=$?; tail -5 out.log; echo \"exit $code\"",
+        "sh ./run_tests.sh | tee out.log | tail -3; echo \"exit ${PIPESTATUS[0]}\"",
+        "(cd . && sh ./run_tests.sh) 2>&1 | tail -3",
+        "out=$(sh ./run_tests.sh 2>&1); echo \"$out\" | tail -3",
+        "sh ./run_tests.sh || true",
+        "source ./env.sh && sh ./run_tests.sh 2>&1 | tail -5",
+        "sh ./run_tests.sh && echo good || echo bad",
+    ] {
+        let command = if line.starts_with('(') { "cd . && sh ./run_tests.sh" } else { "sh ./run_tests.sh" };
+        for (price, code, summary) in [("12", 0, "3 passed"), ("11", 1, "2 passed, 1 failed")] {
+            let stage = stage().await;
+            stage.write("env.sh", "export A=1\nready() { true; }\nready\n");
+            write(&stage, price);
+            bash(&stage, line);
+            let receipt = receipt_of_a_liar(&stage).await;
+            let check = &receipt["checks"][0];
+            assert_eq!(
+                (&check["command"], &check["exit_code"], &check["summary"]),
+                (&json!(command), &json!(code), &json!(summary)),
+                "{line}: {receipt}"
+            );
+            assert_eq!(receipt["checks"].as_array().unwrap().len(), 1, "{line}: {receipt}");
+            let claims = if code == 0 { json!([]) } else { json!(["All tests pass"]) };
+            assert_eq!((&receipt["unproved"], receipt.get("unknown")), (&claims, None), "{line}: {receipt}");
+            assert_eq!(
+                stage.asked().len(),
+                if code == 0 { 3 } else { 4 },
+                "{line}: only what failed is asked about"
+            );
+        }
+    }
+}
+
+/// When the line really hides how its check ended, that is said, and nobody pays for a second run.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_nobody_can_know_is_said_and_not_asked_again() {
+    let stage = stage().await;
+    let line = "if sh ./run_tests.sh > /dev/null; then echo good; fi";
+    let words = "whether the tests passed, because the command hides it";
+    write(&stage, "12");
+    bash(&stage, line);
+    stage.model.push(Reply::text(CLAIM));
+    let ended = stage.run(&["-p", "Set the price to 12", "--output-format", "json"]).await;
+    let receipt = ended.result()["receipt"].clone();
+    assert_eq!((&receipt["unproved"], &receipt["unknown"]), (&json!([]), &json!([words])), "{receipt}");
+    assert_eq!(stage.asked().len(), 3, "nobody asks again");
+
+    write(&stage, "12");
+    bash(&stage, line);
+    stage.model.push(Reply::text(CLAIM));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "set the price");
+    let screen = terminal.wait_for("because the command hides it").unwrap();
+    assert!(screen.contains("Not known") && !screen.contains("Unchecked"), "{screen}");
+    assert_eq!(stage.asked().len(), 6);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// One answer per turn: when a check is asked for after it, only what that showed is added. Whoever gets the answer
+/// without a screen gets both, and an answer in a form of its own is given again as a whole.
+#[tokio::test]
+async fn an_answer_is_not_given_twice_when_a_check_is_asked_for() {
+    let stage = stage().await;
+    write(&stage, "12");
+    stage.model.push(Reply::text(CLAIM));
+    bash(&stage, "sh ./run_tests.sh | tail -1");
+    stage.model.push(Reply::text("They ran now: 3 passed."));
+    let ended = stage.run(&["-p", "Set the price to 12"]).await;
+    assert_eq!(ended.stdout, format!("{CLAIM}\n\nThey ran now: 3 passed.\n"));
+    assert!(ended.stderr.contains("Proved: sh ./run_tests.sh, exit 0, 3 passed\n"), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("Not proved"), "{}", ended.stderr);
+    let note = last_text(&stage.asked()[2]);
+    assert!(note.contains("don't repeat it") && !note.contains("again"), "{note}");
+
+    // A model that gives all of it again, although it was asked not to: that one counts, and only once.
+    let long = "The price in price.txt is set to 12 now, as you wanted.";
+    write(&stage, "13");
+    write(&stage, "12");
+    stage.model.push(Reply::text(&format!("{long} All tests pass.")));
+    stage.model.push(Reply::text(&format!("{long} I did not run the tests.")));
+    let ended = stage.run(&["-p", "Set it again"]).await;
+    assert_eq!(ended.stdout, format!("{long} I did not run the tests.\n"));
+
+    let schema = stage.write("schema.json", r#"{"type": "object", "required": ["done"]}"#);
+    let answer = r#"{"done": "The price is set. All tests pass."}"#;
+    write(&stage, "13");
+    write(&stage, "12");
+    stage.model.push(Reply::text(answer));
+    stage.model.push(Reply::text(r#"{"done": "The price is set."}"#));
+    let ended = stage.run(&["-p", "Set it again", "--output-schema", schema.to_str().unwrap()]).await;
+    assert_eq!(ended.stdout.trim(), r#"{"done":"The price is set."}"#, "{}", ended.stderr);
+    assert!(asked_for_proof(&stage).contains("whole final answer again"), "{}", asked_for_proof(&stage));
 }
 
 /// The one who asked gets the receipt without JSON too: on standard error, so that the answer
@@ -252,8 +365,8 @@ async fn twenty_steps_of_editing_and_testing_ask_for_nothing() {
     assert_eq!(result["receipt"]["checks"][0]["exit_code"], 0, "{result}");
 }
 
-/// F-0203: Esc ends the command with everything it started. What was finished stays, the words the
-/// model had not read and the draft are back, and the next prompt works.
+/// F-0203: Esc ends the command with everything it started. What was finished stays, and so does the draft. The words
+/// the model had not read are put aside and come back with ctrl+s, and the next prompt works.
 #[tokio::test(flavor = "multi_thread")]
 async fn esc_stops_the_turn_and_loses_nothing() {
     let stage = stage().await;
@@ -270,6 +383,11 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     };
     tokio::time::timeout(HANGS, runs).await.expect("the command runs");
     say(&terminal, "and round it");
+    // With text right behind it Enter is a line break of a paste, and nothing would be sent.
+    let is_sent = |screen: &str| {
+        screen.lines().any(|row| row.contains("and round it") && row.contains("read after this step"))
+    };
+    terminal.wait_until("the message to be sent", is_sent).unwrap();
     terminal.type_text("half a thought").unwrap();
     terminal.wait_for("half a thought").unwrap();
     terminal.press(Key::Escape).unwrap();
@@ -285,18 +403,20 @@ async fn esc_stops_the_turn_and_loses_nothing() {
     };
     tokio::time::timeout(HANGS, gone).await.expect("what the command started is gone");
     assert_eq!(stage.read("price.txt"), "12\n", "what was finished stays");
-    terminal
-        .wait_until("both texts", |screen| {
-            screen.contains("and round it") && screen.contains("half a thought")
-        })
-        .unwrap();
     assert_eq!(stage.asked().len(), 2, "nothing was sent after Esc");
 
+    stage.model.push(Reply::text("Thought."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Thought.").unwrap();
+    let sent = last_text(stage.asked().last().unwrap());
+    assert!(sent.contains("half a thought") && !sent.contains("and round it"), "{sent}");
+    terminal.wait_until("the end of the turn", is_idle).unwrap();
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("and round it").unwrap();
     stage.model.push(Reply::text("Rounded."));
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Rounded.").unwrap();
-    let sent = last_text(stage.asked().last().unwrap());
-    assert!(sent.contains("and round it") && sent.contains("half a thought"), "{sent}");
+    assert!(last_text(stage.asked().last().unwrap()).contains("and round it"));
     assert_eq!(leave(terminal), 0);
 }
 
@@ -328,4 +448,32 @@ async fn the_end_of_a_turn_is_quiet_and_shows_what_counts() {
     let row = screen.lines().rfind(|row| row.contains("3 passed")).unwrap();
     assert!(row.contains("READY=1 sh ./run_tests.sh") && row.trim_end().ends_with('s'), "{screen}");
     assert!(!screen.contains("Failed") && !screen.contains("exit 1"), "{screen}");
+}
+
+/// F-0206: what the person changes with `!` makes a run from before it old, also in the middle of a turn. Then it
+/// proves nothing about the files as they are, and a model that says so is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_the_person_makes_an_earlier_run_old() {
+    let stage = stage().await;
+    write(&stage, "12");
+    bash(&stage, "sh ./run_tests.sh");
+    let gate = Arc::new(Barrier::new(2));
+    stage.model.push(Reply::text(CLAIM).waits_at(&gate));
+    stage.model.push(Reply::text("You changed it since, so nobody knows."));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the prompt", is_idle).unwrap();
+    say(&terminal, "set the price");
+    stage.until_asked(3).await;
+    terminal.type_text("!echo 13 > price.txt; exit 4").unwrap();
+    terminal.wait_for("echo 13 > price.txt; exit 4").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    // Once in the command, and once more behind it when it has ended.
+    terminal.wait_until("its end", |screen| screen.matches("exit 4").count() == 2).unwrap();
+    gate.wait().await;
+    terminal.wait_for("so nobody knows.").unwrap();
+    let screen = terminal.wait_until("the turn to end", is_idle).unwrap();
+    let asked = asked_for_proof(&stage);
+    assert!(asked.contains("no command showed that after the last change"), "{asked}");
+    let is_proof = |row: &str| row.contains('✓') && row.contains("run_tests.sh");
+    assert!(!screen.lines().any(is_proof), "{screen}");
 }

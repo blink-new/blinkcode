@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     EarlierAgent, Limits, SystemPrompt,
     agent::{Agent, from_program},
+    envelope::CALL_TOOL,
     hooks::Moment,
     host::{AgentHost, Input, Wanted},
     lock,
@@ -50,6 +51,8 @@ const NOTE: &str = include_str!("agent-note.md");
 const COPY_NOTE: &str = "From here on you are an agent with a copy of this conversation, started for one piece of side work. The other one goes on with the main work and reads only your last message. Do what follows and nothing else, don't go on with what was going on above, and report what you did or found in your last message.";
 /// The tool that starts agents.
 pub(crate) const TASK: &str = "Task";
+/// The tool that finds tools of servers.
+pub(crate) const SEARCH: &str = "ToolSearch";
 /// The tool that shows a plan.
 pub(crate) const PLAN: &str = "ExitPlanMode";
 /// A task longer than this belongs in a file.
@@ -237,7 +240,7 @@ fn goes_on(text: String) -> ToolOutput {
 fn finished(report: Report) -> ToolOutput {
     let mut display = json!({"words": report.shown});
     if report.outcome == TurnOutcome::Interrupted {
-        display["summary"] = "stopped".into();
+        display["stopped"] = true.into();
     }
     let is_error = !report.ok();
     ToolOutput { is_error, display: Some(display), ..ToolOutput::text(report.text) }
@@ -658,12 +661,7 @@ impl AgentHost {
                 if host.tools.has("Skill") { ours.to_owned() } else { without_part(ours, "skills") }
             });
             let kinds = host.tools.has(TASK).then(|| crew.describe());
-            let all: Vec<String> = ours
-                .into_iter()
-                .chain(kinds)
-                .chain(host.tools.describe_later())
-                .chain(host.about_folder())
-                .collect();
+            let all: Vec<String> = ours.into_iter().chain(kinds).chain(host.about_folder()).collect();
             (!all.is_empty()).then(|| all.join("\n\n"))
         });
         // What it remembers begins with that already.
@@ -773,8 +771,8 @@ impl AgentHost {
             list.iter().map(|rule| rule.split('(').next().unwrap_or(rule).trim().to_owned()).collect()
         };
         let (only, without) = (kind.tools.as_deref().map(names), names(&kind.without_tools));
-        let wanted = only.clone().unwrap_or_default();
-        let at_once = move |name: &str| wanted.iter().any(|listed| listed == name);
+        // Who may use tools of servers needs the way to them.
+        let has_servers = only.as_ref().is_some_and(|only| only.iter().any(|name| name.starts_with("mcp__")));
         let may_use = move |name: &str| {
             // `mcp__server` stands for all of its tools.
             let fits = |listed: &String| {
@@ -785,12 +783,13 @@ impl AgentHost {
             // Only the main agent talks with the person about plans.
             name != PLAN
                 && !(deepest && name == TASK)
-                && only.as_ref().is_none_or(|only| only.iter().any(fits))
+                && (only.as_ref().is_none_or(|only| only.iter().any(fits))
+                    || has_servers && [SEARCH, CALL_TOOL].contains(&name))
                 && !without.iter().any(fits)
         };
         let window = self.shared.parts.catalog.info(model).context_window;
         let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
-        self.tools.part(servers, may_use, at_once)
+        self.tools.part(servers, may_use)
     }
 
     fn wake_agent(
@@ -999,7 +998,7 @@ impl AgentHost {
             text.push_str(&format!(" The reason: {error}"));
             shown.push_str(&format!(" {error}"));
         }
-        let words = agent.history.last_answer();
+        let words = agent.answer();
         if words.trim().is_empty() {
             text.push_str(" It gave no report.");
             if outcome != TurnOutcome::Interrupted {

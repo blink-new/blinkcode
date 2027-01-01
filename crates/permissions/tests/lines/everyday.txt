@@ -379,6 +379,9 @@ outside | docker version
 fine | brew list
 fine | terraform version
 fine | tsc --version
+fine | tsc --help
+fine | xcodebuild -version
+fine | xcodebuild -showsdks
 fine | tar -tzf a.tgz
 fine | unzip -l a.zip
 fine | shellcheck scripts/x.sh

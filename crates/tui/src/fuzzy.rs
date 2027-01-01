@@ -1,5 +1,10 @@
 //! Finding a file or a command from a few letters of it.
 
+use std::{
+    cmp::{Ordering, Reverse},
+    collections::BinaryHeap,
+};
+
 /// How well `query` fits `text`, or `None` when its letters aren't all there in order.
 /// Letters at the start of a word, in a row, and in the file's name count more.
 pub fn score(query: &str, text: &str) -> Option<i32> {
@@ -179,6 +184,48 @@ pub fn best<'a>(
     Some(found.into_iter().map(|(_, index)| index).collect())
 }
 
+/// Like [`best`], for files: those that fit equally well stand by name. Every disk lists a folder in an order of
+/// its own.
+pub fn best_files<'a>(
+    query: &str,
+    names: impl Iterator<Item = &'a str>,
+    most: usize,
+    is_stale: impl Fn() -> bool,
+) -> Option<Vec<usize>> {
+    // The worst is on top. Names are only compared where the score is the same.
+    let mut kept: BinaryHeap<(Reverse<i32>, ByName<'a>, usize)> = BinaryHeap::with_capacity(most + 1);
+    for (index, name) in names.enumerate() {
+        if index % 4_096 == 0 && is_stale() {
+            return None;
+        }
+        let Some(score) = score(query, name) else { continue };
+        let this = (Reverse(score), ByName(name), index);
+        if kept.len() < most {
+            kept.push(this);
+        } else if let Some(mut worst) = kept.peek_mut().filter(|worst| this < **worst) {
+            *worst = this;
+        }
+    }
+    Some(kept.into_sorted_vec().into_iter().map(|(.., index)| index).collect())
+}
+
+#[derive(PartialEq, Eq)]
+struct ByName<'a>(&'a str);
+
+impl Ord for ByName<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let small = [self.0, other.0].map(|name| name.bytes().map(|letter| letter.to_ascii_lowercase()));
+        let [first, last] = small;
+        first.cmp(last).then_with(|| self.0.cmp(other.0))
+    }
+}
+
+impl PartialOrd for ByName<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +286,24 @@ mod tests {
             first("orders", &["ocr/readers.rs", "src/deep/down/orders.rs"]),
             "src/deep/down/orders.rs"
         );
+    }
+
+    /// 2N16: whatever order the disk lists them in.
+    #[test]
+    fn files_that_fit_equally_well_stand_by_name() {
+        let mut files =
+            ["test/app.js", "lib/b.js", "index.js", "lib/a.js", "Lib/c.js", "none.rs", "e2e/x.js"];
+        let wanted = ["index.js", "e2e/x.js", "lib/a.js", "lib/b.js", "Lib/c.js", "test/app.js"];
+        for _ in 0..files.len() {
+            files.rotate_left(1);
+            for most in [1, 2, 4, 6, 50] {
+                let found = best_files(".js", files.into_iter(), most, || false).unwrap();
+                let found: Vec<&str> = found.into_iter().map(|at| files[at]).collect();
+                assert_eq!(found, wanted[..most.min(6)], "of {files:?}");
+            }
+        }
+        assert!(best_files("js", files.into_iter(), 0, || false).unwrap().is_empty());
+        assert!(best_files("js", files.into_iter(), 9, || true).is_none());
     }
 
     #[test]

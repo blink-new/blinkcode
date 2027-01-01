@@ -3,7 +3,7 @@
 
 mod support;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -151,6 +151,14 @@ async fn a_review_is_asked_for_on_the_screen() {
         let terminal = open(&stage, ASKS, &[]);
         terminal.wait_for("Ask first").unwrap();
         say(&terminal, "/review");
+        if own.is_none() {
+            // Ours asks what it is about, and says how much that is.
+            let screen = terminal.wait_for("1 file, +1 −1").unwrap();
+            assert!(screen.contains("What isn't committed") && screen.contains("One commit"), "{screen}");
+            assert!(!screen.contains("This branch against") && !screen.contains('$'), "{screen}");
+            assert!(stage.asked().is_empty(), "nothing is sent before the yes");
+            terminal.press(Key::Enter).unwrap();
+        }
         terminal.wait_for(answer.lines().next().unwrap()).unwrap();
         let asked = last_text(&stage.asked()[0]);
         assert!(asked.contains(own.unwrap_or("+    return b - a")), "{asked}");
@@ -163,13 +171,50 @@ async fn nothing_to_review_costs_nothing() {
     let stage = repository([]).await;
     let plain = Stage::new([]).await;
     for (ended, why) in [
-        (stage.run(&["review"]).await, "nothing changed since the last commit"),
+        (stage.run(&["review"]).await, "No changes since the last commit"),
         (stage.run(&["review", "--base", "nowhere"]).await, "no branch or commit \"nowhere\""),
         (stage.run(&["review", "--pr", "main"]).await, "is no pull request"),
-        (plain.run(&["review"]).await, "not in a Git repository"),
+        (plain.run(&["review"]).await, "isn't in a Git repository"),
     ] {
         assert_eq!(ended.code, Some(1), "{}", ended.stderr);
         assert!(ended.stderr.contains(why), "{}", ended.stderr);
     }
     assert!(stage.asked().is_empty() && plain.asked().is_empty());
+}
+
+/// F-0279: a branch against the one it began from, and one commit from a list of them. Words need no choice.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_reviewed_is_chosen_from_a_list() {
+    let stage = repository([Reply::text(FOUND), Reply::text(FINE), Reply::text(FINE)]).await;
+    git(&stage, &["switch", "-q", "-c", "days"]);
+    stage.write("dates.py", BUG);
+    commit(&stage, "count the days between two dates");
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask first").unwrap();
+    let ends = || terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    let sent = || last_text(stage.asked().last().unwrap());
+
+    terminal.type_text("/review ").unwrap();
+    terminal.wait_for("This branch against main").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("dates.py:2").unwrap();
+    ends();
+    assert!(sent().contains("- count the days between two dates"), "{}", sent());
+
+    terminal.type_text("/review ").unwrap();
+    terminal.wait_for("One commit").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("just now").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("The change does what it says.").unwrap();
+    ends();
+    assert!(sent().contains("+    return b - a"), "{}", sent());
+
+    stage.write("dates.py", BEFORE);
+    say(&terminal, "/review is it right for leap years?");
+    terminal.wait_until("the answer", |_| stage.asked().len() == 3).unwrap();
+    assert!(sent().contains("The person adds: is it right for leap years?"), "{}", sent());
+    ends();
 }

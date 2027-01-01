@@ -22,6 +22,12 @@ pub trait SessionHost: Send + Sync {
     /// The instructions of a skill, with `args` filled in.
     async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError>;
 
+    /// Servers that are still starting get the time they may take, so that what they bring can be
+    /// found. Returns at once when none is, and with true when one still isn't there.
+    async fn wait_for_tools(&self) -> bool {
+        false
+    }
+
     /// Find tools that are not in the request yet, and add them from the next call on.
     fn find_tools(&self, query: &str) -> Vec<ToolSpec>;
 

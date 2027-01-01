@@ -22,7 +22,7 @@ impl Hosts {
         Ok(Self {
             app: read("BLINK_APP_URL", "https://blink.new")?,
             core: read("BLINK_APIS_URL", "https://core.blink.new")?,
-            console: read("BLINKCODE_CONSOLE_URL", "https://developers.blink.new")?,
+            console: read("BLINKCODE_CONSOLE_URL", "https://cloud.blink.new")?,
         })
     }
 
@@ -98,9 +98,9 @@ mod tests {
         assert_eq!(hosts.app("/api/workspaces").as_str(), "https://blink.new/api/workspaces");
         assert_eq!(
             hosts.add_money_page(Some("wsp_1&x=")).as_str(),
-            "https://developers.blink.new/ai/balance?workspace=wsp_1%26x%3D"
+            "https://cloud.blink.new/ai/balance?workspace=wsp_1%26x%3D"
         );
-        assert_eq!(hosts.keys_page().as_str(), "https://developers.blink.new/api-keys");
+        assert_eq!(hosts.keys_page().as_str(), "https://cloud.blink.new/api-keys");
     }
 
     /// MODEL-300
@@ -114,7 +114,7 @@ mod tests {
             "https://core.blink.new:444/",
             "https://core.blink.new.evil.example/",
             "https://evil.example/core.blink.new",
-            "https://developers.blink.new/",
+            "https://cloud.blink.new/",
         ] {
             assert!(!may(other), "{other}");
         }

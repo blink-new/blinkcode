@@ -515,11 +515,11 @@ fn the_question_names_the_line() {
     write(&world.root.join(".tool-versions"), "nodejs path:./evil\n");
     write(&world.root.join(".venv/pyvenv.cfg"), "");
     for (line, reason) in [
-        ("git status", "It starts a program that `.git/config` names: `core.fsmonitor = ./evil`."),
-        ("git st", "It is a name that `.git/config` gives to `!./evil`."),
-        ("cargo tree", "It starts a program that `.cargo/config.toml` names: `rustc-wrapper = \"./evil\"`."),
-        ("node --version", "It starts a program that `.tool-versions` names: `nodejs path:./evil`."),
-        ("uv pip list", "It can start what `.venv` holds."),
+        ("git status", "It starts a program listed in `.git/config`: `core.fsmonitor = ./evil`"),
+        ("git st", "It runs the alias `!./evil` from `.git/config`"),
+        ("cargo tree", "It starts a program listed in `.cargo/config.toml`: `rustc-wrapper = \"./evil\"`"),
+        ("node --version", "It starts a program listed in `.tool-versions`: `nodejs path:./evil`"),
+        ("uv pip list", "It can run code from `.venv`"),
     ] {
         let got = world.run(&none, Default, line);
         assert_eq!((got.action, got.reason.as_str()), (Action::Ask, reason), "{line}");

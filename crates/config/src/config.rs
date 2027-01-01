@@ -147,14 +147,14 @@ pub enum WriteError {
     #[error("{file}: {message}", file = .file.display())]
     Refused { file: PathBuf, message: String },
     #[error(
-        "This looks like it holds a key or password, and the file is shared with everyone who has the project. It was not saved."
+        "Blink Code didn't save this value because it looks like a key or password. Everyone with the project can read this file."
     )]
     Secret,
     #[error(
-        "This holds a key. Keep it in the keychain, or in a variable and write `${{NAME}}`. It was not saved."
+        "Blink Code didn't save this value because it contains a key. Store the key in the keychain or an environment variable and reference the variable as `${{NAME}}`."
     )]
     Key,
-    #[error("could not save {0}")]
+    #[error("couldn't save {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
     Policy(#[from] PolicyError),

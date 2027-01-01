@@ -251,7 +251,7 @@ fn a_file_somebody_else_changed_is_only_replaced_when_the_person_says_so() {
     conflicts.sort_unstable();
     assert_eq!(conflicts, ["between.txt", "made.txt", "theirs.txt"]);
     let refused = work.journal.rewind(&plan, OnConflict::Stop).unwrap_err().to_string();
-    assert!(refused.contains("3 files were changed by somebody else"), "{refused}");
+    assert!(refused.contains("3 files were changed by someone else"), "{refused}");
     assert_eq!(work.get("ours.txt"), b"agent", "nothing was changed");
 
     let overwrite = OnConflict::Overwrite(vec![work.root.join("theirs.txt")]);
@@ -302,7 +302,7 @@ fn an_edit_of_a_file_the_agent_has_not_seen_is_refused() {
     work.edit("a.txt", "two").unwrap();
     work.edit("a.txt", "three").unwrap();
     let stale = other.apply("c", vec![FileChange { path: path.clone(), content: None }]).unwrap_err();
-    assert!(stale.to_string().contains("changed after you read it"), "{stale}");
+    assert!(stale.to_string().contains("changed after the last read"), "{stale}");
     fs::remove_file(&path).unwrap();
     assert!(work.write(vec![(path, Some("four"))]).unwrap_err().contains("deleted"));
 }
@@ -620,7 +620,7 @@ fn what_is_left_out_is_named() {
     assert_eq!((shown.file_count, shown.files[0].path.as_str()), (1, "a.txt"));
     assert_eq!(shown.files[0].lines, Some((1, 0)));
     assert!(shown.files[0].not_in_git);
-    assert_eq!(shown.uncovered[0].reason, "large folder that can be made again");
+    assert_eq!(shown.uncovered[0].reason, "large folder that can be recreated");
     work.journal.rewind(&plan, OnConflict::Stop).unwrap();
     assert!(work.exists("a.txt"));
 }
@@ -645,6 +645,277 @@ fn ignored_files_go_back_without_being_listed() {
     assert_eq!((shown.file_count, shown.ignored), (4, 3), "the folder counts as well");
     work.journal.rewind(&plan, OnConflict::Stop).unwrap();
     assert!(!work.exists("a.log") && !work.exists("__pycache__"));
+}
+
+/// A session goes on in a copy of its project, where a file has the same name and the same content. Undo
+/// leaves it alone, says which folder the earlier changes are in, and takes them back only there.
+#[test]
+fn undo_works_only_in_the_folder_that_was_changed() {
+    let work = Work::with(ChangeLimits::default(), |root| fs::write(root.join("a.txt"), "one").unwrap());
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.edit("new.txt", "same").unwrap();
+    work.command(|| work.put("a.txt", "two"));
+    let Work { place, session, journal, root } = work;
+    drop(journal);
+    let copy = place.dir.path().canonicalize().unwrap().join("copy");
+    fs::create_dir(&copy).unwrap();
+    fs::write(copy.join("a.txt"), "two").unwrap();
+    fs::write(copy.join("new.txt"), "same").unwrap();
+
+    let open =
+        |root: &Path| place.store.journal(&session, vec![root.to_owned()], ChangeLimits::default()).unwrap();
+    let there = open(&copy);
+    there.prepare().unwrap();
+    let plan = there.plan_rewind(prompt, RewindScope::Both).unwrap();
+    assert_eq!(plan.files, []);
+    let reasons: Vec<_> = plan.uncovered.iter().map(|one| (one.path.as_path(), one.reason)).collect();
+    assert_eq!(reasons, [(plain(&root).as_path(), UncoveredReason::Elsewhere)]);
+
+    // What it changes here is taken back here, and nothing else.
+    let second = add(&session, user("and here"));
+    let watch = there.watch_command("call", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
+    fs::write(copy.join("here.txt"), "x").unwrap();
+    watch.finish().unwrap();
+    let plan = there.plan_rewind(prompt, RewindScope::Files).unwrap();
+    there.rewind(&plan, OnConflict::Stop).unwrap();
+    assert!(!copy.join("here.txt").exists());
+    assert_eq!(fs::read(copy.join("new.txt")).unwrap(), b"same");
+    assert_eq!(fs::read(copy.join("a.txt")).unwrap(), b"two");
+    drop(there);
+
+    let back = open(&root);
+    let only_there = back.plan_rewind(second, RewindScope::Files).unwrap();
+    assert_eq!((only_there.files.len(), only_there.uncovered[0].path.as_path()), (0, plain(&copy).as_path()));
+    let plan = back.plan_rewind(prompt, RewindScope::Files).unwrap();
+    assert_eq!(plan.files.len(), 2);
+    back.rewind(&plan, OnConflict::Stop).unwrap();
+    assert!(!root.join("new.txt").exists());
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"one");
+    // And once more there: the same history, not a third one.
+    drop(back);
+    open(&copy);
+    assert_eq!(fs::read_dir(place.store.data().join("changes")).unwrap().count(), 2);
+}
+
+/// As the store names a real path.
+fn plain(path: &Path) -> PathBuf {
+    let path = path.canonicalize().unwrap();
+    path.to_str().unwrap().trim_start_matches(r"\\?\").into()
+}
+
+/// A project that was renamed is the same one, and another folder in its old place isn't.
+#[test]
+fn undo_goes_with_a_folder_that_moves() {
+    let work = Work::with(ChangeLimits::default(), |_| {});
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.command(|| work.put("new.txt", "same"));
+    let Work { place, session, journal, root } = work;
+    drop(journal);
+    if fs::metadata(&root).unwrap().created().is_err() {
+        return; // This disk can't tell one folder from another.
+    }
+    let moved = root.with_file_name("renamed");
+    fs::rename(&root, &moved).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("new.txt"), "same").unwrap();
+    let plan = |root: &Path| {
+        let journal = place.store.journal(&session, vec![root.to_owned()], ChangeLimits::default()).unwrap();
+        let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        (plan.files.len(), plan.uncovered.iter().map(|one| one.reason).collect::<Vec<_>>())
+    };
+    assert_eq!(plan(&root), (0, vec![UncoveredReason::Replaced]));
+    let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+    let there = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let shown = journal.describe(&there, String::new(), 9);
+    let place_now = plain(&root).display().to_string();
+    assert!(shown.uncovered.is_empty() && shown.notes[0].contains(&place_now), "{shown:?}");
+    drop(journal);
+    assert_eq!(plan(&moved), (1, vec![]));
+    assert_eq!(plan(&root), (0, vec![UncoveredReason::Elsewhere]), "now it is known where that one is");
+}
+
+/// A command deletes the project and makes it again. It is the same one for undo, also in the next run.
+#[test]
+fn a_project_that_was_made_again_keeps_its_undo() {
+    let work = Work::with(ChangeLimits::default(), |root| fs::write(root.join("a.txt"), "one").unwrap());
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.command(|| {
+        fs::remove_dir_all(&work.root).unwrap();
+        work.put("b.txt", "two");
+    });
+    let Work { place, session, journal, root } = work;
+    drop(journal);
+    let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+    let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    assert_eq!((plan.files.len(), plan.uncovered.len()), (2, 0), "{plan:?}");
+    journal.rewind(&plan, OnConflict::Stop).unwrap();
+    assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"one");
+}
+
+/// Histories of 0.1.2 don't say which folder they belong to. The last look at it knows.
+#[test]
+fn a_history_from_before_stays_with_its_folder() {
+    for is_copy in [false, true] {
+        let work = Work::with(ChangeLimits::default(), |_| {});
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        work.command(|| work.put("new.txt", "same"));
+        let Work { place, session, journal, root } = work;
+        drop(journal);
+        let changes = fs::read_dir(place.store.data().join("changes")).unwrap().next().unwrap().unwrap();
+        let db = rusqlite::Connection::open(changes.path().join("undo-v1.sqlite")).unwrap();
+        db.execute_batch("DROP TABLE folder; DROP TABLE elsewhere").unwrap();
+        drop(db);
+        let folder = if is_copy { place.dir.path().join("copy") } else { root };
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("new.txt"), "same").unwrap();
+        let journal = place.store.journal(&session, vec![folder], ChangeLimits::default()).unwrap();
+        let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        assert_eq!(plan.files.len(), usize::from(!is_copy));
+    }
+}
+
+/// While a command of the agent runs, the person runs one of their own with `!`. Nobody can tell whose work
+/// is whose, so undo asks, whatever the terminal says about its window.
+#[test]
+fn what_the_person_runs_meanwhile_is_asked_about() {
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join("notes.txt"), "mine").unwrap();
+        fs::write(root.join("old.txt"), "old").unwrap();
+    });
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    let run = |theirs: &dyn Fn(), person: bool| {
+        let watch = work.journal.watch_command("call", "make", LONG).unwrap();
+        work.put("made.txt", "by the agent");
+        if person {
+            work.journal.person_begins();
+            theirs();
+            work.journal.person_ends(false);
+        }
+        watch.nobody_else().unwrap();
+        watch.finish().unwrap();
+    };
+    run(
+        &|| {
+            work.put("notes.txt", "mine, and more");
+            fs::remove_file(work.root.join("old.txt")).unwrap();
+        },
+        true,
+    );
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let mut asked: Vec<_> = plan.conflicts.iter().map(|one| one.path.file_name().unwrap()).collect();
+    asked.sort_unstable();
+    assert_eq!(asked, ["made.txt", "notes.txt", "old.txt"]);
+    assert!(plan.conflicts.iter().all(|one| one.during_command));
+    work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+    assert_eq!(work.get("notes.txt"), b"mine, and more");
+    assert!(!work.exists("old.txt"));
+
+    // Once it has ended, the next command of the agent is the agent's alone.
+    let prompt = work.prompt();
+    fs::remove_file(work.root.join("made.txt")).unwrap();
+    run(&|| {}, false);
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    assert_eq!((plan.files.len(), plan.conflicts.len()), (1, 0));
+}
+
+/// It began before the agent's command and still runs when that has ended: a look in the middle knows it too.
+#[test]
+fn a_long_command_of_the_person_is_seen_by_every_look() {
+    let work = Work::with(ChangeLimits::default(), |_| {});
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.journal.person_begins();
+    for name in ["one.txt", "two.txt"] {
+        work.command(|| work.put(name, "x"));
+    }
+    assert_eq!(work.journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts.len(), 2);
+    work.journal.person_ends(false);
+}
+
+/// A command that takes too long goes on in the background, and its watch with it. What it did before is its
+/// own. What changes later may be somebody else's as well, and undo asks.
+#[test]
+fn a_command_in_the_background_is_watched_until_it_ends() {
+    for began_there in [false, true] {
+        let work = Work::with(ChangeLimits::default(), |_| {});
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        let mut watch = work.journal.watch_command("slow", "make", LONG).unwrap();
+        work.put("first.txt", "x");
+        watch.nobody_else().unwrap();
+        watch.goes_on(began_there, LONG).unwrap().unwrap();
+        work.put("in between.txt", "x");
+        // The next command is not to blame for it, and what it does itself is its own.
+        work.command(|| work.put("other.txt", "x"));
+        work.put("late.txt", "x");
+        assert_eq!(watch.finish().unwrap().files.len(), 1);
+
+        let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        let names = |all: Vec<&PathBuf>| -> Vec<String> {
+            all.iter().map(|path| path.file_name().unwrap().to_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(
+            names(plan.files.iter().map(|one| &one.path).collect()),
+            ["first.txt", "in between.txt", "late.txt", "other.txt"]
+        );
+        assert_eq!(
+            names(plan.conflicts.iter().map(|one| &one.path).collect()),
+            ["in between.txt", "late.txt"]
+        );
+        // The person works beside a server all day, and that is not the work of the session.
+        let counted = work.journal.changed_since(prompt).unwrap().len();
+        assert_eq!(counted, if began_there { 2 } else { 4 });
+    }
+}
+
+/// The program ends before its command does. The next one asks about what was written meanwhile.
+#[test]
+fn a_command_that_outlives_the_program_stays_in_the_record() {
+    let work = Work::with(ChangeLimits::default(), |_| {});
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    let mut watch = work.journal.watch_command("slow", "make", LONG).unwrap();
+    watch.goes_on(false, LONG).unwrap().unwrap();
+    drop(watch);
+    work.put("late.txt", "x");
+    let Work { place, session, journal, root } = work;
+    drop(journal);
+    let journal = place.store.journal(&session, vec![root], ChangeLimits::default()).unwrap();
+    journal.prepare().unwrap();
+    assert_eq!(journal.plan_rewind(prompt, RewindScope::Files).unwrap().conflicts.len(), 1);
+}
+
+/// Git goes on with a file that it knows, also when an ignore file names it later. A person knows it too.
+#[test]
+fn a_file_in_git_is_listed_whatever_ignores_it() {
+    let git = |root: &Path, args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        let done = std::process::Command::new("git").args(who).args(args).current_dir(root).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join("fixture.log"), "one").unwrap();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "first"]);
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+    });
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    work.command(|| {
+        work.put("fixture.log", "two");
+        work.put("other.log", "noise");
+    });
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let shown = work.journal.describe(&plan, "do it".into(), 9);
+    let named: Vec<_> = shown.files.iter().map(|file| (file.path.as_str(), file.is_ignored)).collect();
+    assert_eq!(named, [("fixture.log", false), ("other.log", true)]);
 }
 
 /// The program writes its own files while a command runs. Where its folders lie in the project, that is not
@@ -716,6 +987,26 @@ fn a_project_in_the_programs_own_folder_is_watched() {
     fs::write(place.project.join("new"), "x").unwrap();
     assert_eq!(watch.finish().unwrap().files.len(), 1);
     assert_eq!(journal.plan_rewind(prompt, RewindScope::Files).unwrap().files.len(), 1);
+}
+
+/// Such a copy, and a folder far above it that somebody added.
+#[test]
+fn a_project_in_our_own_folder_is_watched_beside_a_folder_around_it() {
+    let mut place = Place::new();
+    place.project = place.dir.path().join("data/copies/one");
+    fs::create_dir_all(&place.project).unwrap();
+    let session = place.start();
+    let roots = vec![place.project.clone(), place.dir.path().to_owned()];
+    let journal = place.store.journal(&session, roots, ChangeLimits::default()).unwrap();
+    journal.prepare().unwrap();
+    let watch = journal.watch_command("call", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
+    fs::write(place.project.join("new"), "x").unwrap();
+    fs::write(place.dir.path().join("beside"), "x").unwrap();
+    let changed = watch.finish().unwrap().files;
+    let mut names: Vec<_> = changed.iter().map(|file| file.path.file_name().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["beside", "new"]);
 }
 
 /// What was there all along and only not seen before is never taken for new.

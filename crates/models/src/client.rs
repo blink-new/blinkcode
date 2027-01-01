@@ -17,7 +17,7 @@ use blinkcode_net::{
         header::{HeaderName, HeaderValue},
     },
 };
-use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
+use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Part, Secret, model::Effort};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Map, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -55,8 +55,10 @@ const WAIT_FOR_END: Duration = Duration::from_secs(2);
 const WAIT_AFTER_SLEEP: Duration = Duration::from_secs(10);
 /// How long a server on this machine may take to list its models.
 const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
-const COMMAND_KEY_LASTS: Duration = Duration::from_secs(30 * 60);
-const COMMAND_HEADERS_LAST: Duration = Duration::from_secs(5 * 60);
+/// What a program printed is used this long, when nobody said another time.
+const PRINTED_LASTS: Duration = Duration::from_secs(5 * 60);
+/// Keys of ours that a program for another provider has no business with.
+const OUR_KEYS: [&str; 3] = ["BLINK_API_KEY", "BLINK_PROJECT_KEY", "BLINKCODE_API_KEY"];
 
 /// Where values of the environment come from.
 pub type Variables = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -73,6 +75,11 @@ pub struct ClientOptions {
     pub effort: Option<Effort>,
     /// Nobody gets more than this, whatever they ask for.
     pub max_effort: Option<Effort>,
+    /// Nothing goes to a provider that keeps anything of it.
+    pub zero_retention: ZeroRetention,
+    /// Is told every key this client uses, whenever it comes, so that all are hidden in what the
+    /// session shows and saves.
+    pub masker: Masker,
     /// What the person set for single models, by the name this endpoint knows them by.
     pub own: Arc<BTreeMap<String, Own>>,
 }
@@ -85,8 +92,62 @@ impl Default for ClientOptions {
             variables: Arc::new(|name| std::env::var(name).ok()),
             effort: None,
             max_effort: None,
+            zero_retention: ZeroRetention::Off,
+            masker: Masker::default(),
             own: Arc::default(),
         }
+    }
+}
+
+/// Whether requests may go to providers that keep something of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ZeroRetention {
+    #[default]
+    Off,
+    /// The person wants only those that keep nothing.
+    Wanted,
+    /// Their company does.
+    Required,
+}
+
+/// What a person may be told about a gateway while `zeroRetention` is on, and no more than that.
+pub const ASKS_BEHIND: &str =
+    "asks the providers behind the gateway to keep nothing; the gateway itself isn't covered";
+
+impl ZeroRetention {
+    /// Why nothing may be sent to this model, by the name the person gave it and the one it has there.
+    /// `behind` is whether a provider behind the gateway keeps nothing.
+    pub fn problem(
+        self,
+        endpoint: &Endpoint,
+        (model, there): (&str, &str),
+        behind: Option<bool>,
+    ) -> Option<String> {
+        let (reason, whose) = match self {
+            Self::Off => return None,
+            Self::Wanted => ("`zeroRetention` is on", "you set `keepsNothing`"),
+            Self::Required => {
+                ("your company allows only providers that keep nothing", "your company sets `keepsNothing`")
+            }
+        };
+        let is_gateway = endpoint.dialect.zero_retention;
+        if is_gateway && behind == Some(false) {
+            return Some(format!(
+                "No provider of {model} keeps nothing, and {reason}. /model shows what can be used."
+            ));
+        }
+        // A person may be content with a gateway that asks the providers behind it. For a company's rule
+        // that isn't enough, because it says nothing of the gateway itself, wherever its address leads.
+        let is_enough = endpoint.keeps_nothing
+            || (is_gateway && self == Self::Wanted)
+            || (!is_gateway && endpoint.stays_here() && !is_passed_on(there));
+        (!is_enough).then(|| {
+            format!(
+                "{} doesn't promise to keep nothing of a request, and {reason}. Use a model on this \
+                 computer, such as `--model ollama:NAME`, or a provider for which {whose}.",
+                endpoint.title()
+            )
+        })
     }
 }
 
@@ -159,14 +220,41 @@ enum Packing {
     Off,
 }
 
-/// Whether the service itself said this, in the form it has for errors. Then it has read the request.
-fn is_of_the_service(status: u16, said: &[u8]) -> bool {
+fn how_to_start(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "ollama" => "Start it with `ollama serve`, or open the app.",
+        "lmstudio" => "Start it with `lms server start`, or in the app.",
+        "llamacpp" => "Start it with `llama-server -m <model file>`.",
+        "vllm" => "Start it with `vllm serve <model>`.",
+        _ => return None,
+    })
+}
+
+/// What a refusal says about a packed request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// It is in the form the service has for errors, about something else. So the request was read.
+    Read,
+    /// It can't be read. While a new version of the service is put in place, an older one may say so later on.
+    Unreadable,
+    /// Anybody may have said it, for any reason.
+    Nothing,
+}
+
+fn told(status: u16, said: &[u8]) -> Told {
     let text = String::from_utf8_lossy(said).to_lowercase();
     let is_about_reading =
         ["gzip", "encoding", "compress", "decode", "parse", "json"].iter().any(|word| text.contains(word));
-    let has_its_form = serde_json::from_slice::<Value>(said)
-        .is_ok_and(|said| said.get("error").is_some_and(Value::is_object));
-    has_its_form && status != 415 && !(matches!(status, 400 | 422) && is_about_reading)
+    let has_its_form = || {
+        serde_json::from_slice::<Value>(said)
+            .is_ok_and(|said| said.get("error").is_some_and(Value::is_object))
+    };
+    match status {
+        415 => Told::Unreadable,
+        400 | 422 if is_about_reading => Told::Unreadable,
+        _ if has_its_form() => Told::Read,
+        _ => Told::Nothing,
+    }
 }
 
 /// Those that a proxy gives for a request it can't read, and the ones for a fault of its own.
@@ -208,7 +296,10 @@ impl Client {
         // Asked before the key moves to its place.
         let is_ones_own = endpoint.is_ones_own();
         let signed_in = match std::mem::take(&mut endpoint.key) {
-            Key::Value(key) => Some(SignedIn { key, account: endpoint.account.take() }),
+            Key::Value(key) => {
+                options.masker.add([key.clone()]);
+                Some(SignedIn { key, account: endpoint.account.take() })
+            }
             other => {
                 endpoint.key = other;
                 None
@@ -270,6 +361,7 @@ impl Client {
     /// From now on this key pays, for every clone of this client. A call that is on its way ends
     /// with the key it has. `account` is who pays, when that is known.
     pub fn sign_in(&self, key: Secret, account: Option<String>) {
+        self.0.options.masker.add([key.clone()]);
         *self.signed_in() = Some(SignedIn { key, account });
         self.0.is_signed_out.store(false, Ordering::SeqCst);
     }
@@ -350,7 +442,7 @@ impl Client {
             let real = profile.choose_effort(Some(*level), known.efforts.as_deref()).level();
             real.is_none_or(|real| real <= most)
         };
-        let wanted = wanted.map_or(most, |wanted| wanted.min(most));
+        let wanted = wanted.or(profile.effort.default).map_or(most, |wanted| wanted.min(most));
         let lower = [Effort::Xhigh, Effort::High, Effort::Medium, Effort::Low, Effort::Minimal];
         std::iter::once(wanted)
             .chain(lower.into_iter().filter(|level| *level < wanted))
@@ -388,6 +480,17 @@ impl Client {
                 let message = format!("{}: {error}.", self.0.endpoint.title());
                 Err(ModelError::Unavailable { message, retry_after: None, status: None })
             }
+        }
+    }
+
+    /// The server is one that somebody starts on this computer, and it isn't running. Says how to start it.
+    pub async fn not_running(&self) -> Option<String> {
+        if !self.0.endpoint.is_started_here() {
+            return None;
+        }
+        match self.refresh_models().await {
+            Err(ModelError::NotRunning { message }) => Some(message),
+            _ => None,
         }
     }
 
@@ -500,6 +603,7 @@ impl Client {
             url: safe_address(url),
             model: model.to_owned(),
             sign_in: self.how_to_sign_in(key.is_some()),
+            start: how_to_start(&self.0.endpoint.id),
             masker: Masker::new(
                 key.cloned().into_iter().chain(self.fetched_headers().values().map(Secret::new)),
             ),
@@ -539,8 +643,11 @@ impl Client {
                 let set = names.iter().find_map(|name| {
                     (self.0.options.variables)(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
                 });
-                match set {
-                    Some(key) => Ok(Some(Secret::new(key))),
+                match set.map(Secret::new) {
+                    Some(key) => {
+                        self.0.options.masker.add([key.clone()]);
+                        Ok(Some(key))
+                    }
                     None => Err(ModelError::SignIn {
                         message: format!(
                             "No key found for {}. Set {}.",
@@ -557,8 +664,9 @@ impl Client {
     /// The lock is held while the program runs, so many agents ask it once.
     async fn key_from(&self, command: &[String], renew: bool) -> Result<Secret, ModelError> {
         let mut held = self.0.command_key.lock().await;
+        let usual = self.0.endpoint.key_seconds.map_or(PRINTED_LASTS, Duration::from_secs);
         if let Some((key, since)) = held.as_ref()
-            && since.elapsed() < if renew { Duration::from_secs(5) } else { COMMAND_KEY_LASTS }
+            && since.elapsed() < if renew { usual.min(Duration::from_secs(5)) } else { usual }
         {
             return Ok(key.clone());
         }
@@ -569,6 +677,7 @@ impl Client {
             return Err(self.gave_none(command, "key", "the output must be a single word"));
         }
         let key = Secret::new(key);
+        self.0.options.masker.add([key.clone()]);
         *held = Some((key.clone(), Instant::now()));
         Ok(key)
     }
@@ -583,7 +692,12 @@ impl Client {
     /// What a program of the person prints.
     async fn printed_by(&self, command: &[String], what: &str) -> Result<String, ModelError> {
         let failed = |why: &str| self.gave_none(command, what, why);
-        let run = program(command).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+        let mut run = program(command);
+        run.stdin(std::process::Stdio::null()).kill_on_drop(true);
+        for name in OUR_KEYS {
+            run.env_remove(name);
+        }
+        let run = run.output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
             .map_err(|_| failed("the command timed out after 30 s"))?
@@ -602,7 +716,7 @@ impl Client {
         }
         // Held while the program runs, so many agents ask it once.
         let mut asked = self.0.headers_asked.lock().await;
-        let lasts = if renew { Duration::from_secs(5) } else { COMMAND_HEADERS_LAST };
+        let lasts = if renew { Duration::from_secs(5) } else { PRINTED_LASTS };
         if asked.is_some_and(|since| since.elapsed() < lasts) {
             return Ok(());
         }
@@ -614,6 +728,7 @@ impl Client {
                 "it has to print a JSON object with texts, such as {\"X-Token\": \"…\"}",
             )
         })?;
+        self.0.options.masker.add(headers.values().map(Secret::new));
         *self.fetched_headers() = headers;
         *asked = Some(Instant::now());
         Ok(())
@@ -676,7 +791,12 @@ impl Client {
             model: request.model.clone(),
             format,
         };
-        let names = Names::new(request.tools.iter().map(|tool| tool.name.as_str()));
+        let late = request.messages.iter().flat_map(|message| &message.parts).filter_map(|part| match part {
+            Part::LateTools { tools, .. } => Some(tools),
+            _ => None,
+        });
+        let tools = request.tools.iter().chain(late.flatten());
+        let names = Names::new(tools.map(|tool| tool.name.as_str()));
         let model = self.model(&request.model);
         let (refused, reasoning_from) = {
             let learned = self.learned();
@@ -696,6 +816,7 @@ impl Client {
             refused: &refused,
             reasoning_from,
             cache_for_an_hour: self.0.options.cache_for_an_hour,
+            zero_retention: self.wants_zero_retention(),
         };
         let mut body = call.body();
         let name = self.name_there(&request.model);
@@ -707,23 +828,26 @@ impl Client {
         Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
     }
 
-    /// A packed request failed, and not by a word of the service. Says whether the same one has to go out at
-    /// once as it is, because nobody knows yet that packing works here.
-    fn doubt_packing(&self, was_packed: bool) -> bool {
+    /// A packed request failed. Says whether the same one has to go out at once as it is: when somebody says
+    /// that it can't be read, or while nobody knows that packing works here. That is once for each request, for
+    /// nothing goes packed after it.
+    fn doubt_packing(&self, was_packed: bool, told: Told) -> bool {
         let mut learned = self.learned();
-        let is_first = was_packed && learned.packing == Packing::Untried;
-        if is_first {
+        // Another one that was on its way with this one may have found out already.
+        let is_unknown = matches!(learned.packing, Packing::Untried | Packing::Off);
+        let goes_again = was_packed && (told == Told::Unreadable || is_unknown);
+        if goes_again {
             learned.packing = Packing::Off;
-        } else if was_packed && learned.packing == Packing::Works {
+        } else if was_packed {
             learned.packing = Packing::Paused;
         }
-        is_first
+        goes_again
     }
 
     /// The service has answered.
     fn trust_packing(&self, was_packed: bool) {
         let mut learned = self.learned();
-        if was_packed || learned.packing == Packing::Paused {
+        if learned.packing == Packing::Paused || (was_packed && learned.packing == Packing::Untried) {
             learned.packing = Packing::Works;
         }
     }
@@ -767,14 +891,14 @@ impl Client {
         let mut response = match tokio::time::timeout(patience, self.ask(request, &prepared.url)).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
-                let was_unreadable = self.doubt_packing(is_packed);
+                let was_unreadable = self.doubt_packing(is_packed, Told::Nothing);
                 self.0.net.renew().await;
                 let error = place.unreachable(error);
                 tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
                 return Err(Refused { was_unreadable, ..error.into() });
             }
             Err(_) => {
-                let was_unreadable = self.doubt_packing(is_packed);
+                let was_unreadable = self.doubt_packing(is_packed, Told::Nothing);
                 self.0.net.renew().await;
                 let message = format!(
                     "{} didn't start responding within {} s ({})",
@@ -804,11 +928,12 @@ impl Client {
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
         refusal.sent = bytes;
-        let was_unreadable = if !is_page && is_of_the_service(status, &refusal.body) {
-            self.trust_packing(is_packed);
-            false
-        } else {
-            may_be_about_packing(status) && self.doubt_packing(is_packed)
+        let was_unreadable = match told(status, &refusal.body) {
+            Told::Read if !is_page => {
+                self.trust_packing(is_packed);
+                false
+            }
+            told => may_be_about_packing(status) && self.doubt_packing(is_packed, told),
         };
         let mut error = place.refused(&refusal);
         if is_without_tools(&refusal) {
@@ -825,17 +950,34 @@ impl Client {
 
     /// Every step of the work is a tool call, so a model without them can't do anything here.
     fn needs_tools(&self, model: &str) -> ModelError {
-        let mut others: Vec<_> =
-            self.catalog().list().into_iter().filter(|other| other.tools == Some(true)).collect();
-        others.sort_by_key(|other| std::cmp::Reverse(other.released));
-        let names: Vec<&str> = others.iter().take(3).map(|other| other.id.as_str()).collect();
-        let instead = match names.is_empty() {
-            true => "Choose another one with /model or --model.".to_owned(),
-            false => format!("These can: {}.", names.join(", ")),
-        };
+        let instead = self.others("These can", |other| other.tools == Some(true));
         ModelError::BadRequest {
             message: format!("{model} can't use tools, and nothing works here without them. {instead}"),
         }
+    }
+
+    /// Up to three models that fit, the newest first.
+    fn others(&self, title: &str, fits: impl Fn(&ModelInfo) -> bool) -> String {
+        let mut others: Vec<_> = self.catalog().list().into_iter().filter(|other| fits(other)).collect();
+        others.sort_by_key(|other| std::cmp::Reverse(other.released));
+        let names: Vec<&str> = others.iter().take(3).map(|other| other.id.as_str()).collect();
+        match names.is_empty() {
+            true => "Choose another one with /model or --model.".to_owned(),
+            false => format!("{title}: {}.", names.join(", ")),
+        }
+    }
+
+    /// Each request asks for providers behind the gateway that keep nothing, see [`ASKS_BEHIND`].
+    pub fn wants_zero_retention(&self) -> bool {
+        self.0.options.zero_retention != ZeroRetention::Off && self.0.endpoint.dialect.zero_retention
+    }
+
+    /// Why nothing may be sent for this model while only providers count that keep nothing.
+    pub fn retention_problem(&self, model: &str) -> Option<String> {
+        // What counts is the model that gets the request, whatever the person calls it.
+        let there = self.name_there(model);
+        let behind = self.model(there).keeps_nothing;
+        self.0.options.zero_retention.problem(&self.0.endpoint, (model, there), behind)
     }
 
     /// Something in the request this server doesn't take, and that we can do without. Returns
@@ -874,6 +1016,9 @@ impl Client {
             request.temperature.or_else(|| self.own(&request.model).and_then(|own| own.temperature));
         if !request.tools.is_empty() && self.model(&request.model).tools == Some(false) {
             return Err(self.needs_tools(&request.model).into());
+        }
+        if let Some(message) = self.retention_problem(&request.model) {
+            return Err(ModelError::BadRequest { message }.into());
         }
         // Waiting here counts for no time limit: nothing was sent yet.
         let seat = match &self.0.places {
@@ -1050,6 +1195,9 @@ fn refused_field(said: &str, body: &Map<String, Value>) -> Option<String> {
         "reasoning_effort",
         "eager_input_streaming",
         "cache_control",
+        "defer_loading",
+        "tool_reference",
+        "additional_tools",
         "output_config",
         "thinking",
         "display",

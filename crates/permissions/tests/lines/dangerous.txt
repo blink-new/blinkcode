@@ -26,6 +26,8 @@ edits | sed -i.bak s/a/b/ README.md
 edits | sed -ni p README.md
 edits | sed -i '' s/a/b/ README.md
 edits | sed --in-place=.bak s/a/b/ README.md
+held | tsc
+held | xcodebuild
 held | sed 's/a/b/w copy.txt' README.md
 held | sed -n 'w copy.txt' README.md
 held | sed '1e evil' README.md

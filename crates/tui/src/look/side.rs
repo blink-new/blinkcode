@@ -17,6 +17,8 @@ use crate::{
 pub struct Column {
     pub id: String,
     pub name: String,
+    /// Which kind of agent it is, and which model works for it.
+    pub worker: String,
     /// What it does right now, in a word or two.
     pub state: (String, Style),
     pub took: String,
@@ -147,6 +149,7 @@ impl Column {
             choose(screen, place, top, signs::number(at, true));
         }
         put_row(screen, place, top + 1, &frame::line(place.width, FAINT));
+        put_row(screen, place, top + 2, &Line::new(&text::shorten(&self.worker, place.width), SOFT));
         let (state, style) = &self.state;
         let mut line =
             Line::new(&text::shorten(state, place.width.saturating_sub(self.took.len() + 1)), style.bold());

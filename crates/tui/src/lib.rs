@@ -6,6 +6,7 @@
 //! put events into an [`Inbox`], and get the person's commands back.
 
 mod agents;
+mod all_output;
 mod ansi;
 mod app;
 mod areas;
@@ -33,6 +34,7 @@ mod look;
 mod markdown;
 mod menu;
 mod meter;
+mod names;
 mod own;
 mod own_folder;
 mod own_theme;
@@ -48,8 +50,10 @@ mod printed;
 mod question;
 mod quiet;
 mod receipt;
+mod rules_page;
 mod screen;
 mod search;
+mod server_page;
 mod servers;
 pub mod settings;
 mod shortcuts;
@@ -66,20 +70,25 @@ pub mod usage;
 mod whole;
 mod words;
 
-pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sight};
-pub use changes::{Since, count as count_changes};
+pub use all_output::AllOutput;
+pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight};
+pub use changes::{Before, Since};
 pub use commands::{Choice, CustomCommand, Model, Price, REVIEW, SessionReply, SessionWish};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};
 pub use format::{count, dollars, elapsed};
-pub use history::{Earlier, count as count_prompts, forget as forget_prompts};
+pub use history::{Earlier, Past, count as count_prompts, forget as forget_prompts};
 pub use hooks::HookRow;
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use look::foot::mode_name;
+pub use names::is_usual as is_usual_file;
 pub use own_theme::ThemeFile;
 pub use payer::{Answer, Help, SignedIn};
 pub use plain::run_plain;
+pub use rules_page::RuleRow;
 pub use screen::{Abilities, Screen};
-pub use servers::{Server, ServerOrder, ServerState, ServerTool};
+pub use servers::{
+    MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool, in_words as servers_in_words,
+};
 pub use terminal::{Door, Ended, Entrance, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use transcript::View;

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use blinkcode_config::Paths;
-use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, ToolContent, event::TurnOutcome};
+use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, Role, ToolContent, event::TurnOutcome};
 use blinkcode_store::{Record, RecordBody, SessionId, SessionReader, Store};
 
 use crate::plan_credits;
@@ -20,15 +20,18 @@ pub fn events(session_id: &str) -> Vec<Event> {
     let read = || {
         let paths = Paths::from_env().ok()?;
         let id = session_id.parse::<SessionId>().ok()?;
-        Store::open(&paths.data).ok()?.read(&id).ok()
+        let store = Store::open(&paths.data).ok()?;
+        Some((store.read(&id).ok()?, store.summary(&id).ok()?.title))
     };
-    let Some(reader) = read() else { return Vec::new() };
+    let Some((reader, title)) = read() else { return Vec::new() };
     let mut records = Vec::new();
     for from in (0..reader.len()).step_by(PIECE) {
         records.extend(reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default());
     }
     bring_outputs_back(&reader, &mut records);
     let mut out: Vec<Event> = records.into_iter().filter_map(to_event).collect();
+    leave_out_what_was_given_back(&mut out, reader.copied());
+    say_where_the_copy_ends(&mut out, reader.copied(), &title);
     // The page of `/context` was asked for then. Now it would lie over the conversation.
     let is_past = |body: &EventBody| {
         matches!(body, EventBody::Context { .. }) || plan_credits::is_old_explanation(body)
@@ -82,23 +85,63 @@ fn say_what_is_missing(record: &mut Record) {
     }
 }
 
-/// The program ended while something waited for the person. Nobody listens to an answer now.
+/// A prompt that came back into the line was sent again, or changed, or deleted. Only when nothing was sent
+/// after it does it still wait for somebody. In a copy the line has what the person left in it.
+fn leave_out_what_was_given_back(events: &mut Vec<Event>, copied: u64) {
+    let is_sent = |event: &Event| {
+        let is_sent = match &event.body {
+            EventBody::MessageAdded { message } => message.role == Role::User,
+            EventBody::OwnStarted { .. } => true,
+            _ => false,
+        };
+        is_sent && event.agent_id.is_none()
+    };
+    let last = events.iter().rfind(|event| is_sent(event)).map_or(0, |event| event.seq).max(copied);
+    events.retain(|event| !matches!(event.body, EventBody::PromptsReturned { .. }) || event.seq > last);
+}
+
+/// The screen counts what a session used. In a copy that begins after the last event of the other one.
+fn say_where_the_copy_ends(events: &mut Vec<Event>, last: u64, title: &str) {
+    let end = events.partition_point(|event| event.seq <= last);
+    let start = events[..end].iter().find(|event| matches!(event.body, EventBody::SessionStarted { .. }));
+    let Some(mut start) = start.cloned() else { return };
+    if let EventBody::SessionStarted { session_id, forked_from, .. } = &mut start.body {
+        *forked_from = Some(session_id.clone());
+    }
+    (start.seq, start.at) = (last, events[end - 1].at);
+    let text = format!("This is a copy, called “{title}”. The original session stays as it is");
+    let note = Event { body: EventBody::Notice { text }, ..start.clone() };
+    events.splice(end..end, [start, note]);
+}
+
+/// The program ended while something waited for the person. Nobody listens to an answer now. A plan can still be
+/// read, so it stays, as one that nobody approved.
 fn leave_open_requests_out(events: &mut Vec<Event>) {
-    let answered: HashSet<String> = events
-        .iter()
-        .filter_map(|event| match &event.body {
+    let mut answered = HashSet::new();
+    let mut kept = Vec::with_capacity(events.len());
+    // From the end, because each start of the program counts its requests from the beginning.
+    for event in std::mem::take(events).into_iter().rev() {
+        match &event.body {
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. }
-            | EventBody::PlanAnswered { request_id, .. } => Some(request_id.clone()),
-            _ => None,
-        })
-        .collect();
-    events.retain(|event| match &event.body {
-        EventBody::PermissionRequested { request_id, .. }
-        | EventBody::QuestionAsked { request_id, .. }
-        | EventBody::PlanProposed { request_id, .. } => answered.contains(request_id),
-        _ => true,
-    });
+            | EventBody::PlanAnswered { request_id, .. } => drop(answered.insert(request_id.clone())),
+            EventBody::PermissionRequested { request_id, .. }
+            | EventBody::QuestionAsked { request_id, .. }
+                if !answered.remove(request_id) =>
+            {
+                continue;
+            }
+            EventBody::PlanProposed { request_id, .. } if !answered.remove(request_id) => {
+                let (request_id, agent_id) = (request_id.clone(), event.agent_id.clone());
+                let body = EventBody::PlanAnswered { request_id, approved: false, plan: None };
+                kept.push(Event { seq: event.seq, at: event.at, agent_id, body });
+            }
+            _ => {}
+        }
+        kept.push(event);
+    }
+    kept.reverse();
+    *events = kept;
 }
 
 /// A program that is killed writes no end. Without one, its last turn, its agents, its loops and the
@@ -115,7 +158,7 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
             EventBody::AgentFinished { id, .. } => agents.retain(|open| open != id),
             EventBody::OwnStarted { id, .. } => own.push((id.clone(), event.at)),
             EventBody::OwnFinished { id, .. } => own.retain(|(open, _)| open != id),
-            EventBody::Goal { goal: open } => goal = Some(open.clone()),
+            EventBody::Goal { goal: open, .. } => goal = Some(open.clone()),
             EventBody::GoalEnded { .. } => goal = None,
             EventBody::Scheduled { schedule } if schedule.when.is_loop() && !loops.contains(&schedule.id) => {
                 loops.push(schedule.id.clone());
@@ -184,6 +227,35 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Killed twice while something waited, with the same numbers of requests: what has no answer of its own is open.
+    #[test]
+    fn what_waited_in_an_earlier_run_is_not_open_for_ever() {
+        let bodies = [
+            json!({"type": "plan_proposed", "request_id": "1", "plan": "first"}),
+            json!({"type": "plan_proposed", "request_id": "1", "plan": "second"}),
+            json!({"type": "plan_answered", "request_id": "1", "approved": true}),
+            json!({"type": "question_asked", "request_id": "2", "questions": []}),
+            json!({"type": "question_asked", "request_id": "2", "questions": []}),
+            json!({"type": "question_answered", "request_id": "2", "answers": []}),
+        ];
+        let mut events: Vec<Event> = bodies
+            .into_iter()
+            .map(|body| Event { seq: 1, at: 1, agent_id: None, body: serde_json::from_value(body).unwrap() })
+            .collect();
+        leave_open_requests_out(&mut events);
+        let left: Vec<String> = events
+            .iter()
+            .map(|event| match &event.body {
+                EventBody::PlanProposed { plan, .. } => plan.clone(),
+                EventBody::PlanAnswered { approved, .. } => format!("approved: {approved}"),
+                EventBody::QuestionAsked { .. } => "asked".into(),
+                EventBody::QuestionAnswered { .. } => "answered".into(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(left, ["first", "approved: false", "second", "approved: true", "asked", "answered"]);
+    }
 
     #[test]
     fn the_beginning_of_an_old_output_says_that_it_is_one() {

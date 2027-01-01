@@ -414,7 +414,7 @@ async fn a_mode_that_asks_nobody_refuses_what_a_rule_asks_about() {
     let requests = world.requests_of("# Your part: a\n");
     let told: Vec<String> =
         requests.iter().flat_map(support::results).map(|result| support::text_of(&result)).collect();
-    assert!(told[..2].iter().all(|text| text.contains("this mode asks nobody")), "{told:?}");
+    assert!(told[..2].iter().all(|text| text.contains("this mode doesn't ask for it")), "{told:?}");
 }
 
 /// A command of a worker can change a file that a rule closes, or one that decides what may run. So

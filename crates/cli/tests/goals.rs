@@ -63,6 +63,8 @@ async fn a_goal_goes_on_until_the_tests_pass() {
     assert_eq!((ended.code, stage.asked().len()), (Some(0), 5), "{result} {}", ended.stderr);
     let second = last_text(&stage.asked()[2]);
     assert!(second.contains("Round 2 of the goal.") && second.contains("run_tests.sh"), "{second}");
+    let why = "`sh ./run_tests.sh` failed when it ran last, so the goal is still open";
+    assert!(ended.stderr.contains(why), "the person reads why it goes on: {}", ended.stderr);
     assert_eq!(result["receipt"]["checks"][0]["exit_code"], 0, "{result}");
 }
 
@@ -155,6 +157,11 @@ async fn a_goal_is_proved_only_by_checks_of_its_own() {
     let first = talk.until("goal_ended").await;
     assert_eq!((&first["end"], &first["proved"]), (&json!("reached"), &json!(true)), "{first}");
     talk.say(&goal_words("the text is friendly")).await;
+    let why = talk.until("notice").await;
+    assert!(
+        why["text"].as_str().unwrap().starts_with("No command has shown that the goal is reached"),
+        "{why}"
+    );
     let second = talk.until("goal_ended").await;
     assert_eq!((&second["end"], &second["proved"]), (&json!("reached"), &json!(false)), "{second}");
     talk.finish().await;
@@ -182,6 +189,11 @@ async fn what_was_checked_while_a_goal_rested_proves_nothing_about_it() {
     talk.say(&said("Run the tests")).await;
     talk.until("result").await;
     talk.say(&goal_words("go on")).await;
+    let why = talk.until("notice").await;
+    assert!(
+        why["text"].as_str().unwrap().starts_with("No command has shown that the goal is reached"),
+        "{why}"
+    );
     let over = talk.until("goal_ended").await;
     assert_eq!((&over["end"], &over["proved"]), (&json!("reached"), &json!(false)), "{over}");
     talk.finish().await;
@@ -219,6 +231,27 @@ async fn a_goal_that_waits_rests_when_the_turn_before_it_does_not_end_well() {
         talk.finish().await;
         ended(child).await;
     }
+}
+
+/// Whoever asks how it is used gets the answer, and no goal called "--help" that works for eight hours.
+#[tokio::test]
+async fn a_question_for_help_starts_nothing() {
+    let stage = Stage::new([]).await;
+    let limits = |command: &str| match command {
+        "/goal" => ["/goal for 2h max $3 npm test passes", "name that command", "after 8h or $10"],
+        "/loop" => ["/loop 5m for 2h max $3 check the build", "every 5 minutes", "after 24h or $5"],
+        _ => ["/schedule 17:30 write the summary", "Each may spend $5", "after 30 days"],
+    };
+    for command in ["/goal", "/loop", "/schedule"] {
+        for word in ["--help", "-h", "help", " Help "] {
+            let ended = stage.run(&["-p", &format!("{command} {word}")]).await;
+            for said in limits(command) {
+                assert!(ended.stderr.contains(said), "{command} {word}: {}", ended.stderr);
+            }
+            assert!(!ended.stderr.contains("at most."), "nothing is planned: {}", ended.stderr);
+        }
+    }
+    assert!(stage.asked().is_empty());
 }
 
 /// What other agents call stopping a goal, or going on with it, starts no work that costs money.

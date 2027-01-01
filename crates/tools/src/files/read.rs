@@ -48,7 +48,7 @@ struct Args {
 impl Read {
     pub fn new(shared: Arc<Shared>) -> Self {
         let lines = match shared.options.edit_form {
-            EditForm::Replace | EditForm::Patch => "Lines come as `number<tab>text`.",
+            EditForm::Replace | EditForm::Patch | EditForm::Every => "Lines come as `number<tab>text`.",
             EditForm::Anchors => "Lines come as `number:check|text`; Edit names them as `number:check`.",
         };
         Self {
@@ -126,7 +126,7 @@ fn read(shared: &Shared, path: &Place, args: &Args, context: &ToolContext) -> Re
 }
 
 fn too_large(name: &str, size: u64) -> ToolError {
-    ToolError::Failed(format!("{name} is too large to look at ({}).", crate::tool::size(size)))
+    ToolError::Failed(format!("{name} is too large to display ({})", crate::tool::size(size)))
 }
 
 fn text(
@@ -220,7 +220,7 @@ impl Page {
         })?;
         if first > total {
             return Err(ToolError::Failed(format!(
-                "{name} has only {total} lines; offset {first} is behind its end."
+                "Offset {first} is out of range. {name} has only {total} lines."
             )));
         }
         if last < total || first > 1 {
@@ -251,7 +251,7 @@ fn lines(
     let (mut start, mut length, mut number) = (Vec::with_capacity(START), 0_u64, 0_u64);
     loop {
         if context.cancel.is_cancelled() {
-            return Err(ToolError::Interrupted("the file was not read to its end".into()));
+            return Err(ToolError::Interrupted("File read interrupted".into()));
         }
         let read = from.read(&mut buffer).map_err(|error| ToolError::Failed(error.to_string()))?;
         if read == 0 {

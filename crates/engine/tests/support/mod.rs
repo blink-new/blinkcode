@@ -117,6 +117,12 @@ impl Script {
         self
     }
 
+    pub fn with_usage(mut self, usage: Usage, cost: Option<Cost>) -> Self {
+        self.events.retain(|event| !matches!(event, ModelEvent::Usage { .. }));
+        self.events.push(ModelEvent::Usage { usage, cost });
+        self
+    }
+
     pub fn then_hang(mut self) -> Self {
         self.then = Then::Hang;
         self
@@ -501,6 +507,9 @@ impl Permissions for Rules {
     }
 }
 
+/// A model that reads less at once than the others.
+pub const SMALL: &str = "small";
+
 pub struct Catalog(
     pub ModelInfo,
     pub std::collections::BTreeMap<String, Price>,
@@ -512,11 +521,21 @@ impl ModelCatalog for Catalog {
     fn info(&self, model: &str) -> ModelInfo {
         let price = self.1.get(model).copied().or(self.0.price);
         let window = self.2.lock().unwrap().get(model).copied().unwrap_or(u64::MAX);
+        let window = if model == SMALL { window.min(20_000) } else { window };
         ModelInfo { price, context_window: self.0.context_window.min(window), ..self.0.clone() }
     }
 
     fn learn_window(&self, model: &str, window: u64) {
         self.2.lock().unwrap().insert(model.into(), window);
+    }
+
+    /// The small one works with patches and the others don't.
+    fn fits(&self, model: &str, tool: &str) -> bool {
+        match tool {
+            "Edit" => model != SMALL,
+            "apply_patch" => model == SMALL,
+            _ => true,
+        }
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
@@ -691,6 +710,7 @@ pub struct Stage {
     pub opening: Option<String>,
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
+    pub plan_model: Option<String>,
     pub resume: Option<Resume>,
     pub compaction: Compaction,
     pub hooks: Hooks,
@@ -702,7 +722,6 @@ pub struct Stage {
     pub person: Option<PersonShell>,
     pub commands: Arc<dyn CommandRunner>,
     pub more_tools: Vec<Arc<dyn Tool>>,
-    pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
     pub secrets: SecretOptions,
@@ -745,6 +764,7 @@ impl Stage {
                 ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
+            plan_model: None,
             resume: None,
             compaction: Compaction::default(),
             hooks: Hooks::default(),
@@ -756,7 +776,6 @@ impl Stage {
             person: None,
             commands: Arc::new(NoCommands),
             more_tools: Vec::new(),
-            later_tools: Vec::new(),
             prices: Default::default(),
             secrets: SecretOptions::default(),
             permissions: None,
@@ -794,7 +813,6 @@ impl Stage {
                 .map(|tool| Arc::clone(tool) as Arc<dyn Tool>)
                 .chain(self.more_tools.iter().cloned())
                 .collect(),
-            later_tools: self.later_tools.clone(),
             commands: Arc::clone(&self.commands),
             person: self.person.clone(),
             files: self.files.clone(),
@@ -811,6 +829,7 @@ impl Stage {
                 conversation: Some("c1".into()),
                 cwd: self.cwd.clone(),
                 model: "main".into(),
+                plan_model: self.plan_model.clone(),
                 effort: None,
                 permission_mode: self.mode,
                 system_prompt: "You are a test.".into(),
@@ -900,6 +919,17 @@ pub fn messages(events: &[Event]) -> Vec<Message> {
             _ => None,
         })
         .collect()
+}
+
+/// The calls that the screen is told somebody stopped.
+pub fn stopped(events: &[Event]) -> Vec<&str> {
+    let ids = events.iter().filter_map(|event| match &event.body {
+        EventBody::ToolFinished { call_id, display: Some(display), .. } if display["stopped"] == true => {
+            Some(call_id.as_str())
+        }
+        _ => None,
+    });
+    ids.collect()
 }
 
 pub fn count(events: &[Event], fits: impl Fn(&EventBody) -> bool) -> usize {
@@ -1004,8 +1034,30 @@ impl ToolSource for FakeSource {
         vec![Arc::new(FakeTool::new("mcp__git__log", |_, _| Ok(ToolOutput::text("commit 1"))))]
     }
 
-    fn find(&self, _: &str) -> Vec<ToolSpec> {
-        Vec::new()
+    /// Two more than the list has.
+    fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        if name == "mcp__git__log" {
+            return self.tools().pop();
+        }
+        let known = ["mcp__git__blame", "mcp__git__delete"].contains(&name);
+        known.then(|| Arc::new(FakeTool::echo(name).writes()) as Arc<dyn Tool>)
+    }
+
+    fn find(&self, query: &str) -> Vec<ToolSpec> {
+        let names = ["mcp__git__blame", "mcp__git__delete"].into_iter();
+        let fits = names.filter(|name| query.split(' ').any(|word| name.ends_with(word)));
+        fits.map(|name| FakeTool::echo(name).spec().clone()).collect()
+    }
+}
+
+/// Every request has all of the one before at its beginning, so a provider that keeps what it has
+/// read reads nothing twice.
+pub fn keeps_all(requests: &[ModelRequest]) {
+    for pair in requests.windows(2) {
+        assert_eq!(pair[0].system, pair[1].system);
+        assert_eq!(pair[0].tools, pair[1].tools, "the list stands before everything else");
+        let before = pair[0].messages.len();
+        assert_eq!(pair[0].messages[..], pair[1].messages[..before]);
     }
 }
 

@@ -2,8 +2,9 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use blinkcode_account::{Environment, Hosts};
 use blinkcode_config::{Config, Level, ModelSettings, Price};
-use blinkcode_models::{ClientOptions, Own, Prices, Rates};
+use blinkcode_models::{ClientOptions, ModelInfo, Own, Prices, Rates, ZeroRetention};
 use blinkcode_protocol::Effort;
 use serde_json::Value;
 
@@ -16,7 +17,7 @@ pub fn check(cli: &RunArgs, config: &Config, notes: &Notes) {
     if let (Some(asked), Some(used)) = (&cli.model, &settings.model)
         && asked != used
     {
-        notes.speak_up(format!("--model {asked} is not used, because your company set {used}."));
+        notes.speak_up(format!("Ignoring --model {asked} because your company set {used}"));
     }
     own_providers::problems(config).into_iter().for_each(|text| notes.set_up(text));
     let of_providers = settings.providers.iter().flat_map(|(provider, own)| {
@@ -31,12 +32,10 @@ pub fn check(cli: &RunArgs, config: &Config, notes: &Notes) {
     for (name, price, counted) in single.chain(of_providers) {
         if *price != counted {
             notes.set_up(format!(
-                "The price of {name} in the settings is not used: your company limits what is spent, so only it says what a model costs."
+                "Ignoring your price for {name}. Only your company can set prices when it limits spending."
             ));
         } else if *price != Price::default() && prices(price).is_none() {
-            notes.set_up(format!(
-                "The price of {name} in the settings needs both `input` and `output`, so it is not used."
-            ));
+            notes.set_up(format!("Ignoring the incomplete price for {name}. Set both `input` and `output`."));
         }
     }
 }
@@ -106,9 +105,26 @@ pub fn options(cli: &RunArgs, config: &Config, provider: &str) -> ClientOptions 
         cache_folder: (!cli.no_session_persistence).then(|| config.paths().data.join("cache")),
         effort: settings.effort,
         max_effort: settings.max_effort,
+        zero_retention: zero_retention(config),
         own: Arc::new(own),
         ..ClientOptions::default()
     }
+}
+
+pub fn zero_retention(config: &Config) -> ZeroRetention {
+    match (config.policy().zero_data_retention_only(), config.settings().zero_retention) {
+        (true, _) => ZeroRetention::Required,
+        (false, true) => ZeroRetention::Wanted,
+        (false, false) => ZeroRetention::Off,
+    }
+}
+
+/// Whether a model of Blink may be shown before anybody was asked.
+pub fn may_be_shown(config: &Config, model: &ModelInfo) -> bool {
+    Hosts::from_environment(&Environment::of_this_process()).is_ok_and(|hosts| {
+        let endpoint = own_providers::blink(config, &hosts);
+        zero_retention(config).problem(&endpoint, (&model.id, &model.id), model.keeps_nothing).is_none()
+    })
 }
 
 fn own(model: &ModelSettings) -> Own {

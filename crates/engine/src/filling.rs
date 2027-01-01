@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use blinkcode_models::estimate::{estimate_picture, estimate_tokens};
+use blinkcode_models::{
+    estimate::{estimate_picture, estimate_tokens},
+    estimate_tool,
+};
 use blinkcode_protocol::{
     EventBody, Part, Role, ToolCall, ToolContent, ToolSpec,
     message::PROGRAM_MARKS,
@@ -37,12 +40,6 @@ const WORTH_A_LINE: u64 = 1_000;
 /// A part below this share of the window is not worth advice.
 const LARGE_PERCENT: u64 = 3;
 
-pub(crate) fn estimate_spec(spec: &ToolSpec) -> u64 {
-    estimate_tokens(&spec.name)
-        + estimate_tokens(&spec.description)
-        + estimate_tokens(&spec.input_schema.to_string())
-}
-
 #[derive(Default)]
 struct Filling(BTreeMap<(ContextKind, String), u64>);
 
@@ -59,7 +56,7 @@ impl Filling {
             let Some((at, (open, close, kind))) = next else { break };
             let inside = &text[at..];
             let Some(end) = inside.find(close).map(|end| end + close.len()) else { break };
-            self.add(rest, "", estimate_tokens(&text[..at]));
+            self.add_rest(rest, &text[..at]);
             let head = inside[open.len()..].lines().next().unwrap_or_default();
             let command = || inside.lines().find_map(|line| line.strip_prefix("$ ")).unwrap_or_default();
             let name = match kind {
@@ -71,7 +68,25 @@ impl Filling {
             self.add(*kind, name, estimate_tokens(&inside[..end]));
             text = &inside[end..];
         }
-        self.add(rest, "", estimate_tokens(text));
+        self.add_rest(rest, text);
+    }
+
+    /// Of many tools the model gets only the names, each in a line. They are there because of their server.
+    fn add_rest(&mut self, kind: ContextKind, text: &str) {
+        let mut others = text.to_owned();
+        if kind == ContextKind::Facts && text.contains("\nmcp__") {
+            let (names, rest): (Vec<&str>, Vec<&str>) =
+                text.lines().partition(|line| server_of(line).is_some());
+            for name in names {
+                self.add(ContextKind::Server, server_of(name).unwrap_or_default(), estimate_tokens(name));
+            }
+            others = rest.join("\n");
+        }
+        self.add(kind, "", estimate_tokens(&others));
+    }
+
+    fn sum(&self) -> u64 {
+        self.0.values().sum()
     }
 
     /// Makes the sum of the parts the count we know, the largest first.
@@ -107,27 +122,37 @@ pub(crate) fn about(call: &ToolCall) -> String {
 }
 
 impl Agent {
-    pub fn show_filling(&self) {
+    pub fn show_filling(&mut self) {
         let info = self.info();
-        let used = self.context_tokens();
-        let parts = self.filling().adding_up_to(used);
+        let (tools, texts) = self.still_to_come();
+        let filling = self.filling(tools, &texts);
+        // Before the first request nothing was counted, and what goes before the first prompt isn't there yet.
+        let was_sent = self.fixed_tokens > 0 && !self.opening_due;
+        let used = if was_sent { self.context_tokens() } else { filling.sum() };
+        let parts = filling.adding_up_to(used);
         let advice = advice(&parts, info.context_window);
         let report = ContextReport {
             model: self.using.model.clone(),
             window: info.context_window,
             summary_at: self.compaction.auto.then(|| self.compaction.limit(&info)),
             used,
+            is_estimate: !self.history.was_counted(),
             parts,
+            starting: self.host.shared.parts.servers.as_ref().map(|all| all.starting()).unwrap_or_default(),
             advice,
         };
         self.host.emit(EventBody::Context { report });
     }
 
-    fn filling(&self) -> Filling {
+    /// With the tools and texts that are still to come.
+    fn filling(&self, tools: Vec<ToolSpec>, texts: &[String]) -> Filling {
         let mut filling = Filling::default();
         filling.add(ContextKind::Program, "", estimate_tokens(&self.system));
-        for spec in fit_specs(self.host.tools.specs(), self.info().context_window) {
-            let tokens = estimate_spec(&spec);
+        let mut all = self.host.tools.specs();
+        let new = tools.into_iter().filter(|tool| !all.iter().any(|known| known.name == tool.name));
+        all.extend(new.collect::<Vec<_>>());
+        for spec in fit_specs(all, self.info().context_window) {
+            let tokens = estimate_tool(&spec);
             match server_of(&spec.name) {
                 Some(server) => filling.add(ContextKind::Server, server, tokens),
                 None => filling.add(ContextKind::Tool, spec.name, tokens),
@@ -136,6 +161,7 @@ impl Agent {
         if let Some(opening) = self.opening.as_ref().filter(|_| self.opening_due) {
             filling.take_apart(opening, ContextKind::Facts);
         }
+        texts.iter().for_each(|text| filling.take_apart(text, ContextKind::Facts));
         let mut calls: HashMap<String, String> = HashMap::new();
         for message in self.history.messages() {
             for part in &message.parts {
@@ -151,6 +177,8 @@ impl Agent {
                     (Part::Reasoning { text, .. }, _) => {
                         filling.add(ContextKind::Thinking, "", estimate_tokens(text));
                     }
+                    // The result beside it was counted with the same words.
+                    (Part::LateTools { .. }, _) => {}
                     (Part::Image { data, .. }, _) => {
                         filling.add(ContextKind::Pictures, "", estimate_picture(data));
                     }
@@ -194,7 +222,7 @@ fn advice(parts: &[ContextPart], window: u64) -> Vec<String> {
     }
     let own = of(&OWN);
     if own >= WORTH_A_LINE {
-        advice.push(format!("Your own set-up adds about {} tokens to every request.", short(own)));
+        advice.push(format!("Your setup adds about {} tokens to each request", short(own)));
     }
     let of_part = |part: &ContextPart| {
         let ContextPart { name, tokens, .. } = part;

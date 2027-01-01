@@ -75,6 +75,8 @@ pub struct ToolContext {
     pub confinement: Confinement,
     pub files: Arc<dyn FileJournal>,
     pub session: Arc<dyn SessionHost>,
+    /// The exit code of the line hides that of a check in it, so [`ToolOutput::steps`] is asked for.
+    pub notes_steps: bool,
     /// Those the person allowed this call, and no other call ever sees.
     pub secrets: CallSecrets,
 }
@@ -117,11 +119,33 @@ pub struct ToolOutput {
     /// Hosts the command was refused before it failed. After a yes to them it can run again, from the
     /// beginning. Empty when that makes no sense, for example for one in the background.
     pub refused_hosts: Vec<String>,
+    /// What the shell noted before each command of the line, and twice at its end: `$?`, and then how each part of
+    /// the last pipe ended. Empty when nobody asked for it, or the shell can't tell.
+    pub steps: Vec<Vec<i32>>,
+    /// The command goes on after this call.
+    pub goes_on: Option<GoesOn>,
+}
+
+/// A command in the background.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoesOn {
+    /// As in [`SessionHost::background_event`](crate::SessionHost::background_event).
+    pub id: String,
+    /// The model wanted it there from the start. Otherwise it took too long, or the person sent it there.
+    pub began_there: bool,
 }
 
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
         Self { content: vec![ToolContent::Text { text: text.into() }], ..Self::default() }
+    }
+
+    fn words(&self) -> String {
+        let texts = self.content.iter().filter_map(|content| match content {
+            ToolContent::Text { text } => Some(text.as_str()),
+            ToolContent::Image { .. } => None,
+        });
+        texts.collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -132,4 +156,7 @@ pub enum ToolError {
     Failed(String),
     #[error("interrupted: {0}")]
     Interrupted(String),
+    /// The same, with what the call had done until then and what the screen shows of it.
+    #[error("interrupted: {}", .0.words())]
+    Stopped(Box<ToolOutput>),
 }

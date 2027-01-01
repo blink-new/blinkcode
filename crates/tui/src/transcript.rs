@@ -3,10 +3,10 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use blinkcode_protocol::{
-    Access, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
+    Access, GoalMark, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
     message::{OWN_COMMAND, PROGRAM_MARKS},
     report::FileCount,
@@ -14,10 +14,11 @@ use blinkcode_protocol::{
 use serde_json::Value;
 
 use crate::{
+    agents::Worker,
     changes::Changed,
     diff::Diff,
     find, format,
-    look::rows::{self, DIFF_PREVIEW, OWN_PREVIEW},
+    look::rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, OWN_PREVIEW},
     markdown::Document,
     own_folder::without_cd,
     printed::{Hidden, Printed},
@@ -31,8 +32,12 @@ use crate::{
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
+/// So much of the end of a thought is looked at for its last sentence.
+const LAST_OF_THOUGHT: usize = 4 * 1024;
 /// Changed lines up to which a change stays open when its turn is over.
 const STAY_OPEN: usize = 20;
+/// Changed lines that stay of all changes of a turn: the beginnings of three large ones, or a few small ones.
+const STAY_IN_ALL: usize = 30;
 /// Changed lines up to which a view of changes shows all of them at once.
 const MOST_OPEN: usize = 80;
 
@@ -88,6 +93,10 @@ pub struct Transcript {
     told_before: Vec<String>,
     /// What a search has opened to show a place in it.
     peeked: Option<Peeked>,
+    /// There is a goal: the line with which an agent ends its answer is for the program.
+    pub hides_mark: bool,
+    /// The begin of a last line that may become one.
+    held: String,
 }
 
 /// How an item was before a search opened it.
@@ -181,6 +190,14 @@ pub enum Body {
     Todos(Vec<Todo>),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Fold {
+    #[default]
+    Not,
+    ToItsBeginning,
+    ToARow,
+}
+
 #[derive(Debug)]
 pub struct Tool {
     pub call_id: String,
@@ -193,12 +210,16 @@ pub struct Tool {
     pub refused: Option<String>,
     /// The person said no to it. Nothing went wrong then.
     pub is_declined: bool,
+    /// It shows something to the person and waits. This is what came of that until now.
+    pub answer: Option<&'static str>,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
-    /// A large change of a turn that is over is one row.
-    pub is_folded: bool,
+    /// What is left of a change when its turn is over.
+    pub fold: Fold,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
+    /// Of a call that started an agent: who works there.
+    pub worker: Option<Worker>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,19 +362,31 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
-    /// The turn is over: its large changes are a row each, and `/diff turn` shows them. Small ones stay as they
-    /// are. Not under the eyes of somebody who reads above.
+    /// The turn is over. Its last changes stay, a large one with its first lines, as long as they are few together.
+    /// Those before them are a row each: many changes would be a wall in front of the answer. Not under the eyes of
+    /// somebody who reads above.
     pub fn fold_changes(&mut self) {
         if self.anchor.is_some() {
             return;
         }
+        let mut left = Some(STAY_IN_ALL);
         for item in self.items.iter_mut().rev().take_while(|item| !item.body.is_prompt()) {
             let Body::Tool(tool) = &mut item.body else { continue };
-            let is_large =
-                matches!(&tool.detail, Detail::Diff(diff) if diff.added + diff.removed > STAY_OPEN);
-            if !tool.is_own && !tool.call_id.is_empty() && is_large {
-                (tool.is_folded, item.rows) = (true, None);
+            let Detail::Diff(diff) = &tool.detail else { continue };
+            if tool.is_own || tool.call_id.is_empty() {
+                continue;
             }
+            let changed = diff.added + diff.removed;
+            let is_large = changed > STAY_OPEN;
+            let takes = if is_large { FOLDED_PREVIEW } else { changed };
+            // Nothing before one that doesn't fit is shown, so that what stays is the end of the work.
+            left = left.and_then(|left: usize| left.checked_sub(takes));
+            tool.fold = match left {
+                None => Fold::ToARow,
+                Some(_) if is_large => Fold::ToItsBeginning,
+                Some(_) => Fold::Not,
+            };
+            item.rows = None;
         }
     }
 
@@ -375,6 +408,10 @@ impl Transcript {
 
     pub fn text_delta(&mut self, text: &str, now: u64) {
         self.end_thinking(now);
+        let text = &self.without_mark(text);
+        if text.is_empty() {
+            return;
+        }
         if let Some(Item { body: Body::Answer(document), rows, .. }) = self.live().last_mut() {
             document.push(text);
             *rows = None;
@@ -383,6 +420,18 @@ impl Transcript {
         let mut document = Document::default();
         document.push(text);
         self.push(Body::Answer(document));
+    }
+
+    /// Text that comes, but for a last line that may be a mark. The whole message brings that back if it is none.
+    fn without_mark(&mut self, text: &str) -> String {
+        let mut text = std::mem::take(&mut self.held) + text;
+        if self.hides_mark {
+            let last = text.rfind('\n').map_or(0, |at| at + 1);
+            if GoalMark::may_become(&text[last..]) {
+                self.held = text.split_off(last);
+            }
+        }
+        text
     }
 
     pub fn set_folder(&mut self, folder: &str) {
@@ -467,14 +516,7 @@ impl Transcript {
         }
         // Its `ToolFinished` still comes, and says no more than this.
         if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(&call.id) {
-            // Keep the tool result and the model's context verbatim. Only the label on screen changes.
-            let reason = reason
-                .strip_prefix("It needs a person's permission, and nobody is here to give it. ")
-                .map_or_else(
-                    || reason.to_owned(),
-                    |why| format!("This needs approval, and this run can't ask for it. {why}"),
-                );
-            tool.refused = Some(reason);
+            tool.refused = Some(reason.to_owned());
             *rows = None;
         }
         self.live_from = self.items.len();
@@ -488,6 +530,37 @@ impl Transcript {
         }
     }
 
+    /// The newest call with this verb shows something to the person, and `answer` is what came of it until now.
+    pub fn waits_for_the_person(&mut self, verb: &str, answer: &'static str) -> Option<usize> {
+        let waits =
+            |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.verb == verb && tool.is_running());
+        let at = self.items.iter().rposition(waits)?;
+        if let Item { body: Body::Tool(tool), rows, .. } = &mut self.items[at] {
+            (tool.answer, *rows) = (Some(answer), None);
+        }
+        Some(at)
+    }
+
+    /// The person said something to a plan, or nothing. The whole of it stays, above the call that showed it, also
+    /// where only prompts and results are shown.
+    pub fn plan_answered(&mut self, plan: &str, approved: bool) {
+        let answer = if approved { "approved" } else { "not approved" };
+        let call = self.waits_for_the_person("Plan", answer);
+        let at = call.unwrap_or(self.live_from).clamp(self.printed.min(self.items.len()), self.items.len());
+        let seq = call.map_or(self.seq, |at| self.items[at].seq);
+        if let Some(Item { body: Body::Tool(tool), .. }) = call.map(|at| &mut self.items[at]) {
+            // Nothing more comes when the program ended here.
+            (tool.state, tool.result) = (State::Done, Line::new(answer, SOFT));
+        }
+        let mut item = Item::new(seq, Body::Answer(Document::new(plan)));
+        item.is_asked_for = true;
+        self.items.insert(at, item);
+        self.live_from += usize::from(at <= self.live_from);
+        if let Some(anchor) = self.anchor.as_mut().filter(|anchor| anchor.item >= at) {
+            anchor.item += 1;
+        }
+    }
+
     pub fn reasoning_delta(&mut self, text: &str, now: u64) {
         if let Some(Item { body: Body::Thinking { text: thought, .. }, rows, .. }) = self.live().last_mut() {
             thought.push_str(text);
@@ -495,6 +568,22 @@ impl Transcript {
             return;
         }
         self.push(Body::Thinking { text: text.to_owned(), since: now, took: None, open: None });
+        let view = self.view;
+        self.live().iter_mut().for_each(|item| item.hide_thought(view));
+    }
+
+    /// The last sentence of what the model thinks right now. The row that says what goes on has it, so it has none in
+    /// the conversation.
+    pub fn thought(&self) -> Option<String> {
+        let item =
+            self.items[self.live_from..].last().filter(|item| item.is_hidden && self.view == View::Normal)?;
+        let Body::Thinking { text, took: None, .. } = &item.body else { return None };
+        // Asked for with every frame, and some models think for hundreds of KB.
+        let from = text.len().saturating_sub(LAST_OF_THOUGHT);
+        let from = (from..text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
+        let text = text::prose(&text[from..]);
+        let last = text.trim().rsplit(". ").next().unwrap_or_default();
+        Some(last.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|last| !last.is_empty())
     }
 
     fn end_thinking(&mut self, now: u64) {
@@ -573,6 +662,7 @@ impl Transcript {
                 return;
             }
             Role::Assistant => {
+                self.held.clear();
                 self.settle(message, now);
                 if message.plain_text().trim().is_empty() && message.tool_calls().next().is_none() {
                     self.push(Body::Note { text: "The model returned no answer".to_owned(), style: SOFT });
@@ -585,7 +675,7 @@ impl Transcript {
 
     fn settle(&mut self, message: &Message, now: u64) {
         self.end_thinking(now);
-        let seq = self.seq;
+        let (seq, hides_mark) = (self.seq, self.hides_mark);
         let mut live = self.items.split_off(self.live_from);
         let mut take = |matches: &dyn Fn(&Body) -> bool| {
             let at = live.iter().position(|item| matches(&item.body))?;
@@ -595,6 +685,11 @@ impl Transcript {
         for part in &message.parts {
             match part {
                 Part::Text { text } if !text.trim().is_empty() => {
+                    let (mark, words) = GoalMark::split(text);
+                    let text = if hides_mark && mark.is_some() { words } else { text };
+                    if text.is_empty() {
+                        continue;
+                    }
                     let item = take(&|body| matches!(body, Body::Answer(_)));
                     settled.push(match item {
                         Some(Item { body: Body::Answer(mut document), rows, .. })
@@ -667,9 +762,11 @@ impl Transcript {
             detail: Detail::None,
             refused: None,
             is_declined: false,
+            answer: None,
             open: None,
-            is_folded: false,
+            fold: Fold::Not,
             is_own: true,
+            worker: None,
         })));
     }
 
@@ -685,7 +782,7 @@ impl Transcript {
         tool.state = State::Done;
         tool.result = match (how, code) {
             (OwnEnd::InBackground, _) => Line::new("in the background", SOFT),
-            (OwnEnd::Stopped, _) => Line::new(&format!("stopped after {}", format::took(ms)), WARN),
+            (OwnEnd::Stopped, _) => stopped(Some(ms)),
             (OwnEnd::Ended, Some(0)) => Line::new(&format::took(ms), SOFT),
             (OwnEnd::Ended, Some(code)) => {
                 let mut line = Line::new(&format!("exit {code}"), BAD);
@@ -695,6 +792,8 @@ impl Transcript {
             (OwnEnd::Ended, None) => Line::new("could not start", BAD),
         };
         // What the row says already isn't said again below it.
+        let words = display.and_then(|display| display.get("words")).and_then(Value::as_str);
+        let output = words.unwrap_or(output);
         let is_said = |line: &&str| !(line.starts_with("[exit code ") || *line == "(no output)");
         let before_that = output.lines().count();
         let output: Vec<&str> = output.lines().filter(is_said).collect();
@@ -747,17 +846,28 @@ impl Transcript {
         self.forget_old_output();
     }
 
+    /// The file of an output isn't there any more, so its row promises less.
+    pub fn output_is_gone(&mut self, call_id: &str) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id)
+            && let Detail::Output(printed) = &mut tool.detail
+        {
+            printed.file_is_gone();
+            *rows = None;
+        }
+    }
+
     fn forget_old_output(&mut self) {
         while self.output.0 > MAX_OUTPUT
             && let Some(item) = self.items.get_mut(self.output.1)
         {
             self.output.1 += 1;
             if let Body::Tool(tool) = &mut item.body
-                && let Detail::Output(Printed { text, .. }) = &mut tool.detail
-                && text.len() > GLANCE
+                && let Detail::Output(printed) = &mut tool.detail
+                && printed.text.len() > GLANCE
             {
-                self.output.0 -= text.len() - end_of(text, GLANCE).len();
-                *text = end_of(text, GLANCE).to_owned();
+                let before = printed.text.len();
+                printed.forget(GLANCE);
+                self.output.0 -= before - printed.text.len();
             }
         }
     }
@@ -1016,6 +1126,11 @@ impl Transcript {
         }
     }
 
+    /// Where all of them stand.
+    pub fn calls(&self) -> impl Iterator<Item = usize> {
+        (0..self.items.len()).filter(|item| self.call(*item).is_some())
+    }
+
     pub fn call_beside(&self, from: usize, to: Direction) -> Option<usize> {
         let is_one = |index: &usize| self.call(*index).is_some();
         match to {
@@ -1108,6 +1223,14 @@ impl Transcript {
         })
     }
 
+    /// What was sent last, with what in it was pasted.
+    pub fn last_prompt(&self) -> Option<Words> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Prompt { text, brought, .. } => Some(Words::with(text.clone(), brought.clone())),
+            _ => None,
+        })
+    }
+
     pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
         self.items.iter().rev().filter_map(|item| match &item.body {
             Body::Prompt { text, .. } => Some((item.seq, text.as_str())),
@@ -1124,7 +1247,12 @@ impl Transcript {
                 (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
                     if let Detail::Diff(diff) = &tool.detail {
                         let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
-                        turn.push(Changed::new(verb, diff.clone(), false));
+                        // One file is one row, however often it was edited.
+                        match turn.iter_mut().find(|file| file.diff.path == diff.path) {
+                            Some(file) if !file.is_private => file.diff.follow(diff),
+                            Some(_) => {}
+                            None => turn.push(Changed::new(verb, diff.clone(), false)),
+                        }
                     }
                 }
                 _ => {}
@@ -1207,7 +1335,7 @@ impl Transcript {
             }
             Body::Tool(tool) if !matches!(tool.detail, Detail::None) => {
                 tool.open = Some(match tool.detail {
-                    _ if all || tool.is_folded => !tool.is_open(all),
+                    _ if all || tool.fold != Fold::Not => !tool.is_open(all),
                     // A change that is shown in part opens all the way first.
                     Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
                     Detail::Output(ref printed) if tool.open.is_none() && tool.is_own => {
@@ -1292,7 +1420,8 @@ impl Transcript {
         self.places(item, wanted) > 0
     }
 
-    /// How often this stands in an item, also where the item doesn't show it.
+    /// How often this stands in an item, also where the item doesn't show it. A thought that is over is no part of the
+    /// conversation, unless the view has it.
     pub fn places(&self, item: usize, wanted: &str) -> usize {
         let count = |text: &str| search::count(text, wanted);
         self.items.get(item).map_or(0, |item| match &item.body {
@@ -1301,6 +1430,7 @@ impl Transcript {
                 let is_shown = self.view == View::Verbose;
                 count(text) + told.iter().filter(|_| is_shown).map(|told| count(told)).sum::<usize>()
             }
+            Body::Thinking { .. } if item.is_hidden && self.view == View::Normal => 0,
             Body::Thinking { text, .. } | Body::Note { text, .. } => count(text),
             Body::Answer(document) => count(document.source()),
             Body::Tool(tool) => {
@@ -1405,12 +1535,35 @@ impl Transcript {
         })
     }
 
-    /// When the main agent asked for a helper with this name, as the number of the event.
-    pub fn asked_for_agent(&self, name: &str) -> Option<u64> {
-        self.items.iter().rev().find_map(|item| match &item.body {
-            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => Some(item.seq),
-            _ => None,
-        })
+    /// An agent has begun. The row of the call that asked for one with this name says who works on it. Of several with
+    /// one name each is taken once, in their order. Gives the number of the event that the call came with.
+    pub fn agent_began(&mut self, name: &str, worker: Worker) -> Option<u64> {
+        let asks = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.verb == "Agent" && tool.object == name);
+        let is_free = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.is_running() && tool.worker.is_none());
+        // Those that were asked for together stand near the end.
+        let near = self.items.len().saturating_sub(256);
+        let next = self.items[near..].iter().position(|item| asks(item) && is_free(item)).map(|at| near + at);
+        let at = next.or_else(|| self.items.iter().rposition(asks))?;
+        let item = &mut self.items[at];
+        if let Body::Tool(tool) = &mut item.body
+            && tool.worker.is_none()
+        {
+            (tool.worker, item.rows) = (Some(worker), None);
+        }
+        Some(item.seq)
+    }
+
+    /// The names of the models are known now, by what requests call them.
+    pub fn name_models(&mut self, titles: &HashMap<String, String>) {
+        for item in &mut self.items {
+            if let Body::Tool(tool) = &mut item.body
+                && let Some(worker) = &mut tool.worker
+                && let Some(title) = titles.get(&worker.model).filter(|title| **title != worker.title)
+            {
+                worker.title.clone_from(title);
+                item.rows = None;
+            }
+        }
     }
 
     /// The last answer with text, and whether it is complete.
@@ -1549,9 +1702,9 @@ impl Item {
         Self { seq, body, rows: None, is_hidden, is_asked_for, calls: None, is_unfolded }
     }
 
-    /// What was thought is over when the next step comes, so the usual view leaves it out from then on.
+    /// The usual view has no row for what was thought. While it is thought, the row that says what goes on has it.
     fn hide_thought(&mut self, view: View) {
-        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { took: Some(_), .. });
+        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { .. });
     }
 
     /// Lay out if needed, with `all` there is to see; returns the height.
@@ -1591,10 +1744,7 @@ impl Item {
 
     fn running_since(&self) -> Option<u64> {
         match &self.body {
-            Body::Tool(tool) => match tool.state {
-                State::Running { since } => Some(since),
-                _ => None,
-            },
+            Body::Tool(tool) => tool.clock(),
             _ => None,
         }
     }
@@ -1617,7 +1767,7 @@ impl Body {
 }
 
 /// The parts of a prompt that the person wrote, without those the program puts beside them.
-fn own_parts(parts: &[Part]) -> Vec<&Part> {
+pub(crate) fn own_parts(parts: &[Part]) -> Vec<&Part> {
     let is_ours = |part: &&Part| match part {
         Part::Text { text } => PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)),
         _ => false,
@@ -1691,9 +1841,19 @@ impl Tool {
             detail: Detail::None,
             refused: None,
             is_declined: false,
+            answer: None,
             open: None,
-            is_folded: false,
+            fold: Fold::Not,
             is_own: false,
+            worker: None,
+        }
+    }
+
+    /// Since when it has been working. While it waits for the person it isn't.
+    pub fn clock(&self) -> Option<u64> {
+        match self.state {
+            State::Running { since } if self.answer.is_none() => Some(since),
+            _ => None,
         }
     }
 
@@ -1702,8 +1862,10 @@ impl Tool {
     }
 
     pub fn is_open(&self, all: bool) -> bool {
-        let is_change = matches!(self.detail, Detail::Diff(_)) && !self.is_folded;
-        let is_usually = self.is_own || is_change || self.state == State::Failed;
+        let is_change = matches!(self.detail, Detail::Diff(_)) && self.fold == Fold::Not;
+        // With a no only what the person wrote is there.
+        let is_no = self.is_declined || self.answer.is_some_and(|answer| answer != "answered");
+        let is_usually = self.is_own || is_change || is_no || self.state == State::Failed;
         self.open.unwrap_or(all || is_usually)
     }
 
@@ -1734,6 +1896,7 @@ impl Tool {
     }
 
     fn finish(&mut self, result: &ToolResult, ms: u64, display: Option<&Value>) {
+        let has_begun = self.state != State::Waiting;
         self.state = if result.is_error { State::Failed } else { State::Done };
         let output: String = result
             .content
@@ -1748,7 +1911,6 @@ impl Tool {
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
         // What the model reads there also says how it goes on, and that is nothing for a person.
         let words = shown("words").map(str::to_owned);
-        let about = display.filter(|_| words.is_none());
         let output = words.unwrap_or(output);
         self.result = match shown("summary") {
             Some(summary) => {
@@ -1762,17 +1924,28 @@ impl Tool {
             self.result = diff.summary();
             self.detail = Detail::Diff(diff);
         } else if !output.trim().is_empty() {
-            self.detail = Detail::output(&output, about);
+            // Shell output carries display data even on failure. Agents and MCP servers supply their own text.
+            self.detail =
+                if result.is_error && display.is_none() && !matches!(self.verb.as_str(), "Agent" | "Use") {
+                    Detail::Output(Printed::message(&output))
+                } else {
+                    Detail::output(&output, display)
+                };
         }
-        if self.is_declined && result.is_error {
+        let answer = self.answer.or((self.is_declined && result.is_error).then_some("declined"));
+        if let Some(answer) = answer {
+            (self.state, self.result) = (State::Done, Line::new(answer, SOFT));
             // What the model is told isn't for the person. Their own words are.
-            let words = output.split_once("They said: ").map(|(_, words)| words);
-            (self.state, self.result) = (State::Done, Line::new("declined", SOFT));
-            self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
-            self.open = words.map(|_| true);
+            let words = output.split_once("They said: ").filter(|_| result.is_error).map(|(_, words)| words);
+            if answer != "answered" {
+                self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
+            }
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
-            self.detail = Detail::output(reason, None);
+            self.detail = Detail::Output(Printed::message(reason));
+        } else if display.and_then(|display| display.get("stopped")).is_some_and(|stopped| stopped == true) {
+            // Somebody wanted that, so nothing went wrong.
+            (self.state, self.result) = (State::Done, stopped(has_begun.then_some(ms)));
         } else if result.is_error {
             let what = shown("summary").map_or_else(|| "failed".to_owned(), one_line);
             self.result = Line::new(&what, BAD);
@@ -1802,6 +1975,13 @@ impl Detail {
             Self::None | Self::Diff(_) => 0,
         }
     }
+}
+
+/// What the person stopped, whoever had begun it. Without a time it hadn't begun.
+fn stopped(ms: Option<u64>) -> Line {
+    let words =
+        ms.map_or("stopped before it ran".to_owned(), |ms| format!("stopped after {}", format::took(ms)));
+    Line::new(&words, WARN)
 }
 
 /// The last `most` bytes, or a few less.
@@ -1839,9 +2019,11 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
         refused: None,
         is_declined: false,
+        answer: None,
         open: Some(is_open),
-        is_folded: false,
+        fold: Fold::Not,
         is_own: false,
+        worker: None,
     };
     (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }
@@ -1895,6 +2077,33 @@ mod tests {
 
     fn text(transcript: &mut Transcript) -> String {
         transcript.view(60, 100).iter().map(|row| format!("{}\n", row.line.text.trim_end())).collect()
+    }
+
+    /// While there is a goal, the line with which an agent ends its answer never comes to the screen, not even the
+    /// begin of it. Without one everything stands there as it is.
+    #[test]
+    fn the_mark_of_a_goal_is_not_shown() {
+        for (answer, shown, other) in [
+            ("All pass.\n\n**GOAL: reached**", "All pass.", "GOAL"),
+            ("Go on:\nG is the last letter\nG", "G is the last letter", "GOAL"),
+        ] {
+            let mut transcript = Transcript { hides_mark: true, ..Transcript::default() };
+            for letter in answer.chars() {
+                transcript.text_delta(&letter.to_string(), 0);
+                let screen = text(&mut transcript);
+                assert!(!screen.contains("**") && !screen.contains(other), "{screen}");
+            }
+            transcript.message(&Message::assistant(answer), 1);
+            let screen = text(&mut transcript);
+            assert!(screen.contains(shown) && !screen.contains(other), "{screen}");
+            assert_eq!(screen.trim_end().ends_with('G'), answer.ends_with('G'), "{screen}");
+        }
+        let mut transcript = Transcript { hides_mark: true, ..Transcript::default() };
+        transcript.message(&Message::assistant("GOAL: open"), 0);
+        assert_eq!(text(&mut transcript).trim(), "");
+        transcript.hides_mark = false;
+        transcript.message(&Message::assistant("GOAL: open"), 0);
+        assert_eq!(text(&mut transcript).trim(), "GOAL: open");
     }
 
     /// TUI-069
@@ -2064,10 +2273,33 @@ mod tests {
         let mut transcript = Transcript::default();
         let call =
             ToolCall { id: "c".into(), name: "Bash".into(), arguments: r#"{"command":"make"}"#.into() };
-        transcript.refused(&call, "A rule of your company forbids make");
+        transcript.refused(&call, "A rule of your company forbids `make`");
         transcript.tool_finished("c", &ToolResult::error("c", "denied"), 0, None);
         let shown = text(&mut transcript);
-        assert!(shown.contains("not allowed") && shown.contains("A rule of your company"), "{shown}");
+        assert!(
+            shown.contains("not allowed") && shown.contains("A rule of your company forbids make"),
+            "{shown}"
+        );
+    }
+
+    /// 3N4: the preview and the full page agree, including when the command itself failed.
+    #[test]
+    fn tool_errors_show_code_but_output_is_literal() {
+        for (name, display, shown) in [
+            ("Write", None, "Use p4 edit main.rs"),
+            ("Bash", Some(serde_json::json!({"exit_code": 1})), "Use `p4 edit main.rs`"),
+            ("mcp__local__test", None, "Use `p4 edit main.rs`"),
+        ] {
+            let call = ToolCall { id: "c".into(), name: name.into(), arguments: "{}".into() };
+            let mut tool = Tool::new(&call, "", "");
+            tool.finish(&ToolResult::error("c", "Use `p4 edit main.rs`"), 0, display.as_ref());
+            let (mut preview, mut full) = (Vec::new(), Vec::new());
+            tool.rows(80, false, &mut preview);
+            tool.whole(80, &crate::app::Rest::NotAsked, &mut full);
+            for lines in [preview, full] {
+                assert!(lines.iter().any(|line| line.text.contains(shown)), "{name}: {lines:?}");
+            }
+        }
     }
 
     /// TUI-094

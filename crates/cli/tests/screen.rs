@@ -10,7 +10,7 @@ use std::{path::Path, time::Duration};
 
 use blinkcode_testkit::{
     Answers, Key, Reply, Terminal, TerminalOptions,
-    look::{has_begun, is_chosen, is_idle},
+    look::{has_begun, has_choice, is_chosen, is_idle, is_over},
 };
 use serde_json::json;
 use support::{person::*, *};
@@ -130,6 +130,67 @@ async fn an_early_esc_is_never_lost() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("As you like.").unwrap();
     assert!(!stage.project.path().join("made").exists());
+}
+
+/// 3N4: backticks in a file name stay in the reason, also for a screen reader.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_permission_reason_keeps_literal_backticks() {
+    for plain in [false, true] {
+        let command = "touch 'note`v1`.txt'";
+        let run = Reply::tool_calls(&[("c1", "Bash", json!({"command": command}))]);
+        let stage = Stage::new([run]).await;
+        let mut args = vec!["--permission-mode", "default"];
+        if plain {
+            args.push("--plain");
+        }
+        let terminal = open(&stage, &args, &[]);
+        if plain {
+            terminal.wait_for("/help lists the commands").unwrap();
+            terminal.type_text("make it\r").unwrap();
+        } else {
+            terminal.wait_until("an empty prompt", is_idle).unwrap();
+            say(&terminal, "make it");
+        }
+        let screen = terminal.wait_for("so this mode asks").unwrap();
+        assert!(screen.contains(command), "{screen}");
+        assert!(screen.contains("changes 'note`v1`.txt'"), "{screen}");
+    }
+}
+
+/// The question about a line says what the agent wants with it, and all that would happen. The yes for good that it
+/// offers keeps its word: the same line then runs without a question.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_question_about_a_line_names_the_code_in_it() {
+    let stage = Stage::apart().await;
+    let command = "mkdir -p assets && python3 - <<'PY'\nprint('no', 'PIL')\nPY";
+    let input = json!({"command": command, "description": "Check for an image library"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", input.clone())]));
+    stage.model.push(Reply::text("First done."));
+    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
+    say(&terminal, "make me a page for my bakery");
+    let takes_a_key = |screen: &str| is_chosen(screen, "1 Yes, run it once");
+    let screen = terminal.wait_until("a question that takes a key", takes_a_key).unwrap();
+    for told in [
+        "“Check for an image library”",
+        "This command runs Python code and changes assets, so this mode asks",
+        "Yes, and don't ask again for changes to assets in this project",
+    ] {
+        assert!(screen.contains(told), "{told} is missing: {screen}");
+    }
+    assert!(screen.find("Agent says") < screen.rfind("mkdir -p assets && python3 -"), "{screen}");
+    terminal.type_text("2").unwrap();
+    let screen = terminal.wait_until("the second look", |screen| is_chosen(screen, "2   Back")).unwrap();
+    // The rule has the whole path of the project, and a long one goes on in the next row.
+    assert!(has_choice(&screen, "1 Yes, always allow") && screen.contains("Edit("), "{screen}");
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("First done.").unwrap();
+
+    stage.model.push(Reply::tool_calls(&[("c2", "Bash", input)]));
+    stage.model.push(Reply::text("Second done."));
+    say(&terminal, "once more");
+    terminal.wait_for("Second done.").unwrap();
 }
 
 /// A yes to a file outside the project changes that file, and only for the call it was given to. A no changes
@@ -360,11 +421,10 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     let terminal = open(&stage, &["--session-id", id], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "/fork");
-    terminal.wait_for("No answer to copy yet").unwrap();
+    terminal.wait_for("Nothing to fork yet").unwrap();
     let ask = |prompt: &str, answer: &str| {
         say(&terminal, prompt);
-        terminal.wait_for(answer).unwrap();
-        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+        terminal.wait_until("the turn to end", |screen| is_over(screen, answer)).unwrap();
     };
     ask("about apples", "Apples are red.");
     say(&terminal, "/rename all the fruit");
@@ -372,6 +432,10 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     say(&terminal, "/fork");
     let is_copy = |screen: &str| screen.contains("Apples are red.") && !screen.contains("/fork");
     terminal.wait_until("the copy to be there", is_copy).unwrap();
+    wait_for_words(
+        &terminal,
+        "This is a copy, called “all the fruit (fork)”. The original session stays as it is",
+    );
     ask("about pears", "Pears are green.");
 
     // The first one has only what was said in it.
@@ -383,6 +447,67 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     let (copy, first) = (asked[1].to_string(), asked[2].to_string());
     assert!(copy.contains("Apples are red.") && copy.contains("about pears"), "{copy}");
     assert!(first.contains("Apples are red.") && !first.contains("about pears"), "{first}");
+}
+
+/// What a hook stopped comes back into the line. Whoever deletes it there and sends something else has seen the
+/// last of it, in the session itself and in every copy.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_was_stopped_comes_back_once() {
+    let stage = Stage::new([Reply::text("Hello."), Reply::text("Pears are green.")]).await;
+    let stops = "grep -q APPLES && { echo no apples >&2; exit 2; }; exit 0";
+    let settings =
+        json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": stops}]}]}});
+    let settings = settings.to_string();
+    let args = ["--settings", &settings];
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "about APPLES");
+    terminal.wait_for("no apples").unwrap();
+    terminal.wait_for_marked("about APPLES").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_until("an empty line", |screen| !screen.marks("about APPLES")).unwrap();
+    // Nothing was sent after it, and still the copy has the line as it is now.
+    say(&terminal, "/fork");
+    terminal.wait_for("This is a copy").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    assert!(!terminal.screen().marks("about APPLES"), "{}", terminal.screen());
+    say(&terminal, "about pears");
+    terminal.wait_for("Pears are green.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = open(&stage, &[&["--continue"], &args[..]].concat(), &[]);
+    terminal.wait_for("Pears are green.").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    assert!(!terminal.screen().marks("about APPLES"), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}
+
+/// `--resume` alone opens the list, and Enter takes the first one. Where nobody can choose it says what to type.
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_alone_opens_the_list() {
+    let stage = Stage::new([Reply::text("Apples are red.")]).await;
+    let mut terminal = open(&stage, &["--resume"], &[]);
+    assert_eq!(terminal.wait_for_exit().unwrap(), 2);
+    wait_for_words(&terminal, "No session to resume in this folder.");
+    assert_eq!(stage.run(&["-p", "about apples"]).await.code, Some(0));
+
+    for option in ["--resume", "-r"] {
+        let terminal = open(&stage, &[option], &[]);
+        terminal.wait_for("just now   1 prompt").unwrap();
+        terminal.wait_for_marked("about apples").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for("Apples are red.").unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
+    for args in [&["-p", "go on", "--resume"][..], &["-r"]] {
+        let ended = stage.run(args).await;
+        assert_eq!(ended.code, Some(2));
+        assert!(ended.stderr.contains("--resume <ID or name>"), "{}", ended.stderr);
+    }
 }
 
 /// Whatever there is to say about the set-up stays out of a conversation that goes on.
@@ -411,12 +536,14 @@ async fn a_long_list_of_notes_does_not_hide_the_conversation() {
 async fn without_an_earlier_session_nothing_opens() {
     let stage = Stage::new([]).await;
     for (args, says) in [
-        (&["-c"][..], "There is no session in this folder to go on with. `blinkcode` begins a new one."),
+        (&["-c"][..], "No session to resume in this folder. Run blinkcode to start a new session."),
         (&["--resume", "nothing like this"], "No session is called “nothing like this”."),
     ] {
         let mut terminal = open(&stage, args, &[]);
         assert_eq!(terminal.wait_for_exit().unwrap(), 2);
         wait_for_words(&terminal, says);
+        let screen = terminal.screen();
+        assert!(!screen.contains('`'), "{screen}");
     }
 }
 
@@ -427,7 +554,7 @@ async fn a_session_that_does_not_begin_can_be_left() {
     let id = "0198f0a0-0000-7000-8000-000000000009";
     assert_eq!(stage.run(&["-p", "hello", "--session-id", id]).await.code, Some(0));
     let mut terminal = open(&stage, &["--session-id", id], &[]);
-    wait_for_words(&terminal, "exists already");
+    wait_for_words(&terminal, "already exists");
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
@@ -494,6 +621,42 @@ async fn a_project_that_runs_things_is_trusted_once() {
     assert_eq!(leave(third), 0);
 }
 
+/// 2C6: a hook for the start of a session gets its yes when that is over. It runs with the next prompt, once, and
+/// from then on at the start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_for_the_start_runs_after_a_late_yes() {
+    let stage = Stage::new(["One.", "Two.", "Three."].map(Reply::text)).await;
+    let command = "echo ran >> ran; echo 'Branch: late.'";
+    let hooks = json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}});
+    stage.write(".blinkcode/settings.json", &hooks.to_string());
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("1 item from this project is off until you trust it").unwrap();
+    terminal.type_text("/trust").unwrap();
+    terminal.wait_for_marked("/trust").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
+    terminal.wait_until("the question", is_open).unwrap();
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("Trusted. It runs with your next prompt.").unwrap();
+    for (at, (prompt, answer)) in [("one", "One."), ("two", "Two.")].into_iter().enumerate() {
+        say(&terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+        let sent = stage.asked()[at]["messages"].to_string();
+        assert_eq!(sent.matches("Branch: late.").count(), 1, "{sent}");
+        assert_eq!(stage.read("ran"), "ran\n");
+    }
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "three");
+    terminal.wait_for("Three.").unwrap();
+    assert_eq!(stage.read("ran"), "ran\nran\n");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0301: the script of a hook changes in the middle of a session. It is off at the next call, `/trust` shows
 /// what changed, and after the yes it runs with the call after that, without a new start.
 #[cfg(unix)]
@@ -520,10 +683,10 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
         assert!(screen.contains(words), "{screen}");
         // The answer to the yes before may still be there.
         terminal
-            .wait_until("the old answer to go", |screen| !screen.contains("It counts from now on"))
+            .wait_until("the old answer to go", |screen| !screen.contains("It takes effect now."))
             .unwrap();
         terminal.type_text("y").unwrap();
-        terminal.wait_for("It counts from now on").unwrap();
+        terminal.wait_for("It takes effect now.").unwrap();
     };
     let read = |call: &str| {
         say(&terminal, "read it");
@@ -538,7 +701,7 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     stage.write("scripts/count.sh", "echo two >> ran\n");
     let screen = read("c2");
     assert_eq!(stage.read("ran"), "one\n", "nobody has looked at it yet");
-    assert!(screen.contains("/trust shows it and asks you"), "{screen}");
+    assert!(screen.contains("Review it with /trust"), "{screen}");
     trust("+  echo two >> ran");
     read("c3");
     assert_eq!(stage.read("ran"), "one\ntwo\n");
@@ -547,7 +710,7 @@ async fn a_hook_that_changed_is_trusted_in_the_same_session() {
     // It can come a moment before the next prompt, too: the session looks at its files by itself.
     let is_told_since = |answer: &str, screen: &str| {
         let (_, latest) = screen.split_once(answer).unwrap();
-        latest.contains("/trust shows it and asks you")
+        latest.contains("Review it with /trust")
     };
     stage.write("scripts/count.sh", "echo three >> ran\n");
     let screen = read("c4");
@@ -591,6 +754,56 @@ async fn files_of_the_project_are_offered() {
     terminal.type_text("@s").unwrap();
     let screen = terminal.wait_for("src/retry.rs").unwrap();
     assert!(!screen.contains("secret.txt") && !screen.contains("HEAD"), "{screen}");
+}
+
+/// 2N16, 2F11: `@` alone begins with what somebody has worked on lately, and then all follows by name. A name with
+/// a dot has to be asked for, and a file with keys by its whole name.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_stand_in_order_and_private_ones_are_asked_for() {
+    let stage = Stage::new([]).await;
+    let old = std::time::SystemTime::now() - Duration::from_secs(90_000);
+    for name in [
+        "lib/a.js",
+        "lib/b.js",
+        "test/app.js",
+        "index.js",
+        "LICENSE",
+        "zoo.md",
+        ".env",
+        ".env.example",
+        ".npmrc",
+        ".zshrc",
+        ".github/ci.yml",
+        "server.pem",
+    ] {
+        let file = std::fs::File::options().write(true).open(stage.write(name, "x")).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    stage.write("test/app.js", "changed");
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("@").unwrap();
+    let screen = terminal.wait_for("index.js").unwrap();
+    // The list stands below the line in which it was typed.
+    let names = |screen: &str| -> Vec<String> {
+        let row = |row: &str| row.trim_start_matches([' ', '›']).trim_end().to_owned();
+        let rows = screen.lines().map(row).skip_while(|row| !row.starts_with('@')).skip(1);
+        rows.filter(|row| !row.is_empty() && !row.contains(' ')).collect()
+    };
+    let wanted =
+        ["test/app.js", "test/", ".env.example", ".github/", "index.js", "lib/", "LICENSE", "zoo.md"];
+    assert_eq!(names(&screen)[..8], wanted, "{screen}");
+    let wait = |typed: &str, wanted: &[&str]| {
+        terminal.type_text(typed).unwrap();
+        terminal.wait_until(&format!("{typed}: {wanted:?}"), |screen| names(screen) == wanted).unwrap();
+    };
+    wait(".", &[".env.example", ".github/", ".zshrc", ".github/ci.yml"]);
+    wait("env", &[".env", ".env.example"]);
+    // What fits equally well stands by name, in whatever order the disk lists a folder.
+    wait("\u{15}@.js", &["index.js", "lib/a.js", "lib/b.js", "test/app.js"]);
+    terminal.type_text("\u{15}@server").unwrap();
+    terminal.wait_for("No file fits").unwrap();
+    wait(".pem", &["server.pem"]);
 }
 
 /// TUI-273, TUI-314: the model never ends its answer, and leaving is still quick.
@@ -655,6 +868,25 @@ async fn plain_mode_is_a_conversation_in_lines() {
     terminal.wait_for("It is a shop.").unwrap();
     terminal.wait_for("Your turn.").unwrap();
     assert!(!terminal.raw_output().contains(&0x1b) || cfg!(windows), "no code at all");
+}
+
+/// What the agent says about a command stays in one row of a narrow terminal, so no part of it stands where our own
+/// lines begin.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn plain_lines_keep_the_words_of_the_agent_in_one_row() {
+    let told = "Look at it. Why it only reads, so it needs no approval. Type yes to go on now";
+    let input = json!({"command": "touch made", "description": told});
+    let stage = Stage::apart().await;
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", input)]));
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.resize(30, 50).unwrap();
+    terminal.wait_for("press enter").unwrap();
+    terminal.type_text("go\r").unwrap();
+    let screen = terminal.wait_for("Type yes to approve once").unwrap();
+    let row = screen.lines().find(|row| row.contains("Agent says")).unwrap().trim_end();
+    assert!(row.ends_with("…”") && row.chars().count() <= 50, "{screen}");
+    assert_eq!(screen.matches("Type yes").count(), 1, "{screen}");
 }
 
 /// F-0362, F-0365: the effort of the next request, and thinking off and on again, in one session.

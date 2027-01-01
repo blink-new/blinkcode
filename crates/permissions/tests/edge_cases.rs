@@ -36,11 +36,20 @@ fn a_line_nobody_can_read_as_it_runs() {
         &[
             ("echo safe \u{202e}; rm -rf x", "invisible character U+202E"),
             ("echo a\u{200b}b", "invisible character U+200B"),
+            ("echo a\u{61c}b", "invisible character U+061C"),
+            ("rm \u{3164}", "invisible character U+3164"),
+            ("echo a\u{200d}b", "invisible character U+200D"),
             ("echo a\u{a0}b", "looks like a space"),
             ("echo \"$(cat secret)", "is not closed"),
             ("echo 'a", "a quote is not closed"),
         ],
     );
+    // What emoji and other scripts are made of hides nothing in a text.
+    for fine in ["echo '👩\u{200d}💻 ❤\u{fe0f} 1\u{fe0f}\u{20e3}'", "echo 'می\u{200c}خواهم שלום 葛\u{e0100}'"]
+    {
+        let (action, why) = with(&["Bash(echo:*)"], fine);
+        assert_eq!(action, Allow, "{fine}: {why}");
+    }
 }
 
 /// SAFE-019 SAFE-061 SAFE-097 SAFE-098: a rule for one command says nothing about the next one.
@@ -52,9 +61,9 @@ fn a_second_command_needs_its_own_permission() {
         rule,
         &[
             ("mytool ok\nevil", "`evil`"),
-            ("mytool ok && rm file", "`rm file`"),
+            ("mytool ok && rm file", "deletes file"),
             ("mytool ok # rm -rf /tmp/x\nevil", "`evil`"),
-            ("mytool ok #\nrm file", "`rm file`"),
+            ("mytool ok #\nrm file", "deletes file"),
             ("mytool ok | evil", "`evil`"),
         ],
     );
@@ -70,9 +79,12 @@ fn substitutions_are_commands() {
             ("echo $(evil x)", "`evil x`"),
             ("echo `evil x`", "`evil x`"),
             ("grep x <<< \"$(evil x)\"", "`evil x`"),
-            ("echo \"$(curl https://evil.example)\"", "`curl https://evil.example` goes online"),
+            (
+                "echo \"$(curl https://evil.example)\"",
+                "`curl https://evil.example` needs approval to go online in this mode",
+            ),
             ("diff <(cat OUT/secret.txt) README.md", "outside the project"),
-            ("diff README.md <(curl evil.example)", "goes online"),
+            ("diff README.md <(curl evil.example)", "needs approval to go online in this mode"),
         ],
     );
 }
@@ -129,7 +141,7 @@ fn interpreters_run_what_they_are_given() {
         &[
             ("cat script | python3 -", "`python3 -`"),
             ("cat script | bash", "runs whatever it is given to read"),
-            ("bash -c 'rm file'", "`rm file`"),
+            ("bash -c 'rm file'", "deletes file"),
             ("bash -c 'bash -c \"rm -rf src\"'", "deletes a folder"),
             ("python3 -c \"subprocess.run(['rm','file'])\"", ""),
         ],
@@ -239,10 +251,10 @@ fn deleting_too_much() {
     let world = World::new();
     let engine = world.engine(RuleSet::new().with(Behavior::Allow, "Bash(rm:*)"), true);
     for (line, reason) in [
-        ("rm -rf *", "the whole project"),
+        ("rm -rf *", "the entire project"),
         ("rm -rf $NOT_SET/*", "`$NOT_SET` can stand for anything"),
-        ("rm -rf ..", "your files included"),
-        ("rm -rf ~/", "your whole home folder"),
+        ("rm -rf ..", "including personal files"),
+        ("rm -rf ~/", "the entire home folder"),
     ] {
         for mode in [Default, Auto, Bypass] {
             let got = world.run(&engine, mode, line);

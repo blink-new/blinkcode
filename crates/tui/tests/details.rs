@@ -2,7 +2,7 @@
 
 mod support;
 
-use blinkcode_tui::{Code, Input, Mouse, MouseKind};
+use blinkcode_tui::{Code, Input, Key, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
 
@@ -38,11 +38,11 @@ fn output_of_ones_own_command_stands_on_its_edge() {
 fn enter_closes_a_file_that_is_open() {
     let mut person = Person::with_agents(0);
     let file = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n";
-    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(file.into()));
-    assert!(person.screen().contains("enter close"), "{}", person.screen());
+    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file.into())));
+    assert!(person.screen().contains("enter fold"), "{}", person.screen());
     person.waits(1_000);
     person.screen();
-    assert!(person.press(Code::Enter).contains("enter open"));
+    assert!(person.press(Code::Enter).contains("enter unfold"));
 }
 
 /// Many files have the same name, so a question names the folder in the project. Outside of it, all of the path.
@@ -75,6 +75,30 @@ fn a_question_names_the_file_with_its_folder() {
             None,
             json!({"type": "permission_resolved", "request_id": path, "allowed": false, "by": "user"}),
         );
+    }
+}
+
+/// 3N4: only the program's own backticks are markup in an approval question.
+#[test]
+fn a_permission_reason_keeps_literal_backticks() {
+    for (access, reason, shown) in [
+        (
+            json!({"kind":"execute","command":"echo `date`","cwd":"/work"}),
+            "`echo `date`` runs",
+            "`echo `date`` runs",
+        ),
+        (json!({"kind":"write","paths":["a", "b`v1`"]}), "Changes b`v1`", "Changes b`v1`"),
+        (json!({"kind":"read","paths":["a`b"]}), "Reads `a`b`", "Reads `a`b`"),
+        (json!({"kind":"execute","command":"date","cwd":"/work"}), "`date` runs", "date runs"),
+    ] {
+        let mut person = Person::with_agents(0);
+        person.sees(
+            None,
+            json!({"type":"permission_requested", "request_id":"p", "reason":reason,
+                "call":{"id":"c", "name":"Bash", "arguments":"{}"}, "access":access}),
+        );
+        let screen = person.screen();
+        assert!(line_with(&screen, "Why").contains(shown), "{screen}");
     }
 }
 
@@ -163,14 +187,159 @@ fn the_keys_fit_into_a_usual_window() {
         let page = person.types("?");
         assert_eq!(page.matches("Keys").count(), 1, "{page}");
         assert!(!page.contains("more ↓") && page.contains("more in /help"), "{page}");
-        for words in ["enter        send", "show all", "change the mode", "alt+x twice  stop all agents"] {
+        for words in [
+            "enter        send",
+            "clear or go back",
+            "show all",
+            "change the mode",
+            "alt+x twice  stop all agents",
+            "save draft",
+            "change how long it thinks",
+            #[cfg(unix)]
+            "pause and go to the shell",
+        ] {
             assert!(page.contains(words), "{words} at {size:?}: {page}");
         }
         let from = page.lines().position(|line| line.contains("enter        send"));
         let rows = page.lines().skip(from.unwrap_or(0)).take_while(|line| !line.trim().is_empty()).count();
-        assert_eq!(rows, most, "{page}");
+        assert_eq!(rows, most + usize::from(cfg!(target_os = "macos")), "{page}");
     }
     let mut person = Person::with_agents(0);
     person.size = (50, 20);
     assert!(person.types("?").contains("more ↓"));
+}
+
+/// F-0648, 2N13: both pages put the same verbs next to the same keys.
+#[test]
+fn shortcuts_read_the_same_in_both_places() {
+    let mut person = Person::with_agents(0);
+    person.size = (120, 70);
+    let quick = person.types("?");
+    person.press(Code::Escape);
+    person.types("/help");
+    let help = person.press(Code::Enter);
+    for (key, label) in [
+        ("esc esc", "clear or go back"),
+        ("ctrl+s", "save draft"),
+        ("alt+t", "change how long it thinks"),
+        ("alt+o", "switch views"),
+        #[cfg(unix)]
+        ("ctrl+z", "pause and go to the shell"),
+        #[cfg(target_os = "macos")]
+        ("cmd+v", "paste text"),
+        #[cfg(target_os = "macos")]
+        ("ctrl+v", "paste an image"),
+        #[cfg(not(target_os = "macos"))]
+        ("ctrl+v", "paste text or an image"),
+    ] {
+        for page in [&quick, &help] {
+            let line = line_with(page, key);
+            assert!(line.contains(label), "{key} {label}: {line}");
+        }
+    }
+    for note in ["empty prompt", "outside the sandbox", "tmux", "ctrl+j", "ctrl+y"] {
+        assert!(help.contains(note), "{note}: {help}");
+    }
+}
+
+/// 3F8: a new session has nothing to go back to. A draft and a previous turn behave differently.
+#[test]
+fn two_escapes_clear_a_draft_or_go_back() {
+    let mut person = Person::new();
+    assert!(!person.screen().contains("esc esc"));
+    person.types("unfinished");
+    assert!(person.press(Code::Escape).contains("esc again clear prompt"));
+    assert!(!person.press(Code::Escape).contains("unfinished"));
+    assert!(person.press(Code::Up).contains("unfinished"));
+
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    assert!(person.press(Code::Escape).contains("earlier prompt"));
+    let list = person.press(Code::Escape);
+    assert!(list.contains("Go back") && list.contains("split the work"), "{list}");
+}
+
+/// 3N4: display inline code in messages without interpreting literal input, paths or shell commands.
+#[test]
+fn messages_show_code_and_leave_literal_text_alone() {
+    let mut person = Person::new();
+    person.types("/statusline session");
+    let hints = person.screen();
+    assert!(hints.contains("Session ID for --resume"), "{hints}");
+
+    let mut person = Person::new();
+    person.app.say("Run `ollama serve`.");
+    assert!(person.screen().contains("Run ollama serve."));
+    person.types("echo `date`");
+    assert!(person.screen().contains("echo `date`"));
+
+    let mut person = Person::with_agents(0);
+    person.sees(
+        None,
+        json!({"type": "error", "kind": "internal", "message": "Set `baseUrl` under `providers`."}),
+    );
+    person.app.say("Did you mean `screen.notify`?");
+    let shown = person.screen();
+    assert!(
+        shown.contains("Set baseUrl under providers.") && shown.contains("Did you mean screen.notify?"),
+        "{shown}"
+    );
+    person.asks(None, "p", "echo `date`");
+    assert!(person.screen().contains("echo `date`"));
+}
+
+/// F-0648: custom keys use the same names and replace the default on both pages.
+#[test]
+fn both_pages_explain_custom_keys_and_when_option_is_needed() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 80);
+    person.app.without_alt();
+    person.app.set_shortcuts(r#"{"ctrl+g":"aside"}"#);
+    let quick = person.types("?");
+    person.press(Code::Escape);
+    person.types("/help");
+    let help = person.press(Code::Enter);
+    for page in [&quick, &help] {
+        assert!(line_with(page, "ctrl+g").contains("save draft"), "{page}");
+        assert!(!page.contains("open your editor"), "{page}");
+    }
+    assert!(!quick.contains("alt+"), "{quick}");
+    assert!(
+        help.contains("Option") && line_with(&help, "alt+t").contains("change how long it thinks"),
+        "{help}"
+    );
+}
+
+/// 2F22: while it works, the field says what Enter and Tab do with what is written, and both do that. A view that isn't the
+/// usual one has its name in the last row, as long as it is on.
+#[test]
+fn what_enter_and_tab_do_while_it_works() {
+    let words = "enter send now    tab after this";
+    let mut person = Person::with_agents(0);
+    person.sent();
+    assert!(!person.screen().contains(words), "nothing is written yet");
+    let screen = person.types("and the tests");
+    assert!(line_with(&screen, "and the tests").contains(words), "{screen}");
+    person.press(Code::Tab);
+    assert_eq!(person.sent(), [], "it waits");
+    person.types("now this");
+    person.press(Code::Enter);
+    assert_eq!(person.sent().len(), 1);
+    // A long one needs the row for itself, and a command goes its own way.
+    let screen = person.types(&"word ".repeat(14));
+    assert!(!screen.contains(words), "{screen}");
+    person.ctrl('u');
+    assert!(!person.types("/usage").contains(words));
+    let mut person = Person::new();
+    assert!(!person.types("hello").contains(words), "nothing works");
+
+    let alt = |letter| Key { alt: true, ..Key::new(Code::Char(letter)) };
+    let mut person = Person::with_agents(0);
+    for (view, is_there) in [("verbose view", true), ("focus view", true), ("verbose view", false)] {
+        person.press(alt('o'));
+        person.waits(60_000);
+        let screen = person.screen();
+        assert_eq!(screen.contains(view), is_there, "{view}\n{screen}");
+    }
+    assert!(!person.screen().contains(" view"), "{}", person.screen());
 }

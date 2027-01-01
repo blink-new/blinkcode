@@ -40,19 +40,28 @@ use inline::Inline;
 use modes::Kind;
 use parser::{Answer, Parser, Report};
 use saver::Saver;
+pub(crate) use system::columns;
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
-    input::Input, own, shortcuts, small, theme::Wish, words::Words,
+    Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme,
+    app::{Effect, key_name},
+    attach, drafts, history,
+    input::Input,
+    look::foot::effort_name,
+    own, shortcuts, small,
+    theme::Wish,
+    words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
 /// average, and every frame costs work.
 const FRAME: Duration = Duration::from_millis(14);
+/// So long a list waits for files that are read for it.
+const LONGEST_LOOK: Duration = Duration::from_secs(5);
 /// How long the first frame waits for the terminal to say its colors.
 const PATIENCE: Duration = Duration::from_millis(30);
 /// A line that takes longer for a frame is a slow one.
@@ -127,13 +136,25 @@ impl Setup {
     }
 }
 
+/// How many events this terminal sends when the wheel turns by one notch. Ghostty multiplies them by
+/// `mouse-scroll-multiplier`, which is 3 for a wheel, and sends one for each line of a trackpad. The others send one, or
+/// more only when the wheel turns fast. In tmux the name is that of tmux, and nobody can tell what is around it.
+fn events_for_a_notch(name: &str) -> usize {
+    if name.to_ascii_lowercase().starts_with("ghostty") { 3 } else { 1 }
+}
+
 /// Why the screen closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
     /// The person wants to go on with that session, or to begin a new one. What they wrote since comes along.
-    Switched { session: Option<String>, draft: Words },
+    Switched {
+        session: Option<String>,
+        draft: Words,
+        /// The next one is on the same screen.
+        look: Look,
+    },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
     Elsewhere { draft: Words, goes_on: bool },
@@ -206,6 +227,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         shortcuts: String::new(),
         history: setup.history.clone(),
         title: String::new(),
+        cursor_color: None,
         codes: Vec::new(),
         inline: (kind == Kind::Inline).then(Inline::begin),
         asked: VecDeque::new(),
@@ -298,6 +320,8 @@ struct Window<'a> {
     /// The file with the person's own keys, as it was read last.
     shortcuts: String,
     title: String,
+    /// The color we gave the cursor. `None` is the terminal's own.
+    cursor_color: Option<Rgb>,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
     /// beside it they could land in the middle of one.
     codes: Vec<u8>,
@@ -400,7 +424,7 @@ impl Window<'_> {
                     Effect::Quit => return Ok(Ended::Left),
                     Effect::Switch(session) => {
                         let (draft, _) = app.left_behind();
-                        return Ok(Ended::Switched { session, draft });
+                        return Ok(Ended::Switched { session, draft, look: app.look() });
                     }
                     Effect::Session(wish) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -410,6 +434,13 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
                             let sessions = host.sessions(&query);
+                            inbox.system(Message::Sessions { asked, sessions });
+                        });
+                    }
+                    Effect::FindReviews { asked, query } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let sessions = host.reviews(&query);
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
@@ -434,7 +465,7 @@ impl Window<'_> {
                     Effect::DropDraft(name) => {
                         self.write_beside_history(move |path| drafts::drop_one(path, &name));
                     }
-                    Effect::Copy { text, what } => self.copy(text, what),
+                    Effect::Copy { text, what } => clipboard::copy_beside(self.inbox, text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -444,6 +475,38 @@ impl Window<'_> {
                                 Ok(()) => Message::Saved { said: format!("{value}, from now on"), notices },
                                 Err(why) => Message::Said(format!("{value}, for this session: {why}")),
                             });
+                        });
+                    }
+                    Effect::KeepChoice { choices, said } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        let notices = app.notices();
+                        self.saver.add(move || {
+                            let said = match host.keep_choice(&choices) {
+                                Ok(None) => format!("{said}, also for new sessions"),
+                                Ok(Some(others)) => format!("{said}, for this session. {others}"),
+                                Err(why) => format!("{said}, for this session: {why}"),
+                            };
+                            inbox.system(Message::Saved { said, notices });
+                        });
+                    }
+                    Effect::OwnLevel { stays } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        let notices = app.notices();
+                        self.saver.add(move || {
+                            let said = match host.keep_choice(&[("effort", None)]) {
+                                Ok(None) => "New sessions think as long as their model does by itself".into(),
+                                Ok(Some(others)) => others,
+                                Err(why) => why,
+                            };
+                            let said = format!("{said}. This one stays at {}", effort_name(stays));
+                            inbox.system(Message::Saved { said, notices });
+                        });
+                    }
+                    Effect::ReadOutput { call, file } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let read = host.output(&file);
+                            inbox.system(Message::Output { call, read });
                         });
                     }
                     Effect::Changes(since) => {
@@ -461,12 +524,33 @@ impl Window<'_> {
                                 .and_then(|text| host.save_shortcuts(&text).map(|()| text));
                             inbox.system(match new {
                                 Ok(text) => {
-                                    Message::Shortcuts(text, Some(format!("{key} is {action} from now on")))
+                                    let said = format!("From now on {key}: {}", key_name(action));
+                                    Message::Shortcuts(text, Some(said))
                                 }
                                 Err(why) => {
                                     Message::Shortcuts(old, Some(format!("{key} was not kept: {why}")))
                                 }
                             });
+                        });
+                    }
+                    Effect::ResetKeys => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || {
+                            let old = host.shortcuts();
+                            let (now, said) = match shortcuts::has_own(&old) {
+                                Ok(false) => (old, "You have no keys of your own".to_owned()),
+                                Err(why) => (old, format!("Nothing was reset: {why}")),
+                                Ok(true) => match host.reset_shortcuts() {
+                                    Ok(place) => (
+                                        String::new(),
+                                        format!(
+                                            "Your keys are as they were at first. The old ones are in {place}"
+                                        ),
+                                    ),
+                                    Err(why) => (old, format!("Nothing was reset: {why}")),
+                                },
+                            };
+                            inbox.system(Message::Shortcuts(now, Some(said)));
                         });
                     }
                     Effect::SaveLine(parts) => {
@@ -485,7 +569,13 @@ impl Window<'_> {
                     }
                     Effect::FindThemes => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || inbox.system(Message::Themes(host.themes())));
+                        let (tell, told) = std::sync::mpsc::channel();
+                        thread::spawn(move || tell.send(host.themes()));
+                        // A folder on a disk that is away never answers, and somebody may have pressed Enter.
+                        thread::spawn(move || {
+                            let found = told.recv_timeout(LONGEST_LOOK).unwrap_or_default();
+                            inbox.system(Message::Themes(found));
+                        });
                     }
                     Effect::ShowPicture(small) => {
                         self.has_pictures = true;
@@ -509,8 +599,17 @@ impl Window<'_> {
                     Effect::Server { name, order } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
-                            let said = host.server(&name, order).unwrap_or_else(|why| why);
-                            inbox.system(Message::Said(said));
+                            inbox.system(Message::ServersSaid(host.server(&name, order)));
+                        });
+                    }
+                    Effect::MoreServers => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::MoreServers(host.more_servers())));
+                    }
+                    Effect::AddServers(which) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::ServersSaid(host.take_servers(&which)));
                         });
                     }
                     Effect::Usage { days } => {
@@ -547,6 +646,10 @@ impl Window<'_> {
                     Effect::Hooks => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
+                    }
+                    Effect::Rules => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Rules(host.rules())));
                     }
                     Effect::Trust(which) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -718,12 +821,20 @@ impl Window<'_> {
                 Message::InFolder(files) => {
                     self.is_dirty |= app.set_in_folder(files);
                 }
-                Message::Sandbox(holds) => {
-                    app.set_sandbox(holds);
+                Message::Sandbox(sandbox) => {
+                    app.set_sandbox(sandbox);
                     self.is_dirty = true;
                 }
                 Message::SetUp(notes) => {
                     app.set_up(notes);
+                    self.is_dirty = true;
+                }
+                Message::ServerDown(words) => {
+                    app.server_down(words);
+                    self.is_dirty = true;
+                }
+                Message::Elsewhere(what, place) => {
+                    app.others_have(what, place);
                     self.is_dirty = true;
                 }
                 Message::Preview { request_id, path, change, is_new } => {
@@ -751,8 +862,17 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
+                Message::Agents(kinds) => app.set_kinds(kinds),
                 Message::Servers(servers) => {
                     app.set_servers(servers);
+                    self.is_dirty = true;
+                }
+                Message::MoreServers(more) => {
+                    app.set_more_servers(more);
+                    self.is_dirty = true;
+                }
+                Message::ServersSaid(said) => {
+                    app.servers_said(said);
                     self.is_dirty = true;
                 }
                 Message::StatusLine(text) => {
@@ -761,6 +881,10 @@ impl Window<'_> {
                 }
                 Message::Status(more) => {
                     app.show_status(more);
+                    self.is_dirty = true;
+                }
+                Message::Output { call, read } => {
+                    app.output_is_read(&call, read);
                     self.is_dirty = true;
                 }
                 Message::Usage(news) => {
@@ -781,6 +905,10 @@ impl Window<'_> {
                 }
                 Message::Hooks(hooks) => {
                     app.show_hooks(&hooks);
+                    self.is_dirty = true;
+                }
+                Message::Rules(rules) => {
+                    app.show_rules(&rules);
                     self.is_dirty = true;
                 }
                 Message::Held(held) => {
@@ -866,6 +994,7 @@ impl Window<'_> {
                     app.input(input);
                 }
                 Report::Answer(Answer::Cursor(row, col)) => self.cursor(app, (row, col)),
+                Report::Answer(Answer::Name(name)) => app.set_wheel(events_for_a_notch(&name)),
                 Report::Answer(answer) => self.answer(answer),
             }
         }
@@ -979,6 +1108,9 @@ impl Window<'_> {
         if self.kind.is_modern() {
             self.codes.extend_from_slice(modes::FOCUS_REPORTS);
         }
+        // It was taken back when the terminal was given away.
+        self.cursor_color = None;
+        self.color_cursor();
         self.parser.forget();
         self.asked.clear();
         self.screen.forget();
@@ -1010,6 +1142,7 @@ impl Window<'_> {
             self.theme = theme;
             self.screen.forget();
         }
+        self.color_cursor();
     }
 
     /// Ask for the colors again, and set the modes again that others may have reset.
@@ -1084,23 +1217,20 @@ impl Window<'_> {
         }
     }
 
+    /// The terminal's own cursor was chosen for the terminal's ground, and nobody sees it on another one.
+    fn color_cursor(&mut self) {
+        let color = self.theme.ground().filter(|_| self.theme.paints()).map(|ground| ground.text);
+        if color != self.cursor_color && self.kind.is_modern() {
+            self.codes.extend(modes::cursor_color(color));
+            self.cursor_color = color;
+        }
+    }
+
     fn open(&self, address: String) {
         let inbox = self.inbox.clone();
         thread::spawn(move || {
             let said = open::open(&address);
             inbox.system(Message::Said(said));
-        });
-    }
-
-    fn copy(&self, text: String, what: String) {
-        let inbox = self.inbox.clone();
-        thread::spawn(move || {
-            let write = |bytes: &[u8]| {
-                inbox.system(Message::Codes(bytes.to_vec()));
-                Ok(())
-            };
-            let how = clipboard::copy(&text, write);
-            inbox.system(Message::Copied { what, how });
         });
     }
 

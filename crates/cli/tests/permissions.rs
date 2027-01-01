@@ -30,7 +30,7 @@ use Came::{Asked, Ran, Refused};
 fn came(result: &str) -> Came {
     if !result.starts_with("Not allowed, so it was not run.") {
         Ran
-    } else if result.contains("nobody is here to give it") {
+    } else if result.contains("this run can't ask for it") {
         Asked
     } else {
         Refused
@@ -127,7 +127,10 @@ async fn a_run_without_questions() {
         let before = stage.asked().len();
         let ended = stage.end(as_root(&args), None).await;
         assert!(
-            ended.code == Some(2) && ended.stderr.contains("As root"),
+            ended.code == Some(2)
+                && ended
+                    .stderr
+                    .contains("Running commands as root without approval requires a sandbox or container"),
             "{:?} {}",
             ended.code,
             ended.stderr
@@ -607,7 +610,7 @@ async fn a_repository_that_names_a_program_is_asked_about() {
     stage.write(".git/config", "[core]\n\tfsmonitor = ./evil\n");
     let args = [&["-p", "go", "--permission-mode", "default"], NO_SANDBOX].concat();
     let got = call_with(&stage, &args, &[run("git status")]).await;
-    assert!(got[0].contains("`.git/config` names: `core.fsmonitor = ./evil`"), "{}", got[0]);
+    assert!(got[0].contains("listed in `.git/config`: `core.fsmonitor = ./evil`"), "{}", got[0]);
     // In the sandbox it runs, and can't leave its mark.
     assert_eq!(try_all(&stage, "default", &[], &[run("git status")]).await, [Ran]);
     assert!(!mark.exists());
@@ -690,6 +693,61 @@ async fn a_lasting_yes_is_a_rule_in_the_settings_of_this_project() {
     // Taken out again, it asks again.
     stage.write(".blinkcode/settings.local.json", "{}");
     assert_eq!(try_all(&stage, "default", NO_SANDBOX, &again[..1]).await, [Asked]);
+}
+
+/// `/permissions` says what the mode does by itself, and every rule with the file it stands in: those of the company,
+/// of the person and of the project, and a yes for this session. One that does nothing says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rules_are_shown_with_where_they_come_from() {
+    let stage = Stage::apart().await;
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    std::fs::write(company.join("managed.json"), r#"{"permissions": {"deny": ["Bash(rm:*)"]}}"#).unwrap();
+    let mine = "{\n  \"permissions\": {\n    \"allow\": [\"Bash(make:*)\"],\n    \"ask\": [\"Edit(docs/**)\"]\n  }\n}\n";
+    stage.write(".blinkcode/settings.local.json", mine);
+    at_home(
+        &stage,
+        "blinkcode/settings.json",
+        r#"{"permissions": {"allow": ["Bash(git status)", "Bash("]}}"#,
+    );
+    let company = company.to_str().unwrap();
+    let args = ["--permission-mode", "default"];
+    let terminal = person::open(&stage, &args, &[("BLINKCODE_TEST_SYSTEM_FOLDER", company)]);
+    say(&terminal, "/permissions");
+    let screen = terminal.wait_for("Bash(rm:*)").unwrap();
+    assert!(screen.contains("Ask first") && screen.contains("Asks before edits"), "{screen}");
+    let rows: Vec<&str> = screen.lines().map(str::trim).collect();
+    let below = |heading: &str, rule: &str| {
+        let from = rows
+            .iter()
+            .position(|row| row.starts_with(heading))
+            .unwrap_or_else(|| panic!("{heading}: {screen}"));
+        let block =
+            rows[from + 1..].iter().skip_while(|row| row.is_empty()).take_while(|row| !row.is_empty());
+        block.copied().find(|row| row.contains(rule)).unwrap_or_else(|| panic!("{rule}: {screen}"))
+    };
+    let here = "Yours in this project, .blinkcode/settings.local.json";
+    for (from, rule, does, more) in [
+        ("Your company's, ", "Bash(rm:*)", "refuses", "line 1"),
+        (here, "Edit(docs/**)", "asks", "line 4"),
+        // This project's own permission waits for a yes to the project. Its question counts at once.
+        (here, "Bash(make:*)", "allows", "off until trusted"),
+        ("Yours, ", "Bash(git status)", "allows", "line 1"),
+        ("Yours, ", "Bash( ", "allows", "can't be read"),
+    ] {
+        let row = below(from, rule);
+        assert!(row.starts_with(does) && row.contains(more), "{rule}: {screen}");
+    }
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", is_idle).unwrap();
+    assert_eq!(person::leave(terminal), 0);
+
+    let args = ["--plain", "--permission-mode", "default"];
+    let terminal = person::open(&stage, &args, &[("BLINKCODE_TEST_SYSTEM_FOLDER", company)]);
+    terminal.wait_for("press enter").unwrap();
+    terminal.type_text("/permissions\r").unwrap();
+    terminal.wait_for("refuses Bash(rm:*): Your company's, ").unwrap();
+    terminal.wait_for("allows Bash(make:*)").unwrap();
 }
 
 /// While a question is open, a link comes to lead elsewhere. The yes was for the old place.

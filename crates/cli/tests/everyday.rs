@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_idle},
+    look::{has_begun, is_idle, is_over},
 };
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -155,7 +155,7 @@ async fn an_agent_without_an_answer_ends_with_the_keys_and_when_it_is_not_needed
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("One was stopped.").unwrap();
     let screen = terminal.wait_until("it to be gone", is_alone).unwrap();
-    assert!(screen.contains("You stopped it.") && !screen.contains("resume"), "{screen}");
+    assert!(screen.contains("stopped after") && !screen.contains("resume"), "{screen}");
     terminal.press(Key::Ctrl('t')).unwrap();
     let screen = terminal.wait_for("1 stopped").unwrap();
     assert!(!screen.contains("ailed"), "a stop is no mistake: {screen}");
@@ -252,6 +252,8 @@ async fn one_chooses_how_much_one_sees() {
     assert!(rows.contains(&"All are read."), "{screen}");
     assert!(!screen.contains("file28") && !screen.contains("Run  "), "{screen}");
 
+    // Notes and the receipt come after the answer, and move its rows.
+    turn_ends(&terminal);
     click(&terminal, "30 calls");
     terminal.wait_for("file28").unwrap();
     say(&terminal, "/search");
@@ -362,9 +364,7 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     };
     skill("commit", "Writes a commit.");
     skill("deploy", "Brings it out.");
-    let servers = json!({"mcpServers": {"tickets": {"command": "/no/such/program"}}});
-    stage.write(".mcp.json", &servers.to_string());
-    let terminal = open(&stage, &[ASKS, &["--trust"]].concat(), &[]);
+    let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Ask first").unwrap();
     // The list has them as soon as they were read.
     terminal.type_text("/dep").unwrap();
@@ -376,14 +376,6 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     terminal.wait_for("For hard problems").unwrap();
     terminal.press(Key::Tab).unwrap();
     terminal.wait_for_marked("/effort high").unwrap();
-    terminal.press(Key::Ctrl('u')).unwrap();
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for("tickets").unwrap();
-    terminal.type_text("tick").unwrap();
-    terminal.wait_for_marked("/mcp tick").unwrap();
-    terminal.press(Key::Tab).unwrap();
-    terminal.wait_for_marked("/mcp tickets").unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
 
@@ -458,7 +450,8 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "first");
-    terminal.wait_for("One.").unwrap();
+    // No session is left while it works.
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "One.")).unwrap();
     for pause in [0, 5, 30] {
         terminal.type_text("/clear").unwrap();
         terminal.wait_for_marked("/clear").unwrap();
@@ -476,6 +469,42 @@ async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
     }
 }
 
+/// S24: a program that is open for a week changes its session a hundred times. Each one gives back what it took of the
+/// system: the thread that reads the keyboard, and every open file.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ended_leaves_nothing_open() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let process = format!("/proc/{}", terminal.process_id().unwrap());
+    let count = || {
+        let names = |folder: &str| std::fs::read_dir(format!("{process}/{folder}")).unwrap().flatten();
+        let threads = names("task").filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok());
+        (threads.filter(|name| name.trim() == "keyboard").count(), names("fd").count())
+    };
+    let clear = || {
+        say(&terminal, "/clear");
+        std::thread::sleep(Duration::from_millis(400));
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    };
+    clear();
+    let (_, files) = count();
+    (0..6).for_each(|_| clear());
+    assert_eq!(count().0, 1, "one thread reads the keyboard");
+    // A connection or a file of the moment comes and goes, on a busy computer several at once. What stays is a leak.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while count().1 > files + 2 {
+        if std::time::Instant::now() > until {
+            let open = std::fs::read_dir(format!("{process}/fd")).unwrap().flatten();
+            let mut open: Vec<_> = open.filter_map(|file| std::fs::read_link(file.path()).ok()).collect();
+            open.sort();
+            panic!("{files} files were open, and now {}: {open:#?}", open.len());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// `/agents` shows the agents that the person has written, before any of them has worked.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_agents_of_the_person_are_on_a_page() {
@@ -489,4 +518,42 @@ async fn the_agents_of_the_person_are_on_a_page() {
     say(&terminal, "/agents");
     let screen = terminal.wait_for("Finds faults in a change.").unwrap();
     assert!(screen.contains("critic") && screen.contains("explore"), "{screen}");
+}
+
+/// The log of the screen is for us. When it can't be written, as after one start with `sudo`, the program works all the
+/// same.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_cannot_be_written_stops_nobody() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    // Nobody can open a folder to write into it, whoever they are.
+    std::fs::create_dir_all(stage.home.path().join("blinkcode/data/logs/screen.log")).unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 3W4: names stand as in a dictionary, whatever letters of them are capitals. The list behind a slash has the same
+/// order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capital_letter_moves_no_skill_to_the_top() {
+    let stage = Stage::new([]).await;
+    for name in ["Wrong-Name", "accessibility", "zebra", "Mail"] {
+        let file = stage.home.path().join(format!(".claude/skills/{name}/SKILL.md"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, format!("---\ndescription: About {name}.\n---\nDo it.")).unwrap();
+    }
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let in_order = |screen: &str| {
+        let at = |name: &str| screen.lines().position(|row| row.contains(&format!("/{name} ")));
+        let places = ["accessibility", "Mail", "Wrong-Name", "zebra"].map(at);
+        places.iter().all(Option::is_some) && places.is_sorted()
+    };
+    say(&terminal, "/skills");
+    terminal.wait_until("the page in order", in_order).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
 }

@@ -10,6 +10,7 @@
     "generation_url": "https://core.blink.new/api/v1/ai/generation?id={id}",
     "decisions": true,
     "dialect": {
+      "zero_retention": true,
       "reasoning": "object",
       "reasoning_field": "reasoning",
       "conversation_field": "session_id",
@@ -23,18 +24,21 @@
     "base_url": "https://api.anthropic.com",
     "formats": ["messages"],
     "models_url": "https://api.anthropic.com/v1/models?limit=1000",
+    "keys_page": "https://platform.claude.com/settings/keys",
     "key": { "env": ["ANTHROPIC_API_KEY"] },
     "key_header": "x-api-key",
-    "dialect": { "eager_tools": true }
+    "dialect": { "eager_tools": true, "late_tools": true }
   },
   {
     "id": "openai",
     "name": "OpenAI",
     "base_url": "https://api.openai.com/v1",
     "formats": ["responses", "chat"],
+    "keys_page": "https://platform.openai.com/api-keys",
     "key": { "env": ["OPENAI_API_KEY"] },
     "decisions": true,
     "dialect": {
+      "late_tools": true,
       "reasoning": "effort",
       "conversation_field": "prompt_cache_key",
       "max_tokens_field": "max_completion_tokens",
@@ -46,14 +50,17 @@
     "name": "OpenRouter",
     "base_url": "https://openrouter.ai/api/v1",
     "formats": ["chat", "messages"],
+    "keys_page": "https://openrouter.ai/settings/keys",
     "key": { "env": ["OPENROUTER_API_KEY"] },
     "key_url": "https://openrouter.ai/api/v1/key",
     "generation_url": "https://openrouter.ai/api/v1/generation?id={id}",
     "headers": { "X-Title": "Blink Code" },
     "dialect": {
+      "zero_retention": true,
       "reasoning": "object",
       "reasoning_field": "reasoning",
       "conversation_field": "session_id",
+      "chat_cache_marks": "by_model",
       "body": { "usage": { "include": true } }
     }
   },
@@ -73,6 +80,7 @@
     "formats": ["chat"],
     "urls": { "chat": "https://api.deepseek.com/chat/completions" },
     "models_url": "https://api.deepseek.com/models",
+    "keys_page": "https://platform.deepseek.com/api_keys",
     "key": { "env": ["DEEPSEEK_API_KEY"] },
     "dialect": { "reasoning": "thinking" }
   },
@@ -81,14 +89,16 @@
     "name": "Moonshot",
     "base_url": "https://api.moonshot.ai/v1",
     "formats": ["chat"],
+    "keys_page": "https://platform.kimi.ai/console/api-keys",
     "key": { "env": ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
-    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key" }
+    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key", "late_tools": true }
   },
   {
     "id": "zai",
     "name": "Z.ai",
     "base_url": "https://api.z.ai/api/paas/v4",
     "formats": ["chat"],
+    "keys_page": "https://z.ai/manage-apikey/apikey-list",
     "key": { "env": ["ZAI_API_KEY"] },
     "dialect": { "reasoning": "thinking" }
   },
@@ -106,6 +116,7 @@
     "base_url": "https://api.minimax.io/anthropic",
     "formats": ["messages"],
     "models_url": "",
+    "keys_page": "https://platform.minimax.io/console/keys",
     "key": { "env": ["MINIMAX_API_KEY"] },
     "key_header": "x-api-key"
   },
@@ -114,6 +125,7 @@
     "name": "Google",
     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
     "formats": ["chat"],
+    "keys_page": "https://aistudio.google.com/apikey",
     "key": { "env": ["GEMINI_API_KEY", "GOOGLE_API_KEY"] },
     "dialect": { "reasoning": "effort" }
   },
@@ -148,7 +160,8 @@
     "formats": ["messages"],
     "models_url": "",
     "key": { "env": ["ANTHROPIC_FOUNDRY_API_KEY"] },
-    "key_header": "x-api-key"
+    "key_header": "x-api-key",
+    "dialect": { "late_tools": true }
   },
   {
     "id": "ollama",

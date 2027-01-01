@@ -23,6 +23,8 @@ pub(crate) struct Place {
     pub model: String,
     /// How to sign in there, as a whole sentence.
     pub sign_in: String,
+    /// How to start the server, for the ones people have on their own computer.
+    pub start: Option<&'static str>,
     pub masker: Masker,
 }
 
@@ -205,6 +207,12 @@ impl Place {
                 ModelError::Unavailable { message, retry_after: None, status: None }
             }
             FailureKind::Offline => ModelError::Offline { message },
+            FailureKind::NotRunning => ModelError::NotRunning {
+                message: self.start.map_or(message, |start| {
+                    let place = self.url.split('/').take(3).collect::<Vec<_>>().join("/");
+                    self.clean(&format!("{} isn't running at {place}. {start}", self.provider))
+                }),
+            },
             _ => ModelError::BadRequest { message },
         }
     }
@@ -556,6 +564,7 @@ mod tests {
             url: "https://host/v1/chat/completions".into(),
             model: "zai/glm-5.4".into(),
             sign_in: "Sign in again.".into(),
+            start: None,
             masker: Masker::new([Secret::new("sk-other-provider")]),
         }
     }
@@ -579,6 +588,7 @@ mod tests {
             ModelError::BadRequest { .. } => "bad request",
             ModelError::Unavailable { .. } => "unavailable",
             ModelError::Offline { .. } => "offline",
+            ModelError::NotRunning { .. } => "not running",
         }
     }
 
@@ -653,7 +663,7 @@ mod tests {
     /// MODEL-266
     #[test]
     fn money_errors_link_to_where_money_helps() {
-        let link = "https://developers.blink.new/ai/balance?workspace=wsp_1";
+        let link = "https://cloud.blink.new/ai/balance?workspace=wsp_1";
         let error = |code: &str| {
             let body = json!({"error": {"message": format!("Add money at {link}."), "code": code}});
             match refused(402, body.to_string()) {

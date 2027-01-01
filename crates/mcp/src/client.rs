@@ -209,7 +209,7 @@ impl Client {
                 let result = CreateMessageResult::new(message, sample.model);
                 Ok(result.with_stop_reason(CreateMessageResult::STOP_REASON_END_TURN))
             }
-            Answer::Decline | Answer::Cancel => Err(refused("the person declined")),
+            Answer::Decline | Answer::Cancel => Err(refused("The sampling request wasn't approved")),
         }
     }
 

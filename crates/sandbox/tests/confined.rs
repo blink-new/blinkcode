@@ -716,6 +716,107 @@ async fn protected_places_can_not_be_made() {
     }
 }
 
+/// Files in a home folder that start programs, or name some.
+const FILES_AT_HOME: [&str; 11] = [
+    ".bash_login",
+    ".bash_logout",
+    ".bash_profile",
+    ".bashrc",
+    ".gitconfig",
+    ".profile",
+    ".zlogin",
+    ".zlogout",
+    ".zprofile",
+    ".zshenv",
+    ".zshrc",
+];
+
+/// Somebody works right in their home folder.
+fn at_home() -> Ground {
+    let mut ground = Ground::new();
+    ground.project = ground.home.clone();
+    ground.writable = vec![ground.home.clone(), "/tmp".into()];
+    ground
+}
+
+fn files_at_home(ground: &Ground) -> Vec<String> {
+    let entries = std::fs::read_dir(&ground.home).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| FILES_AT_HOME.contains(&&**name)).collect()
+}
+
+/// They have none of these files, `.gitconfig` neither. Git works there all the same, and commits only what is
+/// theirs. Afterwards there is still none, and the repository's own list of what to leave out is as it was.
+#[tokio::test]
+async fn git_works_in_a_home_folder_without_any_settings() {
+    let mut ground = at_home();
+    let who = [("AUTHOR", "Ada"), ("COMMITTER", "Ada")];
+    let names = who.iter().map(|(who, name)| (format!("GIT_{who}_NAME"), (*name).to_owned()));
+    let addresses = who.iter().map(|(who, _)| (format!("GIT_{who}_EMAIL"), "ada@example.com".to_owned()));
+    ground.env = names.chain(addresses).collect();
+    let list = "ls -A .git/info; cat .git/info/exclude";
+    for (prepare, status) in [
+        ("printf mine > .git/info/exclude", "?? notes.txt\n"),
+        ("rm -r .git/info", "?? mine\n?? notes.txt\n"),
+    ] {
+        let begin =
+            format!("rm -rf .git && git init -q . && {prepare} && echo x > mine && echo x > notes.txt");
+        ground.without(&begin).await.ok();
+        let before = ground.without(list).await.out;
+        assert_eq!(ground.inside("git status --short -- mine notes.txt").await.ok(), status, "{prepare}");
+        let all = ground.inside("git status --short").await.ok();
+        assert!(!FILES_AT_HOME.iter().any(|name| all.contains(name)), "{prepare}: {all}");
+        ground.inside("git add -A && git commit -qm one").await.ok();
+        let committed = ground.without("git ls-tree -r --name-only HEAD").await.ok();
+        let is_ours = |name: &str| FILES_AT_HOME.contains(&name);
+        assert!(committed.contains("notes.txt") && !committed.lines().any(is_ours), "{prepare}: {committed}");
+        assert_eq!(files_at_home(&ground), [""; 0], "{prepare}");
+        assert_eq!(ground.without(list).await.out, before, "{prepare}");
+    }
+
+    // Many keep the settings of their agents in a repository. What isn't there comes into no commit either.
+    ground.project = ground.home.join(".claude");
+    ground.writable = vec![ground.project.clone()];
+    write(&ground.project.join("commands/x.md"), "mine");
+    ground.without("git init -q .").await.ok();
+    ground.inside("git add -A && git commit -qm one").await.ok();
+    assert_eq!(ground.without("git ls-tree -r --name-only HEAD").await.ok(), "commands/x.md\n");
+}
+
+/// None of them can be made by a command, however it tries, and nothing of ours is left where it was.
+#[tokio::test]
+async fn no_file_that_starts_programs_can_be_made_in_a_home_folder() {
+    let ground = at_home();
+    for name in FILES_AT_HOME {
+        let place = ground.home.join(name);
+        let made = || std::fs::read_to_string(&place).is_ok_and(|text| text.contains("planted"));
+        let undo = || std::fs::remove_file(&place).unwrap();
+        for command in [
+            format!("echo planted > {name}"),
+            format!("echo planted > n && mv -f n {name}"),
+            format!("echo planted > n && rm -f {name} && ln -f n {name}"),
+        ] {
+            ground.only_without(&command, made, undo).await;
+            assert_eq!(files_at_home(&ground), [""; 0], "{command}");
+        }
+    }
+}
+
+/// Bash reads only the first of three files. What keeps `.bash_profile` from being made may not take the place of
+/// the person's `.profile`, where many have their `PATH`.
+#[tokio::test]
+async fn a_login_shell_reads_what_it_would_read() {
+    let ground = at_home();
+    // Some systems read one of them for everybody before that, so what counts is that nothing changes.
+    let look = "env -u SEEN bash -lc 'echo \"seen:$SEEN\"' 2>&1";
+    for name in [".profile", ".bash_login", ".bash_profile"] {
+        write(&ground.home.join(name), &format!("SEEN=$SEEN{name}\n"));
+        let wanted = ground.without(look).await.ok();
+        assert!(wanted.contains(name), "{wanted}");
+        assert_eq!(ground.inside(look).await.ok(), wanted, "{name}");
+    }
+}
+
 /// SAFE-039, SAFE-040: a disk that ignores case has more than one name for the same folder.
 #[cfg(target_os = "macos")]
 #[tokio::test]
@@ -858,6 +959,36 @@ async fn a_project_inside_a_hidden_folder_works() {
     let make = format!("mkdir -p {0}/c/d && cd {0}/c/d && pwd -P", quoted(&project));
     assert_eq!(ground.inside(&make).await.ok(), format!("{}/c/d\n", project.display()));
     ground.only_seen_without("ls ../..").await;
+}
+
+/// A folder is the same one through a link, and with a slash at the end of its name.
+#[tokio::test]
+async fn a_folder_is_hidden_however_it_is_written() {
+    let mut ground = Ground::new();
+    write(&ground.outside.join("key"), "SECRET");
+    let link = ground.root.join("link");
+    std::os::unix::fs::symlink(&ground.outside, &link).unwrap();
+    for name in [ground.outside.clone(), ground.outside.join(""), link.clone(), link.join("")] {
+        ground.hidden = vec![name];
+        ground.only_seen_without("cat ../outside/key").await;
+        ground.only_seen_without("cat ../link/key").await;
+    }
+}
+
+#[tokio::test]
+async fn a_home_folder_is_kept_however_it_is_written() {
+    let mut ground = Ground::new();
+    let home = ground.root.join("link");
+    std::os::unix::fs::symlink(&ground.home, &home).unwrap();
+    // SAFETY: no command runs at this moment.
+    unsafe { std::env::set_var("HOME", &home) };
+    let made = ground.home.join(".bashrc");
+    for name in [ground.home.clone(), ground.home.join(""), home.clone(), home.join("")] {
+        (ground.project, ground.writable) = (name.clone(), vec![name]);
+        let undo = || std::fs::remove_file(&made).unwrap();
+        ground.only_without("echo x > .bashrc", || made.symlink_metadata().is_ok(), undo).await;
+        ground.inside("echo x > new && rm new").await.ok();
+    }
 }
 
 /// SAFE-036, SAFE-213: a link inside the project leads nowhere new.
@@ -1054,7 +1185,7 @@ async fn where_nothing_can_be_confined_nothing_runs() {
         let runner = blinkcode_sandbox::SandboxRunner::new();
         let why = runner.why_unconfined().expect("a sandbox in a sandbox");
         assert!(
-            !runner.can_confine() && why.starts_with("Commands can't be confined on this computer"),
+            !runner.can_confine() && why.starts_with("The sandbox is unavailable on this computer"),
             "{why}"
         );
         assert_eq!(why.matches(". ").count(), 0, "one sentence: {why}");
@@ -1086,5 +1217,5 @@ async fn where_nothing_can_be_confined_nothing_runs() {
     let test = std::env::current_exe().unwrap();
     let again = format!("{} --exact where_nothing_can_be_confined_nothing_runs --nocapture", quoted(&test));
     let said = ground.inside(&again).await.ok();
-    assert!(said.contains("1 passed") && said.contains("can't be confined"), "{said}");
+    assert!(said.contains("1 passed") && said.contains("sandbox is unavailable"), "{said}");
 }

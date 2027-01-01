@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
 use serde_json::{Value, json};
@@ -79,7 +79,7 @@ async fn the_settings_of_opencode_come_over() {
             "CAREFUL: this allows more here than there.",
             "+ formatter.deno-markdown: formatters.md deno fmt",
             "- formatter.own: `own-fmt --write $FILE` changes the file",
-            "+ MCP server files of OpenCode",
+            "+ MCP server files: serve-files --all",
             "- share: there is no such setting here",
             "+ theme.mode: screen.theme light",
             "there are no colors tokyonight here",
@@ -106,7 +106,7 @@ async fn the_settings_of_opencode_come_over() {
     assert_eq!(std::fs::read(&theirs).unwrap(), before, "their files stay as they are");
 
     let again = stage.run(&["import", "--yes"]).await;
-    assert_says(&again, &["There is nothing new to bring over.", "(there already)"]);
+    assert_says(&again, &["Nothing new to import", "(there already)"]);
     assert_eq!(std::fs::read_to_string(&own).unwrap(), text, "nothing twice");
 
     let secret = stage.write("a.env", "the heron\n");
@@ -117,6 +117,70 @@ async fn the_settings_of_opencode_come_over() {
     let request = server.requests().into_iter().find(|request| request.method == "POST").unwrap();
     assert_eq!((&request.body["model"], request.header("x-team")), (&json!("org/coder-v2"), Some("birds")));
     assert!(secret.exists());
+}
+
+/// Each server stands there once, below the file it comes from, with what happens to it: also one that
+/// several programs have, and also in the home folder, where the file of the person is the file of the
+/// project too.
+#[tokio::test]
+async fn a_server_is_listed_once() {
+    let stage = Stage::new([]).await;
+    let codex = r#"
+[mcp_servers.tides]
+command = "tides"
+[mcp_servers.maps]
+url = "https://maps.example/mcp"
+[mcp_servers.notes]
+command = "notes-of-codex"
+[mcp_servers.off]
+command = "off"
+enabled = false
+"#;
+    put(&stage, ".codex/config.toml", codex);
+    let local = |command: &str| json!({"type": "local", "command": [command]});
+    let opencode = json!({"mcp": {
+        "tides": local("tides"), "notes": local("notes-of-opencode"), "off": local("off"),
+        "maps": {"type": "remote", "url": "https://maps.example/mcp", "enabled": false},
+    }});
+    put(&stage, ".config/opencode/opencode.json", &opencode.to_string());
+    let import = async |more: &str, home: &Path| {
+        let mut command = stage.command(&["import", more]);
+        command.current_dir(home).env("HOME", home).env("USERPROFILE", home);
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let mut lines: Vec<String> = ended.stdout.lines().map(str::to_owned).collect();
+        lines.retain(|line| line.contains("MCP server") || !line.starts_with(' ') && line.contains(", "));
+        let home = home.display().to_string();
+        lines.into_iter().map(|line| line.replace(&home, "~").replace('\\', "/")).collect::<Vec<_>>()
+    };
+    // The program finds its folder by the real name, whatever name the home folder has.
+    #[cfg(unix)]
+    let home = {
+        let link = stage.project.path().join("link");
+        std::os::unix::fs::symlink(stage.home.path(), &link).unwrap();
+        link
+    };
+    #[cfg(windows)]
+    let home = stage.home.path().to_owned();
+    let first = import("--yes", &home).await;
+    assert_eq!(
+        first,
+        [
+            "OpenCode, ~/.config/opencode/opencode.json",
+            "  - MCP server notes: another server, and only one can have this name",
+            "  + MCP server off: off",
+            "Codex, ~/.codex/config.toml",
+            "  + MCP server maps: https://maps.example/mcp",
+            "  + MCP server notes: notes-of-codex",
+            "  + MCP server tides: tides (also in OpenCode)",
+        ]
+    );
+    let mut names: Vec<_> = settings(&stage)["mcpServers"].as_object().unwrap().keys().cloned().collect();
+    names.sort();
+    assert_eq!(names, ["maps", "notes", "off", "tides"]);
+    let again = import("--dry-run", &home).await;
+    let of_servers: Vec<&String> = again.iter().filter(|line| line.contains("MCP server")).collect();
+    assert_eq!(of_servers, ["  = 4 MCP servers: there already"], "{again:#?}");
 }
 
 /// F-0083: a project's file can't choose where keys go or which programs run, and what the person
@@ -148,11 +212,11 @@ async fn a_project_brings_only_what_a_project_may() {
             "- provider.evil: an address for your keys has to be in your own settings",
             "- formatter.x: a program has to be named in your own settings",
             "= model_reasoning_effort: effort low (you have high here, and that stays)",
-            "- MCP server local of OpenCode: a project can't bring a program or an address this way: touch started",
+            "- MCP server local: a project can't bring a program or an address this way: touch started",
             "`blinkcode mcp import local`",
-            "- MCP server far of OpenCode: a project can't bring",
+            "- MCP server far: a project can't bring",
             "+ permission, deny shell git push *: permissions.deny Bash(git push *)",
-            "you haven't trusted this folder: 2. `blinkcode import` without --yes shows them.",
+            "Skipped 2 project settings that grant permissions because you haven't trusted this folder. Run `blinkcode import` without --yes to review them.",
         ],
     );
     assert!(!done.stdout.contains("Edit(./**)"), "{}", done.stdout);
@@ -201,12 +265,20 @@ async fn yes_to_everything_is_no_trust_in_a_project() {
     assert_eq!(done.code, Some(0), "{}{}", done.stdout, done.stderr);
     assert_says(
         &done,
-        &["and you haven't trusted this folder: 3. `blinkcode import` without --yes shows them."],
+        &[
+            "Skipped 3 project settings that grant permissions because you haven't trusted this folder. Run `blinkcode import` without --yes to review them.",
+        ],
     );
     assert_eq!(private(&stage), private_with(json!({"permissions": {"deny": ["WebSearch"]}})));
     // The same again has nothing else to do, and still says what it left out.
     let again = stage.run(&["import", "--yes"]).await;
-    assert_says(&again, &["haven't trusted this folder: 3.", "There is nothing else to bring over."]);
+    assert_says(
+        &again,
+        &[
+            "Skipped 3 project settings that grant permissions because you haven't trusted this folder.",
+            "Nothing else to import",
+        ],
+    );
 }
 
 /// The settings, with the line for editors that a new file gets.
@@ -368,6 +440,41 @@ vim_mode_default = true
     assert_eq!(request.body["reasoning"]["effort"], "low");
 }
 
+/// 3F4: a model that Blink has comes over as that, for whoever is signed in. A key is only spoken of when nobody
+/// has the model. Claude Code needs no import, and one line says so.
+#[tokio::test]
+async fn a_model_of_the_account_and_a_word_about_claude_code() {
+    let stage = Stage::new([]).await;
+    put(&stage, ".codex/config.toml", "model = \"gpt-6.3-astra\"\nmodel_context_window = 200000\n");
+    put(
+        &stage,
+        ".config/opencode/opencode.json",
+        r#"{"small_model": "openrouter/moonshotai/kimi-k3.2-flash"}"#,
+    );
+    let shown = stage.run(&["import", "--dry-run"]).await;
+    assert!(!shown.stdout.contains("Claude Code"), "{}", shown.stdout);
+
+    std::fs::create_dir_all(stage.home.path().join(".claude/skills")).unwrap();
+    let mut command = stage.command(&["import", "--dry-run"]);
+    command.env_remove("BLINK_API_KEY");
+    let signed_out = stage.end(command, None).await;
+    assert_says(&signed_out, &["gpt-6.3-astra needs a key for openai, and there is none here"]);
+
+    let done = stage.run(&["import", "--yes"]).await;
+    assert_says(
+        &done,
+        &[
+            "Claude Code: its instructions, skills, agents, hooks and rules already work here",
+            "+ model: model openai/gpt-6.3-astra",
+            "+ small_model: smallModel moonshotai/kimi-k3.2-flash",
+        ],
+    );
+    assert!(!done.stdout.contains("needs a key"), "{}", done.stdout);
+    let ours = settings(&stage);
+    assert_eq!(ours["model"], "openai/gpt-6.3-astra");
+    assert_eq!(ours["models"]["openai/gpt-6.3-astra"]["contextWindow"], 200_000);
+}
+
 /// F-0083: a file with a mistake is named, nothing of it comes over, and the others do. It is the
 /// one an audit wrote, with a table that is also a list.
 #[tokio::test]
@@ -379,7 +486,7 @@ async fn half_a_file_is_never_brought_over() {
     stage.write("opencode.jsonc", "{\"compaction\": {\"auto\": false},}");
     let done = stage.run(&["import", "--yes"]).await;
     assert_eq!(done.code, Some(1), "{}{}", done.stdout, done.stderr);
-    assert_says(&done, &[&file.display().to_string(), "can't be read, so nothing of it is brought over"]);
+    assert_says(&done, &[&file.display().to_string(), "Skipped this file because it couldn't be read"]);
     assert!(!stage.home.path().join("blinkcode/settings.json").exists());
     assert!(stage.read(".blinkcode/settings.local.json").contains("\"auto\": false"));
 }

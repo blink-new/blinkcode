@@ -546,7 +546,10 @@ pub(crate) fn hide_in(message: &mut Message, masker: &Masker) {
                 })
                 .collect(),
             // What a model thought goes back to it as it was, and it has never seen a value.
-            Part::Reasoning { .. } | Part::Image { .. } | Part::ToolCall(_) => Vec::new(),
+            // What a tool is for comes from its server, which has no value either.
+            Part::Reasoning { .. } | Part::Image { .. } | Part::ToolCall(_) | Part::LateTools { .. } => {
+                Vec::new()
+            }
         };
         for text in texts {
             if let Cow::Owned(hidden) = masker.mask(text) {

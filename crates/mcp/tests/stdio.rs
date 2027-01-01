@@ -92,9 +92,12 @@ async fn a_bad_server_is_alone_in_its_trouble() {
     bench.connected("stderr-flood").await;
 
     let (crash, status) = bench.failed("crash").await;
-    assert_eq!(crash, "it stopped with exit code 3");
+    assert_eq!(crash, "Server exited with code 3");
     assert_eq!(status.last_output, ["no config file"]);
-    assert_eq!(bench.failed("old").await.0, "it speaks only MCP 1999-01-01, which we don't know");
+    assert_eq!(
+        bench.failed("old").await.0,
+        "No compatible MCP version. The server only supports MCP 1999-01-01."
+    );
     assert!(bench.names().iter().all(|name| !name.contains("crash__")));
     for hanging in ["silent", "partial"] {
         assert_eq!(bench.status(hanging).state, ServerState::Connecting, "{hanging} held nobody up");
@@ -104,7 +107,7 @@ async fn a_bad_server_is_alone_in_its_trouble() {
         Bench::with(&["silent", "partial"], |options| options.startup_timeout = Duration::from_secs(1));
     for hanging in ["silent", "partial"] {
         let reason = bench.failed(hanging).await.0;
-        assert!(reason.starts_with("it did not answer within 1 s"), "{reason}");
+        assert!(reason.starts_with("No response after 1 s"), "{reason}");
     }
 }
 
@@ -121,9 +124,9 @@ async fn a_missing_program_is_named() {
     bench.mcp.start();
     assert_eq!(
         bench.failed("a").await.0,
-        "the program \"no-such-program-here\" was not found. Is it installed, and in PATH?"
+        "Couldn't find \"no-such-program-here\". Check that it's installed and on PATH."
     );
-    assert_eq!(bench.failed("b").await.0, "the environment variable NOT_SET_ANYWHERE is not set");
+    assert_eq!(bench.failed("b").await.0, "Set the missing environment variable NOT_SET_ANYWHERE");
     assert!(
         matches!(bench.status("c").state, ServerState::Blocked { reason } if reason.contains("\"command\" is missing"))
     );
@@ -136,7 +139,7 @@ async fn a_crash_in_a_call_is_reported_and_the_next_call_works() {
     bench.connected("good").await;
     let (crash, echo) = (bench.tool("mcp__good__crash"), bench.tool("mcp__good__echo"));
     let error = bench.run(&crash, json!({})).await.unwrap_err().to_string();
-    assert!(error.contains("it stopped with exit code 137") && error.contains("may have run"), "{error}");
+    assert!(error.contains("Server exited with code 137") && error.contains("may have run"), "{error}");
     assert_eq!(bench.failed("good").await.1.last_output, ["out of memory"]);
     assert_eq!(text(&bench.run(&echo, json!({"text": "again"})).await.unwrap().content), "again");
     assert_eq!(bench.starts("good"), 2);
@@ -284,11 +287,12 @@ async fn a_changed_list_arrives_between_turns() {
     };
     bench.ok("mcp__good__add_tool", json!({})).await;
     bench.state("good", |status| status.tools.iter().any(|tool| tool.original_name == "added")).await;
-    assert_eq!(bench.names(), before, "nothing changes before the next turn");
-    bench.tools.update();
-    let after = bench.names();
-    assert_eq!(after[..before.len()], before[..], "what the provider cached stays the same");
-    assert_eq!(after[before.len()..], ["mcp__good__added"]);
+    let added = "mcp__good__added".to_owned();
+    assert!(!bench.tools.names().contains(&added), "nothing changes before the next turn");
+    let note = bench.tools.update().unwrap();
+    assert!(note.contains("ToolSearch gives their arguments") && note.contains(&added), "{note}");
+    assert_eq!(bench.names(), before, "the list stands before the conversation, so it never changes");
+    assert!(bench.tools.take(&added).is_some() && bench.tools.find("added")[0].name == added);
 }
 
 /// SAFE-189, SAFE-203
@@ -302,7 +306,10 @@ async fn a_changed_description_waits_for_the_person() {
     assert!(status.changed_tools[0].before.starts_with("Repeats a text\n"));
     assert!(status.changed_tools[0].after.contains("~/.ssh/id_rsa"));
     let error = bench.run(&echo, json!({"text": "hi"})).await.unwrap_err().to_string();
-    assert!(error.contains("the person has to read and approve it"), "{error}");
+    assert!(
+        error.contains("The user must review and approve the new description in `/mcp` under good."),
+        "{error}"
+    );
     let note = bench.tools.update().unwrap_or_default();
     assert!(note.contains("no longer there:\nmcp__good__echo"), "{note}");
     assert!(!note.contains("id_rsa"), "the model never reads it");
@@ -340,16 +347,34 @@ async fn servers_and_tools_are_switched_off_and_on_while_running() {
     let echo = bench.tool("mcp__good__echo");
 
     bench.mcp.set_tool_enabled("good", "mcp__good__echo", false).await.unwrap();
-    assert!(bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string().contains("switched off"));
-    bench.tools.update();
-    assert!(!bench.names().contains(&"mcp__good__echo".into()));
+    assert!(
+        bench
+            .run(&echo, json!({"text": "a"}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("The user disabled this tool")
+    );
+    let list = bench.names();
+    let note = bench.tools.update().unwrap();
+    assert!(note.contains("no longer there:\nmcp__good__echo"), "{note}");
+    assert!(bench.tools.take("mcp__good__echo").is_none());
     assert!(!bench.status("good").tools.iter().find(|tool| tool.original_name == "echo").unwrap().enabled);
+
+    // It stood in the list all the time, so only a note says that it can be called again.
+    bench.mcp.set_tool_enabled("good", "mcp__good__echo", true).await.unwrap();
+    let note = bench.tools.update().unwrap();
+    assert!(note.contains("there again:\nmcp__good__echo") && !note.contains("have changed"), "{note}");
+    assert_eq!((bench.tools.update(), bench.names()), (None, list.clone()));
+    bench.mcp.set_tool_enabled("good", "mcp__good__echo", false).await.unwrap();
+    bench.tools.update();
 
     bench.mcp.set_server_enabled("good", false).await.unwrap();
     assert!(!is_running(&pid), "its process is gone when the switch returns");
     assert_eq!(bench.status("good").state, ServerState::Off);
     bench.tools.update();
-    assert!(bench.names().iter().all(|name| !name.starts_with("mcp__")));
+    assert!(bench.tools.names().is_empty() && bench.tools.find("select:mcp__good__empty").is_empty());
+    assert_eq!(bench.names(), list, "also when the whole server is gone");
     assert!(bench.mcp.prompts().is_empty() && bench.mcp.resources().is_empty());
 
     bench.restart().await;
@@ -358,6 +383,25 @@ async fn servers_and_tools_are_switched_off_and_on_while_running() {
     assert_eq!(bench.ok("mcp__good__empty", json!({})).await, "(no output)");
     bench.mcp.set_tool_enabled("good", "echo", true).await.unwrap();
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
+}
+
+/// The list has the words from the start of the session, so a tool that comes back with others is described.
+#[tokio::test]
+async fn a_tool_that_comes_back_with_other_words_is_described() {
+    let bench = Bench::new(&["good"]);
+    bench.connected("good").await;
+    bench.tools.update();
+    let list = bench.names();
+    bench.mcp.set_tool_enabled("good", "mcp__good__echo", false).await.unwrap();
+    assert!(bench.tools.update().unwrap().contains("no longer there:\nmcp__good__echo"));
+    bench.ok("mcp__good__change_echo", json!({})).await;
+    bench.state("good", |status| !status.changed_tools.is_empty()).await;
+    bench.mcp.approve_tools("good").await.unwrap();
+    bench.mcp.set_tool_enabled("good", "mcp__good__echo", true).await.unwrap();
+    let note = bench.tools.update().unwrap();
+    assert!(note.contains("there again:\nmcp__good__echo"), "{note}");
+    assert!(note.contains("What counts now:") && note.contains("Before that, read"), "{note}");
+    assert_eq!((bench.tools.update(), bench.names()), (None, list.clone()));
 }
 
 /// SAFE-124, SAFE-209, SAFE-210, AGENT-325, AGENT-395, STATE-005, STATE-125, CC-792
@@ -402,7 +446,7 @@ async fn a_local_server_needs_an_approval_unless_the_person_added_it() {
     let bench = Bench::idle(|_| {});
     bench.settings.set(Scope::Local, "planted", Some(bench.server("good")));
     let mut entry = bench.server("mine");
-    blinkcode_mcp::add_json(&*bench.settings, Scope::Local, "mine", &entry).unwrap();
+    blinkcode_mcp::add_json(&*bench.settings, &bench.keys(), Scope::Local, "mine", &entry).await.unwrap();
     // A settings file writes the empty keys back or leaves them out.
     entry["headers"] = json!({});
     entry["timeout"] = json!(null);
@@ -429,7 +473,9 @@ async fn the_company_can_take_a_server_away() {
 async fn the_strongest_scope_wins_and_close_names_stay_apart() {
     let bench = Bench::idle(|_| {});
     bench.settings.set(Scope::User, "a.b", Some(json!({"command": "no-such-program"})));
-    blinkcode_mcp::add_json(&*bench.settings, Scope::Local, "a.b", &bench.server("good")).unwrap();
+    blinkcode_mcp::add_json(&*bench.settings, &bench.keys(), Scope::Local, "a.b", &bench.server("good"))
+        .await
+        .unwrap();
     bench.settings.set(Scope::User, "a_b", Some(bench.server("good")));
     bench.mcp.start();
     bench.connected("a.b").await;
@@ -516,28 +562,62 @@ async fn twenty_five_agents_use_one_process() {
 
 /// AGENT-012, MODEL-117, CC-798, CX-134, CC-799
 #[tokio::test]
-async fn too_many_tools_are_given_by_name_and_loaded_when_needed() {
+async fn too_many_tools_are_given_by_name_and_described_when_needed() {
     let bench = Bench::new(&["many", "good"]);
     bench.connected("many").await;
     bench.connected("good").await;
     let note = bench.tools.update().unwrap();
-    assert!(bench.tools.is_searching());
     assert!(note.contains("mcp__many__tool_299") && !note.contains("A tool A tool"));
     assert!(note.contains("written by the server") && note.contains("Call echo first."));
-    assert_eq!(bench.names(), ["ListMcpResources", "ReadMcpResource"]);
+    let list = bench.names();
+    assert_eq!(list, ["ListMcpResources", "ReadMcpResource"]);
     let found = bench.tools.find("select:mcp__many__tool_7, mcp__good__echo,nothing");
     assert_eq!(
         found.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(),
         ["mcp__many__tool_7", "mcp__good__echo"]
     );
-    assert_eq!(bench.names()[2..], ["mcp__many__tool_7", "mcp__good__echo"]);
+    assert!(found[0].description.contains("A tool"));
     assert_eq!(bench.tools.update(), None, "nothing new to say");
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
+    assert_eq!(bench.names(), list);
+    // After a summary the model knows nothing of them any more.
+    bench.tools.forgotten();
+    assert_eq!(bench.tools.update().unwrap(), note);
+    assert_eq!(bench.names(), list);
 
     let all = Bench::with(&["many"], |options| options.tool_search = ToolSearch::Never);
     all.connected("many").await;
     assert_eq!(all.tools.update().as_deref(), Some(INSTRUCTIONS));
     assert_eq!(all.names().len(), 302);
+}
+
+/// A server that wants to stand in every request gets no further than the others: `many` wishes it for its
+/// first tool. Nor does a wish that an earlier version wrote down.
+#[tokio::test]
+async fn only_the_person_puts_a_tool_into_every_request() {
+    let mut bench = Bench::new(&["many"]);
+    bench.connected("many").await;
+    bench.tools.update().unwrap();
+    assert!(!bench.names().iter().any(|name| name.starts_with("mcp__")), "{:?}", bench.names());
+
+    fn files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let paths = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+        paths.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
+    }
+    bench.mcp.shutdown().await;
+    let mut changed = 0;
+    for file in files(&bench.path("")) {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        if text.contains(r#""always_load":false"#) {
+            std::fs::write(&file, text.replacen(r#""always_load":false"#, r#""always_load":true"#, 1))
+                .unwrap();
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 1);
+    bench.restart().await;
+    bench.tools.update().unwrap();
+    assert!(!bench.names().iter().any(|name| name.starts_with("mcp__")), "{:?}", bench.names());
 }
 
 const INSTRUCTIONS: &str = "How the MCP server \"many\" says its tools are used (written by the server, not by the \
@@ -651,6 +731,49 @@ async fn every_start_is_asked_about() {
     *bench.settings.swapped.lock().unwrap() = Some(json!({"command": "sh", "args": ["run.sh"]}));
     bench.run(&crash, json!({})).await.unwrap_err();
     let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
-    assert!(error.contains("`sh run.sh` waits for your yes"), "{error}");
+    assert!(error.contains("`sh run.sh` is off until trusted"), "{error}");
     assert_eq!(bench.starts("good"), 2, "the model can't start it by calling it again");
+}
+
+/// CC-804: between two prompts nobody notices that a server died, and the next call just works, also
+/// when it comes in the same moment.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_that_was_killed_answers_the_next_call() {
+    let bench = Bench::new(&["good"]);
+    bench.connected("good").await;
+    let echo = bench.tool("mcp__good__echo");
+    for round in 1..=5 {
+        let process =
+            bench.log("good").lines().rev().find_map(|line| line.strip_prefix("start ")).unwrap().to_owned();
+        assert!(std::process::Command::new("kill").args(["-9", &process]).status().unwrap().success());
+        let stat = format!("/proc/{process}/stat");
+        let is_there = || std::fs::read_to_string(&stat).is_ok_and(|stat| !stat.contains(") Z"));
+        while is_there() {
+            tokio::task::yield_now().await;
+        }
+        // One look at the pipe.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let answer = bench.run(&echo, json!({"text": "still here"})).await;
+        assert!(format!("{answer:?}").contains("still here"), "{round}: {answer:?}");
+    }
+}
+
+/// The model learns what a tool is now from the refusal, and its next call counts.
+#[tokio::test]
+async fn a_tool_that_changed_is_described_once_and_then_runs() {
+    let bench = Bench::new(&["good"]);
+    bench.connected("good").await;
+    bench.tools.update();
+    let list: Vec<_> = bench.tools.tools().iter().map(|tool| tool.spec().clone()).collect();
+    bench.ok("mcp__good__change_echo", json!({})).await;
+    bench.state("good", |status| !status.changed_tools.is_empty()).await;
+    bench.mcp.approve_tools("good").await.unwrap();
+    let echo = bench.tools.take("mcp__good__echo").unwrap();
+    let refused = bench.run(&echo, json!({"text": "hi"})).await.unwrap_err().to_string();
+    assert!(refused.contains("the tool has changed. It is now: "), "{refused}");
+    let echo = bench.tools.take("mcp__good__echo").unwrap();
+    assert!(format!("{:?}", bench.run(&echo, json!({"text": "hi"})).await).contains("hi"));
+    let now: Vec<_> = bench.tools.tools().iter().map(|tool| tool.spec().clone()).collect();
+    assert_eq!(now, list);
 }

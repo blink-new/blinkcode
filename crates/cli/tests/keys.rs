@@ -67,9 +67,10 @@ async fn a_key_in_a_file_is_for_its_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let stage = Stage::new([]).await;
     with_account(&stage);
+    stage.has_openai_nowhere();
     assert_eq!(stage.run_with_stdin(&["login", "--with-key"], KEY).await.code, Some(0));
     assert_eq!(
-        stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-one").await.code,
+        stage.run_with_stdin(&["login", "openai", "--with-key", "--save-in-file"], "sk-one").await.code,
         Some(0)
     );
     let kept = [holding(stage.home.path(), KEY), holding(stage.home.path(), "sk-one")].concat();
@@ -79,37 +80,55 @@ async fn a_key_in_a_file_is_for_its_owner_only() {
     }
 }
 
-/// F-0008: the real keychain, on the machines of CI that have one. Never on a person's computer.
-#[cfg(any(target_os = "macos", windows))]
+/// F-0008
 #[tokio::test]
 async fn with_a_keychain_no_file_holds_the_key() {
-    if std::env::var_os("GITHUB_ACTIONS").is_none() {
-        return;
-    }
     let (stage, other) = (Stage::new([]).await, FakeModel::start([Reply::text("ok")]).await.unwrap());
-    let secret = format!("sk-{}-{}", std::process::id(), "kept-by-the-system");
-    let saved = stage.end(at_home(&stage, &["login", "openai", "--with-key"]), Some(&secret)).await;
+    stage.has_openai_nowhere();
+    let keychain = tempfile::tempdir().unwrap();
+    let run = async |args: &[&str], input: Option<&str>| {
+        let mut command = stage.command(args);
+        command.env(KEYCHAIN, keychain.path());
+        stage.end(command, input).await
+    };
+    let secret = "sk-kept-by-the-system";
+    let saved = run(&["login", "openai", "--with-key"], Some(secret)).await;
     assert!(saved.stdout.contains("in the system keychain"), "{}", saved.stderr);
-    let ask = async || stage.end(at_home(&stage, &openai(&other)), None).await;
-    let used = ask().await;
-    let forgotten = stage.end(at_home(&stage, &["logout", "openai"]), None).await;
-    let after = ask().await;
+    assert_eq!(holding(keychain.path(), secret).len(), 1);
+    let asks = openai(&other);
+    let asks: Vec<&str> = asks.iter().map(String::as_str).collect();
+    let used = run(&asks, None).await;
+    let forgotten = run(&["logout", "openai"], None).await;
+    let after = run(&asks, None).await;
     assert_eq!((used.code, forgotten.code, after.code), (Some(0), Some(0), Some(3)), "{}", used.stderr);
     assert_eq!(other.requests()[0].header("authorization"), Some(format!("Bearer {secret}").as_str()));
-    assert_eq!(holding(stage.home.path(), &secret), Vec::<PathBuf>::new());
+    assert_eq!(holding(stage.home.path(), secret), Vec::<PathBuf>::new());
+    assert_eq!(holding(keychain.path(), secret), Vec::<PathBuf>::new());
 }
 
-/// A keychain belongs to the real home. Everything else stays in the stage.
-#[cfg(any(target_os = "macos", windows))]
-fn at_home(stage: &Stage, args: &[impl AsRef<str>]) -> tokio::process::Command {
-    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
-    let mut command = stage.command(&args);
-    for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
+/// A window for the password would open on the computer of whoever runs the tests, and entries of tests
+/// would stay in their keychain. So a program that a test told nothing about it stops, and says why.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn no_test_reaches_the_keychain_of_this_computer() {
+    let stage = Stage::new([]).await;
+    stage.has_openai_nowhere();
+    let header = "Authorization: Bearer of-a-server-0123456789";
+    for args in [
+        &["login", "openai", "--with-key"][..],
+        &["logout", "openai"],
+        &["mcp", "add", "docs", "https://example.invalid/mcp", "-H", header],
+    ] {
+        let mut command = stage.command(args);
+        command.env_remove(KEYCHAIN);
+        let ended = stage.end(command, Some("sk-one")).await;
+        assert_eq!(ended.code, Some(70), "{args:?}: {}{}", ended.stdout, ended.stderr);
+        assert!(
+            ended.stderr.contains("may not reach the real keychain of this computer"),
+            "{}",
+            ended.stderr
+        );
     }
-    command
 }
 
 /// A run with a model of OpenAI, whose address is this server.
@@ -126,7 +145,9 @@ fn openai(server: &FakeModel) -> Vec<String> {
 async fn the_key_of_a_second_provider_reaches_only_that_provider() {
     let stage = Stage::new([Reply::text("from Blink")]).await;
     let other = FakeModel::start([Reply::text("from the other")]).await.unwrap();
-    let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-second\n").await;
+    stage.has_openai_nowhere();
+    let saved =
+        stage.run_with_stdin(&["login", "openai", "--with-key", "--save-in-file"], "sk-second\n").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     let args = openai(&other);
     let ended = stage.run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await;

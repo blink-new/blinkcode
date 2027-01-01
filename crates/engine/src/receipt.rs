@@ -14,7 +14,10 @@ use blinkcode_protocol::{
 };
 
 use crate::{
-    checks::{Found, Kind, checks_in, claims, is_missing, is_script, runs_again, summary},
+    checks::{
+        Found, Kind, checks_in, claims, claims_after, ended_in, goes_on_after_checks, is_missing, is_script,
+        runs_again, summary,
+    },
     lock,
     meter::Reading,
 };
@@ -113,23 +116,41 @@ impl Evidence {
         state.checks.retain(|check| check.began > last);
     }
 
-    /// A command that began at `began` came to its end.
+    /// A command that began at `began` came to its end. With its exit code comes what the shell noted before each of
+    /// its steps: a check in the middle of a line counts with an exit code of its own.
     pub fn ran(
         &self,
         command: &str,
-        exit_code: i32,
+        (exit_code, steps): (i32, &[Vec<i32>]),
         output: &str,
         began: u64,
         changed_files: bool,
         took: Duration,
     ) {
-        let mut found = checks_in(command);
-        if found.is_empty() {
-            if changed_files {
-                self.changed();
-            }
-            return;
+        let (found, alone) = (checks_in(command), ended_in(command, steps));
+        if changed_files && (found.is_empty() && alone.is_empty() || goes_on_after_checks(command)) {
+            return self.changed();
         }
+        if alone.is_empty() && !found.is_empty() {
+            return self.checked((command, found), exit_code, output, began, took);
+        }
+        // Of two runs in a line nobody knows which one printed the counts.
+        let are_tests = |found: &[Found]| found.iter().any(|found| found.kind == Kind::Tests);
+        let is_one = alone.iter().filter(|check| are_tests(&check.found)).count() == 1;
+        for check in alone {
+            let output = if is_one { output } else { "" };
+            self.checked((&check.command, check.found), check.exit_code, output, began, took);
+        }
+    }
+
+    fn checked(
+        &self,
+        (command, mut found): (&str, Vec<Found>),
+        exit_code: i32,
+        output: &str,
+        began: u64,
+        took: Duration,
+    ) {
         // A check may leave files behind, such as reports. It still saw the work as it is.
         let mut state = lock(&self.0);
         state.checks_so_far += 1;
@@ -202,36 +223,54 @@ impl Evidence {
     }
 
     /// What to tell a model whose last words claim something that nothing showed.
-    pub fn doubt(&self, answer: &str, can_run: bool) -> Option<String> {
-        let (claim, why) = self.unproved(answer).into_iter().next()?;
+    /// `is_form`: the answer has to stay in one piece.
+    pub fn doubt(&self, answer: &str, can_run: bool, is_form: bool) -> Option<String> {
+        let against = self.against(claims(answer));
+        let (claim, why) = against.into_iter().find_map(|(_, claim, against)| match against {
+            Against::Speaks(why) => Some((claim, why)),
+            Against::Hidden => None,
+        })?;
         let next = if can_run {
             "Run the check now, so that its exit code shows the result, or say plainly that it was not checked."
         } else {
             "Say plainly that it was not checked."
         };
-        Some(format!("You wrote \"{claim}\", but {why} {next} Then give your whole final answer again."))
+        let then = if is_form {
+            "Then give your whole final answer again."
+        } else {
+            "The person has your answer already, so don't repeat it: add only what the check showed, in a line or two, \
+             and correct what was wrong."
+        };
+        Some(format!("You wrote \"{claim}\", but {why} {next} {then}"))
     }
 
     /// Claims nothing proves, each with the reason.
-    fn unproved(&self, answer: &str) -> Vec<(String, String)> {
+    fn against(&self, claims: Vec<(Kind, String)>) -> Vec<(Kind, String, Against)> {
         let state = lock(&self.0);
-        claims(answer)
-            .into_iter()
-            .filter_map(|(kind, claim)| state.against(kind).map(|why| (claim, why)))
-            .collect()
+        let claims = claims.into_iter();
+        claims.filter_map(|(kind, claim)| state.against(kind).map(|against| (kind, claim, against))).collect()
     }
 
-    /// The receipt for what happened since `from`.
+    /// The receipt for what happened since `from`. The answer comes with what was added to it when it was asked for
+    /// proof.
     pub fn receipt(
         &self,
         from: Mark,
-        answer: &str,
+        (answer, added): (&str, Option<&str>),
         files: FileCount,
         review: Option<Review>,
         reading: Reading,
     ) -> Receipt {
-        let claims = self.unproved(answer).into_iter();
-        let unproved = claims.map(|(claim, _)| claim.trim_end_matches(['.', '!', '。']).to_owned()).collect();
+        let claims = added.map_or_else(|| claims(answer), |added| claims_after(answer, added));
+        let (mut unproved, mut unknown) = (Vec::new(), Vec::new());
+        for (kind, claim, against) in self.against(claims) {
+            match against {
+                Against::Speaks(_) => unproved.push(claim.trim_end_matches(['.', '!', '。']).to_owned()),
+                Against::Hidden => {
+                    unknown.push(format!("whether {}, because the command hides it", kind.passed()))
+                }
+            }
+        }
         let state = lock(&self.0);
         let ours = state.checks.iter().filter(|check| check.began > from.now && check.is_proof());
         let mut checks: Vec<Check> = ours
@@ -244,13 +283,22 @@ impl Evidence {
             .collect();
         checks.drain(..checks.len().saturating_sub(MOST_CHECKS));
         let (usage, cost) = reading.since(&from.reading);
-        Receipt { checks, unproved, review, not_reviewed: None, files, usage, cost }
+        Receipt { checks, unproved, unknown, review, not_reviewed: None, files, usage, cost }
     }
+}
+
+/// Why a claim isn't proved.
+enum Against {
+    /// What speaks against it, or that nothing speaks for it.
+    Speaks(String),
+    /// It was checked, and nobody can say how that ended. Asking again would only cost the person a second run.
+    Hidden,
 }
 
 impl State {
     /// Why nothing shows that checks of this kind pass. `None` when something does.
-    fn against(&self, kind: Kind) -> Option<String> {
+    fn against(&self, kind: Kind) -> Option<Against> {
+        let speaks_against = |why: String| Some(Against::Speaks(why));
         // Tests that ran were compiled first.
         let speaks = |found: &Found| found.kind == kind || (kind == Kind::Build && found.kind == Kind::Tests);
         let of_kind = || self.checks.iter().rev().filter(|check| check.found.iter().any(speaks));
@@ -258,18 +306,22 @@ impl State {
         if let Some(last) = of_kind().find(shows) {
             let command = short(&last.command);
             return match (last.exit_code, &last.summary) {
-                (0, Some(None)) if kind == Kind::Tests => Some(format!("`{command}` ran no test at all.")),
+                (0, Some(None)) if kind == Kind::Tests => {
+                    speaks_against(format!("`{command}` ran no test at all."))
+                }
                 (0, _) => None,
-                (code, _) => Some(format!("`{command}` ended with exit code {code}.")),
+                (code, _) => speaks_against(format!("`{command}` ended with exit code {code}.")),
             };
         }
         if let Some(hidden) = of_kind().next() {
+            // What the tests print is no proof that they passed, but enough that they didn't.
+            let failed = hidden.summary.iter().flatten().find(|counts| counts.contains("failed"));
             let command = short(&hidden.command);
-            return Some(format!(
-                "the exit code of `{command}` is that of another part of the line, such as `tail` or `echo`."
-            ));
+            return Some(failed.map_or(Against::Hidden, |counts| {
+                Against::Speaks(format!("`{command}` printed \"{counts}\"."))
+            }));
         }
-        Some(if self.last_change > 0 {
+        speaks_against(if self.last_change > 0 {
             "no command showed that after the last change to a file.".into()
         } else {
             "no command in this session showed that.".into()
@@ -313,7 +365,11 @@ mod tests {
     const TOOK: Duration = Duration::from_millis(300);
 
     fn proof(evidence: &Evidence, answer: &str) -> Vec<String> {
-        evidence.unproved(answer).into_iter().map(|(_, why)| why).collect()
+        let words = |against| match against {
+            Against::Speaks(why) => why,
+            Against::Hidden => "nobody knows".to_owned(),
+        };
+        evidence.against(claims(answer)).into_iter().map(|(_, _, against)| words(against)).collect()
     }
 
     #[test]
@@ -322,7 +378,7 @@ mod tests {
         let says = "All tests pass.";
         assert_eq!(proof(&evidence, says), ["no command in this session showed that."]);
         let run = |command: &str, code, output: &str| {
-            evidence.ran(command, code, output, evidence.now(), false, TOOK)
+            evidence.ran(command, (code, &[]), output, evidence.now(), false, TOOK)
         };
         run("cargo test", 0, "test result: ok. 3 passed; 0 failed");
         assert!(proof(&evidence, says).is_empty());
@@ -331,7 +387,11 @@ mod tests {
         evidence.changed();
         assert_eq!(proof(&evidence, says), ["no command showed that after the last change to a file."]);
         run("cargo test | tail -3", 0, "3 passed");
-        assert!(proof(&evidence, says)[0].contains("`tail`"));
+        assert_eq!(proof(&evidence, says), ["nobody knows"]);
+        assert_eq!(evidence.doubt(says, true, false), None, "nobody pays for a second run");
+        let steps = [vec![0], vec![0, 0], vec![0, 101, 0], vec![0, 101, 0]];
+        evidence.ran("cargo test 2>&1 | tail -3", (0, &steps), "", evidence.now(), false, TOOK);
+        assert_eq!(proof(&evidence, says), ["`cargo test` ended with exit code 101."]);
         run("cargo test", 101, "test result: FAILED. 2 passed; 1 failed");
         assert_eq!(proof(&evidence, says), ["`cargo test` ended with exit code 101."]);
         run("cargo test nothing", 0, "running 0 tests\ntest result: ok. 0 passed; 0 failed");
@@ -345,11 +405,15 @@ mod tests {
         let evidence = Evidence::default();
         let began = evidence.now();
         evidence.changed();
-        evidence.ran("cargo test", 0, "", began, false, TOOK);
+        evidence.ran("cargo test", (0, &[]), "", began, false, TOOK);
         assert_eq!(proof(&evidence, "Tests pass.").len(), 1);
-        evidence.ran("cargo test", 0, "", evidence.now(), true, TOOK);
+        evidence.ran("cargo test", (0, &[]), "", evidence.now(), true, TOOK);
         assert!(proof(&evidence, "Tests pass.").is_empty(), "its own files don't count");
-        evidence.ran("sed -i s/a/b/ x", 0, "", evidence.now(), true, TOOK);
+        evidence.ran("cargo test && sed -i s/a/b/ x", (0, &[]), "", evidence.now(), true, TOOK);
+        assert_eq!(proof(&evidence, "Tests pass.").len(), 1, "the change came after them");
+        evidence.ran("cargo test && echo ok", (0, &[]), "", evidence.now(), true, TOOK);
+        assert!(proof(&evidence, "Tests pass.").is_empty());
+        evidence.ran("sed -i s/a/b/ x", (0, &[]), "", evidence.now(), true, TOOK);
         assert_eq!(proof(&evidence, "Tests pass.").len(), 1);
     }
 
@@ -359,10 +423,10 @@ mod tests {
         let evidence = Evidence::default();
         let start = evidence.mark(0, Reading::default());
         let run = |command: &str, code, output: &str| {
-            evidence.ran(command, code, output, evidence.now(), false, TOOK)
+            evidence.ran(command, (code, &[]), output, evidence.now(), false, TOOK)
         };
         let shown = || {
-            let receipt = evidence.receipt(start, "", FileCount::default(), None, Reading::default());
+            let receipt = evidence.receipt(start, ("", None), FileCount::default(), None, Reading::default());
             let words = |check: Check| format!("{} {:?}", check.exit_code, check.summary);
             receipt.checks.into_iter().map(words).collect::<Vec<_>>()
         };
@@ -380,8 +444,17 @@ mod tests {
         assert_eq!(shown().len(), 3, "other tests take nothing back");
         run("PYTHONPATH=. pytest tests/test_b.py", 0, "==== 3 passed in 0.1s ====");
         assert!(shown().iter().all(|check| check.starts_with('0')));
+        run("pytest integration/test_x.py", 1, "==== 1 failed in 0.1s ====");
+        run("pytest", 0, "==== 40 passed in 0.1s ====");
+        assert_eq!(
+            shown().iter().filter(|check| check.starts_with('1')).count(),
+            1,
+            "it may have left that out"
+        );
+        run("pytest integration", 0, "==== 2 passed in 0.1s ====");
+        assert!(shown().iter().all(|check| check.starts_with('0')));
         run("python3 -m pytest", 1, "/usr/bin/python3: No module named pytest");
-        assert_eq!(shown().len(), 3, "what isn't there checks nothing");
+        assert_eq!(shown().len(), 5, "what isn't there checks nothing");
     }
 
     #[test]
@@ -389,19 +462,27 @@ mod tests {
         let evidence = Evidence::default();
         let start = evidence.mark(0, Reading::default());
         let receipt =
-            |answer| evidence.receipt(start, answer, FileCount::default(), None, Reading::default());
+            |answer| evidence.receipt(start, (answer, None), FileCount::default(), None, Reading::default());
         assert_eq!(receipt("Hello."), Receipt { cost: Some(Cost::reported(0.0)), ..Receipt::default() });
         evidence.changed();
         assert_eq!(receipt("Done."), receipt("Hello."), "nobody claimed anything");
         assert_eq!(receipt("Done. All tests pass.").unproved, ["All tests pass"]);
-        evidence.ran("pytest -k nothing", 0, "no tests ran in 0.01s", evidence.now(), false, TOOK);
+        evidence.ran("pytest -k nothing", (0, &[]), "no tests ran in 0.01s", evidence.now(), false, TOOK);
         assert!(receipt("Done.").checks.is_empty());
-        evidence.ran("npm test", 1, "Tests: 1 failed, 4 passed, 5 total", evidence.now(), false, TOOK);
+        evidence.ran("npm test", (1, &[]), "Tests: 1 failed, 4 passed, 5 total", evidence.now(), false, TOOK);
         let made = receipt("One test still fails.");
         assert_eq!((made.checks.len(), made.unproved.len()), (1, 0));
         assert_eq!(made.checks[0].summary.as_deref(), Some("4 passed, 1 failed"));
+        // Asked for proof, it says something else, or nothing about it.
+        let after = |added| {
+            let answer = ("Done. All tests pass.", Some(added));
+            evidence.receipt(start, answer, FileCount::default(), None, Reading::default()).unproved
+        };
+        assert_eq!(after("One test fails."), Vec::<String>::new());
+        assert_eq!(after("It is done."), ["All tests pass"]);
         let next = evidence.mark(9, Reading::default());
-        let later = evidence.receipt(next, "As I said.", FileCount::default(), None, Reading::default());
+        let later =
+            evidence.receipt(next, ("As I said.", None), FileCount::default(), None, Reading::default());
         assert!(later.checks.is_empty(), "a check belongs to the turn it ran in");
     }
 }

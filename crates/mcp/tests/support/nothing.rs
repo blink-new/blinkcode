@@ -31,6 +31,7 @@ pub fn context_in(
         files: Arc::new(Nothing),
         session,
         secrets: blinkcode_api::CallSecrets::default(),
+        notes_steps: false,
     }
 }
 

@@ -1,10 +1,12 @@
 //! Linux: bubblewrap makes the sandbox out of namespaces, and a seccomp filter closes what
 //! namespaces leave open.
 
+mod left_out;
 mod mounts;
 mod net;
 mod placeholders;
 mod ports;
+mod reached;
 mod seccomp;
 mod sockets;
 mod space;
@@ -30,7 +32,7 @@ use tokio::{io::AsyncReadExt, net::unix::pipe};
 
 use crate::{
     guard::Ticket,
-    plan::{Filler, Lookup, Plan, Wanted},
+    plan::{Filler, Lookup, Plan, Rule, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS},
 };
@@ -134,7 +136,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     // Nothing can be laid over what isn't there, and most of the list isn't.
     hidden.retain(|place| confined.cwd.join(place).symlink_metadata().is_ok());
     hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden, &lookup)?);
-    let plan = Plan::new(&Wanted {
+    let mut plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
         read_only: confined.read_only,
@@ -146,8 +148,28 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         is_placeholder: &|place| turn.as_ref().is_some_and(|turn| turn.is_placeholder(place)),
         lookup: &lookup,
     })?;
+    // Any `.git` can be made by a command, and lead to a repository that is hidden from it.
+    let is_open = |place: &Path| match plan.rule(place) {
+        Some(Rule::Writable | Rule::Pinned) => true,
+        Some(Rule::Hidden) => false,
+        // That of a worktree is a file, which stays as it is. Where it leads has to be open.
+        _ => place.ends_with(".git") && place.is_file(),
+    };
+    let missing = left_out::settled(&plan.missing, confined.at_home, &is_open);
+    let left_out = left_out::left_out(&missing, &is_open);
+    plan.missing = missing;
     let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));
-    let make: Vec<_> = plan.missing.iter().cloned().chain(around).chain(plan.opened.clone()).collect();
+    let is_missing = |place: &Path| {
+        place.symlink_metadata().is_err() || turn.as_ref().is_some_and(|turn| turn.is_placeholder(place))
+    };
+    // Something has to be there for a list to lie on. An empty one says nothing, and Git needs neither.
+    let lists = left_out.keys().filter(|list| is_missing(list)).flat_map(|list| {
+        let folder = list.parent().filter(|folder| is_missing(folder));
+        let folder = folder.map(|folder| (folder.to_owned(), Filler::Folder));
+        folder.into_iter().chain([(list.clone(), Filler::File(""))])
+    });
+    let missing = plan.missing.iter().cloned().chain(lists);
+    let make: Vec<_> = missing.chain(around).chain(plan.opened.clone()).collect();
     let mut placeholders = match turn {
         Some(turn) => turn.hold(&make)?,
         None if make.is_empty() => Placeholders::default(),
@@ -159,6 +181,8 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     // Root keeps its powers otherwise.
     options.add(["--unshare-cgroup-try", "--cap-drop", "ALL", "--new-session"]);
     mounts::add(&mut options, &plan, &placeholders.places, confined, &lookup)?;
+    let is_there = |list: &Path| list.symlink_metadata().is_ok_and(|about| about.is_file());
+    let left_out: Vec<_> = left_out.into_iter().filter(|(list, _)| is_there(list)).collect();
     options.add([OsStr::new("--chdir"), confined.cwd.as_os_str()]);
     for (name, value) in &confined.environment {
         options.add([OsStr::new("--setenv"), name, value]);
@@ -173,6 +197,11 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         options.add([name, &number.to_string()]);
         keep.push((fd, number));
     };
+    for (list, text) in left_out {
+        options.add(["--perms", "0444"]);
+        give(&mut options, "--ro-bind-data", file("exclude", &text).map_err(system)?);
+        options.add([list]);
+    }
     give(&mut options, "--info-fd", status_theirs);
     give(&mut options, "--block-fd", hold_theirs);
     give(&mut options, "--seccomp", filter);

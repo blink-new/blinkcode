@@ -69,6 +69,7 @@ fn request(model: &str, conversation: &str, messages: &[Message]) -> ModelReques
         temperature: None,
         max_output_tokens: Some(4_000),
         output_schema: None,
+        needs_price: false,
     }
 }
 

@@ -9,7 +9,6 @@ use std::{
 
 use blinkcode_protocol::{Access, EventBody, ToolCall};
 use serde_json::Value;
-use similar::TextDiff;
 
 /// Larger files aren't read for a glance.
 const LARGEST: u64 = 2 * 1024 * 1024;
@@ -56,8 +55,7 @@ fn change(place: &Path, call: &ToolCall) -> Option<Change> {
             None => replaced(&before, &arguments)?,
         },
     };
-    let diff = TextDiff::from_lines(&before, &after);
-    Some(Change { text: diff.unified_diff().context_radius(3).to_string(), is_new })
+    Some(Change { text: blinkcode_tools::compare::unified(&before, &after, 3, None), is_new })
 }
 
 /// Only an edit that stands in the file exactly, and once, or that is for all places. The tool

@@ -129,6 +129,11 @@ impl Output {
         }
     }
 
+    /// How much of what was printed is in the file, and whether that is all of it.
+    pub fn saved(&self) -> (u64, bool) {
+        (self.file.bytes, self.file.stopped.is_none())
+    }
+
     pub fn file(&self) -> Option<&Path> {
         matches!(self.file.state, FileState::Open(_)).then_some(&*self.file.path)
     }
@@ -303,7 +308,7 @@ impl WholeFile {
                     )
                 }
             },
-            FileState::Failed(reason) => format!("The whole output could not be saved: {reason}"),
+            FileState::Failed(reason) => format!("Couldn't save the full output: {reason}"),
         }
     }
 }
@@ -530,7 +535,7 @@ mod tests {
             output.line(&format!("line {n}"));
         }
         let text = output.text().0;
-        assert!(text.contains("could not be saved") && text.ends_with("line 999\n"));
+        assert!(text.contains("Couldn't save the full output") && text.ends_with("line 999\n"));
         assert!(output.file().is_none());
     }
 }

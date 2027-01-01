@@ -286,13 +286,19 @@ impl Composer {
 
     /// Replace everything, as one step that can be undone.
     pub fn set(&mut self, words: &Words) {
+        self.set_as(words, self.now.is_own);
+    }
+
+    /// The same, as a command or as a prompt. In one step, so that Undo never leaves the words of the one as the
+    /// other.
+    pub fn set_as(&mut self, words: &Words, is_own: bool) {
         self.change(Last::Other);
         let mut clean = Words::default();
         for (text, is_brought) in words.pieces() {
             let text = typed(text);
             clean.push(&if is_brought { Words::brought(&text) } else { text.into() });
         }
-        self.now = State { cursor: clean.text().len(), words: clean, is_own: self.now.is_own };
+        self.now = State { cursor: clean.text().len(), words: clean, is_own };
     }
 
     /// Empty the editor. Undo and Ctrl+Y bring the text back.
@@ -408,13 +414,23 @@ impl Composer {
         }
     }
 
+    /// The characters before and behind the cursor, and where they stand.
+    fn beside_cursor(&self) -> impl Iterator<Item = (usize, char)> + use<> {
+        let (text, at) = (self.now.text(), self.now.cursor);
+        let before = text[..at].char_indices().next_back();
+        let after = text[at..].chars().next().map(|letter| (at, letter));
+        [before, after].into_iter().flatten()
+    }
+
+    /// [`Self::open_chip`] would show a paste now.
+    pub fn is_beside_paste(&self) -> bool {
+        let mut chips = self.beside_cursor().filter_map(|(_, letter)| self.chip(letter));
+        chips.next().is_some_and(|chip| matches!(chip.content, Content::Paste(_)))
+    }
+
     /// Turn the chip beside the cursor into text: a paste into all of it, an image into its path.
     pub fn open_chip(&mut self) -> bool {
-        let text = self.now.text();
-        let before = text[..self.now.cursor].char_indices().next_back();
-        let after =
-            text[self.now.cursor..].char_indices().next().map(|(_, letter)| (self.now.cursor, letter));
-        for (at, letter) in [before, after].into_iter().flatten() {
+        for (at, letter) in self.beside_cursor() {
             let text = match self.chip(letter).map(|chip| &chip.content) {
                 Some(Content::Paste(pasted)) => Words::brought(&typed(pasted)),
                 Some(Content::Image { path, .. }) => typed(path).into(),
@@ -448,6 +464,13 @@ impl Composer {
 
     /// Returns false when the key means nothing to an editor.
     pub fn key(&mut self, key: Key) -> bool {
+        self.key_behind(key, 0)
+    }
+
+    /// The same, and a key that cuts back by words or by the line leaves what stands before `from`, as long as
+    /// there is something behind it.
+    pub fn key_behind(&mut self, key: Key, from: usize) -> bool {
+        let from = if from < self.now.cursor { from } else { 0 };
         let Key { code, ctrl, alt, shift, .. } = key;
         match (code, ctrl, alt) {
             (Code::Char(letter), false, false) => self.type_text(letter.encode_utf8(&mut [0; 4])),
@@ -461,10 +484,10 @@ impl Composer {
             (Code::Char('j'), true, false) => self.type_text("\n"),
             (Code::Backspace, false, false) | (Code::Char('h'), true, false) => self.delete(self.left()),
             (Code::Delete, false, false) | (Code::Char('d'), true, false) => self.delete(self.right()),
-            (Code::Backspace, _, _) => self.kill(self.word_left()),
-            (Code::Char('w'), true, false) => self.kill(self.blank_left()),
+            (Code::Backspace, _, _) => self.kill(self.word_left().max(from)),
+            (Code::Char('w'), true, false) => self.kill(self.blank_left().max(from)),
             (Code::Delete, _, _) | (Code::Char('d'), false, true) => self.kill(self.word_right()),
-            (Code::Char('u'), true, false) => self.kill(self.line_start(self.now.cursor)),
+            (Code::Char('u'), true, false) => self.kill(self.line_start(self.now.cursor).max(from)),
             (Code::Char('k'), true, false) => {
                 let end = self.line_end(self.now.cursor);
                 // At the end of a line it joins the next one.
@@ -573,11 +596,25 @@ impl Composer {
             .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8))
     }
 
+    /// Ctrl+P stays in a multiline draft, even at the top. Before the first frame only hard breaks count.
+    pub fn up_in_multiline(&mut self) -> bool {
+        let rows = self.rows(if self.width == 0 { usize::MAX } else { self.width });
+        if rows.len() == 1 {
+            return false;
+        }
+        self.move_in(&rows, false);
+        true
+    }
+
     /// Up and Down by rows of the screen. False at the first or last row: then the key means
     /// the history.
     pub fn go_row(&mut self, down: bool) -> bool {
         let rows = self.rows(self.width.max(1));
-        let (col, row) = self.place(&rows);
+        self.move_in(&rows, down)
+    }
+
+    fn move_in(&mut self, rows: &[Row], down: bool) -> bool {
+        let (col, row) = self.place(rows);
         let Some(target) =
             (if down { row.checked_add(1) } else { row.checked_sub(1) }).and_then(|at| rows.get(at))
         else {
@@ -628,6 +665,15 @@ impl Composer {
             .graphemes(true)
             .fold(0, |col, cluster| col + self.width_of(cluster, col));
         (col, at)
+    }
+
+    /// At most so many rows, those around the cursor, and its column and row in them.
+    pub fn rows_at_cursor(&mut self, width: usize, most: usize) -> ((usize, usize), Vec<Line>) {
+        let drawn = self.rows(width);
+        let (col, row) = self.place(&drawn);
+        let most = most.max(1);
+        let from = (row + 1).saturating_sub(most);
+        ((col, row - from), drawn.into_iter().skip(from).take(most).map(|row| row.line).collect())
     }
 
     /// Lay the text out. Always at least one row, and a last one for a cursor after the edge.

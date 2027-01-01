@@ -65,7 +65,7 @@ impl Site {
     ) -> Result<Self, Failure> {
         let ReadyRemote { url, headers } = variables.remote(remote)?;
         let client = net.client(&url).await.map_err(|error| error.message)?.clone();
-        let url = Url::parse(&url).map_err(|_| "its address is not a web address".to_owned())?;
+        let url = Url::parse(&url).map_err(|_| "Invalid server URL".to_owned())?;
         let mut all = HeaderMap::new();
         for (name, value) in headers {
             add_header(&mut all, &name, &value)?;
@@ -147,9 +147,7 @@ impl Site {
         let kind =
             response.headers().get(CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or_default();
         if !kind.starts_with("text/event-stream") {
-            return Err(
-                format!("it answers with {:?}, not with a stream of events", one_line(kind, 80)).into()
-            );
+            return Err(format!("Expected an event stream but received {:?}", one_line(kind, 80)).into());
         }
         let mut events = Events::default();
         let post_to = loop {
@@ -159,7 +157,7 @@ impl Site {
                 Ok(None) => match response.chunk().await.map_err(|error| self.explain(&error))? {
                     Some(chunk) => events.push(&chunk),
                     None => {
-                        return Err("it ended the stream before it said where to send messages"
+                        return Err("The stream ended before the server supplied a message URL"
                             .to_owned()
                             .into());
                     }
@@ -169,7 +167,7 @@ impl Site {
         };
         let post_to = self.url.join(&post_to).ok().filter(|post_to| post_to.origin() == self.url.origin());
         let Some(post_to) = post_to else {
-            return Err("it wants messages to go to another server. Nothing was sent there"
+            return Err("The server asked to forward messages to another server. Nothing was sent there."
                 .to_owned()
                 .into());
         };
@@ -188,13 +186,18 @@ impl Site {
         let host = self.url.host_str().unwrap_or("the server");
         let reason = match status.as_u16() {
             401 | 403 => {
-                format!("{host} refuses us (HTTP {}). Check the key in its settings", status.as_u16())
+                format!(
+                    "{host} denied access (HTTP {}). Check the key in the server settings.",
+                    status.as_u16()
+                )
             }
-            404 | 405 => format!("there is no MCP server at this address (HTTP {})", status.as_u16()),
-            300..=399 => format!("{host} wants to send us to another address. Use that one in the settings"),
-            429 => format!("{host} says that we ask too often"),
-            500.. => format!("{host} has a problem of its own (HTTP {})", status.as_u16()),
-            code => format!("{host} refuses the request (HTTP {code})"),
+            404 | 405 => {
+                format!("No MCP server at this address (HTTP {}). Check the server URL.", status.as_u16())
+            }
+            300..=399 => format!("{host} redirected the request. Update the address in the server settings."),
+            429 => format!("{host} is rate-limiting requests right now"),
+            500.. => format!("{host} returned a server error (HTTP {})", status.as_u16()),
+            code => format!("{host} rejected the request (HTTP {code})"),
         };
         let passing = status.is_server_error() || status.as_u16() == 429;
         Failure { again: passing, passing, ..Failure::from(reason) }

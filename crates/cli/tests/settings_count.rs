@@ -114,10 +114,15 @@ async fn a_command_of_the_person_runs_in_their_shell() {
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Ask first").unwrap();
     terminal.type_text("!cd inside && echo \"a 'b' $((1 + 2))\"").unwrap();
+    // Enter right behind it would be part of a paste.
+    terminal.wait_for("$((1 + 2))").unwrap();
     terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("a 'b' 3").unwrap();
     assert!(screen.contains("it's mine"), "{screen}");
     terminal.type_text("!ls").unwrap();
+    terminal
+        .wait_until("the command", |screen| screen.lines().any(|row| row.trim().ends_with(" ls")))
+        .unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("there.txt").unwrap();
     drop(terminal);
@@ -143,6 +148,7 @@ async fn a_setting_without_effect_says_so() {
     assert!(!screen.contains("telemetry") && !screen.contains("worktree.base"), "{screen}");
     say(&terminal, "/doctor");
     terminal.wait_for("sends no records to anybody").unwrap();
-    let screen = terminal.wait_for("`worktree.base` has no effect in this version").unwrap();
+    let screen = terminal.wait_for("worktree.base has no effect in this version").unwrap();
+    assert!(!screen.contains('`'), "{screen}");
     assert!(!screen.contains("editorMode") && screen.contains("plansDirectory"), "{screen}");
 }

@@ -88,7 +88,7 @@ pub(crate) fn read(path: &Path, limit: u64) -> Result<Content, Unread> {
                 }
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => return Err(Unread::Missing),
                 io::ErrorKind::PermissionDenied => {
-                    return Err(Unread::Unusable("you have no right to read it".into()));
+                    return Err(Unread::Unusable("permission denied when reading this file".into()));
                 }
                 // It can be gone again by now, too.
                 io::ErrorKind::InvalidInput if !is_there(path) => return Err(Unread::Missing),
