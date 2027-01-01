@@ -392,6 +392,7 @@ async fn a_hook_can_stop_a_command_of_the_program() {
         once: false,
         status: None,
         env: Vec::new(),
+        hint: None,
         is_own: true,
         may_allow: true,
     }];

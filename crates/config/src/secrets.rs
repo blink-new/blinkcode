@@ -1,10 +1,79 @@
 //! Finds keys and passwords in text, so that they are never saved or shown.
 
-use std::ops::Range;
+use std::{ffi::OsString, ops::Range};
 
 /// Variables that hold a Blink key. Take them out of the environment of every command that runs
 /// for the model, and of every other program we start.
 pub const SECRET_VARIABLES: [&str; 3] = ["BLINK_API_KEY", "BLINK_PROJECT_KEY", "BLINKCODE_API_KEY"];
+
+/// Parts of a name, between underscores, that say the value is a secret.
+pub const KEY_WORDS: &[&str] = &[
+    "APIKEY",
+    "AUTH",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "KEY",
+    "KEYS",
+    "PASS",
+    "PASSPHRASE",
+    "PASSWD",
+    "PASSWORD",
+    "PASSWORDS",
+    "SECRET",
+    "SECRETS",
+    "TOKEN",
+    "TOKENS",
+];
+
+/// Variables that look like a key, where a program that we start would show them to every command in the
+/// sandbox: macOS gives the variables of a running program to all others. Take them out where nobody has
+/// asked for them by name. Elsewhere there are none.
+pub fn keys_on_view() -> Vec<OsString> {
+    if cfg!(target_os = "macos") { keys_among(&std::env::vars_os().collect::<Vec<_>>()) } else { Vec::new() }
+}
+
+/// The names of those that look like a key.
+pub fn keys_among(variables: &[(OsString, OsString)]) -> Vec<OsString> {
+    let of_git = git_settings_hold_a_key(variables);
+    let is_key = |(name, value): &&(OsString, OsString)| {
+        let name = name.to_string_lossy();
+        if is_git_setting(&name) { of_git } else { is_key(&name, &value.to_string_lossy()) }
+    };
+    variables.iter().filter(is_key).map(|(name, _)| name.clone()).collect()
+}
+
+/// Whether a line for the shell has `$NAME` or `${NAME…}`.
+pub fn asks_for(line: &str, name: &str) -> bool {
+    line.match_indices(name).any(|(at, _)| {
+        let is_in = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
+        let (before, after) = (&line[..at], &line[at + name.len()..]);
+        (before.ends_with('$') || before.ends_with("${")) && !after.starts_with(is_in)
+    })
+}
+
+fn is_key(name: &str, value: &str) -> bool {
+    let name = name.to_uppercase();
+    // It only leads to a program that asks before it uses a key.
+    name != "SSH_AUTH_SOCK" && (name.split('_').any(|part| KEY_WORDS.contains(&part)) || has_secret(value))
+}
+
+/// `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, `GIT_CONFIG_VALUE_0` and so on hold settings for Git. It ends at
+/// once when one of them is missing, so all of them go on, or none. No name in there says that it is a key.
+pub fn is_git_setting(name: &str) -> bool {
+    let is_numbered = |start| {
+        let number: Option<&str> = name.strip_prefix(start);
+        number.is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    name == "GIT_CONFIG_COUNT" || is_numbered("GIT_CONFIG_KEY_") || is_numbered("GIT_CONFIG_VALUE_")
+}
+
+/// An address with a password, a token, or `http.extraHeader`, which is there to send a login.
+pub fn git_settings_hold_a_key(variables: &[(OsString, OsString)]) -> bool {
+    variables.iter().filter(|(name, _)| is_git_setting(&name.to_string_lossy())).any(|(_, value)| {
+        let value = value.to_string_lossy();
+        has_secret(&value) || value.to_lowercase().ends_with(".extraheader")
+    })
+}
 
 /// Starts of well-known keys, and how long the whole thing is at least.
 const STARTS: &[(&str, usize)] = &[
@@ -195,7 +264,46 @@ fn in_address(text: &str) -> Vec<Range<usize>> {
 mod tests {
     use super::*;
 
-    /// AGENT-331, AGENT-455.
+    #[test]
+    fn a_variable_looks_like_a_key_by_its_name_or_by_what_it_holds() {
+        for (name, value) in [
+            ("GH_TOKEN", "x"),
+            ("aws_secret_access_key", "x"),
+            ("NPM_AUTH", "x"),
+            ("PLAIN", "ghp_0123456789abcdefghijklmnopqrstuvwxyz"),
+        ] {
+            assert!(is_key(name, value), "{name}");
+        }
+        for (name, value) in
+            [("SSH_AUTH_SOCK", "/tmp/agent"), ("PATH", "/bin"), ("KEYBOARD", "us"), ("LANG", "C")]
+        {
+            assert!(!is_key(name, value), "{name}");
+        }
+    }
+
+    #[test]
+    fn settings_for_git_stay_together() {
+        let keys = |setting: &str, value: &str| {
+            let variables = [
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", setting),
+                ("GIT_CONFIG_VALUE_0", value),
+                ("GH_TOKEN", "x"),
+                ("GIT_CONFIG_KEY_FILE", "x"),
+            ];
+            keys_among(&variables.map(|(name, value)| (name.into(), value.into()))).len()
+        };
+        assert_eq!(keys("user.name", "Ada"), 2);
+        for (setting, value) in [
+            ("http.extraHeader", "Authorization: Basic YTpi"),
+            ("http.https://git.example.com/.extraheader", "X: y"),
+            ("url.https://ada:hunter2hunter2@git.example.com/.insteadOf", "https://git.example.com/"),
+            ("x.y", "ghp_0123456789abcdefghijklmnopqrstuvwxyz"),
+        ] {
+            assert_eq!(keys(setting, value), 5, "{setting}");
+        }
+    }
+
     #[test]
     fn keys_are_found_and_hidden() {
         for (text, hidden) in [

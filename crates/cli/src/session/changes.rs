@@ -1,10 +1,13 @@
 //! The change a person wants reviewed: what isn't committed, a branch, a commit or a pull
 //! request. Git and `gh` only read here, and nothing a repository brings along is run.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{ffi::OsString, path::Path, process::Stdio, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::git::{self, DIFF};
+use blinkcode_config::{
+    git::{self, DIFF},
+    keys_on_view,
+};
 use tokio::process::Command;
 
 use super::facts::needs_trust;
@@ -349,7 +352,15 @@ async fn gh(folder: &Path, arguments: &[&str]) -> Result<String, String> {
     let mut command = std::process::Command::new("gh");
     command.args(arguments).current_dir(folder);
     git::stay_offline(&mut command);
+    no_login_but_its_own(&mut command);
     output("gh", command).await
+}
+
+/// For `gh`, before it gets variables from us.
+pub fn no_login_but_its_own(command: &mut std::process::Command) {
+    let is_its_own =
+        |name: &OsString| ["GH_", "GITHUB_"].iter().any(|start| name.to_string_lossy().starts_with(start));
+    keys_on_view().iter().filter(|name| !is_its_own(name)).for_each(|name| _ = command.env_remove(name));
 }
 
 async fn output(program: &str, command: std::process::Command) -> Result<String, String> {

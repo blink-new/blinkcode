@@ -633,6 +633,48 @@ async fn a_background_command_reports_its_end() {
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
 }
 
+/// macOS gives the variables of a program to every other one. Ours hides its own first of all, so a command
+/// finds none of the keys that the person's shell exports. What it has as arguments shows that it looked at
+/// the right one.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn no_command_can_read_the_variables_of_the_program() {
+    let stage = Stage::apart().await;
+    let look = "import ctypes, sys\n\
+                call, size = ctypes.CDLL(None).sysctl, ctypes.c_size_t(1 << 20)\n\
+                name, text = (ctypes.c_int * 3)(1, 49, int(sys.argv[1])), ctypes.create_string_buffer(1 << 20)\n\
+                print(call(name, 3, text, ctypes.byref(size), None, 0), b'bypass' in text.raw, b'maple' in text.raw)\n";
+    stage.write("look.py", look);
+    plan(&stage, &[run("python3 look.py $PPID")]);
+    let mut command = stage.command(GO);
+    command.env("EXPORTED_TOKEN", "maple");
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    // Where System Integrity Protection is off, the system hides nothing, and `doctor` says so.
+    let doctor = stage.command(&["doctor"]).output().await.unwrap().stdout;
+    let is_shown = String::from_utf8_lossy(&doctor).contains("can't hide the variables");
+    let status = std::process::Command::new("/usr/bin/csrutil").arg("status").output().unwrap().stdout;
+    assert_eq!(is_shown, !String::from_utf8_lossy(&status).contains("enabled"));
+    assert_eq!(results(&stage), [format!("0 True {}\n", if is_shown { "True" } else { "False" })]);
+}
+
+/// What stays beside Blink Code for the whole session shows its variables all that time, such as `npx`.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn doctor_names_a_parent_that_shows_keys() {
+    let stage = Stage::apart().await;
+    let ours = stage.command(&["doctor"]);
+    let mut parent = tokio::process::Command::new("python3");
+    parent.args(["-c", "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"]);
+    parent.arg(ours.as_std().get_program()).args(ours.as_std().get_args()).env_clear();
+    let variables = ours.as_std().get_envs().filter_map(|(name, value)| Some((name, value?)));
+    let said = parent.envs(variables).env("EXPORTED_TOKEN", "maple").output().await.unwrap();
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    let named = said.lines().find(|line| line.contains("EXPORTED_TOKEN")).unwrap_or_else(|| panic!("{said}"));
+    assert!(named.starts_with("note") && named.to_lowercase().contains("python"), "{named}");
+    assert!(named.contains("to every command") && !said.contains("maple"), "{said}");
+}
+
 /// While a command runs, the sandbox puts empty folders and files into the project, where nothing may be made.
 /// They are no change of anybody: no receipt, no word about checking, and nothing to take back.
 #[tokio::test]

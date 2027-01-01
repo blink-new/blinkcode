@@ -66,6 +66,8 @@ pub struct Hook {
     pub status: Option<String>,
     /// More variables, such as `CLAUDE_PLUGIN_ROOT`.
     pub env: Vec<(String, String)>,
+    /// Said with it when it fails: which variables it didn't get.
+    pub hint: Option<String>,
     /// The person or the company wrote it. What another hook exports counts only for commands in
     /// the sandbox, because the agent can change what lies behind it.
     pub is_own: bool,

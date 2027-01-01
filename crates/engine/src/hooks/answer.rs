@@ -110,7 +110,10 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
         (None, Some(code)) => Some(format!("exit code {code}. {}", first_line(&done.errors))),
         (None, None) => Some("the system stopped it".into()),
     };
-    if let Some(trouble) = trouble {
+    if let Some(mut trouble) = trouble {
+        if let Some(hint) = &hook.hint {
+            trouble = format!("{}. {hint}", trouble.trim_end_matches(['.', ' ']));
+        }
         let name = hook.action.name();
         if hook.must_work {
             said.block = Some(format!("The hook `{name}` must work for this, and it failed: {trouble}"));
@@ -181,6 +184,7 @@ mod tests {
             once: false,
             status: None,
             env: Vec::new(),
+            hint: None,
             is_own: true,
             may_allow: true,
         }
@@ -199,6 +203,16 @@ mod tests {
         let broken = read(ended(1, "", "line 3: oops\nmore"), &hook("PreToolUse"));
         assert_eq!(broken.block, None);
         assert!(broken.faults[0].text.contains("exit code 1. line 3: oops"));
+        let mut kept = hook("PreToolUse");
+        kept.hint = Some("It didn't get A_TOKEN.".into());
+        for (code, errors, says) in [
+            (1, "no token.\n", "code 1. no token. It didn't get A_TOKEN."),
+            (7, "", "code 7. It didn't get A_TOKEN."),
+        ] {
+            let said = read(ended(code, "", errors), &kept);
+            assert!(said.faults[0].text.ends_with(says), "{:?}", said.faults);
+        }
+        assert_eq!(read(ended(0, "", ""), &kept), Said::default(), "one that works needs no hint");
     }
 
     /// CC-623

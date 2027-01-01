@@ -54,6 +54,8 @@ struct Around {
     day: Mutex<String>,
     /// What each agent was told. The main agent has no name.
     told: Mutex<HashMap<Option<String>, Instructions>>,
+    /// What `env` in the settings of the person or the company set at the start. Hooks have it until the end.
+    settings: extensions::Variables,
     /// What the person has heard about skills.
     said: Mutex<HashSet<String>>,
 }
@@ -72,6 +74,7 @@ impl Around {
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
             told: Mutex::new([(None, ground.instructions.clone())].into()),
+            settings: draft.tools.variables.own.clone(),
             said: Mutex::default(),
         }
     }
@@ -165,7 +168,7 @@ impl Around {
         // would look for it for an hour.
         let rights = rights.or_else(|| why_not(skill, plugin)).filter(|text| self.is_first(text));
         let (hooks, mut says) =
-            extensions::hooks_of_skill((&config, &self.live), &self.found, &self.cwd, skill);
+            extensions::hooks_of_skill((&config, &self.live), &self.found, &self.cwd, skill, &self.settings);
         says.extend(self.says_of_a_hook(skill, &config));
         let model = skill.model.clone().and_then(extensions::own_model);
         if let (Some(asked), None) = (&skill.model, &model) {
@@ -317,7 +320,7 @@ impl Surroundings for Around {
         let hooks = |config: &Config, notes: &Notes| {
             let net = Net::new(blinkcode_net::Settings::from_env());
             // Only the list counts from now on. The variables stay those of the start.
-            extensions::hooks(config, &self.found, &self.cwd, net, false, &Vec::new(), (notes, &self.live))
+            extensions::hooks(config, &self.found, &self.cwd, net, false, &self.settings, (notes, &self.live))
         };
         let said_before = Notes::new(true);
         let list_before = hooks(&before, &said_before).list;

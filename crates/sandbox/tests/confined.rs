@@ -1266,3 +1266,20 @@ async fn where_nothing_can_be_confined_nothing_runs() {
     let said = ground.inside(&again).await.ok();
     assert!(said.contains("1 passed") && said.contains("sandbox is unavailable"), "{said}");
 }
+
+/// Git ends at once when it gets only some of these. So they go on together, or none does.
+#[tokio::test]
+async fn settings_for_git_in_variables_stay_together() {
+    let ground = Ground::new();
+    let set = |setting: &str, value: &str| {
+        let variables =
+            [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", setting), ("GIT_CONFIG_VALUE_0", value)];
+        // SAFETY: nothing else runs in this process.
+        variables.iter().for_each(|(name, value)| unsafe { std::env::set_var(name, value) });
+    };
+    set("user.name", "Ada");
+    assert_eq!(ground.inside("git config user.name").await.ok(), "Ada\n");
+    set("http.extraHeader", "Authorization: Basic SECRET");
+    let seen = ground.inside("git config --list && env").await.ok();
+    assert!(!seen.contains("SECRET") && !seen.contains("GIT_CONFIG_"), "{seen}");
+}

@@ -186,6 +186,23 @@ fn program(found: &mut Findings) {
             format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", plain(&first));
         found.add("program", State::Note, says);
     }
+    if blinkcode_sandbox::shows_own_variables() {
+        let says = "On this Mac Blink Code can't hide the variables it was started with, so commands can read keys \
+                    that your shell exports. System Integrity Protection may be off.";
+        found.add("program", State::Note, says);
+    }
+    for (parent, keys) in blinkcode_sandbox::parents_that_show_keys() {
+        let what_helps = if matches!(&*parent, "node" | "bun") {
+            "Installed with `npm install -g` and Node.js 22.15 or newer, Blink Code takes its place"
+        } else {
+            "Don't export keys in the start file of your shell"
+        };
+        let says = format!(
+            "{parent}, which Blink Code was started from, shows {} to every command. {what_helps}.",
+            keys.join(", ")
+        );
+        found.add("program", State::Note, says);
+    }
     if let How::Package(manager, reach, _) = install_method(&program)
         && reach != Reach::Once
         && has_both_packages(&program)

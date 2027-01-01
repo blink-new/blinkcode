@@ -5,26 +5,8 @@ use std::{
     path::Path,
 };
 
+use blinkcode_config::{KEY_WORDS, git_settings_hold_a_key, is_git_setting};
 use blinkcode_protocol::Masker;
-
-/// Parts of a name, between underscores, that say the value is a secret.
-const SECRET: &[&str] = &[
-    "APIKEY",
-    "AUTH",
-    "CREDENTIAL",
-    "CREDENTIALS",
-    "KEY",
-    "KEYS",
-    "PASS",
-    "PASSPHRASE",
-    "PASSWD",
-    "PASSWORD",
-    "PASSWORDS",
-    "SECRET",
-    "SECRETS",
-    "TOKEN",
-    "TOKENS",
-];
 
 /// Would change what the shell does before it reads the command, or what the command means.
 const STEERS_THE_SHELL: &[&str] =
@@ -98,7 +80,13 @@ fn from(
     cwd: &Path,
     sandbox: Option<Variables>,
 ) -> Variables {
+    let own: Variables = own.collect();
+    let git_goes = git_settings_hold_a_key(&own);
+    let is_left_out = |name: &OsStr, value: &OsStr| {
+        if is_git_setting(&name.to_string_lossy()) { git_goes } else { is_left_out(name, value) }
+    };
     let mut all: Vec<_> = own
+        .into_iter()
         .filter(|(name, value)| !is_left_out(name, value))
         .filter(|(name, _)| sandbox.is_none() || !LEADS_OUT.iter().any(|out| name == out))
         .map(
@@ -150,7 +138,7 @@ fn is_left_out(name: &OsStr, value: &OsStr) -> bool {
     name.starts_with("BLINK")
         || name.starts_with("BASH_FUNC_")
         || STEERS_THE_SHELL.contains(&&*name)
-        || name.split('_').any(|part| SECRET.contains(&part))
+        || name.split('_').any(|part| KEY_WORDS.contains(&part))
         || matches!(Masker::default().mask(&value), std::borrow::Cow::Owned(_))
         || is_secret(&value)
 }

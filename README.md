@@ -32,7 +32,7 @@ Type `blinkcode`. The first start asks where the models should come from.
 
 - Sessions in the terminal, and single runs for scripts with `blinkcode -p "…"`.
 - Reading, searching and editing files. `/diff` shows what changed, and `/undo` takes back a turn, also what its commands changed in the project.
-- Commands in a sandbox that the system enforces, on macOS and Linux. They write only in the project and in temporary folders, can't read your keys, and have no network. One that needs more asks you first. [What it covers, and what not](docs/sandbox.md).
+- Commands in a sandbox that the system enforces, on macOS and Linux. They write only in the project and in temporary folders, can't read files with your keys and logins, and have no network. (On macOS, keys that your shell exports can be found in other running programs, so don't export any there.) One that needs more asks you first. [What it covers, and what not](docs/sandbox.md).
 - **Commands on Windows, without a sandbox,** in the Bash of [Git for Windows](https://git-scm.com/download/win). Those that only read run at once. Every other one waits for your yes, unless a rule of yours allows it.
 - **Rules for what may run,** `allow`, `ask` and `deny`, written as for Claude Code: `Bash(git status:*)`, `Read(./secrets/**)`. They stand under `permissions` in `~/.config/blinkcode/settings.json` (`%APPDATA%\blinkcode` on Windows), and those in `.claude/settings.json` count too. A refusal always wins.
 - Agents that work beside the main one, goals, and `blinkcode review` for a change.

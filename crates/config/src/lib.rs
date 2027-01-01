@@ -82,7 +82,10 @@ pub use policy::{
 };
 pub use project::Project;
 pub use pull_request::{ProjectFiles, PullRequest};
-pub use secrets::{SECRET_VARIABLES, find_secrets, has_secret, hide_secrets, replace_secrets};
+pub use secrets::{
+    KEY_WORDS, SECRET_VARIABLES, asks_for, find_secrets, git_settings_hold_a_key, has_secret, hide_secrets,
+    is_git_setting, keys_among, keys_on_view, replace_secrets,
+};
 pub use settings::*;
 pub use shape::settings_schema;
 pub use spending::{Period, Room, SetAside, Spending, SpendingLimit, Totals};

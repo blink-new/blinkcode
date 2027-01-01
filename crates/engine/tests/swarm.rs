@@ -607,6 +607,7 @@ async fn a_hook_can_stop_the_check_of_a_part() {
         once: false,
         status: None,
         env: Vec::new(),
+        hint: None,
         is_own: true,
         may_allow: true,
     }];

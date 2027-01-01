@@ -265,6 +265,12 @@ impl Hook {
         HookHandler { command: None, args: None, ..self.handler.clone() }
     }
 
+    /// Whether its line asks the shell for this variable. Arguments are read by no shell.
+    pub fn asks_for(&self, name: &str) -> bool {
+        let line = self.handler.command.as_deref().filter(|_| self.handler.args.is_none());
+        line.is_some_and(|line| crate::secrets::asks_for(line, name))
+    }
+
     /// The command line, to show it to a person. Not to run it: hidden characters are written out.
     pub fn shown(&self) -> String {
         crate::start::shown(&crate::runs::lines_of_hook(&self.handler))
@@ -342,4 +348,22 @@ pub struct Candidate {
     pub origin: Origin,
     /// Whether it counts, alone or together with others.
     pub counts: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The line itself is handed to nobody before it was looked at, so the hook has to say it.
+    #[test]
+    fn a_hook_says_which_variables_its_line_asks_for() {
+        let hook = |command: &str, args: Option<Vec<String>>| Hook {
+            handler: HookHandler { command: Some(command.into()), args, ..HookHandler::default() },
+            ..Hook::default()
+        };
+        assert!(hook("[ \"${A_TOKEN}\" = x ]", None).asks_for("A_TOKEN"));
+        assert!(!hook("sh guard.sh", None).asks_for("A_TOKEN"));
+        assert!(!hook("guard", Some(vec!["$A_TOKEN".into()])).asks_for("A_TOKEN"), "no shell reads it");
+        assert!(!Hook::default().asks_for("A_TOKEN"));
+    }
 }

@@ -35,7 +35,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{SECRET_VARIABLES, check::clean};
+use crate::{SECRET_VARIABLES, check::clean, keys_on_view};
 
 const LONGEST: Duration = Duration::from_secs(120);
 
@@ -64,6 +64,8 @@ pub struct Failed {
 pub fn reading(folder: &Path) -> Command {
     let mut command = careful(folder);
     stay_offline(&mut command);
+    // Whoever never goes online needs none.
+    keys_on_view().iter().for_each(|name| _ = command.env_remove(name));
     command
 }
 
@@ -319,6 +321,33 @@ mod tests {
             fs::write(&path, format!("[filter \"x\"]\n\tclean = \"{}\"\n", self.starts())).unwrap();
             path.display().to_string()
         }
+    }
+
+    /// Git ends at once when it gets only some of them. What macOS takes out is taken out here, on every
+    /// system.
+    #[test]
+    fn settings_in_variables_go_on_together() {
+        let repo = Repo::new();
+        let ask = |setting: &str, value: &str| {
+            let variables = [
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", setting),
+                ("GIT_CONFIG_VALUE_0", value),
+                ("GH_TOKEN", "maple"),
+            ];
+            let variables = variables.map(|(name, value)| (name.into(), value.into()));
+            let gone = crate::keys_among(&variables);
+            let mut git = Command::new("git");
+            git.args(["config", "--list"]).current_dir(repo.path()).envs(variables);
+            gone.iter().for_each(|name| _ = git.env_remove(name));
+            let done = git.output().unwrap();
+            assert!(done.status.success(), "{setting}: {}", String::from_utf8_lossy(&done.stderr));
+            (String::from_utf8(done.stdout).unwrap(), gone.len())
+        };
+        let (said, gone) = ask("user.name", "Ada");
+        assert!(said.contains("user.name=Ada") && gone == 1, "{said}");
+        let (said, gone) = ask("http.extraHeader", "Authorization: Basic maple");
+        assert!(!said.contains("maple") && gone == 4, "{said}");
     }
 
     /// Wherever a repository keeps its settings, a filter in them is found. For each of these `git

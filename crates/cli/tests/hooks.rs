@@ -188,6 +188,37 @@ async fn a_hook_that_fails_or_hangs_stops_nothing() {
     }
 }
 
+/// F-0294: macOS shows the variables of a hook to every command, so it gets no key that nobody has named. A
+/// guard that can't do its work without one says which, and never what it holds.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_hook_gets_the_keys_that_somebody_named() {
+    let stage = Stage::new([]).await;
+    let guard = stage.home.path().join("guard.sh");
+    std::fs::write(&guard, "[ \"$CHECK_TOKEN\" = maple ] || { echo 'no token' >&2; exit 1; }").unwrap();
+    let by_file = only("UserPromptSubmit", command(&format!("sh {}", guard.display())));
+    let by_line = only("UserPromptSubmit", command("[ \"${CHECK_TOKEN}\" = maple ]"));
+    let mut by_settings: Value = serde_json::from_str(&by_file).unwrap();
+    by_settings["env"] = json!({"CHECK_TOKEN": "${CHECK_TOKEN}"});
+    // Ours it never gets, whoever asks.
+    let ours = only("UserPromptSubmit", command("[ -z \"$BLINK_API_KEY\" ]"));
+    for (settings, works) in
+        [(by_file, false), (by_line, true), (by_settings.to_string(), true), (ours, true)]
+    {
+        stage.model.push(Reply::text("Done."));
+        let mut command = stage.command(&["-p", "go", "--settings", &settings]);
+        command.env("CHECK_TOKEN", "maple");
+        let ended = stage.end(command, None).await;
+        assert_eq!((ended.code, ended.stderr.is_empty()), (Some(0), works), "{settings}: {}", ended.stderr);
+        assert!(!ended.stderr.contains("maple"), "{}", ended.stderr);
+        if !works {
+            let says = "exit code 1. no token. It didn't get CHECK_TOKEN, because on macOS every command could read it \
+                        there. If it needs it, add this to your settings: \"env\": {\"CHECK_TOKEN\": \"${CHECK_TOKEN}\"}";
+            assert!(ended.stderr.contains(says), "{}", ended.stderr);
+        }
+    }
+}
+
 /// F-0297: a guard that is missing guards all the same, when the person says so.
 #[tokio::test]
 async fn a_hook_that_must_work_stops_the_call_when_it_does_not() {
