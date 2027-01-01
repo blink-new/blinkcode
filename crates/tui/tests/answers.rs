@@ -384,7 +384,7 @@ fn what_is_hidden_counts_down() {
         (words[1].parse::<usize>().unwrap(), row.contains("hidden"))
     };
     let mut before = hidden(&screen);
-    assert!(before.1 && screen.contains("PgDn") && screen.contains("enter choose"), "{screen}");
+    assert!(before.1 && screen.contains("ctrl+o shows all") && screen.contains("enter choose"), "{screen}");
     for _ in 0..40 {
         person.press(Code::PageDown);
         screen = has_read(&mut person);
@@ -477,4 +477,57 @@ fn a_number_in_a_sentence_answers_nothing() {
             assert!(screen.contains(written) && screen.contains("more thing"), "{before} {after}: {screen}");
         }
     }
+}
+
+/// 4S11: what has no room is one key away, in the whole window. Reading it is no answer, and after it the question has
+/// to be seen again.
+#[test]
+fn ctrl_o_shows_all_that_a_question_hides() {
+    let mut person = Person::new();
+    person.size = (90, 30);
+    let command: String = (1..=60).map(|n| format!("echo step {n:02}\n")).collect();
+    wants_to_run(&mut person, None, &command);
+    let screen = has_read(&mut person);
+    assert!(screen.contains("rows hidden") && screen.contains("ctrl+o shows all"), "{screen}");
+    let mut seen = person.ctrl('o');
+    assert!(seen.contains("step 01") && !seen.contains("Yes, run it once"), "{seen}");
+    for key in [Code::Char('1'), Code::Char('y'), Code::Enter] {
+        person.waits(3_000);
+        person.press(key);
+        assert_eq!(answers(&mut person), [], "{key:?}");
+    }
+    person.press(Code::Home);
+    (0..6).for_each(|_| seen.push_str(&person.press(Code::PageDown)));
+    for n in 1..=60 {
+        assert!(seen.contains(&format!("step {n:02}")), "{n}");
+    }
+    let screen = person.press(Code::Escape);
+    assert!(screen.contains("Yes, run it once"), "{screen}");
+    person.press(Code::Char('1'));
+    assert_eq!(answers(&mut person), [], "nobody has seen the answers again yet");
+    person.press(Code::Backspace);
+    has_read(&mut person);
+    person.press(Code::Char('1'));
+    assert_eq!(answers(&mut person), allowed("r1"));
+}
+
+/// 4S11: a change that fits into the window stands there whole. Our own words about the mode, and what was said
+/// before, take no row from it.
+#[test]
+fn a_change_goes_before_our_words() {
+    let mut person = Person::with_agents(0);
+    person.size = (120, 36);
+    person.sees(None, message("assistant", &"- said before\n".repeat(30)));
+    let added: String = (1..=18).map(|n| format!("+line {n:02}\n")).collect();
+    person.app.preview("r1".into(), "/work/shop/a.js", &format!("@@ -1,0 +1,18 @@\n{added}"), false);
+    person.sees(
+        None,
+        json!({"type": "permission_requested", "request_id": "r1", "reason": "This mode asks before changing files",
+            "call": {"id": "c1", "name": "Edit", "arguments": "{}"}, "access": {"kind": "write", "paths": ["/work/shop/a.js"]}}),
+    );
+    let screen = has_read(&mut person);
+    for n in 1..=18 {
+        assert!(screen.contains(&format!("line {n:02}")), "{n}\n{screen}");
+    }
+    assert!(!screen.contains("hidden") && !screen.contains("This mode asks"), "{screen}");
 }
