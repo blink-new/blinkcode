@@ -593,6 +593,12 @@ async fn the_next_model_of_the_list_stands_in() {
     assert_eq!((asked(&stage.model).len(), asked(&other).len()), (3, 2), "it stays with the second");
     let told = format!("{MODEL} was asked, and our-model answered.");
     assert!(ended.lines().iter().any(|line| line["text"] == told), "{}", ended.stdout);
+    // What it took stands under its own name, and nothing under the one that only refused.
+    let booked: Vec<Value> =
+        ended.lines().into_iter().filter(|line| line["type"] == "usage_updated").collect();
+    assert!(!booked.is_empty() && booked.iter().all(|line| line["model"] == "corp:our-model"), "{booked:?}");
+    let by_model: Vec<String> = ended.result()["modelUsage"].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(by_model, ["corp:our-model"]);
     for request in asked(&other) {
         assert_eq!(request.body["model"], "our-model");
         assert!(!format!("{:?}", request.headers).contains(KEY));

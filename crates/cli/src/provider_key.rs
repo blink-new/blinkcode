@@ -30,6 +30,9 @@ pub const NOT_A_KEY: &str = "Keys can't contain spaces. Copy the key again.";
 const ANOTHER: &str = "For another provider, set its name and `baseUrl` under `providers` in your settings \
      first. Then: blinkcode login NAME";
 
+/// Where a key comes from that a command prints.
+pub const HELPER: &str = "apiKeyHelper";
+
 /// The name of the file for people without a keychain.
 pub const FILE: &str = "provider-keys.json";
 
@@ -93,7 +96,7 @@ pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint)
     let variables = match &endpoint.key {
         Key::Env(variables) => variables.as_slice(),
         // The client asks the command itself, whenever it needs the key.
-        Key::Command(_) => return Ok(Found { key: None, source: "apiKeyHelper".into(), note: None }),
+        Key::Command(_) => return Ok(Found { key: None, source: HELPER.into(), note: None }),
         // An address of the person's own: it may want a key, and then they have saved one.
         Key::None if Endpoint::preset(&endpoint.id).is_none() => &[],
         _ => return none_needed(),

@@ -52,7 +52,7 @@ fn told(refusal: Refusal) -> String {
     let Refusal::Held(held) = refusal else { return refusal.to_string() };
     let files: Vec<_> = held.files.iter().map(|file| file.path.display().to_string()).collect();
     format!(
-        "these files are new or changed and need your approval: {}. Approve them with `blinkcode trust`, or name a \
+        "these files are new or changed and need your approval: {}. Look at them with `/trust` in a session, or start with `--trust`, or name a \
          script outside the project by its full path",
         files.join(", ")
     )

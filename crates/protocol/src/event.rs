@@ -184,10 +184,12 @@ pub enum EventBody {
     },
     /// What one model call used. The total of a session is the sum of these, over all agents.
     UsageUpdated {
+        /// Who answered, which can be another one than was asked.
         model: String,
         usage: Usage,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<Cost>,
+        /// Of the model of the session, also when another one stood in: room is made by this one.
         context_window: u64,
     },
     /// When a call to a model got what, also when it failed. A slow answer can be explained with it:
