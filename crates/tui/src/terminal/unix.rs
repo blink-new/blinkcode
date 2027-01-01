@@ -20,6 +20,7 @@ use std::{
 use super::{
     inbox::{Inbox, Message},
     modes::{self, Kind},
+    writes::WRITES,
 };
 
 /// The settings the shell had. Written once, before anything is changed.
@@ -391,14 +392,13 @@ pub fn is_active() -> bool {
 }
 
 /// Write everything, however slowly the terminal takes it.
-pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
+pub fn write_all(bytes: &[u8]) -> io::Result<()> {
     let output = OUTPUT.load(Ordering::SeqCst);
-    while !bytes.is_empty() {
+    WRITES.all(bytes, |bytes| {
         // SAFETY: the slice is live, and its length is the one given.
         let written = unsafe { libc::write(output, bytes.as_ptr().cast(), bytes.len()) };
         if let Ok(written) = usize::try_from(written) {
-            bytes = &bytes[written..];
-            continue;
+            return Ok(written);
         }
         let error = io::Error::last_os_error();
         match error.kind() {
@@ -411,8 +411,8 @@ pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
             }
             _ => return Err(error),
         }
-    }
-    Ok(())
+        Ok(0)
+    })
 }
 
 /// Until the terminal is gone.

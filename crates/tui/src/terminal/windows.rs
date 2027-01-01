@@ -32,6 +32,7 @@ use windows_sys::Win32::{
 use super::{
     inbox::{Inbox, Message},
     modes::{self, Kind},
+    writes::WRITES,
 };
 
 struct Before {
@@ -260,8 +261,8 @@ pub fn is_active() -> bool {
     ACTIVE.load(Ordering::SeqCst)
 }
 
-pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
-    while !bytes.is_empty() {
+pub fn write_all(bytes: &[u8]) -> io::Result<()> {
+    WRITES.all(bytes, |bytes| {
         let mut written = 0;
         let length = u32::try_from(bytes.len().min(32 * 1024)).unwrap_or(0);
         // SAFETY: the slice is live and at least `length` long.
@@ -274,9 +275,8 @@ pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
                 ptr::null_mut(),
             ))?;
         }
-        bytes = &bytes[written as usize..];
-    }
-    Ok(())
+        Ok(written as usize)
+    })
 }
 
 fn read() {

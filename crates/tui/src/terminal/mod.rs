@@ -15,6 +15,7 @@ mod saver;
 mod unix;
 #[cfg(windows)]
 mod windows;
+mod writes;
 
 use std::{
     collections::VecDeque,
@@ -45,6 +46,7 @@ pub(crate) use system::columns;
 use unix as system;
 #[cfg(windows)]
 use windows as system;
+use writes::WRITES;
 
 pub use system::window;
 
@@ -296,6 +298,8 @@ fn restore_after_a_panic() {
             if std::env::var("BLINKCODE_TEST_BREAKS").is_ok_and(|asked| asked.contains("giving-back")) {
                 panic!("broken on purpose");
             }
+            // Another thread can be drawing.
+            WRITES.end();
             system::restore();
             before(info);
             if was_active {
