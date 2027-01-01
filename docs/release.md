@@ -27,6 +27,8 @@ cargo build -p blinkcode-mcp --example mcp_test_server --locked --target x86_64-
 cargo nextest run --workspace --locked --no-fail-fast --target x86_64-unknown-linux-musl
 ```
 
+**What the release brings from "Now" leaves the pinned issue "Roadmap",** because it stands in the changelog then. Whoever makes the release does it.
+
 **After npm has the version, its commit gets a tag with a message,** such as `git tag -a v0.1.5 -m "Blink Code 0.1.5" <commit>`. The commit is the one that npm names as the source of the packages.
 
 **When a run breaks off** in the middle, start its failed jobs again. What npm has already is left out. This is also what to do when npm doesn't show a program within ten minutes.
