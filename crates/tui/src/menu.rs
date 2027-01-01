@@ -37,12 +37,12 @@ pub enum Kind {
 pub enum Fit {
     /// The letters are there in order, with others between them. That can be anything.
     Scattered,
+    /// What was typed stands within a word, as `voice` does in `invoice`.
+    Within,
     /// A command that is none here, and there is nothing to say but that.
     Missing,
     /// What it is for says it, and the earlier the better.
     About(Reverse<usize>),
-    /// What was typed stands within a word.
-    Within,
     /// A command that is none here, with what to use in its place.
     Elsewhere,
     Word,

@@ -1575,10 +1575,12 @@ impl App {
         if has_name || query.chars().count() < LEAST_ABOUT {
             return all;
         }
-        // No name fits, so what one of the person's own is for finds it.
+        // No name fits, so what one of the person's own is for finds it. Further down a description also says what it
+        // is not for.
         let (own, wanted) = (all.len() - self.custom.len(), search::query(query));
         for (item, custom) in all[own..].iter_mut().zip(&self.custom) {
-            let about = search::word_at(&custom.description, &wanted).map(|at| Fit::About(Reverse(at)));
+            let about = search::word_at(first_sentence(&custom.description), &wanted);
+            let about = about.map(|at| Fit::About(Reverse(at)));
             item.fits = item.fit(query).max(about);
         }
         all
@@ -1640,7 +1642,7 @@ impl App {
             let before = files.iter().take_while(|file| of_file(file) >= Some(near)).count();
             // Its first sentence. The others are for the model, on when to use it.
             let about = text::prose(about.lines().next().unwrap_or_default());
-            let about = about.split_once(". ").map_or(&*about, |(first, _)| first).trim_end_matches('.');
+            let about = first_sentence(&about).trim_end_matches('.');
             let item = Item::new(text::exact(name), format!("agent   {about}")).that_wants_more(true);
             (before.min(FILES_FIRST), item)
         };
@@ -2205,6 +2207,10 @@ impl App {
 fn is_name_after_slash(word: &str) -> bool {
     let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '.', '\\']);
     word.strip_prefix('/').is_some_and(is_name)
+}
+
+fn first_sentence(text: &str) -> &str {
+    text.split_once(". ").map_or(text, |(first, _)| first)
 }
 
 /// What fits best comes first. Of commands that fit as well, our own come first, by the names we use and then by

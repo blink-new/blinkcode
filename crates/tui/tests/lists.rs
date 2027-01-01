@@ -57,7 +57,7 @@ fn a_skill_is_found_by_what_it_is_for() {
     person.app.set_commands(vec![
         about("acme-delegate", "Hands work to another agent and opens the pull request at the end"),
         about("ship", "Open a pull request for this branch"),
-        about("weather", "Fetch the forecast, the wind, etc."),
+        about("weather", "Fetch the forecast, the wind, etc. Never use it for a pull request or for voice"),
         about("notes", "Write release notes and help with the undo log"),
     ]);
     person.types("/pull");
@@ -72,6 +72,10 @@ fn a_skill_is_found_by_what_it_is_for() {
         assert!(screen.contains(found) && !screen.contains("/notes"), "{screen}");
     }
     person.ctrl('u');
+    person.types("/voice");
+    let screen = person.screen();
+    assert!(screen.contains("doesn't support this command") && !screen.contains("/weather"), "{screen}");
+    person.ctrl('u');
     person.types("/tch");
     assert!(person.screen().contains("No command fits"), "within a word is no word: {}", person.screen());
 }
@@ -84,8 +88,8 @@ fn what_fits_best_is_taken() {
         ("/access", "accessibility", "/accessibility"),
         ("/voice", "my-voice", "/my-voice"),
         ("/vim", "vim-maker", "/vim-maker"),
-        ("/voice", "invoices", "/invoices"),
-        // Here there is something to say, and that is more than letters within a word.
+        // Letters within a word are no fit for a name that somebody knows.
+        ("/voice", "invoices", "/voice"),
         ("/memory", "inmemory", "/memory"),
         ("/mode ask", "ask", "/mode Ask first"),
         ("/mode dont", "ask", "/mode Allowed only"),
