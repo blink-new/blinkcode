@@ -22,7 +22,7 @@ use crate::{
     servers::{self, MoreServers, ServerState},
     settings::{Configured, Kept, Settings},
     transcript::Direction,
-    usage::{News, Status},
+    usage::{Known, News, Status},
 };
 
 /// The title of the page behind `?`.
@@ -73,6 +73,15 @@ impl App {
     pub(super) fn show_usage(&mut self) {
         self.open_page(Page::new("Usage", About::Usage(Box::default())));
         self.effects.push(Effect::Usage { days: true });
+    }
+
+    /// What was known the last time, before the first frame of that page.
+    pub fn knew_usage(&mut self, mut known: Known) {
+        let names = known.week.iter_mut().flat_map(|week| &mut week.models);
+        names.for_each(|(model, _)| *model = self.model_title(model));
+        if let Some(Page { about: About::Usage(usage), .. }) = &mut self.page {
+            usage.knew(known);
+        }
     }
 
     /// Something new for that page, when it is still open.

@@ -24,9 +24,22 @@ pub enum Payer {
     Other(String),
 }
 
+/// What was known the last time, so that the page has numbers in its first frame. Of the account that is signed in now,
+/// and never of another one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub payer: Payer,
+    pub account: Option<Account>,
+    pub week: Option<Week>,
+    /// When the account said it, in milliseconds since 1970.
+    pub at: u64,
+}
+
 /// What the account says. Each part is there only when it did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Account {
+    /// It has said everything. Before that a part that is missing says nothing yet.
+    pub is_whole: bool,
     /// Such as `Max`.
     pub plan: Option<String>,
     pub allowance: Option<Allowance>,
@@ -45,11 +58,20 @@ pub struct Account {
     pub workspace: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    Day,
+    Week,
+    Month,
+}
+
 /// The credits of this period.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Allowance {
     pub limit: f64,
     pub used: f64,
+    /// How long they have to last, when somebody knows.
+    pub period: Option<Period>,
     /// Such as `Jan 14`. Without it nobody knows whether they will be new.
     pub new_on: Option<String>,
 }
@@ -79,6 +101,10 @@ pub struct Usage {
     /// The outer one is `None` as long as the account hasn't answered.
     pub account: Option<Option<Account>>,
     pub is_offline: bool,
+    /// The numbers are those of an earlier answer, of this moment in milliseconds since 1970.
+    pub known_at: Option<u64>,
+    /// The account was asked and didn't answer, so the earlier numbers stay.
+    pub has_failed: bool,
     pub week: Option<Option<Week>>,
     pub has_details: bool,
     /// Somebody wants to add money. Where no browser opens, the address has to be there to read.
@@ -89,10 +115,30 @@ impl Usage {
     pub fn learn(&mut self, news: News) {
         match news {
             News::Payer(payer) => self.payer = Some(payer),
-            News::Account(account) => (self.account, self.is_offline) = (Some(account), false),
-            News::Offline => (self.account, self.is_offline) = (Some(None), true),
+            News::Account(Some(account)) => {
+                if account.is_whole {
+                    self.known_at = None;
+                }
+                (self.account, self.is_offline, self.has_failed) = (Some(Some(account)), false, false);
+            }
+            // Numbers with their age say more than that there are none.
+            News::Account(None) | News::Offline if self.known_account().is_some() => {
+                (self.is_offline, self.has_failed) = (news == News::Offline, true);
+            }
+            News::Account(None) | News::Offline => {
+                (self.account, self.is_offline, self.has_failed) = (Some(None), news == News::Offline, true);
+            }
             News::Week(week) => self.week = Some(week),
         }
+    }
+
+    /// What was known the last time, until something newer is there.
+    pub fn knew(&mut self, known: Known) {
+        self.payer = Some(known.payer);
+        if let Some(account) = known.account {
+            (self.account, self.known_at) = (Some(Some(account)), Some(known.at));
+        }
+        self.week = known.week.map(Some);
     }
 
     pub fn known_account(&self) -> Option<&Account> {

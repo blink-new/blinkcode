@@ -268,6 +268,13 @@ pub struct Model {
     pub provider: String,
     /// They wrote it into the settings themselves, for a provider of their own.
     pub is_own: bool,
+    /// Who made it, as people call them: `Anthropic`. Empty when nobody says. The models of one maker come one after the
+    /// other, the newest first.
+    pub maker: String,
+    /// It stands folded at the end of its maker.
+    pub is_older: bool,
+    /// The person has marked it.
+    pub is_favorite: bool,
     /// Why it can't be used right now.
     pub unavailable: Option<String>,
 }

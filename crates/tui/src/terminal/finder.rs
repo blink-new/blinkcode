@@ -27,7 +27,7 @@ use crate::{
     servers::{MoreServers, OtherServer, ServerOrder},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
-    usage::News,
+    usage::{Known, News},
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
@@ -93,6 +93,17 @@ pub trait Host: Send + Sync {
     /// Tell who pays and what the account says, and with `days` what was spent in the last ones. Each part as
     /// soon as it is known. It may wait for the network.
     fn usage(&self, _days: bool, _tell: &(dyn Fn(News) + Sync)) {}
+
+    /// What was known the last time, for the first frame of that page. It is asked each time the page opens, and must
+    /// not wait for anything.
+    fn known_usage(&self) -> Option<Known> {
+        None
+    }
+
+    /// Mark a model as one to have at hand, or no longer. `model` is the value of its choice.
+    fn favorite(&self, _model: &str, _is_on: bool) -> Result<(), String> {
+        Err("There are no settings here".into())
+    }
 
     /// The settings of the page, as the files have them now.
     fn settings(&self) -> Kept {

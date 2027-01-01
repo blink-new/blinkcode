@@ -274,9 +274,11 @@ impl Payer {
         let allowance = plan.allowance().map(|(limit, used)| Allowance {
             limit: limit.0,
             used: used.0,
+            period: None,
             new_on: plan.credits_reset_at.as_deref().and_then(day),
         });
         Ok(Account {
+            is_whole: true,
             plan: plan.name.or_else(|| info.plan.as_deref().map(with_capital)),
             allowance,
             credits_left: standing.credits.map(|credits| credits.plan_credits.0),

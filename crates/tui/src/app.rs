@@ -623,6 +623,11 @@ pub enum Effect {
         /// Also what was spent in the last days.
         days: bool,
     },
+    /// Keep that this model is one to have at hand, or no longer.
+    Favorite {
+        model: String,
+        is_on: bool,
+    },
     /// Show what is new.
     Changelog,
     /// Look for servers of other tools; answer with [`App::set_more_servers`].

@@ -637,8 +637,20 @@ impl Window<'_> {
                         });
                     }
                     Effect::Usage { days } => {
+                        // It is in memory, and stands in the first frame of the page.
+                        if let Some(known) = self.host.known_usage().filter(|_| days) {
+                            app.knew_usage(known);
+                        }
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
+                    }
+                    Effect::Favorite { model, is_on } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || {
+                            if let Err(why) = host.favorite(&model, is_on) {
+                                inbox.say(why);
+                            }
+                        });
                     }
                     Effect::Changelog => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());

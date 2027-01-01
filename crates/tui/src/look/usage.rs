@@ -602,8 +602,10 @@ mod tests {
     }
 
     fn account() -> Account {
-        let allowance = Allowance { limit: 1_500.0, used: 570.0, new_on: Some("Jan 14".into()) };
+        let allowance =
+            Allowance { limit: 1_500.0, used: 570.0, period: None, new_on: Some("Jan 14".into()) };
         Account {
+            is_whole: true,
             plan: Some("Max".into()),
             allowance: Some(allowance),
             credits_left: Some(970.0),
@@ -692,7 +694,7 @@ mod tests {
         let (shown, heard) = with(account());
         assert!(![shown, heard].iter().any(|text| text.contains("from your plan") || text.contains("next")));
         // Of less than one credit no call starts.
-        let used_up = Allowance { limit: 100.0, used: 100.0, new_on: None };
+        let used_up = Allowance { limit: 100.0, used: 100.0, period: None, new_on: None };
         let used_up = Account {
             allowance: Some(used_up),
             credits_left: Some(0.4),
@@ -823,7 +825,7 @@ mod tests {
         assert!(!shown.contains("Plan credits") && shown.contains("Context"), "{shown}");
         assert_eq!(payer(&own), "anthropic, ANTHROPIC_API_KEY");
         let mut late = account();
-        late.allowance = Some(Allowance { limit: 100.0, used: 130.0, new_on: None });
+        late.allowance = Some(Allowance { limit: 100.0, used: 130.0, period: None, new_on: None });
         let shown = text(&usage(Some(late)), &meter(19_000), 88);
         assert!(
             shown.contains("100% used") && shown.contains("0 of 100 left") && !shown.contains("resets"),
