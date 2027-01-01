@@ -346,6 +346,15 @@ impl ChangeJournal {
         }
     }
 
+    /// What to say about the commits made since a time, in milliseconds since 1970: undo leaves them.
+    pub fn commits_stay(&self, since: u64) -> Option<String> {
+        match &git::commits_since(&self.core.path(""), since)[..] {
+            [] => None,
+            [one] => Some(format!("The commit made since then stays in Git: {one}")),
+            commits => Some(format!("{} commits made since then stay in Git", commits.len())),
+        }
+    }
+
     /// Bytes on disk that are only there for undo in this project.
     pub fn disk_used(&self) -> Result<u64> {
         self.core.disk_used()

@@ -7,9 +7,8 @@ use std::{
 
 use super::place;
 
-/// The files Git tracks around a folder, by real path. `None` when there is no repository or
-/// its index can't be read, and then nothing is claimed.
-pub(crate) fn tracked(folder: &Path) -> Option<HashSet<PathBuf>> {
+/// The repository around a folder: its files, and what Git keeps about them.
+fn around(folder: &Path) -> Option<(&Path, PathBuf)> {
     let top = folder.ancestors().find(|p| p.join(".git").exists())?;
     let mut git = top.join(".git");
     if git.is_file() {
@@ -17,6 +16,42 @@ pub(crate) fn tracked(folder: &Path) -> Option<HashSet<PathBuf>> {
         let text = String::from_utf8(place::read_some(&git, 1 << 16).ok()?).ok()?;
         git = top.join(text.strip_prefix("gitdir:")?.trim());
     }
+    Some((top, git))
+}
+
+/// The commits made here since a time, in milliseconds since 1970, as Git's own record of the branch says: the
+/// beginning of their numbers and their first lines, the newest first. None when the branch is back where it was, and
+/// when another one was checked out since: then nobody can tell what is where.
+pub(crate) fn commits_since(folder: &Path, since: u64) -> Vec<String> {
+    let record = around(folder).and_then(|(_, git)| place::read_some(&git.join("logs/HEAD"), 64 << 20).ok());
+    let record = record.unwrap_or_default();
+    // `<from> <to> <name> <<address>> <seconds> <zone>\t<what>: <first line>`
+    let entry = |line: &[u8]| {
+        let line = String::from_utf8_lossy(line).into_owned();
+        let (who, what) = line.split_once('\t')?;
+        let seconds: u64 = who.rsplit(' ').nth(1)?.parse().ok()?;
+        let mut ids = who.split(' ').map(str::to_owned);
+        (seconds >= since / 1000).then_some((ids.next()?, ids.next()?, what.to_owned()))
+    };
+    let lines = record.split(|byte| *byte == b'\n').rev().skip_while(|line| line.is_empty());
+    let entries: Vec<_> = lines.map_while(entry).collect();
+    let is = |what: &str, words: &[&str]| words.iter().any(|word| what.starts_with(word));
+    let is_back = entries.last().zip(entries.first()).is_some_and(|((from, ..), (_, to, _))| from == to);
+    if is_back || entries.iter().any(|(.., what)| is(what, &["checkout"])) {
+        return Vec::new();
+    }
+    let made = entries.iter().filter(|(.., what)| is(what, &["commit", "merge", "cherry-pick", "revert"]));
+    let named = made.map(|(_, to, what)| {
+        let first_line = what.split_once(": ").map_or("", |(_, line)| line);
+        format!("{} {first_line}", to.get(..7).unwrap_or(to)).trim_end().to_owned()
+    });
+    named.collect()
+}
+
+/// The files Git tracks around a folder, by real path. `None` when there is no repository or
+/// its index can't be read, and then nothing is claimed.
+pub(crate) fn tracked(folder: &Path) -> Option<HashSet<PathBuf>> {
+    let (top, git) = around(folder)?;
     let index = git.join("index");
     let names = names(&place::read_some(&index, u64::MAX).ok()?)?;
     Some(names.into_iter().map(|name| top.join(name)).collect())
@@ -141,5 +176,38 @@ mod tests {
             let want: HashSet<PathBuf> = names.iter().map(|n| dir.path().join(n)).collect();
             assert_eq!(tracked(&dir.path().join("deep")), Some(want), "version {version}");
         }
+    }
+
+    /// A commit of the same second counts: Git keeps no finer time.
+    #[test]
+    fn commits_are_named_from_a_time_until_the_branch_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join(".git/logs/HEAD");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        assert!(commits_since(dir.path(), 0).is_empty());
+        let entries = [
+            ("0", "aaaaaaaaaa", 100, "commit (initial): start"),
+            ("aaaaaaaaaa", "bbbbbbbbbb", 200, "commit: one: a\ttab"),
+            ("bbbbbbbbbb", "cccccccccc", 300, "commit (amend): two"),
+            ("cccccccccc", "aaaaaaaaaa", 400, "reset: moving to a"),
+        ];
+        let text = |entries: &[(&str, &str, u64, &str)]| -> String {
+            let line =
+                |(from, to, at, what): &(_, _, _, _)| format!("{from} {to} A B <a@b.c> {at} -0800\t{what}\n");
+            entries.iter().map(line).collect()
+        };
+        fs::write(&record, text(&entries[..3])).unwrap();
+        let deep = dir.path().join("deep/er");
+        let all = ["ccccccc two", "bbbbbbb one: a\ttab", "aaaaaaa start"];
+        for (since, count) in [(0, 3), (100_999, 3), (101_000, 2), (201_000, 1), (301_000, 0)] {
+            assert_eq!(commits_since(&deep, since), all[..count], "since {since}");
+        }
+        fs::write(&record, text(&entries)).unwrap();
+        assert!(commits_since(&deep, 101_000).is_empty(), "the branch is back where it was");
+        let other = [entries[1], ("bbbbbbbbbb", "dddddddddd", 300, "checkout: moving from main to other")];
+        fs::write(&record, text(&other)).unwrap();
+        assert!(commits_since(&deep, 101_000).is_empty(), "another branch");
+        fs::write(&record, "nothing of Git's\n").unwrap();
+        assert!(commits_since(&deep, 0).is_empty());
     }
 }
