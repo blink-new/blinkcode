@@ -440,6 +440,41 @@ fn commands_wait_in_their_order() {
     assert!(leaves(&mut engine));
 }
 
+/// A server runs for ever. So the row says that it waits for that, and what ends it.
+#[test]
+fn what_waits_for_a_command_says_so() {
+    let mut engine = Engine::at_work();
+    engine.ends("done");
+    engine.write("!npm run dev", Code::Enter);
+    let Some(Command::RunOwn(own)) = engine.orders.pop_front() else { panic!("{:?}", engine.orders) };
+    let id = own.id().to_owned();
+    engine.sees(json!({"type": "own_started", "id": id, "command": "npm run dev"}));
+    let screen = engine.write("/new", Code::Enter);
+    assert!(screen.contains("after npm run dev, esc stops it") && !screen.contains("this turn"), "{screen}");
+    engine.press(Code::Escape);
+    assert_eq!(engine.orders.pop_front(), Some(Command::Stop { id: id.clone() }));
+    let end = json!({"type": "own_finished", "id": id, "how": "stopped", "output": "", "duration_ms": 5});
+    engine.sees(end);
+    let effects = engine.person.app.take_effects();
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::Switch(None))), "{effects:?}");
+}
+
+/// Somebody who sends with Ctrl+Enter writes new lines with Enter, and the screen names their key.
+#[test]
+fn enter_can_write_a_new_line() {
+    let mut engine = Engine::at_work();
+    engine.person.size = (120, 40);
+    engine.person.app.set_shortcuts(r#"{"enter": "new-line", "ctrl+enter": "send"}"#);
+    engine.person.types("one");
+    engine.press(Code::Enter);
+    let screen = engine.person.types("two");
+    assert!(engine.orders.is_empty() && screen.contains("ctrl+enter next step"), "{screen}");
+    engine.press(Key { ctrl: true, ..Key::new(Code::Enter) });
+    engine.settle();
+    engine.reads();
+    assert_eq!(engine.read, ["one\ntwo"]);
+}
+
 /// After a stop all of it stands in the prompt, in its order, and one more Enter sends it.
 #[test]
 fn esc_brings_all_of_it_back() {

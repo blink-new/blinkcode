@@ -1267,7 +1267,6 @@ impl Window<'_> {
         self.write_beside_history(move |path| history::add(path, &folder, &words, is_own));
     }
 
-    /// A full disk costs the history, not the work.
     /// The window is gone, and with it what waited on it.
     fn keep_line(&self, app: &mut App) {
         app.keep_line();
@@ -1283,6 +1282,7 @@ impl Window<'_> {
         self.write_beside_history(move |path| drafts::keep(path, &folder, &name, draft));
     }
 
+    /// A full disk costs the history, not the work.
     fn write_beside_history(&self, write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static) {
         if let Some(path) = self.history.clone() {
             self.saver.add(move || drop(write(&path)));

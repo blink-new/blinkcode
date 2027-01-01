@@ -272,9 +272,10 @@ impl History {
         Some(Withheld { number: entry.number, at, was })
     }
 
-    /// They were not what the provider refused.
+    /// They were not what the provider refused. When a summary has come in between, something else stands there.
     pub fn give_back(&mut self, withheld: Withheld) {
-        if let Some(entry) = self.entries.get_mut(withheld.at) {
+        let entry = self.entries.get_mut(withheld.at).filter(|entry| entry.number == withheld.number);
+        if let Some(entry) = entry {
             entry.tokens = estimate_message(&withheld.was);
             entry.message = withheld.was;
         }

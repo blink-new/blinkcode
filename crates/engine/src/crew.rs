@@ -511,6 +511,7 @@ impl AgentHost {
             }
         };
         if let Some(why) = why {
+            self.has_left_one.store(true, Ordering::SeqCst);
             self.leave_behind(&id, &request.description, work);
             return Ok(goes_on(format!(
                 "Agent {id} is not done. {why} You are told when it is done. Don't wait for it by asking; go on with \

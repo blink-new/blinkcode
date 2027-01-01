@@ -1901,12 +1901,12 @@ impl App {
         self.own_lines = ansi::lines(text, OWN_LINES);
     }
 
-    /// The person's own keys, as their file has them.
-    /// True when they are new. They count with the next [`App::set_shortcuts`].
+    /// The keys of Claude Code's own file. True when they are new. They count with the next [`App::set_shortcuts`].
     pub fn set_keys_elsewhere(&mut self, text: String) -> bool {
         std::mem::replace(&mut self.keys_elsewhere, text) != self.keys_elsewhere
     }
 
+    /// The person's own keys, as their file has them.
     pub fn set_shortcuts(&mut self, text: &str) {
         let (shortcuts, problems) = Shortcuts::read(text);
         self.shortcuts = shortcuts;
