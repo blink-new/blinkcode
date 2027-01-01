@@ -148,7 +148,7 @@ fn keys_typed_too_early_are_kept() {
 
 /// TUI-189, TUI-190, TUI-239, TUI-240, TUI-271
 #[test]
-fn commands_are_typed_and_never_pasted() {
+fn a_command_is_one_however_it_got_there() {
     let played = play("first-start", &[], light());
     let terminal = &played.terminal;
     terminal.wait_until("an empty prompt", is_idle).unwrap();
@@ -157,10 +157,12 @@ fn commands_are_typed_and_never_pasted() {
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(1)[0]["type"], "plan_rewind");
 
-    terminal.paste("/exit").unwrap();
-    terminal.wait_for_marked("/exit").unwrap();
+    // Copied out of a page, with the line end. It waits for Enter, and is no question to the model.
+    terminal.paste("/undo\n").unwrap();
+    terminal.wait_for_marked("/undo").unwrap();
+    assert_eq!(played.commands(1).len(), 1);
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(played.commands(2)[1]["parts"][0]["text"], "/exit");
+    assert_eq!(played.commands(2)[1]["type"], "plan_rewind");
 
     terminal.type_text("/etc/hosts is wrong").unwrap();
     terminal.wait_for("/etc/hosts is wrong").unwrap();

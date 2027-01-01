@@ -177,7 +177,7 @@ impl App {
         }
     }
 
-    /// A paste is always text. It opens no list, runs no command and answers nothing.
+    /// A paste runs nothing and answers nothing. It is text, unless it is the line of a command: that waits for Enter.
     fn paste(&mut self, text: &str) {
         self.may_move = false;
         if self.questions.is_armed()
@@ -209,6 +209,9 @@ impl App {
             self.is_command = false;
         }
         self.menu = None;
+        if self.draft.is_empty() && !self.draft.is_own() && self.type_pasted_command(text.trim()) {
+            return;
+        }
         // It is a command line then, for everybody to see, and only Enter runs it.
         let text = match text.trim_start().strip_prefix('!') {
             Some(command) if self.draft.is_empty() && !self.draft.is_own() && self.shown_agent.is_none() => {
@@ -230,6 +233,29 @@ impl App {
         } else {
             self.effects.push(Effect::Drop { whose: self.shown_agent.clone(), text: text.to_owned(), paths });
         }
+    }
+
+    /// One line that begins with the name of a command is that command, as if somebody had typed it: people copy them
+    /// out of a page. A path that begins like one isn't, and neither is a text of several lines.
+    fn type_pasted_command(&mut self, line: &str) -> bool {
+        let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let Some(word) = name.strip_prefix('/').filter(|_| !line.contains(['\n', '\r'])) else {
+            return false;
+        };
+        if commands::find(word).is_none() && !self.custom.iter().any(|custom| custom.name == word) {
+            return false;
+        }
+        name.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+        if !rest.is_empty() {
+            self.edit_draft(Code::Char(' ').into());
+        }
+        // Words that a list looks for are typed. The others were written elsewhere, and stay marked as that.
+        if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) {
+            rest.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+        } else if !rest.is_empty() {
+            self.draft.paste(rest);
+        }
+        true
     }
 
     /// Keys that mean the same everywhere. Returns false for the others.
@@ -785,6 +811,19 @@ impl App {
         self.is_command = !past.is_own && self.draft.text().starts_with('/');
     }
 
+    /// The whole name of a command that needs more, and Enter: the list of what may follow opens, as it does from the
+    /// list of commands. False when there is a word already, or nothing to choose from and the name waited for a word.
+    fn asks_what_follows(&mut self, text: &str) -> bool {
+        let name = text.trim_end();
+        if name.contains(char::is_whitespace) {
+            return false;
+        }
+        self.draft.take();
+        self.draft.type_text(name);
+        self.edit_draft(Code::Char(' ').into());
+        self.menu.is_some() || name == text
+    }
+
     /// Returns false when it isn't a command, so it is a message.
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
@@ -794,8 +833,13 @@ impl App {
             self.say(&format!("Use /{name} in the main conversation    esc back"));
             return true;
         }
+        let is_custom = self.custom.iter().any(|custom| custom.name == name);
+        let says_too_little = !is_custom && matches!(asked, Asked::Wrong(_)) || self.finds(&name);
+        if says_too_little && self.asks_what_follows(text) {
+            return true;
+        }
         match asked {
-            _ if self.custom.iter().any(|custom| custom.name == name) => return false,
+            _ if is_custom => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 self.answered = Some(text.to_owned());
@@ -2023,10 +2067,11 @@ mod tests {
             for name in [&builtin.name].into_iter().chain(builtin.also) {
                 let typed = format!("/{name}");
                 let got = after(&typed, skills(), true);
-                // One that says too little alone gets the list of what may follow.
+                // One that says too little alone gets the list of what may follow. Somebody who has closed the list
+                // of commands, or brought the line back with Up, gets the same.
                 let waits = got[0] == format!("{typed} ") && got[2].ends_with("[] None");
-                let waits = waits && !builtin.argument.is_empty();
-                assert!(waits || got == after(&typed, Vec::new(), false), "{typed}: {got:?}");
+                assert!(!waits || !builtin.argument.is_empty(), "{typed}: {got:?}");
+                assert_eq!(got, after(&typed, Vec::new(), false), "{typed}");
                 assert!(commands::find(name).is_some_and(|found| found.name == builtin.name), "{typed}");
             }
         }
