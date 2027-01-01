@@ -99,9 +99,8 @@ impl blinkcode_engine::Servers for SessionServers {
     }
 
     fn for_agent(&self, model: &ModelInfo, may_use: Option<MayUse>) -> Arc<dyn ToolSource> {
-        let rereads_cheaply = model.price.is_some_and(|price| price.rereads_cheaply());
-        let tools = self.0.mcp.toolset(model.context_window).rereads_cheaply(rereads_cheaply);
-        Arc::new(OfAgent { tools: tools.of_those(may_use), knows_of_notes: AtomicBool::new(false) })
+        let tools = self.0.mcp.toolset(model.context_window).of_those(may_use);
+        Arc::new(OfAgent { tools, knows_of_notes: AtomicBool::new(false) })
     }
 
     fn starting(&self) -> Vec<String> {
