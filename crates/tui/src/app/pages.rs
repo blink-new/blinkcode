@@ -234,7 +234,6 @@ impl App {
             About::Status(status) => Sheet {
                 rows: self.status_rows(status, width),
                 aside: format!("Blink Code {}", env!("CARGO_PKG_VERSION")),
-                keys: vec![('d', if status.has_details { "overview" } else { "details" })],
                 ..Sheet::default()
             },
             About::Doctor(notes) => Sheet {
@@ -355,10 +354,6 @@ impl App {
             (About::Settings(settings), Did::Choice(at)) => {
                 let settings = settings.clone();
                 self.change_setting(at, &settings);
-            }
-            (About::Status(status), Did::Key('d', _)) => {
-                status.has_details = !status.has_details;
-                page.scroll = 0;
             }
             (About::Context(context), Did::Key('d', _)) => {
                 context.has_details = !context.has_details;

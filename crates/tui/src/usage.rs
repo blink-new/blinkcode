@@ -107,5 +107,4 @@ pub struct Status {
     pub more: Option<Vec<(String, String)>>,
     /// Who pays, once the account has said it.
     pub workspace: Option<String>,
-    pub has_details: bool,
 }

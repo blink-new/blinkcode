@@ -103,12 +103,11 @@ async fn no_two_sums_have_the_same_words() {
         terminal.wait_for("Ask first").unwrap();
         say(&terminal, "/status");
         terminal.wait_for("Acme, BLINK_API_KEY").unwrap();
-        terminal.type_text("d").unwrap();
         let screen = terminal.wait_for(words).unwrap();
         assert_eq!(leave(terminal), 0);
         screen
     };
-    let screen = details("Trust");
+    let screen = details("Come back");
     assert!(!screen.contains("today") && !screen.contains("Spent"), "{screen}");
     let file = stage.home.path().join("blinkcode/settings.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();

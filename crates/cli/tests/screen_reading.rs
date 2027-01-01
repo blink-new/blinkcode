@@ -327,6 +327,11 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     let folder = stage.home.path().join("blinkcode");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+    // 4P49: the files of Claude Code count, so they are named as well.
+    let theirs = stage.home.path().join(".claude");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("settings.json"), r#"{"permissions": {"ask": ["Bash(git push *)"]}}"#)
+        .unwrap();
     let terminal = ready(&stage, &[]);
     terminal.resize(60, 160).unwrap();
     say(&terminal, "go");
@@ -336,8 +341,12 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.press(Key::Enter).unwrap();
     let parts =
         [env!("CARGO_PKG_VERSION"), "test/model", "low", "Askfirst", "BLINK_API_KEY", "blinkcode--resume"];
-    // The rest is one key away.
-    let more = ["1allow,1deny", "settings.json:", "Thinkingsetin"];
+    let more = [
+        "1allow,1ask,1deny",
+        "settings.json:",
+        "Thinkingsetin",
+        "~/.claude/settings.json,~/blinkcode/settings.json",
+    ];
     // It opens at once, and what has to be read from files comes a moment later.
     let shows = |parts: &[&str]| {
         terminal.wait_until(&format!("all of {parts:?}"), |screen| {
@@ -346,9 +355,9 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
             parts.iter().all(|part| joined.contains(part))
         })
     };
-    let screen = shows(&parts).unwrap();
-    terminal.type_text("d").unwrap();
-    shows(&more).unwrap();
+    shows(&parts).unwrap();
+    let screen = shows(&more).unwrap();
+    assert!(!screen.contains("details") && !screen.contains("Trust"), "{screen}");
     assert!(!screen.contains("esc stop"), "here Esc goes back\n{screen}");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("esc stop").unwrap();
@@ -369,10 +378,12 @@ async fn the_status_has_the_proxy_and_the_certificates() {
     terminal.resize(60, 160).unwrap();
     say(&terminal, "/status");
     terminal.wait_for("This session").unwrap();
-    wait_for_words(&terminal, "Own certificate can't be used.");
-    let first = terminal.screen();
-    terminal.type_text("d").unwrap();
     wait_for_words(&terminal, "Proxy http://proxy.example:3128");
+    let first = terminal.screen();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/doctor");
+    wait_for_words(&terminal, "Own certificate can't be used.");
     let screen = first + &terminal.screen();
     let joined: String = screen.split_whitespace().collect();
     for part in [

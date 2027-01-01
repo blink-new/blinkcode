@@ -44,11 +44,7 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
         let origin = config.origin(key).filter(|origin| origin.level != Level::BuiltIn);
         out.extend(origin.map(|origin| (name.to_owned(), format!("{}: {origin}", origin.level.name()))));
     }
-    let files = [Level::User, Level::Project, Level::ProjectLocal]
-        .into_iter()
-        .filter_map(|level| config.file_of(level))
-        .filter(|file| file.exists())
-        .map(|file| out::short(&file.display().to_string()));
+    let files = config.files_read().into_iter().map(|file| out::short(&file.display().to_string()));
     out.push(("Settings".to_owned(), files.collect::<Vec<_>>().join(", ")));
     out.push(("Rules".to_owned(), rules(config)));
     // What was spent is on `/usage`. Here it matters how much of a limit is left.
@@ -62,7 +58,8 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
     out.push(("Additional folders".to_owned(), folders.join(", ")));
     let trust = match (config.held_back().len(), config.trust().trusted) {
         (0, true) => "This project is trusted".to_owned(),
-        (0, false) => "Nothing in this project runs on its own".to_owned(),
+        // It brings nothing that would need a yes.
+        (0, false) => String::new(),
         (held, _) => format!("{held} off until trusted · /trust"),
     };
     out.push(("Trust".to_owned(), trust));
@@ -97,5 +94,5 @@ fn rules(config: &Config) -> String {
     };
     let parts = [(Behavior::Allow, "allow"), (Behavior::Ask, "ask"), (Behavior::Deny, "deny")];
     let said: Vec<_> = parts.into_iter().filter_map(|(behavior, name)| count(behavior, name)).collect();
-    if said.is_empty() { "No custom rules".to_owned() } else { said.join(", ") }
+    said.join(", ")
 }

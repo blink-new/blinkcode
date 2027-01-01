@@ -454,8 +454,7 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
     out
 }
 
-/// `/status`: what the screen knows itself, the account and how full the conversation is. The rest is one key
-/// away.
+/// `/status`: what the screen knows itself, the account, what the settings say, and how full the conversation is.
 pub fn status(
     status: &Status,
     own: &[(&str, &str)],
@@ -474,14 +473,6 @@ pub fn status(
         out
     };
     let is_account = |name: &str| name == "Sign-in";
-    // Of what comes from outside, these belong to the first look.
-    const FIRST: [&str; 4] = ["Session", "Come back", "Instructions", "Company"];
-    if status.has_details {
-        let rest = more.iter().filter(|(name, value)| {
-            !is_account(name) && !is_note(name) && !FIRST.contains(&&**name) && !value.is_empty()
-        });
-        return rest.flat_map(|(name, value)| rows_of(name, value)).collect();
-    }
     let mut out: Vec<Line> = own
         .iter()
         .filter(|(_, value)| !value.is_empty())
@@ -493,8 +484,8 @@ pub fn status(
         _ => sign_in.to_owned(),
     };
     out.extend(rows_of("Account", &account));
-    let first = more.iter().filter(|(name, value)| FIRST.contains(&&**name) && !value.is_empty());
-    out.extend(first.flat_map(|(name, value)| match &**name {
+    let rest = more.iter().filter(|(name, value)| !is_account(name) && !is_note(name) && !value.is_empty());
+    out.extend(rest.flat_map(|(name, value)| match &**name {
         // It can be a whole prompt, and its beginning says which one it is.
         "Session" => rows_of(name, &text::shorten(value, width.saturating_sub(page.names))),
         _ => rows_of(name, value),

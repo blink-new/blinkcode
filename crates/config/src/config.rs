@@ -361,6 +361,15 @@ impl Config {
         self.merged.at(&key.split('.').collect::<Vec<_>>()).map(Node::to_value)
     }
 
+    /// The settings files of the person and of the project that were read, also those of `.claude`, in the order in
+    /// which they count.
+    pub fn files_read(&self) -> Vec<&Path> {
+        let own = [Level::User, Level::Project, Level::ProjectLocal];
+        let read =
+            self.sources.iter().filter(|source| own.contains(&source.level) && source.file.is_absolute());
+        read.map(|source| &*source.file).collect()
+    }
+
     pub(crate) fn text_of(&self, origin: &Origin) -> Option<&str> {
         let is_it = |source: &&Source| source.level == origin.level && source.file == origin.file;
         self.sources.iter().find(is_it).map(|source| &*source.text)
