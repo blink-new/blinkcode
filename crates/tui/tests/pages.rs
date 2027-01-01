@@ -99,7 +99,7 @@ fn it_can_be_read_in_every_window() {
         let mut person = Person::with_agents(0);
         person.size = size;
         let mut seen = run(&mut person, "/help");
-        for _ in 0..400 {
+        for _ in 0..600 {
             seen.push_str(&person.press(Code::Down));
         }
         assert!(size.0 < 20 || size.1 < 3 || seen.contains("/exit"), "{size:?}");

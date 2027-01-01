@@ -1329,14 +1329,13 @@ impl Window<'_> {
     }
 }
 
-/// Typed before the keyboard was ours: Enter came as a line feed. The text is kept, but not the
-/// Enter, because nobody saw a prompt when it was pressed. Answers of the terminal may follow
+/// Typed before the keyboard was ours: Enter came as a line feed. The text is kept, but no Enter behind
+/// it or alone, because nobody saw a prompt when it was pressed. Answers of the terminal may follow
 /// in the same read.
 fn drop_early_enter(bytes: &mut Vec<u8>) {
     let typed = bytes.iter().position(|byte| *byte == 0x1b).unwrap_or(bytes.len());
-    if typed > 1 && bytes[typed - 1] == b'\n' {
-        bytes.remove(typed - 1);
-    }
+    let text = bytes[..typed].iter().rposition(|byte| *byte != b'\n').map_or(0, |last| last + 1);
+    bytes.drain(text..typed);
 }
 
 /// Milliseconds since 1970 that never go back.
@@ -1453,7 +1452,10 @@ mod tests {
             ("fix the bug\n\x1b[?62c", "fix the bug\x1b[?62c"),
             ("a\nb\n", "a\nb"),
             ("\x1b[?62c", "\x1b[?62c"),
-            ("\n", "\n"),
+            ("fix the bug\n\n", "fix the bug"),
+            // Behind the question whose key it is, one more Enter stood in the prompt as an empty line.
+            ("\n", ""),
+            ("\n\n\x1b[?62c", "\x1b[?62c"),
             ("", ""),
         ] {
             let mut bytes = given.as_bytes().to_vec();

@@ -569,8 +569,11 @@ async fn the_first_page_in_the_scrollback() {
     terminal.press(Key::Down).unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.press(Key::Down).unwrap();
-    let screen = terminal.wait_until("the second to be marked", |_| true).unwrap();
-    assert_eq!(screen.matches("How do you want to connect?").count(), 1, "{screen}");
+    // A look in the middle of drawing sees only a part of it.
+    let is_one_page = |screen: &str| {
+        screen.matches("How do you want to connect?").count() == 1 && screen.contains("esc quit")
+    };
+    terminal.wait_until("one page, and all of it", is_one_page).unwrap();
     assert!(!String::from_utf8_lossy(&terminal.raw_output()).contains("\u{1b}[?1049h"));
     terminal.press(Key::Enter).unwrap();
     first_answer(&terminal, &other);

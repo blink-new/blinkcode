@@ -242,15 +242,15 @@ async fn a_guard_that_does_not_work_speaks_up() {
     stage.model.push(good_morning());
     let terminal = open(&stage, ASKS, &[]);
     // An event nobody knows is the one that can wait.
-    let screen = terminal.wait_for("1 setup note · /doctor").unwrap();
-    let text = in_one_line(&screen);
+    terminal.wait_for("1 setup note · /doctor").unwrap();
+    let mut screen = String::new();
     for words in [
         "There is no event PermisionRequest, so its hooks never run. Did you mean PermissionRequest?",
         "sandbox.network.local has no effect in this version.",
     ] {
-        assert!(text.contains(words), "{words}: {screen}");
+        screen = terminal.wait_until(words, |screen| in_one_line(screen).contains(words)).unwrap();
     }
-    assert!(!text.contains("Bell"), "{screen}");
+    assert!(!in_one_line(&screen).contains("Bell"), "{screen}");
 
     let screen = ask(&terminal);
     let line = "Hook echo 'guard fell' >&2; exit 3 failed and isn't blocking calls · /doctor";
