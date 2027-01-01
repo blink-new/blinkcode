@@ -57,13 +57,16 @@ impl App {
         let file = row.as_ref().and_then(|row| row.at.clone());
         agents.problem = None;
         match (letter, row, file) {
-            ('n', ..) => agents.form = Some(Box::new(AgentForm::new(agents.folders.clone(), None))),
+            ('n', ..) => {
+                agents.form = Some(Box::new(AgentForm::new(agents.folders.clone(), agents.names(), None)))
+            }
             ('e', Some(row), Some(_)) => match AgentForm::of(&row) {
                 Some(form) => agents.form = Some(Box::new(form)),
                 None => return true,
             },
             ('c', Some(row), _) if row.copy.is_some() => {
-                agents.form = Some(Box::new(AgentForm::new(agents.folders.clone(), row.copy)));
+                agents.form =
+                    Some(Box::new(AgentForm::new(agents.folders.clone(), agents.names(), row.copy)));
             }
             ('o', _, Some(file)) => {
                 // What somebody wrote there is on the page afterwards.
@@ -108,7 +111,7 @@ impl App {
         let Some(form) = &mut agents.form else { return false };
         let is_enter = key.code == Code::Enter && !(key.shift || key.alt || key.ctrl);
         match (form.step, key.code) {
-            (Step::Parts, Code::Escape) => {
+            (Step::Parts | Step::Begin, Code::Escape) => {
                 let is_changed = form.is_changed();
                 if is_changed && !self.is_second(&Again::DropAgent) {
                     self.ask_again(Again::DropAgent, "esc again throws away what you wrote");
@@ -118,22 +121,34 @@ impl App {
                 agents.form = None;
                 self.form_moved(0);
             }
-            (_, Code::Escape) => {
+            (step, Code::Escape) => {
                 let row = form.back().unwrap_or(0);
+                if step == Step::Drafting {
+                    // An empty one ends the one before, and nothing else.
+                    self.commands.push(Command::Draft { question: String::new() });
+                }
                 self.form_moved(row);
             }
             // A paste that comes as keys has lines, too.
-            (Step::Words(Part::Prompt), Code::Enter) if is_enter && key.burst => form.text.type_text("\n"),
+            (Step::Words(Part::Prompt | Part::Wish), Code::Enter) if is_enter && key.burst => {
+                form.text.type_text("\n")
+            }
+            (Step::Words(Part::Wish), Code::Enter) if is_enter => {
+                if is_one_press && let Some(Chosen::Draft(question)) = form.asks() {
+                    self.commands.push(Command::Draft { question });
+                    self.form_moved(0);
+                }
+            }
             (Step::Words(_), Code::Enter) if is_enter => {
                 if is_one_press {
                     let row = form.back().unwrap_or(0);
                     self.form_moved(row);
                 }
             }
-            (Step::Words(Part::Prompt), Code::Up | Code::Down) => {
+            (Step::Words(Part::Prompt | Part::Wish), Code::Up | Code::Down) => {
                 form.text.go_row(key.code == Code::Down);
             }
-            (Step::Words(Part::Prompt), _) => drop(form.text.key(key)),
+            (Step::Words(Part::Prompt | Part::Wish), _) => drop(form.text.key(key)),
             (Step::Words(_), _) => {
                 // These are one line.
                 if key.code != Code::Enter && !(key.ctrl && key.code == Code::Char('j')) {
@@ -150,9 +165,17 @@ impl App {
                 form.text.key(key);
                 page.begin();
             }
-            (Step::Parts | Step::Tools, _) => return false,
+            (Step::Parts | Step::Begin | Step::Drafting | Step::Tools, _) => return false,
         }
         true
+    }
+
+    /// The model has answered to the sentence of a new agent, or the error says why there is no answer.
+    pub(super) fn agent_drafted(&mut self, question: &str, answer: Result<&str, &str>) {
+        let Some(Page { about: About::Agents(agents), .. }) = &mut self.page else { return };
+        if agents.form.as_mut().is_some_and(|form| form.drafted(question, answer)) {
+            self.form_moved(0);
+        }
     }
 
     /// A paste while a part is written. Only what it is told has more than one line.
@@ -160,7 +183,7 @@ impl App {
         let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty()) else { return false };
         let About::Agents(agents) = &mut page.about else { return false };
         let Some(form) = agents.form.as_mut().filter(|form| form.is_writing()) else { return false };
-        if form.step == Step::Words(Part::Prompt) {
+        if matches!(form.step, Step::Words(Part::Prompt | Part::Wish)) {
             form.text.type_text(&text.replace("\r\n", "\n").replace('\r', "\n"));
         } else {
             form.text.type_text(&text.split_whitespace().collect::<Vec<_>>().join(" "));

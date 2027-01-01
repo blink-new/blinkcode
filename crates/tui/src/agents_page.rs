@@ -148,6 +148,10 @@ impl AgentsPage {
         }
     }
 
+    pub fn names(&self) -> Vec<String> {
+        self.rows.iter().map(|row| row.name.clone()).collect()
+    }
+
     fn opened(&self) -> Option<&AgentRow> {
         self.rows.iter().find(|row| Some(row.key()) == self.open)
     }

@@ -185,7 +185,7 @@ fn may_break_here(previous: char) -> bool {
     matches!(previous, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{2e80}'..='\u{9fff}')
 }
 
-fn is_hidden(letter: char, previous: char, exact: bool) -> bool {
+pub fn is_hidden(letter: char, previous: char, exact: bool) -> bool {
     match letter {
         '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
         '\u{200b}' => exact || !may_break_here(previous),

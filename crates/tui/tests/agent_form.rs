@@ -4,10 +4,12 @@ mod support;
 
 use std::path::PathBuf;
 
+use blinkcode_protocol::Command;
 use blinkcode_tui::{
     AgentCopy, AgentFile, AgentFolder, AgentFolders, AgentOf, AgentOrder, AgentRow, AgentWords, AgentsNow,
     Choice, Code, Effect, Input, Key, Model,
 };
+use serde_json::json;
 use support::*;
 
 fn folder(shown: &str) -> AgentFolder {
@@ -82,6 +84,14 @@ fn goes_to(person: &mut Person, row: &str) -> String {
     panic!("no row {row}: {}", person.screen());
 }
 
+/// A new one, without a draft.
+fn by_hand(person: &mut Person) -> String {
+    let begin = person.types("n");
+    assert!(begin.contains("Describe it") && begin.contains("Write it yourself"), "{begin}");
+    person.press(Code::Down);
+    enter(person)
+}
+
 fn writes(person: &mut Person, row: &str, text: &str) -> String {
     goes_to(person, row);
     person.types(text);
@@ -99,7 +109,7 @@ fn orders(person: &mut Person) -> Vec<AgentOrder> {
 #[test]
 fn a_new_agent_is_written_by_hand() {
     let mut person = on_the_page(Vec::new());
-    let form = person.types("n");
+    let form = by_hand(&mut person);
     assert!(form.contains("New agent") && form.contains("~/.claude/agents/name.md"), "{form}");
     let missing = goes_to(&mut person, "Write it");
     assert!(missing.contains("It needs a name") && orders(&mut person).is_empty(), "{missing}");
@@ -145,7 +155,7 @@ fn a_new_agent_is_written_by_hand() {
 #[test]
 fn esc_throws_nothing_away_at_once() {
     let mut person = on_the_page(vec![mine(words("critic"))]);
-    person.types("n");
+    by_hand(&mut person);
     goes_to(&mut person, "What for");
     person.types("Looks.");
     assert!(person.press(Code::Escape).contains("Looks."));
@@ -247,7 +257,7 @@ fn a_model_and_tools_are_chosen_from_lists() {
     };
     let models = vec![listed("deep/flash-4", "Deep Flash 4"), listed("moon/k3", "Kimi K3")];
     person.app.set_models(models, false);
-    person.types("n");
+    by_hand(&mut person);
     let all = goes_to(&mut person, "Model");
     assert!(all.contains("Deep Flash 4") && all.contains("Kimi K3"), "{all}");
     let few = person.types("kimi");
@@ -267,6 +277,60 @@ fn a_model_and_tools_are_chosen_from_lists() {
     assert!(form.contains("Read, Glob, Grep, Edit, Write, WebFetch, WebSearch"), "{form}");
 }
 
+/// A sentence is enough. The draft stands on the form like words of the person's own, and is written only after that.
+#[test]
+fn a_model_writes_a_draft_when_it_is_asked() {
+    let mut person = on_the_page(vec![mine(words("critic"))]);
+    let asks = |person: &mut Person, text: &str| {
+        person.types(text);
+        person.press(Code::Enter);
+        let commands = person.app.take_commands();
+        let [Command::Draft { question }] = &commands[..] else { panic!("{commands:?}") };
+        question.clone()
+    };
+    let drafted = |person: &mut Person, question: &str, answer: &str, is_error: bool| {
+        person.sees(
+            None,
+            json!({"type": "drafted", "question": question, "answer": answer, "is_error": is_error}),
+        );
+        person.screen()
+    };
+    person.types("n");
+    let asks_for_it = enter(&mut person);
+    assert!(asks_for_it.contains("enter write a draft"), "{asks_for_it}");
+    assert!(person.app.take_commands().is_empty(), "nobody asked yet");
+    let question = asks(&mut person, "Checks links.");
+    assert!(question.contains("Checks links.") && question.contains("critic"), "{question}");
+    let waits = person.screen();
+    assert!(waits.contains("Your model writes a draft") && waits.contains("Checks links."), "{waits}");
+
+    // An answer that came too late, or to something else, changes nothing.
+    assert!(drafted(&mut person, "other", "{}", false).contains("writes a draft"));
+    let again = person.press(Code::Escape);
+    assert!(again.contains("Checks links.") && !again.contains("writes a draft"), "{again}");
+    let ended = Command::Draft { question: String::new() };
+    assert_eq!(person.app.take_commands(), [ended], "nobody waits for it any more, and a turn goes on");
+    let good = r#"{"name": "link checker", "description": "Checks the links.", "tools": ["Read", "Fly"],
+                   "prompt": "Open each link.\nList the broken ones."}"#;
+    assert!(!drafted(&mut person, &question, good, false).contains("link-checker"));
+
+    let question = asks(&mut person, " Often.");
+    let why = drafted(&mut person, &question, "There is no answer: no credits.", true);
+    assert!(why.contains("no credits") && why.contains("Checks links. Often."), "{why}");
+    let question = asks(&mut person, "");
+    let form = drafted(&mut person, &question, good, false);
+    for words in
+        ["link-checker", "Checks the links.", "List the broken ones.", "no such tool: Fly", "link-checker.md"]
+    {
+        assert!(form.contains(words), "{words}: {form}");
+    }
+    assert!(orders(&mut person).is_empty(), "it was only shown");
+    goes_to(&mut person, "Write it");
+    assert!(
+        matches!(&orders(&mut person)[..], [AgentOrder::Add { words, .. }] if words.name == "link-checker")
+    );
+}
+
 /// For the eyes: `LOOK=1 cargo nextest run -E 'test(how_the_form_looks)' --no-capture`.
 #[test]
 fn how_the_form_looks() {
@@ -278,6 +342,8 @@ fn how_the_form_looks() {
     };
     let mut person = on_the_page(vec![mine(words("critic")), of_plugin]);
     let mut screens = vec![person.screen(), person.types("n")];
+    person.press(Code::Down);
+    screens.push(enter(&mut person));
     writes(&mut person, "Name", "reviewer");
     goes_to(&mut person, "Told");
     person.types("You review a change.");
@@ -286,6 +352,11 @@ fn how_the_form_looks() {
     screens.push(goes_to(&mut person, "Tools"));
     person.press(Code::Escape);
     screens.push(goes_to(&mut person, "Model"));
+    let mut person = on_the_page(Vec::new());
+    person.types("n");
+    enter(&mut person);
+    screens.push(person.types("Checks the links in my documents and lists the broken ones."));
+    screens.push(person.press(Code::Enter));
     if std::env::var_os("LOOK").is_some() {
         screens.iter().for_each(|screen| println!("{screen}\n{}", "=".repeat(90)));
     }

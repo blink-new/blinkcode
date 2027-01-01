@@ -944,6 +944,9 @@ impl App {
         // In a session that goes on, an event tells when it was. The clock only knows when it was read.
         let happened = if event.at > 0 { event.at.min(self.now) } else { self.now };
         match event.body {
+            EventBody::Drafted { question, answer, is_error } => {
+                self.agent_drafted(&question, if is_error { Err(&answer) } else { Ok(&answer) });
+            }
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {

@@ -805,7 +805,8 @@ impl App {
             match &mut page.about {
                 About::Call(call) if call.find.is_on() => self.draw_find(screen, place, foot, &mut call.find),
                 About::Agents(agents) if agents.form.as_ref().is_some_and(|form| form.is_writing_words()) => {
-                    let keys = choices::keys_of(&[("enter", "done"), ("esc", "back")], place.width);
+                    let does = agents.form.as_ref().map_or("done", |form| form.enter_does());
+                    let keys = choices::keys_of(&[("enter", does), ("esc", "back")], place.width);
                     put_row(screen, place, foot, &keys);
                 }
                 About::Rules(_) if is_written => {

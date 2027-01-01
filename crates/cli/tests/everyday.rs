@@ -547,12 +547,16 @@ async fn an_agent_is_made_and_works_in_the_same_session() {
     say(&terminal, "/agents");
     terminal.wait_for("explore").unwrap();
     terminal.type_text("n").unwrap();
-    terminal.wait_for("New agent").unwrap();
+    terminal.wait_for("Write it yourself").unwrap();
     // It has to be read before Enter does something to it.
     let enter = || {
         std::thread::sleep(std::time::Duration::from_millis(700));
         terminal.press(Key::Enter).unwrap();
     };
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for_marked("Write it yourself").unwrap();
+    enter();
+    terminal.wait_for("Told").unwrap();
     for (title, words, row) in [
         ("Its name", "critic", 1),
         ("What it is for", "Finds faults.", 2),
@@ -595,6 +599,52 @@ async fn an_agent_is_made_and_works_in_the_same_session() {
     terminal.type_text("u").unwrap();
     terminal.wait_until("it to be back", |screen| !screen.contains("Deleted")).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+/// F-0160: the model of the session makes a draft from a sentence, with one request that holds nothing else. It is a file
+/// only after the person has seen it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sentence_becomes_an_agent() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/agents");
+    terminal.wait_for("explore").unwrap();
+    terminal.type_text("n").unwrap();
+    terminal.wait_for_marked("Describe it").unwrap();
+    // It has to be read before Enter does something to it.
+    let enter = || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        terminal.press(Key::Enter).unwrap();
+    };
+    enter();
+    terminal.wait_for("What should it do?").unwrap();
+    assert!(stage.asked().is_empty());
+    let draft = json!({"name": "link-checker", "description": "Checks links.", "tools": ["Read", "WebFetch"],
+                       "prompt": "Open each link."});
+    stage.model.push(Reply::text(&format!("```json\n{draft}\n```")));
+    terminal.type_text("Check the links in my documents").unwrap();
+    terminal.wait_for("in my documents").unwrap();
+    // Right behind so many letters it would be a line of a paste.
+    enter();
+    let form = terminal.wait_for("Open each link.").unwrap();
+    assert!(form.contains("link-checker") && form.contains("Read, WebFetch"), "{form}");
+    let asked = stage.asked();
+    let [request] = &asked[..] else { panic!("{asked:?}") };
+    assert!(request["messages"].to_string().contains("Check the links in my documents"));
+    assert!(
+        request["messages"].as_array().unwrap().len() == 1 && request.get("tools").is_none(),
+        "{request}"
+    );
+
+    let file = stage.home.path().join("blinkcode/agents/link-checker.md");
+    assert!(!file.exists());
+    (0..6).for_each(|_| terminal.press(Key::Down).unwrap());
+    terminal.wait_for_marked("Write it").unwrap();
+    enter();
+    terminal.wait_for("Yours").unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("tools: Read, WebFetch\n") && text.ends_with("Open each link.\n"), "{text}");
 }
 
 /// The log of the screen is for us. When it can't be written, as after one start with `sudo`, the program works all the

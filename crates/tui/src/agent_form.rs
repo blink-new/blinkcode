@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use crate::{
+    agent_draft,
     agents_page::{AgentFile, AgentOrder, AgentRow},
     commands::Choice,
     composer::Composer,
@@ -53,6 +54,8 @@ pub struct AgentCopy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
+    /// What the model makes a draft from.
+    Wish,
     Name,
     About,
     Prompt,
@@ -60,6 +63,10 @@ pub enum Part {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
+    /// Whether the model makes a draft first.
+    Begin,
+    /// It is at it.
+    Drafting,
     /// All parts, to go to one of them or to write the file.
     Parts,
     Words(Part),
@@ -83,6 +90,8 @@ pub enum Chosen {
     /// Another step, or a tick.
     Step,
     Order(Box<AgentOrder>),
+    /// The model is asked this.
+    Draft(String),
 }
 
 #[derive(Debug)]
@@ -100,11 +109,17 @@ pub struct AgentForm {
     /// Why it wasn't written.
     pub problem: Option<String>,
     left_out: Vec<String>,
+    /// What the person wants it to do, in their words.
+    wish: String,
+    /// What was asked last. Another answer is for somebody who has gone back since.
+    asked: String,
+    /// The names of the agents there are.
+    taken: Vec<String>,
 }
 
 /// None of them changes anything.
-const READING: [&str; 5] = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"];
-const TOOLS: [(&str, &str); 8] = [
+pub const READING: [&str; 5] = ["Read", "Glob", "Grep", "WebFetch", "WebSearch"];
+pub const TOOLS: [(&str, &str); 8] = [
     ("Read", "read files"),
     ("Glob", "find files by name"),
     ("Grep", "search in files"),
@@ -120,7 +135,8 @@ const ALL_AND_READING: usize = 2;
 const MOST_MODELS: usize = 40;
 
 impl AgentForm {
-    pub fn new(folders: AgentFolders, copy: Option<AgentCopy>) -> Self {
+    pub fn new(folders: AgentFolders, taken: Vec<String>, copy: Option<AgentCopy>) -> Self {
+        let step = if copy.is_some() { Step::Parts } else { Step::Begin };
         let AgentCopy { words, left_out } = copy.unwrap_or_default();
         Self {
             of: None,
@@ -128,10 +144,13 @@ impl AgentForm {
             words,
             is_for_project: false,
             folders,
-            step: Step::Parts,
+            step,
             text: Composer::default(),
             problem: None,
             left_out,
+            wish: String::new(),
+            asked: String::new(),
+            taken,
         }
     }
 
@@ -139,19 +158,26 @@ impl AgentForm {
     pub fn of(row: &AgentRow) -> Option<Self> {
         let file = row.at.clone()?;
         let words = file.words.clone()?;
-        let form = Self::new(AgentFolders::default(), None);
-        Some(Self { of: Some((Box::new(row.clone()), file)), first: words.clone(), words, ..form })
+        let form = Self::new(AgentFolders::default(), Vec::new(), None);
+        Some(Self {
+            step: Step::Parts,
+            of: Some((Box::new(row.clone()), file)),
+            first: words.clone(),
+            words,
+            ..form
+        })
     }
 
     pub fn title(&self) -> &'static str {
         match (self.step, &self.of) {
+            (Step::Words(Part::Wish), _) => "What should it do?",
             (Step::Words(Part::Name), _) => "Its name",
             (Step::Words(Part::About), _) => "What it is for",
             (Step::Words(Part::Prompt), _) => "What it is told",
             (Step::Tools, _) => "Its tools",
             (Step::Model, _) => "Its model",
-            (Step::Parts, None) => "New agent",
-            (Step::Parts, Some(_)) => "Change agent",
+            (Step::Parts | Step::Begin | Step::Drafting, None) => "New agent",
+            (Step::Parts | Step::Begin | Step::Drafting, Some(_)) => "Change agent",
         }
     }
 
@@ -169,6 +195,10 @@ impl AgentForm {
         matches!(self.step, Step::Words(_))
     }
 
+    pub fn enter_does(&self) -> &'static str {
+        if self.step == Step::Words(Part::Wish) { "write a draft" } else { "done" }
+    }
+
     fn parts(&self) -> Vec<Row> {
         let mut rows = vec![Row::Words(Part::About), Row::Words(Part::Prompt), Row::Tools, Row::Model];
         if self.of.is_none() {
@@ -184,12 +214,57 @@ impl AgentForm {
     pub fn back(&mut self) -> Option<usize> {
         let step = self.step;
         match step {
-            Step::Parts => return None,
+            Step::Parts | Step::Begin => return None,
+            Step::Drafting => return self.writes_wish(),
             Step::Words(part) => self.take_words(part),
             Step::Tools | Step::Model => {}
         }
+        if step == Step::Words(Part::Wish) {
+            self.step = Step::Begin;
+            return Some(0);
+        }
         self.step = Step::Parts;
         Some(self.row_of(step))
+    }
+
+    /// To the sentence again, as it was.
+    fn writes_wish(&mut self) -> Option<usize> {
+        self.asked.clear();
+        self.text = composer(&self.wish);
+        self.step = Step::Words(Part::Wish);
+        Some(0)
+    }
+
+    /// Enter behind the sentence.
+    pub fn asks(&mut self) -> Option<Chosen> {
+        self.take_words(Part::Wish);
+        if self.wish.is_empty() {
+            return None;
+        }
+        (self.step, self.problem) = (Step::Drafting, None);
+        self.asked = agent_draft::question(&self.wish, &self.taken);
+        Some(Chosen::Draft(self.asked.clone()))
+    }
+
+    /// The model has answered. Says whether that was to what this form waits for.
+    pub fn drafted(&mut self, question: &str, answer: Result<&str, &str>) -> bool {
+        if self.step != Step::Drafting || self.asked != question {
+            return false;
+        }
+        let draft = match answer {
+            Ok(answer) => agent_draft::read(answer, &self.taken).ok_or_else(|| {
+                "The model wrote no draft. Say it in other words, or write it yourself".to_owned()
+            }),
+            Err(why) => Err(why.to_owned()),
+        };
+        match draft {
+            Ok(draft) => (self.words, self.problem, self.step) = (draft.words, draft.note, Step::Parts),
+            Err(why) => {
+                self.writes_wish();
+                self.problem = Some(why);
+            }
+        }
+        true
     }
 
     /// The row that led to this step.
@@ -198,7 +273,7 @@ impl AgentForm {
             Step::Words(part) => Row::Words(part),
             Step::Tools => Row::Tools,
             Step::Model => Row::Model,
-            Step::Parts => return 0,
+            Step::Parts | Step::Begin | Step::Drafting => return 0,
         };
         self.parts().iter().position(|other| *other == row).unwrap_or(0)
     }
@@ -207,8 +282,8 @@ impl AgentForm {
         let text = self.text.full_text();
         let one_line = || text.split_whitespace().collect::<Vec<_>>();
         match part {
-            // It is typed after `@`, so it is one word.
-            Part::Name => self.words.name = one_line().join("-").to_lowercase(),
+            Part::Name => self.words.name = one_word(&text),
+            Part::Wish => text.trim().clone_into(&mut self.wish),
             Part::About => self.words.about = one_line().join(" "),
             Part::Prompt => text.trim().clone_into(&mut self.words.prompt),
         }
@@ -217,7 +292,14 @@ impl AgentForm {
     /// Enter on this row.
     pub fn choose(&mut self, at: usize, models: &[Choice]) -> Option<Chosen> {
         match self.step {
-            Step::Words(_) => None,
+            Step::Words(_) | Step::Drafting => None,
+            Step::Begin => {
+                self.step = Step::Parts;
+                if at == 0 {
+                    self.writes_wish();
+                }
+                Some(Chosen::Step)
+            }
             Step::Parts => self.choose_part(at),
             Step::Tools => {
                 match at {
@@ -243,14 +325,10 @@ impl AgentForm {
 
     fn choose_part(&mut self, at: usize) -> Option<Chosen> {
         let row = self.parts().get(at).copied()?;
-        let begin = |text: &str| {
-            let mut composer = Composer::default();
-            composer.set(&Words::from(text));
-            composer
-        };
         match row {
             Row::Words(part) => {
-                self.text = begin(match part {
+                self.text = composer(match part {
+                    Part::Wish => &self.wish,
                     Part::Name => &self.words.name,
                     Part::About => &self.words.about,
                     Part::Prompt => &self.words.prompt,
@@ -344,6 +422,8 @@ impl AgentForm {
     /// `said` is what a key has just asked for.
     pub fn sheet(&mut self, models: &[Choice], said: Option<&str>, width: usize) -> Sheet {
         match self.step {
+            Step::Begin => begin(width),
+            Step::Drafting => self.drafting(width),
             Step::Parts => self.all_parts(said, width),
             Step::Words(part) => self.writing(part, width),
             Step::Tools => self.tools(width),
@@ -355,11 +435,8 @@ impl AgentForm {
         let mut sheet = Sheet { enter: "choose", ..Sheet::default() };
         if let Some(said) = said {
             sheet.rows.extend([said_line(said, width), Line::default()]);
-        } else if let Some(problem) = &self.problem {
-            let first = Line::new(&format!("{} ", signs::NEEDS_YOU.0), signs::NEEDS_YOU.1);
-            let problem = Line::new(&text::exact(problem), TEXT);
-            wrap(&problem, width, &first, &Line::new("  ", TEXT), &mut sheet.rows);
-            sheet.rows.push(Line::default());
+        } else {
+            self.say_problem(width, &mut sheet.rows);
         }
         for row in self.parts() {
             let (name, words, hint) = self.part(row);
@@ -393,10 +470,30 @@ impl AgentForm {
         sheet
     }
 
+    fn say_problem(&self, width: usize, out: &mut Vec<Line>) {
+        if let Some(problem) = &self.problem {
+            let first = Line::new(&format!("{} ", signs::NEEDS_YOU.0), signs::NEEDS_YOU.1);
+            let problem = Line::new(&text::exact(problem), TEXT);
+            wrap(&problem, width, &first, &Line::new("  ", TEXT), out);
+            out.push(Line::default());
+        }
+    }
+
+    fn drafting(&self, width: usize) -> Sheet {
+        let mut sheet = Sheet { moves: true, ..Sheet::default() };
+        let none = Line::default();
+        for line in self.wish.lines() {
+            wrap(&Line::new(&text::exact(line), TEXT), width, &none, &none, &mut sheet.rows);
+        }
+        sheet.rows.extend([Line::default(), Line::new("Your model writes a draft", ACCENT.bold())]);
+        sheet
+    }
+
     /// The name of a row, what it says, and what stands there while it says nothing.
     fn part(&self, row: Row) -> (&'static str, String, &'static str) {
         let words = &self.words;
         match row {
+            Row::Words(Part::Wish) => ("", String::new(), ""),
             Row::Words(Part::Name) => ("Name", words.name.clone(), "One word, such as reviewer"),
             Row::Words(Part::About) => (
                 "What for",
@@ -432,8 +529,14 @@ impl AgentForm {
     }
 
     fn writing(&mut self, part: Part, width: usize) -> Sheet {
-        let mut sheet = Sheet { enter: "done", ..Sheet::default() };
+        let mut sheet = Sheet::default();
+        if part == Part::Wish {
+            self.say_problem(width, &mut sheet.rows);
+        }
         let hint = match part {
+            Part::Wish => {
+                "A sentence or two, such as: Checks the links in my documents and lists the broken ones"
+            }
             Part::Name => "One word, such as reviewer. `@reviewer` starts it, and the model can, too",
             Part::About => "The model reads this to know when to start it",
             Part::Prompt => {
@@ -492,6 +595,30 @@ impl AgentForm {
         }
         sheet
     }
+}
+
+/// The first page of a new one.
+fn begin(width: usize) -> Sheet {
+    let mut sheet = Sheet { enter: "choose", ..Sheet::default() };
+    for (name, about) in [
+        ("Describe it", "say what it should do, and your model writes a draft"),
+        ("Write it yourself", "fill in each part"),
+    ] {
+        sheet.choices.push(sheet.rows.len());
+        sheet.rows.push(two(name, about, width));
+    }
+    sheet
+}
+
+fn composer(text: &str) -> Composer {
+    let mut composer = Composer::default();
+    composer.set(&Words::from(text));
+    composer
+}
+
+/// A name is typed after `@`, so it is one word.
+pub fn one_word(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join("-").to_lowercase()
 }
 
 /// What a second press of the same key does.
