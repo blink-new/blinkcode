@@ -1690,6 +1690,7 @@ impl App {
     /// How many credits a dollar of a model's price takes. `None` when Blink is paid in dollars.
     pub fn set_pays_in(&mut self, credits_for_a_dollar: Option<f64>) {
         self.pays_in = credits_for_a_dollar;
+        self.models_again();
     }
 
     /// What the empty prompt suggests, from what is in the folder. Not when somebody has begun already.

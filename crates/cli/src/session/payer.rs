@@ -2,7 +2,7 @@
 
 use std::{
     fmt,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use blinkcode_account::{
@@ -19,7 +19,12 @@ use blinkcode_tui::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 
-use super::{Failure, printed::Later, usage, who_pays::Left};
+use super::{
+    Failure,
+    printed::Later,
+    usage,
+    who_pays::{Left, WhoPays},
+};
 use crate::{
     auth,
     blink_key::{self, Chosen},
@@ -82,6 +87,8 @@ pub struct Payer {
     plan: Mutex<Option<String>>,
     /// What it had left when it was asked at the start.
     left: Mutex<Option<Left>>,
+    /// What the session has learned about the account.
+    learned: Arc<WhoPays>,
 }
 
 impl Payer {
@@ -93,6 +100,7 @@ impl Payer {
         config: &Config,
         named: Option<&str>,
         live: &Later,
+        learned: &Arc<WhoPays>,
     ) -> Result<Option<Self>, Failure> {
         let all = std::iter::once(client).chain(stand_ins.iter().map(|(client, _)| client));
         let clients: Vec<Client> = all.filter(|client| client.endpoint().id == "blink").cloned().collect();
@@ -112,6 +120,7 @@ impl Payer {
             wanted: Mutex::default(),
             plan: Mutex::default(),
             left: Mutex::default(),
+            learned: Arc::clone(learned),
         }))
     }
 
@@ -211,6 +220,12 @@ impl Payer {
             client.sign_in(new.key.clone(), new.workspace_id.clone());
         }
         *self.now() = Chosen::Key(new);
+        self.forget_the_account();
+    }
+
+    fn forget_the_account(&self) {
+        *lock(&self.left) = None;
+        self.learned.another_account();
     }
 
     fn take_printed(&self) {
@@ -218,6 +233,7 @@ impl Payer {
             client.sign_in_by(blink_key::renews(&self.config, &self.live));
         }
         *self.now() = Chosen::Helper;
+        self.forget_the_account();
     }
 
     /// No request goes out any more until somebody signs in, also none of an agent.

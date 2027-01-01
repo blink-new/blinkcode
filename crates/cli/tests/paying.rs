@@ -129,6 +129,51 @@ fn files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     paths.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
 }
 
+/// 4P14: credits paid until somebody signed in to an account with money in it. The page of models knows before the
+/// next answer, and so does what a limit sets aside.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_sign_in_the_new_account_says_what_pays() {
+    let stage = signed_in().await;
+    stage.has_models(&[(MODEL, 200_000), ("zai/glm-5.4", 200_000)]);
+    let left = |balance: f64| {
+        let left = json!({"data": {"remaining": balance, "plan_credits": 100}});
+        stage.model.route("/api/v1/ai/credits", Reply::json(left));
+    };
+    left(0.0);
+    let terminal = open(&stage, &["--max-budget-usd", "0.10"], &OVER_SSH);
+    terminal.wait_for("Blink Pro").unwrap();
+    let opens = |words: &str| {
+        terminal.type_text("/model ").unwrap();
+        terminal.wait_for(words).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    };
+    opens("Credits per million tokens");
+    let paid = json!({"prompt_tokens": 1_000, "completion_tokens": 10, "cost": 0.0035, "credits": 0.014,
+        "paid_with": "plan_credits"});
+    stage.model.push(Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "By credits."}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": paid}),
+    ]));
+    say(&terminal, "one");
+    terminal.wait_for("By credits.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+
+    left(50.0);
+    say(&terminal, "/login");
+    finish_in_browser(&terminal);
+    wait_for_words(&terminal, "You are signed in, and wsp_1 pays");
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    opens("  $ per million tokens");
+    stage.model.push(Reply::text("By the balance."));
+    say(&terminal, "two");
+    terminal.wait_for("By the balance.").unwrap();
+    let most = |call: usize| stage.asked()[call]["max_tokens"].as_u64().unwrap();
+    assert!(most(0) <= 6_000, "3.33 times the price: {}", most(0));
+    assert_eq!(most(1), 8_000, "all that the model can, at the price itself");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// Somebody else's money is spent only after a yes, and the way out is marked.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_workspace_pays_only_after_a_yes() {

@@ -1203,7 +1203,11 @@ impl App {
             let mut seen = HashSet::new();
             let row = |choice: &commands::Choice| {
                 let id = choice.model.as_ref().map_or("", |model| &model.id);
-                item(&choice.value, &choice.detail).that_is(id)
+                let credits = self.pays_in.zip(choice.model.as_ref());
+                let detail = credits.and_then(|(credits, model)| {
+                    crate::look::models::in_credits(&choice.detail, model, credits)
+                });
+                item(&choice.value, detail.as_deref().unwrap_or(&choice.detail)).that_is(id)
             };
             let all = self.models.iter();
             let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));

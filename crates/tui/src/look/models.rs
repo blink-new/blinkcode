@@ -399,6 +399,14 @@ fn rounded(credits: f64) -> f64 {
     (credits * unit).round() / unit
 }
 
+/// The words of the short list with credits in place of dollars: `3.33 credits in, 13.33 out`.
+pub fn in_credits(detail: &str, model: &Model, credits: f64) -> Option<String> {
+    let price = model.price.filter(|_| model.provider.is_empty())?;
+    let dollars = format!("${:.2} in, ${:.2} out", price.read, price.written);
+    let cost = Cost { each: [price.read, price.written].map(|usd| rounded(usd * credits)), sign: "" };
+    Some(detail.replace(&dollars, &format!("{} credits in, {} out", cost.in_full(0), cost.in_full(1))))
+}
+
 impl Cost {
     /// `$0.25`, or `3.33` in credits.
     fn in_full(&self, at: usize) -> String {

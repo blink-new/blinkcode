@@ -160,6 +160,7 @@ impl Draft {
             masker: ground.notes.masker.clone(),
             now: Arc::default(),
             payer: Arc::default(),
+            who_pays: Arc::clone(&who_pays),
         };
         let tools = ToolOptions::new(&ground.outputs);
         let background = tools.background.clone();

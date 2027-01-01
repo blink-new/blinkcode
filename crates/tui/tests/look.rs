@@ -1064,6 +1064,19 @@ fn prices_are_in_credits_where_credits_pay() {
     }
     let screen = screen_after("receipt", (120, 36), ask(true, None));
     assert!(screen.contains("  $ per million tokens") && !screen.contains("redits"), "{screen}");
+    // Where the page has no room there is a list over the prompt, in the same words.
+    let small = |app: &mut App| {
+        let mut models = many_models();
+        for choice in &mut models {
+            let price = choice.model.as_ref().and_then(|model| model.price).unwrap();
+            choice.detail = format!("1M context   ${:.2} in, ${:.2} out", price.read, price.written);
+        }
+        app.set_models(models, false);
+        typed(app, "/model ");
+        app.set_pays_in(Some(40.0 / 3.0));
+    };
+    let screen = screen_after("receipt", (100, 17), small);
+    assert!(screen.contains("3.33 credits in, 13.33 out") && !screen.contains('$'), "{screen}");
     for size in [(80, 24), (60, 24), (50, 24)] {
         let screen = screen_after("receipt", size, ask(false, Some(40.0 / 3.0)));
         assert!(screen.contains("3.33") && !screen.contains('$'), "{size:?}: {screen}");

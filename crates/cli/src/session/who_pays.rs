@@ -11,13 +11,15 @@ use blinkcode_engine::{Claim, Surcharge};
 use blinkcode_models::Client;
 use blinkcode_net::Net;
 use blinkcode_protocol::Cost;
-use tokio::{sync::OnceCell, time::timeout};
+use tokio::{
+    sync::{Mutex as Turn, Notify},
+    time::timeout,
+};
 
 /// What a credit counts in dollars, until an answer says it. The company can change it.
 const CREDIT_USD: f64 = 0.25;
-/// Credits pay so many times the provider's price, and so many of them for the smallest call.
+/// Credits pay so many times the provider's price. Text has no smallest amount, and a session asks for nothing else.
 const TIMES: f64 = 10.0 / 3.0;
-const LEAST_CREDITS: f64 = 0.1;
 /// An answer that took so many credits says what the rate is now. Of a smaller one it says how credits are rounded.
 const TELLING: f64 = 1.0;
 /// To show a price an answer of so many is enough. Text takes exactly what it costs.
@@ -29,11 +31,17 @@ const LONGEST: Duration = Duration::from_secs(3);
 
 pub struct WhoPays {
     account: Option<Account>,
-    asked: OnceCell<()>,
+    /// Many agents ask the account once.
+    asking: Turn<()>,
     known: Arc<Mutex<Known>>,
+    /// Rings when another account pays.
+    changed: Notify,
 }
 
 struct Known {
+    /// How often another account came. What was asked of the one before doesn't count any more.
+    account: u64,
+    is_asked: bool,
     /// What is left in dollars, as far as this session knows. `None` when the account didn't say.
     balance: Option<f64>,
     credits: f64,
@@ -68,10 +76,11 @@ impl Drop for Held {
     }
 }
 
-impl WhoPays {
-    pub fn new(net: &Net) -> Self {
-        let hosts = Hosts::from_environment(&Environment::of_this_process()).ok();
-        let known = Known {
+impl Known {
+    fn of_account(account: u64) -> Self {
+        Self {
+            account,
+            is_asked: false,
             balance: None,
             credits: 0.0,
             on_the_way: 0.0,
@@ -80,12 +89,35 @@ impl WhoPays {
             times: TIMES,
             last_times: None,
             is_told: false,
-        };
+        }
+    }
+}
+
+impl WhoPays {
+    pub fn new(net: &Net) -> Self {
+        let hosts = Hosts::from_environment(&Environment::of_this_process()).ok();
+        let known = Known::of_account(0);
         Self {
             account: hosts.map(|hosts| Account::new(net.clone(), hosts)),
-            asked: OnceCell::new(),
+            asking: Turn::default(),
             known: Arc::new(Mutex::new(known)),
+            changed: Notify::new(),
         }
+    }
+
+    /// Somebody has signed in, so nothing that was learned about the one who paid before counts. Calls that are on
+    /// their way still hold their part.
+    pub fn another_account(&self) {
+        let mut known = self.known();
+        let on_the_way = known.on_the_way;
+        *known = Known { on_the_way, ..Known::of_account(known.account + 1) };
+        drop(known);
+        self.changed.notify_one();
+    }
+
+    /// Waits until another account pays, also when that was a moment ago.
+    pub async fn changed(&self) {
+        self.changed.notified().await;
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -94,19 +126,23 @@ impl WhoPays {
 
     /// Asks the account what is left, once. Without an answer the first call says who pays.
     pub async fn look(&self, client: &Client) {
-        if self.asked.initialized() {
+        if self.known().is_asked {
             return;
         }
+        let _turn = self.asking.lock().await;
+        let Known { is_asked: false, account: who, .. } = *self.known() else { return };
         // One that a command prints is there only once somebody needs it. Without a key the call says what is wrong.
         let Ok(Some(key)) = client.key_to_send(false).await else { return };
-        let ask = async {
-            let Some(account) = &self.account else { return };
-            if let Ok(Ok(left)) = timeout(LONGEST, account.credits(&key)).await {
-                let mut known = self.known();
-                (known.balance, known.credits) = (Some(left.balance.0), left.plan_credits.0);
-            }
-        };
-        self.asked.get_or_init(|| ask).await;
+        let Some(account) = &self.account else { return };
+        let left = timeout(LONGEST, account.credits(&key)).await;
+        let mut known = self.known();
+        if known.account != who {
+            return;
+        }
+        known.is_asked = true;
+        if let Ok(Ok(left)) = left {
+            (known.balance, known.credits) = (Some(left.balance.0), left.plan_credits.0);
+        }
     }
 
     /// For a call that costs `usd` at most at the provider's price. The balance has to pay for it and for all that are
@@ -116,7 +152,7 @@ impl WhoPays {
         known.on_the_way += usd;
         let may_take_over = known.credits >= 1.0 && known.balance.is_some_and(|left| left < known.on_the_way);
         let surcharge = if known.by_credits || may_take_over {
-            Surcharge { times: known.times, least: LEAST_CREDITS * known.credit_usd }
+            Surcharge { times: known.times, least: 0.0 }
         } else {
             Surcharge::default()
         };
@@ -217,7 +253,7 @@ mod tests {
         assert_eq!(with(Some(20.0), 100.0).claim(0.5).surcharge, usual, "the balance pays");
         assert_eq!(with(None, 0.0).claim(0.5).surcharge, usual, "nobody knows yet");
         assert_eq!(with(Some(0.2), 0.0).claim(0.5).surcharge, usual, "there is nothing that could take over");
-        let careful = Surcharge { times: TIMES, least: 0.025 };
+        let careful = Surcharge { times: TIMES, least: 0.0 };
         assert_eq!(with(Some(0.2), 100.0).claim(0.5).surcharge, careful, "they may take over in this call");
         let who = with(Some(1.0), 100.0);
         assert_eq!(who.claim(0.5).surcharge, usual);
@@ -248,6 +284,21 @@ mod tests {
         assert!(!usual(&who.claim(0.1)), "credits paid for the last one that somebody has billed");
     }
 
+    /// Nothing of the one who paid before counts, and calls that are on their way still do.
+    #[test]
+    fn another_account_begins_anew() {
+        let who = with(Some(0.0), 100.0);
+        who.learn(&by_credits(1.0, 2.0), Some(0.2));
+        let on_its_way = who.claim(0.5);
+        assert!(who.credits_for_a_dollar(None).is_some() && on_its_way.surcharge != Surcharge::default());
+        who.another_account();
+        assert_eq!(who.credits_for_a_dollar(None), None);
+        assert_eq!(who.claim(0.5).surcharge, Surcharge::default(), "nobody knows yet");
+        assert!(!who.known().is_asked && who.known().on_the_way == 0.5);
+        drop(on_its_way);
+        assert_eq!(who.known().on_the_way, 0.0);
+    }
+
     /// As the gateway has said it: 0.1 credits are $0.025. That can change, and then the answers say so.
     #[test]
     fn the_rate_is_the_one_of_the_answers() {
@@ -255,12 +306,12 @@ mod tests {
         who.learn(&by_credits(0.025, 0.1), Some(0.000_4));
         assert_eq!(
             who.claim(0.5).surcharge,
-            Surcharge { times: TIMES, least: 0.025 },
+            Surcharge { times: TIMES, least: 0.0 },
             "a small call tells no rate"
         );
         who.learn(&by_credits(1.0, 2.0), Some(0.2));
         let dearer = who.claim(0.5).surcharge;
-        assert!((dearer.times - 5.0).abs() < 1e-9 && (dearer.least - 0.05).abs() < 1e-9, "{dearer:?}");
+        assert!((dearer.times - 5.0).abs() < 1e-9, "{dearer:?}");
         who.learn(&Cost::reported(0.1), Some(0.1));
         assert_eq!(who.claim(0.5).surcharge, Surcharge::default(), "the balance pays again");
     }

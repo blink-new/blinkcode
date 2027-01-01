@@ -9,6 +9,7 @@ use super::{
     BLINK, Live, Notes, connect, other_provider,
     parts::{allowed, look_for_new, may_be_there},
     payer::Payer,
+    who_pays::WhoPays,
 };
 use crate::headless::args::RunArgs;
 
@@ -25,6 +26,7 @@ pub struct Switch {
     pub now: Arc<Mutex<Option<String>>>,
     /// Who pays, when Blink came later than the session.
     pub payer: Arc<Mutex<Option<Payer>>>,
+    pub who_pays: Arc<WhoPays>,
 }
 
 impl Switch {
@@ -100,8 +102,15 @@ impl Switch {
             new.client.refresh_models().await.ok();
         }
         if new.name == BLINK {
-            let payer =
-                Payer::of(&new.client, &[], &new.net, &config, self.cli.profile.as_deref(), &notes.live);
+            let payer = Payer::of(
+                &new.client,
+                &[],
+                &new.net,
+                &config,
+                self.cli.profile.as_deref(),
+                &notes.live,
+                &self.who_pays,
+            );
             *self.payer.lock().unwrap_or_else(PoisonError::into_inner) =
                 payer.map_err(|failure| failure.message)?;
         }

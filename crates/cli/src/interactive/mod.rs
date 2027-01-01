@@ -41,8 +41,8 @@ use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionM
 use blinkcode_store::{SessionWriter, Store};
 use blinkcode_tools::Background;
 use blinkcode_tui::{
-    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, mode_name,
-    run_plain,
+    App, CustomCommand, Ended, Entrance, Help, Inbox, Look, Options, Sandbox, Setup, Words, end_by,
+    mode_name, run_plain,
 };
 use chosen::{Chosen, Source};
 use clap::Args;
@@ -600,6 +600,22 @@ impl OnScreen {
     }
 }
 
+/// Asks the account who it is and what it has left, and tells the screen. Gives what is wrong with it.
+fn look_at_account(
+    paying: &Paying,
+    inbox: &Inbox,
+    who_pays: &Arc<WhoPays>,
+) -> impl Future<Output = Option<Help>> + Send + 'static {
+    let (paying, inbox, who_pays) = (paying.clone(), inbox.clone(), Arc::clone(who_pays));
+    async move {
+        let help = paying.trouble().await;
+        // The answer names the plan as well.
+        paying.plan().into_iter().for_each(|plan| inbox.payer(Some(plan)));
+        inbox.pays_in(who_pays.credits_for_a_dollar(paying.left()));
+        help
+    }
+}
+
 /// Carries commands to the session and events back.
 async fn relay(
     (args, source): (RunArgs, Source),
@@ -669,15 +685,9 @@ async fn relay(
         now.started.session.send(command).await;
     }
     // Beside the first frames: nobody should find out by typing in vain.
-    let (asked, answered) = (paying.clone(), inbox.clone());
-    let who_pays = Arc::clone(&now.started.who_pays);
-    tokio::spawn(async move {
-        let help = asked.trouble().await;
-        // The answer names the plan as well.
-        asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
-        answered.pays_in(who_pays.credits_for_a_dollar(asked.left()));
-        help.into_iter().for_each(|help| answered.trouble(help));
-    });
+    let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
+    let answered = inbox.clone();
+    tokio::spawn(async move { asked.await.into_iter().for_each(|help| answered.trouble(help)) });
     // Lists of all folders and their search have the sessions of programs that were killed, too. Nobody waits for it, and
     // neither does the end of the program.
     let refresh = || Store::open(Paths::from_env().ok()?.data).ok()?.refresh_index().ok();
@@ -698,11 +708,22 @@ async fn relay(
     loop {
         tokio::select! {
             () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
+            // Whatever is wrong with the new one is said after the next prompt.
+            () = now.started.who_pays.changed() => {
+                let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
+                tokio::spawn(async move { asked.await; });
+            }
             ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
                 switching = None;
                 if let Some(command) = ready {
                     let switch = &now.started.switch;
-                    paying.goes_on(switch.new_payer(), switch.is_on_blink());
+                    let payer = switch.new_payer();
+                    let is_new = payer.is_some();
+                    paying.goes_on(payer, switch.is_on_blink());
+                    if is_new {
+                        let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
+                        tokio::spawn(async move { asked.await; });
+                    }
                     now.started.session.send(command).await;
                 }
             }

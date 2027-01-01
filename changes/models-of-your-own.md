@@ -7,3 +7,5 @@
 ### Fixed
 
 - A model that failed at once no longer stands under "Used lately".
+- After `/login` to another account, a limit in dollars no longer counts on the balance and the credits of the one before.
+- A limit in dollars sets aside what a call can take from your plan credits, without the smallest amount of 0.1 credits that text no longer has. Cheap calls go on longer.
