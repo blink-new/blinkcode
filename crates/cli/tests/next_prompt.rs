@@ -28,7 +28,7 @@ fn settings(stage: &Stage, settings: &Value) {
 }
 
 fn begins(stage: &Stage, model: &str, more: &[(&str, &str)]) -> Terminal {
-    let terminal = open(stage, ASKS, &[&[("BLINKCODE_MODEL", model)], more].concat());
+    let terminal = open(stage, ASKS, &[&[("BLINKCODE_MODEL", model), (SUGGESTS, "")], more].concat());
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "fix the typo");
     terminal.wait_for("It is not committed yet.").unwrap();
@@ -61,7 +61,7 @@ async fn it_stands_in_the_empty_prompt() {
 /// Nobody gets a word who didn't have the conversation, unless the person named them. And off is off.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_reads_the_words() {
-    let claude = [("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false")];
+    let claude = [(SUGGESTS, "false")];
     for (model, set, env, reader) in [
         (MODEL, json!({}), &[][..], None),
         (LARGE, json!({"promptSuggestions": false}), &[], None),

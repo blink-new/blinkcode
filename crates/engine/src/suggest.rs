@@ -31,6 +31,11 @@ const OF_THE_ANSWER: usize = 1_500;
 const MOST_TOKENS: u32 = 80;
 /// Later the person has begun to write.
 const LONGEST: Duration = Duration::from_secs(4);
+/// The word that stands for nothing, also as a model translates it.
+const NONE: [&str; 17] = [
+    "none", "nothing", "ninguna", "ninguno", "nada", "keine", "keiner", "nichts", "aucun", "aucune", "rien",
+    "nenhum", "nenhuma", "nessuno", "なし", "无", "нет",
+];
 /// What fits into a prompt without a second look.
 const LONGEST_LINE: usize = 80;
 
@@ -143,7 +148,7 @@ fn fitting<'a>(answer: &'a str, last: &str) -> Option<&'a str> {
     let has_words = text.chars().any(char::is_alphanumeric);
     let is_line = text.chars().count() <= LONGEST_LINE && !text.chars().any(char::is_control);
     let says_none = text.split(|sign: char| !sign.is_alphanumeric()).any(|word| word == "NONE")
-        || letters(text) == "none";
+        || NONE.contains(&letters(text).as_str());
     let fits = is_line && has_words && !is_command && !says_none && !is_thanks(text);
     (fits && letters(text) != letters(last)).then_some(text)
 }
@@ -208,6 +213,8 @@ mod tests {
             "...",
             "NONE",
             "none.",
+            "Ninguna",
+            "なし。",
             "\"NONE\"",
             "NONE - the work is done",
             "run the tests",
