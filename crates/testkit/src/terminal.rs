@@ -431,6 +431,36 @@ impl Terminal {
         lock(&self.raw).clone()
     }
 
+    /// The most rows that went blank for a moment within one frame, in a terminal of this size that shows every byte as
+    /// it comes. What had nothing in it before or after the frame doesn't count.
+    pub fn blinks(&self, rows: u16, cols: u16) -> Result<usize> {
+        let raw = self.raw_output();
+        let mut parser = vt100::Parser::new(cells(rows)?, cells(cols)?, 0);
+        let written = |parser: &vt100::Parser| {
+            parser
+                .screen()
+                .rows(0, cells(cols).map_or(0, NonZero::get))
+                .filter(|row| !row.trim().is_empty())
+                .count()
+        };
+        let (mut most, mut before) = (0, 0);
+        for frame in raw
+            .split_inclusive(|byte| *byte == 0x1b)
+            .collect::<Vec<_>>()
+            .chunk_by(|_, next| !next.starts_with(&HIDE[1..]))
+        {
+            let mut least = usize::MAX;
+            for piece in frame {
+                parser.process(piece);
+                least = least.min(written(&parser));
+            }
+            let after = written(&parser);
+            most = most.max(before.min(after).saturating_sub(least));
+            before = after;
+        }
+        Ok(most)
+    }
+
     /// What a person finds when they scroll up: the lines that left the window at its top, and
     /// then the window.
     pub fn scrollback(&self) -> String {

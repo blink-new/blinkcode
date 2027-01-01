@@ -436,7 +436,7 @@ fn ctrl_o_shows_all_that_a_question_hides() {
 #[test]
 fn a_change_goes_before_our_words() {
     let mut person = Person::with_agents(0);
-    person.size = (120, 36);
+    person.size = (120, 32);
     person.sees(None, message("assistant", &"- said before\n".repeat(30)));
     let added: String = (1..=18).map(|n| format!("+line {n:02}\n")).collect();
     person.app.preview("r1".into(), "/work/shop/a.js", &format!("@@ -1,0 +1,18 @@\n{added}"), false);

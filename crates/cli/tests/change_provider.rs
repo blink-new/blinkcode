@@ -134,7 +134,7 @@ async fn the_start_page_names_who_is_paid_for_this_model() {
     let terminal = open(&stage, ASKS, &[("OPENAI_API_KEY", OTHER_KEY)]);
     terminal.wait_for("model   Blink Pro").unwrap();
     say(&terminal, "/model openai:gpt-6-luna");
-    let is_openai = |screen: &str| screen.contains("gpt-6-luna   OpenAI ") && !screen.contains("Blink Pro");
+    let is_openai = |screen: &str| screen.contains("gpt-6-luna   OpenAI") && !screen.contains("Blink Pro");
     terminal.wait_until("OpenAI beside its model", is_openai).unwrap();
     // The plan was heard of before, so it stands there again at once.
     say(&terminal, "/model blink:test/model");

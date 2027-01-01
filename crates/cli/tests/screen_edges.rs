@@ -115,6 +115,24 @@ async fn a_late_answer_costs_no_empty_rows() {
     }
 }
 
+/// A terminal that shows what comes at once, and not only whole frames: the part that is drawn again and again never
+/// goes away for a moment, also where the terminal never says where it stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_blinks_while_an_answer_grows() {
+    let without_frames = slow(0).also("\x1b[?2026$p", "");
+    for (what, answers) in [("says nothing", Answers::none()), ("has no whole frames", without_frames)] {
+        let long: String = (1..=80).map(|line| format!("- row {line} of it\n")).collect();
+        let stage = Stage::new([Reply::text(&long).with_pause(Duration::from_millis(4))]).await;
+        let terminal = open_in(answers, &stage, &["--inline"], &[]);
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        say(&terminal, "go");
+        terminal.wait_for("row 80 of it").unwrap();
+        wait_for_the_end(&terminal);
+        let blinks = terminal.blinks(40, 100).unwrap();
+        assert!(blinks <= 1, "{what}: {blinks} rows were blank for a moment");
+    }
+}
+
 /// Answers after so many milliseconds.
 fn slow(delay: u64) -> Answers {
     Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15").after(Duration::from_millis(delay))

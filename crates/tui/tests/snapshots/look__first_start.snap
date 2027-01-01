@@ -13,21 +13,21 @@ expression: "of_any_version(&screen(\"first-start\", 110, 30))"
 
 
 
-              deepseek-v4.1-flash  thinking high                                          vvvvvv
-              ~/code/orders   on main
+    ~/code/orders   on main                                                                         vvvvvv
+    deepseek-v4.1-flash  thinking high
 
 
-                ›    What should we work on?
+      ›    What should we work on?
 
 
-                    @ files    / commands    ? help    alt+p model
-
-
-
+          @ files    / commands    ? help    alt+p model
 
 
 
 
 
 
-                    ?  Ask first on (shift+tab change)
+
+
+
+          ?  Ask first on (shift+tab change)

@@ -3,9 +3,6 @@ source: crates/tui/tests/look.rs
 expression: "screen_after(\"receipt\", (120, 36), ask(\"/model \"))"
 ---
 
-      B   Blink Code   ~/code/orders   on main
-
-
           Choose a model                                                                        $ per million tokens
 
       ›    Type a model, its maker or its provider
@@ -29,6 +26,9 @@ expression: "screen_after(\"receipt\", (120, 36), ask(\"/model \"))"
           GPT-6 Luna                              small tasks                       1M           <$0.1          $0.2
 
           Your models
+          DeepSeek V4.1 Flash  in use             low cost                          1M            $0.3          $1.0
+          Claude Opus 4.8                                                           1M            $5.0         $25.0
+          Kimi K3.2 Flash                         fast, low cost                    1M            $0.3          $1.2
 
           deepseek/deepseek-v4.1-flash   1M context   $0.25 in, $1.00 out   sees pictures and PDFs
           In use

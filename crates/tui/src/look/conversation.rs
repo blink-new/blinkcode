@@ -32,6 +32,10 @@ pub struct Reader<'a> {
 pub fn draw(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], view: &Reader<'_>) {
     let mut has_mark = false;
     for (at, row) in rows.iter().enumerate() {
+        if let Some(opening) = row.opening {
+            opening.draw(screen, place, top + at);
+            continue;
+        }
         put_row(screen, place, top + at, row.line);
         let start = place.left;
         if view.marked == Some(row.item) && row.line.width() > 0 {

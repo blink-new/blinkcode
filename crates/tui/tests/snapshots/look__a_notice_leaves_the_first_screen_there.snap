@@ -6,11 +6,12 @@ expression: of_any_version(&screen.text())
 
 
 
-                    Blink Code   vvvvvv
-
-                    ~/code
 
 
+
+
+
+    ~/code                                                            vvvvvv
 
 
 
@@ -20,7 +21,6 @@ expression: of_any_version(&screen.text())
           @ files    / commands    ? help    alt+p model
 
           3 things to check in your setup · /doctor
-
 
 
 

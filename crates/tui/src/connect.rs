@@ -13,7 +13,7 @@ use crate::{
     look::{
         frame::{Place, put_row, put_rows},
         signs::{self, GAP},
-        start::{self, Head, Start},
+        start::{self, Head, Stage, Start},
     },
     screen::Screen,
     style::{Paper, SOFT, TEXT},
@@ -75,8 +75,6 @@ pub enum Picked {
     Back,
 }
 
-/// The widest its text gets, as on the first screen of a session.
-const WIDEST: usize = 76;
 /// The choice behind the key 0.
 const TENTH: usize = 9;
 /// Less room than this says too little about an answer to stand beside it.
@@ -353,11 +351,11 @@ impl Connect {
             let start = Start {
                 folder: &self.folder,
                 branch: self.branch.as_deref(),
-                is_before: true,
+                stage: Stage::Before,
                 ..Start::default()
             };
             head.draw(screen, &place, row, &start);
-            row += head.height + head.below();
+            row += head.height + 1;
         }
         for Row { line, way, is_title } in &body {
             if *is_title {
@@ -380,8 +378,8 @@ impl Connect {
 
     /// The parts with as much air as fits, in the middle of the window, and the keys at its foot.
     fn layout(&self, cols: usize, rows: usize) -> Layout {
-        let place = start::place(cols, WIDEST);
-        let (large, small) = (Some(Head::largest(&place, rows)), Some(Head::small(&place)));
+        let place = Place::new(cols, signs::MAX_TEXT);
+        let (large, small) = (Some(Head::largest(&place, (cols, rows))), Some(Head::small()));
         let all = [
             (large, true, true),
             (small, true, true),
@@ -394,7 +392,7 @@ impl Connect {
         for (head, has_air, has_abouts) in all.into_iter().skip(usize::from(!may_be_large)) {
             let dense = Dense { head, has_air, has_abouts };
             let body = self.body(&place, dense);
-            let height = head.map_or(0, |head| head.height + head.below()) + body.len();
+            let height = head.map_or(0, |head| head.height + 1) + body.len();
             // An empty row above, one before the keys, and one below them.
             let around = if head.is_some() { 3 } else { 1 };
             let fits = height + around <= rows;
@@ -673,16 +671,16 @@ mod tests {
     fn everything_stands_where_it_was_drawn() {
         let rows = drawn(&connect(page()), 120, 36);
         for (row, col, words) in [
-            (15, 20, "An AI agent that writes"),
-            (16, 20, "~/code/orders   on main"),
-            (18, 20, "How do you want to connect?"),
-            (20, 26, "Sign in with Blink"),
-            (20, 57, "One balance"),
-            (22, 26, "Use my own API key"),
-            (22, 57, "OpenAI"),
-            (23, 26, "or paste a key right here"),
-            (25, 26, "Run a model on this computer"),
-            (35, 26, "↑↓ move"),
+            (15, 5, "~/code/orders   on main"),
+            (16, 5, "An AI agent that writes"),
+            (18, 5, "How do you want to connect?"),
+            (20, 11, "Sign in with Blink"),
+            (20, 42, "One balance"),
+            (22, 11, "Use my own API key"),
+            (22, 42, "OpenAI"),
+            (23, 11, "or paste a key right here"),
+            (25, 11, "Run a model on this computer"),
+            (35, 11, "↑↓ move"),
         ] {
             let found = rows[row - 1].find(words).map(|at| text::width(&rows[row - 1][..at]) + 1);
             assert_eq!(found, Some(col), "{words} in row {row}:\n{}", rows.join("\n"));

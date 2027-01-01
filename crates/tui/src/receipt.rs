@@ -33,21 +33,17 @@ pub fn says_more(receipt: &Receipt) -> bool {
 pub enum Told {
     #[default]
     Here,
-    /// The head of the window says it.
-    Above,
     /// The files were taken back.
     Undone,
 }
 
 pub fn rows(receipt: &Receipt, ms: u64, (is_open, told): (bool, Told), width: usize, out: &mut Vec<Line>) {
-    let (is_told, is_undone) = (told == Told::Above, told == Told::Undone);
+    let is_undone = told == Told::Undone;
     let has_words = !receipt.unproved.is_empty() || !receipt.unknown.is_empty();
     let has_proof = !receipt.checks.is_empty() || has_words || receipt.review.is_some();
-    let told = Receipt { files: FileCount::default(), ..receipt.clone() };
-    let rest = if is_told { &told } else { receipt };
     if !has_proof {
         // Nobody claimed a check and none ran. That is how most turns end, and nothing to warn of.
-        return out.push(files(rest, is_undone, facts(receipt, ms), width));
+        return out.push(files(receipt, is_undone, facts(receipt, ms), width));
     }
     let first = out.len();
     let folds = !is_open && hides(receipt);
@@ -117,9 +113,7 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, told): (bool, Told), width: us
         first.restyle(0, first.text.len(), |style| style.on(paper));
         first.fill = TEXT.on(paper);
     }
-    if !(is_told && facts.is_empty()) {
-        out.push(files(rest, is_undone, facts, width));
-    }
+    out.push(files(receipt, is_undone, facts, width));
 }
 
 /// `5 passed   pytest -q                    0.3s`
@@ -175,7 +169,7 @@ pub fn is_all_proved(receipt: &Receipt) -> bool {
 /// What takes the turn back. A click on it does, and so does `u` in an empty prompt.
 pub const UNDO: &str = "/undo";
 
-/// `3 files changed  +40  −2`, for the head of the window.
+/// `3 files changed  +40  −2`, for the whole session.
 pub fn total(files: &FileCount, is_short: bool) -> Line {
     let count = format::plural((files.changed + files.created + files.deleted) as usize, "file", "files");
     let mut line = Line::new(&if is_short { count } else { format!("{count} changed") }, SOFT);

@@ -31,6 +31,8 @@ enum Top {
     AboveCursor { rows: usize, at_least: usize },
 }
 
+/// Everything from the cursor on.
+const CLEAR: &[u8] = b"\x1b[0m\x1b[J";
 /// Where is the cursor?
 pub const QUESTION: &[u8] = b"\x1b[6n";
 
@@ -108,7 +110,7 @@ impl Inline {
         }
         out.extend_from_slice(if abilities.whole_frames { b"\x1b[?2026h\x1b[?25l" } else { b"\x1b[?25l" });
         let printed = self.replace(done, rows, theme, abilities, out);
-        screen.print(first, theme, abilities, out);
+        screen.print(first, true, theme, abilities, out);
         screen.place_cursor(first, out);
         self.first = first;
         let (Top::At(top) | Top::AboveCursor { at_least: top, .. }) = self.top;
@@ -128,23 +130,25 @@ impl Inline {
     pub fn end(&self, app: &mut App, screen: &Screen, theme: &Theme, abilities: Abilities) -> Vec<u8> {
         let mut out = Vec::new();
         self.replace(app.settled(screen.cols(), true), screen.rows(), theme, abilities, &mut out);
+        out.extend_from_slice(CLEAR);
         out
     }
 
     /// Take the changing part away, and leave the cursor where it began.
     pub fn clear(&self, screen: &Screen) -> Vec<u8> {
         let mut out = Vec::new();
-        self.erase(screen.rows(), &mut out);
+        self.go_to_top(screen.rows(), &mut out);
+        out.extend_from_slice(CLEAR);
         out
     }
 
-    fn erase(&self, rows: usize, out: &mut Vec<u8>) {
+    fn go_to_top(&self, rows: usize, out: &mut Vec<u8>) {
         let place = match self.top {
             Top::At(top) => format!("\x1b[{};1H", top.min(rows - 1) + 1),
             Top::AboveCursor { rows: 0, .. } => "\r".to_owned(),
             Top::AboveCursor { rows, .. } => format!("\r\x1b[{rows}A"),
         };
-        out.extend_from_slice(format!("{place}\x1b[0m\x1b[J").as_bytes());
+        out.extend_from_slice(place.as_bytes());
     }
 
     /// Print what is done in the place of the changing part. Gives the rows that took.
@@ -156,9 +160,9 @@ impl Inline {
         abilities: Abilities,
         out: &mut Vec<u8>,
     ) -> usize {
-        self.erase(rows, out);
+        self.go_to_top(rows, out);
         let Some(mut done) = done else { return 0 };
-        done.print(0, theme, abilities, out);
+        done.print(0, false, theme, abilities, out);
         out.extend_from_slice(b"\r\n");
         done.rows()
     }

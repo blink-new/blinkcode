@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use blinkcode_protocol::Effort;
 
-use super::{App, Effect, draw::HIGH, keys::is};
+use super::{App, Effect, keys::is};
 use crate::{
     commands::{self, Model},
     fuzzy,
@@ -420,12 +420,11 @@ impl App {
             self.model_list = ModelList::default();
         }
         let is_free = self.list_has_keyboard() && self.panel.is_none() && !self.is_inline;
-        let head = if screen.rows() >= HIGH { 4 } else { 0 };
-        if !is_free || !self.is_choosing_model() || place.width < 40 || floor < head + LEAST + 3 {
+        let top = self.page_top(screen);
+        if !is_free || !self.is_choosing_model() || place.width < 40 || floor < top + LEAST + 3 {
             return false;
         }
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(1);
-        let top = self.draw_header(screen, place);
         let Some(menu) = &self.menu else { return false };
         let known = self.known_models();
         let rows = menu.items.iter().map(|item| {

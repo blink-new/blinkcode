@@ -3,7 +3,13 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"permission\", 110, 44)"
 ---
 
-      B   Blink Code   ~/code/orders   on main
+
+
+
+
+
+
+    ~/code/orders   on main                                                                         v0.1.5
 
 
       ›   Add a browser test for the checkout page.
@@ -21,12 +27,6 @@ expression: "screen(\"permission\", 110, 44)"
 
           Read        package.json                                                                48 lines
           Run         curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 && …
-
-
-
-
-
-
 
 
       ?   Run this outside the sandbox?                                               1 more waiting   tab
