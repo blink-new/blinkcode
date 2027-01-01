@@ -119,6 +119,18 @@ struct Peeked {
     is_hidden: bool,
 }
 
+/// The first event of a turn, and the one it was over with, if it is.
+pub type Span = (u64, Option<u64>);
+
+/// What `/diff turn` finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    At(Span),
+    /// Its files went back to what they were.
+    Undone,
+    Nothing,
+}
+
 /// What the last step back took away, for the step that returns to it.
 #[derive(Debug)]
 struct Undone {
@@ -1347,9 +1359,9 @@ impl Transcript {
         })
     }
 
-    /// The first event of a turn, and the one it was over with, if it is. A turn is named by any of its prompts,
-    /// and without a number it is the last one that changed files. `None` when there is no such turn.
-    pub fn span_of_turn(&self, turn: Option<usize>) -> Option<(u64, Option<u64>)> {
+    /// Where a turn stands that is named by any of its prompts, or without a number the last one whose changes are
+    /// still there.
+    pub fn turn(&self, turn: Option<usize>) -> Found {
         let mut spans = Vec::new();
         let (mut open, mut prompts, mut is_named, mut has_edits) = (None, 0, false, false);
         for item in &self.items {
@@ -1360,45 +1372,48 @@ impl Transcript {
                     is_named |= turn == Some(prompts);
                 }
                 Body::Tool(tool) => has_edits |= matches!(tool.detail, Detail::Diff(_)),
-                Body::Receipt { receipt, .. } => {
-                    if let Some(from) = open.take() {
-                        let is_wanted = is_named
-                            || turn.is_none() && (has_edits || receipt.files != FileCount::default());
-                        spans.push(((from, Some(item.seq)), is_wanted));
+                Body::Receipt { receipt, told, .. } => {
+                    let has_changes = has_edits || receipt.files != FileCount::default();
+                    if let Some(from) = open.take()
+                        && (is_named || turn.is_none() && has_changes)
+                    {
+                        spans.push(((from, Some(item.seq)), has_changes && *told == Told::Undone));
                     }
                     (is_named, has_edits) = (false, false);
                 }
                 _ => {}
             }
         }
-        spans.extend(open.map(|from| ((from, None), is_named || turn.is_none() && has_edits)));
-        spans.into_iter().rev().find_map(|(span, is_wanted)| is_wanted.then_some(span))
+        if let Some(from) = open.filter(|_| is_named || turn.is_none() && has_edits) {
+            spans.push(((from, None), false));
+        }
+        match spans.iter().rfind(|(_, is_undone)| !is_undone) {
+            Some((span, _)) => Found::At(*span),
+            None if spans.is_empty() => Found::Nothing,
+            None => Found::Undone,
+        }
     }
 
-    /// The edits of one turn, or of the last one that had any. `None` when there is no such turn.
-    pub fn changes_of_turn(&self, turn: Option<usize>) -> Option<Vec<Changed>> {
-        let mut turns: Vec<Vec<Changed>> = Vec::new();
+    /// The edits of a turn as they were made, one file each.
+    pub fn edits_in(&self, (from, until): Span) -> Vec<Changed> {
+        let mut files: Vec<Changed> = Vec::new();
         for item in &self.items {
-            match (&item.body, turns.last_mut()) {
-                (Body::Prompt { .. }, _) => turns.push(Vec::new()),
-                (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
-                    if let Detail::Diff(diff) = &tool.detail {
-                        let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
-                        // One file is one row, however often it was edited.
-                        match turn.iter_mut().find(|file| file.diff.path == diff.path) {
-                            Some(file) if !file.is_private => file.diff.follow(diff),
-                            Some(_) => {}
-                            None => turn.push(Changed::new(verb, diff.clone(), false)),
-                        }
-                    }
+            let is_in = item.seq >= from && until.is_none_or(|until| item.seq < until);
+            let Body::Tool(tool) = &item.body else { continue };
+            if let Detail::Diff(diff) = &tool.detail
+                && is_in
+                && !tool.call_id.is_empty()
+            {
+                let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
+                // One file is one row, however often it was edited.
+                match files.iter_mut().find(|file| file.diff.path == diff.path) {
+                    Some(file) if !file.is_private => file.diff.follow(diff),
+                    Some(_) => {}
+                    None => files.push(Changed::new(verb, diff.clone(), false)),
                 }
-                _ => {}
             }
         }
-        match turn {
-            Some(turn) => turns.into_iter().nth(turn - 1),
-            None => Some(turns.into_iter().rfind(|turn| !turn.is_empty()).unwrap_or_default()),
-        }
+        files
     }
 
     /// Move the view as little as possible so that the item can be seen.

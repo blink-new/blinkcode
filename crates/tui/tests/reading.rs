@@ -225,6 +225,47 @@ fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
     assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
 }
 
+/// 4P30: a turn whose files went back has no changes to show. The one before it is the last then, until a redo.
+#[test]
+fn the_diff_of_the_turn_leaves_out_what_was_undone() {
+    let mut person = Person::new();
+    let mut began = Vec::new();
+    for (turn, file) in [(1, "first.txt"), (2, "second.txt")] {
+        person.sees(None, message("user", &format!("prompt {turn}")));
+        began.push(person.last_event());
+        let display = json!({"path": file, "diff": "@@ -1,1 +1,1 @@\n-old\n+new\n"});
+        calls(&mut person, &format!("c{turn}"), "Edit", json!({"file_path": file}), "ok", display);
+        let files = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 1, "lines_removed": 1});
+        let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+        let receipt = json!({"checks": [], "unproved": [], "files": files, "usage": usage});
+        person.sees(None, json!({"type": "turn_receipt", "turn": turn, "receipt": receipt}));
+        person.turn_ends();
+    }
+    let goes_back = |person: &mut Person, to: u64| {
+        person.sees(None, json!({"type": "rewound", "to_event": to, "files": ["a"], "conversation": false}));
+        person.last_event()
+    };
+    let asks = |person: &mut Person, words: &str| {
+        person.types(words);
+        let screen = person.press(Code::Enter);
+        let from = person.sent().iter().find_map(|command| match command {
+            Command::DiffTurn { from, .. } => Some(*from),
+            _ => None,
+        });
+        (from, screen)
+    };
+    assert_eq!(asks(&mut person, "/diff turn").0, Some(began[1]));
+    let undone = goes_back(&mut person, began[1]);
+    assert_eq!(asks(&mut person, "/diff turn").0, Some(began[0]), "what still stands");
+    let (from, screen) = asks(&mut person, "/diff turn 2");
+    assert!(from.is_none() && screen.contains("The changes of turn 2 were undone"), "{screen}");
+    goes_back(&mut person, began[0]);
+    let (from, screen) = asks(&mut person, "/diff turn");
+    assert!(from.is_none() && screen.contains("The changes of the last turn were undone"), "{screen}");
+    goes_back(&mut person, undone);
+    assert_eq!(asks(&mut person, "/diff turn").0, Some(began[1]), "a redo brings it back");
+}
+
 /// 2N9: and where nothing was changed yet, that is said.
 #[test]
 fn without_git_and_without_an_edit_there_is_nothing_to_show() {

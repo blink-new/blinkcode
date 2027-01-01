@@ -74,7 +74,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{self, Back, Doing, Point, Transcript, View},
+    transcript::{self, Back, Doing, Found, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
     words::Words,
@@ -259,8 +259,7 @@ const LONG_WAIT_MS: u64 = 5_000;
 #[derive(Debug)]
 struct TurnAsked {
     since: Since,
-    /// Its first event.
-    from: u64,
+    span: transcript::Span,
     at: u64,
     /// The screen says that it is looking.
     is_told: bool,
@@ -992,15 +991,15 @@ impl App {
                 self.open(What::Undo(plan, is_chosen));
             }
             EventBody::TurnDiffed { from, diff, more } => {
-                if let Some(TurnAsked { since, is_told, .. }) =
-                    self.turn_asked.take_if(|asked| asked.from == from)
+                if let Some(TurnAsked { since, span, is_told, .. }) =
+                    self.turn_asked.take_if(|asked| asked.span.0 == from)
                     && !self.has_gone_on(&since)
                 {
                     self.said.take_if(|_| is_told);
                     match diff {
                         Some(diff) => self.show_files(&since, changes::read(&diff), more),
                         // Undo is off, or this is a copy: the edits themselves are all there is.
-                        None => self.show_edits(&since),
+                        None => self.show_files(&since, self.transcript.edits_in(span), 0),
                     }
                 }
             }
@@ -1785,7 +1784,7 @@ impl App {
         match found {
             Ok(Some(unified)) => self.show_files(since, changes::read(&unified), 0),
             Ok(None) if *since == Since::Commit && !is_from_a_page => {
-                if self.transcript.span_of_turn(None).is_some() {
+                if matches!(self.transcript.turn(None), Found::At(_)) {
                     self.look_at_turn(None);
                 } else {
                     self.say(&format!("{no_git}, and no file was changed in this session"));
@@ -1809,19 +1808,20 @@ impl App {
     /// the next one has changed again.
     pub(super) fn look_at_turn(&mut self, turn: Option<usize>) {
         let since = Since::Turn(turn);
-        match self.transcript.span_of_turn(turn) {
-            Some((from, until)) => {
-                self.turn_asked = Some(TurnAsked { since, from, at: self.now, is_told: false });
+        match self.transcript.turn(turn) {
+            Found::At(span @ (from, until)) => {
+                self.turn_asked = Some(TurnAsked { since, span, at: self.now, is_told: false });
                 self.commands.push(Command::DiffTurn { from, until });
             }
-            None if turn.is_some() => self.no_changes(&since, "There is no such turn in this session"),
-            None => self.show_files(&since, Vec::new(), 0),
+            Found::Undone => {
+                let which = turn.map_or("the last turn".to_owned(), |turn| format!("turn {turn}"));
+                self.no_changes(&since, &format!("The changes of {which} were undone"));
+            }
+            Found::Nothing if turn.is_some() => {
+                self.no_changes(&since, "There is no such turn in this session");
+            }
+            Found::Nothing => self.show_files(&since, Vec::new(), 0),
         }
-    }
-
-    fn show_edits(&mut self, since: &Since) {
-        let turn = if let Since::Turn(turn) = since { *turn } else { None };
-        self.show_files(since, self.transcript.changes_of_turn(turn).unwrap_or_default(), 0);
     }
 
     /// `more` files changed than there is room for.
