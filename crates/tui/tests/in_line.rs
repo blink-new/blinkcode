@@ -269,6 +269,20 @@ fn a_click_does_what_the_keys_do() {
     assert!(click(&mut engine, "soon").contains("enter edit"));
     assert!(click(&mut engine, "soon").marks("soon"));
     assert_eq!(engine.rows(), ["later"]);
+    // The keys named there can be clicked as well.
+    click(&mut engine, "put it back");
+    engine.press(Code::Enter);
+    engine.settle();
+    assert!(!click(&mut engine, "soon").contains("put it back"));
+    assert!(click(&mut engine, "delete remove").contains("Removed"));
+    assert_eq!(engine.rows(), ["later"]);
+    // The mark has gone on to the one that is left.
+    assert!(!click(&mut engine, "esc back").contains("enter edit"));
+    // A small window has no room for this one.
+    engine.person.size = (120, 40);
+    click(&mut engine, "later");
+    click(&mut engine, " now");
+    assert_eq!(engine.hurried, 1);
 }
 
 /// Read in the meantime: it leaves the list, nothing is taken back, and it is said.
