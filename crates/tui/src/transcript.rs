@@ -2184,7 +2184,7 @@ pub fn one_line(text: &str) -> String {
 
 /// What a tool does, in one word, and to what.
 /// What changed, as a title and a row for each file.
-pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
+pub fn changes(files: Vec<Changed>) -> (String, Vec<Tool>) {
     let sum = |count: fn(&Diff) -> usize| files.iter().map(|file| count(&file.diff)).sum::<usize>();
     let (added, removed) = (sum(|diff| diff.added), sum(|diff| diff.removed));
     let count = format::plural(files.len(), "file", "files");
@@ -2210,7 +2210,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         is_long: false,
         worker: None,
     };
-    (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
+    (format!("{count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }
 
 /// What a plan is about: its first line with words, without the signs of a heading.

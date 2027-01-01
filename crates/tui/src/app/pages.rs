@@ -171,14 +171,11 @@ impl App {
             About::Changes(changes) => {
                 let keys = changes.keys().map(|(letter, does, _)| (letter, does)).collect();
                 let mut sheet = Sheet { enter: changes.enter(marked), keys, ..Sheet::default() };
+                let say = |words: &str, rows: &mut Vec<Line>| {
+                    text::wrap(&Line::new(words, SOFT), width, &Line::default(), &Line::default(), rows);
+                };
                 if changes.files.is_empty() {
-                    text::wrap(
-                        &Line::new(&changes.says, SOFT),
-                        width,
-                        &Line::default(),
-                        &Line::default(),
-                        &mut sheet.rows,
-                    );
+                    say(&changes.says, &mut sheet.rows);
                 }
                 for file in &mut changes.files {
                     if sheet.rows.last().is_some_and(|line| !line.is_empty()) && file.open == Some(true) {
@@ -189,6 +186,19 @@ impl App {
                     if file.open == Some(true) {
                         sheet.rows.push(Line::default());
                     }
+                }
+                if !changes.beside.is_empty() {
+                    let first = sheet.rows.len();
+                    if sheet.rows.last().is_some_and(|line| !line.is_empty()) {
+                        sheet.rows.push(Line::default());
+                    }
+                    let row = changes.beside.join(GAP);
+                    if text::width(&row) <= width {
+                        say(&row, &mut sheet.rows);
+                    } else {
+                        changes.beside.iter().for_each(|words| say(words, &mut sheet.rows));
+                    }
+                    sheet.apart.extend(first..sheet.rows.len());
                 }
                 sheet
             }

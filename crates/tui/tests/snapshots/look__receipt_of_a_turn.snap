@@ -1,9 +1,9 @@
 ---
 source: crates/tui/tests/look.rs
-expression: "screen(\"receipt\", 80, 34)"
+expression: "screen_after(\"receipt\", (80, 34), counted)"
 ---
 
-      B   orders   on main       2 files changed  +40 −2   /diff turn  /undo
+      B   orders   on main            2 files changed  +40 −2   /diff  /undo
           The client ignores Retry-After when the server sends a date. Fix …
 
           50  +      let secs = value.parse().map(Duration::from_secs).ok();

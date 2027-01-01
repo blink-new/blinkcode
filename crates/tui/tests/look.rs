@@ -78,7 +78,11 @@ fn undo_plan() {
 
 #[test]
 fn receipt_of_a_turn() {
-    insta::assert_snapshot!(screen("receipt", 80, 34));
+    let edit = "diff --git a/client.rs b/client.rs\n--- a/client.rs\n+++ b/client.rs\n@@ -48,4 +48,11 @@\n-old\n-old\n";
+    let new = "diff --git a/retry.rs b/retry.rs\nnew file mode 100644\n--- /dev/null\n+++ b/retry.rs\n@@ -0,0 +1,31 @@\n";
+    let work = format!("{edit}{}{new}{}", "+new\n".repeat(9), "+new\n".repeat(31));
+    let counted = |app: &mut App| assert!(app.set_work(blinkcode_tui::read_diff(&work), 0));
+    insta::assert_snapshot!(screen_after("receipt", (80, 34), counted));
 }
 
 /// What the project would run is shown with the lines that changed, and Enter leaves it off.

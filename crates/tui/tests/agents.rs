@@ -248,12 +248,16 @@ fn a_turn_that_was_undone_says_so() {
         person.sees(None, json!({"type": "turn_receipt", "turn": turn, "receipt": receipt}));
         person.turn_ends();
     }
-    let mut back = |to: u64, files: bool| {
+    // `left` lines are new in the file afterwards.
+    let mut back = |to: u64, files: bool, left: usize| {
         let count = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
         let (names, count) = if files { (json!(["a"]), count) } else { (json!([]), json!(null)) };
         let event = json!({"type": "rewound", "to_event": to, "files": names, "count": count,
             "conversation": !files});
         person.sees(None, event);
+        let head = format!("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,{left} @@\n");
+        let work = blinkcode_tui::read_diff(&(head + &"+new\n".repeat(left)));
+        person.app.set_work(if left > 0 { work } else { Vec::new() }, 0);
         let screen = person.screen();
         (
             person.last_event(),
@@ -262,17 +266,17 @@ fn a_turn_that_was_undone_says_so() {
             screen,
         )
     };
-    let (second, undone, is_told, screen) = back(prompts[1], true);
+    let (second, undone, is_told, screen) = back(prompts[1], true, 11);
     assert!(undone == 1 && is_told && screen.contains("+11"), "the first turn stands as it was\n{screen}");
-    let (first, undone, is_told, screen) = back(prompts[0], true);
+    let (first, undone, is_told, screen) = back(prompts[0], true, 0);
     assert!(undone == 2 && !is_told && !screen.contains("/undo"), "{screen}");
-    let (_, undone, _, screen) = back(first, true);
+    let (_, undone, _, screen) = back(first, true, 11);
     assert_eq!(undone, 1, "back to where only the second one was undone\n{screen}");
-    let (_, undone, _, screen) = back(second, true);
+    let (_, undone, _, screen) = back(second, true, 33);
     assert_eq!(undone, 0, "{screen}");
-    let (alone, undone, _, screen) = back(prompts[1], false);
+    let (alone, undone, _, screen) = back(prompts[1], false, 33);
     assert!(undone == 0 && screen.contains("The conversation went back"), "{screen}");
-    let (_, undone, _, screen) = back(alone, false);
+    let (_, undone, _, screen) = back(alone, false, 33);
     assert!(undone == 0 && screen.contains("+22"), "{screen}");
 }
 

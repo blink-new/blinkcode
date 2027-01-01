@@ -16,6 +16,7 @@ mod walk;
 pub use backwards::{Backwards, Skips};
 #[cfg(test)]
 pub(crate) use db::Db;
+pub use git::{HeadMove, head_moves};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -225,6 +226,17 @@ impl ChangeJournal {
     /// After which events of this session something changed, oldest first, one for each change.
     pub fn changes_after(&self) -> Result<Vec<u64>> {
         self.core.changes_after()
+    }
+
+    /// The files this session has changed itself, and when last, in milliseconds since 1970. Also those that are as
+    /// it found them again, and none that is ignored and that only commands have written.
+    pub fn touched(&self) -> Result<Vec<(PathBuf, u64)>> {
+        let mut ignored = None;
+        let mut files = self.core.touched()?;
+        files.retain(|(path, touch)| {
+            touch.was_edited || !ignored.get_or_insert_with(|| Ignored::new(self.core.path(""))).has(path)
+        });
+        Ok(files.into_iter().map(|(path, touch)| (path, touch.last)).collect())
     }
 
     /// Files this session changed since just before an event, compared with then.

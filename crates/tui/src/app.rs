@@ -46,7 +46,7 @@ use crate::{
     areas::Area,
     ask::Ask,
     attach::{self, Dropped},
-    changes::{self, Since},
+    changes::{self, Others, Since},
     commands::{self, CustomCommand, SessionReply, SessionWish},
     composer::{Composer, Kept},
     diff::Diff,
@@ -416,10 +416,9 @@ pub struct App {
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
     pull_request: Option<PullRequest>,
-    /// What isn't committed in the folder. Nothing where Git can't tell.
-    in_folder: Option<FileCount>,
-    /// The last turn changed files, and nobody has looked at the folder since.
-    is_counting: bool,
+    /// What this session changed and nobody has committed yet, and how many files more there are than it has room
+    /// for. The head counts it, and `/diff` shows it.
+    work: (Vec<changes::Changed>, u64),
     /// The session stands in the terminal's own scrollback.
     is_inline: bool,
     /// Drafts put aside for later with the names of their files, the newest last.
@@ -557,6 +556,8 @@ pub enum Effect {
     },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
+    /// Somebody looks at what the session changed, in files of these names. The answer goes to [`App::show_others`].
+    Others(HashSet<String>),
     /// Do this with a server; what came of it is said with [`App::say`].
     Server {
         name: String,
@@ -796,8 +797,7 @@ impl App {
             shortcuts: Shortcuts::default(),
             rekeying: None,
             pull_request: None,
-            in_folder: None,
-            is_counting: false,
+            work: (Vec::new(), 0),
             is_inline: false,
             aside: Vec::new(),
             wanted_mode: None,
@@ -1374,7 +1374,6 @@ impl App {
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
         if let Some(receipt) = self.receipt.take() {
-            self.is_counting = receipt.files != FileCount::default();
             {
                 let now = self.now;
                 let cost = receipt.cost.filter(|_| self.look.cost);
@@ -1696,11 +1695,19 @@ impl App {
         is_other
     }
 
-    /// Says whether anything looks different now.
-    pub fn set_in_folder(&mut self, files: Option<FileCount>) -> bool {
-        let before = (self.in_folder, self.is_counting);
-        (self.in_folder, self.is_counting) = (files, false);
-        before != (files, false)
+    /// What this session changed and nobody has committed yet, and how many files more there are. A page that shows
+    /// it follows. Says whether it is anything else than before.
+    pub fn set_work(&mut self, files: Vec<changes::Changed>, more: u64) -> bool {
+        let work = (files, more);
+        if self.work == work {
+            return false;
+        }
+        self.work = work;
+        if let Some(before) = self.page.take_if(|page| page.shows_the_work()) {
+            self.look_at_work();
+            self.page = self.page.take().map(|page| page.goes_on_from(before));
+        }
+        true
     }
 
     /// What the person's own status command printed. Nothing takes its lines away.
@@ -1775,29 +1782,60 @@ impl App {
 
     fn look_at_changes(&mut self, since: Since) {
         match since {
+            Since::Session => self.look_at_work(),
             Since::Turn(turn) => self.look_at_turn(turn),
             since => self.effects.push(Effect::Changes(since)),
         }
     }
 
-    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none. Without Git there is `None`,
-    /// and then the last turn is what one can look at.
+    /// It opens at once, also when there is nothing: its keys lead to what others have changed.
+    fn look_at_work(&mut self) {
+        let (files, more) = self.work.clone();
+        let names = files.iter().map(|file| file.diff.path.clone()).collect();
+        if files.is_empty() {
+            self.open_changes(&Since::Session, "", Vec::new(), "No file at the moment");
+        } else {
+            self.show_files(&Since::Session, files, more);
+        }
+        self.effects.push(Effect::Others(names));
+    }
+
+    /// The answer to [`Effect::Others`], below the files of the session.
+    pub fn show_others(&mut self, others: Others) {
+        let Some(Page { about: About::Changes(changes), .. }) = &mut self.page else { return };
+        if changes.since != Since::Session {
+            return;
+        }
+        // Those that had no room are its own as well.
+        let others = match others {
+            Others::Files(count) => Others::Files(count.saturating_sub(self.work.1 as usize)),
+            Others::Home => others,
+        };
+        changes.beside = match others {
+            Others::Files(0) => Vec::new(),
+            Others::Files(count) => {
+                let more = if changes.files.is_empty() { "" } else { "more " };
+                let files = if count == 1 { "file" } else { "files" };
+                vec![
+                    format!("{count} {more}{files} changed outside this session"),
+                    "c shows all since the last commit".to_owned(),
+                ]
+            }
+            Others::Home => vec![
+                "Changes made by commands aren't listed here, because this is your home folder. Edits are."
+                    .to_owned(),
+            ],
+        };
+    }
+
+    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none. Without Git there is `None`.
     pub fn show_changes(&mut self, since: &Since, found: Result<Option<String>, String>) {
-        let no_git = "This folder isn't in a Git repository";
-        let is_from_a_page = self.changes_asked.is_some();
         if self.has_gone_on(since) {
             return;
         }
         match found {
             Ok(Some(unified)) => self.show_files(since, changes::read(&unified), 0),
-            Ok(None) if *since == Since::Commit && !is_from_a_page => {
-                if matches!(self.transcript.turn(None), Found::At(_)) {
-                    self.look_at_turn(None);
-                } else {
-                    self.say(&format!("{no_git}, and no file was changed in this session"));
-                }
-            }
-            Ok(None) => self.no_changes(since, no_git),
+            Ok(None) => self.no_changes(since, "This folder isn't in a Git repository"),
             Err(why) => self.no_changes(since, &why),
         }
     }
@@ -1837,11 +1875,20 @@ impl App {
             let title = since.title();
             return self.no_changes(since, &format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
         }
-        let (mut title, files) = transcript::changes(&since.title(), files);
+        let (mut count, files) = transcript::changes(files);
         if more > 0 {
-            title.push_str(&format!(", and {}", format::plural(more as usize, "more file", "more files")));
+            count.push_str(&format!(", and {}", format::plural(more as usize, "more file", "more files")));
         }
-        let changes = Changes { since: since.clone(), files, says: String::new() };
+        self.open_changes(since, &format!(": {count}"), files, "");
+    }
+
+    /// `count` stands behind the title, and `says` in place of files.
+    fn open_changes(&mut self, since: &Since, count: &str, files: Vec<transcript::Tool>, says: &str) {
+        let has_git = self.options.branch.is_some();
+        let what = if has_git && *since == Since::Session { ", not committed yet" } else { "" };
+        let title = format!("{}{what}{count}", since.title());
+        let (since, says) = (since.clone(), says.to_owned());
+        let changes = Changes { since, files, says, beside: Vec::new(), has_git };
         self.open_page(Page::new(&title, About::Changes(changes)));
     }
 
@@ -1850,8 +1897,7 @@ impl App {
         if self.changes_asked.is_none() {
             return self.say(why);
         }
-        let changes = Changes { since: since.clone(), files: Vec::new(), says: why.to_owned() };
-        self.open_page(Page::new(&since.title(), About::Changes(changes)));
+        self.open_changes(since, "", Vec::new(), why);
     }
 
     /// The models have names now, so the rows of the calls that started an agent say them, in all conversations.

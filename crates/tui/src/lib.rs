@@ -72,7 +72,7 @@ mod words;
 
 pub use all_output::AllOutput;
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight};
-pub use changes::{Before, Since};
+pub use changes::{Changed, Others, Since, read as read_diff};
 pub use commands::{Choice, CustomCommand, Model, Price, REVIEW, SessionReply, SessionWish};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};
 pub use format::{count, dollars, elapsed};

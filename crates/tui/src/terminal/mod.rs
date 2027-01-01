@@ -529,6 +529,10 @@ impl Window<'_> {
                             inbox.system(Message::Changes { since, found });
                         });
                     }
+                    Effect::Others(ours) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Others(host.others(&ours))));
+                    }
                     Effect::SaveKey { key, action } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         self.saver.add(move || {
@@ -846,8 +850,12 @@ impl Window<'_> {
                 Message::Branch(branch) => {
                     self.is_dirty |= app.set_branch(branch);
                 }
-                Message::InFolder(files) => {
-                    self.is_dirty |= app.set_in_folder(files);
+                Message::Work(files, more) => {
+                    self.is_dirty |= app.set_work(files, more);
+                }
+                Message::Others(others) => {
+                    app.show_others(others);
+                    self.is_dirty = true;
                 }
                 Message::Sandbox(sandbox) => {
                     app.set_sandbox(sandbox);

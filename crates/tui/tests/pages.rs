@@ -143,15 +143,20 @@ fn a_file_on_the_page_of_changes_opens_and_closes() {
 #[test]
 fn from_one_kind_of_changes_a_key_leads_to_the_others() {
     let mut person = Person::with_agents(0);
+    person.app.set_branch(Some("main".into()));
     let since = blinkcode_tui::Since::Commit;
     let picture = "diff --git a/a.png b/a.png\nindex 1..2 100644\nBinary files a/a.png and b/a.png differ\n";
     let text = "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new\n";
     person.app.show_changes(&since, Ok(Some(format!("{picture}{text}"))));
     // 2A17: there is nothing in it to be shown, so nothing is offered.
     let page = person.screen();
-    assert!(page.contains("b branch    t last turn    esc back"), "{page}");
+    assert!(page.contains("s this session    b branch    t last turn    esc back"), "{page}");
     assert!(!page.contains("enter ") && !page.contains("c last commit"), "{page}");
-    assert!(person.press(Code::Down).contains("enter fold    b branch"), "{}", person.screen());
+    assert!(
+        person.press(Code::Down).contains("enter fold    s this session    b branch"),
+        "{}",
+        person.screen()
+    );
 
     let asked = |person: &mut Person| {
         let effects = person.app.take_effects();
@@ -183,7 +188,7 @@ fn from_one_kind_of_changes_a_key_leads_to_the_others() {
     person.press(Code::Escape);
     person.app.show_changes(&branch, Ok(Some(text.into())));
     assert!(!person.screen().contains("b.txt"), "{}", person.screen());
-    person.types("/diff");
+    person.types("/diff commit");
     person.press(Code::Enter);
     assert_eq!(asked(&mut person), Some(since.clone()));
     person.app.show_changes(&since, Ok(Some(text.into())));

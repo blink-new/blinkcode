@@ -1,6 +1,7 @@
 //! Finds files for the list after `@`, away from the drawing thread.
 
 use std::{
+    collections::HashSet,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -15,7 +16,7 @@ use super::inbox::{Inbox, Message};
 use crate::{
     all_output::AllOutput,
     app::RESULTS,
-    changes::Since,
+    changes::{Others, Since},
     commands::{Choice, SessionReply, SessionWish},
     fuzzy,
     hooks::HookRow,
@@ -135,6 +136,11 @@ pub trait Host: Send + Sync {
     /// What changed in the folder, as Git writes it. `None` without Git. Never asked about a turn.
     fn changes(&self, _since: &Since) -> Result<Option<String>, String> {
         Ok(None)
+    }
+
+    /// What there is beside the files of these names, which the session changed.
+    fn others(&self, _ours: &HashSet<String>) -> Others {
+        Others::Files(0)
     }
 
     /// The file with the person's own keys. Empty when there is none.

@@ -27,9 +27,8 @@ const LOW: usize = 20;
 /// From this height on there is a header, and air inside the field. In the 24 rows that most windows begin with they
 /// would take half of the window.
 pub const HIGH: usize = 30;
-/// Shows what the numbers at the top of the window count: what isn't committed, or without Git the last turn.
+/// Shows what the numbers at the top of the window count.
 const DIFF: &str = "/diff";
-const DIFF_TURN: &str = "/diff turn";
 /// The first screen needs this many rows.
 const START: usize = 14;
 /// More that the program has to say about the start goes before it.
@@ -282,14 +281,15 @@ impl App {
     /// `room` cells, or not at all. Then whether that is all that the last turn changed.
     fn changed(&self, room: usize) -> Option<(Line, bool)> {
         let works = self.turn.is_some();
-        let of_turn = self.transcript.changed(works);
-        let diff = if self.in_folder.is_some() { DIFF } else { DIFF_TURN };
-        let files = self.in_folder.filter(|_| works || !self.is_counting).or(of_turn)?;
+        let (files, more) = &self.work;
+        let mut files = changes::count(files);
+        files.changed += more;
         if files == FileCount::default() {
             return None;
         }
-        let is_all = Some(files) == of_turn;
-        let can_undo = !works && self.transcript.offers_undo();
+        let is_all = Some(files) == self.transcript.changed(works);
+        // Otherwise the receipt of the turn offers to take back what it changed.
+        let can_undo = is_all && self.transcript.offers_undo();
         let line = |commands: &[&str], is_short: bool| {
             let mut line = receipt::total(&files, is_short);
             for (at, command) in commands.iter().enumerate() {
@@ -298,11 +298,10 @@ impl App {
             }
             line
         };
-        let all = match can_undo {
-            true if is_all => &[diff, receipt::UNDO][..],
-            // The receipt of the turn offers to take back what it changed.
-            true => &[diff],
-            false => &[],
+        let all = match (works, can_undo) {
+            (true, _) => &[][..],
+            (_, true) => &[DIFF, receipt::UNDO],
+            _ => &[DIFF],
         };
         let last = &all[all.len().saturating_sub(1)..];
         let sizes = [line(all, false), line(last, false), line(last, true)];
@@ -343,9 +342,7 @@ impl App {
         screen.put_line(from, 1, place.right, &changed);
         let mut end = place.right;
         let mut left = &*changed.text;
-        for (command, hit) in
-            [(receipt::UNDO, Hit::Undo), (DIFF_TURN, Hit::Run(DIFF_TURN)), (DIFF, Hit::Run(DIFF))]
-        {
+        for (command, hit) in [(receipt::UNDO, Hit::Undo), (DIFF, Hit::Run(DIFF))] {
             if let Some(before) = left.strip_suffix(command) {
                 screen.areas.push(Area::new(1, end - command.len()..end, hit));
                 (left, end) =

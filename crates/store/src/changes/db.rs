@@ -102,6 +102,7 @@ pub(crate) struct Row {
     pub change: i64,
     /// The one it belongs to.
     pub event: u64,
+    pub at: u64,
     pub path: String,
     pub before: Kept,
     pub after: Kept,
@@ -275,7 +276,7 @@ impl Db {
         ours: impl Fn(&str, u64) -> bool,
     ) -> Result<Vec<Row>> {
         let mut query = self.db.prepare(&format!(
-            "SELECT c.id, f.path, f.before, f.after, c.source, c.session, c.event, f.written_over, f.maybe_theirs
+            "SELECT c.id, f.path, f.before, f.after, c.source, c.session, c.event, f.written_over, f.maybe_theirs, c.at
              FROM changes c JOIN files f ON f.change = c.id WHERE {which} ORDER BY c.id, f.path"
         ))?;
         let mut rows = query.query(with)?;
@@ -285,6 +286,7 @@ impl Db {
             all.push(Row {
                 change: row.get(0)?,
                 event: row.get::<_, i64>(6)? as u64,
+                at: row.get::<_, i64>(9)? as u64,
                 path: row.get(1)?,
                 before: from_json(text(2)?)?,
                 after: from_json(text(3)?)?,

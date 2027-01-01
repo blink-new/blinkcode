@@ -1697,6 +1697,29 @@ impl Core {
         Ok(events.map(|event| event.map(|event| event as u64)).collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The files of the session, by name. A folder is none.
+    pub fn touched(&self) -> Result<Vec<(PathBuf, Touch)>> {
+        let rows = locked(&self.db).rows_since(self.session.id().as_str(), 0)?;
+        let own = self.own();
+        let is_folder = |kept: &Kept| matches!(kept.state, FileState::Folder { .. });
+        let mut all: BTreeMap<String, Touch> = BTreeMap::new();
+        for row in rows {
+            if !row.ours
+                || row.rather_theirs
+                || self.is_own_work(&row, &own)
+                || is_folder(&row.before)
+                || is_folder(&row.after)
+            {
+                continue;
+            }
+            let was_edited = row.source == ChangeSource::Edit;
+            let touch = all.entry(row.path).or_default();
+            touch.last = row.at;
+            touch.was_edited |= was_edited;
+        }
+        Ok(all.into_iter().map(|(name, touch)| (self.path(&name), touch)).collect())
+    }
+
     /// Recorded for a command, and it was the program itself, which wrote its own files meanwhile.
     pub fn is_own_work(&self, row: &Row, own: &Own) -> bool {
         row.source == ChangeSource::Command && own.has(&self.path(&row.path))
@@ -1826,6 +1849,15 @@ impl Drop for Pending {
     fn drop(&mut self) {
         self.0.pending.fetch_sub(1, Relaxed);
     }
+}
+
+/// What the session did to a file.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Touch {
+    /// When it did that last.
+    pub last: u64,
+    /// A tool wrote it by name, and not only commands.
+    pub was_edited: bool,
 }
 
 /// What the history says about the time since an event.

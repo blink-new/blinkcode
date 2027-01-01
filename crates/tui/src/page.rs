@@ -4,6 +4,8 @@
 //! Whoever brings a new page adds what it is about to [`About`], its content to `App::sheet`, and, when there
 //! is something to do on it, that to `App::page_does`. The title, the keys, scrolling and choosing are here.
 
+use std::collections::HashMap;
+
 use crate::{
     app::Call,
     changes::Since,
@@ -63,18 +65,23 @@ pub struct Changes {
     pub files: Vec<Tool>,
     /// Why there are none.
     pub says: String,
+    /// What there is beside them: sentences that stand in one row where they have room.
+    pub beside: Vec<String>,
+    pub has_git: bool,
 }
 
 impl Changes {
     /// The other moments one can ask for, each with its key.
     pub fn keys(&self) -> impl Iterator<Item = (char, &'static str, Since)> {
         let all = [
+            ('s', "this session", Since::Session),
             ('c', "last commit", Since::Commit),
             ('b', "branch", Since::Branch),
             ('t', "last turn", Since::Turn(None)),
         ];
-        let here = self.since.clone();
-        all.into_iter().filter(move |(.., since)| *since != here)
+        let (here, has_git) = (self.since.clone(), self.has_git);
+        let is_there = move |since: &Since| has_git || !matches!(since, Since::Commit | Since::Branch);
+        all.into_iter().filter(move |(.., since)| *since != here && is_there(since))
     }
 
     /// What Enter does to this file. Nothing where there is no line to show.
@@ -159,6 +166,28 @@ impl Page {
             has_beside: false,
             moves: false,
         }
+    }
+
+    /// What the session changed, which the head of the window counts.
+    pub fn shows_the_work(&self) -> bool {
+        matches!(&self.about, About::Changes(changes) if changes.since == Since::Session)
+    }
+
+    /// The same changes with others among them. Whoever reads stays at the same file, and what was folded stays so.
+    pub fn goes_on_from(mut self, before: Self) -> Self {
+        let (About::Changes(now), About::Changes(was)) = (&mut self.about, before.about) else { return self };
+        now.beside = was.beside;
+        if let Some(marked) = was.files.get(before.selected) {
+            let at = now.files.iter().position(|file| file.object == marked.object);
+            self.selected = at.unwrap_or(before.selected);
+        }
+        let open: HashMap<String, Option<bool>> =
+            was.files.into_iter().map(|file| (file.object, file.open)).collect();
+        for file in &mut now.files {
+            file.open = open.get(&file.object).copied().unwrap_or(file.open);
+        }
+        (self.scroll, self.was_scrolled) = (before.scroll, before.was_scrolled);
+        self
     }
 
     pub fn words(title: &str, markdown: &str) -> Self {

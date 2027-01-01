@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: "screen_after(\"receipt\", (120, 36), ask)"
 ---
 
-      B   Blink Code   ~/code/orders   on main                           2 files changed  +40 −2   /diff turn  /undo
+      B   Blink Code   ~/code/orders   on main
 
 
           Choose a model                                                                        $ per million tokens

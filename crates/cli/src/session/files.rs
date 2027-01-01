@@ -1,6 +1,7 @@
 //! The change journal, in the form the engine asks for.
 
 use std::{
+    collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,7 +9,7 @@ use std::{
 };
 
 use blinkcode_api::FileJournal;
-use blinkcode_engine::{Does, Files, NOT_SHOWN, RewindWish, Watch, WentBack};
+use blinkcode_engine::{Does, Files, NOT_SHOWN, RewindWish, Touched, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
     report::{self, FileCount},
@@ -171,6 +172,19 @@ impl Files for ProjectFiles {
         self.ours().unwrap_or_default().iter().map(|file| self.name(&file.path)).collect()
     }
 
+    fn touched(&self) -> Touched {
+        let mut files = self.journal.touched().unwrap_or_default();
+        files.retain(|(path, _)| !self.work.is_by_the_way(path));
+        let files = files.into_iter().map(|(path, last)| (self.name(&path), last)).collect();
+        Touched { since: self.session.created_at(), files }
+    }
+
+    fn diff_of(&self, names: &HashSet<String>) -> (String, u64) {
+        let mut files = self.journal.changed_since(0).unwrap_or_default();
+        files.retain(|file| names.contains(&self.name(&file.path)));
+        self.unified(&files)
+    }
+
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
@@ -203,19 +217,12 @@ impl Files for ProjectFiles {
         if !self.journal.changes_after().ok()?.iter().any(is_then) {
             return None;
         }
-        let (mut diff, mut more, began) = (String::new(), 0, Instant::now());
-        for file in self.journal.changed_between(from, until).ok()? {
-            let is_folder = |state| matches!(state, &FileState::Folder { .. });
-            if is_folder(&file.before) || is_folder(&file.after) || self.work.is_by_the_way(&file.path) {
-                continue;
-            }
-            if diff.len() >= LONGEST_PAGE || began.elapsed() >= LONGEST_WAIT {
-                more += 1;
-            } else {
-                diff.push_str(&self.as_git(&file));
-            }
-        }
-        Some((diff, more))
+        let is_folder = |state: &FileState| matches!(state, FileState::Folder { .. });
+        let mut files = self.journal.changed_between(from, until).ok()?;
+        files.retain(|file| {
+            !is_folder(&file.before) && !is_folder(&file.after) && !self.work.is_by_the_way(&file.path)
+        });
+        Some(self.unified(&files))
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
@@ -259,6 +266,19 @@ impl ProjectFiles {
     /// As the person would write it: from the project, or the whole path for a file elsewhere.
     fn name(&self, path: &Path) -> String {
         path.strip_prefix(&self.root).unwrap_or(path).display().to_string()
+    }
+
+    /// As much of it as a page has room for, and how many files more there are.
+    fn unified(&self, files: &[ChangedFile]) -> (String, u64) {
+        let (mut diff, mut more, began) = (String::new(), 0, Instant::now());
+        for file in files {
+            if diff.len() >= LONGEST_PAGE || began.elapsed() >= LONGEST_WAIT {
+                more += 1;
+            } else {
+                diff.push_str(&self.as_git(file));
+            }
+        }
+        (diff, more)
     }
 
     /// One file of a diff as Git writes it.

@@ -230,6 +230,11 @@ impl SessionWriter {
         self.inner.shared.paths.id()
     }
 
+    /// When the session began, in milliseconds since 1970.
+    pub fn created_at(&self) -> u64 {
+        self.inner.shared.lock().header.created_at
+    }
+
     /// The session file, for hooks that read it. It is there from the first event on.
     pub fn path(&self) -> PathBuf {
         self.paths().log()

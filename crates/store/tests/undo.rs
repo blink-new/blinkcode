@@ -965,6 +965,38 @@ fn a_file_in_git_is_listed_whatever_ignores_it() {
     assert_eq!(named, [("fixture.log", false), ("other.log", true)]);
 }
 
+/// 4P36: what is ignored is the work of the session only when a tool wrote it by name. A file that is as it was again
+/// has been touched all the same: meanwhile somebody may have committed it.
+#[test]
+fn the_files_of_the_session_are_known_by_name_and_last_change() {
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("kept.txt"), "one").unwrap();
+    });
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    let touched = || {
+        let files = work.journal.touched().unwrap().into_iter();
+        let name = |path: PathBuf| path.file_name().unwrap().to_str().unwrap().to_owned();
+        files.map(|(path, last)| (name(path), last)).unzip::<_, _, Vec<_>, Vec<_>>()
+    };
+    assert_eq!(touched().0, Vec::<String>::new());
+    work.edit("wanted.log", "a tool wrote it").unwrap();
+    work.command(|| {
+        work.put("kept.txt", "two");
+        work.put("noise.log", "noise");
+        work.put("deep/made.txt", "made");
+    });
+    let (names, before) = touched();
+    assert_eq!(names, ["made.txt", "kept.txt", "wanted.log"]);
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+    let (names, after) = touched();
+    assert_eq!(names, ["made.txt", "kept.txt", "wanted.log"]);
+    assert!(before.iter().zip(&after).all(|(before, after)| before < after), "{before:?} {after:?}");
+    assert!(work.journal.changed_since(0).unwrap().is_empty());
+}
+
 /// The program writes its own files while a command runs. Where its folders lie in the project, that is not
 /// the work of the command, also when an older version wrote it down as that.
 #[test]

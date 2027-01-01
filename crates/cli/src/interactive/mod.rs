@@ -725,11 +725,8 @@ async fn relay(
                             now.tell.send_replace(now.started.facts.clone());
                         }
                         let may_have_changed = now.changing.event(&event.body);
-                        now.changed.send_if_modified(|running| {
-                            *running = now.changing.running();
-                            may_have_changed
-                        });
                         if may_have_changed {
+                            now.changed.send_replace(());
                             inbox.branch(folder::branch(Path::new(now.started.facts.folder())));
                         }
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
@@ -845,7 +842,7 @@ struct Current {
     /// The facts for the person's own status line.
     tell: watch::Sender<own_line::Facts>,
     /// Rings when files may have changed.
-    changed: watch::Sender<usize>,
+    changed: watch::Sender<()>,
     changing: changes::Changing,
 }
 
@@ -896,11 +893,10 @@ impl Current {
         }
         let (tell, told) = watch::channel(started.facts.clone());
         let folder = started.facts.folder().to_owned();
-        tokio::spawn(pull_request::keep(folder.clone(), told.clone(), inbox.clone()));
-        let (changed, rings) = watch::channel(0);
+        tokio::spawn(pull_request::keep(folder, told.clone(), inbox.clone()));
+        let (changed, rings) = watch::channel(());
         let (root, session) = (started.config.project().root.clone(), Arc::downgrade(&started.session));
-        let counting = changes::keep(folder, root, session, was_used, rings, inbox.clone(), waiting.clone());
-        tokio::spawn(counting);
+        tokio::spawn(changes::keep(root, session, rings, inbox.clone(), waiting.clone()));
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
         let mut current =
             Self { started, was_used, notes: 0, tell, changed, changing: changes::Changing::default() };

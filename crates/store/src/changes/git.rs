@@ -22,24 +22,42 @@ fn around(folder: &Path) -> Option<(&Path, PathBuf)> {
 /// How many commits were made here since a time, in milliseconds since 1970, as Git's own record of the
 /// branch says. None when the branch is back where it was.
 pub(crate) fn commits_since(folder: &Path, since: u64) -> usize {
+    let moves = head_moves(folder, since);
+    match (moves.last(), moves.first()) {
+        (Some(first), Some(last)) if first.from != last.to => {
+            moves.iter().filter(|went| went.is_commit).count()
+        }
+        _ => 0,
+    }
+}
+
+/// How HEAD went from one commit to another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadMove {
+    /// In seconds since 1970. Git keeps no finer time.
+    pub at: u64,
+    /// Only zeros when there was no commit yet.
+    pub from: String,
+    to: String,
+    is_commit: bool,
+}
+
+/// What Git's own record says of a folder since a time, in milliseconds since 1970, the newest first.
+pub fn head_moves(folder: &Path, since: u64) -> Vec<HeadMove> {
     let record = around(folder).and_then(|(_, git)| place::read_some(&git.join("logs/HEAD"), 64 << 20).ok());
     let record = record.unwrap_or_default();
     // `<from> <to> <name> <<address>> <seconds> <zone>\t<what>`
     let entry = |line: &[u8]| {
         let line = String::from_utf8_lossy(line).into_owned();
         let (who, what) = line.split_once('\t')?;
-        let seconds: u64 = who.rsplit(' ').nth(1)?.parse().ok()?;
+        let at: u64 = who.rsplit(' ').nth(1)?.parse().ok()?;
         let mut ids = who.split(' ').map(str::to_owned);
         let is_commit =
             ["commit", "merge", "cherry-pick", "revert"].iter().any(|word| what.starts_with(word));
-        (seconds >= since / 1000).then_some((ids.next()?, ids.next()?, is_commit))
+        (at >= since / 1000).then_some(HeadMove { at, from: ids.next()?, to: ids.next()?, is_commit })
     };
     let lines = record.split(|byte| *byte == b'\n').rev().skip_while(|line| line.is_empty());
-    let entries: Vec<_> = lines.map_while(entry).collect();
-    match (entries.last(), entries.first()) {
-        (Some((from, ..)), Some((_, to, _))) if from != to => entries.iter().filter(|(.., is)| *is).count(),
-        _ => 0,
-    }
+    lines.map_while(entry).collect()
 }
 
 /// The files Git tracks around a folder, by real path. `None` when there is no repository or
@@ -195,6 +213,8 @@ mod tests {
         for (since, count) in [(0, 3), (100_999, 3), (101_000, 2), (201_000, 1), (301_000, 0)] {
             assert_eq!(commits_since(&deep, since), count, "since {since}");
         }
+        let moves: Vec<_> = head_moves(&deep, 101_000).into_iter().map(|went| (went.at, went.from)).collect();
+        assert_eq!(moves, [(300, "c".into()), (300, "b".into()), (200, "a".into())]);
         fs::write(&record, text(&entries)).unwrap();
         assert_eq!(commits_since(&deep, 101_000), 0, "the branch is back where it was");
         fs::write(&record, "nothing of Git's\n").unwrap();

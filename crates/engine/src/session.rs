@@ -1,7 +1,7 @@
 //! A running session: commands in, events out.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
@@ -25,7 +25,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
-    RewindWish, Spent, WentBack,
+    RewindWish, Spent, Touched, WentBack,
     agent::{Agent, from_program},
     asides::RunLimits,
     compaction::ask_beside,
@@ -433,10 +433,17 @@ impl Session {
         self.shared.masker.clone()
     }
 
-    /// The files that are different from how the session found them, as the person would write them.
-    pub async fn changed_files(&self) -> Vec<String> {
+    /// The files the session has changed itself, also those that are as it found them again.
+    pub async fn touched(&self) -> Touched {
         let files = Arc::clone(&self.shared.parts.files);
-        tokio::task::spawn_blocking(move || files.changed_files()).await.unwrap_or_default()
+        spawn_blocking(move || files.touched()).await.unwrap_or_default()
+    }
+
+    /// How those of them that have these names are different from how the session found them, as Git writes it. After
+    /// that how many files more there were than it has room for.
+    pub async fn diff_of(&self, names: HashSet<String>) -> (String, u64) {
+        let files = Arc::clone(&self.shared.parts.files);
+        spawn_blocking(move || files.diff_of(&names)).await.unwrap_or_default()
     }
 
     /// The settings changed: these hooks count from now on.

@@ -1,6 +1,7 @@
 //! What the engine needs from the rest of the program.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -226,6 +227,17 @@ pub trait Files: Send + Sync {
         None
     }
 
+    /// The files this session has changed itself, also those that are as it found them again.
+    fn touched(&self) -> Touched {
+        Touched::default()
+    }
+
+    /// Those of these files that are other than the session found them, as Git writes it. After that how many files
+    /// more there were than it has room for.
+    fn diff_of(&self, _names: &HashSet<String>) -> (String, u64) {
+        (String::new(), 0)
+    }
+
     /// The names of all files this session has changed.
     fn changed_files(&self) -> Vec<String> {
         Vec::new()
@@ -257,6 +269,15 @@ pub trait Files: Send + Sync {
     fn rewind(&self, _wish: &RewindWish) -> Result<WentBack, String> {
         Err("There is no undo in this session.".into())
     }
+}
+
+/// The files a session has changed.
+#[derive(Debug, Clone, Default)]
+pub struct Touched {
+    /// When the session began, in milliseconds since 1970.
+    pub since: u64,
+    /// As the person would write them, and when each was changed last.
+    pub files: Vec<(String, u64)>,
 }
 
 /// What the person wants taken back.

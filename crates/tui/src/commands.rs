@@ -47,7 +47,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
     builtin("undo", &[], "", "Undo the last turn, including file changes"),
     builtin("rewind", &["checkpoint"], "", "Go back to an earlier prompt"),
-    builtin("diff", &["changes"], "since", "Show changes since the last commit, branch or turn"),
+    builtin("diff", &["changes"], "since", "Show what this session changed"),
     builtin("redo", &[], "", "Redo the last undo"),
     builtin(
         "agents",

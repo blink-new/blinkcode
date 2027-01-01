@@ -14,7 +14,7 @@ use blinkcode_protocol::{
     Access, Event, EventBody, Message, Part, PermissionMode, Role, ToolCall, ToolResult,
 };
 use blinkcode_tui::{
-    Abilities, App, Before, Choice, Code, Depth, Ground, Input, Key, Model, Options, Screen, Theme,
+    Abilities, App, Choice, Code, Depth, Ground, Input, Key, Model, Options, Screen, Theme, read_diff,
 };
 
 /// Counts, so that a change that allocates more is seen where a clock would only waver.
@@ -268,28 +268,24 @@ fn a_list_of_50_000_calls_moves_at_once() {
     within("a call more behind the list", slowest((200..400).map(|n| goes_on(&mut stage, n))), 16);
 }
 
-/// 2A10: the head counts after each change, also in a folder with 5,000 changed files of which 5,000 lay there
-/// before.
+/// 2A10: the head counts after each change, also in a session that has changed 5,000 files, and no frame waits for it.
 #[test]
 #[ignore = "a limit: run with --release"]
 fn five_thousand_changed_files_are_counted_at_once() {
-    let changed = |line: &str| -> String {
-        let file = |n: usize| {
-            let name = format!("packages/part{}/src/module_{n}.rs", n % 70);
-            format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-one\n+{line}\n")
-        };
-        (0..5_000).map(file).collect()
+    let file = |n: usize| {
+        let name = format!("packages/part{}/src/module_{n}.rs", n % 70);
+        format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-one\n+two\n")
     };
-    let (theirs, ours) = (changed("two"), changed("three"));
-    let mut before = Before::of(&theirs);
-    let mut count = |now: &str| {
-        let begun = Instant::now();
-        (before.count(now).changed, begun.elapsed())
-    };
-    let ((none, first), (all, second)) = (count(&theirs), count(&ours));
-    assert_eq!((none, all), (0, 5_000));
-    within("5,000 files that lay there before", first, 15);
-    within("5,000 files that changed since", second, 15);
+    let unified: String = (0..5_000).map(file).collect();
+    let begun = Instant::now();
+    let files = read_diff(&unified);
+    within("reading the changes of 5,000 files", begun.elapsed(), 15);
+    let mut stage = Stage::new();
+    let before = slowest((0..50).map(|_| stage.frame()));
+    stage.app.set_work(files, 0);
+    let counted = slowest((0..50).map(|_| stage.frame()));
+    println!("a frame: {before:?} without them, {counted:?} with them");
+    within("a frame that counts them", counted, 16);
 }
 
 /// TUI-064: an answer of 2 MB, in pieces, and the last frame costs what the first did.

@@ -7,7 +7,8 @@ mod support;
 use std::io::{Seek, Write};
 
 use blinkcode_protocol::Command;
-use blinkcode_tui::{AllOutput, Code, Effect, Input, Key, Mouse, MouseKind};
+use blinkcode_testkit::look::Marks as _;
+use blinkcode_tui::{AllOutput, Code, Effect, Input, Key, Mouse, MouseKind, Others};
 use serde_json::{Value, json};
 use support::*;
 
@@ -83,7 +84,7 @@ fn a_small_change_stays_open_after_its_turn() {
     for kind in [MouseKind::Press, MouseKind::Release] {
         person.app.input(Input::Mouse(Mouse { kind, col, row }));
     }
-    assert!(format!("{:?}", person.app.take_effects()).contains("Changes"), "a click shows it");
+    assert!(format!("{:?}", person.app.take_effects()).contains("Others"), "a click shows it");
 }
 
 /// Whoever changes many files leaves no wall. Of the last changes something stays, and those before are a row each.
@@ -110,7 +111,7 @@ fn a_turn_with_many_changes_is_no_wall() {
     for kind in [MouseKind::Press, MouseKind::Release] {
         person.app.input(Input::Mouse(Mouse { kind, col, row }));
     }
-    assert!(format!("{:?}", person.app.take_effects()).contains("Changes"), "a click shows it");
+    assert!(format!("{:?}", person.app.take_effects()).contains("Others"), "a click shows it");
 
     // Many small ones are a wall, too.
     let (_, screen) = turn(&[20; 12]);
@@ -218,11 +219,6 @@ fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
     let at = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words}: {screen}"));
     assert!(at("one") < at("three") && at("three") < at("blue"), "in the order it was done: {screen}");
     person.press(Code::Escape);
-
-    // Without Git that is all there is to show, and nobody has to know another command for it.
-    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(None));
-    let screen = answers(&mut person, None);
-    assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
 }
 
 /// 4P30: a turn whose files went back has no changes to show. The one before it is the last then, until a redo.
@@ -266,13 +262,90 @@ fn the_diff_of_the_turn_leaves_out_what_was_undone() {
     assert_eq!(asks(&mut person, "/diff turn").0, Some(began[1]), "a redo brings it back");
 }
 
-/// 2N9: and where nothing was changed yet, that is said.
+/// 4P36: `/diff` shows the very files that the top counts, and says what it counts. What others changed stands below
+/// them, with the key that shows it. 2N9, 4P48: without Git nobody is led to a commit.
 #[test]
-fn without_git_and_without_an_edit_there_is_nothing_to_show() {
+fn the_page_of_the_session_shows_what_the_head_counts() {
+    let edit = |name: &str| {
+        format!(
+            "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old {name}\n+new {name}\n"
+        )
+    };
+    let work = blinkcode_tui::read_diff(&(edit("a.txt") + &edit("b.txt")));
+    let asks = |person: &mut Person| {
+        person.types("/diff");
+        let screen = person.press(Code::Enter);
+        let asked = person.app.take_effects().into_iter().rev().find_map(|effect| match effect {
+            Effect::Others(ours) => Some(ours),
+            _ => None,
+        });
+        (asked.unwrap().len(), screen)
+    };
+    let says = |person: &mut Person, others: Others| {
+        person.app.show_others(others);
+        person.screen()
+    };
     let mut person = Person::with_agents(0);
-    person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(None));
+    person.turn_ends();
+    person.size = (90, 40);
+    person.app.set_branch(Some("main".into()));
+    person.app.set_work(work.clone(), 0);
+    let (ours, screen) = asks(&mut person);
+    assert!(screen.contains("2 files changed  +2 −2   /diff") && ours == 2, "{screen}");
+    assert!(screen.contains("Changed in this session, not committed yet: 2 files, +2 −2"), "{screen}");
+    assert!(screen.contains("+  new b.txt"), "{screen}");
+    assert!(screen.contains("c last commit    b branch    t last turn    esc back"), "{screen}");
+    let line = "1 more file changed outside this session   c shows all since the last commit";
+    assert!(says(&mut person, Others::Files(1)).contains(line), "{}", person.screen());
+    person.size = (80, 40);
     let screen = person.screen();
-    assert!(screen.contains("isn't in a Git repository, and no file was changed"), "{screen}");
+    assert!(
+        screen.contains("outside this session\n") && screen.contains(" c shows all since the last commit\n"),
+        "{screen}"
+    );
+    person.size = (90, 40);
+    let screen = says(&mut person, Others::Files(3));
+    assert!(screen.contains("3 more files changed outside"), "{screen}");
+    assert!(!says(&mut person, Others::Files(0)).contains("outside"), "{}", person.screen());
+    let screen = says(&mut person, Others::Home);
+    assert!(screen.contains("aren't listed here, because this is your home"), "{screen}");
+    // From another page one comes back to it. An answer that belongs here doesn't stand there.
+    person.waits(1_000);
+    person.press(Code::Char('t'));
+    let screen = says(&mut person, Others::Files(1));
+    assert!(!screen.contains("outside") && screen.contains("s this session    c last commit"), "{screen}");
+    assert!(person.press(Code::Char('s')).contains("not committed yet: 2 files"), "{}", person.screen());
+    person.press(Code::Escape);
+
+    // Everything is committed, and the person has changed something.
+    person.app.set_work(Vec::new(), 0);
+    let (ours, screen) = asks(&mut person);
+    assert!(ours == 0 && screen.contains("No file at the moment"), "{screen}");
+    let screen = says(&mut person, Others::Files(1));
+    assert!(screen.contains("1 file changed outside this session   c shows"), "{screen}");
+    person.press(Code::Escape);
+
+    // The agent goes on meanwhile. The page follows, and who reads it stays where they are.
+    let edited = blinkcode_tui::read_diff(&(edit("b.txt") + &edit("c.txt")));
+    asks(&mut person);
+    person.app.set_work(edited, 0);
+    let screen = person.screen();
+    assert!(screen.contains("not committed yet: 2 files") && screen.marks("Edit        b.txt"), "{screen}");
+    person.waits(1_000);
+    person.screen();
+    assert!(!person.press(Code::Enter).contains("new b.txt"), "{}", person.screen());
+    person.app.set_work(blinkcode_tui::read_diff(&["a.txt", "b.txt", "c.txt"].map(edit).concat()), 0);
+    let screen = person.screen();
+    assert!(screen.contains("3 files, +3 −3") && screen.marks("Edit        b.txt"), "{screen}");
+    assert!(screen.contains("new a.txt") && !screen.contains("new b.txt"), "{screen}");
+    person.press(Code::Escape);
+
+    person.app.set_branch(None);
+    person.app.set_work(work, 3);
+    let (_, screen) = asks(&mut person);
+    assert!(screen.contains("Changed in this session: 2 files, +2 −2, and 3 more files"), "{screen}");
+    assert!(screen.contains("t last turn    esc back") && !screen.contains("c last commit"), "{screen}");
+    assert!(!says(&mut person, Others::Files(3)).contains("outside"), "they are the three without room");
 }
 
 fn own_begins(person: &mut Person, id: &str, command: &str) {

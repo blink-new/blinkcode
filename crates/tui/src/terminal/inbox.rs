@@ -9,14 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_protocol::{Event, EventBody, report::FileCount};
+use blinkcode_protocol::{Event, EventBody};
 
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
     all_output::AllOutput,
     app::{Look, PullRequest, Sandbox},
     attach::Dropped,
-    changes::Since,
+    changes::{Changed, Others, Since},
     commands::{Choice, CustomCommand, SessionReply},
     connect::Page,
     history::Earlier,
@@ -133,7 +133,8 @@ pub enum Message {
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
     Branch(Option<String>),
-    InFolder(Option<FileCount>),
+    Work(Vec<Changed>, u64),
+    Others(Others),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
     /// The same, found before anybody asked.
@@ -288,10 +289,9 @@ impl Inbox {
         self.system(Message::Branch(branch));
     }
 
-    /// What isn't committed in the folder, or that Git can't tell. Send it again after each look, also
-    /// when it is the same.
-    pub fn in_folder(&self, files: Option<FileCount>) {
-        self.system(Message::InFolder(files));
+    /// What this session changed and nobody has committed yet, and how many files more there are.
+    pub fn work(&self, files: Vec<Changed>, more: u64) {
+        self.system(Message::Work(files, more));
     }
 
     /// What holds the commands of the agent in this session.

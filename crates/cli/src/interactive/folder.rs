@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::ErrorKind as IoError,
     path::{Component, Path, PathBuf},
@@ -15,9 +15,9 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRe
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
-    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleOrder,
-    RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
-    is_usual_file,
+    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Others, Price,
+    RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile,
+    Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -230,6 +230,10 @@ impl Host for Folder {
 
     fn changes(&self, since: &Since) -> Result<Option<String>, String> {
         changes::of(&self.path, since, self.waiting.is_trusted())
+    }
+
+    fn others(&self, ours: &HashSet<String>) -> Others {
+        changes::others(&self.path, ours, self.waiting.is_trusted())
     }
 
     fn reviews(&self, query: &str) -> Vec<Choice> {
