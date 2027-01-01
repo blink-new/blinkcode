@@ -59,7 +59,7 @@ pub struct OpenSession {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
-    /// Absent, it is the one of the person's settings.
+    /// Absent, it is the one of the person's settings. An earlier session is then never freer than it was left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
     /// Stop before the session costs more than this.

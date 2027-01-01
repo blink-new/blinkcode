@@ -321,7 +321,9 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
-    /// The mode it has from its first moment, when that isn't the one in `start`.
+    /// The mode of the command line or the settings, to which the person can go.
+    begins_in: PermissionMode,
+    /// The mode it has from its first moment, when that isn't the same one.
     goes_on_in: Option<PermissionMode>,
     /// The kinds of agents, those of the person and ours.
     kinds: [Vec<(String, String)>; 2],
@@ -383,8 +385,10 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
+    // Of two modes this is the one that tells how far the person may go. The session says the other one itself.
+    let begins_in = serde_json::json!(handles.begins_in);
     for (kind, field) in facts {
-        let value = &start[if field == "mode" { "permission_mode" } else { field }];
+        let value = if field == "mode" { &begins_in } else { &start[field] };
         let event = serde_json::json!({"seq": 0, "at": 0, "type": kind, field: value});
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
@@ -411,6 +415,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         has_stand_in: handles.has_stand_in,
         switch: handles.switch,
         start,
+        begins_in: handles.begins_in,
         goes_on_in: handles.goes_on_in,
         kinds,
         is_bare: args.bare,
@@ -631,7 +636,7 @@ async fn relay(
     *background.chosen() = chosen.clone();
     if is_its_own {
         // Nobody should find out by a file that was changed.
-        let begins = serde_json::from_value(now.started.start["permission_mode"].clone()).unwrap_or_default();
+        let begins = now.started.begins_in;
         let (before, after) = (shown.unwrap_or(begins), chosen.mode().unwrap_or(begins));
         if after != before {
             let whose = if chosen.mode().is_some() { ", as in that session" } else { " in this session" };
