@@ -130,7 +130,7 @@ Servers that speak the same protocol differ in small things. The built-in provid
 | `cacheMarks` | the same in Messages | `true` | |
 | `parallelToolCalls` | several calls at once have to be asked for | `false` | |
 | `gzipUpTo` | requests go packed with gzip, up to this many bytes when unpacked. Set it only for a server that says it takes them | 8000000 at Blink, else never | |
-| `lateTools` | tools of servers that are loaded in the middle of a conversation go in the way of the model's maker, where Claude, GPT-6 or Kimi K3 answers. `true`, `false`, or the forms of requests it is true for, such as `["messages"]`. On at Anthropic, OpenAI, Moonshot and Foundry. At Blink it is on for Messages, which means Claude; Blink refused the ways of GPT-6 and Kimi K3 on January 1, 2027. At OpenRouter it is not measured. Where it is off, the model reads the description as text | `false` | |
+| `lateTools` | tools of servers that are loaded in the middle of a conversation go in the way of the model's maker, where Claude, GPT-6 or Kimi K3 answers. `true`, `false`, or the forms of requests it is true for, such as `["messages"]`. On at Anthropic, OpenAI, Moonshot and Foundry. At Blink it is on for Messages and Responses, which means Claude and GPT-6; Kimi K3 goes over Chat Completions there, and its way is refused. At OpenRouter it is not measured. Where it is off, the model reads the description as text | `false` | |
 | `outputSchema` | an answer can be held to a schema | `true` | |
 | `refuses` | fields that are never sent | none | |
 | `body` | fields for each request | none | `body` |

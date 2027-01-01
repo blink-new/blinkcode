@@ -1,6 +1,8 @@
 //! Tools that come in the middle of a conversation, in the way of each maker.
 #![allow(clippy::unwrap_used)]
 
+use std::collections::BTreeSet;
+
 use blinkcode_api::ModelClient;
 use blinkcode_models::{Client, ClientOptions, Endpoint};
 use blinkcode_net::{Net, Settings};
@@ -97,7 +99,7 @@ async fn claude_gets_a_reference_and_a_description_that_waits() {
     );
 }
 
-/// Blink hands that on. The ways of the two others it refuses, so their models read the description.
+/// Blink hands that on.
 #[tokio::test]
 async fn at_blink_claude_gets_the_same() {
     let bodies = sent("blink", "anthropic/claude-haiku-5.5", talk(), answers(2)).await;
@@ -109,9 +111,16 @@ async fn at_blink_claude_gets_the_same() {
     assert!(after["messages"][2].to_string().contains("tool_reference"), "{after}");
 }
 
+/// At Blink, too. It refuses any other field in this item.
 #[tokio::test]
 async fn gpt_6_gets_an_item_behind_the_result() {
-    let bodies = sent("openai", "gpt-6.3-astra", talk(), answers(2)).await;
+    for (provider, model) in [("openai", "gpt-6.3-astra"), ("blink", "openai/gpt-6-luna")] {
+        gpt_6_gets_it_at(provider, model).await;
+    }
+}
+
+async fn gpt_6_gets_it_at(provider: &str, model: &str) {
+    let bodies = sent(provider, model, talk(), answers(2)).await;
     let [before, after] = &bodies[..] else { panic!("{bodies:?}") };
     assert_eq!(after["tools"], before["tools"]);
     let input = after["input"].as_array().unwrap();
@@ -130,6 +139,10 @@ async fn gpt_6_gets_an_item_behind_the_result() {
         (&json!("developer"), vec!["mcp__git__log", "Read"])
     );
     assert_eq!(input[3]["tools"][0]["type"], "function");
+    let fields = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
+    assert_eq!(fields(&input[3]), ["role", "tools", "type"].map(str::to_owned).into());
+    let of_a_tool = ["description", "name", "parameters", "strict", "type"];
+    assert_eq!(fields(&input[3]["tools"][0]), of_a_tool.map(str::to_owned).into());
 }
 
 #[tokio::test]
@@ -154,7 +167,6 @@ async fn everybody_else_reads_the_description() {
         ("openai", "gpt-5.5"),
         ("deepseek", "deepseek-v4.1-flash"),
         ("openrouter", "moonshotai/kimi-k3.1-pro"),
-        ("blink", "openai/gpt-6-luna"),
         ("blink", "moonshotai/kimi-k3.2-flash"),
     ];
     for (provider, model) in others {
