@@ -48,7 +48,19 @@ They hold for this model and no other. An effort chosen with `--effort` or `/eff
 
 ## Models of other providers
 
-Any address that speaks Chat Completions, Responses or Anthropic's Messages works from your own settings. A project's file can't add one.
+`blinkcode connect` adds a server of your own, such as vLLM, LiteLLM, SGLang or llama.cpp: it asks where the server is, for its key if it needs one, which of its models you want and what to call it. `/connect` does the same in a session and goes on with the new model at once. With a server connected already, both show your servers first: use one, or change its models, its key or its address, or remove it. A key is saved in your keychain and goes only to the address it was given for. When you move a server to another host, its old key is forgotten and a new one is asked for. A key in the address, as in `?api_key=…`, is taken out and asked for, because the settings are plain text. A server that takes its key only there gets it from a variable: `"query": { "api_key": "${LLM_KEY}" }`.
+
+Or paste a `curl` example from the documentation of your server into the first page: its address, key, headers and model answer most of the questions. In a shell, write `blinkcode connect` in front of it. Nothing in an example is run, its key is shown nowhere, and what may hold another secret is left out with a word.
+
+A script says all of it in one line, and nothing is asked:
+
+```bash
+printenv LLM_KEY | blinkcode connect https://llm.example.com/v1 --name llm --model qwen3 --context 32k --with-key
+blinkcode connect - --name llm < example.txt
+blinkcode connect --remove llm
+```
+
+Both write your own settings, which you can also edit by hand. Any address that speaks Chat Completions, Responses or Anthropic's Messages works there. A project's file can't add one.
 
 ```json
 {
@@ -68,7 +80,7 @@ Any address that speaks Chat Completions, Responses or Anthropic's Messages work
 }
 ```
 
-`--model work:quick` uses it. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable, or a command that prints it with `apiKeyHelper`, such as `op read op://work/llm/key`. The command runs again when the key is older than `apiKeyHelperTtlMs` (five minutes when nothing is said; the one of the provider counts before the one at the top) and when the provider refuses the key. It is asked with every start and for the list of `/model`. `docs/settings.schema.json` has every field.
+`--model work:quick` uses it. `protocol` is `chat`, `responses` or `messages`; without it requests go as `chat`. A proxy such as LiteLLM, New API or CLIProxyAPI has models of several makers behind one address, and each can have a `protocol` of its own under `models`, which counts before that of the provider: `"claude-opus-5-6": { "protocol": "messages" }`. Claude and GPT work best in the form of their maker, with their thinking and their cache, so `blinkcode connect` writes it for them as `tryProtocol` where the server speaks it. That one is only tried: when the server refuses the first request in it, the same request goes out in the form of the provider, a line says so, and it stays like that for the session. A `protocol` of your own is never changed. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable, or a command that prints it with `apiKeyHelper`, such as `op read op://work/llm/key`. The command runs again when the key is older than `apiKeyHelperTtlMs` (five minutes when nothing is said; the one of the provider counts before the one at the top) and when the provider refuses the key. It is asked with every start and for the list of `/model`. `docs/settings.schema.json` has every field.
 
 `apiKeyHelper` at the top of the settings prints the key for Blink. `BLINK_API_KEY` counts before it, and a saved sign-in after it. When the command gives no key, nothing is sent: the saved sign-in may belong to another workspace. `/logout` ends it until you start Blink Code again, and `/login` passes it over for as long as the program runs, unless your company has set it.
 
@@ -121,7 +133,7 @@ Servers that speak the same protocol differ in small things. The built-in provid
 | `cacheMarks` | the same in Messages | `true` | |
 | `parallelToolCalls` | several calls at once have to be asked for | `false` | |
 | `gzipUpTo` | requests go packed with gzip, up to this many bytes when unpacked. Set it only for a server that says it takes them | 8000000 at Blink, else never | |
-| `lateTools` | tools of servers that are loaded in the middle of a conversation go in the way of the model's maker, where Claude, GPT-6 or Kimi K3 answers. On at Anthropic, OpenAI, Moonshot and Foundry. Whether Blink and OpenRouter hand it on is not measured, so it is off there and the model reads the description as text | `false` | |
+| `lateTools` | tools of servers that are loaded in the middle of a conversation go in the way of the model's maker, where Claude, GPT-6 or Kimi K3 answers. `true`, `false`, or the forms of requests it is true for, such as `["messages"]`. Off for Claude and GPT-6, also at Anthropic's and OpenAI's own addresses, because it costs the cache. Measured at Blink on January 1, 2027, with two conversations each and 15 seconds between the calls: the call after a new tool read 0 and 0 of about 8,870 tokens from the cache with Claude Haiku 5.5 over Messages, and 0 and 0 of about 3,330 with GPT-6 Luna over Responses. With the description as text it was 7,888 and 7,883 of about 8,710, and 3,250 and 3,249 of about 3,320. Nobody has measured it at the two makers' own addresses. So measure before you switch it on. On at Moonshot for Kimi K3, not measured either. Where it is off, the model reads the description as text. Blink Code itself doesn't hand over such tools yet, so today this changes nothing | `false` | |
 | `outputSchema` | an answer can be held to a schema | `true` | |
 | `refuses` | fields that are never sent | none | |
 | `body` | fields for each request | none | `body` |

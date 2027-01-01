@@ -159,7 +159,7 @@ settings! {
         api_key_helper "apiKeyHelper": Option<String> = Replace, Person;
         /// Milliseconds until `apiKeyHelper` runs again.
         api_key_helper_ttl_ms "apiKeyHelperTtlMs": Option<u64> = Replace, Person;
-        /// The header for the key, when it isn't the usual one.
+        /// The header for the key, when it isn't the usual one. With a word before the key: `Authorization: Bearer`.
         key_header "keyHeader": Option<String> = Replace, Person;
         /// Headers sent with each request. `${NAME}` is filled in from the environment.
         headers "headers": BTreeMap<String, String> = Join, Person;
@@ -191,6 +191,10 @@ settings! {
         name "name": Option<String> = Replace, Person;
         /// What its provider calls it. Everywhere else it keeps the name it has here.
         id "id": Option<String> = Replace, Person;
+        /// The form of requests to this model: chat, responses or messages. Without it that of its provider.
+        protocol "protocol": Option<Protocol> = Replace, Person;
+        /// The form to try first. Where the server refuses it, that of its provider is used. `blinkcode connect` writes it.
+        try_protocol "tryProtocol": Option<Protocol> = Replace, Person;
         /// The size of the context window in tokens.
         context_window "contextWindow": Option<u64> = Replace, Person;
         /// The longest answer in tokens.

@@ -593,6 +593,12 @@ async fn the_next_model_of_the_list_stands_in() {
     assert_eq!((asked(&stage.model).len(), asked(&other).len()), (3, 2), "it stays with the second");
     let told = format!("{MODEL} was asked, and our-model answered.");
     assert!(ended.lines().iter().any(|line| line["text"] == told), "{}", ended.stdout);
+    // What it took stands under its own name, and nothing under the one that only refused.
+    let booked: Vec<Value> =
+        ended.lines().into_iter().filter(|line| line["type"] == "usage_updated").collect();
+    assert!(!booked.is_empty() && booked.iter().all(|line| line["model"] == "corp:our-model"), "{booked:?}");
+    let by_model: Vec<String> = ended.result()["modelUsage"].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(by_model, ["corp:our-model"]);
     for request in asked(&other) {
         assert_eq!(request.body["model"], "our-model");
         assert!(!format!("{:?}", request.headers).contains(KEY));
@@ -602,6 +608,24 @@ async fn the_next_model_of_the_list_stands_in() {
 
     let ended = stage.run(&["-p", "and now?", "--resume", "fallback"]).await;
     assert_eq!(ended.stdout, "The first again.\n", "{}", ended.stderr);
+}
+
+/// In a session of another provider a model of Blink has `blink:` before its name, also where its usage is booked.
+/// Without that it would be one of the other provider's.
+#[tokio::test]
+async fn a_stand_in_of_blink_keeps_its_whole_name() {
+    let stage = Stage::new([Reply::text("From Blink.")]).await;
+    let other = provider([]).await;
+    other.route(
+        "/v1/chat/completions",
+        Reply::error(404, json!({"error": {"code": "model_not_found", "message": "No such model"}})),
+    );
+    settings(&stage, &json!({"providers": {"corp": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let args = ["-p", "go", "--model", "corp:our-model", "--fallback-model", MODEL];
+    let ended = stage.run(&[&args, &STREAM[..]].concat()).await;
+    assert_eq!(ended.result()["result"], "From Blink.", "{}", ended.stderr);
+    let booked = ended.lines().into_iter().find(|line| line["type"] == "usage_updated").unwrap();
+    assert_eq!((&booked["model"], &booked["provider"]), (&json!(format!("blink:{MODEL}")), &json!("blink")));
 }
 
 /// F-0389: an agent gets the stand-in too, and the one that started it keeps its own model.

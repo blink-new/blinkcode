@@ -13,6 +13,7 @@ use crate::{
     history::Earlier,
     input::{Mouse, MouseKind},
     menu::{Fit, HEIGHT, Item, Kind, Menu},
+    payer::OtherWay,
     plan::Said,
     receipt, search,
 };
@@ -835,7 +836,8 @@ impl App {
             return None;
         }
         self.history.retain(|past| !past.is_same(&new));
-        if new.words.text().starts_with(' ') {
+        let has_key = !new.is_own && self.is_command && commands::may_hold_a_key(new.words.text());
+        if has_key || new.words.text().starts_with(' ') {
             return None;
         }
         self.history.push(new.clone());
@@ -1079,6 +1081,7 @@ impl App {
             Asked::Skills => self.show_skills(),
             Asked::Usage => self.show_usage(),
             Asked::Login => self.effects.push(Effect::SignIn),
+            Asked::Connect(address) => self.effects.push(Effect::OtherModel(OtherWay::Server(address))),
             Asked::Logout => {
                 if self.turn.is_some() {
                     self.stop();

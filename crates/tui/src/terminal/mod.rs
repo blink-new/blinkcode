@@ -54,7 +54,9 @@ use crate::{
     attach, drafts, history,
     input::Input,
     look::foot::effort_name,
-    own, shortcuts, small,
+    own,
+    payer::OtherModel,
+    shortcuts, small,
     theme::Wish,
     words::Words,
 };
@@ -689,10 +691,11 @@ impl Window<'_> {
                         app.signed_in(result);
                     }
                     Effect::Import => self.with_the_terminal(app, |host| host.import())?,
-                    Effect::OtherModel { is_local } => {
-                        match self.with_the_terminal(app, |host| host.other_model(is_local))? {
-                            Ok(true) => return Ok(elsewhere(app)),
-                            Ok(false) => app.say("Nothing was changed. /login asks again"),
+                    Effect::OtherModel(way) => {
+                        match self.with_the_terminal(app, |host| host.other_model(&way))? {
+                            Ok(OtherModel::Chosen) => return Ok(elsewhere(app)),
+                            Ok(OtherModel::Said(words)) => app.say(&words),
+                            Ok(OtherModel::Nothing) => app.say("Nothing was changed"),
                             Err(why) => app.say(&why),
                         }
                     }

@@ -40,8 +40,9 @@ pub fn blink(config: &Config, hosts: &Hosts) -> Endpoint {
     let is_blink = endpoint.base_url == usual || endpoint.stays_here();
     endpoint.dialect.zero_retention &= is_blink;
     if endpoint.base_url != usual {
-        // Nor may they unpack.
+        // Nor may they unpack, or hand on a tool that comes later.
         endpoint.dialect.gzip_up_to = None;
+        endpoint.dialect.late_tools.clear();
     }
     endpoint.keeps_nothing = is_blink && keeps_nothing(config, BLINK);
     endpoint
@@ -60,11 +61,7 @@ fn keeps_nothing(config: &Config, name: &str) -> bool {
 
 fn adjust(endpoint: &mut Endpoint, own: &Provider) {
     if let Some(protocol) = own.protocol {
-        endpoint.formats = vec![match protocol {
-            Protocol::Chat => Format::Chat,
-            Protocol::Responses => Format::Responses,
-            Protocol::Messages => Format::Messages,
-        }];
+        endpoint.formats = vec![format(protocol)];
     }
     if let Some(name) = &own.name {
         endpoint.name.clone_from(name);
@@ -102,6 +99,14 @@ fn adjust(endpoint: &mut Endpoint, own: &Provider) {
         endpoint.idle_seconds = silence.div_ceil(1000).max(1);
     }
     endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
+}
+
+pub fn format(protocol: Protocol) -> Format {
+    match protocol {
+        Protocol::Chat => Format::Chat,
+        Protocol::Responses => Format::Responses,
+        Protocol::Messages => Format::Messages,
+    }
 }
 
 /// A line of a person's settings, as their shell runs it.

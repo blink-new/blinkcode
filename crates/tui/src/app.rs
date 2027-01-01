@@ -61,7 +61,7 @@ use crate::{
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
     page::{About, Changes, Page},
-    payer,
+    payer::{self, OtherWay},
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
@@ -651,9 +651,7 @@ pub enum Effect {
     /// Look for new money or a plan; answer with [`App::money`].
     AwaitMoney,
     /// Choose a model of somebody else, with the terminal given back meanwhile.
-    OtherModel {
-        is_local: bool,
-    },
+    OtherModel(OtherWay),
     /// Ask once more whether the service answers; the answer is for [`App::looked_again`].
     LookAgain,
     StopWaiting,

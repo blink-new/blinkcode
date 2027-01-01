@@ -1,0 +1,10 @@
+{
+  "question": "Where is your server?",
+  "line": { "hint": "http://localhost:8000/v1", "takes_curl": true },
+  "hints": [
+    "Or paste a curl example from its documentation.",
+    "Any server that speaks like OpenAI or Anthropic: vLLM, LiteLLM, SGLang, llama.cpp and others."
+  ],
+  "in_short": "Type the address of your server first",
+  "has_a_page_before": true
+}

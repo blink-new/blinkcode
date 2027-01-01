@@ -385,7 +385,7 @@ fn the_page_of_models_takes_any_name_at_any_width() {
         id: "a/big".into(),
         window: Some(1_000_000),
         price: Some(Price { read: 1.0, cached: 0.1, written: 4.0 }),
-        about: "“sieht Bilder” · 看图片".into(),
+        about: vec!["“sieht Bilder” · 看图片".into()],
         host: "模型.example".into(),
         efforts: vec![Effort::Off, Effort::Low, Effort::High],
         ..Model::default()

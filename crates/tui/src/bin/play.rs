@@ -313,7 +313,7 @@ impl Host for ThisFolder {
                 window: Some(1_000_000),
                 price: Some(Price { read: price[0], cached: price[1], written: price[2] }),
                 efforts: efforts.into(),
-                about: "sees pictures".into(),
+                about: vec!["sees pictures".into()],
                 unavailable: None,
                 ..Model::default()
             }),

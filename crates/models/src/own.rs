@@ -3,13 +3,17 @@
 use blinkcode_protocol::model::Effort;
 use serde_json::{Map, Value};
 
-use crate::Prices;
+use crate::{Format, Prices};
 
 /// Settings for one model. What is absent is up to the model's profile and its provider.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Own {
     /// What the provider calls it, where that differs.
     pub name: Option<String>,
+    /// The form of requests to it, where its server has models of several makers.
+    pub format: Option<Format>,
+    /// One that is only tried first. Where the server refuses it, that of the endpoint is used.
+    pub tries: Option<Format>,
     pub effort: Option<Effort>,
     pub context_window: Option<u64>,
     pub max_output: Option<u64>,

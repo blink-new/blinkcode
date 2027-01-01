@@ -8,7 +8,9 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use blinkcode_account::{Environment, ProviderKeyError, ProviderKeySource, ProviderKeys, usual_variable};
+use blinkcode_account::{
+    Environment, ProviderKeyError, ProviderKeySource, ProviderKeys, SystemKeychain, usual_variable,
+};
 use blinkcode_config::{Config, Edit, Level, Paths};
 use blinkcode_models::{Endpoint, Key};
 use blinkcode_protocol::Secret;
@@ -17,6 +19,7 @@ use url::Url;
 
 use crate::{
     account::{Failure, Here},
+    connect::Kept,
     exit::Exit,
     first, out,
     provider_check::{models_with, to_begin},
@@ -29,6 +32,9 @@ pub const NOT_A_KEY: &str = "Keys can't contain spaces. Copy the key again.";
 /// What to do with the key of a provider that we have never heard of.
 const ANOTHER: &str = "For another provider, set its name and `baseUrl` under `providers` in your settings \
      first. Then: blinkcode login NAME";
+
+/// Where a key comes from that a command prints.
+pub const HELPER: &str = "apiKeyHelper";
 
 /// The name of the file for people without a keychain.
 pub const FILE: &str = "provider-keys.json";
@@ -54,6 +60,41 @@ pub fn of_this_run(provider: &str) -> Option<Secret> {
 
 pub async fn keep(here: &Here, provider: &str, key: &Secret) -> Result<(), ProviderKeyError> {
     keys(here).save_in_keychain(provider, key).await
+}
+
+/// The key of a server that somebody connects. Without a keychain it counts until the program ends: it never goes into
+/// a file by itself.
+pub async fn keep_for(
+    here: &Here,
+    provider: &str,
+    key: &Secret,
+    in_file: bool,
+) -> Result<Kept, ProviderKeyError> {
+    if in_file {
+        return keys(here).save_in_file(provider, key).map(|()| Kept::File);
+    }
+    match keep(here, provider, key).await {
+        Ok(()) => Ok(Kept::Keychain),
+        Err(ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept) => {
+            use_in_this_run(provider, key.clone());
+            Ok(Kept::Nowhere)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// No key of this name is left here afterwards: not in the keychain, not in the file, and not in this run. Where that
+/// isn't sure it is an error, because the key could go to whoever gets the name next.
+pub async fn drop_kept(here: &Here, provider: &str) -> Result<(), Failure> {
+    IN_THIS_RUN.lock().unwrap_or_else(PoisonError::into_inner).remove(provider);
+    let Err(error) = keys(here).forget(provider).await else { return Ok(()) };
+    // Most servers have no keychain, and so no key in one.
+    let has_keychain = || tokio::task::spawn_blocking(|| SystemKeychain.is_there());
+    if matches!(error, ProviderKeyError::Keychain(_)) && !has_keychain().await.unwrap_or(true) {
+        return Ok(());
+    }
+    let words = format!("The old key of {provider} can't be removed from this computer. {error}");
+    Err(Failure::new(words, Exit::Failed))
 }
 
 fn keys(here: &Here) -> ProviderKeys {
@@ -96,7 +137,7 @@ pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint)
     let variables = match &endpoint.key {
         Key::Env(variables) => variables.as_slice(),
         // The client asks the command itself, whenever it needs the key.
-        Key::Command(_) => return Ok(Found { key: None, source: "apiKeyHelper".into(), note: None }),
+        Key::Command(_) => return Ok(Found { key: None, source: HELPER.into(), note: None }),
         // An address of the person's own: it may want a key, and then they have saved one.
         Key::None if Endpoint::preset(&endpoint.id).is_none() => &[],
         _ => return none_needed(),
@@ -118,7 +159,19 @@ pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint)
         Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {
             none_needed()
         }
+        Err(ProviderKeyError::Missing { provider, .. }) => {
+            let error = ProviderKeyError::Missing { provider, variable: variable_of(endpoint) };
+            Err(Failure::new(error.to_string(), Exit::SignIn))
+        }
         Err(error) => Err(Failure::new(error.to_string(), Exit::SignIn)),
+    }
+}
+
+/// The variable a person sets for it: the one of their settings, else the usual one.
+fn variable_of(endpoint: &Endpoint) -> String {
+    match &endpoint.key {
+        Key::Env(names) if !names.is_empty() => names[0].clone(),
+        _ => usual_variable(&endpoint.id),
     }
 }
 
@@ -188,7 +241,7 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
             Err(error) => return Err(error.into()),
         }
     }
-    let variable = usual_variable(provider);
+    let variable = variable_of(&endpoint);
     if here.environment.get(&variable).is_some() {
         out::note(&format!("{variable} overrides the saved key"));
     }
@@ -260,14 +313,15 @@ pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
     out::line(&format!(
         "Removed your saved {provider} key. It still works until you delete it at {provider}."
     ));
-    let variable = usual_variable(provider);
+    let endpoint = other_provider(&here.config, provider);
+    let variable = endpoint.as_ref().map_or_else(|| usual_variable(provider), variable_of);
     if here.environment.get(&variable).is_some() {
         out::note(&format!("Blink Code still uses the key in {variable}"));
     }
     Ok(Exit::Done)
 }
 
-fn from_input() -> Result<Secret, Failure> {
+pub fn from_input() -> Result<Secret, Failure> {
     let mut text = String::new();
     io::stdin().take(64 * 1024).read_to_string(&mut text)?;
     one_word(&text).ok_or_else(|| Failure::new(NOT_A_KEY, Exit::Failed))

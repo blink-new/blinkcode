@@ -160,6 +160,12 @@ impl ModelCatalog for Models {
         self.who_pays.credits_for_a_dollar().filter(|_| self.is_at_blink(model))
     }
 
+    /// As it is written in this session: the models of the provider it began with have none before their name.
+    fn called(&self, model: &str) -> String {
+        let short = model.split_once(':').filter(|(provider, name)| self.providers.of(name).0 == *provider);
+        short.map_or(model, |(_, name)| name).to_owned()
+    }
+
     fn learn_cost(&self, model: &str, cost: &Cost, at_price: Option<f64>) {
         if self.is_at_blink(model) {
             self.who_pays.learn(cost, at_price);

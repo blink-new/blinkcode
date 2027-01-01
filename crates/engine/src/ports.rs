@@ -128,6 +128,11 @@ pub trait ModelCatalog: Send + Sync {
     /// A call cost this. Said before its claim goes. `at_price` is what it costs at the provider's price, in dollars.
     fn learn_cost(&self, _model: &str, _cost: &Cost, _at_price: Option<f64>) {}
 
+    /// What a person calls a model that is named with its provider.
+    fn called(&self, model: &str) -> String {
+        model.to_owned()
+    }
+
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
     fn learn_window(&self, _model: &str, _window: u64) {}
