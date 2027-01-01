@@ -117,6 +117,47 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
     assert!(blink.iter().all(|request| has(request, "Edit") && !has(request, "apply_patch")));
 }
 
+/// 2F2: a session comes back to its model, also when that is one of another provider than the start has. Its provider is
+/// made ready before anything is sent. Without its key it is said, once, and the model of the start answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_comes_back_to_the_provider_it_was_with() {
+    let stage = Stage::new([Reply::text("The first answer.")]).await;
+    let openai = other().await;
+    openai.push(responses("The second answer."));
+    openai.push(responses("The third answer."));
+    stage.model.push(Reply::text("The fourth answer."));
+    let providers = json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}});
+    settings(&stage, &providers);
+    let glm = "zai/glm-5.4";
+    stage.has_models(&[(glm, 200_000)]);
+    let key = [("OPENAI_API_KEY", OTHER_KEY)];
+    let turn = |terminal: &Terminal, prompt: &str, answer: &str| {
+        say(terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        ended(terminal);
+    };
+    let terminal = open(&stage, &["--model", glm], &key);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    turn(&terminal, "first question", "The first answer.");
+    choose(&terminal, "/model openai:gpt-6-luna");
+    turn(&terminal, "second question", "The second answer.");
+    assert_eq!(leave(terminal), 0);
+
+    // New sessions begin with another model by now.
+    settings(&stage, &providers);
+    let terminal = open(&stage, &["-c"], &key);
+    terminal.wait_for("gpt-6-luna").unwrap();
+    turn(&terminal, "third question", "The third answer.");
+    assert_eq!(leave(terminal), 0);
+    assert_eq!((asked(&stage.model).len(), asked(&openai).len()), (1, 2));
+
+    let terminal = open(&stage, &["-c"], &[]);
+    terminal.wait_for("The model stays as it was.").unwrap();
+    turn(&terminal, "fourth question", "The fourth answer.");
+    assert_eq!(leave(terminal), 0);
+    assert_eq!((asked(&stage.model).len(), asked(&openai).len()), (2, 2));
+}
+
 /// A provider that is set up while the session runs is there at the next `/model`, and so is a
 /// change to it, without a restart.
 #[tokio::test(flavor = "multi_thread")]

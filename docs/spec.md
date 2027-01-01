@@ -51,10 +51,17 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 **Skills, commands, agents and output styles** are found in the folders `skills`, `commands`, `agents` and `output-styles` of the company, of `~/.config/blinkcode`, `~/.agents` and `~/.claude`, of `.blinkcode`, `.agents` and `.claude` in the project, and of plugins.
 - One rule for two with the same name: company, then project (the nearest folder first), then yours; in one folder `.blinkcode` before `.agents` before `.claude`, and a skill before a command. The list shows which one counts and which it hides. What a plugin brings is called `plugin:name`, and a command of the program can't be replaced.
 - A file with a mistake is listed with its line and not loaded. It never loads with other rights than were written.
-- A project's skill or agent gets the rights, hooks and servers it gives itself only once you said yes to them.
+- A project's skill or agent gets the rights, hooks and servers it gives itself only once you said yes to them, and so do the model and the effort a skill asks for, because they can cost more. What it takes away counts at once.
+- **While a skill is in use, its head counts.** Its effort holds until the turn is over, and its model too when you started it: a model can't move its own turn to another one. Its hooks run from its first use on. Its rules for tools are a loan that ends with the turn, however that ends. They never beat a rule that says no, and an agent started meanwhile gets the refusals and not the rights. With `context: fork` all of this holds for the skill's own agent alone.
 - `$1` is the first argument, or `$0` in a text that uses it; `$ARGUMENTS` is all of them as typed. In a shell line an argument is passed as a variable, so it is never run.
+- **A list of tools is a limit, so it never fails in silence.** Names count in any case, and those that Claude Code has for the same tools count too. A key or a list that is almost right keeps the agent or skill out, and a name one letter away from a tool of ours is said. It never becomes a right.
 
-**Plugins** use the public format of Claude Code: `.claude-plugin/plugin.json` and `marketplace.json`. They come from a folder, a Git repository or a marketplace of either. Installing copies files and runs nothing. The question before it shows every hook, server and right. The commit and a hash of all files are kept, and changed files are not loaded. At project level both are written into the shared settings, so everybody gets the same files. An update gets a folder of its own, and a running session keeps the version it has.
+**Plugins** use the public format of Claude Code: `.claude-plugin/plugin.json` and `marketplace.json`. They come from a folder, a Git repository or a marketplace of either. Installing copies files and runs nothing. The question before it shows every hook, server, language server and right, and says once what has no effect here. The commit and a hash of all files are kept, and changed files are not loaded. At project level both are written into the shared settings, so everybody gets the same files. An update gets a folder of its own, and a running session keeps the version it has.
+- Where a project asks for one version, `plugin install` gets that one. The question names it and the newest, because an old version can have a known hole. The version that counts elsewhere stays.
+- What a plugin's skills allow themselves counts only as far as it was shown before the yes. When nobody was asked, the person hears it once in a session, with the command that asks.
+- Of a marketplace only its list is kept, and of a repository only the plugin's own folder, without history. What the list says about a plugin counts like the plugin's own manifest: which skills, commands, agents, hooks and servers belong to it.
+- A link inside a plugin is followed when it stays inside the plugin or its marketplace. Any other is left out and named. A path that leads out of the plugin is refused.
+- A plugin can bring a language server for files we have none for. It starts in the sandbox like every other one.
 
 **The list of skills in a request** has at most 4,000 tokens, and at most two of a hundred that the model can read at once. Few skills are all described there. With more, every name is in it, with whole descriptions for those used last (`skills-used.json` in the data folder; a session with `--no-session-persistence` isn't counted). `Skill` with words instead of a name describes the five that fit best.
 
@@ -296,6 +303,15 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 - **What needs a yes is asked of the client.** It is a no when nobody answers before the end, and at once in a session opened with `unattended`.
 - A client that hangs up ends its sessions, with their commands. So does one that stops reading.
 - A message with a mistake is refused with the reason, and everything else goes on. A field nobody knows in `open` is a mistake, because it could be the one that protects something.
+
+`blinkcode acp` is the same for editors, in the [Agent Client Protocol](https://agentclientprotocol.com) version 1.
+
+- An editor opens, loads, resumes, forks and closes sessions. Prompts may hold text, pictures, links to files and attached text. A link to a file is read inside the person's rules, like `@file`.
+- **An edit is shown as a difference**, with the question when there is one. Everything but a yes is a no, also a closed window.
+- The modes offered are those the session may change to. What a session holds back, such as hooks of a folder nobody trusts yet, is said at its start.
+- Nobody signed in is an error the editor knows. It then starts `blinkcode acp --login` in its terminal.
+- Zed 1.33 opened a session, showed an edit and its question, and took the yes. In its settings: `"agent_servers": {"blink-code": {"type": "custom", "command": "blinkcode", "args": ["acp"]}}`. Other editors were not tried.
+- Not there yet: the MCP servers an editor sends along, which is said when it sends some, and questions with choices, which the model asks in its answer.
 
 ## MCP servers
 

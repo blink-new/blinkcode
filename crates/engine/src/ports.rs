@@ -344,13 +344,77 @@ pub trait ToolSource: Send + Sync {
     fn forgotten(&self) {}
 }
 
-/// A skill, ready for the model.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A skill, ready for the model, and what it changes while it is in use.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkillText {
     /// Begins with `<skill name="…"` and ends with `</skill>`, so that it outlives a summary.
     pub text: String,
+    /// Files it names with `@`.
+    pub files: Vec<String>,
     /// It wants an agent of its own, of this kind.
     pub fork: Option<Option<String>>,
+    /// The model for this turn. It counts when the person started the skill, or for its own agent.
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    /// Hooks that count from now on.
+    pub hooks: Vec<Hook>,
+    /// Rules until the turn is over: what needs no question, and what is refused.
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    /// Who wrote it, and the rights a yes of the person named: see [`Lending`].
+    pub from: Author,
+    pub approved: Option<Vec<String>>,
+    /// What it allows itself, in words, when the person hasn't seen it yet. Said once it counts.
+    pub rights: Option<String>,
+    /// What the person should know about it.
+    pub says: Vec<String>,
+}
+
+impl SkillText {
+    /// What it asks for from whoever knows the rules.
+    pub(crate) fn lending<'a>(&'a self, skill: &'a str) -> Lending<'a> {
+        let (allow, deny) = (&self.allow[..], &self.deny[..]);
+        Lending { skill, from: self.from, allow, deny, approved: self.approved.as_deref() }
+    }
+}
+
+/// Who wrote a skill, as far as its rights go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Author {
+    Company,
+    /// The person, in a folder that is only theirs.
+    Person,
+    /// Whoever can change the files of a project, or of a folder that the person's own only links to.
+    #[default]
+    Project,
+    Plugin,
+}
+
+/// Rules a skill asks for while it is in use.
+#[derive(Debug, Clone, Copy)]
+pub struct Lending<'a> {
+    pub skill: &'a str,
+    pub from: Author,
+    /// All that it wants to do without a question.
+    pub allow: &'a [String],
+    /// What it takes away. That counts whoever wrote it.
+    pub deny: &'a [String],
+    /// Those of `allow` that a yes of the person named, word for word. `None` when nobody was asked.
+    pub approved: Option<&'a [String]>,
+}
+
+/// Rules that hold until this is dropped, so that no turn can leave them behind, however it ends.
+pub struct Loan {
+    /// Rules that can't be read, in words for the person.
+    pub problems: Vec<String>,
+    #[expect(dead_code, reason = "it is only dropped")]
+    ends: Box<dyn Send + Sync>,
+}
+
+impl Loan {
+    pub fn new(ends_when_dropped: impl Send + Sync + 'static, problems: Vec<String>) -> Self {
+        Self { problems, ends: Box::new(ends_when_dropped) }
+    }
 }
 
 /// No skills and no files.
@@ -411,6 +475,13 @@ pub trait Permissions: Send + Sync {
     /// Asked for every way into a mode, also during a session, so there is no default.
     fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
 
+    /// Rules of a skill for one agent, from its next call until the loan is dropped. They never
+    /// beat a rule that says no, and what a project or a plugin allows itself counts only as far as a
+    /// yes named it. `None` when they can't be given.
+    fn lend(&self, _agent_id: Option<&str>, _wish: &Lending<'_>) -> Option<Loan> {
+        None
+    }
+
     /// The files with code that a command runs, for a yes that has to end when one of them changes.
     /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files
     /// these are, and then no earlier yes covers the command.
@@ -434,6 +505,8 @@ pub struct PermissionCheck<'a> {
     pub cwd: &'a Path,
     /// The secrets of the person that this command gets, by the names of their variables.
     pub secrets: &'a [String],
+    /// Whose call it is. `None` is the main agent.
+    pub agent_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

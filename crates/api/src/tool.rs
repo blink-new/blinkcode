@@ -32,6 +32,12 @@ pub trait Tool: Send + Sync {
     /// One line for the screen, such as `src/main.rs` or `cargo test`.
     fn title(&self, input: &Value) -> String;
 
+    /// The same tool without the right to make, move or delete a file, for an agent that has `Edit` and
+    /// not `Write`. `None` when it does nothing of that kind.
+    fn only_for_edits(&self) -> Option<Arc<dyn Tool>> {
+        None
+    }
+
     /// The secrets of the person this call wants for a command. The engine asks the person, and
     /// `run` finds them in its [`ToolContext`]. One that is not named here isn't there.
     fn secrets(&self, _input: &Value) -> Option<SecretWant> {

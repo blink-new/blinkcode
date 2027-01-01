@@ -9,8 +9,8 @@ use std::{
 
 use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::{
-    Config, Extensions, GUARDING_EVENTS, HookHandler, HookKind, Level, Program, Refusal, Severity, Start,
-    is_event,
+    Config, Extensions, GUARDING_EVENTS, HookHandler, HookKind, Level, Program, Refusal, Severity, Skill,
+    Start, is_event, with_our_name,
 };
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
@@ -105,50 +105,21 @@ pub fn hooks(
         env.push((name.into(), project.clone()));
     }
     let mut list = Vec::new();
-    let (current, folder) = (Arc::new(config.clone()), folder.to_owned());
+    let current = Arc::new(config.clone());
     for found in config.hooks(extensions) {
         if bare && found.origin.level != Level::Company {
+            continue;
+        }
+        // An event that is nowhere known is a mistake in the file, and named with its line.
+        if !is_event(&found.event) {
             continue;
         }
         // A guard that is missing is a gap, and the company counts on its own.
         let speaks_up =
             GUARDING_EVENTS.contains(&found.event.as_str()) || found.origin.level == Level::Company;
-        let left_out = |text| notes.take(Note { text, speaks_up });
-        if !EVENTS.contains(&found.event.as_str()) {
-            // An event that is nowhere known is a mistake in the file, and named with its line.
-            if is_event(&found.event) {
-                left_out(format!("Hooks for {} never run in this version.", found.event));
-            }
-            continue;
-        }
-        let mut own = Variables::new();
-        if let Some((id, folder)) = &found.plugin {
-            own.push(("CLAUDE_PLUGIN_ROOT".into(), folder.display().to_string()));
-            let data = extensions.plugins().iter().find(|plugin| plugin.id == *id).map(|plugin| &plugin.data);
-            own.extend(data.map(|data| ("CLAUDE_PLUGIN_DATA".into(), data.display().to_string())));
-        }
-        let places: Variables =
-            own.iter().cloned().chain([("CLAUDE_PROJECT_DIR".into(), project.clone())]).collect();
-        let handler = found.handler();
-        let action = match handler.kind {
-            HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
-                config: Arc::clone(&current),
-                live: Arc::clone(live),
-                hook: found.clone(),
-                shell: handler.shell.clone(),
-                places,
-                folder: folder.clone(),
-            }))),
-            _ => action(&handler, &everything),
-        };
-        match action {
-            Ok(action) => {
-                let level = found.origin.level;
-                let may_allow = level == Level::Company || !config.policy().company_rules_only();
-                let made = hook(found.event, found.matcher, handler, action, own);
-                list.push(Hook { is_own: is_own(level), may_allow, ..made });
-            }
-            Err(problem) => left_out(format!("A hook for {} is left out: {problem}", found.event)),
+        match ready((&current, live), extensions, folder, found, Variables::new()) {
+            Ok(hook) => list.push(hook),
+            Err(text) => notes.take(Note { text, speaks_up }),
         }
     }
     Hooks { list, env, net: Some(net), ..Hooks::default() }
@@ -157,6 +128,63 @@ pub fn hooks(
 /// The place of a moment among those of a session. `None` for one that never comes in this version.
 pub fn moment(event: &str) -> Option<usize> {
     EVENTS.iter().position(|known| *known == event)
+}
+
+/// The hooks a skill brings, and what is to be said about those that can't run.
+pub fn hooks_of_skill(
+    (config, live): (&Arc<Config>, &Arc<Live>),
+    extensions: &Extensions,
+    folder: &Path,
+    skill: &Skill,
+) -> (Vec<Hook>, Vec<String>) {
+    let (mut list, mut problems) = (Vec::new(), Vec::new());
+    for found in config.hooks_of_skill(skill) {
+        let own = vec![("CLAUDE_SKILL_DIR".into(), skill.folder.display().to_string())];
+        match ready((config, live), extensions, folder, found, own) {
+            // In the person's own folder too it is mostly somebody else's, so what it exports stays in the
+            // sandbox. Only the company's is not.
+            Ok(hook) => list.push(Hook { is_own: skill.entry.origin.level == Level::Company, ..hook }),
+            Err(problem) => problems.push(format!("{}: {problem}", skill.entry.name)),
+        }
+    }
+    (list, problems)
+}
+
+/// One hook in the form the engine takes. `own` are its variables beside those of its plugin.
+fn ready(
+    (config, live): (&Arc<Config>, &Arc<Live>),
+    extensions: &Extensions,
+    folder: &Path,
+    found: blinkcode_config::Hook,
+    mut own: Variables,
+) -> Result<Hook, String> {
+    if !EVENTS.contains(&found.event.as_str()) {
+        return Err(format!("Hooks for {} never run in this version.", found.event));
+    }
+    if let Some((id, folder)) = &found.plugin {
+        own.push(("CLAUDE_PLUGIN_ROOT".into(), folder.display().to_string()));
+        let data = extensions.plugins().iter().find(|plugin| plugin.id == *id).map(|plugin| &plugin.data);
+        own.extend(data.map(|data| ("CLAUDE_PLUGIN_DATA".into(), data.display().to_string())));
+    }
+    let project = ("CLAUDE_PROJECT_DIR".into(), config.project().root.display().to_string());
+    let places: Variables = own.iter().cloned().chain([project]).collect();
+    let handler = found.handler();
+    let action = match handler.kind {
+        HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
+            config: Arc::clone(config),
+            live: Arc::clone(live),
+            hook: found.clone(),
+            shell: handler.shell.clone(),
+            places,
+            folder: folder.to_owned(),
+        }))),
+        _ => action(&handler, &environment()),
+    };
+    let action = action.map_err(|problem| format!("A hook for {} is left out: {problem}", found.event))?;
+    let level = found.origin.level;
+    let may_allow = level == Level::Company || !config.policy().company_rules_only();
+    let made = hook(found.event, found.matcher, handler, action, own);
+    Ok(Hook { is_own: is_own(level), may_allow, ..made })
 }
 
 fn hook(
@@ -437,7 +465,7 @@ fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Resu
 
 /// Files written for Claude Code name its models by a short word. Here such an agent runs on
 /// the model of the session, because the person chose that one and pays for it.
-fn own_model(name: String) -> Option<String> {
+pub fn own_model(name: String) -> Option<String> {
     let elsewhere = ["inherit", "sonnet", "opus", "haiku", "fable", "default"];
     (!name.is_empty() && !elsewhere.iter().any(|word| name.eq_ignore_ascii_case(word))).then_some(name)
 }
@@ -484,12 +512,13 @@ fn read_agents(given: &str) -> Result<Vec<AgentDefinition>, String> {
     };
     let all: BTreeMap<String, Given> =
         serde_json::from_str(&text).map_err(|error| format!("--agents: {error}"))?;
+    let ours = |list: Vec<String>| list.iter().map(|tool| with_our_name(tool)).collect();
     let definitions = all.into_iter().map(|(name, given)| AgentDefinition {
         name,
         description: given.description,
         prompt: given.prompt,
-        tools: given.tools.map(Names::list),
-        without_tools: given.disallowed_tools.map(Names::list).unwrap_or_default(),
+        tools: given.tools.map(|names| ours(names.list())),
+        without_tools: given.disallowed_tools.map(|names| ours(names.list())).unwrap_or_default(),
         model: given.model.and_then(own_model),
         effort: given.effort,
         permission_mode: given.permission_mode,

@@ -886,6 +886,32 @@ async fn an_edit_brings_back_the_errors_it_makes() {
     }
 }
 
+/// A plugin says how to start a language server for files we know nothing of. The person sees
+/// it before the install.
+#[tokio::test]
+async fn a_plugin_brings_a_language_server() {
+    let stage = Stage::apart().await;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/tests/support/language_server.py");
+    let server = at_home(&stage, "bin/toy-server", &format!("#!/bin/sh\nexec python3 '{script}' \"$@\"\n"));
+    std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let entry = json!({"toy": {"command": "toy-server", "args": ["quick"], "extensionToLanguage": {".toy": "toy"}},
+        "far": {"command": "./own-server", "extensionToLanguage": {".far": "far"}}});
+    at_home(&stage, "toy-lsp/.lsp.json", &entry.to_string());
+    let folder = stage.home.path().join("toy-lsp");
+    let ended = stage.run(&["plugin", "install", folder.to_str().unwrap(), "--yes"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("language server toy: toy-server quick"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("The language server far isn't used: only programs"), "{}", ended.stderr);
+    stage.write("a.toy", "BAD before\none\n");
+    plan(&stage, &[("Edit", json!({"file_path": "a.toy", "old_string": "one", "new_string": "BAD one"}))]);
+    let mut command = stage.command(&["-p", "go", "--permission-mode", "acceptEdits"]);
+    command.env("PATH", format!("{}/bin:{}", stage.home.path().display(), std::env::var("PATH").unwrap()));
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("server"), "nothing more is said of it: {}", ended.stderr);
+    assert!(results(&stage)[0].contains("a.toy:2: this is bad"), "{}", results(&stage)[0]);
+}
+
 /// F-0543: the real `gofmt`, and one the person names. A file that wasn't laid out before stays as
 /// it is. Nobody is asked about a formatter: without walls only the named one runs, or all in the
 /// mode that asks about nothing, and none where something waits for a yes.

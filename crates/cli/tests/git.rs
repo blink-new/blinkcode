@@ -8,7 +8,7 @@ mod support;
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{Key, Reply, look::has_begun};
 use support::{
     person::{open, say},
     *,
@@ -123,7 +123,7 @@ const UNTRUSTED: &str = "own settings run programs on every file";
 /// What `/diff` shows, with or without trust.
 fn diff(stage: &Stage, args: &[&str], shows: &str) -> String {
     let terminal = open(stage, args, &[]);
-    terminal.wait_for("▸▸ ").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.type_text("/diff commit").unwrap();
     terminal.wait_for_marked("/diff commit").unwrap();
     terminal.press(Key::Enter).unwrap();

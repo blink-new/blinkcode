@@ -68,6 +68,12 @@ pub struct OpenSession {
     /// More folders to read and change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_dir: Vec<String>,
+    /// Rules for what runs without a question, such as `Bash(git log *)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
+    /// Rules for what never runs. The bare name of a tool takes it away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disallowed_tools: Vec<String>,
     /// Nobody will answer questions: what needs one is refused at once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
@@ -107,6 +113,10 @@ pub enum HostEvent {
         session: String,
         event: Box<Event>,
     },
+    /// Nothing runs and nothing waits. It comes after a `compact`, which has no turn of its own.
+    Idle {
+        session: String,
+    },
     /// The last message about this session. Its name is free again.
     Closed {
         session: String,
@@ -132,6 +142,10 @@ pub struct Opened {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
+    /// The modes this session may change to. The others are refused, by the company or because it
+    /// didn't start without limits.
+    #[serde(default)]
+    pub modes: Vec<PermissionMode>,
     pub tools: Vec<String>,
     /// What the person should know before they start. Of an unattended session, standard error
     /// has it.
@@ -165,8 +179,9 @@ mod tests {
         }
         let events = [
             json!({"type": "hello", "version": 1, "program": "0.1.0"}),
-            json!({"type": "opened", "session": "a", "id": "0198", "model": "m", "permission_mode": "default", "tools": ["Read"]}),
+            json!({"type": "opened", "session": "a", "id": "0198", "model": "m", "permission_mode": "default", "modes": ["default", "plan"], "tools": ["Read"]}),
             json!({"type": "event", "session": "a", "event": {"seq": 1, "at": 2, "type": "turn_started", "turn": 1}}),
+            json!({"type": "idle", "session": "a"}),
             json!({"type": "closed", "session": "a"}),
             json!({"type": "refused", "reason": "usage", "message": "why"}),
         ];

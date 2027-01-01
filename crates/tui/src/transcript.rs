@@ -1410,7 +1410,7 @@ impl Transcript {
             self.show(item);
             return None;
         };
-        let row = places[nth.min(places.len() - 1)][0].0;
+        let row = places.row(nth.min(places.len() - 1))?;
         self.show_row(item, row);
         Some(self.gap_before(item) + row)
     }

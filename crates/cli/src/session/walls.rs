@@ -7,10 +7,13 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Config, Level, ProjectFiles};
+use blinkcode_config::{Config, LanguageServer, Level, ProjectFiles};
 use blinkcode_permissions::{Hold, Listener};
 use blinkcode_protocol::PermissionMode;
-use blinkcode_tools::{Formatters, Helper, lsp::Servers};
+use blinkcode_tools::{
+    Formatters, Helper,
+    lsp::{Server, Servers},
+};
 
 use super::{
     Note,
@@ -169,9 +172,19 @@ impl Walls {
         (config.start_mode(), None)
     }
 
-    /// They run code of the project, so only in one the person trusts.
-    pub fn language_servers(&self) -> Option<Arc<Servers>> {
-        self.trusted.then(|| Arc::new(Servers::new()))
+    /// They run code of the project, so only in one the person trusts. Plugins can describe more.
+    pub fn language_servers(&self, of_plugins: Vec<LanguageServer>) -> Option<Arc<Servers>> {
+        let described = |one: LanguageServer| Server {
+            name: one.name,
+            command: [vec![one.command], one.args].concat(),
+            endings: one.endings,
+            markers: Vec::new(),
+            outermost: false,
+            must_be_asked: false,
+            settings: one.settings,
+        };
+        let all = of_plugins.into_iter().map(described);
+        self.trusted.then(|| Arc::new(all.fold(Servers::new(), Servers::with_described)))
     }
 
     /// They read the settings of the project, and some run what stands there. The same holds.

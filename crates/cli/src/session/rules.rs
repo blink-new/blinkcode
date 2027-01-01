@@ -3,6 +3,7 @@
 //! a command comes from [`Walls`].
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -21,7 +22,9 @@ use super::{
     Draft, Failure, Ground, Live, Notes,
     draft::Refuses,
     extensions::variables,
-    live, usage,
+    live,
+    saved::Left,
+    usage,
     walls::{self, Closed, Held, Refused, Walls},
 };
 
@@ -34,13 +37,21 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     };
     let (usual, careful) = (build(false), build(true));
     let walls = if ground.live.is_careful() { &careful } else { &usual };
-    let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
-    if let Some(why) = walls.needs_questions().filter(|_| mode == PermissionMode::Bypass) {
+    let (begins, second_look) =
+        ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
+    if let Some(why) = walls.needs_questions().filter(|_| begins == PermissionMode::Bypass) {
         return Err(usage(why));
     }
-    (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
+    let goes_on_in = goes_on_in(ground, begins);
+    let mode = goes_on_in.unwrap_or(begins);
+    draft.options.permission_mode = begins;
+    draft.options.second_look = second_look.filter(|_| goes_on_in.is_none());
+    (draft.options.goes_on_in, draft.handles.goes_on_in) = (goes_on_in, goes_on_in);
+    if let Some(resume) = draft.options.resume.as_mut().filter(|_| ground.goes_on.is_some()) {
+        resume.mode = ground.saved.left.map(|left| left.mode);
+    }
     draft.tools.output_folder = walls.outputs().to_owned();
-    draft.tools.language_servers = walls.language_servers();
+    draft.tools.language_servers = walls.language_servers(config.language_servers(&ground.found));
     draft.tools.formatters = walls.formatters(config);
 
     let (live, found) = (Arc::clone(&ground.live), Arc::clone(&ground.found));
@@ -55,6 +66,25 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.handles.rules = Some(Arc::new(move || listed.list()));
     draft.parts.permissions = rules;
     Ok(())
+}
+
+/// The mode of a session that a person comes back to, or goes on to, when it isn't the `usual` one of the command line
+/// or the settings. It has it before anything can run: no turn begins with more than the person left it with.
+fn goes_on_in(ground: &Ground<'_>, usual: PermissionMode) -> Option<PermissionMode> {
+    let goes_on = ground.goes_on?;
+    let is_stricter = |mode: &PermissionMode| mode.is_stricter_than(usual);
+    let mode = match ground.saved.left.filter(|_| goes_on.as_left) {
+        Some(Left { mode: PermissionMode::Bypass, .. }) => goes_on.shown.filter(is_stricter),
+        // What nobody chose there was right for that start. It never gives more than this one.
+        Some(Left { mode, was_chosen }) => Some(mode).filter(|mode| was_chosen || is_stricter(mode)),
+        None => goes_on.chosen,
+    };
+    // Full access is there while the command line or the settings give it, and is never taken along.
+    let mode = mode.filter(|mode| *mode != usual && *mode != PermissionMode::Bypass)?;
+    match ground.live.may_use_mode(mode) {
+        Ok(()) => Some(mode),
+        Err(_) => (usual == PermissionMode::Bypass).then_some(PermissionMode::Default),
+    }
 }
 
 /// The same for calls from another program, where no session of a person is: the permissions, and what
@@ -261,8 +291,8 @@ impl Rules {
     fn places(&self, config: &Config, places: Places) -> Places {
         let places = with_private_places(config, places).with_readable(&self.outputs);
         // One that was switched off since is shut. None is resolved again.
-        let on = config.readable_folders(&self.found);
-        let brought = self.brought.iter().filter(|folder| on.contains(folder));
+        let on: HashSet<PathBuf> = config.readable_folders(&self.found).into_iter().collect();
+        let brought = self.brought.iter().filter(|folder| on.contains(*folder));
         let notes = [MemoryScope::Project, MemoryScope::User].map(|scope| config.memory(scope));
         let places = brought.fold(places, Places::with_readable);
         notes.iter().fold(places, |places, notes| places.with_open(notes.folder()))
@@ -529,7 +559,15 @@ mod tests {
         fn check(&self, tool: &str, access: &Access) -> Verdict {
             let (input, cwd) = (json!({}), self.folder.path().join("project"));
             let mode = PermissionMode::Default;
-            self.rules.check(&PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, secrets: &[] })
+            self.rules.check(&PermissionCheck {
+                tool,
+                input: &input,
+                access,
+                mode,
+                cwd: &cwd,
+                secrets: &[],
+                agent_id: None,
+            })
         }
 
         fn command(&self, command: &str) -> Verdict {
@@ -675,6 +713,7 @@ mod tests {
                 mode,
                 cwd: &cwd,
                 secrets: &[],
+                agent_id: None,
             };
             is_allowed(&desk.rules.check(&check))
         };
@@ -746,6 +785,7 @@ mod tests {
                 mode,
                 cwd: &cwd,
                 secrets: &[],
+                agent_id: None,
             };
             let Verdict::Ask { facts, .. } = desk.rules.check(&check) else { panic!() };
             facts
@@ -782,7 +822,15 @@ mod tests {
         ] {
             let input = json!({});
             let mode = PermissionMode::Plan;
-            let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, secrets: &[] };
+            let check = PermissionCheck {
+                tool,
+                input: &input,
+                access,
+                mode,
+                cwd: &cwd,
+                secrets: &[],
+                agent_id: None,
+            };
             assert_eq!(desk.rules.rule_fits(rule, &check), fits, "{rule}");
         }
     }

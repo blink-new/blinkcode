@@ -212,6 +212,26 @@ mod tests {
         assert_eq!(mode("own/new"), mode("own/usual"));
     }
 
+    /// AGENT-155: a second name of the person's file, made by a command, is a file of the worker's own
+    /// after an edit. Theirs stays as it was.
+    #[test]
+    fn an_edit_never_goes_through_a_hard_link() {
+        let all = tempfile::tempdir().unwrap();
+        let root = all.path().join("copy");
+        fs::create_dir_all(root.join("own")).unwrap();
+        fs::write(all.path().join("theirs"), "1").unwrap();
+        fs::hard_link(all.path().join("theirs"), root.join("own/a")).unwrap();
+        let files = files(&root.canonicalize().unwrap());
+        read(&files, "own/a");
+        // The last one fails, so the first is taken back, and that goes over no link either.
+        let all_of_them = [("own/a", "2"), ("own/new", "n"), ("own/new/below", "3")];
+        let all_of_them = all_of_them.map(|(name, text)| change(name, Some(text))).to_vec();
+        files.apply("c", all_of_them).unwrap_err();
+        files.apply("c", vec![change("own/a", Some("2"))]).unwrap();
+        assert_eq!(fs::read_to_string(root.join("own/a")).unwrap(), "2");
+        assert_eq!(fs::read_to_string(all.path().join("theirs")).unwrap(), "1");
+    }
+
     /// AGENT-155: a command of the worker turns its folder into a link to the person's, again and
     /// again, while the worker writes. Whatever it hits, nothing arrives over there.
     #[cfg(unix)]

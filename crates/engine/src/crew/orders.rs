@@ -70,7 +70,15 @@ impl AgentHost {
             hosts: Vec::new(),
         };
         let mode = self.mode();
-        let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd, secrets: &[] };
+        let check = PermissionCheck {
+            tool: "Bash",
+            input: &input,
+            access: &access,
+            mode,
+            cwd,
+            secrets: &[],
+            agent_id: self.id.as_deref(),
+        };
         let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);
         let fields = json!({"tool_name": "Bash", "tool_input": input, "tool_use_id": "", "cwd": cwd});
         let said =
