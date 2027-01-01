@@ -13,7 +13,7 @@ use crate::{
     input::{Code, Key},
     look::signs,
     question::Panel,
-    style::{SOFT, TEXT},
+    style::{ACCENT, SOFT, TEXT},
     text::{self, Line},
 };
 
@@ -53,6 +53,7 @@ enum At {
     Other,
 }
 
+const FILTER: &str = "Filter  ";
 /// More than this nobody wants to hear one by one.
 const MOST_SAID: usize = 30;
 
@@ -225,7 +226,8 @@ impl Pick {
             (At::Other, _) | (_, 0) => "take".to_owned(),
             _ => format!("use {count}"),
         };
-        let all = [("space", "choose"), ("ctrl+a", "all"), ("enter", takes.as_str()), ("esc", esc)];
+        // In a narrow window the first ones go first, and nobody guesses the space.
+        let all = [("ctrl+a", "all"), ("space", "choose"), ("enter", takes.as_str()), ("esc", esc)];
         choices::keys_of(if self.takes_several { &all } else { &all[2..] }, width)
     }
 
@@ -358,16 +360,19 @@ impl Pick {
             }
             panel.rows.push(line);
         }
+        panel.rows.push(Line::default());
         let count = self.ticked().len();
         let chosen = if count == 0 { String::new() } else { format!("{count} chosen") };
-        panel.rows.push(Line::new(&text::shorten(&chosen, width), SOFT));
-        let hint = if self.takes_several {
-            "Type to filter"
-        } else {
-            "Type to filter   ↑↓ move   enter take   esc back"
-        };
-        let (line, cursor) = self.filter.row(width, hint);
-        panel.cursor = Some((cursor, panel.rows.len()));
+        let mut line = Line::new(&text::shorten(FILTER, width), ACCENT.bold());
+        let left = line.width();
+        let room = width.saturating_sub(left + chosen.len() + if count == 0 { 0 } else { 2 });
+        let (typed, cursor) = self.filter.row(room, "type to search");
+        line.push_line(&typed);
+        if count > 0 && line.width() + chosen.len() < width {
+            line.push(&" ".repeat(width - line.width() - chosen.len()), TEXT);
+            line.push(&chosen, SOFT);
+        }
+        panel.cursor = Some(((left + cursor).min(width.saturating_sub(1)), panel.rows.len()));
         panel.rows.push(line);
         panel
     }
@@ -454,6 +459,8 @@ mod tests {
         }
     }
 
+    const FOOT: &str = "Filter  type to search                              1 chosen";
+
     fn several() -> Pick {
         let mut pick = Pick::new(true, Some("Another one".into()));
         pick.set(vec![entry("", "Large", "200k"), entry("", "Small", "32k"), entry("", "Tiny", "")]);
@@ -485,12 +492,9 @@ mod tests {
             "the ticked one"
         );
         let rows = pick.rows(60, 20);
-        assert_eq!(
-            text(&rows),
-            ["○ Large    200k", "✓ Small    32k", "○ Tiny", "", "Another one", "1 chosen", "Type to filter"]
-        );
-        assert_eq!(pick.keys("back", 60).text, "space choose    ctrl+a all    enter use 1    esc back");
-        assert_eq!(pick.keys("back", 30).text, "enter use 1    esc back");
+        assert_eq!(text(&rows), ["○ Large    200k", "✓ Small    32k", "○ Tiny", "", "Another one", "", FOOT]);
+        assert_eq!(pick.keys("back", 60).text, "ctrl+a all    space choose    enter use 1    esc back");
+        assert_eq!(pick.keys("back", 50).text, "space choose    enter use 1    esc back");
         // Those that the letters show, and no other one.
         typed(&mut pick, "l");
         pick.key(ctrl('a'));
@@ -505,7 +509,8 @@ mod tests {
     fn the_last_row_is_for_what_is_not_in_the_list() {
         let mut pick = several();
         typed(&mut pick, " qwen9");
-        assert!(text(&pick.rows(60, 20)).starts_with(&["Nothing fits", "", "Another one", "1 chosen"]));
+        assert!(text(&pick.rows(60, 20)).starts_with(&["Nothing fits", "", "Another one", ""]));
+        assert!(text(&pick.rows(60, 20))[4].starts_with("Filter  qwen9  "));
         typed(&mut pick, " ");
         let other = Picked::Other { ticked: values(&["large"]), typed: "qwen9".into() };
         assert_eq!(pick.key(Key::new(Code::Enter)), Some(other.clone()));

@@ -138,6 +138,8 @@ pub struct Connect {
     /// The key or the line that is typed.
     key: Option<Field>,
     list: Option<Pick>,
+    /// The line is as the page brought it.
+    is_untouched: bool,
     /// It is said and not drawn, and the answer to a list is typed in words.
     pub in_words: bool,
     /// What to say to an answer that wasn't one.
@@ -199,6 +201,7 @@ impl Connect {
         self.marked = (!page.starts_unmarked).then_some(0);
         (self.is_lost, self.said) = (false, None);
         self.key = page.line.as_ref().map(|line| Field::with(&line.starts_with));
+        self.is_untouched = true;
         self.list = page.list.as_ref().map(|list| {
             let (takes_several, other) = (list.takes_several, list.other.clone());
             let mut pick = Pick::new(takes_several, other);
@@ -281,6 +284,10 @@ impl Connect {
             // The line break behind it is no Enter, and what comes in further lines no part of an address.
             Input::Paste(text) | Input::Burst(text) => {
                 let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+                // After a mistake the wrong one stands there still.
+                if std::mem::take(&mut self.is_untouched) {
+                    *field = Field::default();
+                }
                 self.is_lost &= !field.paste(line);
             }
             Input::Key(
@@ -300,7 +307,7 @@ impl Connect {
                 return self.answer_in_words(&typed);
             }
             Input::Key(key) => {
-                field.key(key);
+                self.is_untouched &= !field.key(key);
                 self.is_lost &= field.is_empty();
             }
             _ => {}
@@ -1243,6 +1250,20 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_replaces_what_the_page_brought_until_somebody_touches_it() {
+        let wrong = || connect(asks_a_line("https://llm.example.com"));
+        let takes = |one: &mut Connect| press(one, Code::Enter, 5_000);
+        let mut one = wrong();
+        one.input(Input::Paste("http://localhost:1".into()), 0);
+        one.input(Input::Paste("/v1".into()), 0);
+        assert_eq!(takes(&mut one), Some(Picked::Line("http://localhost:1/v1".into())));
+        let mut one = wrong();
+        typed(&mut one, "/");
+        one.input(Input::Paste("v1".into()), 0);
+        assert_eq!(takes(&mut one), Some(Picked::Line("https://llm.example.com/v1".into())));
+    }
+
+    #[test]
     fn several_are_ticked_also_where_the_letters_hide_them() {
         let mut one = connect(shows_models(100));
         typed(&mut one, "007 ");
@@ -1250,8 +1271,12 @@ mod tests {
         typed(&mut one, "042 ");
         let shown = drawn(&one, 80, 24);
         assert!(shown.iter().any(|row| row.contains("✓ model-042")), "{}", shown.join("\n"));
-        assert!(shown.iter().any(|row| row.trim() == "2 chosen"), "{}", shown.join("\n"));
-        assert!(shown[22].contains("enter use 2    esc back"), "{}", shown[22]);
+        assert!(
+            shown.iter().any(|row| row.contains("Filter  042") && row.ends_with("2 chosen")),
+            "{}",
+            shown.join("\n")
+        );
+        assert!(shown[22].contains("ctrl+a all    space choose    enter use 2    esc back"), "{}", shown[22]);
         assert_eq!(
             press(&mut one, Code::Enter, 0),
             Some(Picked::Several(vec!["model-007".into(), "model-042".into()]))
