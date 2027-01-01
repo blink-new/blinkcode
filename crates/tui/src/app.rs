@@ -28,6 +28,7 @@ mod reading;
 mod reading_page;
 mod selecting;
 mod skills_page;
+mod steady;
 mod waiting;
 
 use again::{Again, Once};
@@ -99,6 +100,10 @@ const FULL_ACCESS: &str = "Full access allows edits and commands without approva
 
 /// How long the mark stays lit after a sign from the model.
 const BEAT_MS: u64 = 400;
+/// An answered question keeps its place for so long when another one may follow.
+const BETWEEN_MS: u64 = 300;
+/// A question that comes this soon after an answer is the next one of the same step.
+const FOLLOWS_MS: u64 = 1_000;
 
 /// What the program knows before the first event.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -357,6 +362,11 @@ pub struct App {
     to_keep: Option<pages::ToKeep>,
     /// When a letter was last put into the prompt.
     typed_at: u64,
+    steady: steady::Steady,
+    /// When a question was answered while more calls of that step wait.
+    answered_one: Option<u64>,
+    /// The rows of the question in the last frame that had one.
+    last_asked: Vec<Line>,
     /// The last key that went on with the prompt, or might have: it answered nothing.
     wrote_at: u64,
     shortcuts: Shortcuts,
@@ -697,6 +707,9 @@ impl App {
             to_keep: None,
             typed_at: 0,
             wrote_at: 0,
+            steady: steady::Steady::default(),
+            answered_one: None,
+            last_asked: Vec::new(),
             shortcuts: Shortcuts::default(),
             rekeying: None,
             pull_request: None,
@@ -858,6 +871,9 @@ impl App {
                     preview: None,
                     is_new: false,
                 });
+                if self.answered_one.take().is_some_and(|at| self.now.saturating_sub(at) < FOLLOWS_MS) {
+                    self.questions.follows();
+                }
             }
             // Whoever has begun something else isn't asked any more.
             EventBody::TakeoverFound { takeover } if self.turn.is_none() && self.panel.is_none() => {
@@ -1711,10 +1727,19 @@ impl App {
     /// What is said in passing, or else why the last prompt came back. That one has the words of a hook, so nothing in
     /// it is a sign of ours.
     fn passing(&self) -> Option<Line> {
+        self.passing_as(|words| text::prose(words).into())
+    }
+
+    /// The same in one row.
+    fn passing_in_a_row(&self) -> Option<Line> {
+        self.passing_as(|words| text::prose(words).replace('\n', " "))
+    }
+
+    fn passing_as(&self, clean: impl Fn(&str) -> String) -> Option<Line> {
         let refused = self.refused.as_deref();
         let said = self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str());
         let words = said.or(refused.filter(|_| self.turn.is_none()))?;
-        let clean = text::prose(words);
+        let clean = clean(words);
         Some(if Some(words) == refused { Line::new(&clean, WARN) } else { Line::with_code(&clean, SOFT) })
     }
 
@@ -1748,6 +1773,8 @@ impl App {
             times.push(after(own.heard + BEAT_MS));
             times.push(after(self.now + 1_000 - self.now.saturating_sub(own.since) % 1_000));
         }
+        times.push(self.steady.changes_at().and_then(after));
+        times.push(self.answered_one.and_then(|at| after(at + BETWEEN_MS)));
         times.push(self.selecting_wakes_at());
         if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
             times.push(after(self.now + 1_000 - self.now % 1_000));

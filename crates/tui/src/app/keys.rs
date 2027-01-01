@@ -141,6 +141,8 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
+        } else if self.is_between() && matches!(key.code, Code::Char('1'..='9') | Code::Enter) {
+            // Meant for the question that is about to come, which nobody has read yet.
         } else if self.has_page() {
             self.page_key(key);
         } else if self.agent_list.is_some() {
@@ -1745,6 +1747,8 @@ impl App {
             }
         };
         if let Some(question::Answered { request_id, decision, frees_edits }) = answer {
+            let has_more = self.questions.is_empty() && self.transcript.has_waiting(2);
+            self.answered_one = (has_more && !frees_edits).then_some(self.now);
             if frees_edits {
                 // Before the answer, so that it holds for the next edit already.
                 self.commands.push(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits });

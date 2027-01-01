@@ -591,8 +591,14 @@ impl Transcript {
         let from = text.len().saturating_sub(LAST_OF_THOUGHT);
         let from = (from..text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
         let text = text::prose(&text[from..]);
-        let last = text.trim().rsplit(". ").next().unwrap_or_default();
-        Some(last.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|last| !last.is_empty())
+        let last = last_sentence(&text, from == 0)?;
+        Some(last.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    /// At least so many calls haven't begun, and maybe wait for an answer.
+    pub fn has_waiting(&self, count: usize) -> bool {
+        let waits = |item: &&Item| matches!(&item.body, Body::Tool(tool) if tool.state == State::Waiting);
+        self.items.iter().rev().take(256).filter(waits).nth(count - 1).is_some()
     }
 
     fn end_thinking(&mut self, now: u64) {
@@ -1803,6 +1809,26 @@ impl Body {
             _ => None,
         }
     }
+}
+
+/// The last sentence that is finished and says something. One that is still being written changes with every word.
+/// `has_begin` when the text isn't the end of a longer one.
+fn last_sentence(text: &str, has_begin: bool) -> Option<&str> {
+    let says = |sentence: &&str| sentence.split_whitespace().count() >= 3 || sentence.chars().count() >= 16;
+    let is_end = |(at, sign): &(usize, char)| match sign {
+        '\n' | '。' | '！' | '？' => true,
+        '.' | '!' | '?' => text[at + 1..].starts_with(char::is_whitespace),
+        _ => false,
+    };
+    let mut ends = text.char_indices().rev().filter(is_end).map(|(at, sign)| at + sign.len_utf8());
+    let mut end = ends.next()?;
+    for before in ends {
+        if let Some(sentence) = Some(text[before..end].trim()).filter(says) {
+            return Some(sentence);
+        }
+        end = before;
+    }
+    Some(text[..end].trim()).filter(says).filter(|_| has_begin)
 }
 
 /// The parts of a prompt that the person wrote, without those the program puts beside them.
