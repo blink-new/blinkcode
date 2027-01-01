@@ -528,7 +528,17 @@ impl App {
 
     fn when_in_words(&self, when: When) -> String {
         const LONGEST: usize = 20;
+        // Half a command says less than none.
+        let named = |what: &str| {
+            let what = Some(one_line(what)).filter(|what| text::width(what) <= LONGEST);
+            what.unwrap_or_else(|| "this command".to_owned())
+        };
         match when {
+            // No turn runs, but a command of the person's own, which may never end by itself.
+            When::AfterTurn | When::Leaves if self.turn.is_none() && !self.own.is_empty() => {
+                let what = self.own.last().map(|own| named(&own.command)).unwrap_or_default();
+                format!("after {what}, esc stops it")
+            }
             When::AfterTurn => "after this turn".to_owned(),
             When::Leaves => "after this turn, leaves this session".to_owned(),
             When::Next => match self.transcript.runs_now().as_slice() {
@@ -538,9 +548,7 @@ impl App {
                 [] => "after this answer".to_owned(),
                 [(what, since)] => {
                     let took = format::elapsed(self.now.saturating_sub(*since));
-                    // Half a command says less than none.
-                    let what = Some(one_line(what)).filter(|what| text::width(what) <= LONGEST);
-                    format!("after {}, {took}", what.as_deref().unwrap_or("this command"))
+                    format!("after {}, {took}", named(what))
                 }
                 several => format!("after {} calls", several.len()),
             },
@@ -698,18 +706,25 @@ impl App {
             ];
         }
         if self.has_come_back() {
-            return vec![ways(&[("enter", "send"), ("ctrl+c", "clear")])];
+            return vec![ways(&[(&self.key_that_sends(), "send"), ("ctrl+c", "clear")])];
         }
         if !self.has_ways_to_send() {
             return Vec::new();
         }
         let (enter, tab) = if self.look.enter_waits { (AFTER, NEXT) } else { (NEXT, AFTER) };
         let now = self.key_for_now();
+        let sends = self.key_that_sends();
         vec![
-            ways(&[("enter", enter), (&now, "now"), ("tab", tab)]),
+            ways(&[(&sends, enter), (&now, "now"), ("tab", tab)]),
             ways(&[(&now, "now"), ("tab", tab)]),
             ways(&[(&now, "now")]),
         ]
+    }
+
+    /// Enter, unless the person writes new lines with it.
+    fn key_that_sends(&self) -> String {
+        let other = self.shortcuts.breaks_with_enter().then(|| self.key_for("send"));
+        other.map_or_else(|| "enter".to_owned(), |key| key.unwrap_or_else(|| self.key_for_now()))
     }
 
     /// Ctrl+Enter, or what does the same where the terminal doesn't tell that from Enter.

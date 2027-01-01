@@ -6,6 +6,7 @@
 - `/new`, `/resume` and `/fork` wait for the end of the turn, in their order, in place of "Still working". Ctrl+x enter does the same for a message and for a `!` command.
 - `whileWorking.enter`, also in `/config`: with `queue` Enter keeps a message for after this turn, and Tab sends it into the work.
 - The names `chat:submit`, `chat:sendNow` and `chat:queueSubmit` of Claude Code's keys work.
+- Enter can begin a new line when another key sends: `"enter": "new-line", "ctrl+enter": "send"`, or the same in Claude Code's own file.
 - With `--plain`, `/now` and your words are read at once, and `/later` and your words after this turn.
 - For programs: two new orders for `--input-format stream-json` and the app server: `read_now`, and `change_unread` with `was` and `now`, answered by the event `unread`. The event `answer_cut` says that an answer was stopped to read something. An editor that speaks ACP steers the running turn with every prompt, as before.
 - Ctrl+b works for the call of a server too. It went to the background only by itself, after two minutes.
@@ -18,4 +19,5 @@
 ### Fixed
 
 - When the window closes while a message waits, the message is there again when you open the session. It was only among the earlier prompts.
+- Ctrl+b on a command no longer starts the next one of the same answer beside it. The agent hears that it didn't run, and decides.
 - A command that is queued with Tab, such as `/compact`, runs. It was sent to the model as words.

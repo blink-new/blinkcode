@@ -76,6 +76,7 @@ impl AgentHost {
         cancel: &CancellationToken,
     ) -> CallsDone {
         self.hear_of_hooks().await;
+        self.has_left_one.store(false, Ordering::SeqCst);
         // It knows the tool from last time, or from the instructions of the project.
         let is_missing =
             |call: &ToolCall| call.name.contains("mcp__") && self.tools.take(&call.name).is_err();
@@ -196,8 +197,7 @@ impl AgentHost {
             // What ran before it may not be over, and the person may want something else by now.
             let text = "Not run: the person wrote something before it began. Read that first. Then call it again if it is \
                         still wanted.";
-            let held_back = json!({"held_back": true});
-            return self.finish(&id, refused(text.into()), Duration::ZERO, Some(held_back));
+            return self.hold_back(&id, text);
         }
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(&id, live, &cancel);
@@ -205,6 +205,12 @@ impl AgentHost {
             Ok(access) => access,
             Err(error) => return self.finish(&id, refused(error.to_string()), Duration::ZERO, None),
         };
+        let only_looks = matches!(access, Access::None | Access::Read { .. });
+        if self.has_left_one.load(Ordering::SeqCst) && !only_looks {
+            let text = "Not run: what you called before it went on in the background and may not be over. Call it again if \
+                        it doesn't depend on that, or once that has ended.";
+            return self.hold_back(&id, text);
+        }
         let mut before = self.before_call(&ready, &access, &cancel).await;
         if let Some(reason) = before.block {
             if let Access::Write { paths } = &access {
@@ -287,6 +293,11 @@ impl AgentHost {
         self.finish(&id, result, took, with_told(display, told))
     }
 
+    /// A call that has not begun and doesn't any more. On the screen that is no failure.
+    fn hold_back(&self, id: &str, why: &str) -> ToolResult {
+        self.finish(id, ToolResult::error(id, why), Duration::ZERO, Some(json!({"held_back": true})))
+    }
+
     /// A command that works is waited for when the person says something. One that only lets time pass isn't worth that.
     fn only_waits(&self, access: &Access) -> bool {
         let Access::Execute { command, cwd, .. } = access else { return false };
@@ -298,9 +309,8 @@ impl AgentHost {
         loop {
             self.is_spoken_to().await;
             tokio::time::sleep(MAY_END).await;
-            // They can have taken it back.
-            if self.has_prompt() {
-                return self.shared.switches.send_one_behind(self.id.as_deref(), id);
+            if self.let_go(id) {
+                return;
             }
         }
     }

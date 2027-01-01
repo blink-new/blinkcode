@@ -219,6 +219,70 @@ async fn a_command_that_only_waits_is_let_go() {
     assert_eq!(text_of(&results_of(&stage.requests()[1])[0]), "it is over");
 }
 
+/// What stands behind it in the same answer counted on the wait. So that doesn't begin either.
+#[tokio::test]
+async fn what_counted_on_the_wait_is_not_run() {
+    let wait = "sleep 600";
+    let (stage, tool, session) = with_a_command([bash(&[wait, "./deploy.sh"]), say("I look first.")]).await;
+    session.send(prompt_of("is it there?")).await;
+    until_turn_ends(&session).await;
+    assert_eq!(tool.runs(), [wait]);
+    let request = &stage.requests()[1];
+    let results = results_of(request);
+    assert!(text_of(&results[0]).contains("in the background") && text_of(&results[1]).contains("Not run"));
+    assert_eq!(request.messages.last().unwrap().plain_text(), "is it there?");
+    is_whole(request);
+}
+
+/// Ctrl+B leaves the same gap. What only looks at something may go on.
+#[tokio::test]
+async fn ctrl_b_holds_back_what_comes_after() {
+    let all = [
+        ("c1", "Bash", r#"{"command": "sleep 600"}"#),
+        ("c2", "Look", "{}"),
+        ("c3", "Bash", r#"{"command": "./deploy.sh"}"#),
+    ];
+    let mut stage =
+        Stage::new([call(&all), call(&[("c4", "Bash", r#"{"command": "./again.sh"}"#)]), say("So.")]);
+    let tool = Lasting::new();
+    stage.more_tools.push(tool.clone());
+    stage.more_tools.push(Arc::new(FakeTool::echo("Look").reads()));
+    let session = stage.start();
+    session.send(prompt_of("begin")).await;
+    wait_for(&session, "the command", |body| matches!(body, EventBody::ToolStarted { .. })).await;
+    session.send(Command::ToBackground { id: "c1".into() }).await;
+    let held = |body: &EventBody| matches!(body, EventBody::ToolFinished { display: Some(display), .. } if display["held_back"] == true);
+    wait_for(&session, "the call that is held back", held).await;
+    wait_for(&session, "the next answer", |body| matches!(body, EventBody::ToolStarted { .. })).await;
+    let results = results_of(&stage.requests()[1]);
+    let texts: Vec<String> = results.iter().map(text_of).collect();
+    assert!(texts[0].contains("in the background") && !texts[1].contains("Not run"), "{texts:?}");
+    assert!(texts[2].contains("Not run") && texts[2].contains("once that has ended"), "{texts:?}");
+    tool.ends.notify_waiters();
+    until_turn_ends(&session).await;
+    assert_eq!(tool.runs(), ["sleep 600", "./again.sh"], "the next answer counts on nothing");
+}
+
+/// After Esc the next turn is for the person to begin. An order that comes late changes nothing, and begins none for
+/// what the program has to tell.
+#[tokio::test]
+async fn a_late_change_starts_nothing_after_an_interrupt() {
+    let hangs = Script::raw([words("Hm")]).then_hang();
+    let (stage, tool, session) = with_a_command([bash(&["npm test"]), hangs, say("Right.")]).await;
+    now(&session, "go on without it").await;
+    until_written(&session).await;
+    session.send(Command::Interrupt).await;
+    until_turn_ends(&session).await;
+    tool.ends.notify_one();
+    wait_for(&session, "the end", |body| matches!(body, EventBody::BackgroundFinished { .. })).await;
+    for (was, changed) in [(&["gone"][..], false), (&[], true)] {
+        session.send(change(was, &[])).await;
+        assert_eq!(unread(&session).await, (changed, vec![]));
+    }
+    session.idle().await;
+    assert_eq!(stage.requests().len(), 2, "nothing started by itself");
+}
+
 /// What was sent before with Enter goes along, in its order. Without words of its own the order hurries only those.
 #[tokio::test]
 async fn what_waits_already_is_hurried_too() {

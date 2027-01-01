@@ -638,11 +638,17 @@ impl Desk {
                 };
                 // An agent at rest reads nothing. A message wakes it, and this is none.
                 let is_heard = agent_id.as_ref().is_none_or(|id| shared.crew.is_at_work(id));
-                match host.filter(|_| is_heard || now.len() <= was.len()) {
+                let is_news = match host.filter(|_| is_heard || now.len() <= was.len()) {
                     Some(host) => host.change_unread(request_id, &was, now),
-                    None => self.host.emit(EventBody::Unread { request_id, changed: false, prompts: vec![] }),
+                    None => {
+                        self.host.emit(EventBody::Unread { request_id, changed: false, prompts: vec![] });
+                        false
+                    }
+                };
+                // Anything else that waits there has its own time, such as a notice after an interrupt.
+                if is_news {
+                    self.start_if_needed();
                 }
-                self.start_if_needed();
             }
             Command::Loop { words } => {
                 let read = self.schedules.read_loop(&words);

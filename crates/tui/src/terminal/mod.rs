@@ -384,9 +384,8 @@ impl Asked {
     }
 }
 
-/// So long the terminal's own scrollback waits for an answer: from a terminal that answers, also over a slow
-/// line, and from one that may never do it.
-const PATIENCE_INLINE: (Duration, Duration) = (Duration::from_secs(1), Duration::from_millis(300));
+/// So long the terminal's own scrollback waits for an answer from a terminal that answers, also over a slow line.
+const PATIENCE_INLINE: Duration = Duration::from_secs(1);
 /// An answer that hasn't come by then is lost.
 const LOST: Duration = Duration::from_secs(5);
 
@@ -1141,9 +1140,10 @@ impl Window<'_> {
             place
         };
         self.parser.expects_answers = true;
-        out.extend_from_slice(format!("\x1b[{};{}H", place.0 + 1, place.1 + 1).as_bytes());
+        // And back to where it was, which nobody may know.
+        out.extend_from_slice(format!("\x1b7\x1b[{};{}H", place.0 + 1, place.1 + 1).as_bytes());
         out.extend_from_slice(inline::QUESTION);
-        self.screen.return_cursor(self.inline.as_ref().map_or(0, Inline::first), out);
+        out.extend_from_slice(b"\x1b8");
     }
 
     /// The terminal has said where the cursor is.
@@ -1159,7 +1159,7 @@ impl Window<'_> {
             self.answers = true;
             // Answers come in the order of the questions. A smaller window can have moved the place of one.
             if let Some(Asked { what: What::Top, .. }) = self.asked.pop_front() {
-                inline.cursor(place.0, &self.screen);
+                inline.cursor(place.0, &mut self.screen);
             }
         } else {
             // Some answer the same whatever the place is.
@@ -1168,13 +1168,12 @@ impl Window<'_> {
         self.parser.expects_answers = !self.asked.is_empty();
     }
 
-    /// The terminal's own scrollback: the window has another size, and nobody has said yet where the text
-    /// has moved to. Whatever is drawn before that stands in the wrong place.
+    /// The terminal's own scrollback: nobody has said yet where the part that changes stands, and the answer may
+    /// come any moment. Without it a frame has to write all of that part.
     fn is_place_unknown(&mut self, size: (usize, usize)) -> bool {
         let Some(inline) = &mut self.inline else { return false };
-        let is_new = inline.has_new_size(size);
-        let patience = if self.answers { PATIENCE_INLINE.0 } else { PATIENCE_INLINE.1 };
-        let is_waiting = inline.is_waiting(patience);
+        let is_new = inline.has_new_size(size, &self.screen);
+        let is_waiting = inline.is_waiting(if self.answers { PATIENCE_INLINE } else { PATIENCE });
         if is_new || !is_waiting {
             let tops = self.asked.iter_mut().filter(|asked| matches!(asked.what, What::Top));
             tops.for_each(|asked| asked.what = What::Late);
@@ -1272,7 +1271,6 @@ impl Window<'_> {
         self.write_beside_history(move |path| history::add(path, &folder, &words, is_own));
     }
 
-    /// A full disk costs the history, not the work.
     /// The window is gone, and with it what waited on it.
     fn keep_line(&self, app: &mut App) {
         app.keep_line();
@@ -1288,6 +1286,7 @@ impl Window<'_> {
         self.write_beside_history(move |path| drafts::keep(path, &folder, &name, draft));
     }
 
+    /// A full disk costs the history, not the work.
     fn write_beside_history(&self, write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static) {
         if let Some(path) = self.history.clone() {
             self.saver.add(move || drop(write(&path)));
@@ -1392,6 +1391,12 @@ impl Window<'_> {
                 app.draw(&mut self.screen);
                 self.screen.flush(&self.theme, self.abilities, &mut frame);
             }
+        }
+        // One question at a time. What was drawn since has made the answer to an older one worthless.
+        let is_open = self.asked.iter().any(|asked| !matches!(asked.what, What::Proof(..)));
+        if !is_open && self.inline.as_mut().is_some_and(Inline::asks_again) {
+            self.ask_where_it_stands();
+            frame.append(&mut self.codes);
         }
         self.is_dirty = false;
         self.drawn_at = Some(Instant::now());

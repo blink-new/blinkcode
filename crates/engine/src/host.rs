@@ -437,6 +437,9 @@ pub(crate) struct AgentHost {
     pub answering: Mutex<CancellationToken>,
     /// The person wants to be read before anything new begins. Until the next look at the inbox.
     pub is_hurried: AtomicBool,
+    /// A call of the answer that is carried out now was waited for, and then no longer. What comes after it in that
+    /// answer may have counted on its end.
+    pub has_left_one: AtomicBool,
     /// What another agent, or the program, wants from it, as long as that is in the inbox. It is no word of the person,
     /// so they neither see nor change it there.
     new_tasks: Mutex<Vec<Vec<Part>>>,
@@ -498,6 +501,7 @@ impl AgentHost {
                 turn: Mutex::new(CancellationToken::new()),
                 answering: Mutex::default(),
                 is_hurried: AtomicBool::new(false),
+                has_left_one: AtomicBool::new(false),
                 new_tasks: Mutex::default(),
                 stopped: Mutex::default(),
                 parent: None,
@@ -660,6 +664,19 @@ impl AgentHost {
         lock(&self.answering).cancel();
     }
 
+    /// Nobody waits any longer for this command, which only waits itself. What stands behind it in the same answer
+    /// counted on that, so it doesn't begin before the words were read. False when the person has taken them back.
+    pub fn let_go(&self, call_id: &str) -> bool {
+        // As in `hurry`, nobody takes the words out meanwhile.
+        let inbox = lock(&self.inbox);
+        let is_spoken_to = inbox.iter().any(|input| matches!(input, Input::Prompt(_)));
+        if is_spoken_to {
+            self.is_hurried.store(true, Ordering::SeqCst);
+            self.shared.switches.send_one_behind(self.id.as_deref(), call_id);
+        }
+        is_spoken_to
+    }
+
     /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
     /// was taken here would never be answered.
     pub fn take_wishes(&self) -> Vec<Option<String>> {
@@ -699,8 +716,8 @@ impl AgentHost {
     }
 
     /// Puts `now` in the place of the prompts nobody has read, if those are still `was`, and says what waits after
-    /// that. Everything else in the inbox keeps its place.
-    pub fn change_unread(&self, request_id: String, was: &[Vec<Part>], now: Vec<Vec<Part>>) {
+    /// that. Everything else in the inbox keeps its place. True when there is something to read by that.
+    pub fn change_unread(&self, request_id: String, was: &[Vec<Part>], now: Vec<Vec<Part>>) -> bool {
         let mut inbox = lock(&self.inbox);
         let tasks = lock(&self.new_tasks).clone();
         let is_theirs = |input: &Input| input.prompt().is_some_and(|parts| !tasks.contains(parts));
@@ -716,8 +733,10 @@ impl AgentHost {
         } else {
             unread().cloned().collect()
         };
+        let is_news = changed && !prompts.is_empty();
         // Before the inbox is free: else the words could be told as read first, and as waiting after that.
         self.emit(EventBody::Unread { request_id, changed, prompts });
+        is_news
     }
 
     /// What another agent, or the program, wants this one to do.
@@ -980,5 +999,6 @@ impl SessionHost for AgentHost {
 
     async fn sent_to_background(&self, call_id: &str) {
         self.shared.switches.sent_behind(self.id.as_deref(), call_id).await;
+        self.has_left_one.store(true, Ordering::SeqCst);
     }
 }
