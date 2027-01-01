@@ -30,6 +30,34 @@ pub enum Kind {
     Own,
 }
 
+/// How well an item fits what was typed, the best last. The best stands on top, and Enter takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fit {
+    /// The letters are there in order, with others between them. That can be anything.
+    Scattered,
+    /// A command that is none here, and there is nothing to say but that.
+    Missing,
+    /// What was typed stands within a word.
+    Within,
+    /// A command that is none here, with what to use in its place.
+    Elsewhere,
+    Word,
+    Start,
+    Whole,
+}
+
+impl From<Nearness> for Fit {
+    fn from(near: Nearness) -> Self {
+        match near {
+            Nearness::Scattered => Self::Scattered,
+            Nearness::Within => Self::Within,
+            Nearness::Word => Self::Word,
+            Nearness::Start => Self::Start,
+            Nearness::Whole => Self::Whole,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     /// What is shown, and what is put into the prompt unless `value` says otherwise.
@@ -42,6 +70,8 @@ pub struct Item {
     pub wants_more: bool,
     /// The label together with another name that it is found by.
     pub also: Option<String>,
+    /// How well it fits, where its name doesn't say that.
+    pub fits: Option<Fit>,
 }
 
 #[derive(Debug)]
@@ -81,6 +111,7 @@ impl Item {
             has_code: false,
             wants_more: false,
             also: None,
+            fits: None,
         }
     }
 
@@ -100,14 +131,22 @@ impl Item {
         Self { also, ..self }
     }
 
+    pub fn that_fits(self, fit: Fit) -> Self {
+        Self { fits: Some(fit), ..self }
+    }
+
     /// Of a command, without its slash.
     pub fn sought_name(&self) -> &str {
         self.label.trim_start_matches('/')
     }
 
+    pub fn fit(&self, query: &str) -> Option<Fit> {
+        self.fits.or_else(|| fuzzy::nearness(query, self.sought()).map(Fit::from))
+    }
+
     /// The person may mean this one with what they typed. Else its letters only happen to be there.
     pub fn is_meant(&self, query: &str) -> bool {
-        fuzzy::nearness(query, self.sought_name()).is_some_and(|near| near > Nearness::Scattered)
+        self.fit(query) > Some(Fit::Scattered)
     }
 
     pub fn sought(&self) -> &str {

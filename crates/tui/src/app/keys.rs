@@ -10,7 +10,7 @@ use crate::{
     commands::{Asked, BUILTINS, SessionWish},
     history::Earlier,
     input::{Mouse, MouseKind},
-    menu::{Item, Kind, Menu},
+    menu::{Fit, Item, Kind, Menu},
     plan::Said,
     receipt,
 };
@@ -1432,7 +1432,7 @@ impl App {
         let is_model = kind == Kind::Argument && is("model", self.command_name());
         let found = match kind {
             _ if is_model => Some(self.models_that_fit(&query, &all)),
-            Kind::Command | Kind::Skill => Some(nearest_first(&query, &all)),
+            Kind::Command | Kind::Skill | Kind::Argument => Some(nearest_first(&query, &all)),
             _ => fuzzy::best(&query, all.iter().map(Item::sought), all.len(), || false),
         };
         let is_choice = kind == Kind::Argument && query.is_empty();
@@ -1476,10 +1476,13 @@ impl App {
             let takes_words = !builtin.argument.is_empty();
             Item::new(format!("/{name}"), builtin.description).that_wants_more(takes_words)
         });
-        // One that is none here, for whoever typed the whole of it: else Enter took what begins like it.
+        // One that is none here, for whoever typed the whole of it. It takes the place of nothing that fits.
         let is_own = self.custom.iter().any(|custom| custom.name.eq_ignore_ascii_case(query));
         let elsewhere = commands::elsewhere(query).filter(|_| !is_own);
-        let elsewhere = elsewhere.map(|why| Item::new(format!("/{query}"), why));
+        let elsewhere = elsewhere.map(|why| {
+            let fit = if commands::says_what_to_use(why) { Fit::Elsewhere } else { Fit::Missing };
+            Item::new(format!("/{query}"), why).that_fits(fit)
+        });
         builtin.chain(elsewhere).chain(self.custom_commands()).collect()
     }
 
@@ -2018,14 +2021,13 @@ fn is_name_after_slash(word: &str) -> bool {
     word.strip_prefix('/').is_some_and(is_name)
 }
 
-/// What was typed exactly comes first, then what begins like it. Of those that are as near, our own commands
-/// come first, by the names we use and then by others: a skill that begins the same must not take the place of
-/// one, because Enter runs it. Those in which only the letters are found come last.
+/// What fits best comes first. Of commands that fit as well, our own come first, by the names we use and then by
+/// others: a skill that begins the same must not take the place of one, because Enter runs it.
 fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
     let near = |(index, item): (usize, &Item)| {
-        let name = item.sought_name();
-        let whose = commands::find(name).map_or(0, |builtin| if builtin.name == name { 2 } else { 1 });
-        Some((Reverse((fuzzy::nearness(query, name)?, whose, fuzzy::score(query, name)?)), index))
+        let ours = item.label.strip_prefix('/').and_then(commands::find);
+        let whose = ours.map_or(0, |builtin| if builtin.name == item.sought() { 2 } else { 1 });
+        Some((Reverse((item.fit(query)?, whose, fuzzy::score(query, item.sought()))), index))
     };
     let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
     found.sort_unstable();
@@ -2090,17 +2092,11 @@ mod tests {
                 assert!(commands::find(name).is_some_and(|found| found.name == builtin.name), "{typed}");
             }
         }
-        // Those that are none here say what to use. A skill that begins like it isn't taken for it.
-        for name in ["voice", "vim", "sandbox", "debug", "Memory"] {
+        // Those that are none here say what to use, or that they are none.
+        for name in ["voice", "vim", "sandbox", "access", "Memory"] {
             let typed = format!("/{name}");
-            let longer = CustomCommand {
-                name: format!("{}-maker", name.to_lowercase()),
-                argument: String::new(),
-                description: String::new(),
-                finds: false,
-            };
-            let got = after(&typed, [skills(), vec![longer]].concat(), true);
             let why = commands::elsewhere(name).unwrap();
+            let got = after(&typed, skills(), true);
             assert_eq!(got, [String::new(), why.to_owned(), NOTHING.to_owned()], "{typed}");
         }
         let own = after("/kstack-kstack-kstack-171", skills(), true);

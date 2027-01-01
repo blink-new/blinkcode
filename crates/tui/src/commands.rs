@@ -100,6 +100,9 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("exit", &["quit"], "", "Exit and keep this session for later"),
 ];
 
+const IN_WORDS: &str = "Describe the task in your own words";
+const MISSING: &str = "Blink Code doesn't support this command";
+
 /// Names that people know from Claude Code and Codex and that are no command here, with what to use. One of
 /// ours, or of the person's own, that has such a name goes before it. Without words there is nothing like it.
 pub const ELSEWHERE: &[(&[&str], &str)] = &[
@@ -165,7 +168,7 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
             "whiteboard",
             "workflow-authoring",
         ],
-        "Describe the task in your own words",
+        IN_WORDS,
     ),
     (
         &[
@@ -210,7 +213,7 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
             "workflows",
             "worktree",
         ],
-        "Blink Code doesn't support this command",
+        MISSING,
     ),
 ];
 
@@ -218,6 +221,11 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
 pub fn elsewhere(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     ELSEWHERE.iter().find(|(names, _)| names.contains(&&*name) && find(&name).is_none()).map(|(_, why)| *why)
+}
+
+/// Is there something to use in place of the command of which [`elsewhere`] says this?
+pub fn says_what_to_use(why: &str) -> bool {
+    ![IN_WORDS, MISSING].contains(&why)
 }
 
 /// A choice that may follow a command.

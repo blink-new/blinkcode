@@ -46,6 +46,30 @@ fn our_own_commands_stand_first() {
     assert!(screen.contains("/mod ") && !screen.contains("/mode"), "its whole name was typed: {screen}");
 }
 
+/// 4P8 and 4P10: what fits best stands on top, and Tab and Enter take it. A command we don't have never goes before
+/// something that fits, and of what may follow a command the one that begins like it comes first.
+#[test]
+fn what_fits_best_is_taken() {
+    for (typed, theirs, taken) in [
+        ("/access", "accessibility", "/accessibility"),
+        ("/voice", "my-voice", "/my-voice"),
+        ("/vim", "vim-maker", "/vim-maker"),
+        ("/voice", "invoices", "/invoices"),
+        // Here there is something to say, and that is more than letters within a word.
+        ("/memory", "inmemory", "/memory"),
+        ("/mode ask", "ask", "/mode Ask first"),
+        ("/mode dont", "ask", "/mode Allowed only"),
+        ("/mode default", "ask", "/mode Ask first"),
+        ("/effort high", "ask", "/effort high"),
+    ] {
+        let mut person = Person::new();
+        person.app.set_commands(vec![skill(theirs)]);
+        person.types(typed);
+        let screen = person.press(Code::Tab);
+        assert!(screen.contains(taken), "{typed}: {screen}");
+    }
+}
+
 fn models() -> Vec<Choice> {
     let model = |id: &str, name: &str| Choice {
         value: id.into(),
