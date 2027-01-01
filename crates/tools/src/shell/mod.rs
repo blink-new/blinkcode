@@ -624,14 +624,14 @@ impl BashOutput {
         Self {
             spec: spec(
                 "BashOutput",
-                "New output of a background command since you last looked. You are told when it ends, so \
-                 use this only to look in between, or to type into a tty command.",
+                "New output of a background command, to look in between or type into a tty command. You are \
+                 told when it ends.",
                 json!({
                     "shell_id": {"type": "string"},
                     "filter": {"type": "string", "description": "Only lines that match this regex"},
                     "input": {"type": "string", "description": "Type this first; end a line with \\n"},
                     "timeout": {"type": "number", "minimum": 0,
-                        "description": "Milliseconds to wait for its end, or for a line that passes `filter`"},
+                        "description": "Milliseconds to wait for its end or a line that passes `filter`"},
                 }),
                 &["shell_id"],
             ),
