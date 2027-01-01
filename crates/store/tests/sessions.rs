@@ -207,6 +207,7 @@ fn an_open_permission_question_survives() {
         reason: "it deletes".into(),
         suggested_rule: None,
         destructive: true,
+        by_mode: false,
     };
     add(&session, ask("p1"));
     add(&session, ask("p2"));
@@ -252,7 +253,7 @@ fn the_list_and_the_plan_outlive_a_summary() {
         (state.todos[0].text.clone(), state.plan.unwrap())
     };
     assert_eq!(now(), ("two".into(), "1. Test more.".into()));
-    add(&session, EventBody::Rewound { to_event: second, files: vec![], conversation: true });
+    add(&session, EventBody::Rewound { to_event: second, files: vec![], conversation: true, count: None });
     assert_eq!(now(), ("one".into(), "1. Test.".into()));
     // What the person changed in it before the yes is the plan.
     add(&session, EventBody::PlanProposed { request_id: "4".into(), plan: "1. Guess.".into() });
@@ -289,7 +290,7 @@ fn compaction_starts_the_conversation_anew() {
     assert!(reader.replay_before(first, None).unwrap().messages.is_empty());
 
     // Back to before the compaction, and the whole conversation is there again.
-    add(&session, EventBody::Rewound { to_event: compacted, files: vec![], conversation: true });
+    add(&session, EventBody::Rewound { to_event: compacted, files: vec![], conversation: true, count: None });
     let state = session.reader().unwrap().replay(None).unwrap();
     assert_eq!(said(&state.messages), ["User: old", "Assistant: old answer"]);
     assert_eq!(state.summary, None);
@@ -368,9 +369,9 @@ fn a_compaction_is_replayed_as_it_was_done() {
     assert_eq!(now(), (Some("start 2".into()), after.into()));
     compact(Some("start 3"), None, None);
     assert_eq!(now(), (Some("start 3".into()), vec![]));
-    add(&session, EventBody::Rewound { to_event: last, files: vec![], conversation: true });
+    add(&session, EventBody::Rewound { to_event: last, files: vec![], conversation: true, count: None });
     assert_eq!(now().0.as_deref(), Some("start 1"));
-    add(&session, EventBody::Rewound { to_event: first, files: vec![], conversation: true });
+    add(&session, EventBody::Rewound { to_event: first, files: vec![], conversation: true, count: None });
     assert_eq!((now().0, now().1.len()), (None, 6));
 }
 
@@ -416,9 +417,10 @@ fn the_list_goes_back_with_the_conversation() {
     add(&session, EventBody::TodosChanged { todos: list(TodoStatus::Done) });
     let now = || session.reader().unwrap().replay(None).unwrap().todos;
     assert_eq!(now(), list(TodoStatus::Done));
-    let undo = add(&session, EventBody::Rewound { to_event: two, files: vec![], conversation: true });
+    let undo =
+        add(&session, EventBody::Rewound { to_event: two, files: vec![], conversation: true, count: None });
     assert_eq!(now(), list(TodoStatus::Pending));
-    add(&session, EventBody::Rewound { to_event: undo, files: vec![], conversation: true });
+    add(&session, EventBody::Rewound { to_event: undo, files: vec![], conversation: true, count: None });
     assert_eq!(now(), list(TodoStatus::Done));
 }
 
@@ -432,8 +434,9 @@ fn the_conversation_goes_back_and_forward() {
     let two = add(&session, user("two"));
     add(&session, assistant("2"));
     let now = || said(&session.reader().unwrap().replay(None).unwrap().messages);
-    let back =
-        |to_event, conversation| add(&session, EventBody::Rewound { to_event, files: vec![], conversation });
+    let back = |to_event, conversation| {
+        add(&session, EventBody::Rewound { to_event, files: vec![], conversation, count: None })
+    };
     let all = now();
 
     let undo = back(two, true);
@@ -1025,8 +1028,13 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
     let (task, model) = ("a".to_owned(), "m".to_owned());
     step(SwarmStep::TaskStarted { task: task.clone(), agent: "a2".into(), model, attempt: Attempt::First });
     let cost = Some(Cost::reported(0.25));
-    let paid =
-        EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 };
+    let paid = EventBody::UsageUpdated {
+        model: "m".into(),
+        provider: None,
+        usage: Usage::default(),
+        cost,
+        context_window: 1,
+    };
     assert!(session.append(Some("a2"), paid).unwrap().unsaved.is_none());
     let output = "every line of a long output\n".repeat(2_000);
     step(SwarmStep::TaskReturned { task, reason: "it failed".into(), output: output.clone() });

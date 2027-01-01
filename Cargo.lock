@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "agent-client-protocol-schema",
  "async-trait",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-account"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-api"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "blinkcode-protocol",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-config"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blinkcode-protocol",
  "globset",
@@ -373,6 +373,7 @@ dependencies = [
  "nix 0.30.1",
  "plist",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -384,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-engine"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "blinkcode-api",
@@ -409,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-judge"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -429,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-lsp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blinkcode-api",
  "serde_json",
@@ -440,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-mcp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -468,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-models"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "blinkcode-api",
@@ -489,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-net"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blinkcode-testkit",
  "bytes",
@@ -513,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-permissions"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blinkcode-config",
  "blinkcode-protocol",
@@ -531,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-protocol"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aho-corasick",
  "icu_properties",
@@ -541,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-sandbox"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -557,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-store"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "blinkcode-api",
@@ -580,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-swarm"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "blinkcode-api",
@@ -597,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-testkit"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "flate2",
@@ -609,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-tools"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -642,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-tui"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "blinkcode-protocol",
@@ -663,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "blinkcode-update"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blinkcode-net",
  "blinkcode-testkit",
@@ -5365,7 +5366,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "proc-macro2",

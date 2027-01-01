@@ -12,8 +12,9 @@ use crate::{
     Mcp,
     manager::Inner,
     offer::ToolDef,
+    server::Server,
     text::one_line,
-    tool::{ListResources, McpTool, ReadResource},
+    tool::{self, ListResources, McpTool, ReadResource},
 };
 
 /// Providers take about 128 tools in one request, and ours need room among them.
@@ -53,8 +54,12 @@ pub struct Toolset {
     mcp: Weak<Inner>,
     search: ToolSearch,
     context_window: u64,
+    /// `None` is every tool.
+    may_use: Option<MayUse>,
     shown: Arc<Mutex<Shown>>,
 }
+
+type MayUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 #[derive(Default)]
 struct Shown {
@@ -82,7 +87,26 @@ impl Shown {
 
 impl Toolset {
     pub(crate) fn new(mcp: Weak<Inner>, search: ToolSearch, context_window: u64) -> Self {
-        Self { mcp, search, context_window, shown: Arc::default() }
+        Self { mcp, search, context_window, may_use: None, shown: Arc::default() }
+    }
+
+    /// Only the tools whose names `may_use` lets through. Of the others nothing is told.
+    pub fn of_those(self, may_use: Option<MayUse>) -> Self {
+        Self { may_use, ..self }
+    }
+
+    fn may_use(&self, name: &str) -> bool {
+        self.may_use.as_ref().is_none_or(|may_use| may_use(name))
+    }
+
+    /// Whether this agent can use anything of it. One that has told nothing yet may have something for
+    /// everybody.
+    fn has_some(&self, server: &Server) -> bool {
+        let offer = server.offer();
+        if offer.tools.is_empty() {
+            return !server.is_connected() || self.may_use(tool::LIST_RESOURCES);
+        }
+        offer.tools.iter().any(|tool| self.may_use(&tool.full_name()))
     }
 
     fn shown(&self) -> MutexGuard<'_, Shown> {
@@ -111,9 +135,12 @@ impl Toolset {
         let mcp = self.mcp.upgrade()?;
         let now: BTreeMap<String, Arc<ToolDef>> =
             mcp.tools().into_iter().map(|tool| (tool.full_name(), tool)).collect();
-        let servers = mcp.allowed();
+        let now: BTreeMap<_, _> = now.into_iter().filter(|(name, _)| self.may_use(name)).collect();
+        let mut servers = mcp.allowed();
+        servers.retain(|server| self.has_some(server));
         let mut shown = self.shown();
-        let has_resources = servers.iter().any(|server| !server.offer().resources.is_empty());
+        let has_resources = self.may_use(tool::LIST_RESOURCES)
+            && servers.iter().any(|server| !server.offer().resources.is_empty());
         if shown.listed.is_none() && !servers.is_empty() {
             shown.listed = Some(self.choose(&now));
             shown.lists_resources = has_resources;
@@ -183,7 +210,19 @@ impl Toolset {
                 new.join("\n")
             ));
         }
-        shown.missing = missing;
+        // One that starts again may fail again, and that is no news.
+        let is_back = |server: &String| {
+            let found = servers.iter().find(|found| found.part == *server);
+            !missing.contains_key(server) && found.is_some_and(|found| !found.is_starting())
+        };
+        let back: Vec<String> = shown.missing.keys().filter(|server| is_back(server)).cloned().collect();
+        if !back.is_empty() {
+            notes.push(format!("These MCP servers can be used again: {}", back.join(", ")));
+        }
+        let still =
+            |server: &String| servers.iter().any(|found| found.part == *server && found.is_starting());
+        shown.missing.retain(|server, _| still(server));
+        shown.missing.extend(missing);
         for server in servers {
             let offer = server.offer();
             if !offer.instructions.is_empty()

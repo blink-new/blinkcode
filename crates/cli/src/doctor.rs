@@ -8,9 +8,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_account::{
-    Account, AccountError, ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, choose_key,
-};
+use blinkcode_account::{Account, AccountError, Environment, Hosts, NoKey};
 use blinkcode_config::{Config, Instructions, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
 use blinkcode_permissions::RuleSet;
@@ -21,7 +19,7 @@ use serde_json::json;
 
 use crate::{
     account::Failure,
-    auth,
+    auth, blink_key,
     exit::Exit,
     import,
     interactive::servers::view,
@@ -151,8 +149,7 @@ async fn of_servers(config: Option<&Config>) -> Vec<(State, String)> {
     let root = config.project().root.clone();
     let found = servers::show::tried_for_a_person(&servers::ServerFiles::new(config.clone())).await;
     let found: Vec<_> = found.into_iter().map(|server| view(server, &root)).collect();
-    let mut lines = blinkcode_tui::servers_in_words(&found).into_iter();
-    let count = lines.next().map(|line| (State::Good, line));
+    let count = (!found.is_empty()).then(|| (State::Good, blinkcode_tui::servers_counted(&found)));
     let reasons = found.iter().filter_map(|server| {
         let why = match &server.state {
             // Here nobody can type `/mcp`.
@@ -394,19 +391,12 @@ async fn sign_in(
     config: Option<&Config>,
     account: &Account,
 ) {
-    let active = config.map(|config| ActiveProfile::at(config.paths().data.join("profile")).get());
-    let active = match active.transpose() {
-        Ok(active) => active.flatten(),
-        Err(error) => return found.add("sign-in", State::Problem, error.to_string()),
-    };
-    let chosen = Profiles::of_this_person().map_err(Into::into).and_then(|profiles| {
-        choose_key(&KeyRequest { key: None, profile: None, active }, environment, &profiles)
-    });
-    let chosen = match chosen {
+    // Without settings it was said already what is wrong with them.
+    let Some(config) = config else { return };
+    let chosen = match blink_key::key(config, None).await {
         Ok(chosen) => chosen,
         Err(error) => {
             if matches!(error, NoKey::SignedOut)
-                && let Some(config) = config
                 && let Some(other) = without_blink::find(config, environment).await
             {
                 return other_provider(found, other).await;
@@ -432,7 +422,7 @@ async fn sign_in(
         }
         Err(error) => {
             let part = if matches!(error, AccountError::Refused(_)) { "account" } else { "network" };
-            let step = auth::what_helps(&error, account.hosts(), &chosen);
+            let step = auth::helps(&error, account.hosts(), &chosen);
             found.add(part, State::Problem, format!("{error}\n{step}"));
         }
     }

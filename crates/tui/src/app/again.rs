@@ -14,6 +14,8 @@ pub(super) enum Again {
     Discard,
     StopAgent(String),
     StopAllAgents,
+    /// `x` takes a rule away that protects something.
+    RemoveRule(crate::rules_page::RuleRow),
 }
 
 /// How long the first press counts, when nothing else is pressed.
@@ -44,8 +46,7 @@ impl App {
         let until = self.now + super::time_to_read(words);
         if !words.is_empty() {
             self.said = Some((words.to_owned(), until));
-            self.notices += 1;
-            self.wanted_at = self.notices;
+            self.said_for = self.wish();
         }
         self.pressed_once = Some(Once { what, until, has_words: !words.is_empty() });
     }

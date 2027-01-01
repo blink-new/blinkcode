@@ -40,6 +40,24 @@ async fn done(stage: &Stage, args: &[&str]) -> Ended {
     ended
 }
 
+/// Without the `--` it was a guess where the command begins, so it is said, and no key with it.
+#[tokio::test]
+async fn a_guessed_command_is_shown() {
+    let stage = Stage::new([]).await;
+    let key = ["--api-key", "hunter2arg"];
+    let add = |name: &'static str, rest: &[&'static str]| [&["mcp", "add", name][..], rest].concat();
+    let guessed = done(&stage, &[add("think", &["npx", "-y", "server"]), key.to_vec()].concat()).await;
+    let line = guessed.stdout.lines().find(|line| line.starts_with("Runs: ")).expect(&guessed.stdout);
+    assert!(
+        line.starts_with("Runs: npx -y server --api-key ") && !guessed.stdout.contains("hunter2"),
+        "{line}"
+    );
+    for clear in [add("files", &["--", "npx", "-y", "server"]), add("web", &["https://example.com/mcp"])] {
+        let ended = done(&stage, &clear).await;
+        assert!(!ended.stdout.contains("Runs: "), "{}", ended.stdout);
+    }
+}
+
 /// F-0333
 #[tokio::test]
 async fn a_server_is_added_looked_at_and_removed() {
@@ -835,14 +853,16 @@ async fn one_that_does_not_connect_has_its_reason_and_can_be_removed() {
     assert_eq!(holds(), 1);
 
     let doctor = stage.run(&["doctor"]).await.stdout;
-    assert!(doctor.contains("1 of 2 connected"), "{doctor}");
+    assert!(doctor.contains("1 connected, 1 doesn't work"), "{doctor}");
     assert!(doctor.contains("maps: no-such-program isn't installed"), "{doctor}");
     let doctor = stage.run(&["doctor", "--json"]).await.stdout;
     assert!(doctor.contains(r#""part":"servers""#), "{doctor}");
 
+    let elsewhere = json!({"mcpServers": {"maps": {"type": "http", "url": "https://maps.example/mcp"}}});
+    std::fs::write(stage.home.path().join(".claude.json"), elsewhere.to_string()).unwrap();
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
-    say(&terminal, "/status");
+    say(&terminal, "/doctor");
     terminal.wait_for("maps: no-such-program isn't installed").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
@@ -862,6 +882,10 @@ async fn one_that_does_not_connect_has_its_reason_and_can_be_removed() {
     marked(&terminal, "1 Keep server");
     terminal.type_text("2").unwrap();
     terminal.wait_for("Removed maps").unwrap();
+    // 4P17: another program has one of this name, which is offered and not chosen.
+    let screen = terminal.wait_for("you removed it: https://maps.example/mcp").unwrap();
+    assert!(!screen.contains(" selected"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
     let left: Vec<_> = servers(&stage).await.iter().map(|server| server["name"].to_string()).collect();
     assert_eq!((left, holds()), (vec!["\"notes\"".to_owned()], 0), "and its key is gone");

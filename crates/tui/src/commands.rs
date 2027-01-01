@@ -2,7 +2,9 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{app::key_name, changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
+use crate::{
+    app::key_name, changes::Since, look::foot::mode_name, menu::Fit, shortcuts, theme, transcript::View,
+};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +20,8 @@ pub struct CustomCommand {
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
 pub const REVIEW: &str = "review";
+/// As the one for a review.
+pub const INIT: &str = "init";
 /// Behind it the commits are listed.
 pub const COMMIT: &str = "--commit ";
 
@@ -47,7 +51,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
     builtin("undo", &[], "", "Undo the last turn, including file changes"),
     builtin("rewind", &["checkpoint"], "", "Go back to an earlier prompt"),
-    builtin("diff", &["changes"], "since", "Show changes since the last commit, branch or turn"),
+    builtin("diff", &["changes"], "since", "Show what this session changed"),
     builtin("redo", &[], "", "Redo the last undo"),
     builtin(
         "agents",
@@ -57,11 +61,12 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("steps", &["todos", "todo"], "", "Show or hide steps"),
     builtin("view", &["focus", "verbose"], "how much", "Choose how much detail to show"),
+    builtin("status", &["pwd", "cwd"], "", "Show session settings and where they come from"),
     builtin(
-        "status",
-        &["doctor", "checkup", "debug-config", "warnings", "pwd", "cwd"],
+        "doctor",
+        &["checkup", "debug-config", "warnings"],
         "",
-        "Show session settings and where they come from",
+        "Show what doesn't work and how to repair it",
     ),
     builtin(
         "usage",
@@ -85,7 +90,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("theme", &["themes", "colors", "color"], "name", "Change the color theme"),
     builtin("statusline", &["status-line"], "part, or words", "Customize the status line under the prompt"),
     builtin("keys", &["keybindings", "shortcuts", "keymap"], "action", "Change a keyboard shortcut"),
-    builtin("plan", &[], "", "Show the last plan"),
+    builtin("plan", &[], "what", "Plan first, or show the last plan"),
     builtin("goal", &[], "for 2h max $3 what", "Work toward a goal and verify it with a command"),
     builtin("loop", &["proactive"], "5m what", "Repeat a prompt at an interval or stop a loop"),
     builtin("schedule", &[], "17:30 what", "Schedule a prompt once or daily, or list them"),
@@ -100,8 +105,12 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("exit", &["quit"], "", "Exit and keep this session for later"),
 ];
 
+const IN_WORDS: &str = "Describe the task in your own words";
+const MISSING: &str = "Blink Code doesn't support this command";
+
 /// Names that people know from Claude Code and Codex and that are no command here, with what to use. One of
 /// ours, or of the person's own, that has such a name goes before it. Without words there is nothing like it.
+/// Two of them do something here as well, and are only for whoever knows them.
 pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["experimental", "update-config"], "Use /config to change settings"),
     (&["sandbox", "setup-default-sandbox"], "On unless sandbox.enabled is false"),
@@ -109,13 +118,12 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["add-dir"], "Start with blinkcode --add-dir ../other"),
     (&["cd"], "Start with blinkcode -C ../other to work in another folder"),
     (&["memory", "memories"], "Say \"remember that ...\", or write it to AGENTS.md"),
-    (&["init"], "Ask the agent to write an AGENTS.md for this project"),
     (&["plugin", "plugins"], "Run blinkcode plugin in your shell to manage plugins"),
     (&["reload-plugins", "reload-skills"], "Use /new to load them again in a new session"),
     (&["archive", "delete"], "Run blinkcode sessions in your shell for that"),
     (&["feedback", "bug", "share"], "Run blinkcode report in your shell to preview one"),
     (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode -c"),
-    (&["import"], "Run blinkcode import in your shell to copy settings"),
+    (&["import"], "Bring over what OpenCode and Codex are set up with"),
     (&["btw", "side"], "enter add to the current task    tab queue a follow-up"),
     (&["background", "bg"], "ctrl+b run in background"),
     (&["stop", "clean"], "esc stop    alt+x twice stop all agents"),
@@ -124,7 +132,7 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["fast"], "/effort low answers sooner, /model has quicker models"),
     (&["autocompact"], "Long conversations are summarized automatically"),
     (&["output-style"], "Set outputStyle in your settings"),
-    (&["mention"], "Type @ followed by a file or folder name"),
+    (&["mention"], "Name a file or folder, as @ does"),
     (&["terminal-setup"], "shift+enter or ctrl+j begins a new line"),
     (&["tui", "raw", "scroll-speed"], "Start with blinkcode --inline to use scrollback"),
     (&["setup-bedrock", "setup-vertex"], "Run blinkcode login in your shell to use a key"),
@@ -165,7 +173,7 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
             "whiteboard",
             "workflow-authoring",
         ],
-        "Describe the task in your own words",
+        IN_WORDS,
     ),
     (
         &[
@@ -210,7 +218,7 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
             "workflows",
             "worktree",
         ],
-        "Blink Code doesn't support this command",
+        MISSING,
     ),
 ];
 
@@ -218,6 +226,15 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
 pub fn elsewhere(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     ELSEWHERE.iter().find(|(names, _)| names.contains(&&*name) && find(&name).is_none()).map(|(_, why)| *why)
+}
+
+/// How well a command that is none here fits whoever typed the whole of its name, by what it does or says.
+pub fn fit_of_elsewhere(name: &str) -> Fit {
+    match read(name) {
+        Asked::Elsewhere(IN_WORDS | MISSING) => Fit::Missing,
+        Asked::Elsewhere(_) => Fit::Elsewhere,
+        _ => Fit::Whole,
+    }
 }
 
 /// A choice that may follow a command.
@@ -252,6 +269,10 @@ pub struct Model {
     pub good_for: String,
     /// It was used in one of the last sessions.
     pub is_known: bool,
+    /// What the person calls its provider. Empty for Blink.
+    pub provider: String,
+    /// They wrote it into the settings themselves, for a provider of their own.
+    pub is_own: bool,
     /// Why it can't be used right now.
     pub unavailable: Option<String>,
 }
@@ -307,7 +328,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
         ],
         Some("mode") => &[
             ("default", "Asks before edits, commands run sandboxed"),
-            ("accept-edits", "Edits the project, asks to read elsewhere"),
+            ("accept-edits", "Edits the project, asks to edit elsewhere"),
             ("plan", "Proposes a plan without making changes"),
             ("auto", "Edits the project, may read elsewhere"),
             ("dont-ask", "Commands run sandboxed, edits need a rule"),
@@ -326,12 +347,14 @@ pub fn about_mode(mode: PermissionMode, has_sandbox: bool) -> String {
     if !has_sandbox {
         return without_sandbox(name).unwrap_or(does).to_owned();
     }
-    let reads = match mode {
-        PermissionMode::AcceptEdits => "Commands ask to read outside the project",
-        PermissionMode::Auto => "Commands may read outside the project",
+    let elsewhere = match mode {
+        PermissionMode::AcceptEdits => "Asks before it changes files elsewhere, except temporary files",
+        PermissionMode::Auto => {
+            "Commands may read outside the project, except where keys and logins are kept"
+        }
         _ => return does.to_owned(),
     };
-    format!("Edits project files and runs commands in the sandbox. {reads}")
+    format!("Edits project files and runs commands in the sandbox. {elsewhere}")
 }
 
 /// The same about a mode where commands have no sandbox around them: then most of them ask as well.
@@ -352,19 +375,20 @@ pub fn only_shows(text: &str) -> bool {
         Asked::Help
         | Asked::Skills
         | Asked::Status
+        | Asked::Doctor
         | Asked::Changelog
         | Asked::Usage
         | Asked::Hooks
         | Asked::Rules
         | Asked::Changes(_)
         | Asked::Server(_)
-        | Asked::Plan
+        | Asked::Mention(_)
         | Asked::Agents
         | Asked::Kinds
         | Asked::Goal
         | Asked::Planned { .. }
         | Asked::Engine(Command::Context) => true,
-        Asked::Config(words) | Asked::Search(words) => words.is_empty(),
+        Asked::Config(words) | Asked::Search(words) | Asked::Plan(words) => words.is_empty(),
         _ => false,
     }
 }
@@ -386,6 +410,9 @@ pub enum SessionWish {
 pub enum SessionReply {
     /// Leave this session for that one.
     Go(String),
+    /// It has this name now.
+    Named(String),
+    /// It is done, and this is what to say.
     Said(String),
 }
 
@@ -395,6 +422,8 @@ pub enum Asked {
     Help,
     Skills,
     Status,
+    /// What doesn't work.
+    Doctor,
     Changelog,
     Usage,
     Login,
@@ -425,7 +454,12 @@ pub enum Asked {
     Redo,
     /// The list of prompts to go back to.
     Rewind,
-    Plan,
+    /// Plan this first. Without words: the last plan, or a new one.
+    Plan(String),
+    /// Look for a file to name, beginning with these letters.
+    Mention(String),
+    /// Bring over what other programs are set up with.
+    Import,
     Agents,
     /// The kinds of agents that can be started.
     Kinds,
@@ -461,7 +495,11 @@ pub fn read(line: &str) -> Asked {
     let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim();
     let Some(builtin) = find(name) else {
-        return elsewhere(name).map_or(Asked::Unknown, Asked::Elsewhere);
+        return match &*name.to_ascii_lowercase() {
+            "mention" => Asked::Mention(rest.to_owned()),
+            "import" => Asked::Import,
+            name => elsewhere(name).map_or(Asked::Unknown, Asked::Elsewhere),
+        };
     };
     match builtin.name {
         "help" => Asked::Help,
@@ -469,8 +507,9 @@ pub fn read(line: &str) -> Asked {
         "usage" => Asked::Usage,
         "login" => Asked::Login,
         "logout" => Asked::Logout,
-        "plan" => Asked::Plan,
+        "plan" => Asked::Plan(rest.to_owned()),
         "status" => Asked::Status,
+        "doctor" => Asked::Doctor,
         "changelog" => Asked::Changelog,
         "copy" => Asked::Copy,
         "search" => Asked::Search(rest.to_owned()),
@@ -621,7 +660,7 @@ mod tests {
     /// F-0589: whoever comes from there finds what they type, or hears in one line what to use.
     #[test]
     fn every_name_people_know_does_something_or_says_what_to_use() {
-        for name in DOCUMENTED.split_whitespace().filter(|name| *name != REVIEW) {
+        for name in DOCUMENTED.split_whitespace().filter(|name| ![REVIEW, INIT].contains(name)) {
             assert_ne!(read(&format!("/{name}")), Asked::Unknown, "/{name}");
         }
         for (names, why) in ELSEWHERE {

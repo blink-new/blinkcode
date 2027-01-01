@@ -1,12 +1,14 @@
 //! `blinkcode auth`: who is signed in, and switching between sign-ins.
 
 use blinkcode_account::{
-    AccountError, ChosenKey, Hosts, KeyRequest, KeySource, NextStep, NoKey, Profiles, Standing, choose_key,
+    AccountError, ChosenKey, Environment, Hosts, KeyRequest, KeySource, NextStep, NoKey, Profiles, Standing,
+    choose_key,
 };
 use serde_json::{Value, json};
 
 use crate::{
     account::{self, Failure, Here},
+    blink_key::{self, Winner},
     exit::Exit,
     login, logout, out, whose_key,
     without_blink::{self, Other},
@@ -62,13 +64,8 @@ pub fn run(arguments: Arguments) -> Exit {
     }
 }
 
-fn chosen(here: &Here, profile: Option<String>) -> Result<ChosenKey, NoKey> {
-    let request = KeyRequest { key: None, profile, active: here.active.get()? };
-    choose_key(&request, &here.environment, &here.profiles)
-}
-
 async fn status(here: Here, json: bool, profile: Option<String>) -> Result<Exit, Failure> {
-    let chosen = match chosen(&here, profile) {
+    let chosen = match blink_key::key(&here.config, profile.as_deref()).await {
         Ok(chosen) => chosen,
         Err(reason) => {
             if matches!(reason, NoKey::SignedOut)
@@ -139,21 +136,29 @@ fn as_text(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountE
         }
         Err(error) => {
             lines.push(error.to_string());
-            lines.push(what_helps(error, hosts, chosen));
+            lines.push(helps(error, hosts, chosen));
         }
     }
     lines
 }
 
 /// Whose key it is and the one command that helps, when the key is what the service refuses.
-pub fn what_helps(error: &AccountError, hosts: &Hosts, chosen: &ChosenKey) -> String {
-    match error.next_step(hosts, chosen.workspace_id.as_deref()) {
+pub fn what_helps(
+    error: &AccountError,
+    hosts: &Hosts,
+    (source, workspace): (&KeySource, Option<&str>),
+) -> String {
+    match error.next_step(hosts, workspace) {
         Some(step) if step != NextStep::SignIn => step.to_string(),
         None if !matches!(error, AccountError::Refused(refusal) if matches!(refusal.status, 401 | 403)) => {
             NextStep::TryAgain.to_string()
         }
-        _ => format!("This is {}. {}", whose_key::place(&chosen.source), whose_key::help(&chosen.source)),
+        _ => format!("This is {}. {}", whose_key::place(source), whose_key::help(source)),
     }
+}
+
+pub fn helps(error: &AccountError, hosts: &Hosts, chosen: &ChosenKey) -> String {
+    what_helps(error, hosts, (&chosen.source, chosen.workspace_id.as_deref()))
 }
 
 fn as_json(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountError>) -> Value {
@@ -161,6 +166,7 @@ fn as_json(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountE
     let (source, profile) = match &chosen.source {
         KeySource::CommandLine => ("command_line", None),
         KeySource::Variable => ("BLINK_API_KEY", None),
+        KeySource::Helper => ("apiKeyHelper", None),
         KeySource::Profile(name) => ("profile", Some(name)),
     };
     let mut all = json!({
@@ -180,7 +186,7 @@ fn as_json(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountE
         }
         Err(error) => {
             all["problem"] = error.to_string().into();
-            all["next_step"] = what_helps(error, hosts, chosen).into();
+            all["next_step"] = helps(error, hosts, chosen).into();
         }
     }
     all
@@ -213,23 +219,23 @@ fn list(here: &Here) -> Result<Exit, Failure> {
         let workspace = profile.workspace_id.as_deref().unwrap_or("unknown workspace");
         out::line(&format!("{mark} {}  {}  {workspace}", profile.name, profile.key));
     }
-    if here.environment.get("BLINK_API_KEY").is_some() {
-        out::note("BLINK_API_KEY is set and wins over all of them.");
+    if let Some(winner) = Winner::of(&here.config) {
+        out::note(&format!("{} is set and wins over all of them.", winner.name));
     }
     Ok(Exit::Done)
 }
 
 fn switch(here: &Here, name: &str) -> Result<Exit, Failure> {
-    let request = KeyRequest { key: None, profile: Some(name.into()), active: None };
-    // Without the variables: the question is whether this name has a key we can use.
-    let chosen = choose_key(&request, &blinkcode_account::Environment::default(), &here.profiles)?;
+    let request = KeyRequest { profile: Some(name.into()), ..KeyRequest::default() };
+    // Without the variables and the settings: the question is whether this name has a key we can use.
+    let chosen = choose_key(&request, &Environment::default(), &here.profiles)?;
     here.active.set(Some(name).filter(|name| *name != Profiles::DEFAULT))?;
     out::line(&format!(
         "New sessions use \"{name}\" ({}). Open sessions keep their current sign-in.",
         chosen.key
     ));
-    if here.environment.get("BLINK_API_KEY").is_some() {
-        out::note("BLINK_API_KEY is set and still wins. Unset it to use this sign-in.");
+    if let Some(winner) = Winner::of(&here.config) {
+        out::note(&format!("{} is set and still wins.{}", winner.name, winner.way("use this sign-in")));
     }
     Ok(Exit::Done)
 }

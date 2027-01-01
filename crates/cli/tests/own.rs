@@ -128,7 +128,7 @@ fn all_of_it_is_on_the_page(terminal: &Terminal) {
     let screen = terminal.screen();
     assert!(screen.contains("ctrl+o to read them"), "{screen}");
     terminal.press(Key::Ctrl('o')).unwrap();
-    terminal.wait_for("more ↓").unwrap();
+    terminal.wait_for("esc back").unwrap();
     terminal.type_text("/10000").unwrap();
     let screen = terminal.wait_for("1 of 1").unwrap();
     assert!(screen.contains("9999") && screen.contains("10001"), "{screen}");

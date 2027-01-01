@@ -281,7 +281,9 @@ impl<'a> Entry<'a> {
         match self.map.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(value) => match value.as_u64() {
-                Some(millis @ 1..) => Ok(Some(Duration::from_millis(millis))),
+                // Printed by several servers for tools that count seconds. Nothing answers in 60 ms.
+                Some(seconds @ 1..1000) => Ok(Some(Duration::from_secs(seconds))),
+                Some(millis @ 1000..) => Ok(Some(Duration::from_millis(millis))),
                 _ => Err(self.wrong(key, "must be a number of milliseconds above 0")),
             },
         }
@@ -420,11 +422,12 @@ mod tests {
     fn reads_the_public_mcp_json_form() {
         let config = parse(json!({
             "command": "npx", "args": ["-y", "a server"], "env": {"PORT": 3000, "KEY": "${KEY}"},
-            "timeout": 1000, "alwaysLoad": true, "enabledTools": ["read"], "unknown": 1
+            "timeout": 1500, "startupTimeout": 30, "alwaysLoad": true, "enabledTools": ["read"], "unknown": 1
         }))
         .unwrap();
         assert_eq!(config.target(), "npx -y 'a server'");
-        assert_eq!(config.timeout, Some(Duration::from_secs(1)));
+        assert_eq!(config.timeout, Some(Duration::from_millis(1500)));
+        assert_eq!(config.startup_timeout, Some(Duration::from_secs(30)), "too short for milliseconds");
         assert!(config.always_load);
         assert!(config.tools.allows("read") && !config.tools.allows("write"));
         let Transport::Stdio(launch) = config.transport else { panic!("not stdio") };

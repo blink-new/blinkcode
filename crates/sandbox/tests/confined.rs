@@ -321,7 +321,7 @@ async fn a_yes_opens_nothing_through_a_link() {
 async fn the_empty_folders_a_command_sees_are_known() {
     let ground = Ground::new();
     let names = || {
-        let mut names = ground.runner.empty_folders(&ground.project);
+        let mut names = ground.runner.kept_empty(&ground.project, &ground.sandbox());
         names.sort_unstable();
         names
     };
@@ -333,6 +333,12 @@ async fn the_empty_folders_a_command_sees_are_known() {
     };
     assert_eq!(names(), expected);
     assert_eq!(seen().await.lines().collect::<Vec<_>>(), expected);
+    // Nothing stands where commands can't write, and not around the folder either.
+    let inner = ground.project.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    assert!(ground.runner.kept_empty(&inner, &ground.sandbox()).is_empty());
+    assert!(ground.runner.kept_empty(&ground.project, &Confinement::None).is_empty());
+    std::fs::remove_dir(&inner).unwrap();
     ground.without("git init -q . && mkdir .claude && echo {} > .mcp.json").await.ok();
     let expected: &[&str] =
         if cfg!(target_os = "linux") { &[".agents", ".blinkcode", ".vscode"] } else { &[] };
@@ -800,6 +806,21 @@ async fn no_file_that_starts_programs_can_be_made_in_a_home_folder() {
             assert_eq!(files_at_home(&ground), [""; 0], "{command}");
         }
     }
+}
+
+/// An open virtual environment has its programs in the `PATH`, and installing into it is work like any other.
+#[tokio::test]
+async fn the_programs_of_a_project_are_its_own() {
+    let ground = Ground::new();
+    let tools = ground.project.join("venv/bin");
+    std::fs::create_dir_all(&tools).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    // SAFETY: no command runs yet.
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", tools.display())) };
+    ground
+        .inside("echo x > venv/bin/tool && mkdir -p bin .vim && echo x > bin/x && echo x > .vimrc")
+        .await
+        .ok();
 }
 
 /// Bash reads only the first of three files. What keeps `.bash_profile` from being made may not take the place of

@@ -30,15 +30,17 @@ pub struct Prompt {
     confirmed_message: Option<String>,
     answered: Option<String>,
     given_back: Option<Words>,
+    is_marked: bool,
     again: Option<Words>,
 }
 
+pub(super) const SEND_AGAIN: &str = "Press Enter to send your message again.";
+
 impl App {
-    /// The turn ended because there is no network. What was asked stands in the empty line again. Where somebody
-    /// has written something else since, that goes on with it as well.
-    pub(super) fn offer_again(&mut self) {
+    /// Nobody answered what was asked. It stands in the line again, if that is empty.
+    pub(super) fn ask_once_more(&mut self) -> bool {
         let asked = self.transcript_of(None).last_prompt();
-        let is_back = self.in_main_prompt(|app| {
+        self.in_main_prompt(|app| {
             let is_free = app.draft.is_empty() && !app.draft.is_own() && app.sent.is_empty();
             let Some(asked) = asked.filter(|_| is_free && app.covered.is_none() && app.unsent.is_none())
             else {
@@ -48,13 +50,29 @@ impl App {
             app.given_back = Some(app.draft.words());
             app.again = app.given_back.clone();
             true
-        });
-        let how = if is_back {
-            "Press Enter to send your message again."
-        } else {
-            "Your next message takes the last one along."
-        };
+        })
+    }
+
+    /// The turn ended because there is no network. Where somebody has written something else since, that goes on with
+    /// what was asked as well.
+    pub(super) fn offer_again(&mut self) {
+        let how =
+            if self.ask_once_more() { SEND_AGAIN } else { "Your next message takes the last one along." };
         self.transcript_of(None).note(&format!("This computer is offline. {how}"), WARN);
+    }
+
+    /// The words that a step back brought are still as they came.
+    pub(super) fn has_marked_words(&self) -> bool {
+        self.is_marked && self.given_back.as_ref().is_some_and(|words| *words == self.draft.words())
+    }
+
+    /// Something is typed or pasted. It takes the place of marked words, and Up brings those back.
+    pub(super) fn replace_marked_words(&mut self) {
+        if self.has_marked_words() {
+            self.remember();
+            self.draft.clear();
+        }
+        self.is_marked = false;
     }
 
     /// It is in the conversation already, so nothing new is sent when nobody has changed it.
@@ -83,6 +101,7 @@ impl App {
             confirmed_message: replace(&mut self.confirmed_message, next.confirmed_message),
             answered: replace(&mut self.answered, next.answered),
             given_back: replace(&mut self.given_back, next.given_back),
+            is_marked: replace(&mut self.is_marked, next.is_marked),
             again: replace(&mut self.again, next.again),
         }
     }

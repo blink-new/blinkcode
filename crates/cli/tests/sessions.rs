@@ -161,6 +161,12 @@ async fn a_session_is_named_copied_saved_and_left_from_inside() {
     terminal.wait_until("the turn to end", |screen| is_over(screen, "Seven.")).unwrap();
     say(&terminal, "/rename the count");
     terminal.wait_for("It is called “the count” now").unwrap();
+    // The first row says which session it is, also in a copy.
+    let is_called = |screen: &str, name: &str| {
+        let first = screen.lines().find(|row| !row.trim().is_empty());
+        first.is_some_and(|row| row.contains("Blink Code") && row.trim_end().ends_with(&format!("   {name}")))
+    };
+    terminal.wait_until("its name", |screen| is_called(screen, "the count")).unwrap();
     say(&terminal, "/export");
     terminal.wait_for("the-count.md").unwrap();
     let text = stage.read("the-count.md");
@@ -168,11 +174,14 @@ async fn a_session_is_named_copied_saved_and_left_from_inside() {
 
     let original = agents(&stage).await[0]["id"].clone();
     say(&terminal, "/fork");
-    // Both look the same, so the screen can't say when it is the copy. What is typed in the moment between
-    // them is lost on Windows.
+    // What is typed in the moment between them is lost on Windows.
     wait_for_agent(&stage, "is the copy", |one| one["id"] != original).await;
     terminal
-        .wait_until("the copy", |screen| screen.contains("count them") && screen.contains("Seven."))
+        .wait_until("the copy", |screen| {
+            screen.contains("count them")
+                && screen.contains("Seven.")
+                && is_called(screen, "the count (fork)")
+        })
         .unwrap();
     say(&terminal, "count again");
     terminal.wait_until("the turn to end", |screen| is_over(screen, "Eight.")).unwrap();
@@ -314,6 +323,28 @@ async fn a_second_window_reads_and_goes_on_in_a_copy() {
     assert_eq!(leave(first), 0);
 }
 
+/// The first window still works. The list says that it is open, and the copy doesn't say that anybody stopped it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_of_a_session_at_work_says_nothing_about_an_end() {
+    let stage = Stage::new([Reply::text("I look at it.").hangs_after(1)]).await;
+    let first = open(&stage, &[], &[]);
+    first.wait_until("the session to begin", has_begun).unwrap();
+    say(&first, "a long job");
+    stage.until_asked(1).await;
+
+    let second = open(&stage, &[], &[]);
+    second.wait_until("the session to begin", has_begun).unwrap();
+    second.type_text("/resume ").unwrap();
+    let is_marked = |screen: &str| {
+        screen.lines().any(|row| row.contains("a long job") && row.contains("open in another window"))
+    };
+    second.wait_until("the mark in the list", is_marked).unwrap();
+    second.press(Key::Enter).unwrap();
+    let screen = second.wait_for("The original is open in another window").unwrap();
+    assert!(screen.contains("a long job") && !screen.contains("Stopped after"), "{screen}");
+    assert_eq!(leave(second), 0);
+}
+
 /// F-0510, F-0270, F-0271: what comes by itself comes in the session it was planned in. A second
 /// window on it asks the model nothing, and after a word of the person only what they said.
 #[tokio::test(flavor = "multi_thread")]
@@ -406,7 +437,7 @@ async fn a_word_finds_an_old_session_and_shows_where_it_was_said() {
     assert_eq!(leave(terminal), 0);
 }
 
-/// F-0515, F-0601: the list says what each prompt changed. Only the
+/// F-0515, F-0601: the list says what going back to each prompt takes. Only the
 /// conversation, only the files, or both go back, and a file the person changed since is named and
 /// kept.
 #[tokio::test(flavor = "multi_thread")]
@@ -440,8 +471,8 @@ async fn a_person_goes_back_to_any_prompt() {
                     screen.lines().any(|line| line.contains(prompt) && line.contains(what))
                 };
                 has("make three", "1 new  +1")
-                    && has("make two", "1 changed, 1 new")
-                    && has("make one", "1 new  +1")
+                    && has("make two", "1 changed, 2 new")
+                    && has("make one", "3 new  +3")
             })
             .unwrap();
         terminal.type_text(to).unwrap();
@@ -469,7 +500,7 @@ async fn a_person_goes_back_to_any_prompt() {
     // The plan hides that answer too, so it has to be gone first. What is typed before that comes
     // together with the digit, and text is no answer.
     let is_gone =
-        |screen: &str| !screen.contains("Back to before") && !screen.contains("Answer to make two.");
+        |screen: &str| !screen.contains("Back to before “") && !screen.contains("Answer to make two.");
     terminal.wait_until("the prompt to go", is_gone).unwrap();
     // It comes back to be changed and sent again.
     let is_back = |screen: &str| screen.marks("make two");
@@ -482,7 +513,7 @@ async fn a_person_goes_back_to_any_prompt() {
 
     go_back("make two");
     terminal.type_text("2").unwrap();
-    terminal.wait_until("the plan to close", |screen| !screen.contains("Back to before")).unwrap();
+    terminal.wait_until("the plan to close", |screen| !screen.contains("Back to before “")).unwrap();
     let said = asks("what now");
     assert!(said.contains("make one") && said.contains("make three"), "only the files: {said}");
     assert_eq!(files(), ["one\n", "two, by hand\n", ""]);

@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use blinkcode_config::Config;
+use blinkcode_config::{Config, Level};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::glob::{Pattern, Token};
@@ -33,6 +33,8 @@ pub struct Places {
     /// (`sandbox.unreadable`): the names there, and where they lead.
     pub(crate) kept: Vec<PathBuf>,
     pub(crate) shut: Vec<PathBuf>,
+    /// Those of both that the company closed.
+    by_company: Vec<PathBuf>,
     temp: Vec<PathBuf>,
     /// Where each folder led when it was first named. A command can put a link in the place of one
     /// later, so none is resolved a second time.
@@ -86,6 +88,9 @@ impl Places {
         };
         let places = places
             .with_closed(named(&sandbox.read_only), named(&sandbox.unreadable))
+            .closed_by_company(
+                ["readOnly", "unreadable"].iter().flat_map(|key| of_company(config, key)).collect(),
+            )
             .with_folder(&project.cwd)
             .with_own(&paths.config)
             .with_own(&paths.data);
@@ -194,6 +199,25 @@ impl Places {
         self.with_private(shut)
     }
 
+    /// Those of the closed places that the company closed.
+    #[must_use]
+    pub fn closed_by_company(mut self, places: Vec<PathBuf>) -> Self {
+        for place in places {
+            self.by_company.push(straight(&place));
+            let real = self.lead(place);
+            self.by_company.push(real);
+        }
+        self
+    }
+
+    pub(crate) fn has_closed_by_company(&self) -> bool {
+        !self.by_company.is_empty()
+    }
+
+    pub(crate) fn is_closed_by_company(&self, path: &Path) -> bool {
+        self.by_company.iter().any(|place| path.starts_with(place))
+    }
+
     /// Whether the settings keep commands from changing it, or from reading it.
     pub(crate) fn is_kept(&self, path: &Path) -> bool {
         self.kept.iter().any(|place| path.starts_with(place))
@@ -217,6 +241,13 @@ impl Places {
     /// The same for somebody who only wants to read.
     pub(crate) fn is_private_to_read(&self, path: &Path) -> bool {
         self.is_private(path) && deepest(path, &self.private) > deepest(path, &self.legible)
+    }
+
+    /// A place in this folder that is there and closed to whoever reads. `folder` is resolved.
+    pub(crate) fn private_below(&self, folder: &Path) -> Option<&Path> {
+        let closed = self.private.iter().filter(|place| place.starts_with(folder));
+        let mut closed = closed.filter(|place| self.is_private_to_read(place) && place.exists());
+        closed.next().map(PathBuf::as_path)
     }
 
     /// Whether the person opened exactly this file for reading, and not only a folder around it. `real` is
@@ -319,6 +350,23 @@ impl Places {
     pub(crate) fn holds_everything(&self, real: &Path) -> bool {
         self.roots.iter().chain(&self.home).any(|place| place.starts_with(real))
     }
+
+    /// The disk, a folder at its top such as `/etc`, the home folder, the project, and what is around those two:
+    /// <https://code.claude.com/docs/en/permission-modes#which-paths-are-critical>.
+    pub(crate) fn is_critical(&self, real: &Path) -> bool {
+        self.holds_everything(real) || real.parent().is_none_or(|above| above.parent().is_none())
+    }
+}
+
+/// The places that the settings of the company name under this key of `sandbox`.
+fn of_company(config: &Config, key: &str) -> Vec<PathBuf> {
+    let found = config.explain_at(&["sandbox", key]).into_iter();
+    let texts = found
+        .filter(|found| found.origin.level == Level::Company)
+        .flat_map(|found| found.value.as_array().cloned().unwrap_or_default());
+    texts
+        .filter_map(|text| text.as_str().map(|text| config.paths().resolve(&config.project().root, text)))
+        .collect()
 }
 
 /// Folders that the settings let commands write to, as they are written there.

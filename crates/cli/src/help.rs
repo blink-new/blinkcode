@@ -15,15 +15,15 @@ const FEW_COMMANDS: [(&str, &str); 5] = [
     ("login", ""),
     ("usage", ""),
     ("doctor", "Check your installation, settings, network and sign-in"),
+    ("models", "List models with their prices"),
     ("mcp", ""),
-    ("update", ""),
 ];
 const FEW_OPTIONS: [(&str, &str); 5] = [
     ("print", "Print the answer and exit"),
     ("continue_last", ""),
     ("resume", "Resume a session, or choose one from a list"),
     ("model", "Choose a model"),
-    ("permission_mode", "default, acceptEdits, plan, auto or bypass"),
+    ("permission_mode", "ask-first, accept-edits, plan, auto, full-access"),
 ];
 
 /// Every option of a run. One that stands nowhere here would come below `Options`, and a test refuses that.
@@ -44,7 +44,15 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ),
     (
         "Sessions",
-        &["continue_last", "resume", "fork_session", "session_id", "name", "no_session_persistence"],
+        &[
+            "continue_last",
+            "resume",
+            "fork_session",
+            "session_id",
+            "name",
+            "no_session_persistence",
+            "worktree",
+        ],
     ),
     ("Model", &["model", "fallback_model", "effort"]),
     (
@@ -70,6 +78,8 @@ const GROUPS: [(&str, &[&str]); 8] = [
             "system_prompt_file",
             "append_system_prompt",
             "append_system_prompt_file",
+            "append_agent_prompt",
+            "append_agent_prompt_file",
         ],
     ),
     ("Screen and logs", &["plain", "inline", "no_motion", "verbose", "debug", "debug_file"]),

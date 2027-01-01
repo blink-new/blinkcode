@@ -5,7 +5,8 @@
 
 mod support;
 
-use blinkcode_tui::Code;
+use blinkcode_protocol::{Command, PermissionMode};
+use blinkcode_tui::{App, Code, Input, Options};
 use serde_json::{Value, json};
 use support::*;
 
@@ -142,4 +143,34 @@ fn the_time_of_a_call_never_touches_its_text() {
             );
         }
     }
+}
+
+/// 4P21: `/plan` begins one where there is none, and with words it plans those. Where plans aren't allowed nothing goes
+/// out in another mode.
+#[test]
+fn plan_begins_a_plan() {
+    let plans =
+        |sent: &[Command]| matches!(sent[0], Command::SetPermissionMode { mode: PermissionMode::Plan });
+    let mut person = Person::new();
+    person.types("/plan");
+    let screen = person.press(Code::Enter);
+    let sent = person.sent();
+    assert!(plans(&sent) && sent.len() == 1, "{sent:?}");
+    assert!(screen.contains("No plan yet. Plan mode is on"), "{screen}");
+
+    person.types("/plan plan the ");
+    person.app.input(Input::Paste("one\ntwo\nthree\n".repeat(20)));
+    person.press(Code::Enter);
+    let sent = person.sent();
+    assert!(plans(&sent) && sent.len() == 2, "{sent:?}");
+    let Command::Prompt { parts } = &sent[1] else { panic!("{sent:?}") };
+    let text = serde_json::to_string(parts).unwrap();
+    assert!(text.contains("\"plan the ") && text.contains("three") && !text.contains("/plan"), "{text}");
+
+    let forbidden_modes = vec![PermissionMode::Plan];
+    person.app = App::new(Options { forbidden_modes, ..Options::default() });
+    person.types("/plan the move");
+    let screen = person.press(Code::Enter);
+    assert!(person.sent().is_empty());
+    assert!(screen.contains("This mode is blocked") && screen.contains("/plan the move"), "{screen}");
 }

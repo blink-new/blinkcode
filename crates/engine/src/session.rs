@@ -1,8 +1,8 @@
 //! A running session: commands in, events out.
 
 use std::{
-    collections::BTreeMap,
-    path::PathBuf,
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -21,11 +21,11 @@ use tokio::{
     sync::{Notify, RwLock, mpsc, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
-    RewindWish, Spent, WentBack,
+    RewindWish, Spent, Touched, WentBack,
     agent::{Agent, from_program},
     asides::RunLimits,
     compaction::ask_beside,
@@ -150,6 +150,8 @@ pub struct Agents {
     pub own_addresses: bool,
     /// The instruction files alone, for agents whose folder is not that of the session.
     pub instructions: Option<String>,
+    /// What the person adds to the instructions of every agent, and not to those of the main one.
+    pub append: Option<String>,
 }
 
 /// Where an earlier session stopped, as its file tells it.
@@ -272,6 +274,7 @@ impl Session {
             lists,
             own_addresses: options.agents.own_addresses,
             instructions: options.agents.instructions,
+            for_agents: options.agents.append,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,
@@ -316,7 +319,7 @@ impl Session {
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
         let info = shared.parts.catalog.info(&wanted.model);
-        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
+        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info, None));
         let host = AgentHost::make(Arc::clone(&shared), |host| {
             host.wanted = Mutex::new(wanted);
             host.plan_model = Mutex::new(options.plan_model);
@@ -343,7 +346,11 @@ impl Session {
             *lock(&host.shared.plan) = resume.plan;
             // A new shell begins in the folder of the session, wherever the old one was.
             let begins = host.shared.cwd.display().to_string();
-            if resume.folder.is_some_and(|folder| folder != begins) {
+            if let Some(was) = resume.folder.filter(|folder| *folder != begins) {
+                host.deliver(Input::Aside(format!(
+                    "The session goes on in {begins}. Before that it was in {was}. Look at a file here before you \
+                     rely on what you saw there."
+                )));
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
             host.tell_cut_off(&resume.crew);
@@ -380,6 +387,7 @@ impl Session {
             schedules,
             goal,
             goal_rests: true,
+            counting: None,
             beside: JoinSet::new(),
             own: JoinSet::new(),
         };
@@ -425,10 +433,17 @@ impl Session {
         self.shared.masker.clone()
     }
 
-    /// The files that are different from how the session found them, as the person would write them.
-    pub async fn changed_files(&self) -> Vec<String> {
+    /// The files the session has changed itself, also those that are as it found them again.
+    pub async fn touched(&self) -> Touched {
         let files = Arc::clone(&self.shared.parts.files);
-        tokio::task::spawn_blocking(move || files.changed_files()).await.unwrap_or_default()
+        spawn_blocking(move || files.touched()).await.unwrap_or_default()
+    }
+
+    /// How those of them that have these names are different from how the session found them, as Git writes it. After
+    /// that how many files more there were than it has room for.
+    pub async fn diff_of(&self, names: HashSet<String>) -> (String, u64) {
+        let files = Arc::clone(&self.shared.parts.files);
+        spawn_blocking(move || files.diff_of(&names)).await.unwrap_or_default()
     }
 
     /// The settings changed: these hooks count from now on.
@@ -479,6 +494,10 @@ impl CommandRunner for WithExports {
     fn can_confine(&self) -> bool {
         self.inner.can_confine()
     }
+
+    fn kept_empty(&self, project: &Path, confinement: &Confinement) -> Vec<&'static str> {
+        self.inner.kept_empty(project, confinement)
+    }
 }
 
 enum Order {
@@ -504,6 +523,8 @@ struct Desk {
     goal: Option<Pursuit>,
     /// It waits for the person to say that it goes on.
     goal_rests: bool,
+    /// As long as this is here, somebody waits for the numbers of `CountRewinds`.
+    counting: Option<DropGuard>,
     /// Questions beside the work that are being answered.
     beside: JoinSet<()>,
     /// Commands the person runs.
@@ -679,6 +700,29 @@ impl Desk {
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
+            Command::CountRewinds { prompts } => {
+                let is_over = CancellationToken::new();
+                self.counting = Some(is_over.clone().drop_guard());
+                let (files, shared) = (Arc::clone(&shared.parts.files), Arc::clone(shared));
+                if !prompts.is_empty() {
+                    spawn_blocking(move || {
+                        files.count_rewinds(&prompts, &mut |to_event, files| {
+                            if is_over.is_cancelled() {
+                                return false;
+                            }
+                            shared.outbox.emit(None, EventBody::RewindCounted { to_event, files });
+                            true
+                        });
+                    });
+                }
+            }
+            Command::DiffTurn { from, until } => {
+                let (files, shared) = (Arc::clone(&shared.parts.files), Arc::clone(shared));
+                spawn_blocking(move || {
+                    let (diff, more) = files.diff_between(from, until).unzip();
+                    shared.outbox.emit(None, EventBody::TurnDiffed { from, diff, more: more.unwrap_or(0) });
+                });
+            }
             Command::Swarm(order) => self.swarm.order(&self.host, order),
             // The program that starts sessions takes these before they come here.
             Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {

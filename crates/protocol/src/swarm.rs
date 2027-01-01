@@ -555,7 +555,13 @@ mod tests {
         let cost = Some(Cost::reported(usd));
         event(
             Some(agent),
-            EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 },
+            EventBody::UsageUpdated {
+                model: "m".into(),
+                provider: None,
+                usage: Usage::default(),
+                cost,
+                context_window: 1,
+            },
         )
     }
 

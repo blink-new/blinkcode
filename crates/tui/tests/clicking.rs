@@ -164,15 +164,31 @@ fn the_head_counts_without_a_receipt() {
     let mut person = Person::with_agents(0);
     person.size = (90, 30);
     person.turn_ends();
-    let files = |changed: u64| {
-        serde_json::from_value(json!({"changed": changed, "created": 0, "deleted": 0, "lines_added": changed,
-            "lines_removed": 0}))
-        .unwrap()
-    };
-    person.app.set_in_folder(files(1));
-    assert!(person.screen().contains("1 file changed  +1"), "{}", person.screen());
-    person.app.set_in_folder(files(0));
+    assert!(person.app.set_work(one_line("a.txt"), 0));
+    assert!(person.screen().contains("1 file changed  +1   /diff"), "{}", person.screen());
+    assert!(!person.app.set_work(one_line("a.txt"), 0), "nothing to draw anew");
+    // 4P36: what the person asks or runs meanwhile takes nothing from it.
+    person.sees(None, message("user", "what is it?"));
+    person.sees(None, message("assistant", "A file."));
+    person.turn_ends();
+    assert!(person.screen().contains("1 file changed  +1   /diff"), "{}", person.screen());
+    person.sees(None, json!({"type": "own_started", "id": "own1", "command": "ls"}));
+    person.sees(
+        None,
+        json!({"type": "own_finished", "id": "own1", "how": "ended", "exit_code": 0, "output": "",
+        "duration_ms": 5}),
+    );
+    assert!(person.screen().contains("1 file changed  +1   /diff"), "{}", person.screen());
+    person.app.set_work(one_line("a.txt"), 2);
+    assert!(person.screen().contains("3 files changed  +1"), "two had no room\n{}", person.screen());
+    person.app.set_work(Vec::new(), 0);
     assert!(!person.screen().contains("changed"), "{}", person.screen());
+}
+
+/// A file in which a line is new.
+fn one_line(name: &str) -> Vec<blinkcode_tui::Changed> {
+    let head = format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n");
+    blinkcode_tui::read_diff(&format!("{head}@@ -1 +1,2 @@\n one\n+two\n"))
 }
 
 /// What is being written has nothing to do with a command that is clicked. It stays, and none of it
@@ -183,16 +199,17 @@ fn a_clicked_command_leaves_the_draft_alone() {
     person.size = (90, 30);
     let files = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 1, "lines_removed": 0});
     let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
-    let receipt = json!({"checks": [], "unproved": [], "files": files.clone(), "usage": usage});
+    let receipt = json!({"checks": [], "unproved": [], "files": files, "usage": usage});
     person.sees(None, json!({"type": "turn_receipt", "turn": 1, "receipt": receipt}));
     person.turn_ends();
-    person.app.set_in_folder(serde_json::from_value(files).unwrap());
+    person.app.set_work(one_line("a.txt"), 0);
     person.app.take_effects();
     person.types("not yet sent");
     click(&mut person, "/diff");
     let effects = person.app.take_effects();
-    assert!(matches!(effects[..], [Effect::Changes(_)]), "{effects:?}");
-    assert!(person.screen().marks("not yet sent"), "{}", person.screen());
+    assert!(matches!(effects[..], [Effect::Others(_)]), "{effects:?}");
+    assert!(person.screen().contains("Changed in this session: 1 file, +1 −0"), "{}", person.screen());
+    assert!(person.press(Code::Escape).marks("not yet sent"), "{}", person.screen());
 }
 
 /// What the main agent says stands above the agents and grows while somebody aims at one of them. They keep their rows, or

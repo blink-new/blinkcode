@@ -345,6 +345,40 @@ async fn a_command_the_sandbox_stops_gets_a_way_on() {
     assert!(outside.path().join("made").exists());
 }
 
+/// On Linux a command sees folders that the project doesn't have. An agent doesn't read what another one was told.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn each_agent_hears_once_which_folders_are_only_of_the_sandbox() {
+    let mut bench = Bench::new();
+    bench.write(".claude/settings.json", "{}");
+    let told = async |bench: &Bench, command: &str| {
+        let output = bench.call("Bash", json!({"command": command})).await.unwrap();
+        assert!(
+            !support::text(&output).contains("because of the sandbox"),
+            "the person reads this: {output:?}"
+        );
+        output.told
+    };
+    bench.confinement = blinkcode_api::Confinement::None;
+    assert_eq!(told(&bench, "ls -A; echo .vscode").await, None, "nothing stands there");
+    bench.confinement = bench.confined();
+    assert_eq!(told(&bench, "echo .gitignore .claude").await, None, "the project has that one");
+    let names = "`.blinkcode`, `.agents`, `.vscode`, `.mcp.json`, `.git`";
+    let words = Some(format!("[Only there, and empty, because of the sandbox: {names}]"));
+    assert_eq!(told(&bench, "ls -A").await, words);
+    assert_eq!(told(&bench, "ls -A").await, None);
+
+    // It prints nothing, and the command names one.
+    bench.agent = Some("one".into());
+    assert_eq!(told(&bench, "ls .vscode").await, words);
+    assert_eq!(told(&bench, "ls -A .agents").await, None);
+    // Named for another reason it may be said too.
+    bench.agent = Some("two".into());
+    for expected in [words, None] {
+        assert_eq!(told(&bench, "echo 'docs: how .agents is read'").await, expected);
+    }
+}
+
 /// SAFE-001, SAFE-002, SAFE-003
 #[tokio::test]
 async fn an_interrupt_ends_everything_and_keeps_the_output() {

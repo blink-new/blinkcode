@@ -86,7 +86,8 @@ fn start(wanted: Wanted, file: Option<&Path>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn open(path: &Path) -> std::io::Result<File> {
+/// Opens it to write at its end. Nobody else may read it.
+pub fn open(path: &Path) -> std::io::Result<File> {
     if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
         fs::create_dir_all(folder)?;
     }
@@ -98,7 +99,7 @@ fn open(path: &Path) -> std::io::Result<File> {
 }
 
 /// Knows every Blink key by its form, and other keys because a variable says that it holds one.
-fn masker() -> Masker {
+pub fn masker() -> Masker {
     let secret = |name: &str| {
         let name = name.to_uppercase();
         ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|word| name.contains(word))
@@ -180,6 +181,11 @@ pub fn event(event: &Event) {
         }
         EventBody::UsageUpdated { model, usage, .. } => {
             tracing::debug!(target: "engine", agent, model, input = usage.input, cached = usage.cache_read, output = usage.output, "usage");
+        }
+        EventBody::CallTimed {
+            model, id, first_byte_ms, first_token_ms, duration_ms, connections, ..
+        } => {
+            tracing::debug!(target: "engine", agent, model, id, first_byte_ms, first_token_ms, ms = duration_ms, connections, "call timed");
         }
         EventBody::Retrying { attempt, delay_ms, reason, .. } => {
             tracing::debug!(target: "engine", agent, attempt, wait_ms = delay_ms, reason, "trying again");

@@ -284,7 +284,7 @@ impl Host for ThisFolder {
         Ok(())
     }
 
-    fn sessions(&self, query: &str) -> Vec<Choice> {
+    fn sessions(&self, query: &str, _everywhere: bool) -> Vec<Choice> {
         let session = |value: &str, title: &str, detail: &str| Choice {
             value: value.into(),
             label: Some(title.into()),

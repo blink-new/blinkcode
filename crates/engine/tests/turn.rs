@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 use blinkcode_api::{ModelError, Tool, ToolOutput};
-use blinkcode_engine::{Limits, ModelInfo, Servers, ToolSource};
+use blinkcode_engine::{Limits, MayUse, ModelInfo, Servers, ToolSource};
 use blinkcode_protocol::{
     Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, Schedule, ToolSpec,
     TurnOutcome, Usage, When,
@@ -693,7 +693,7 @@ impl Servers for JustNow {
         Vec::new()
     }
 
-    fn for_agent(&self, _: &ModelInfo) -> Arc<dyn ToolSource> {
+    fn for_agent(&self, _: &ModelInfo, _: Option<MayUse>) -> Arc<dyn ToolSource> {
         Arc::new(Self(Arc::clone(&self.0)))
     }
 

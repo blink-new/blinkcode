@@ -8,6 +8,7 @@ use crate::{
     ChosenEffort, Marks, ReasoningStyle, Replay,
     history::{Outcome, Piece, Shown, Turn},
     json::Read,
+    price,
 };
 
 /// The names reasoning text goes by, in the order they are looked for.
@@ -618,14 +619,15 @@ fn read_usage(value: &Value, to: &mut Emitter) {
         output: count(&["completion_tokens"]).unwrap_or(before.output),
         reasoning: count(&["completion_tokens_details.reasoning_tokens"]).unwrap_or(before.reasoning),
     });
-    read_cost(usage, to);
+    let choice = value.list("choices").and_then(|all| all.first());
+    let metadata = ["delta", "message"].iter().find_map(|part| choice?.at(part)?.at("provider_metadata"));
+    read_cost(usage, metadata, to);
 }
 
 /// The gateway's own fields, the same in every form.
-pub(super) fn read_cost(usage: &Value, to: &mut Emitter) {
-    if let Some(usd) = usage.at("cost").and_then(|cost| cost.as_f64().or_else(|| cost.as_str()?.parse().ok()))
-    {
-        to.reported_cost(usd);
+pub(super) fn read_cost(usage: &Value, metadata: Option<&Value>, to: &mut Emitter) {
+    if let Some(cost) = price::named(Some(usage), metadata) {
+        to.named_cost(cost);
     }
     let credits = usage.at("credits").and_then(Value::as_f64);
     if let Some(credits) = credits.filter(|credits| credits.is_finite() && *credits > 0.0) {

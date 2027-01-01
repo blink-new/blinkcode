@@ -25,7 +25,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    EarlierAgent, Limits, SystemPrompt,
+    EarlierAgent, Limits, MayUse, SystemPrompt,
     agent::{Agent, from_program},
     envelope::CALL_TOOL,
     hooks::Moment,
@@ -456,6 +456,14 @@ impl AgentHost {
                                        material to a file and name the file."
             )));
         }
+        // In another folder it would do the right work in the wrong place.
+        let folder = self.place.cwd.clone();
+        if !spawn_blocking(move || folder.is_dir()).await.unwrap_or(false) {
+            let folder = self.place.cwd.display();
+            return Err(failed(format!(
+                "The folder {folder} no longer exists, so no agent can start in it."
+            )));
+        }
         let id = match &request.resume {
             Some(id) => self.wake_agent(id, &request.prompt, CancellationToken::new()).map_err(failed)?,
             None => self.make_agent(&request, skill).map_err(failed)?,
@@ -671,7 +679,7 @@ impl AgentHost {
         let prompt = SystemPrompt {
             replace: own_words.then(|| kind.prompt.clone()),
             for_model: None,
-            append: vec![NOTE.into()],
+            append: std::iter::once(NOTE.to_owned()).chain(self.shared.for_agents.clone()).collect(),
         };
         let opening = opening.map(|own| (!own.trim().is_empty()).then_some(own)).unwrap_or_else(|| {
             let ours = if kind.without_instructions { &self.shared.facts } else { &self.shared.opening };
@@ -689,7 +697,10 @@ impl AgentHost {
         let mut parts = vec![Part::Text { text: words.clone() }];
         let mut agent = match copy {
             Some(request) => {
-                parts.insert(0, Part::Text { text: from_program(COPY_NOTE) });
+                // Its beginning stays that of the other one, which the provider has in its cache.
+                let more = self.shared.for_agents.iter().map(String::as_str);
+                let note: Vec<&str> = std::iter::once(COPY_NOTE).chain(more).collect();
+                parts.insert(0, Part::Text { text: from_program(&note.join("\n\n")) });
                 let mut agent = Agent::new(Arc::clone(&host), request.system.clone(), None, limits);
                 agent.go_on_from(request);
                 agent
@@ -794,7 +805,7 @@ impl AgentHost {
         let only_edits = has("Edit") && !has("Write") && !has(PATCH);
         // Who may use tools of servers needs the way to them.
         let has_servers = only.as_ref().is_some_and(|only| only.iter().any(|name| name.starts_with("mcp__")));
-        let may_use = move |name: &str| {
+        let may_use: MayUse = Arc::new(move |name: &str| {
             // A patch changes and makes files, so it stands for both tools that do.
             let fits = |listed: &String| {
                 let stands_for: &[&str] = if name == PATCH { &["Edit", "Write"] } else { &[] };
@@ -806,9 +817,10 @@ impl AgentHost {
                 && (only.as_ref().is_none_or(|only| only.iter().any(fits))
                     || has_servers && [SEARCH, CALL_TOOL].contains(&name))
                 && !without.iter().any(fits)
-        };
+        });
         let info = self.shared.parts.catalog.info(model);
-        let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
+        let servers = self.shared.parts.servers.as_ref();
+        let servers = servers.map(|servers| servers.for_agent(&info, Some(Arc::clone(&may_use))));
         let tools = self.tools.part(servers, may_use);
         if only_edits { tools.only_for_edits() } else { tools }
     }
@@ -997,6 +1009,40 @@ impl AgentHost {
         let mut all: Vec<String> = earlier.chain(at_rest).collect();
         all.drain(..all.len().saturating_sub(MOST_NAMED));
         all
+    }
+
+    /// Who else changed files in this folder, for a question about something that can throw them away.
+    pub(crate) fn others_here(&self) -> Option<String> {
+        let mut others = Vec::new();
+        let mut add = |name: &str, host: &Self| {
+            if host.id == self.id || host.place.cwd != self.place.cwd {
+                return;
+            }
+            let changed = lock(&host.touched).changed();
+            if changed > 0 {
+                let files = if changed == 1 { "1 file".to_owned() } else { format!("{changed} files") };
+                others.push(format!("{name} ({files})"));
+            }
+        };
+        let mut above = self.parent.as_ref();
+        while let Some(host) = above {
+            if host.id.is_none() {
+                add("the main agent", host);
+            }
+            above = host.parent.as_ref();
+        }
+        // One lock at a time: whoever takes them the other way round would wait for ever.
+        let members = lock(&self.shared.crew.members);
+        let hosts: Vec<_> =
+            members.iter().map(|(id, member)| (id.clone(), Arc::clone(&member.host))).collect();
+        drop(members);
+        hosts.iter().for_each(|(id, host)| add(id, host));
+        (!others.is_empty()).then(|| {
+            format!(
+                "Others changed files in the same folder, and their work can be lost: {}.",
+                others.join(", ")
+            )
+        })
     }
 
     /// What the one who asked gets to read. The facts come from us and not from the agent.

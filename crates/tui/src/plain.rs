@@ -22,15 +22,19 @@ use crate::{
     commands::{self, Asked, BUILTINS},
     format,
     goals::{self, Goals},
-    look::{start::notes_in_words, usage::read_out},
+    look::{
+        start::notes_in_words,
+        usage::{NOTHING_WRONG, is_note, notes_among, read_out},
+    },
     meter::Meter,
     own_folder::without_cd,
     pages, plan,
     question::{Asker, Permission},
+    servers::{Server, counted, troubles},
     takeover,
     terminal::{Arrived, Ended, Host, Inbox, columns},
     text,
-    transcript::{describe, one_line},
+    transcript::{Back, describe, one_line},
     trust,
     usage::Usage,
 };
@@ -59,6 +63,8 @@ enum Waiting {
 /// What has been said, and what is waited for. No input or output of its own.
 #[derive(Debug, Default)]
 pub struct Plain {
+    /// As they are now.
+    servers: Vec<Server>,
     /// How wide the terminal is. 0: nobody knows.
     columns: usize,
     waiting: Vec<Waiting>,
@@ -78,8 +84,11 @@ pub struct Plain {
     is_done: bool,
     /// The person knows that there is no network.
     is_offline: bool,
-    /// A list that only the program around it has.
-    wants: Option<Asked>,
+    /// Lists that only the program around it has.
+    wants: Vec<Asked>,
+    /// The session has begun, and everything said in it before has been heard. Until then those lists would say that
+    /// there is nothing.
+    is_there: bool,
     /// How many commands the person ran.
     own_count: u64,
     forbidden_modes: Vec<PermissionMode>,
@@ -170,6 +179,7 @@ impl Plain {
                 reason,
                 suggested_rule,
                 destructive,
+                by_mode,
             } => {
                 let permission = Permission {
                     request_id: request_id.clone(),
@@ -179,6 +189,7 @@ impl Plain {
                     reason: reason.clone(),
                     rule: suggested_rule.clone(),
                     destructive: *destructive,
+                    by_mode: *by_mode,
                     may_free_edits: false,
                     preview: None,
                     is_new: false,
@@ -223,8 +234,9 @@ impl Plain {
                     self.ask_first(now, self.waiting.len());
                 }
             }
-            EventBody::UsageUpdated { model, usage, cost, context_window } => {
-                self.meter.add(event.agent_id.as_deref(), model, *usage, *cost);
+            EventBody::UsageUpdated { model, provider, usage, cost, context_window } => {
+                let other = self.meter.other_provider(provider.as_deref(), model);
+                self.meter.add(event.agent_id.as_deref(), other.as_deref(), model, *usage, *cost);
                 if event.agent_id.is_none() {
                     (self.meter.context, self.meter.window) = (usage.context(), *context_window);
                 }
@@ -254,11 +266,19 @@ impl Plain {
             EventBody::PromptsReturned { reason: Some(text), .. } => self.say(text::prose(text)),
             EventBody::Context { report } => self.out.extend(pages::context_lines(report)),
             EventBody::Error { message, url, .. } => {
+                // No session will come.
+                self.is_there |= event.seq == 0;
                 let more = url.as_ref().map(|url| format!(" {url}")).unwrap_or_default();
                 self.say(format!("Error: {}{more}", text::spoken(message)));
             }
-            EventBody::Rewound { files, .. } => {
-                self.say(format!("{} back.", format::plural(files.len(), "file is", "files are")));
+            EventBody::Rewound { files, count, conversation, .. } => {
+                let back = Back::new(files.len(), *count, *conversation);
+                let said: Vec<String> =
+                    back.parts().map(|(count, words)| format!("{count}{words}")).collect();
+                self.say(format!(
+                    "{}.",
+                    if said.is_empty() { back.without_files().into() } else { said.join(", ") }
+                ));
             }
             EventBody::TakeoverFound { takeover } if self.waiting.is_empty() => {
                 self.waiting.push(Waiting::Takeover(Box::new(takeover.clone()), event.at));
@@ -314,6 +334,51 @@ impl Plain {
                 };
                 let whose = if self.goals.is_round() { "" } else { " Your turn." };
                 self.say(format!("{how} after {}.{whose}", format::took(*duration_ms)));
+            }
+            _ => {}
+        }
+    }
+
+    /// A page is said only once, so it waits until it is true.
+    fn say_lists(&mut self, host: &dyn Host) {
+        if self.is_there {
+            std::mem::take(&mut self.wants).iter().for_each(|asked| self.say_list(asked, host));
+        }
+    }
+
+    /// What only the program around it knows.
+    fn say_list(&mut self, asked: &Asked, host: &dyn Host) {
+        match asked {
+            Asked::Status => {
+                let count =
+                    self.servers.iter().take(1).map(|_| ("MCP servers".into(), counted(&self.servers)));
+                let rows = host.status().into_iter().filter(|(name, _)| !is_note(name));
+                let rows: Vec<(String, String)> = rows.chain(count).collect();
+                for (name, value) in rows {
+                    self.say(text::prose(&format!("{name}: {value}")));
+                }
+            }
+            Asked::Doctor => {
+                let mut lines = troubles(&self.servers);
+                lines.extend(notes_among(host.status()));
+                if lines.is_empty() {
+                    lines.push(NOTHING_WRONG.into());
+                }
+                lines.iter().for_each(|line| self.say(text::prose(&text::spoken(line))));
+            }
+            Asked::Hooks => host.hooks().iter().for_each(|row| self.say(text::prose(&row.in_words()))),
+            Asked::Rules => {
+                let rows = host.rules();
+                if rows.is_empty() {
+                    self.say("No rules yet.");
+                }
+                rows.iter().for_each(|row| self.say(text::exact(&sentence(&row.in_words()))));
+            }
+            Asked::Usage => {
+                let usage = Mutex::new(Usage::default());
+                let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
+                host.usage(true, &|news| lock().learn(news));
+                read_out(&lock(), &self.meter).into_iter().for_each(|line| self.say(line));
             }
             _ => {}
         }
@@ -510,8 +575,8 @@ impl Plain {
                 }
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
-                asked @ (Asked::Status | Asked::Hooks | Asked::Rules | Asked::Usage) => {
-                    self.wants = Some(asked);
+                asked @ (Asked::Status | Asked::Doctor | Asked::Hooks | Asked::Rules | Asked::Usage) => {
+                    self.wants.push(asked);
                     return;
                 }
                 Asked::Wrong(why) => return self.say(why),
@@ -522,7 +587,7 @@ impl Plain {
                 | Asked::Search(_)
                 | Asked::Redo
                 | Asked::Rewind
-                | Asked::Plan
+                | Asked::Plan(_)
                 | Asked::Agents
                 | Asked::Kinds
                 | Asked::Steps
@@ -542,7 +607,7 @@ impl Plain {
                     return self.say("This needs the full screen.");
                 }
                 // A skill of the person's own may have the name. Only the engine knows them here.
-                Asked::Unknown | Asked::Elsewhere(_) => {}
+                Asked::Unknown | Asked::Elsewhere(_) | Asked::Mention(_) | Asked::Import => {}
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });
@@ -648,36 +713,10 @@ pub fn run_plain(
     plain.say("Blink Code. Type what you want done and press enter. /help lists the commands.");
     let begun = Instant::now();
     let mut knows_of_notes = false;
+    let mut unread = None;
     let mut out = io::stdout();
     loop {
-        let rows = match plain.wants.take() {
-            Some(Asked::Status) => host.status(),
-            Some(Asked::Hooks) => {
-                host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
-                Vec::new()
-            }
-            Some(Asked::Rules) => {
-                let rows = host.rules();
-                if rows.is_empty() {
-                    plain.say("No rules yet.");
-                }
-                rows.iter().for_each(|row| plain.say(text::exact(&sentence(&row.in_words()))));
-                Vec::new()
-            }
-            Some(Asked::Usage) => {
-                let usage = Mutex::new(Usage::default());
-                let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
-                host.usage(true, &|news| lock().learn(news));
-                read_out(&lock(), &plain.meter).into_iter().for_each(|line| plain.say(line));
-                Vec::new()
-            }
-            _ => Vec::new(),
-        };
-        for (name, value) in rows {
-            let value =
-                if matches!(name.as_str(), "Problem" | "Note") { text::spoken(&value) } else { value };
-            plain.say(text::prose(&format!("{name}: {value}")));
-        }
+        plain.say_lists(host);
         for text in plain.out.drain(..) {
             writeln!(out, "{text}")?;
         }
@@ -689,7 +728,16 @@ pub fn run_plain(
         let batch = inbox.take_plain(Duration::from_secs(3_600));
         plain.columns = columns();
         let now = begun.elapsed().as_millis() as u64 + TOO_SOON_MS;
-        for event in batch.events {
+        for message in &batch.system {
+            if let Arrived::Unread(all) = message {
+                unread = Some(all.clone());
+            }
+        }
+        for mut event in batch.events {
+            // Here everything is said, so there is nothing to wait for.
+            if let Some(unread) = &unread {
+                unread.fill(&mut event);
+            }
             plain.event(&event, now);
         }
         for together in batch.lines {
@@ -697,7 +745,13 @@ pub fn run_plain(
         }
         for message in batch.system {
             match message {
-                Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
+                // It comes when the session is there, after all that was said in it before.
+                Arrived::Held(held) => {
+                    plain.is_there = true;
+                    if !held.things.is_empty() {
+                        plain.say(trust::notice(&held));
+                    }
+                }
                 Arrived::Sandbox(Sandbox::Missing | Sandbox::NothingRuns(_)) => {
                     plain.say("There is no sandbox here.")
                 }
@@ -709,6 +763,7 @@ pub fn run_plain(
                 Arrived::SetUp(notes) if !std::mem::replace(&mut knows_of_notes, true) => {
                     plain.say(notes_in_words(notes));
                 }
+                Arrived::Servers(servers) => plain.servers = servers,
                 Arrived::ServerDown(Some(words)) => plain.say(text::prose(&words)),
                 _ => {}
             }
@@ -733,6 +788,25 @@ mod tests {
             plain.event(&serde_json::from_str(line).unwrap(), 1_000);
         }
         plain.out.drain(..).map(|line| format!("{line}\n")).collect()
+    }
+
+    /// 4P14: before the session is there every number would be 0, and a page is said only once.
+    #[test]
+    fn a_page_waits_for_the_session() {
+        struct Nothing;
+        impl Host for Nothing {}
+        let mut plain = Plain::default();
+        for line in ["/usage", "/permissions"] {
+            plain.line(line, 1_000);
+        }
+        plain.say_lists(&Nothing);
+        assert!(plain.out.is_empty(), "{:?}", plain.out);
+        play(&mut plain, "receipt");
+        plain.is_there = true;
+        plain.say_lists(&Nothing);
+        let has = |words: &str| plain.out.iter().any(|line| line.contains(words));
+        assert!(has("This session: ") && !has(", 0 prompts") && has("No rules yet."), "{:?}", plain.out);
+        assert!(plain.wants.is_empty());
     }
 
     /// TUI-170, TUI-172, TUI-173, TUI-176

@@ -101,11 +101,16 @@ fn with_tilde(text: &str, home: &str) -> String {
 
 /// Asks a yes-or-no question. Enter alone is a no.
 pub fn ask(question: &str) -> io::Result<bool> {
+    Ok(matches!(answer(question)?.to_lowercase().as_str(), "y" | "yes"))
+}
+
+/// Asks for a few words. Without anybody there it gets none.
+pub fn answer(question: &str) -> io::Result<String> {
     write!(io::stderr(), "{question}")?;
     io::stderr().flush()?;
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer)?;
-    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+    Ok(answer.trim().to_owned())
 }
 
 /// Progress on one line, in place of what the last call wrote there. Only for a terminal.

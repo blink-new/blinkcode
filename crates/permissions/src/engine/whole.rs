@@ -34,20 +34,41 @@ impl View<'_> {
 
         // Settings that can't be read are one reason for all parts, and the same part twice needs one.
         let mut reasons: Vec<(String, &str, bool)> = Vec::new();
+        // The same reason for another part is said once, with both parts.
+        let mut also: Vec<(&str, usize, Vec<String>)> = Vec::new();
         for (index, finding) in &others {
             let part = &judged[*index].shown;
             let whole = if judged.len() == 1 { finding.why.clone() } else { named(part, &finding.why) };
-            if !reasons.iter().any(|(known, ..)| *known == whole) {
+            if let Some((_, _, parts)) = also.iter_mut().find(|(why, ..)| *why == finding.why) {
+                let part = format!("`{}`", both_ends(part));
+                if !reasons.iter().any(|(known, ..)| *known == whole) && !parts.contains(&part) {
+                    parts.push(part);
+                }
+            } else if !reasons.iter().any(|(known, ..)| *known == whole) {
+                also.push((&finding.why, reasons.len(), Vec::new()));
                 // Only a sentence of ours says that the line leaves, whatever a file is called.
                 let says_so = [NEEDS_NETWORK, ONLY_OUTSIDE, UNKEPT].contains(&finding.why.as_str());
                 reasons.push((whole, part, says_so));
             }
         }
         let mut shown: Vec<(String, bool)> = Vec::new();
-        for (whole, part, says_so) in &reasons {
+        for (at, (whole, part, says_so)) in reasons.iter().enumerate() {
             let short = match judged.len() {
                 1 => whole.clone(),
                 _ => whole.replacen(&format!("`{part}`"), &format!("`{}`", both_ends(part)), 1),
+            };
+            let others =
+                also.iter().find(|(_, reason, _)| *reason == at).map_or(&[][..], |(.., parts)| parts);
+            let short = match others {
+                [] => short,
+                _ => {
+                    // Names that were cut to the same letters are counted.
+                    let new: Vec<String> =
+                        others.iter().filter(|other| !short.contains(&***other)).cloned().collect();
+                    let most = if new.len() == NAMES + 1 { NAMES + 1 } else { NAMES };
+                    let names = counted(others.len(), without_twins(new, most), "command");
+                    format!("{} The same goes for {}", sentence(&short), listed(&names))
+                }
             };
             if shown.len() < REASONS && !shown.iter().any(|(known, _)| *known == short) {
                 shown.push((short, *says_so));

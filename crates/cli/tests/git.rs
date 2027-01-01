@@ -158,10 +158,10 @@ async fn diff_in_a_repository_without_a_commit() {
     let stage = Stage::new([]).await;
     git(stage.project.path(), &["init", "-q"]);
     let terminal = open(&stage, &[], &[]);
-    say(&terminal, "/diff");
+    say(&terminal, "/diff commit");
     terminal.wait_for("This repository has no commits yet, and no files").unwrap();
     stage.write("a.txt", "brand new\n");
-    say(&terminal, "/diff");
+    say(&terminal, "/diff commit");
     terminal.wait_for("+  brand new").unwrap();
     // 2A9: from there a key leads to the branch, and what is missing is said in the same place.
     terminal.type_text("b").unwrap();

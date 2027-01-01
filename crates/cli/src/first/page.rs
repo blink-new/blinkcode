@@ -141,7 +141,8 @@ pub fn ways(found: &Found) -> Page {
 
 /// The browser is open, and here one can paste instead.
 pub fn sign_in(address: &str) -> Page {
-    let mut page = Page::new("Finish signing in in your browser", []);
+    let mut page = Page::new("Waiting for you to sign in in the browser", []);
+    page.shown.aside = "Then this goes on by itself".into();
     page = page.takes_a_key(None, "or paste a Blink key (blnk_ak_…)", vec![whose::BLINK.into()]);
     page.after_another(["No page in your browser? Open this address, or press c to copy it:".into()])
         .with(address)

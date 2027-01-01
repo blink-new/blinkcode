@@ -48,6 +48,41 @@ const PROTECTED_AT_HOME: &[(&str, Filler)] = &[
     ("Library/LaunchAgents", Filler::Folder),
 ];
 
+/// The same for more start-up files, folders that are usually in the `PATH`, and places of keys. What exists of the
+/// keys is hidden anyway. Where one of these is a link, what it leads to is kept.
+const ALSO_AT_HOME: &[(&str, Filler)] = &[
+    (".bash_aliases", Filler::File("")),
+    (".cargo/bin", Filler::Folder),
+    (".cargo/config.toml", Filler::File("")),
+    (".cargo/env", Filler::File("")),
+    (".config/environment.d", Filler::Folder),
+    (".config/nvim", Filler::Folder),
+    // With an empty one the keys that the system sets are gone.
+    (".inputrc", Filler::File("$include /etc/inputrc\n")),
+    (".local/bin", Filler::Folder),
+    (".nvm/nvm.sh", Filler::File("")),
+    (".pam_environment", Filler::File("")),
+    (".tmux.conf", Filler::File("")),
+    (".vim", Filler::Folder),
+    // Vim reads only the first one it finds, and its own defaults only without any.
+    (
+        ".vimrc",
+        Filler::File("if filereadable($HOME.'/.vim/vimrc')|so ~/.vim/vimrc|else|ru defaults.vim|en\n"),
+    ),
+    (".xprofile", Filler::File("")),
+    ("bin", Filler::Folder),
+    (".aws", Filler::OwnFolder),
+    (".docker", Filler::OwnFolder),
+    (".gnupg", Filler::OwnFolder),
+    (".kube", Filler::OwnFolder),
+    (".netrc", Filler::OwnFile),
+    (".npmrc", Filler::OwnFile),
+    (".ssh", Filler::OwnFolder),
+];
+
+/// Kept only where it is. An empty one would end a session of the desktop as soon as it starts.
+const WHEN_THERE: &str = ".xsession";
+
 /// What of these isn't in this project. Without a repository that includes the one there could be.
 #[cfg(target_os = "linux")]
 pub fn missing_in(project: &Path) -> Vec<&'static str> {
@@ -64,21 +99,37 @@ pub fn at_home() -> Vec<AtHome> {
     let homes = private::homes();
     let mut all: Vec<_> = homes
         .iter()
-        .flat_map(|home| PROTECTED_AT_HOME.iter().map(|(place, filler)| (home.clone(), *place, *filler)))
+        .flat_map(|home| names_at_home().map(|(place, filler)| (home.clone(), place, filler)))
         .collect();
+    let with_session = homes.iter().filter(|home| home.join(WHEN_THERE).symlink_metadata().is_ok());
+    all.extend(with_session.map(|home| (home.clone(), WHEN_THERE, Filler::File(""))));
     // Zsh looks for its own files in another folder than the home folder when it is told to.
     for (variable, usual, name) in
         [("XDG_CONFIG_HOME", ".config/", ""), ("XDG_DATA_HOME", ".local/share/", ""), ("ZDOTDIR", "", ".z")]
     {
         if let Some(folder) = private::folder(variable) {
-            let places = PROTECTED_AT_HOME
-                .iter()
-                .filter_map(|(place, filler)| Some((place.strip_prefix(usual)?, filler)));
+            let places =
+                names_at_home().filter_map(|(place, filler)| Some((place.strip_prefix(usual)?, filler)));
             let places = places.filter(|(place, _)| place.starts_with(name));
-            all.extend(places.map(|(place, filler)| (folder.clone(), place, *filler)));
+            all.extend(places.map(|(place, filler)| (folder.clone(), place, filler)));
         }
     }
     all
+}
+
+fn names_at_home() -> impl Iterator<Item = (&'static str, Filler)> {
+    PROTECTED_AT_HOME.iter().chain(ALSO_AT_HOME).copied()
+}
+
+/// Whether it has to be the file or folder itself.
+fn has_to_be_itself(name: &str) -> bool {
+    PROTECTED_AT_HOME.iter().any(|(place, _)| place.ends_with(name))
+}
+
+/// Where the person's shell looks for programs.
+pub fn on_path() -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).filter(|folder| folder.is_absolute()).collect()
 }
 
 /// What stands in the place of something that doesn't exist, where a system needs that to keep it
@@ -89,14 +140,22 @@ pub enum Filler {
     /// Git leaves empty folders out.
     Folder,
     File(&'static str),
+    /// For keys. A program that finds it may put one into it, so nobody else can open it.
+    OwnFolder,
+    OwnFile,
 }
 
 impl Filler {
+    #[cfg(target_os = "linux")]
+    pub fn is_file(self) -> bool {
+        matches!(self, Self::File(_) | Self::OwnFile)
+    }
+
     /// Whether this is all that one of these files says.
     #[cfg(target_os = "linux")]
     pub fn is_text(text: &[u8]) -> bool {
         let files = GIT.iter().chain(SETTINGS).map(|(_, filler, _)| *filler);
-        let files = files.chain(PROTECTED_AT_HOME.iter().map(|(_, filler)| *filler));
+        let files = files.chain(names_at_home().map(|(_, filler)| filler));
         files.into_iter().any(|filler| matches!(filler, Self::File(ours) if ours.as_bytes() == text))
     }
 }
@@ -189,6 +248,9 @@ pub struct Wanted<'a> {
     pub ours: &'a [PathBuf],
     /// What [`at_home`] gives.
     pub at_home: &'a [AtHome],
+    /// The folders of the `PATH`. They only count where the home folder is open too: in a project lie tools of its
+    /// own, such as those of a virtual environment.
+    pub on_path: &'a [PathBuf],
     pub kept: &'a [Kept],
     /// Whether something is only ours, put there to keep a missing place from being made.
     pub is_placeholder: &'a dyn Fn(&Path) -> bool,
@@ -385,10 +447,23 @@ impl Guard<'_> {
         let lookup = self.wanted.lookup;
         // By its name, and where that leads.
         let mut places = BTreeMap::new();
-        for (folder, place, filler) in self.wanted.at_home {
-            for place in [folder.join(place), lookup.real(folder).join(place)] {
-                places.insert(lookup.real(&place), *filler);
-                places.insert(place, *filler);
+        for (folder, name, filler) in self.wanted.at_home {
+            let has_to_be_itself = has_to_be_itself(name);
+            for place in [folder.join(name), lookup.real(folder).join(name)] {
+                let real = lookup.real(&place);
+                if !has_to_be_itself && !self.is_open_with(roots, &real, folder) {
+                    continue;
+                }
+                if has_to_be_itself || place == real {
+                    places.insert(place, *filler);
+                }
+                places.insert(real, *filler);
+            }
+        }
+        for folder in self.wanted.on_path {
+            let real = lookup.real(folder);
+            if self.wanted.at_home.iter().any(|(home, _, _)| self.is_open_with(roots, &real, home)) {
+                places.entry(real).or_insert(Filler::Folder);
             }
         }
         for (place, filler) in places {
@@ -417,6 +492,13 @@ impl Guard<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the home folder is open by the same yes as this place.
+    fn is_open_with(&self, roots: &[PathBuf], place: &Path, home: &Path) -> bool {
+        let around = roots.iter().filter(|root| place.starts_with(root));
+        let nearest = around.max_by_key(|root| root.components().count());
+        nearest.is_some_and(|root| self.wanted.lookup.real(home).starts_with(root))
     }
 
     /// Protects a place if it lies in a writable folder.
@@ -514,6 +596,10 @@ impl Guard<'_> {
             }
             if (self.wanted.is_placeholder)(&path) {
                 return self.missing(path, filler);
+            }
+            // A file stays as it is, like a protected one.
+            if !about.is_dir() {
+                break;
             }
         }
         self.found.rules.push((path, Rule::ReadOnly));
@@ -656,6 +742,7 @@ mod tests {
             shown: &[],
             ours: &[],
             at_home: &[],
+            on_path: &[],
             kept: &[],
             is_placeholder: &|_| false,
             lookup: &Lookup::default(),
@@ -688,6 +775,7 @@ mod tests {
             shown: &[],
             ours: &[],
             at_home: &[],
+            on_path: &[],
             kept: &[],
             is_placeholder: &|_| false,
             lookup: &Lookup::default(),
@@ -783,6 +871,7 @@ mod tests {
             shown: &[],
             ours: &[],
             at_home: &[(root.join("home"), ".zshrc", Filler::File(""))],
+            on_path: &[],
             kept: &[],
             is_placeholder: &|_| false,
             lookup: &Lookup::default(),
@@ -803,6 +892,7 @@ mod tests {
             shown: &[],
             ours: &[],
             at_home: &[],
+            on_path: &[],
             kept: &[Kept::settings(root.join("p/.blinkcode"))],
             is_placeholder: &|_| false,
             lookup: &Lookup::default(),
@@ -823,6 +913,7 @@ mod tests {
             shown: &[],
             ours: &[],
             at_home: &[],
+            on_path: &[],
             kept: &[Kept::cache(root.join("cache"))],
             is_placeholder: &|_| false,
             lookup: &Lookup::default(),

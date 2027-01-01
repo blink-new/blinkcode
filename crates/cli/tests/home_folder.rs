@@ -49,7 +49,7 @@ async fn the_persons_own_files_need_no_yes_wherever_they_start() {
         terminal.wait_for("Ask first").unwrap();
         say(&terminal, "hello");
         let screen = terminal.wait_for("Good morning.").unwrap();
-        for words in ["off until you trust", "/trust", "/doctor", "setup notes"] {
+        for words in ["off until you trust", "/trust", "/doctor", "to check in your setup"] {
             assert!(!screen.contains(words), "{words} in {place}: {screen}");
         }
         assert_has_all(&stage.asked()[at], place);
@@ -139,7 +139,7 @@ async fn git_goes_through_no_home_folder_at_the_start() {
         let terminal = open_shell(&stage, &script, &[("HOME", &home)]);
         terminal.wait_until("an empty prompt", is_idle).unwrap();
         let has_asked = |all: &[&str]| all.iter().all(|word| stage.read("asked").contains(word));
-        let wanted: &[&str] = if may_look { &["status", "ls-files"] } else { &["symbolic-ref"] };
+        let wanted: &[&str] = if may_look { &["status"] } else { &["symbolic-ref"] };
         let begun = std::time::Instant::now();
         while !has_asked(wanted) {
             assert!(begun.elapsed().as_secs() < 30, "{place}: {}", stage.read("asked"));

@@ -91,6 +91,7 @@ pub fn tool_finished(id: &str, output: &str) -> EventBody {
 pub fn spent(model: &str, output: u64, usd: Option<f64>) -> EventBody {
     EventBody::UsageUpdated {
         model: model.into(),
+        provider: None,
         usage: Usage { input: 10, output, ..Usage::default() },
         cost: usd.map(Cost::reported),
         context_window: 1000,

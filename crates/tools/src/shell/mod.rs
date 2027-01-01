@@ -1,6 +1,7 @@
 //! Commands: running them, keeping them going in the background, and telling the model.
 
 mod clean;
+mod kept_empty;
 mod output;
 mod running;
 mod wanted;
@@ -163,34 +164,47 @@ impl Tool for Bash {
             };
         let folder = self.folder(&context)?;
         let running = self.start(&args, &folder, &context).await?;
+        let output = self.answer(&args, wake, &running, &folder, &context).await?;
+        Ok(ToolOutput { told: self.kept_empty(&running, &context), ..output })
+    }
+}
+
+impl Bash {
+    /// Waits for the command as long as somebody wants to.
+    async fn answer(
+        &self,
+        args: &Args,
+        wake: Wake,
+        running: &Arc<Running>,
+        folder: &Path,
+        context: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
         if args.run_in_background {
-            return self.leave(&running, wake, &context).await;
+            return self.leave(running, wake, context).await;
         }
         let limit = args.timeout.map_or(self.shared.options.command_time, time);
         let until = Instant::now() + limit;
         loop {
             tokio::select! {
-                code = running.shell_ended() => return Ok(self.ended(&running, code, &folder, &context)),
-                () = context.cancel.cancelled() => return Err(interrupted(&running).await),
+                code = running.shell_ended() => return Ok(self.ended(running, code, folder, context)),
+                () = context.cancel.cancelled() => return Err(interrupted(running).await),
                 () = sleep_until(until) => {
                     let why = format!("It still runs after {} s, so it goes on in the background", limit.as_secs());
-                    return Ok(self.goes_on(&running, wake, &context, &folder, &why));
+                    return Ok(self.goes_on(running, wake, context, folder, &why));
                 }
                 () = context.session.sent_to_background(&context.call_id) => {
                     let why = "The person sent it to the background, where it goes on";
-                    return Ok(self.goes_on(&running, wake, &context, &folder, why));
+                    return Ok(self.goes_on(running, wake, context, folder, why));
                 }
                 () = sleep(Duration::from_millis(500)) => {
-                    if let Some(why) = waits_for_input(&running) {
-                        return Ok(self.goes_on(&running, wake, &context, &folder, &why));
+                    if let Some(why) = waits_for_input(running) {
+                        return Ok(self.goes_on(running, wake, context, folder, &why));
                     }
                 }
             }
         }
     }
-}
 
-impl Bash {
     fn folder(&self, context: &ToolContext) -> Result<PathBuf, ToolError> {
         let folder = self.shared.folder(context);
         if folder.is_dir() {
@@ -335,6 +349,7 @@ impl Bash {
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
         let mut notes = self.moved(running, folder, context);
+        let mut goes_on = None;
         if matches!(running.phase(), Phase::LeftRunning(_))
             && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
@@ -346,8 +361,10 @@ impl Bash {
                 running.id,
                 alone(&context.confinement)
             ));
+            // The command is over. What it left is there from its start, such as a server.
+            goes_on = Some(GoesOn { id: running.id.clone(), began_there: true });
         }
-        finished(running, code, &notes, &context.confinement)
+        ToolOutput { goes_on, ..finished(running, code, &notes, &context.confinement) }
     }
 
     fn goes_on(

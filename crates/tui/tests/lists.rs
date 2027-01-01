@@ -5,7 +5,7 @@
 mod support;
 
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Choice, Code, CustomCommand, Model};
+use blinkcode_tui::{Choice, Code, CustomCommand, Effect, Model};
 use support::*;
 
 const KEYS: &str = "↑↓ move    enter choose    esc back";
@@ -45,6 +45,63 @@ fn our_own_commands_stand_first() {
     person.types("/mod");
     let screen = person.press(Code::Tab);
     assert!(screen.contains("/mod ") && !screen.contains("/mode"), "its whole name was typed: {screen}");
+}
+
+/// 4P23: where no name fits, a skill is found by what it is for, from the beginning of a word on. Enter puts it into
+/// the prompt and sends nothing. As long as a name fits, the list stays as short as it was.
+#[test]
+fn a_skill_is_found_by_what_it_is_for() {
+    let about =
+        |name: &str, description: &str| CustomCommand { description: description.into(), ..skill(name) };
+    let mut person = Person::new();
+    person.app.set_commands(vec![
+        about("acme-delegate", "Hands work to another agent and opens the pull request at the end"),
+        about("ship", "Open a pull request for this branch"),
+        about("weather", "Fetch the forecast, the wind, etc. Never use it for a pull request or for voice"),
+        about("notes", "Write release notes and help with the undo log"),
+    ]);
+    person.types("/pull");
+    assert_eq!(names(&mut person, "/pull"), ["/ship", "/acme-delegate"], "{}", person.screen());
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("/ship ") && !screen.contains("Open a pull"), "{screen}");
+    assert!(person.sent().is_empty(), "it waits for words");
+    for (typed, found) in [("/hel", "/help"), ("/undo", "/undo")] {
+        person.ctrl('u');
+        person.types(typed);
+        let screen = person.screen();
+        assert!(screen.contains(found) && !screen.contains("/notes"), "{screen}");
+    }
+    person.ctrl('u');
+    person.types("/voice");
+    let screen = person.screen();
+    assert!(screen.contains("doesn't support this command") && !screen.contains("/weather"), "{screen}");
+    person.ctrl('u');
+    person.types("/tch");
+    assert!(person.screen().contains("No command fits"), "within a word is no word: {}", person.screen());
+}
+
+/// 4P8 and 4P10: what fits best stands on top, and Tab and Enter take it. A command we don't have never goes before
+/// something that fits, and of what may follow a command the one that begins like it comes first.
+#[test]
+fn what_fits_best_is_taken() {
+    for (typed, theirs, taken) in [
+        ("/access", "accessibility", "/accessibility"),
+        ("/voice", "my-voice", "/my-voice"),
+        ("/vim", "vim-maker", "/vim-maker"),
+        // Letters within a word are no fit for a name that somebody knows.
+        ("/voice", "invoices", "/voice"),
+        ("/memory", "inmemory", "/memory"),
+        ("/mode ask", "ask", "/mode Ask first"),
+        ("/mode dont", "ask", "/mode Allowed only"),
+        ("/mode default", "ask", "/mode Ask first"),
+        ("/effort high", "ask", "/effort high"),
+    ] {
+        let mut person = Person::new();
+        person.app.set_commands(vec![skill(theirs)]);
+        person.types(typed);
+        let screen = person.press(Code::Tab);
+        assert!(screen.contains(taken), "{typed}: {screen}");
+    }
 }
 
 fn models() -> Vec<Choice> {
@@ -231,6 +288,43 @@ fn a_list_opens_where_there_is_room() {
     }
 }
 
+/// 4P21: what people bring from Codex does what it does there. Behind a draft the file is named in that, and a command
+/// of the person's own with such a name goes before ours.
+#[test]
+fn mention_and_import_do_something() {
+    let mut person = Person::new();
+    let looks_for = |person: &mut Person| {
+        let effects = person.app.take_effects();
+        effects.into_iter().rev().find_map(|effect| match effect {
+            Effect::FindFiles { query, .. } => Some(query),
+            _ => None,
+        })
+    };
+    person.types("/mention");
+    let screen = person.press(Code::Enter);
+    let is_there = screen.lines().any(|row| row.trim_end().ends_with("›   @"));
+    assert!(is_there && looks_for(&mut person).as_deref() == Some(""), "{screen}");
+    person.ctrl('u');
+    person.types("look at");
+    person.ctrl('p');
+    person.types("mention src");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("look at @src") && looks_for(&mut person).as_deref() == Some("src"), "{screen}");
+
+    person.ctrl('u');
+    person.types("/import");
+    person.press(Code::Enter);
+    assert_eq!(person.app.take_effects().pop(), Some(Effect::Import));
+    assert!(person.sent().is_empty());
+    person.app.set_commands(["import", "mention"].map(skill).to_vec());
+    for theirs in ["/import", "/mention"] {
+        person.types(theirs);
+        person.press(Code::Enter);
+        let sent = format!("{:?}", person.sent());
+        assert!(sent.contains("Prompt") && sent.contains(theirs), "{sent}");
+    }
+}
+
 /// 5A1: Enter behind the whole name of a command does the same whether its list is still open or not, and however the
 /// line got there.
 #[test]
@@ -247,6 +341,9 @@ fn a_whole_command_needs_no_list() {
         "rename",
         "login",
         "permissions",
+        "plan",
+        "mention",
+        "import",
         "review",
     ] {
         let line = format!("/{name}");
@@ -285,4 +382,25 @@ fn a_command_from_the_history_needs_no_list() {
     assert!(!screen.contains("lists them"), "{screen}");
     assert!(screen.contains("Choose a model"), "its list is open\n{screen}");
     assert!(person.sent().is_empty());
+}
+
+/// 5A3: with the prompts to go back to on the screen, a slash begins a command. Nobody looks for a prompt with it, and
+/// what was being written is there again afterwards. Later in the words it is a letter like any other.
+#[test]
+fn a_slash_over_the_earlier_prompts_begins_a_command() {
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    person.types("/rewind");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("Go back to before a prompt"), "{screen}");
+    let screen = person.types("/mod");
+    assert!(screen.marks("/mod") && screen.contains("Switch models"), "{screen}");
+    assert!(!screen.contains("Go back to before a prompt"), "{screen}");
+
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    person.types("/rewind");
+    person.press(Code::Enter);
+    let screen = person.types("split/");
+    assert!(screen.contains("Go back to before a prompt"), "{screen}");
 }

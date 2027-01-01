@@ -88,12 +88,10 @@ impl Known {
 /// `None` also for what belongs to somebody else, and where the system doesn't say when it was made.
 #[cfg(unix)]
 fn thing(place: &Path) -> Option<Thing> {
-    use std::os::unix::fs::MetadataExt as _;
-
-    let about = fs::symlink_metadata(place).ok()?;
-    let is_mine = !about.is_symlink() && about.uid() == rustix::process::geteuid().as_raw();
-    let born = about.created().ok().filter(|_| is_mine)?;
-    Some(Thing { device: about.dev(), number: about.ino(), born })
+    let about = blinkcode_config::OnDisk::at(place).ok()?;
+    let is_mine = !about.is_link && about.owner == rustix::process::geteuid().as_raw();
+    let born = about.born.filter(|_| is_mine)?;
+    Some(Thing { device: about.device, number: about.number, born })
 }
 
 /// Nothing confines a command there, so deleting is a question anyway.

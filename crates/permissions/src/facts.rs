@@ -52,10 +52,21 @@ pub(crate) struct Unknown {
     pub child: bool,
     /// It comes from the person's environment, not from this line.
     pub inherited: bool,
+    /// The shell stops before it is empty.
+    pub never_empty: bool,
     /// The commands that print it.
     pub from: Option<Source>,
     /// It is one of these files.
     pub listed: Option<Listing>,
+    /// `xargs` fills it in, and nothing says which files it can be.
+    pub handed_over: bool,
+}
+
+impl Unknown {
+    /// A command of the same line prints it.
+    pub(crate) fn is_printed(&self) -> bool {
+        self.shown.starts_with("$(") || self.shown.starts_with('`') || !self.inherited && self.from.is_some()
+    }
 }
 
 /// Files of the project that a command lists for another one.
@@ -127,6 +138,12 @@ impl Word {
             }
         }
         shown
+    }
+
+    /// The same with one sign for each piece that nobody knows.
+    pub(crate) fn shown_as(&self, unknown: &str) -> String {
+        let known = |part: &Part| if let Part::Text(text) = part { text.clone() } else { unknown.to_owned() };
+        self.parts.iter().map(known).collect()
     }
 
     fn add(&mut self, part: Part) {
@@ -871,8 +888,8 @@ impl Walk<'_> {
             Piece::Unknown { quoted } => (unknown("…", *quoted, None), true),
             Piece::Below(place) => {
                 let text = self.texts.get(*place).cloned().unwrap_or_default();
-                self.fill(&text, cwds)?;
-                (vec![Vec::new()], true)
+                let text = self.fill(&text, cwds)?;
+                (vec![text.into_iter().flatten().flat_map(|word| word.parts).collect()], true)
             }
             Piece::Process(script) => {
                 self.nested(script, cwds)?;
@@ -907,7 +924,9 @@ impl Walk<'_> {
         change: &Change,
         cwds: &Cwds,
     ) -> Read<(Vec<Vec<Part>>, bool)> {
-        let unknown = Unknown { shown: format!("${name}"), splits: !quoted, ..Unknown::default() };
+        let never_empty = matches!(change, Change::Guarded(_));
+        let unknown =
+            Unknown { shown: format!("${name}"), splits: !quoted, never_empty, ..Unknown::default() };
         let value = match change {
             Change::None => self.value(name, cwds),
             Change::Length => Some(Value::Number),
@@ -917,7 +936,7 @@ impl Walk<'_> {
                     .filter(|value| matches!(value, Value::Is(words) if words.iter().all(|word| !word.parts.is_empty())))
                     .or(Some(Value::Unknown(None)))
             }
-            Change::Other(inside) => {
+            Change::Guarded(inside) | Change::Other(inside) => {
                 self.fill(inside, cwds)?;
                 Some(Value::Unknown(None))
             }

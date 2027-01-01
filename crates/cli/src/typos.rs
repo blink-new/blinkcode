@@ -15,6 +15,20 @@ const ELSEWHERE: [(&str, &str); 9] = [
     ("whoami", "auth status"),
 ];
 
+/// In Codex `resume --last` is what `--continue` is here, and nothing else can be meant. Takes the whole command line,
+/// and leaves every other one as it is.
+pub fn with_continue(mut words: Vec<OsString>) -> Vec<OsString> {
+    let end = words.iter().position(|word| word == "--").unwrap_or(words.len());
+    let at = |wanted: &[&str]| words[..end].iter().position(|word| wanted.iter().any(|name| word == *name));
+    let resume =
+        if words.get(1).is_some_and(|first| first == "resume") { Some(1) } else { at(&["--resume", "-r"]) };
+    if let (Some(resume), Some(last)) = (resume, at(&["--last"])) {
+        words[resume] = "--continue".into();
+        words.remove(last);
+    }
+    words
+}
+
 /// Nothing but one word was typed. It can be a command that somebody expects, so the screen doesn't send
 /// it by itself.
 pub fn is_one_word(arguments: &[OsString]) -> bool {
@@ -87,6 +101,24 @@ mod tests {
         for fine in ["update", "hello", "fix", "-- udpate", "-p udpate", "udpate -p", "--model udpate", "ab"]
         {
             assert_eq!(meant(fine), None, "{fine}");
+        }
+    }
+
+    /// 4P28
+    #[test]
+    fn the_last_session_has_the_name_it_has_in_codex() {
+        let words = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
+        for (typed, meant) in [
+            ("blinkcode resume --last", "blinkcode --continue"),
+            ("blinkcode --resume --last", "blinkcode --continue"),
+            ("blinkcode --last -r go", "blinkcode --continue go"),
+            ("blinkcode resume --last go", "blinkcode --continue go"),
+            ("blinkcode resume", "blinkcode resume"),
+            ("blinkcode --last", "blinkcode --last"),
+            ("blinkcode --resume -- --last", "blinkcode --resume -- --last"),
+            ("blinkcode -p resume --last", "blinkcode -p resume --last"),
+        ] {
+            assert_eq!(with_continue(words(typed)), words(meant), "{typed}");
         }
     }
 

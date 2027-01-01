@@ -132,7 +132,7 @@ pub struct FileRewind {
     pub is_ignored: bool,
 }
 
-fn is_none(count: &u64) -> bool {
+pub(crate) fn is_none(count: &u64) -> bool {
     *count == 0
 }
 

@@ -173,8 +173,14 @@ fn refusals_for_commands_see_through_spelling() {
     }
     let engine = world.engine(allow(&["Bash(git:*)"]).with(Behavior::Deny, "Bash(git push:*)"), false);
     assert_eq!(world.run(&engine, Default, "git $X").action, Ask);
-    assert_eq!(world.run(&engine, Bypass, "git $X").action, Ask, "it may be the refused command");
-    assert_eq!(world.run(&engine, Bypass, "echo 'open").action, Ask, "a line nobody can read may hold it");
+    // In full access only what a rule surely means counts.
+    assert_eq!(world.run(&engine, Bypass, "git $X").action, Allow);
+    assert_eq!(world.run(&engine, Bypass, "echo 'open").action, Allow);
+    assert_eq!(
+        world.run(&engine, Bypass, "git push origin x; echo 'open").action,
+        Ask,
+        "its words are there"
+    );
 }
 
 /// A word nobody knows yet asks about a refusal only where the command can still become what is refused. Many
@@ -218,7 +224,11 @@ fn an_unknown_word_asks_only_about_what_it_can_become() {
             let got = world.run(&engine, mode, command);
             let asks = got.reason.contains(&format!("may be what your rule `{rule}` refuses"));
             // One that deletes what nobody knows is a question of its own.
-            let is_right = if can_be { got.action == Ask } else { !asks };
+            let is_right = match can_be {
+                true if mode == Bypass => got.action == Allow || got.reason.contains("is empty"),
+                true => got.action == Ask,
+                false => !asks,
+            };
             if !is_right {
                 wrong.push(format!("{mode:?} {rule}: {command}: {:?} {}", got.action, got.reason));
             }
@@ -253,11 +263,11 @@ fn a_question_speaks_about_the_whole_line() {
         ),
         (
             "rm -rf src; rm -rf docs; rm -rf scripts; git push",
-            "`git push` needs the network, so all of this runs outside the sandbox after approval. `rm -rf src` deletes a folder and everything in it. `rm -rf docs` deletes a folder and everything in it. `rm -rf scripts` deletes a folder and everything in it.",
+            "`rm -rf src` deletes a folder and everything in it. The same goes for `rm -rf docs` and `rm -rf scripts`. `git push` needs the network, so it runs outside the sandbox after approval.",
         ),
         (
             "rm -rf src; rm -rf docs; rm -rf scripts; rm -rf bare; git push",
-            "`git push` needs the network, so all of this runs outside the sandbox after approval. `rm -rf src` deletes a folder and everything in it. `rm -rf docs` deletes a folder and everything in it. `rm -rf scripts` deletes a folder and everything in it. 1 more part of it needs approval.",
+            "`rm -rf src` deletes a folder and everything in it. The same goes for `rm -rf docs`, `rm -rf scripts` and `rm -rf bare`. `git push` needs the network, so it runs outside the sandbox after approval.",
         ),
         ("touch a && rm -rf src", "`rm -rf src` deletes a folder and everything in it. It also changes a."),
         (
@@ -394,7 +404,7 @@ fn files_in_every_mode() {
         ("Write", "ROOT/.git/hooks/pre-commit", [Ask, Ask, Deny, Ask, Deny, Allow]),
         ("Write", "ROOT/links/git/config", [Ask, Ask, Deny, Ask, Deny, Allow]),
         ("Edit", "ROOT/AGENTS.md", [Ask, Ask, Deny, Ask, Deny, Allow]),
-        ("Write", "/dev/sda", [Deny; 6]),
+        ("Write", "/dev/sda", [Deny, Deny, Deny, Deny, Deny, Ask]),
     ] {
         for (mode, wanted) in modes.into_iter().zip(wanted) {
             let got = touch(&engine, tool, mode, Path::new(&world.fill(path)));
@@ -403,6 +413,37 @@ fn files_in_every_mode() {
     }
     let engine = world.engine(allow(&["Edit(AGENTS.md)"]), false);
     assert_eq!(touch(&engine, "Edit", Default, &world.root.join("AGENTS.md")).action, Allow);
+}
+
+/// 4S11: a front end that shows the mode needn't say that it asks. Whatever else asks has to be read.
+#[test]
+fn only_the_mode_asks_about_an_ordinary_change() {
+    let world = World::new();
+    let asks = |rules: RuleSet, mode: PermissionMode, path: &str| {
+        let engine = world.engine(rules, true);
+        let got = touch(&engine, "Edit", mode, Path::new(&world.fill(path)));
+        assert_eq!(got.action, Ask, "{path} in {mode:?}: {}", got.reason);
+        got.by_mode
+    };
+    assert!(asks(RuleSet::new(), Default, "ROOT/src/main.rs"));
+    let rule = || RuleSet::new().with(Behavior::Ask, "Edit(src/**)");
+    assert!(!asks(rule(), Default, "ROOT/src/main.rs"), "a rule");
+    assert!(!asks(rule(), AcceptEdits, "ROOT/src/main.rs"), "a rule, where the mode wouldn't");
+    assert!(!asks(RuleSet::new(), Default, "OUT/x"), "a file outside");
+    assert!(!asks(RuleSet::new(), Default, "ROOT/AGENTS.md"), "a file that decides what runs");
+
+    // Several files in one change: one that a rule asks about isn't hidden behind one that it says nothing about.
+    let several = |rules: RuleSet, files: [&str; 2]| {
+        let paths = files.map(|file| world.root.join(file)).to_vec();
+        call(&world.engine(rules, true), "Edit", Value::Null, Access::Write { paths })
+    };
+    assert!(several(RuleSet::new(), ["src/main.rs", "src/lib.rs"]).by_mode);
+    let rule = || RuleSet::new().with(Behavior::Ask, "Edit(src/lib.rs)");
+    for files in [["src/main.rs", "src/lib.rs"], ["src/lib.rs", "src/main.rs"]] {
+        let got = several(rule(), files);
+        assert_eq!((got.action, got.by_mode, got.answered_by), (Ask, false, AnsweredBy::Hook), "{files:?}");
+        assert!(got.reason.contains("`Edit(src/lib.rs)` asks about it"), "{files:?}: {}", got.reason);
+    }
 }
 
 /// A search through a folder doesn't show a refused file in it.
@@ -667,7 +708,7 @@ fn a_rule_that_cant_be_read_makes_every_call_a_question() {
     let engine = world.engine(set, false);
     for command in ["ls", "git status"] {
         assert_eq!(world.run(&engine, Default, command).action, Ask);
-        assert_eq!(world.run(&engine, Bypass, command).action, Ask);
+        assert_eq!(world.run(&engine, Bypass, command).action, Allow, "full access asks nothing of ours");
         assert_eq!(world.run(&engine, DontAsk, command).action, Deny);
     }
     assert_eq!(touch(&engine, "Read", Default, &world.root.join("README.md")).action, Ask);
@@ -1044,8 +1085,8 @@ fn a_name_that_only_the_command_can_follow_gets_round_no_refusal() {
             #[cfg(target_os = "linux")]
             "cd docs && cat ../here/a.md",
         ] {
-            for mode in [Default, AcceptEdits, Bypass] {
-                assert_eq!(world.run(&engine, mode, line).action, Ask, "{sandbox} {mode:?}: {line}");
+            for (mode, wanted) in [(Default, Ask), (AcceptEdits, Ask), (Bypass, Allow)] {
+                assert_eq!(world.run(&engine, mode, line).action, wanted, "{sandbox} {mode:?}: {line}");
             }
         }
         for line in ["cat /proc/self/root/ROOT/docs/a.md", "cat //proc/self/root//ROOT/docs/a.md"] {
@@ -1062,7 +1103,8 @@ fn a_name_that_only_the_command_can_follow_gets_round_no_refusal() {
 }
 
 /// Places that the settings close. In the sandbox a command that names one can't work, so it is
-/// refused with the reason. Outside nothing keeps them, so a person says yes, in every mode.
+/// refused with the reason. Outside nothing keeps them, so a person says yes. In full access nobody is asked: a command
+/// runs, and our own tools keep away.
 #[test]
 fn closed_places() {
     let world = World::new();
@@ -1077,7 +1119,7 @@ fn closed_places() {
         (Default, Deny, Ask, Ask, Ask),
         (AcceptEdits, Deny, Ask, Ask, Ask),
         (Plan, Deny, Deny, Deny, Deny),
-        (Bypass, Deny, Ask, Deny, Ask),
+        (Bypass, Deny, Allow, Deny, Deny),
     ] {
         for line in ["touch src/x", "echo x > src/main.rs", "rm links/../src/main.rs", "cp README.md src"] {
             assert_eq!(world.run(&held, mode, line).action, in_sandbox, "{mode:?}: {line}");
@@ -1095,15 +1137,16 @@ fn closed_places() {
         // It names no closed place, and could change one all the same.
         for (engine, line) in [(&open, "make"), (&held, "git push"), (&held, "docker ps && make")] {
             let got = world.run(engine, mode, line);
-            assert_eq!((got.action, got.answered_by), (Ask, AnsweredBy::Person), "{mode:?}: {line}");
+            let wanted = if mode == Bypass { (Allow, AnsweredBy::Judge) } else { (Ask, AnsweredBy::Person) };
+            assert_eq!((got.action, got.answered_by), wanted, "{mode:?}: {line}");
         }
         assert_eq!(world.run(&held, mode, "make").action, Allow, "{mode:?}: the sandbox keeps them");
     }
     // F20: the verdict itself must explain the risk, including for a part of a command.
     let warning = "runs outside the sandbox, so blocked files and folders aren't protected";
-    assert_eq!(world.run(&held, Bypass, "git push").reason, format!("This command {warning}"));
-    assert_eq!(world.run(&held, Bypass, "ls && git push").reason, format!("`git push` {warning}"));
-    assert_eq!(world.run(&open, Bypass, "cat docs/a.md").action, Ask);
+    assert!(world.run(&held, AcceptEdits, "git push").reason.contains(warning));
+    assert!(world.run(&held, AcceptEdits, "ls && git push").reason.contains(warning));
+    assert_eq!(world.run(&open, Bypass, "cat docs/a.md").action, Allow);
     assert_eq!(world.run(&open, Bypass, "ls -la && cat README.md").action, Allow, "it only reads");
     let free = world.engine(RuleSet::new(), false);
     assert_eq!(world.run(&free, Bypass, "make").action, Allow, "without a closed place nothing is asked");
@@ -1179,18 +1222,21 @@ fn the_strictest_reason_says_who_may_answer() {
         got.reason
     };
     // For our tools: the rule asks, and the place is closed.
-    let reason = is_for_the_person(touch(&open, "Write", Bypass, &closed), "a rule and a closed place");
-    assert!(reason.contains("Your rule `Edit(src/**)`"), "{reason}");
-    is_for_the_person(touch(&open, "Read", Bypass, &world.root.join("docs/a.md")), "to read");
+    let reason = touch(&open, "Write", AcceptEdits, &closed);
+    assert!(reason.action == Ask && reason.reason.contains("Your rule `Edit(src/**)`"), "{}", reason.reason);
+    for (tool, file) in [("Write", closed.clone()), ("Read", world.root.join("docs/a.md"))] {
+        assert_eq!(touch(&open, tool, Bypass, &file).action, Deny, "{tool}: our own tools keep away");
+    }
     // A patch over two files, with the closed one behind.
     let access = Access::Write { paths: vec![world.root.join("README.md"), closed] };
-    let patch = Call { tool: "apply_patch", input: &Value::Null, access: &access, mode: Bypass };
-    is_for_the_person(open.decide(&patch), "two files");
+    let patch = Call { tool: "apply_patch", input: &Value::Null, access: &access, mode: AcceptEdits };
+    assert_eq!(open.decide(&patch).action, Ask, "two files");
+    assert_eq!(open.decide(&Call { mode: Bypass, ..patch }).action, Deny, "one of them is closed");
 
     // For commands: each other question stands first, and the closed place is there too.
     let refuses = rules().with(Behavior::Deny, "Bash(make evil)").with(Behavior::Deny, "Read(secret/**)");
     let open = engine(refuses, false);
-    for mode in [Default, AcceptEdits, Bypass] {
+    for mode in [Default, AcceptEdits] {
         for (line, told) in [
             ("cp README.md x", "runs outside the sandbox"),
             ("make $X", "may be what your rule `Bash(make evil)` refuses"),

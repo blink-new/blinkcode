@@ -64,6 +64,8 @@ pub struct Walls {
     outputs: PathBuf,
     /// Besides what the sandbox itself hides.
     hidden: Vec<PathBuf>,
+    /// What belongs to the main folder, while the session works in a worktree. It can be read.
+    left_alone: Vec<PathBuf>,
     /// May be read although the sandbox hides them, and sockets of programs outside.
     readable: Vec<PathBuf>,
     sockets: Vec<PathBuf>,
@@ -101,14 +103,29 @@ impl Walls {
         let project = &config.project().root;
         let mut folders = vec![project.clone(), cwd.to_owned()];
         folders.extend(config.settings().permissions.additional_directories.iter().map(place));
-        folders.extend(repository_of(project));
+        let repository = repository_of(project);
+        folders.extend(repository.clone());
         folders.extend(settings.writable.iter().map(place));
-        let folders = folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect();
+        let folders: Vec<PathBuf> =
+            folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect();
+        // The main folder of a worktree stays as it is, unless the person added it.
+        let main = &config.project().main;
+        let mut left_alone = Vec::new();
+        if main != project && !folders.contains(main) {
+            // In the repository, which has to be open for commits, these three belong to the main
+            // folder alone. Without them nothing there can be committed, staged or switched. The
+            // worktree has its own.
+            let own = |git: &PathBuf| ["HEAD", "index", "logs/HEAD"].map(|name| git.join(name));
+            left_alone.extend(repository.iter().flat_map(own).filter(|place| place.exists()));
+            // A worktree can be made around it.
+            left_alone.extend(main.starts_with(project).then(|| main.clone()));
+        }
         let may_leave = settings.allow_unconfined != Some(false) && !settings.required;
         Self {
             folders,
             // A folder of their own: commands may write there, and to nothing else that is ours.
             outputs: outputs.join("commands"),
+            left_alone,
             hidden: ours(config),
             readable: readable(config, cwd)
                 .into_iter()
@@ -260,7 +277,7 @@ impl Walls {
         Ok(Confinement::Sandbox {
             writable,
             unreadable,
-            read_only: closed.read_only.clone(),
+            read_only: [&*self.left_alone, &*closed.read_only].concat(),
             readable: self
                 .readable
                 .iter()
@@ -397,6 +414,7 @@ pub mod tests {
             folders: vec!["/project".into(), "/added".into()],
             outputs: "/data/outputs/commands".into(),
             hidden: vec!["/data".into()],
+            left_alone: Vec::new(),
             readable: Vec::new(),
             sockets: Vec::new(),
             is_on: true,

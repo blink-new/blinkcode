@@ -13,7 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use blinkcode_store::{Store, foreign::Homes};
+use blinkcode_store::{ListQuery, Store, foreign::Homes};
 use blinkcode_testkit::{Key, Reply, Terminal, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -402,6 +402,9 @@ async fn esc_starts_fresh_and_nobody_asks_again() {
     card(&terminal, FROM_CLAUDE);
     terminal.type_text("v").unwrap();
     terminal.wait_for("What would be sent").unwrap();
+    // Another window has the list open from here on, so SQLite doesn't empty its log by itself.
+    let other = Store::open(stage.home.path().join("blinkcode/data")).unwrap();
+    other.list(&ListQuery::default()).unwrap();
     terminal.press(Key::Escape).unwrap();
     card(&terminal, FROM_CLAUDE);
     terminal.press(Key::Escape).unwrap();
@@ -417,6 +420,7 @@ async fn esc_starts_fresh_and_nobody_asks_again() {
         String::from_utf8_lossy(bytes).contains("webhook comes twice")
     };
     assert_eq!(sessions.iter().find(with_theirs).map(|(path, _)| path), None);
+    drop(other);
 
     // At the next start there is nothing to ask about.
     assert_eq!(offered(&stage), None);

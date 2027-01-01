@@ -1,4 +1,4 @@
-# Public plugins we install every day: marketplace, commit, name of the plugin in it.
+# Public plugins we install before each release: marketplace, commit, name of the plugin in it.
 anthropics/claude-plugins-official	c9308d8f85c0dd11919e9c9620743e5246980241	agent-sdk-dev
 anthropics/claude-plugins-official	c9308d8f85c0dd11919e9c9620743e5246980241	asana
 anthropics/claude-plugins-official	c9308d8f85c0dd11919e9c9620743e5246980241	champion-kit

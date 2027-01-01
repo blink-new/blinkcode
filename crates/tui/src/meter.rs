@@ -3,7 +3,7 @@
 use blinkcode_protocol::{Cost, Event, EventBody, Usage};
 
 use crate::{
-    format::{self, Spent, records_who_paid},
+    format::{self, Receivers, Spent, records_who_paid},
     look::bar::{NEARLY, percent},
     style::{BAD, SOFT, Style, TEXT, WARN},
     text::Line,
@@ -30,6 +30,10 @@ pub struct Meter {
     pub worked_ms: u64,
     /// What is counted now comes from a version that didn't write down who paid.
     pub is_unrecorded: bool,
+    /// Who was paid.
+    pub receivers: Receivers,
+    /// The provider the session began with, when it wasn't Blink.
+    first: Option<String>,
 }
 
 impl Meter {
@@ -41,7 +45,10 @@ impl Meter {
     /// the mode that holds now, without a number. From there on it is this one.
     pub fn hear(&mut self, event: &Event) {
         match &event.body {
-            EventBody::SessionStarted { version, .. } => self.is_unrecorded = !records_who_paid(version),
+            EventBody::SessionStarted { version, provider, .. } => {
+                self.is_unrecorded = !records_who_paid(version);
+                self.first.clone_from(provider);
+            }
             EventBody::PermissionModeChanged { .. } if event.seq == 0 => self.is_unrecorded = false,
             _ => {}
         }
@@ -50,11 +57,31 @@ impl Meter {
     /// Nothing was used yet, and the conversation is as full as it is.
     pub fn begin_anew(&mut self) {
         let Self { context, window, budget, .. } = *self;
-        *self = Self { context, window, budget, ..Self::default() };
+        *self = Self { context, window, budget, first: self.first.take(), ..Self::default() };
     }
 
-    pub fn add(&mut self, agent: Option<&str>, model: &str, usage: Usage, cost: Option<Cost>) {
-        let count = if self.is_unrecorded { Spent::add_unrecorded } else { Spent::add };
+    /// Who was paid for a call in this session, when it wasn't Blink.
+    pub fn other_provider(&self, paid: Option<&str>, model: &str) -> Option<String> {
+        format::other_provider(paid, model, self.first.as_deref())
+    }
+
+    /// `other`: the provider, when it isn't Blink.
+    pub fn add(
+        &mut self,
+        agent: Option<&str>,
+        other: Option<&str>,
+        model: &str,
+        usage: Usage,
+        cost: Option<Cost>,
+    ) {
+        let count = match other {
+            Some(_) => Spent::add_of_another,
+            None if self.is_unrecorded => Spent::add_unrecorded,
+            None => Spent::add,
+        };
+        let mut spent = Spent::default();
+        count(&mut spent, cost);
+        self.receivers.add(other, spent);
         let known = self.parts.iter_mut().find(|(who, what, ..)| who.as_deref() == agent && what == model);
         match known {
             Some((.., tokens, spent)) => {
@@ -154,7 +181,7 @@ mod tests {
     fn meter() -> Meter {
         let mut meter = Meter { context: 38_400, window: 200_000, budget: Some(2.0), ..Meter::default() };
         let usage = Usage { input: 1_000, cache_read: 910, output: 50, ..Usage::default() };
-        meter.add(None, "a/one", usage, Some(Cost::reported(0.041)));
+        meter.add(None, None, "a/one", usage, Some(Cost::reported(0.041)));
         meter
     }
 
@@ -172,13 +199,30 @@ mod tests {
         assert_eq!(Meter { budget: Some(2.0), ..Meter::default() }.line(80, false).text, "0% context");
     }
 
+    /// Sessions up to 0.1.4 have only the name of the model. Blink's are `blink:` in a session of another provider.
+    #[test]
+    fn who_was_paid_is_known_in_every_session() {
+        let other = format::other_provider;
+        let is = |found: Option<String>, name: Option<&str>| assert_eq!(found.as_deref(), name);
+        // Written down, it counts whatever the name looks like.
+        is(other(Some("work"), "quick", None), Some("work"));
+        is(other(Some("blink"), "quick:one", Some("work")), None);
+        // Begun with Blink.
+        is(other(None, "maker/model:free", None), None);
+        is(other(None, "work:quick", None), Some("work"));
+        // Begun with another one, whose models can have a colon in their name.
+        is(other(None, "quick", Some("work")), Some("work"));
+        is(other(None, "qwen3.5:4b", Some("ollama")), Some("ollama"));
+        is(other(None, "blink:maker/model", Some("work")), None);
+    }
+
     #[test]
     fn an_estimate_stays_an_estimate() {
         let mut meter = meter();
         assert!(meter.reported);
-        meter.add(Some("reviewer"), "b/two", Usage::default(), None);
+        meter.add(Some("reviewer"), None, "b/two", Usage::default(), None);
         assert!(!meter.reported);
-        meter.add(None, "a/one", Usage::default(), Some(Cost::reported(1.0)));
+        meter.add(None, None, "a/one", Usage::default(), Some(Cost::reported(1.0)));
         assert!(!meter.reported);
     }
 }
