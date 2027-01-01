@@ -126,6 +126,14 @@ async fn one_bad_call_does_not_stop_the_good_ones() {
         text_of(&sent[3]).contains("no tool named str_replace_editor") && text_of(&sent[3]).contains("Read")
     );
     assert!(text_of(&sent[4]).contains("the arguments are: path"));
+    // Whoever shows it hears that nobody could make a call of it, and not that something has failed.
+    let never_ran = events.iter().filter_map(|event| match &event.body {
+        EventBody::ToolFinished { call_id, display: Some(display), .. } if display["never_ran"] == true => {
+            Some(call_id.as_str())
+        }
+        _ => None,
+    });
+    assert_eq!(never_ran.collect::<Vec<_>>(), ["b", "d", "e"]);
     // MODEL-313: each call ends exactly once, also when it never started.
     assert_eq!(count(&events, |body| matches!(body, EventBody::ToolFinished { .. })), 5);
     assert_eq!(count(&events, |body| matches!(body, EventBody::ToolStarted { .. })), 2);

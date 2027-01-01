@@ -1162,6 +1162,7 @@ impl App {
                 if let Some(agent) = self.agents.get(&id) {
                     agent.ended = Some((happened, ok, transcript::report_of(&summary).to_owned()));
                     agent.was_stopped = stopped;
+                    agent.transcript.settle_calls(stopped);
                 }
             }
             EventBody::Rewound { to_event, files, conversation, count } => {
@@ -1510,6 +1511,7 @@ impl App {
                 self.transcript_of(None).receipt(Receipt { cost, ..receipt }, ms, now)
             };
         }
+        self.transcript_of(None).settle_calls(outcome == TurnOutcome::Interrupted);
         self.transcript_of(None).fold_changes();
         if outcome == TurnOutcome::Failed {
             self.ask_what_helps();
