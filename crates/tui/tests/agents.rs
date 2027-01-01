@@ -309,7 +309,8 @@ fn the_list_of_prompts_fills_with_what_goes_back() {
     person.press(Code::Escape);
     let screen = person.press(Code::Escape);
     assert!(screen.contains("first") && !screen.contains("changed"), "{screen}");
-    assert!(person.sent().contains(&Command::CountRewinds));
+    let all = prompts.iter().rev().copied().collect();
+    assert!(person.sent().contains(&Command::CountRewinds { prompts: all }));
     person.press(Code::Down);
     for (at, count) in [(2, 0), (1, 1), (0, 2)] {
         let files =
@@ -321,6 +322,39 @@ fn the_list_of_prompts_fills_with_what_goes_back() {
     assert!(row("2 changed").contains("first") && row("1 changed").marks("go on"), "{screen}");
     person.press(Code::Enter);
     assert_eq!(person.sent(), [Command::PlanRewind { to_event: Some(prompts[1]) }]);
+}
+
+/// Fifty at a time are counted, more only where somebody looks, and nothing once the list is closed.
+#[test]
+fn only_what_is_in_sight_is_counted() {
+    let mut person = Person::with_agents(0);
+    let mut prompts = Vec::new();
+    for n in 0..120 {
+        person.sees(None, message("user", &format!("prompt {n}")));
+        prompts.push(person.last_event());
+    }
+    prompts.reverse();
+    person.turn_ends();
+    person.sent();
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let asks = |prompts: &[u64]| [Command::CountRewinds { prompts: prompts.to_vec() }];
+    assert_eq!(person.sent(), asks(&prompts[..50]));
+    let counted = |person: &mut Person, prompts: &[u64]| {
+        let files = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
+        for prompt in prompts {
+            person.sees(None, json!({"type": "rewind_counted", "to_event": prompt, "files": files}));
+        }
+    };
+    counted(&mut person, &prompts[..50]);
+    (0..49).for_each(|_| drop(person.press(Code::Down)));
+    assert_eq!(person.sent(), []);
+    person.press(Code::Down);
+    assert_eq!(person.sent(), asks(&prompts[50..100]));
+    person.press(Code::Escape);
+    assert_eq!(person.sent(), asks(&[]));
+    person.press(Code::Down);
+    assert_eq!(person.sent(), [], "said once");
 }
 
 /// An earlier session is read in a moment. Its agents have worked as long as they did then.

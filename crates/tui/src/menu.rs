@@ -214,6 +214,16 @@ impl Menu {
         }
     }
 
+    /// The place of the first item in sight.
+    pub fn first(&self) -> usize {
+        (self.selected + 1).saturating_sub(HEIGHT)
+    }
+
+    pub fn shown(&self) -> &[Item] {
+        let first = self.first();
+        &self.items[first..self.items.len().min(first + HEIGHT)]
+    }
+
     /// As many rows as there is something to say, and which one is marked.
     /// In a low window that is less than usual: at most `most` rows, with the one that counts.
     pub fn rows(&self, width: usize, most: usize) -> (Vec<Line>, Option<usize>) {

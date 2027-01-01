@@ -246,6 +246,20 @@ const QUIET_MS: u64 = 60_000;
 /// Whoever waits this long wants to know why.
 const LONG_WAIT_MS: u64 = 5_000;
 
+/// Somebody waits for the changes of a turn.
+#[derive(Debug)]
+struct TurnAsked {
+    since: Since,
+    /// Its first event.
+    from: u64,
+    at: u64,
+    /// The screen says that it is looking.
+    is_told: bool,
+}
+
+/// After this somebody who waits is told for what.
+const LOOKS_LONG_MS: u64 = 500;
+
 pub struct App {
     options: Options,
     now: u64,
@@ -429,8 +443,10 @@ pub struct App {
     rewound: Option<(u64, bool)>,
     /// What going back to before each prompt would bring back, as far as it is counted.
     rewinds: HashMap<u64, FileCount>,
-    /// The turn whose changes somebody wants to see, with its first event, until the answer is here.
-    turn_asked: Option<(Since, u64)>,
+    /// The prompts whose numbers were asked for last.
+    counts_asked: HashSet<u64>,
+    /// The turn whose changes somebody wants to see, until the answer is here.
+    turn_asked: Option<TurnAsked>,
     /// The prompt that somebody chose in the list, until the plan for it is here.
     prompt_chosen: Option<u64>,
     /// The prompt that a step back has put into the line, as long as nothing came after it.
@@ -783,6 +799,7 @@ impl App {
             redo: None,
             rewound: None,
             rewinds: HashMap::new(),
+            counts_asked: HashSet::new(),
             turn_asked: None,
             prompt_chosen: None,
             given_back: None,
@@ -813,6 +830,12 @@ impl App {
     /// way to us: from then on a question can take an answer.
     pub fn set_time(&mut self, now: u64) {
         self.set_time_before_keys(now);
+        if let Some(asked) = self.turn_asked.as_mut().filter(|asked| !asked.is_told)
+            && self.now >= asked.at + LOOKS_LONG_MS
+        {
+            asked.is_told = true;
+            self.said = Some(("Comparing the files …".into(), UNTIL_A_KEY));
+        }
         self.settle(self.now);
     }
 
@@ -947,12 +970,14 @@ impl App {
                 let is_chosen = self.prompt_chosen.take() == Some(plan.to_event);
                 self.open(What::Undo(plan, is_chosen));
             }
-            EventBody::TurnDiffed { from, diff } => {
-                if let Some((since, _)) = self.turn_asked.take_if(|(_, asked)| *asked == from)
+            EventBody::TurnDiffed { from, diff, more } => {
+                if let Some(TurnAsked { since, is_told, .. }) =
+                    self.turn_asked.take_if(|asked| asked.from == from)
                     && !self.has_gone_on(&since)
                 {
+                    self.said.take_if(|_| is_told);
                     match diff {
-                        Some(diff) => self.show_files(&since, changes::read(&diff)),
+                        Some(diff) => self.show_files(&since, changes::read(&diff), more),
                         // Undo is off, or this is a copy: the edits themselves are all there is.
                         None => self.show_edits(&since),
                     }
@@ -1474,6 +1499,7 @@ impl App {
 
     /// What to send to the engine since the last call.
     pub fn take_commands(&mut self) -> Vec<Command> {
+        self.count_what_is_shown();
         std::mem::take(&mut self.commands)
     }
 
@@ -1732,7 +1758,7 @@ impl App {
             return;
         }
         match found {
-            Ok(Some(unified)) => self.show_files(since, changes::read(&unified)),
+            Ok(Some(unified)) => self.show_files(since, changes::read(&unified), 0),
             Ok(None) if *since == Since::Commit && !is_from_a_page => {
                 if self.transcript.span_of_turn(None).is_some() {
                     self.look_at_turn(None);
@@ -1760,25 +1786,29 @@ impl App {
         let since = Since::Turn(turn);
         match self.transcript.span_of_turn(turn) {
             Some((from, until)) => {
-                self.turn_asked = Some((since, from));
+                self.turn_asked = Some(TurnAsked { since, from, at: self.now, is_told: false });
                 self.commands.push(Command::DiffTurn { from, until });
             }
             None if turn.is_some() => self.no_changes(&since, "There is no such turn in this session"),
-            None => self.show_files(&since, Vec::new()),
+            None => self.show_files(&since, Vec::new(), 0),
         }
     }
 
     fn show_edits(&mut self, since: &Since) {
         let turn = if let Since::Turn(turn) = since { *turn } else { None };
-        self.show_files(since, self.transcript.changes_of_turn(turn).unwrap_or_default());
+        self.show_files(since, self.transcript.changes_of_turn(turn).unwrap_or_default(), 0);
     }
 
-    fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>) {
+    /// `more` files changed than there is room for.
+    fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>, more: u64) {
         if files.is_empty() {
             let title = since.title();
             return self.no_changes(since, &format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
         }
-        let (title, files) = transcript::changes(&since.title(), files);
+        let (mut title, files) = transcript::changes(&since.title(), files);
+        if more > 0 {
+            title.push_str(&format!(", and {}", format::plural(more as usize, "more file", "more files")));
+        }
         let changes = Changes { since: since.clone(), files, says: String::new() };
         self.open_page(Page::new(&title, About::Changes(changes)));
     }
@@ -1972,6 +2002,7 @@ impl App {
         times.push(self.steady.changes_at().and_then(after));
         times.push(self.answered_one.and_then(|at| after(at + BETWEEN_MS)));
         times.push(self.selecting_wakes_at());
+        times.push(self.turn_asked.as_ref().and_then(|asked| after(asked.at + LOOKS_LONG_MS)));
         if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }

@@ -221,13 +221,14 @@ pub trait Files: Send + Sync {
         Err("There is no undo in this session.".into())
     }
 
-    /// Tells `found` for each prompt what going back to before it would bring back, the newest first. It asks the
-    /// record once for each, so nobody waits for it. It ends when `found` says no.
-    fn count_rewinds(&self, _found: &mut dyn FnMut(u64, FileCount) -> bool) {}
+    /// Tells `found` for each of these prompts, the newest first, what going back to before it would bring back.
+    /// It ends when `found` says no.
+    fn count_rewinds(&self, _prompts: &[u64], _found: &mut dyn FnMut(u64, FileCount) -> bool) {}
 
     /// What changed from one event on and before another one, as Git writes it: each file as it was and as it was
-    /// then. `None` when nothing is known of that time.
-    fn diff_between(&self, _from: u64, _until: Option<u64>) -> Option<String> {
+    /// then. After that how many files more there were than it has room for. `None` when nothing is known of that
+    /// time.
+    fn diff_between(&self, _from: u64, _until: Option<u64>) -> Option<(String, u64)> {
         None
     }
 

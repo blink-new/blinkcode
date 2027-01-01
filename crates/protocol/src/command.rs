@@ -82,9 +82,11 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to_event: Option<u64>,
     },
-    /// Ask what going back to before each prompt would take back. `RewindCounted` answers, once for each, the
-    /// newest first.
-    CountRewinds,
+    /// Ask what going back to before each of these prompts would take back, the newest first. `RewindCounted`
+    /// answers, once for each. It ends what was asked for before, and with no prompt it only does that.
+    CountRewinds {
+        prompts: Vec<u64>,
+    },
     /// Ask what this session changed from one event on, and before another one if there is one. `TurnDiffed`
     /// answers.
     DiffTurn {

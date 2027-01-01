@@ -601,8 +601,34 @@ impl App {
         self.menu = Some(Menu::new(Kind::Turn, 0));
         // The files can have changed since the last time.
         self.rewinds.clear();
-        self.commands.push(Command::CountRewinds);
+        self.counts_asked.clear();
         self.search(String::new());
+    }
+
+    /// The prompts in the list get their numbers, so many at a time and from the first one that is in sight.
+    /// Once the list is closed nobody counts any more.
+    pub(super) fn count_what_is_shown(&mut self) {
+        const AT_ONCE: usize = 50;
+        let Some(menu) = self.menu.as_ref().filter(|menu| menu.kind == Kind::Turn) else {
+            let asked = std::mem::take(&mut self.counts_asked);
+            if asked.iter().any(|seq| !self.rewinds.contains_key(seq)) {
+                self.commands.push(Command::CountRewinds { prompts: Vec::new() });
+            }
+            return;
+        };
+        let has_none = |item: &Item| {
+            let seq = item.value.as_ref()?.parse::<u64>().ok()?;
+            (!self.rewinds.contains_key(&seq)).then_some(seq)
+        };
+        let mut in_sight = menu.shown().iter().filter_map(has_none);
+        if in_sight.all(|seq| self.counts_asked.contains(&seq)) {
+            return;
+        }
+        let mut prompts: Vec<u64> =
+            menu.items[menu.first()..].iter().filter_map(has_none).take(AT_ONCE).collect();
+        prompts.sort_unstable_by(|one, other| other.cmp(one));
+        self.counts_asked = prompts.iter().copied().collect();
+        self.commands.push(Command::CountRewinds { prompts });
     }
 
     /// The modes in the order of what may happen without a question. The one that never asks is there

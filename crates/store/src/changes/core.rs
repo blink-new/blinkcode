@@ -179,7 +179,7 @@ impl Core {
     }
 
     /// The folders of the program itself, which may have been made only now.
-    fn own(&self) -> Own {
+    pub fn own(&self) -> Own {
         let real = |folder: &PathBuf| project::real(folder).unwrap_or_else(|_| folder.clone());
         Own { folders: self.limits.own.iter().map(real).collect(), roots: self.roots() }
     }
@@ -1182,11 +1182,8 @@ impl Core {
         Ok(self.plan_files(known, to_event, scope)?.0)
     }
 
-    /// The same for the files, by what is known already: for whoever only counts and can't wait. A look that
-    /// goes on beside it holds up nobody here, so this reads with a connection of its own.
-    pub fn plan_known(&self, to_event: u64) -> Result<RewindPlan> {
-        let known = self.known_since(&Db::open(&self.dir)?, to_event)?;
-        Ok(self.plan_files(known, to_event, RewindScope::Files)?.0)
+    pub fn rows_since(&self, event: u64) -> Result<Vec<Row>> {
+        Db::open(&self.dir)?.rows_since(self.session.id().as_str(), event)
     }
 
     fn known_since(&self, db: &Db, to_event: u64) -> Result<KnownSince> {
@@ -1701,7 +1698,7 @@ impl Core {
     }
 
     /// Recorded for a command, and it was the program itself, which wrote its own files meanwhile.
-    fn is_own_work(&self, row: &Row, own: &Own) -> bool {
+    pub fn is_own_work(&self, row: &Row, own: &Own) -> bool {
         row.source == ChangeSource::Command && own.has(&self.path(&row.path))
     }
 
@@ -1857,7 +1854,7 @@ struct Step {
     saved: Vec<Saved>,
 }
 
-struct Own {
+pub struct Own {
     folders: Vec<PathBuf>,
     roots: Vec<PathBuf>,
 }
@@ -1941,7 +1938,7 @@ impl Links {
 }
 
 /// Whether two states are the same to the person. A clone is only read when all else agrees.
-fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
+pub fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
     let (
         FileState::File { content: x, bytes: n, mode: p },
         FileState::File { content: y, bytes: m, mode: q },

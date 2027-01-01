@@ -13,10 +13,10 @@ use std::{
 
 use blinkcode_api::{FileChange, FileJournal};
 #[cfg(unix)]
-use blinkcode_protocol::report::RewindAction;
+use blinkcode_protocol::report::{FileCount, RewindAction};
 use blinkcode_store::{
-    BaselineState, ChangeJournal, ChangeLimits, FileState, OnConflict, RewindScope, SessionWriter, Store,
-    StoreError, UncoveredReason,
+    BaselineState, ChangeJournal, ChangeLimits, FileState, OnConflict, RewindScope, SessionWriter, Skips,
+    Store, StoreError, UncoveredReason,
 };
 use common::*;
 
@@ -1622,4 +1622,50 @@ fn a_project_with_an_accent_works_in_every_spelling() {
         assert_eq!(fs::read(made.join("Sub/Note.txt")).unwrap(), b"one", "{folder}");
         assert_eq!(fs::read_dir(&made).unwrap().count(), 1, "{folder}");
     }
+}
+
+/// Step by step backwards, each number is what changed since then: a file that is as it was doesn't count, and
+/// neither does what the caller leaves out.
+#[test]
+fn counting_backwards_knows_each_step() {
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+    });
+    work.journal.prepare().unwrap();
+    let mut prompts = Vec::new();
+    for step in 0..5 {
+        prompts.push(work.prompt());
+        match step {
+            0 => work.edit("a.txt", "one\ntwo\n").unwrap(),
+            1 => {
+                work.command(|| {
+                    work.put("b.txt", "new\n");
+                    work.put("b.log", "noise\n");
+                });
+            }
+            2 => {
+                work.command(|| fs::remove_file(work.root.join("b.txt")).unwrap());
+            }
+            3 => work.edit("a.txt", "one\n").unwrap(),
+            _ => {}
+        }
+    }
+    let count = |changed, created, deleted, lines_added, lines_removed| FileCount {
+        changed,
+        created,
+        deleted,
+        lines_added,
+        lines_removed,
+    };
+    let steps = |skips: &Skips<'_>| -> Vec<FileCount> {
+        let mut all = work.journal.backwards(prompts[0], LONG, skips).unwrap();
+        prompts.iter().rev().map(|prompt| all.since(*prompt).unwrap()).collect()
+    };
+    let nothing = FileCount::default();
+    let wanted = [nothing, count(1, 0, 0, 0, 1), count(1, 0, 1, 0, 2), count(1, 0, 0, 0, 1), nothing];
+    assert_eq!(steps(&|_, is_ignored| is_ignored), wanted);
+    let log = |count: FileCount| FileCount { created: 1, lines_added: 1, ..count };
+    let with_log = [wanted[0], wanted[1], wanted[2], log(wanted[3]), log(wanted[4])];
+    assert_eq!(steps(&|_, _| false), with_log);
 }

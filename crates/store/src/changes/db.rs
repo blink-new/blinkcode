@@ -98,6 +98,10 @@ pub(crate) struct Origin {
 /// One file of one change.
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
+    /// Later ones have higher numbers.
+    pub change: i64,
+    /// The one it belongs to.
+    pub event: u64,
     pub path: String,
     pub before: Kept,
     pub after: Kept,
@@ -279,6 +283,8 @@ impl Db {
         while let Some(row) = rows.next()? {
             let text = |i| row.get_ref(i).and_then(|v| v.as_str().map_err(Into::into));
             all.push(Row {
+                change: row.get(0)?,
+                event: row.get::<_, i64>(6)? as u64,
                 path: row.get(1)?,
                 before: from_json(text(2)?)?,
                 after: from_json(text(3)?)?,

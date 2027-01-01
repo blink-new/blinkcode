@@ -11,7 +11,7 @@ use blinkcode_api::FileJournal;
 use blinkcode_engine::{Does, Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
-    report::{self, FileCount, RewindAction},
+    report::{self, FileCount},
 };
 use blinkcode_store::{
     BaselineState, ChangeJournal, ChangedFile, CommandChanges, CommandWatch, FileState, OnConflict,
@@ -37,6 +37,9 @@ fn patience() -> Duration {
 const LONGEST_DIFF: usize = 120_000;
 /// The largest file whose lines a person gets to see.
 const LONGEST_SHOWN: usize = 1 << 20;
+/// What a page shows of one turn, in bytes, and how long somebody waits for it. The other files are counted.
+const LONGEST_PAGE: usize = 4 << 20;
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
 
 /// How many files a plan lists.
 const SHOWN: usize = 200;
@@ -124,7 +127,9 @@ impl Files for ProjectFiles {
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
-        self.count_since(event, false)
+        let skips = |path: &Path, _| self.work.is_by_the_way(path);
+        let count = self.journal.backwards(event, patience(), &skips).and_then(|mut all| all.since(event));
+        count.unwrap_or_default()
     }
 
     fn diff_since(&self, event: u64) -> String {
@@ -180,36 +185,37 @@ impl Files for ProjectFiles {
         Ok(report::RewindPlan { is_only, prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
     }
 
-    fn count_rewinds(&self, found: &mut dyn FnMut(u64, FileCount) -> bool) {
-        let prompts = self.session.reader().and_then(|reader| reader.prompts()).unwrap_or_default();
-        let changes = self.journal.changes_after().unwrap_or_default();
-        // Between two changes every prompt goes back to the same files.
-        let mut last = (0, FileCount::default());
-        for prompt in prompts.iter().rev() {
-            let later = changes.iter().filter(|event| **event >= prompt.seq).count();
-            if later != last.0 {
-                last = (later, self.count_since(prompt.seq, true));
-            }
-            if !found(prompt.seq, last.1) {
+    fn count_rewinds(&self, prompts: &[u64], found: &mut dyn FnMut(u64, FileCount) -> bool) {
+        let Some(oldest) = prompts.iter().min() else { return };
+        // What `/undo` doesn't list doesn't count here either.
+        let skips = |path: &Path, is_ignored: bool| is_ignored || self.work.is_by_the_way(path);
+        let Ok(mut all) = self.journal.backwards(*oldest, patience(), &skips) else { return };
+        for prompt in prompts {
+            let Ok(count) = all.since(*prompt) else { return };
+            if !found(*prompt, count) {
                 return;
             }
         }
     }
 
-    fn diff_between(&self, from: u64, until: Option<u64>) -> Option<String> {
+    fn diff_between(&self, from: u64, until: Option<u64>) -> Option<(String, u64)> {
         let is_then = |event: &u64| *event >= from && until.is_none_or(|until| *event < until);
         if !self.journal.changes_after().ok()?.iter().any(is_then) {
             return None;
         }
-        let mut diff = String::new();
+        let (mut diff, mut more, began) = (String::new(), 0, Instant::now());
         for file in self.journal.changed_between(from, until).ok()? {
             let is_folder = |state| matches!(state, &FileState::Folder { .. });
             if is_folder(&file.before) || is_folder(&file.after) || self.work.is_by_the_way(&file.path) {
                 continue;
             }
-            diff.push_str(&self.as_git(&file));
+            if diff.len() >= LONGEST_PAGE || began.elapsed() >= LONGEST_WAIT {
+                more += 1;
+            } else {
+                diff.push_str(&self.as_git(&file));
+            }
         }
-        Some(diff)
+        Some((diff, more))
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
@@ -243,29 +249,6 @@ impl Files for ProjectFiles {
 }
 
 impl ProjectFiles {
-    /// `as_listed` leaves out what `/undo` doesn't list: files that Git ignores.
-    fn count_since(&self, event: u64, as_listed: bool) -> FileCount {
-        let mut count = FileCount::default();
-        // Going back would do the opposite of what was done.
-        let Ok(mut plan) = self.journal.plan_known(event, patience()) else { return count };
-        // It changed, whoever did it.
-        plan.conflicts.clear();
-        for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
-            if as_listed && file.is_ignored || self.work.is_by_the_way(Path::new(&file.path)) {
-                continue;
-            }
-            match file.action {
-                RewindAction::Restore => count.deleted += 1,
-                RewindAction::Revert => count.changed += 1,
-                RewindAction::Remove => count.created += 1,
-            }
-            let (back, away) = file.lines.unwrap_or_default();
-            count.lines_added += away;
-            count.lines_removed += back;
-        }
-        count
-    }
-
     /// What the session has changed and is still other than it was.
     fn ours(&self) -> Result<Vec<ChangedFile>, StoreError> {
         let mut files = self.journal.changed_since(0)?;
@@ -278,7 +261,6 @@ impl ProjectFiles {
         path.strip_prefix(&self.root).unwrap_or(path).display().to_string()
     }
 
-    /// `None` for what isn't text or is too long to read.
     /// One file of a diff as Git writes it.
     fn as_git(&self, file: &ChangedFile) -> String {
         let name = self.name(&file.path).replace('\\', "/");
@@ -299,6 +281,7 @@ impl ProjectFiles {
         format!("diff --git a/{name} b/{name}\n{head}{lines}")
     }
 
+    /// `None` for what isn't text or is too long to read.
     fn text_of(&self, state: &FileState, most: usize) -> Option<String> {
         match state {
             FileState::Absent => Some(String::new()),

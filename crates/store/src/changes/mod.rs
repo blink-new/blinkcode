@@ -1,5 +1,6 @@
 //! What the agent did to the person's files, and the way back.
 
+mod backwards;
 pub(crate) mod belongs;
 mod core;
 mod db;
@@ -12,6 +13,7 @@ mod repository;
 mod text;
 mod walk;
 
+pub use backwards::{Backwards, Skips};
 #[cfg(test)]
 pub(crate) use db::Db;
 
@@ -247,11 +249,16 @@ impl ChangeJournal {
         self.core.plan(to_event, scope)
     }
 
-    /// What going back would do with the files, by what is known now and without a look at the project, for
-    /// whoever only counts. A look that is nearly done is waited for, but not longer than `wait`.
-    pub fn plan_known(&self, to_event: u64, wait: Duration) -> Result<RewindPlan> {
+    /// Counts what this session changed, from its last change back to `oldest`. A look that is nearly done is
+    /// waited for, but not longer than `wait`.
+    pub fn backwards<'a>(
+        &'a self,
+        oldest: u64,
+        wait: Duration,
+        skips: &'a Skips<'a>,
+    ) -> Result<Backwards<'a>> {
         self.core.is_at_rest(wait);
-        self.core.plan_known(to_event)
+        Backwards::new(&self.core, self.core.rows_since(oldest)?, skips)
     }
 
     /// Do it: files first, then the `Rewound` event. After a crash in between, the next

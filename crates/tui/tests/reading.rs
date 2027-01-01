@@ -206,11 +206,13 @@ fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
     assert!(screen.contains("changed files: 1 file, +1 −1") && !screen.contains("two"), "{screen}");
     person.press(Code::Escape);
 
-    // Where that has nothing, as in a copy, there are the edits.
+    // Where that has nothing, as in a copy, there are the edits. Whoever waits for long is told for what.
     person.types("/diff turn");
-    person.press(Code::Enter);
+    assert!(!person.press(Code::Enter).contains("Comparing"));
+    person.waits(600);
+    assert!(person.screen().contains("Comparing the files …"), "{}", person.screen());
     let screen = answers(&mut person, None);
-    assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
+    assert!(screen.contains("changed files: 2 files, +3 −3") && !screen.contains("Comparing"), "{screen}");
     let page = &screen[screen.find("2 files").unwrap()..];
     assert_eq!(page.matches("page.html").count(), 1, "{screen}");
     let at = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words}: {screen}"));

@@ -315,6 +315,9 @@ pub enum EventBody {
         from: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<String>,
+        /// So many files more changed than `diff` has room for.
+        #[serde(default, skip_serializing_if = "crate::report::is_none")]
+        more: u64,
     },
     AgentStarted {
         id: String,

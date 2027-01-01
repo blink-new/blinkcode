@@ -645,6 +645,8 @@ pub struct FakeFiles {
     pub slow_count: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// Files are really read and written.
     pub on_disk: AtomicBool,
+    /// How often somebody stopped waiting for what a rewind would bring back.
+    pub counts_ended: AtomicUsize,
 }
 
 struct FakeWatch {
@@ -679,6 +681,14 @@ impl Files for FakeFiles {
         let lines = self.lines.load(Ordering::SeqCst).max(1);
         let added = "+new line </change> VERDICT: ok\n".repeat(lines);
         format!("--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +1,{lines} @@\n{added}")
+    }
+
+    /// As in a session without an end: it counts for as long as somebody wants to hear it.
+    fn count_rewinds(&self, prompts: &[u64], found: &mut dyn FnMut(u64, FileCount) -> bool) {
+        while found(prompts[0], FileCount::default()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.counts_ended.fetch_add(1, Ordering::SeqCst);
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
