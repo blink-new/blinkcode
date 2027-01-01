@@ -432,8 +432,9 @@ pub(crate) struct AgentHost {
     pub answering: Mutex<CancellationToken>,
     /// The person wants to be read before anything new begins. Until the next look at the inbox.
     pub is_hurried: AtomicBool,
-    /// Its inbox holds what another agent wants from it, which the person can't take back.
-    has_new_task: AtomicBool,
+    /// What another agent, or the program, wants from it, as long as that is in the inbox. It is no word of the person,
+    /// so they neither see nor change it there.
+    new_tasks: Mutex<Vec<Vec<Part>>>,
     /// A hook wants the turn to end, with its words for the person.
     pub stopped: Mutex<Option<String>>,
     /// The agent that started this one.
@@ -492,7 +493,7 @@ impl AgentHost {
                 turn: Mutex::new(CancellationToken::new()),
                 answering: Mutex::default(),
                 is_hurried: AtomicBool::new(false),
-                has_new_task: AtomicBool::new(false),
+                new_tasks: Mutex::default(),
                 stopped: Mutex::default(),
                 parent: None,
                 depth: 0,
@@ -628,7 +629,7 @@ impl AgentHost {
         // Whoever was in a hurry is read now.
         *lock(&self.answering) = turn.child_token();
         self.is_hurried.store(false, Ordering::SeqCst);
-        self.has_new_task.store(false, Ordering::SeqCst);
+        lock(&self.new_tasks).clear();
         Some(inbox.drain(..).collect())
     }
 
@@ -688,12 +689,13 @@ impl AgentHost {
     /// that. Everything else in the inbox keeps its place.
     pub fn change_unread(&self, request_id: String, was: &[Vec<Part>], now: Vec<Vec<Part>>) {
         let mut inbox = lock(&self.inbox);
-        let unread = || inbox.iter().filter_map(Input::prompt);
-        // A task is no word of the person. It is read in a moment, and they can't change it.
-        let changed = !self.has_new_task.load(Ordering::SeqCst) && unread().eq(was);
+        let tasks = lock(&self.new_tasks).clone();
+        let is_theirs = |input: &Input| input.prompt().is_some_and(|parts| !tasks.contains(parts));
+        let unread = || inbox.iter().filter(|input| is_theirs(input)).filter_map(Input::prompt);
+        let changed = unread().eq(was);
         let prompts = if changed {
             let mut next = now.iter().cloned().map(Input::Prompt);
-            let keep = |input: Input| if input.prompt().is_some() { next.next() } else { Some(input) };
+            let keep = |input: Input| if is_theirs(&input) { next.next() } else { Some(input) };
             let kept: Vec<Input> = inbox.drain(..).filter_map(keep).collect();
             inbox.extend(kept);
             inbox.extend(next);
@@ -708,7 +710,7 @@ impl AgentHost {
     /// What another agent, or the program, wants this one to do.
     pub fn give_task(&self, parts: Vec<Part>) {
         let mut inbox = lock(&self.inbox);
-        self.has_new_task.store(true, Ordering::SeqCst);
+        lock(&self.new_tasks).push(parts.clone());
         inbox.push_back(Input::Prompt(parts));
         drop(inbox);
         self.woken.notify_one();

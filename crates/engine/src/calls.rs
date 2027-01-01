@@ -194,7 +194,8 @@ impl AgentHost {
             // What ran before it may not be over, and the person may want something else by now.
             let text = "Not run: the person wrote something before it began. Read that first. Then call it again if it is \
                         still wanted.";
-            return self.finish(&id, refused(text.into()), Duration::ZERO, None);
+            let held_back = json!({"held_back": true});
+            return self.finish(&id, refused(text.into()), Duration::ZERO, Some(held_back));
         }
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(&id, live, &cancel);

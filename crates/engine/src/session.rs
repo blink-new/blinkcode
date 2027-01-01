@@ -630,10 +630,13 @@ impl Desk {
                     None => Some(Arc::clone(&self.host)),
                     Some(id) => shared.crew.host_of(id),
                 };
-                match host {
+                // An agent at rest reads nothing. A message wakes it, and this is none.
+                let is_heard = agent_id.as_ref().is_none_or(|id| shared.crew.is_at_work(id));
+                match host.filter(|_| is_heard || now.len() <= was.len()) {
                     Some(host) => host.change_unread(request_id, &was, now),
                     None => self.host.emit(EventBody::Unread { request_id, changed: false, prompts: vec![] }),
                 }
+                self.start_if_needed();
             }
             Command::Loop { words } => {
                 let read = self.schedules.read_loop(&words);

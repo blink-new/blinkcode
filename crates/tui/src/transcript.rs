@@ -2293,6 +2293,9 @@ impl Tool {
             (self.state, self.result) = (State::Done, Line::new(what, SOFT));
             (self.no_call, self.detail) =
                 (Some(NoCall::TriesAgain), Detail::Output(Printed::message(&output)));
+        } else if display.and_then(|display| display.get("held_back")).is_some_and(|held| held == true) {
+            // The person wanted to be read first, so nothing went wrong.
+            (self.state, self.result, self.detail) = (State::Done, Line::new("not run", SOFT), Detail::None);
         } else if let Some(answer) = answer {
             (self.state, self.result) = (State::Done, Line::new(answer, SOFT));
             // What the model is told isn't for the person. Their own words are.

@@ -388,6 +388,10 @@ impl Crew {
         lock(&self.members).get(id).map(|member| Arc::clone(&member.host))
     }
 
+    pub fn is_at_work(&self, id: &str) -> bool {
+        lock(&self.members).get(id).is_some_and(|member| member.busy)
+    }
+
     pub fn no_agent(&self, id: &str) -> String {
         let known = lock(&self.members).keys().cloned().collect::<Vec<_>>().join(", ");
         let known =
@@ -559,7 +563,8 @@ impl AgentHost {
             heard: None,
             skill: Some(skill),
             counted: true,
-            stop: lock(&self.turn).clone(),
+            // Whoever waits for it ends it with their turn. When nobody does any more, it goes on.
+            stop: CancellationToken::new(),
         })
     }
 

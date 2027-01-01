@@ -344,6 +344,26 @@ async fn a_pause_before_another_try_is_not_waited_for() {
     is_whole(&requests[1]);
 }
 
+/// A provider refused a result, and the next try without it waits. Nobody knows yet that it was the result, so the
+/// model has it again after the person was read.
+#[tokio::test]
+async fn what_was_left_out_comes_back() {
+    let about_content = true;
+    let refused = blinkcode_api::ModelError::Refused { message: "403: not this".into(), about_content };
+    let scripts = [call(&[("r", "Read", "{}")]), refuse(refused), refuse(busy("503")), say("Good.")];
+    let mut stage =
+        Stage::new(scripts).with(FakeTool::new("Read", |_, _| Ok(ToolOutput::text("shell code"))).reads());
+    let hour = Duration::from_secs(3_600);
+    stage.retry = RetryPolicy { first_wait: hour, longest_wait: hour, at_least: hour, ..stage.retry };
+    let session = stage.start();
+    session.send(prompt_of("look")).await;
+    wait_for(&session, "the pause", |body| matches!(body, EventBody::Retrying { .. })).await;
+    now(&session, "and the other file").await;
+    until_turn_ends(&session).await;
+    let has = |request: &ModelRequest| format!("{:?}", request.messages).contains("shell code");
+    assert_eq!(stage.requests().iter().map(has).collect::<Vec<_>>(), [false, true, false, true]);
+}
+
 /// Esc and "now" in either order, at every moment of a turn: Esc wins over what came before it, and words are read
 /// once or given back once, never both and never neither.
 #[tokio::test]
@@ -396,6 +416,45 @@ async fn what_waits_can_be_changed() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].messages.last().unwrap().plain_text(), "three\nONE");
     keeps_all(&requests);
+}
+
+/// Nothing runs any more when the answer comes: what is put there is read at once, and not forgotten.
+#[tokio::test]
+async fn what_is_put_back_after_the_turn_starts_the_next_one() {
+    let stage = Stage::new([say("One."), say("Two.")]);
+    let session = stage.start();
+    session.send(prompt_of("begin")).await;
+    until_turn_ends(&session).await;
+    session.send(change(&[], &["changed"])).await;
+    assert_eq!(unread(&session).await, (true, all(&["changed"])));
+    until_turn_ends(&session).await;
+    assert_eq!(read(&stage.requests()[1], "changed"), 1);
+}
+
+/// What another agent wants from one that waits for its place is no word of the person.
+#[tokio::test]
+async fn a_task_is_not_among_the_unread() {
+    let scripts = [
+        call(&[
+            ("t1", "Task", r#"{"description": "a", "prompt": "the first job", "run_in_background": true}"#),
+            ("t2", "Task", r#"{"description": "b", "prompt": "the second job", "run_in_background": true}"#),
+        ]),
+        say("Both began."),
+    ];
+    let mut stage = with_agents(scripts);
+    stage.agents.limits.parallel = 1;
+    for job in ["the first job", "the second job"] {
+        when(&stage, job, [Script::raw([words("Hm")]).then_hang()]);
+    }
+    let session = stage.start();
+    session.send(prompt_of("begin")).await;
+    until_turn_ends(&session).await;
+    for id in ["a1", "a2"] {
+        let agent_id = Some(id.to_owned());
+        let order = Command::ChangeUnread { request_id: "r1".into(), was: vec![], now: vec![], agent_id };
+        session.send(order).await;
+        assert_eq!(unread(&session).await.1, all(&[]), "{id}");
+    }
 }
 
 /// A note of the program between two prompts stays, whatever becomes of them.

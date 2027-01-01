@@ -45,13 +45,19 @@ impl AgentHost {
         let (host, id) = (Arc::clone(self), id.to_owned());
         tokio::spawn(async move {
             let done = work.await;
-            lock(&host.background).remove(&id);
-            let how = match (done.outcome, done.error) {
-                (TurnOutcome::Done, _) => "is done. Its answer:".to_owned(),
-                (_, Some(error)) => format!("failed: {error}"),
-                (_, None) => "was stopped before it was done. What it had so far:".to_owned(),
+            let mut text = match (done.outcome, done.error) {
+                (TurnOutcome::Done, _) => format!("Agent {id} is done."),
+                (_, Some(error)) => format!("Agent {id} failed: {}", host.fit_report(&id, &error)),
+                (_, None) => format!("Agent {id} was stopped before it was done."),
             };
-            host.deliver(Input::Note(format!("Agent {id} {how}\n\n{}", done.words).trim_end().to_owned()));
+            if !done.words.trim().is_empty() {
+                // It may have read anything, so its words end no mark of ours.
+                let report = host.fit_report(&id, &done.words);
+                text.push_str(&format!("\n\n<agent-report id=\"{id}\">\n{report}\n</agent-report>"));
+            }
+            // First this: whoever waits until nothing runs any more must find it.
+            host.deliver(Input::Note(text));
+            lock(&host.background).remove(&id);
         });
     }
 

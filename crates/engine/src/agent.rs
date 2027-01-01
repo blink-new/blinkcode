@@ -430,6 +430,10 @@ impl Agent {
             }
             self.hear_of_plan_mode();
             if !has_asked && came > 0 && inbox.is_empty() {
+                if self.host.has_work() {
+                    // The person has said more meanwhile, and doesn't wait for the end of this turn to be heard.
+                    continue;
+                }
                 return Ok(TurnOutcome::Done);
             }
             let wishes = self.add_inputs(inbox);
@@ -717,22 +721,22 @@ impl Agent {
     /// Lets an agent do what the person asked for, and makes its report our answer.
     async fn answer_through(&mut self, order: Order, cancel: &CancellationToken) -> Result<(), Stop> {
         let is_review = order.kind.name == REVIEW;
-        let about = order.title.clone();
+        let (about, stop) = (order.title.clone(), order.stop.clone());
         let (id, mut work) = self.host.start_order(order).map_err(cant_be_done)?;
         let answering = lock(&self.host.answering).clone();
         let done = tokio::select! {
             biased;
             done = &mut work => done,
             () = answering.cancelled() => {
-                if cancel.is_cancelled() {
-                    work.await
-                } else {
+                if !cancel.is_cancelled() {
                     self.host.leave_order(&id, &about, work);
                     let text = format!("Agent {id} goes on with this in the background.");
                     self.host.emit(EventBody::TextDelta { text: text.clone() });
                     self.add(Message::assistant(text));
                     return Ok(());
                 }
+                stop.cancel();
+                work.await
             }
         };
         if cancel.is_cancelled() {
@@ -1000,6 +1004,19 @@ impl Agent {
     /// Gets one whole answer, sending the call again when that can help. `None` when the person wants to be read
     /// before there is one.
     async fn ask(&mut self, cancel: &CancellationToken) -> Result<Option<Answer>, Stop> {
+        let mut withheld = None;
+        let asked = self.ask_until_answered(cancel, &mut withheld).await;
+        // Without an answer nobody knows that it was them, so the history has them again, however this ended.
+        withheld.into_iter().for_each(|withheld| self.history.give_back(withheld));
+        asked
+    }
+
+    /// `withheld` is what was left out because the provider refused something, until an answer shows that it was that.
+    async fn ask_until_answered(
+        &mut self,
+        cancel: &CancellationToken,
+        withheld: &mut Option<Withheld>,
+    ) -> Result<Option<Answer>, Stop> {
         self.host.is_ending.store(false, Ordering::Relaxed);
         // Every wait here ends with it. What makes room goes on to its end, because it would be paid again.
         let answering = lock(&self.host.answering).clone();
@@ -1008,7 +1025,6 @@ impl Agent {
         let shared = Arc::clone(&self.host.shared);
         let mut failures = Failures::default();
         let mut overflows = 0;
-        let mut withheld: Option<Withheld> = None;
         loop {
             // Also between two tries, because changing the model is what a person does when a
             // provider is down.
@@ -1066,7 +1082,7 @@ impl Agent {
                     self.see_where_the_window_ends(reason, usage);
                     self.room.read_by = Some(self.using.clone());
                     self.from_cache = usage.map(|usage| (usage.cache_read, Instant::now()));
-                    if let Some(withheld) = withheld {
+                    if let Some(withheld) = withheld.take() {
                         self.say_what_was_withheld(withheld);
                     }
                     let answer = draft.finish(reason);
@@ -1074,7 +1090,6 @@ impl Agent {
                     return Ok(Some(answer));
                 }
                 Heard::Interrupted(draft) => {
-                    withheld.into_iter().for_each(|withheld| self.history.give_back(withheld));
                     let has_words = self.keep_partial(draft);
                     if !cancel.is_cancelled() {
                         self.host.emit(EventBody::AnswerCut);
@@ -1084,7 +1099,7 @@ impl Agent {
                 }
                 // What a tool read can be refused for ever, and with it every request from now on.
                 Heard::Failed { error: ModelError::Refused { about_content: true, .. }, .. }
-                    if withheld.is_none() && self.withhold_last(&mut withheld) => {}
+                    if withheld.is_none() && self.withhold_last(withheld) => {}
                 Heard::Failed { error: error @ ModelError::ContextTooLong { .. }, .. }
                     if overflows < OVERFLOWS && self.compaction.auto =>
                 {
@@ -1127,7 +1142,6 @@ impl Agent {
                             }
                         }
                         Next::GiveUp(more) => {
-                            withheld.into_iter().for_each(|withheld| self.history.give_back(withheld));
                             if let Some(draft) = draft {
                                 self.keep_partial(draft);
                             }
