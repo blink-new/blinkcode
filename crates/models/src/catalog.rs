@@ -8,7 +8,10 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::PathBuf,
-    sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -289,7 +292,16 @@ struct Inner {
     built_in: bool,
     state: RwLock<State>,
     loaded: OnceLock<()>,
+    /// How often somebody began to ask the provider.
+    asked: AtomicU64,
+    /// Which of those the list is from. Held until the list is on disk and in use, so that two answers never
+    /// mix.
+    answered: Mutex<u64>,
 }
+
+/// One question to the provider for its list, from [`Catalog::ask`].
+#[derive(Debug)]
+pub struct Asked(u64);
 
 impl Catalog {
     /// `cache_folder` is where the list is kept between runs. `endpoint` names the file, and
@@ -302,6 +314,8 @@ impl Catalog {
             built_in: endpoint == "blink",
             state: RwLock::default(),
             loaded: OnceLock::new(),
+            asked: AtomicU64::default(),
+            answered: Mutex::default(),
         }))
     }
 
@@ -368,14 +382,25 @@ impl Catalog {
         Some(Duration::from_secs(seconds(SystemTime::now()).saturating_sub(fetched)))
     }
 
+    /// Call it before `GET /models` goes out.
+    pub fn ask(&self) -> Asked {
+        Asked(self.0.asked.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
     /// Takes the answer to `GET /models` and keeps it on disk. Rows that make no sense are
-    /// skipped. An answer without a single model changes nothing.
-    pub fn accept(&self, answer: &Value) -> Result<usize, CatalogError> {
+    /// skipped. An answer without a single model changes nothing, and neither does one that comes after
+    /// the answer to a later question: what it lists is older.
+    pub fn accept(&self, asked: &Asked, answer: &Value) -> Result<usize, CatalogError> {
         let models = models_in(answer).ok_or(CatalogError::NoList)?;
         if models.is_empty() {
             return Err(CatalogError::NoList);
         }
         let count = models.len();
+        let mut answered = self.0.answered.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.0 < *answered {
+            return Ok(self.list().len());
+        }
+        *answered = asked.0;
         let file = File { version: FILE_VERSION, fetched: seconds(SystemTime::now()), models };
         let saved = self.save(&file);
         let mut state = self.write();
@@ -617,11 +642,11 @@ mod tests {
             json!("<html>"),
             json!(null),
         ] {
-            assert!(catalog.accept(&bad).is_err(), "{bad}");
+            assert!(catalog.accept(&catalog.ask(), &bad).is_err(), "{bad}");
         }
         assert_eq!(catalog.list().len(), before);
         let mixed = json!({"data": [null, 5, {"id": ""}, {"id": "e", "type": "embedding"}, {"id": "m", "context_window": "x"}]});
-        assert_eq!(catalog.accept(&mixed).unwrap(), 1);
+        assert_eq!(catalog.accept(&catalog.ask(), &mixed).unwrap(), 1);
         assert!(catalog.get("m").window().1);
     }
 
@@ -631,7 +656,7 @@ mod tests {
         let cache = || Some(folder.path().join("deep").join("cache"));
         let first = Catalog::new("blink", cache());
         assert_eq!(first.age(), None);
-        first.accept(&json!({"data": [blink_row()]})).unwrap();
+        first.accept(&first.ask(), &json!({"data": [blink_row()]})).unwrap();
         assert!(first.age().unwrap() < Duration::from_secs(60));
 
         let second = Catalog::new("blink", cache());
@@ -648,7 +673,7 @@ mod tests {
     fn a_window_learned_from_an_error_outlives_a_new_list() {
         let catalog = Catalog::new("blink", None);
         catalog.learn_window("openai/gpt-6.2-sol", 262_144);
-        catalog.accept(&json!({"data": [blink_row()]})).unwrap();
+        catalog.accept(&catalog.ask(), &json!({"data": [blink_row()]})).unwrap();
         let model = catalog.get("openai/gpt-6.2-sol");
         assert_eq!((model.context_window, model.max_output), (Some(262_144), Some(128_000)));
         catalog.learn_window("openai/gpt-6.2-sol", 500_000);
