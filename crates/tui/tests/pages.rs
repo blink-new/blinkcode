@@ -99,8 +99,17 @@ fn it_can_be_read_in_every_window() {
         let mut person = Person::with_agents(0);
         person.size = size;
         let mut seen = run(&mut person, "/help");
-        for _ in 0..400 {
-            seen.push_str(&person.press(Code::Down));
+        // To the end, however long the list is, where it can be read. Empty rows look alike in a small window.
+        let most = if size.0 < 20 { 400 } else { 4_000 };
+        let mut alike = 0;
+        for _ in 0..most {
+            let before = person.screen();
+            let now = person.press(Code::Down);
+            alike = if now == before { alike + 1 } else { 0 };
+            if alike == 10 {
+                break;
+            }
+            seen.push_str(&now);
         }
         assert!(size.0 < 20 || size.1 < 3 || seen.contains("/exit"), "{size:?}");
         assert!(!person.press(Code::Escape).contains("esc back"));

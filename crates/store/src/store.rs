@@ -401,6 +401,8 @@ impl Store {
         let paths = self.locate(id)?;
         let _ours = Lock::take_after_a_moment(&paths.lock())?;
         session::remove(&paths, Some(&self.index))?;
+        // Left by a program that was killed or ended too quickly. It names the project.
+        let _ = fs::remove_dir_all(self.register().join(id.as_str()));
         // An open file can't be removed on Windows; `clean` takes the empty lock later.
         let _ = fs::remove_file(paths.lock());
         Ok(())

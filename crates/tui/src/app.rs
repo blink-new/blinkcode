@@ -322,6 +322,8 @@ pub struct App {
     panels: u64,
     /// How many notices.
     notices: u64,
+    /// How many there were when somebody wanted what the newest one says.
+    wanted_at: u64,
     /// The steps of the work stand above the prompt.
     shows_steps: bool,
     models: Vec<commands::Choice>,
@@ -716,6 +718,7 @@ impl App {
             asked_for_older: false,
             panels: 0,
             notices: 0,
+            wanted_at: 0,
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
@@ -1844,6 +1847,7 @@ impl App {
         self.pressed_once = None;
         self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
         self.notices += 1;
+        self.wanted_at = self.notices;
     }
 
     /// A hook refused a prompt of this agent, or of the main one.
@@ -1880,10 +1884,12 @@ impl App {
         self.notices
     }
 
-    /// Something has gone well, a while after somebody wanted it. What was said since then matters more.
+    /// Something has gone well, a while after somebody wanted it. What was wanted since then matters more, and not
+    /// what was wanted before and is only said later.
     pub fn say_unless_newer(&mut self, text: &str, notices: u64) {
-        if self.notices == notices || self.said.as_ref().is_none_or(|(_, until)| *until <= self.now) {
+        if self.wanted_at <= notices || self.said.as_ref().is_none_or(|(_, until)| *until <= self.now) {
             self.say(text);
+            self.wanted_at = notices;
         }
     }
 

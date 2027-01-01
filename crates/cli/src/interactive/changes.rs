@@ -4,10 +4,12 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
+    sync::Weak,
     time::Duration,
 };
 
 use blinkcode_config::git::DIFF;
+use blinkcode_engine::Session;
 use blinkcode_protocol::{Access, EventBody};
 use blinkcode_tui::{Before, Inbox, Since};
 use tokio::{
@@ -53,42 +55,62 @@ impl Changing {
             _ => false,
         }
     }
+
+    /// How many such calls haven't ended yet.
+    pub fn running(&self) -> usize {
+        self.0.len()
+    }
 }
 
 /// Counts whenever `changed` rings, until the session is over: what `/diff` shows, without what lay there already
-/// when the session began. One that goes on has changed `ours` before, and counts at once.
+/// when the session began. Git is asked for that at the start, and it may take its time: the session knows what it
+/// has changed itself meanwhile. One that `goes_on` counts at once. `changed` holds how many calls are running.
 pub async fn keep(
     folder: String,
-    ours: Option<Vec<PathBuf>>,
-    mut changed: watch::Receiver<()>,
+    root: PathBuf,
+    session: Weak<Session>,
+    goes_on: bool,
+    mut changed: watch::Receiver<usize>,
     inbox: Inbox,
     waiting: Waiting,
 ) {
     let folder = Path::new(&folder);
     // Nobody has asked for anything yet, and Git would go through all documents of the person.
-    let looks = !asks_about_a_home(folder);
-    let mut before = Before::default();
-    if looks {
-        before = lies_there(folder, ours.as_deref().unwrap_or_default(), waiting.is_trusted()).await;
-        if changed.has_changed().unwrap_or(false) {
-            // Git took so long that work was done meanwhile, and nobody can tell the two apart.
-            before = Before::default();
+    let mut is_start = !asks_about_a_home(folder);
+    let mut before = (!is_start).then(Before::default);
+    while is_start || changed.changed().await.is_ok() {
+        if !is_start {
+            sleep(SETTLED).await;
+            changed.borrow_and_update();
         }
-    }
-    let mut is_due = looks && ours.is_some();
-    while std::mem::take(&mut is_due) || changed.changed().await.is_ok() {
-        sleep(SETTLED).await;
-        changed.borrow_and_update();
         let began = Instant::now();
-        let found = find(folder, &Since::Commit, waiting.is_trusted()).await;
-        inbox.in_folder(found.ok().flatten().map(|unified| before.count(&unified)));
+        let found = find(folder, &Since::Commit, waiting.is_trusted()).await.ok().flatten();
+        if let (None, Some(unified)) = (&before, &found) {
+            // The beginning of a call may still be on its way here.
+            sleep(SETTLED).await;
+            if *changed.borrow() > 0 {
+                // What it has changed so far is known only at its end, and that rings.
+                is_start = false;
+                continue;
+            }
+            let Some(session) = session.upgrade() else { return };
+            let ours: Vec<_> = session.changed_files().await.iter().map(|name| root.join(name)).collect();
+            before = Some(without(folder, unified, &ours).await);
+        }
+        if std::mem::take(&mut is_start) && (!goes_on || changed.has_changed().unwrap_or(false)) {
+            // There is nothing to tell yet, or Git was asked before the work that is done by now.
+            continue;
+        }
+        // Without an answer of Git the count of the turn stands.
+        let counted = found.zip(before.as_mut()).map(|(unified, before)| before.count(&unified));
+        inbox.in_folder(counted);
         sleep(began.elapsed() * REST).await;
     }
 }
 
-async fn lies_there(folder: &Path, ours: &[PathBuf], is_trusted: bool) -> Before {
-    let Ok(Some(unified)) = find(folder, &Since::Commit, is_trusted).await else { return Before::default() };
-    let mut before = Before::of(&unified);
+/// All that is different from the last commit, without the files that the session changed itself.
+async fn without(folder: &Path, unified: &str, ours: &[PathBuf]) -> Before {
+    let mut before = Before::of(unified);
     if !ours.is_empty()
         && let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await
         && let Ok(top) = fs::canonicalize(top.trim_end_matches(['\n', '\r']))

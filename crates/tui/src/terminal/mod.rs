@@ -486,7 +486,11 @@ impl Window<'_> {
                             let said = match host.keep_choice(&choices) {
                                 Ok(None) => format!("{said}, also for new sessions"),
                                 Ok(Some(others)) => format!("{said}, for this session. {others}"),
-                                Err(why) => format!("{said}, for this session: {why}"),
+                                // Whatever else was said since.
+                                Err(why) => {
+                                    return inbox
+                                        .system(Message::Said(format!("{said}, for this session: {why}")));
+                                }
                             };
                             inbox.system(Message::Saved { said, notices });
                         });
