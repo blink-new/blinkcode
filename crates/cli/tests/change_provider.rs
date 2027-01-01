@@ -84,6 +84,14 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
     terminal.wait_for("The second answer.").unwrap();
     ended(&terminal);
     assert!(terminal.screen().contains("gpt-6-luna"), "{}", terminal.screen());
+    // Whose account it is follows the model.
+    say(&terminal, "/status");
+    let is_told = |screen: &str| {
+        screen.lines().any(|row| row.contains("Account") && row.contains("OpenAI, OPENAI_API_KEY"))
+    };
+    terminal.wait_until("the account of the new provider", is_told).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", |screen| !screen.contains("Account")).unwrap();
 
     choose(&terminal, "/model zai/glm-5.4");
     say(&terminal, "third question");

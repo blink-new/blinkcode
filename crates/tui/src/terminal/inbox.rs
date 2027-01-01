@@ -141,6 +141,7 @@ pub enum Message {
     PullRequest(Option<PullRequest>),
     Branch(Option<String>),
     Work(Vec<Changed>, u64),
+    WorkMayBeNew,
     Others(Others),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
@@ -309,6 +310,11 @@ impl Inbox {
     /// The branch of the folder, which the agent or the person may have left for another one.
     pub fn branch(&self, branch: Option<String>) {
         self.system(Message::Branch(branch));
+    }
+
+    /// Something may have changed files, and it is being looked at. The answer is [`Self::work`].
+    pub fn work_may_be_new(&self) {
+        self.system(Message::WorkMayBeNew);
     }
 
     /// What this session changed and nobody has committed yet, and how many files more there are.

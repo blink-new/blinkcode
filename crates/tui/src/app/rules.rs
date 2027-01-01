@@ -17,7 +17,8 @@ impl App {
         let has_none = matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_)));
         let does = commands::about_mode(self.mode, !has_none);
         let said = self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str());
-        rules.sheet((foot::mode_name(self.mode), &does), said, marked, width)
+        let key = self.key_for("mode").unwrap_or_else(|| "/mode".into());
+        rules.sheet((foot::mode_name(self.mode), &does, &key), said, marked, width)
     }
 
     /// Says whether the key was for this page.
@@ -85,6 +86,7 @@ impl App {
     /// What came of an order, and the rules as they count now.
     pub fn rules_changed(&mut self, order: RuleOrder, rows: Vec<RuleRow>, result: Result<(), RuleTrouble>) {
         let may_have_all = self.may_choose(PermissionMode::Bypass);
+        let key = self.key_for("mode").unwrap_or_else(|| "/mode".into());
         let Some(page) = &mut self.page else { return };
         let About::Rules(rules) = &mut page.about else { return };
         rules.rows = rows;
@@ -93,7 +95,7 @@ impl App {
         let trouble = result.err().map(|trouble| match trouble {
             RuleTrouble::Said(words) => words,
             RuleTrouble::TooWide => {
-                let more = if may_have_all { ", or use Full access for a while with shift+tab" } else { "" };
+                let more = if may_have_all { format!(", or use Full access for a while with {key}") } else { String::new() };
                 let is_about_files = matches!(&order, RuleOrder::Add { rule, .. }
                     if ["Edit", "Write", "NotebookEdit", "apply_patch"].iter().any(|tool| rule.starts_with(tool)));
                 let what = if is_about_files {

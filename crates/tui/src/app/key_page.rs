@@ -57,7 +57,7 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("ctrl+c", "stop or exit", "clear the prompt before exiting"),
         key("ctrl+t", "show agents", "open, answer or stop a running agent    again for the steps"),
         key("ctrl+r", "search prompts", ""),
-        key("ctrl+g", "open your editor", ""),
+        key("ctrl+g", "open your editor", "ctrl+x ctrl+e does the same"),
         key("cmd+v", "paste text", ""),
         key("ctrl+v", paste, ""),
         key("ctrl+s", "save draft", "press again at an empty prompt to restore it"),
@@ -81,6 +81,8 @@ fn defaults(mac: bool) -> Vec<Binding> {
         extra("ctrl+y", "paste what you cut", ""),
         extra("pageup", "scroll up a page", "shift+up scrolls one line"),
         extra("pagedown", "scroll down a page", "shift+down scrolls one line"),
+        extra("ctrl+n", "go down a line, or to the next prompt", ""),
+        extra(":smile:", "type a picture by its name", ""),
         extra("ctrl+l", "redraw the screen", ""),
     ]
 }

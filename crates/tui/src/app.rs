@@ -438,6 +438,8 @@ pub struct App {
     /// What this session changed and nobody has committed yet, and how many files more there are than it has room
     /// for. The head counts it, and `/diff` shows it.
     work: (Vec<changes::Changed>, u64),
+    /// Something may have changed files since then, and nobody knows yet what.
+    looks_at_work: bool,
     /// The session stands in the terminal's own scrollback.
     is_inline: bool,
     /// Drafts put aside for later with the names of their files, the newest last.
@@ -643,6 +645,8 @@ pub enum Effect {
     SignIn,
     /// Show what other programs are set up with and bring it over after a yes, with the terminal given back meanwhile.
     Import,
+    /// Write from now on what the program does into a file, and say into which.
+    Debug,
     SignOut,
     /// The person said yes to the workspace that [`App::signed_in`] named. The next command counts
     /// on it.
@@ -833,6 +837,7 @@ impl App {
             rekeying: None,
             pull_request: None,
             work: (Vec::new(), 0),
+            looks_at_work: false,
             is_inline: false,
             aside: Vec::new(),
             wanted_mode: None,
@@ -1469,13 +1474,14 @@ impl App {
         match outcome {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => {
+                let agents = self.key_for("agents").unwrap_or_else(|| "/tasks".into());
                 // Whoever works in the background isn't part of the turn.
                 let go_on = match self.agents.running() {
                     0 => String::new(),
                     1 if self.has_alt => ". 1 agent goes on, alt+x twice stops it".to_owned(),
-                    1 => ". 1 agent goes on, ctrl+t shows it".to_owned(),
+                    1 => format!(". 1 agent goes on, {agents} shows it"),
                     count if self.has_alt => format!(". {count} agents go on, alt+x twice stops them"),
-                    count => format!(". {count} agents go on, ctrl+t shows them"),
+                    count => format!(". {count} agents go on, {agents} shows them"),
                 };
                 let is_back = was_waiting && !self.goals.is_round() && self.ask_once_more();
                 let again = if is_back { format!(". {SEND_AGAIN}") } else { String::new() };
@@ -1792,11 +1798,24 @@ impl App {
         is_other
     }
 
+    /// Something may have changed files. What it was comes with [`Self::set_work`].
+    pub fn work_may_be_new(&mut self) {
+        self.looks_at_work = true;
+    }
+
+    /// The key that does this now, the person's own one first. `None` when none does.
+    pub(crate) fn key_for(&self, action: &str) -> Option<String> {
+        let keys = self.shortcuts.keys_of(action);
+        keys.split(", ").next().filter(|key| !key.is_empty()).map(str::to_owned)
+    }
+
     /// What this session changed and nobody has committed yet, and how many files more there are. A page that shows
     /// it follows. Says whether it is anything else than before.
     pub fn set_work(&mut self, files: Vec<changes::Changed>, more: u64) -> bool {
         let work = (files, more);
-        if self.work == work {
+        let was_looking = std::mem::take(&mut self.looks_at_work);
+        // A page that said that it looks has to say now that there is nothing.
+        if self.work == work && !(was_looking && work.0.is_empty()) {
             return false;
         }
         self.work = work;
@@ -1890,7 +1909,9 @@ impl App {
         let (files, more) = self.work.clone();
         let names = files.iter().map(|file| file.diff.path.clone()).collect();
         if files.is_empty() {
-            self.open_changes(&Since::Session, "", Vec::new(), "No file at the moment");
+            // An empty answer stands there only once it is one.
+            let says = if self.looks_at_work { "Looking …" } else { "No file at the moment" };
+            self.open_changes(&Since::Session, "", Vec::new(), says);
         } else {
             self.show_files(&Since::Session, files, more);
         }
@@ -2018,10 +2039,11 @@ impl App {
     /// The kinds of agents there are: those of the person with what they are for, then ours.
     pub fn show_kinds(&mut self, own: &[(String, String)], ours: &[(String, String)]) {
         let mut page = String::new();
+        let agents = self.key_for("agents").unwrap_or_else(|| "/tasks".into());
         match self.agents.count() {
             0 => {}
-            1 => page.push_str("One has worked in this session. `ctrl+t` shows it.\n"),
-            count => page.push_str(&format!("{count} have worked in this session. `ctrl+t` shows them.\n")),
+            1 => page.push_str(&format!("One has worked in this session. `{agents}` shows it.\n")),
+            count => page.push_str(&format!("{count} have worked in this session. `{agents}` shows them.\n")),
         }
         for (title, kinds) in [("Yours", own), ("Built-in", ours)] {
             if kinds.is_empty() {

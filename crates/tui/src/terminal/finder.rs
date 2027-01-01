@@ -200,6 +200,11 @@ pub trait Host: Send + Sync {
     /// Let the workspace pay that [`Host::sign_in`] named. Must not wait for the network.
     fn accept_payer(&self) {}
 
+    /// Write from now on what the program does into a file. Gives words for the person, with its name.
+    fn debug(&self) -> Result<String, String> {
+        Err("There is no log here".into())
+    }
+
     /// Forget the sign-in on this computer. No request goes out after it. Gives words for the
     /// person.
     fn sign_out(&self) -> Result<String, String> {

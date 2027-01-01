@@ -27,6 +27,7 @@ use ignore::WalkBuilder;
 
 use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
 use crate::{
+    debug_log,
     headless::args::RunArgs,
     import, models, out, presence,
     session::{
@@ -351,6 +352,10 @@ impl Host for Folder {
 
     fn accept_payer(&self) {
         self.paying.accept();
+    }
+
+    fn debug(&self) -> Result<String, String> {
+        debug_log::start_now()
     }
 
     fn sign_out(&self) -> Result<String, String> {

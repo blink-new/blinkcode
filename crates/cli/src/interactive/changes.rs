@@ -93,6 +93,7 @@ pub async fn keep(
     tokio::spawn(ask_git(root, asked, answer, waiting));
     let mut touched = Touched::default();
     changed.mark_changed();
+    inbox.work_may_be_new();
     loop {
         tokio::select! {
             rang = changed.changed() => {

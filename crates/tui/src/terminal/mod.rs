@@ -701,6 +701,10 @@ impl Window<'_> {
                         thread::spawn(move || inbox.system(Message::LookedAgain(host.look_again())));
                     }
                     Effect::AcceptPayer => self.host.accept_payer(),
+                    Effect::Debug => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.say(host.debug().unwrap_or_else(|why| why)));
+                    }
                     Effect::SignOut => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -855,6 +859,7 @@ impl Window<'_> {
                 Message::Branch(branch) => {
                     self.is_dirty |= app.set_branch(branch);
                 }
+                Message::WorkMayBeNew => app.work_may_be_new(),
                 Message::Work(files, more) => {
                     self.is_dirty |= app.set_work(files, more);
                 }

@@ -152,7 +152,7 @@ impl RulesPage {
     /// The mode with what it does, and what was said about the last key, which stands below the marked rule.
     pub fn sheet(
         &self,
-        (mode, does): (&str, &str),
+        (mode, does, mode_key): (&str, &str, &str),
         said: Option<&str>,
         marked: usize,
         width: usize,
@@ -166,7 +166,7 @@ impl RulesPage {
             wrap(&Line::new(words, style), width, &none, &none, rows);
         };
         say(&mut sheet.rows, mode, TEXT.bold());
-        say(&mut sheet.rows, &format!("{does}. shift+tab changes the mode"), TEXT);
+        say(&mut sheet.rows, &format!("{does}. {mode_key} changes the mode"), TEXT);
         sheet.rows.push(Line::default());
         if let Some(problem) = &self.problem {
             say(&mut sheet.rows, &text::exact(problem), WARN);

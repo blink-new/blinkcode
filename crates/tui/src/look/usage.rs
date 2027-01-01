@@ -519,6 +519,7 @@ pub fn status(
         wrap(&Line::new(&text::exact(value).replace('\n', " "), TEXT), width, &first, &next, &mut out);
         out
     };
+    const BLINK: &str = "Blink";
     let is_account = |name: &str| name == "Sign-in";
     let mut out: Vec<Line> = own
         .iter()
@@ -527,7 +528,8 @@ pub fn status(
         .collect();
     let sign_in = more.iter().find(|(name, _)| is_account(name)).map_or("…", |(_, value)| value);
     let account = match (&status.workspace, sign_in.split_once(", ")) {
-        (Some(workspace), Some((_, key))) => format!("{workspace}, {key}"),
+        // Of another provider it is no business which workspace of Blink one is signed in to.
+        (Some(workspace), Some((BLINK, key))) => format!("{workspace}, {key}"),
         _ => sign_in.to_owned(),
     };
     out.extend(rows_of("Account", &account));

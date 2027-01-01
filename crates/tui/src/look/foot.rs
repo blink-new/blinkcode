@@ -43,6 +43,9 @@ pub struct Foot<'a> {
     pub has_model: bool,
     /// Nothing was said yet, so there is room for how to change the mode.
     pub is_start: bool,
+    /// The keys that change the mode and show the agents, when there are some.
+    pub mode_key: Option<String>,
+    pub agents_key: Option<String>,
     /// An agent has its own model, and nothing of it can be changed from here.
     pub can_change: bool,
 }
@@ -123,13 +126,22 @@ impl Foot<'_> {
                 1,
                 self.mode
                     .filter(|_| self.is_start && self.can_change)
-                    .and_then(|_| words("(shift+tab change)", SOFT)),
+                    .and(self.mode_key.as_ref())
+                    .and_then(|key| words(&format!("({key} change)"), SOFT)),
                 Some(Hit::Key(next_mode)),
             ),
             (4, wide, words("No sandbox", SOFT).filter(|_| self.has_no_walls), None),
             (8, wide, self.view.and_then(|view| words(view, SOFT)), list("/view ")),
             (5, wide, self.agents(), Some(Hit::Agents)),
-            (7, 1, words("(ctrl+t)", SOFT).filter(|_| self.agents > 0), Some(Hit::Agents)),
+            (
+                7,
+                1,
+                self.agents_key
+                    .as_ref()
+                    .filter(|_| self.agents > 0)
+                    .and_then(|key| words(&format!("({key})"), SOFT)),
+                Some(Hit::Agents),
+            ),
             (6, wide, self.pull_request.map(in_short), address),
         ];
         let mut fits = [false; 9];

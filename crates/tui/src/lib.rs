@@ -21,6 +21,7 @@ mod composer;
 mod connect;
 mod diff;
 mod drafts;
+mod emoji;
 #[allow(dead_code, reason = "the view for providers uses the rest of it")]
 mod field;
 mod find;

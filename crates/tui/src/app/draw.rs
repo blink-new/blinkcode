@@ -279,7 +279,7 @@ impl App {
             servers: servers::waiting_for_somebody(&self.servers),
             others_have: self.others_have.as_ref().map(|(what, place)| (&**what, *place)),
             is_before: false,
-            has_alt: self.has_alt,
+            model_key: self.key_for("model").filter(|key| self.has_alt || !key.contains("alt+")),
             news: &self.news,
         }
     }
@@ -442,6 +442,8 @@ impl App {
             has_cost: self.look.cost,
             has_model: true,
             is_start: self.transcript.has_not_begun() && agent.is_none(),
+            mode_key: self.key_for("mode"),
+            agents_key: self.key_for("agents"),
             can_change: agent.is_none(),
         }
     }

@@ -759,6 +759,7 @@ async fn relay(
                         }
                         let may_have_changed = now.changing.event(&event.body);
                         if may_have_changed {
+                            inbox.work_may_be_new();
                             now.changed.send_replace(());
                             inbox.branch(folder::branch(Path::new(now.started.facts.folder())));
                         }
@@ -910,6 +911,7 @@ impl Current {
             masker: started.session.masker(),
             rules: started.rules.clone(),
             providers: started.providers.clone(),
+            model: None,
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));

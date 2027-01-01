@@ -886,6 +886,28 @@ async fn plain_mode_is_a_conversation_in_lines() {
     assert!(!terminal.raw_output().contains(&0x1b) || cfg!(windows), "no code at all");
 }
 
+/// F-0031: from a running session, too. One program writes one file, and says which as often as it is asked. Nothing that
+/// was said stands in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_is_begun_from_a_running_session() {
+    let stage = Stage::new([Reply::text("It is a shop.")]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/debug");
+    wait_for_words(&terminal, "It holds no prompt, no file and no key");
+    say(&terminal, "private words");
+    terminal.wait_for("It is a shop.").unwrap();
+    say(&terminal, "/debug");
+    wait_for_words(&terminal, "It is being written already, to");
+    let logs = stage.home.path().join("blinkcode/data/logs");
+    let is_ours = |name: &str| name.starts_with("debug-");
+    let files: Vec<_> = std::fs::read_dir(logs).unwrap().map(|file| file.unwrap()).collect();
+    let files: Vec<_> = files.iter().filter(|file| is_ours(file.file_name().to_str().unwrap())).collect();
+    assert_eq!(files.len(), 1);
+    let log = std::fs::read_to_string(files[0].path()).unwrap();
+    assert!(log.contains("turn started") && !log.contains("private words"), "{log}");
+}
+
 /// What the agent says about a command stays in one row of a narrow terminal, so no part of it stands where our own
 /// lines begin.
 #[tokio::test(flavor = "multi_thread")]

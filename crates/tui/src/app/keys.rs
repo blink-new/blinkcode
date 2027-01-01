@@ -9,6 +9,7 @@ use crate::{
     ask::Done,
     choices::Keyboard,
     commands::{Asked, BUILTINS, SessionWish},
+    emoji,
     fuzzy::Nearness,
     history::Earlier,
     input::{Mouse, MouseKind},
@@ -293,6 +294,10 @@ impl App {
             self.page = None;
             return;
         }
+        if self.reading.is_some() && self.questions.is_empty() {
+            self.stop_reading();
+            return self.transcript.go_to_end();
+        }
         if self.panel_covers_prompt() {
             self.uncover_prompt();
         } else if self.covered.is_some() {
@@ -477,6 +482,16 @@ impl App {
             Code::Char('t') if key.alt => self.type_command("/effort "),
             Code::Tab if is_plain && self.turn.is_some() && !self.draft.is_blank() => self.queue_draft(),
             Code::Char('g') if key.ctrl => self.effects.push(Effect::Edit(self.draft.for_editor())),
+            Code::Char('x') if key.ctrl => self.ask_again(Again::Editor, ""),
+            Code::Char('e') if key.ctrl && self.is_second(&Again::Editor) => {
+                self.effects.push(Effect::Edit(self.draft.for_editor()));
+            }
+            // Down in an editor and a shell, so it does what the arrow does.
+            Code::Char('n') if key.ctrl && !key.alt => {
+                if !self.draft.go_row(true) {
+                    self.newer();
+                }
+            }
             Code::Char('r') if key.ctrl => self.open_history(),
             Code::Char('o') if key.ctrl => {
                 if !self.draft.open_chip() {
@@ -534,6 +549,12 @@ impl App {
                 if was_empty {
                     self.is_command = letter == '/' && !self.draft.is_own();
                     self.pasted_name = None;
+                }
+                if letter == ':' && !key.burst && !self.is_command && !self.draft.is_own() {
+                    let before = &self.draft.text()[..self.draft.cursor()];
+                    if let Some((from, picture)) = emoji::at_end(before) {
+                        self.draft.complete(from, picture);
+                    }
                 }
                 self.complete(key);
             }
@@ -1056,6 +1077,7 @@ impl App {
                 letters.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
             }
             Asked::Import => self.effects.push(Effect::Import),
+            Asked::Debug => self.effects.push(Effect::Debug),
             // The plan tells whether it would take something away that came since. See `planned`.
             Asked::Redo => match self.redo {
                 Some(to_event) => self.commands.push(Command::PlanRewind { to_event: Some(to_event) }),
@@ -1613,6 +1635,15 @@ impl App {
         let elsewhere = commands::elsewhere(query).filter(|_| !is_own);
         let elsewhere = elsewhere
             .map(|why| Item::new(format!("/{query}"), why).that_fits(commands::fit_of_elsewhere(query)));
+        let says_what_to_use = elsewhere.is_some() && commands::fit_of_elsewhere(query) == Fit::Elsewhere;
+        // One of our second names that only begins like that isn't what they meant: `/app` is no `/approvals`.
+        let builtin = builtin.zip(BUILTINS).map(|(mut item, builtin)| {
+            let is_second_name = item.label != format!("/{}", builtin.name);
+            if says_what_to_use && is_second_name && item.fit(query) < Some(Fit::Whole) {
+                item.fits = Some(Fit::Within);
+            }
+            item
+        });
         let mut all: Vec<Item> = builtin.chain(elsewhere).chain(self.custom_commands()).collect();
         let has_name = all.iter().any(|item| item.fit(query) >= Some(Fit::Elsewhere));
         if has_name || query.chars().count() < LEAST_ABOUT {

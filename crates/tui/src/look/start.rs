@@ -28,8 +28,8 @@ pub struct Start<'a> {
     pub effort: &'a str,
     pub payer: &'a str,
     pub is_signed_out: bool,
-    /// Keys with Alt reach the program.
-    pub has_alt: bool,
+    /// The key that opens the list of models, when one does and reaches the program.
+    pub model_key: Option<String>,
     /// The page before the first session: nothing runs yet, so there is no model to name.
     pub is_before: bool,
     /// What came with the version that runs for the first time.
@@ -222,7 +222,7 @@ impl Start<'_> {
         let field_end = top + head.height + 1 + FIELD;
         let words = head.words(self).into_iter().map(|(row, words)| (top + row, head.beside, words));
         let mut out: Vec<_> = words.collect();
-        out.push((field_end + 1, *place, keys(place.width, self.has_alt)));
+        out.push((field_end + 1, *place, keys(place.width, self.model_key.as_deref())));
         let known = known.into_iter().enumerate();
         out.extend(known.map(|(at, line)| (field_end + 3 + at, *place, line)));
         Arranged { rows: out, field_end, head, top }
@@ -317,16 +317,15 @@ pub fn notes_in_words(count: usize) -> String {
 }
 
 /// How to begin. In a narrow window the last line is missed the least.
-fn keys(width: usize, has_alt: bool) -> Drawn {
+fn keys(width: usize, model_key: Option<&str>) -> Drawn {
     let letter = |letter| Hit::Key(Key::new(Code::Char(letter)));
     let mut keys = vec![
         ("@", " files", letter('@')),
         ("/", " commands", letter('/')),
         ("?", " help", letter('?')),
-        if has_alt {
-            ("alt+p", " model", Hit::List("/model "))
-        } else {
-            ("/model", " switch model", Hit::List("/model "))
+        match model_key {
+            Some(key) => (key, " model", Hit::List("/model ")),
+            None => ("/model", " switch model", Hit::List("/model ")),
         },
     ];
     let wide = GAP.len() + 1;

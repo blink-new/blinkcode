@@ -366,6 +366,7 @@ impl Plain {
                 }
                 lines.iter().for_each(|line| self.say(text::prose(&text::spoken(line))));
             }
+            Asked::Debug => self.say(text::prose(&host.debug().unwrap_or_else(|why| why))),
             Asked::Hooks => host.hooks().iter().for_each(|row| self.say(text::prose(&row.in_words()))),
             Asked::Rules => {
                 let rows = host.rules();
@@ -608,6 +609,7 @@ impl Plain {
                 }
                 // A skill of the person's own may have the name. Only the engine knows them here.
                 Asked::Unknown | Asked::Elsewhere(_) | Asked::Mention(_) | Asked::Import => {}
+                asked @ Asked::Debug => self.wants.push(asked),
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });

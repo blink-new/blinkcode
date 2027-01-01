@@ -106,6 +106,10 @@ impl Waiting {
             let mut held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
             held.iter_mut().for_each(|held| held.timed = Some(event.body.clone()));
         }
+        if let (None, EventBody::ModelChanged { model }) = (&event.agent_id, &event.body) {
+            let mut held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+            held.iter_mut().for_each(|held| held.about.model = Some(model.clone()));
+        }
     }
 
     /// The hooks as they are now, and which of them can't run.
@@ -289,6 +293,7 @@ mod tests {
         let live = Live::new(config.clone(), true);
         let waiting = Waiting::default();
         let about = About {
+            model: None,
             start: serde_json::Value::Null,
             live: Arc::clone(&live),
             kinds: Default::default(),
