@@ -83,10 +83,9 @@ pub trait SessionHost: Send + Sync {
         Err(ToolError::Failed("This session can't take a secret.".into()))
     }
 
-    /// Hides the secrets of this session, also those that are still to come.
-    fn masker(&self) -> Masker {
-        Masker::default()
-    }
+    /// Hides the secrets of this session, also those that are still to come. Whoever stands between a tool and the
+    /// session passes it on: what a tool saves is searched with it.
+    fn masker(&self) -> Masker;
 
     /// The mode that holds now. It can change while the session runs.
     fn permission_mode(&self) -> PermissionMode {

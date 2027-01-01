@@ -23,6 +23,10 @@ struct Notes {
 
 #[async_trait::async_trait]
 impl SessionHost for Notes {
+    fn masker(&self) -> blinkcode_protocol::Masker {
+        blinkcode_protocol::Masker::default()
+    }
+
     async fn ask(&self, _: Vec<Question>) -> Result<Vec<String>, ToolError> {
         unreachable!()
     }

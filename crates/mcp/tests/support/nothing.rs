@@ -61,6 +61,10 @@ impl FileJournal for Nothing {
 
 #[async_trait::async_trait]
 impl SessionHost for Nothing {
+    fn masker(&self) -> blinkcode_protocol::Masker {
+        blinkcode_protocol::Masker::default()
+    }
+
     async fn ask(&self, _questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
         Err(ToolError::Failed("not here".into()))
     }

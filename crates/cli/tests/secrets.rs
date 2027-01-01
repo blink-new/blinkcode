@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::Stdio;
 
-use blinkcode_testkit::{Reply, look::is_idle};
+use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 
 mod support;
@@ -467,6 +467,33 @@ async fn with_full_access_a_question_says_that_a_secret_can_go_anywhere() {
     assert!(!screen.contains('*'), "{screen}");
     leave(terminal);
     assert!(!stage.project.path().join("ran").exists());
+}
+
+/// F-0690. A command of the person's own can print the value from a file of theirs. What is too long for the screen is
+/// kept whole in a file of ours, and the next prompt tells the model what was printed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_of_the_person_saves_no_secret_either() {
+    let stage = stage().await;
+    stage.write(
+        "keys.txt",
+        &format!("{}key = {VALUE}\n{}", "a line\n".repeat(3_000), "a line\n".repeat(3_000)),
+    );
+    stage.model.push(Reply::text("I see."));
+    let terminal = open(&stage, &["--secret-env", "STRIPE_KEY"], &[("STRIPE_KEY", VALUE)]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("!cat -n keys.txt").unwrap();
+    terminal.wait_for("cat -n keys.txt").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("6001").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "what was that?");
+    terminal.wait_for("I see.").unwrap();
+    let written = terminal.raw_output();
+    assert_eq!(leave(terminal), 0);
+    let saved = traces_below(stage.home.path());
+    assert_eq!(saved, [""; 0]);
+    assert_eq!(traces("the terminal", &written), [""; 0]);
+    assert_eq!(traces("the request", stage.asked()[0].to_string().as_bytes()), [""; 0]);
 }
 
 /// In plain lines and in a script nobody can type a secret. The person reads the whole way out, and the model hears

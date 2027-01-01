@@ -6,7 +6,8 @@ use std::{sync::Arc, time::Instant};
 
 use blinkcode_api::{AgentRequest, CommandRunner, Confinement, SessionHost, Tool, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    EventBody, OwnCommand, OwnEnd, Question, Todo, ToolCall, ToolContent, ToolSpec, message::OWN_COMMAND,
+    EventBody, Masker, OwnCommand, OwnEnd, Question, Todo, ToolCall, ToolContent, ToolSpec,
+    message::OWN_COMMAND,
 };
 use serde_json::json;
 use tokio::{sync::mpsc, task::spawn_blocking};
@@ -163,6 +164,10 @@ struct ForPerson(Arc<AgentHost>);
 impl SessionHost for ForPerson {
     fn is_of_the_person(&self) -> bool {
         true
+    }
+
+    fn masker(&self) -> Masker {
+        self.0.masker()
     }
 
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
