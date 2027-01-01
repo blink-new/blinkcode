@@ -474,15 +474,17 @@ async fn with_full_access_a_question_says_that_a_secret_can_go_anywhere() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_of_the_person_saves_no_secret_either() {
     let stage = stage().await;
-    stage.write(
-        "keys.txt",
-        &format!("{}key = {VALUE}\n{}", "a line\n".repeat(3_000), "a line\n".repeat(3_000)),
-    );
+    // Not in the project: undo keeps the files there as they were.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let keys = elsewhere.path().join("keys.txt");
+    std::fs::write(&keys, format!("{}key = {VALUE}\n{}", "a line\n".repeat(3_000), "a line\n".repeat(3_000)))
+        .unwrap();
+    let command = format!("cat -n {}", keys.display());
     stage.model.push(Reply::text("I see."));
     let terminal = open(&stage, &["--secret-env", "STRIPE_KEY"], &[("STRIPE_KEY", VALUE)]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
-    terminal.type_text("!cat -n keys.txt").unwrap();
-    terminal.wait_for("cat -n keys.txt").unwrap();
+    terminal.type_text(&format!("!{command}")).unwrap();
+    terminal.wait_for("keys.txt").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("6001").unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
