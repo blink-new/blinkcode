@@ -27,6 +27,7 @@ use crate::{
     servers::{MoreServers, Server},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
+    unread::Unread,
     usage::News,
 };
 
@@ -35,6 +36,8 @@ const MAX_LIVE_OUTPUT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
+    /// Before the events of an earlier session.
+    Unread(Unread),
     Resized,
     Suspend,
     Continued,
@@ -204,6 +207,11 @@ impl Inbox {
         if !batch.collects {
             self.0.changed.notify_one();
         }
+    }
+
+    /// What the events of an earlier session have only the beginning of. It goes before them.
+    pub fn unread(&self, unread: Unread) {
+        self.system(Message::Unread(unread));
     }
 
     /// Nothing more will come: the screen may close.

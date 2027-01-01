@@ -547,6 +547,85 @@ async fn a_huge_session_opens_scrolls_and_searches_in_the_program() {
     assert!(middle < Duration::from_millis(1500), "{middle:?}");
 }
 
+/// F-0509: a session whose words are long: 20 MB pasted, 18 MB answered, 96 MB thought, and 56 MB that other agents
+/// wrote. What nobody looks at stays in its file.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn a_session_of_long_texts_opens_at_once_and_stays_small() {
+    use blinkcode_protocol::{EventBody, Message, Part, Role};
+    let stage = Stage::new([]).await;
+    let store = blinkcode_store::Store::open(stage.home.path().join("blinkcode/data")).unwrap();
+    let cwd = stage.project.path().to_owned();
+    let session = store.create(blinkcode_store::NewSession { cwd, id: None, title: None }).unwrap();
+    let add = |agent: Option<&str>, body: EventBody| {
+        assert_eq!(session.append(agent, body).unwrap().unsaved, None);
+    };
+    // No two lines are the same, or the file would hold them once.
+    let long = |what: &str, number: usize, kilobytes: usize| -> String {
+        let line =
+            |at: usize| format!("{what} {number}, line {at}: the value is read before the lock is held\n");
+        (0..kilobytes * 1_000 / line(100).len()).map(line).collect()
+    };
+    let said = |who: &str, number: usize| {
+        let thought = Part::Reasoning { text: long(&format!("{who} thought"), number, 16), opaque: None };
+        let answer = Part::Text { text: format!("{}\n\n{who} ends {number}", long(who, number, 12)) };
+        Message { role: Role::Assistant, parts: vec![thought, answer] }
+    };
+    for agent in 0..20 {
+        let id = format!("agent_{agent}");
+        let (name, model, task) = (format!("worker {agent}"), "test/model".into(), "Look for it".into());
+        add(None, EventBody::AgentStarted { id: id.clone(), name, model, task, kind: None, folder: None });
+        for number in 0..100 {
+            add(Some(&id), EventBody::MessageAdded { message: said("worker", agent * 100 + number) });
+        }
+        let ended = (true, format!("found {agent}"), false, false);
+        let (ok, summary, cut_off, stopped) = ended;
+        add(None, EventBody::AgentFinished { id, ok, summary, cut_off, stopped });
+    }
+    for number in 0..1_500 {
+        // The engine sums up long before a model can't read any more, and holds only what came after that.
+        if number % 15 == 14 {
+            add(
+                None,
+                EventBody::Compacted {
+                    before_tokens: 900_000,
+                    after_tokens: 5_000,
+                    summary: "It works.".into(),
+                    start: Some("What happened so far: it works.".into()),
+                    kept_from: None,
+                    cleared_before: None,
+                },
+            );
+        }
+        if number % 3 == 0 {
+            add(None, EventBody::MessageAdded { message: Message::user(long("paste", number, 40)) });
+        }
+        add(None, EventBody::MessageAdded { message: said("answer", number) });
+        for more in 0..3 {
+            let text = long("more thought", number * 3 + more, 16);
+            let parts =
+                vec![Part::Reasoning { text, opaque: None }, Part::Text { text: format!("step {more}") }];
+            add(None, EventBody::MessageAdded { message: Message { role: Role::Assistant, parts } });
+        }
+    }
+    add(None, EventBody::MessageAdded { message: Message::assistant("the last answer") });
+    let id = session.id().to_string();
+    drop(session);
+    let mut opening = Vec::new();
+    let mut memory = Vec::new();
+    for _ in 0..5 {
+        let start = Instant::now();
+        let terminal = person::open(&stage, &["--resume", &id], &[]);
+        terminal.wait_for("the last answer").unwrap();
+        opening.push(start.elapsed());
+        memory.push(memory_of(stage.home.path()));
+    }
+    println!("long texts: {opening:?}, memory: {memory:?} MB");
+    assert!(middle(opening) < Duration::from_millis(1000));
+    assert!(memory.iter().all(|memory| *memory < 200), "{memory:?} MB");
+}
+
 /// F-0496: the list of 50,000 sessions, inside the program. No session file can be read, so
 /// it is there without one.
 #[tokio::test(flavor = "multi_thread")]

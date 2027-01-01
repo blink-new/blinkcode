@@ -415,3 +415,50 @@ async fn the_command_line_is_what_a_session_was_left_in() {
         assert_eq!(leave(terminal), 0);
     }
 }
+
+/// Long thoughts, and long answers of other agents, stay in the file of a session that goes on. They are there in full
+/// as soon as somebody looks at them or searches them.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_few_people_read_is_whole_when_they_do() {
+    use blinkcode_protocol::{EventBody, Message, Part, Role};
+    let long = |what: &str| -> String { (0..400).map(|n| format!("- {what} row {n:03}\n")).collect() };
+    let stage = stage(&[]).await;
+    let store = blinkcode_store::Store::open(stage.home.path().join("blinkcode/data")).unwrap();
+    let cwd = stage.project.path().to_owned();
+    let session = store.create(blinkcode_store::NewSession { cwd, id: None, title: None }).unwrap();
+    let add = |agent: Option<&str>, body: EventBody| drop(session.append(agent, body).unwrap());
+    let said = |thought: String, answer: String| {
+        let parts = vec![Part::Reasoning { text: thought, opaque: None }, Part::Text { text: answer }];
+        EventBody::MessageAdded { message: Message { role: Role::Assistant, parts } }
+    };
+    add(None, EventBody::MessageAdded { message: Message::user("Ask the scout.") });
+    let (id, name, model) = ("a1".to_owned(), "scout".to_owned(), "test/model".to_owned());
+    let task = "Look around".to_owned();
+    add(None, EventBody::AgentStarted { id, name, model, task, kind: None, folder: None });
+    add(Some("a1"), said(long("what the scout thought"), long("what the scout saw")));
+    let (id, summary) = ("a1".to_owned(), "All seen.".to_owned());
+    add(None, EventBody::AgentFinished { id, ok: true, summary, cut_off: false, stopped: false });
+    add(None, said(long("what was thought"), "The scout is back.".into()));
+    drop(session);
+
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("The scout is back.").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/view verbose").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("what was thought row 399").unwrap();
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("scout").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("what the scout saw row 399").unwrap();
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("/ search").unwrap();
+    terminal.type_text("/").unwrap();
+    terminal.wait_for("close search").unwrap();
+    terminal.type_text("scout thought row 398").unwrap();
+    terminal.wait_for("1 of 1").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert!(terminal.screen().contains("what the scout thought row 398"), "{}", terminal.screen());
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
