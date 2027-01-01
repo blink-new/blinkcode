@@ -11,7 +11,7 @@ use std::{
 use blinkcode_api::{
     CommandError, CommandOutput, CommandRequest, CommandRunner, Confinement, LetGo, RunningCommand, Unreached,
 };
-use blinkcode_permissions::open_hosts;
+use blinkcode_permissions::{open_hosts, refused_hosts};
 use blinkcode_protocol::Secret;
 use blinkcode_sandbox::{NetworkPolicy, SandboxRunner};
 use tokio::sync::mpsc::Receiver;
@@ -50,7 +50,8 @@ impl Runner {
         if let Confinement::Sandbox { network: true, only_hosts: Some(hosts), .. } = confinement {
             known.opened.extend(hosts.iter().cloned());
         }
-        let policy = policy(&open_hosts(&config), &known.opened, &network.denied_domains);
+        let policy = policy(&open_hosts(&config), &known.opened, &network.denied_domains)
+            .refusing(refused_hosts(&config));
         if policy != known.policy {
             self.sandbox.set_network_policy(policy.clone());
             known.policy = policy;

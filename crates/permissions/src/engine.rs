@@ -191,6 +191,17 @@ pub fn open_hosts(config: &Config) -> Vec<String> {
     counts.filter(|name| own.contains(name)).cloned().collect()
 }
 
+/// The hosts that a rule refuses to every command. The sandbox has to know them: a script can name one where nobody
+/// sees it before it runs.
+pub fn refused_hosts(config: &Config) -> Vec<String> {
+    let rules = RuleSet::from_config(config).rules.into_iter().filter(|rule| rule.behavior == Behavior::Deny);
+    let hosts = rules.filter_map(|rule| match rule.covers {
+        Covers::Hosts(names) => Some(names),
+        _ => None,
+    });
+    hosts.flatten().collect()
+}
+
 /// Rules, folders and the sandbox, ready to decide.
 #[derive(Debug, Clone)]
 pub struct PermissionEngine {

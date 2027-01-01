@@ -86,6 +86,67 @@ async fn the_hosts_of_the_settings_count_at_once() {
     assert_eq!(stage.read("runs").lines().count(), 3);
 }
 
+/// What a session says about a host in a script and about an address, each of which nobody could know before. A name
+/// that is looked up was let through: nobody has one that ends in `.test`. Nor does anybody have this address.
+async fn tries(stage: &Stage, company: &Value, args: &[&str]) -> Vec<String> {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("managed.json"), company.to_string()).unwrap();
+    stage.write("address.sh", "curl -sSf -m 5 http://203.0.113.7/a.woff\n");
+    let commands = ["sh fetch.sh", "sh address.sh", "curl -sSf -m 5 http://fonts.test/a.woff"];
+    for (at, command) in commands.iter().enumerate() {
+        let id = format!("c{at}");
+        stage.model.push(Reply::tool_calls(&[(&id, "Bash", json!({"command": command}))]));
+    }
+    stage.model.push(Reply::text("Done."));
+    let mut command = stage.command(&[&["-p", "go", "--trust"], args].concat());
+    command.env("BLINKCODE_POLICY", folder.path());
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.stdout, "Done.\n", "{args:?}: {}", ended.stderr);
+    results(stage)
+}
+
+fn went_out(told: &str) -> bool {
+    ["could not be found", "private network", "did not answer"].iter().any(|sign| told.contains(sign))
+}
+
+/// A company that wants its commands offline says so with one line. It holds in every mode, for names and for
+/// addresses, and whatever the person has opened for themselves.
+#[tokio::test]
+async fn a_company_keeps_commands_offline_in_every_mode() {
+    let opened = json!({
+        "sandbox": {"network": {"allowedDomains": ["fonts.test", "203.0.113.7"]}},
+        "permissions": {"allow": ["Bash(curl:*)", "Bash(network:fonts.test)", "Bash(network:203.0.113.7)"]},
+    });
+    let company = json!({"sandbox": {"allowUnconfined": false, "network": {"deniedDomains": ["*"]}}});
+    for mode in ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypass"] {
+        let stage = stage().await;
+        set(&stage, &opened);
+        let got = tries(&stage, &company, &["--permission-mode", mode]).await;
+        assert!(got.len() == 3 && !got.iter().any(|told| went_out(told)), "{mode}: {got:#?}");
+    }
+    // Without that line the same commands go out, or this shows nothing. That nothing leaves the sandbox says
+    // nothing about the network.
+    let stage = stage().await;
+    let company = json!({"sandbox": {"allowUnconfined": false}});
+    let got = tries(&stage, &company, &["--permission-mode", "bypass"]).await;
+    assert!(went_out(&got[0]) && went_out(&got[2]), "{got:#?}");
+}
+
+/// A rule that refuses a host holds too when the host stands in a script, and every other one is open.
+#[tokio::test]
+async fn a_rule_refuses_a_host_that_nobody_could_see() {
+    let company = json!({});
+    for (rule, is_shut) in
+        [("Bash(network:fonts.test)", true), ("Bash(network:*.test)", true), ("Bash(network:test)", false)]
+    {
+        let stage = stage().await;
+        set(&stage, &json!({"permissions": {"deny": [rule]}}));
+        let got = tries(&stage, &company, &["--permission-mode", "bypass"]).await;
+        assert_eq!(went_out(&got[0]), !is_shut, "{rule}: {got:#?}");
+        assert_eq!(got[0].contains(REFUSED), is_shut, "{rule}: {got:#?}");
+    }
+}
+
 /// A command with a host open keeps the socket of a program outside that the person opened.
 #[tokio::test]
 async fn a_host_takes_no_socket_away() {
