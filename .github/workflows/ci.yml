@@ -182,6 +182,13 @@ jobs:
           TMPDIR: /mnt/clones
           BLINKCODE_TEST_CLONES: 1
 
+  # What is published for Linux is a static program, and there a library of Rust or C can do something else.
+  sandbox:
+    needs: where
+    # Also when nobody could look: a check that is skipped would count as green.
+    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
+    uses: ./.github/workflows/static-sandbox.yml
+
   # The release build aborts on a panic, so what happens then can only be tested in it.
   release:
     needs: where
@@ -214,3 +221,10 @@ jobs:
           npm install -g pnpm@12.31.0 yarn@1.22.22 bun@1.5.0
           mkdir first && (cd first && npm pack --silent @blinkdotnew/blinkcode@0.1.0 @blinkdotnew/blinkcode-linux-x64@0.1.0)
           FIRST=first node packaging/npm/prove.mjs packed newer
+      # npm 12 runs no install scripts and is stricter with options. Then Alpine, and a Debian from 2021 with an old Node.js.
+      - run: |
+          npm install -g npm@12.2.3 && FIRST=first node packaging/npm/prove.mjs packed newer npm
+          for IMAGE in node:24-alpine node:16-bullseye; do
+            echo "== $IMAGE"
+            docker run --rm -e FIRST=first -v "$PWD:/work:ro" -w /work "$IMAGE" node packaging/npm/prove.mjs packed newer npm
+          done

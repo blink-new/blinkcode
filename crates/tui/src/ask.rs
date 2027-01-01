@@ -5,7 +5,7 @@ use blinkcode_protocol::event::Question;
 
 use crate::{
     areas::{Area, Hit},
-    choices,
+    choices::{self, Keyboard},
     composer::Composer,
     input::{Code, Key},
     look::signs,
@@ -230,7 +230,7 @@ impl Ask {
         parts.join(", ")
     }
 
-    pub fn rows(&mut self, width: usize, height: usize, armed: bool) -> Panel {
+    pub fn rows(&mut self, width: usize, height: usize, armed: bool, keyboard: Keyboard) -> Panel {
         let mut areas = Vec::new();
         let mut head = Vec::new();
         if self.is_form() {
@@ -292,7 +292,11 @@ impl Ask {
         let waits = self.is_last_page() && self.mark() == self.questions.len() && !self.may_send;
         let enter =
             if self.is_last_page() && self.mark() == self.questions.len() { "send" } else { "choose" };
-        choices::end(&mut rows, choices::keys(enter, "no answer", armed && !waits, width), height);
+        choices::end(
+            &mut rows,
+            keyboard.keys((enter, "no answer"), choices::LATER, armed && !waits, width),
+            height,
+        );
         let place = |row: usize| row.checked_sub(skipped).map(|row| row + above);
         Panel {
             rows,
@@ -484,7 +488,11 @@ mod tests {
     }
 
     fn shown(ask: &mut Ask, width: usize, height: usize) -> String {
-        ask.rows(width, height, true).rows.iter().map(|row| format!("{}\n", row.text)).collect()
+        ask.rows(width, height, true, Keyboard::Question)
+            .rows
+            .iter()
+            .map(|row| format!("{}\n", row.text))
+            .collect()
     }
 
     /// The second is answered first, the first one is changed afterwards, and all go together.
@@ -541,7 +549,7 @@ mod tests {
                 ask.may_send = true;
                 press(&mut ask, &[Code::Up; 4]);
                 for row in 0..=4 {
-                    let panel = ask.rows(width, height, true);
+                    let panel = ask.rows(width, height, true, Keyboard::Question);
                     assert!(panel.rows.len() <= height, "{width}x{height}: {}", panel.rows.len());
                     assert!(panel.rows.iter().all(|line| line.width() <= width), "{width}x{height}");
                     let mark = panel.mark.unwrap();
@@ -582,7 +590,7 @@ mod tests {
         let labels: Vec<&str> = long.iter().map(String::as_str).collect();
         let mut ask = Ask::new("q".into(), None, vec![question(&labels, false)]);
         for number in 0..20 {
-            let panel = ask.rows(76, 20, true);
+            let panel = ask.rows(76, 20, true, Keyboard::Question);
             let text: String = panel.rows.iter().map(|row| format!("{}\n", row.text)).collect();
             assert!(panel.rows.len() <= 20 && text.contains(&format!("choice {number} ")), "{text}");
             assert!(text.contains(&format!("end{number}.")), "{text}");

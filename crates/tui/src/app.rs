@@ -62,7 +62,7 @@ use crate::{
     payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
-    quiet::{Quiet, WRITING_MS},
+    quiet::Quiet,
     rules_page::{self, RuleRow},
     screen::Screen,
     servers::{OtherServer, Server, ServerOrder},
@@ -386,8 +386,8 @@ pub struct App {
     answered_one: Option<u64>,
     /// The rows of the question in the last frame that had one.
     last_asked: Vec<Line>,
-    /// The last key that went on with the prompt, or might have: it answered nothing.
-    wrote_at: u64,
+    /// When the last question was answered here.
+    answered_at: Option<u64>,
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
@@ -634,6 +634,10 @@ struct Panel {
     number: u64,
     /// It stands in the last frame that was drawn. A question of the agent goes before it.
     in_frame: bool,
+    /// Somebody went to it from the words in the prompt.
+    is_lent: bool,
+    /// Words were sent beside it.
+    is_written_beside: bool,
 }
 
 /// What stands in a frame for somebody to read before they answer. Two are equal only when nothing has
@@ -751,7 +755,7 @@ impl App {
             to_keep: None,
             level_beside: None,
             typed_at: 0,
-            wrote_at: 0,
+            answered_at: None,
             steady: steady::Steady::default(),
             answered_one: None,
             last_asked: Vec::new(),
@@ -811,9 +815,7 @@ impl App {
 
     /// Every key from before this time has been handled.
     pub fn settle(&mut self, at: u64) {
-        if at >= self.writes_until() {
-            self.questions.settle(at);
-        }
+        self.questions.settle(at);
         if let Some(panel) = &mut self.panel {
             panel.quiet.settle(at);
         }
@@ -833,16 +835,7 @@ impl App {
     pub fn arms_at(&self) -> Option<u64> {
         let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
         let page = self.page.as_ref().and_then(|page| page.quiet.arms_at());
-        let question = self.questions.arms_at().map(|at| at.max(self.writes_until()));
-        [question, panel, page].into_iter().flatten().min()
-    }
-
-    /// So long a key belongs to the sentence that stands in the prompt, and answers no question that came meanwhile.
-    /// Somebody who stopped to think goes on with it whenever they like, so the time counts from the last key and
-    /// from the moment the question could be read, whichever was later.
-    fn writes_until(&self) -> u64 {
-        let since = self.wrote_at.max(self.questions.quiet_since().unwrap_or_default());
-        if self.draft.is_empty() { 0 } else { since + WRITING_MS }
+        [self.questions.arms_at(), panel, page].into_iter().flatten().min()
     }
 
     pub fn event(&mut self, event: Event) {
@@ -936,7 +929,7 @@ impl App {
                     *shown = Some(takeover::Shown::new(text));
                 }
             }
-            EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
+            EventBody::RewindPlanned { plan } => self.planned(plan),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "not answered");
                 let agent = self.asker(event.agent_id);
@@ -1262,12 +1255,10 @@ impl App {
             self.plan = before.and_then(|(_, plan)| plan.clone());
             self.plans.push((seq, self.plan.clone()));
         }
-        // After a return everything is as it was, and no note says that something was undone.
-        if !is_redo {
-            let (now, uncounted) = (self.now, std::mem::take(&mut self.uncounted));
-            let known = files.saturating_sub(uncounted);
-            self.transcript_of(None).files_are_back(if known == 0 { files } else { known }, now);
-        }
+        // Also after a return: what was there before it can be had again, and nobody guesses that.
+        let (now, uncounted) = (self.now, std::mem::take(&mut self.uncounted));
+        let known = files.saturating_sub(uncounted);
+        self.transcript_of(None).files_are_back(if known == 0 { files } else { known }, now);
     }
 
     /// The conversation went on, also when that is only read from a file: what a step back had put into the

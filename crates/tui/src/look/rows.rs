@@ -471,10 +471,13 @@ fn output_rows(
     kept.into_iter().rev().for_each(|line| row(line, out));
 }
 
-/// `41,208 files are back`
+/// `41,208 files are back`, or for a step without any that only the conversation took it.
 pub fn counted(count: u64) -> Line {
-    let mut line = Line::new(&format::thousands(count), TEXT.bold());
-    line.push(if count == 1 { " file is back" } else { " files are back" }, TEXT);
+    let mut line = match count {
+        0 => Line::new("The conversation went back", TEXT),
+        _ => Line::new(&format::thousands(count), TEXT.bold()),
+    };
+    line.push(["", " file is back", " files are back"][count.min(2) as usize], TEXT);
     line.push("   /redo returns to where you were", SOFT);
     line
 }

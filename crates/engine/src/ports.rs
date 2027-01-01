@@ -159,14 +159,6 @@ pub struct Price {
     pub output: f64,
 }
 
-impl Price {
-    /// What was read before costs at most a twentieth. One that costs nothing at all runs here, and pays
-    /// with time.
-    pub fn rereads_cheaply(&self) -> bool {
-        self.input > 0.0 && self.cached_input * 20.0 <= self.input
-    }
-}
-
 /// The person's files, and what agents and their commands do to them. Every call may take as
 /// long as the disk does.
 pub trait Files: Send + Sync {
@@ -235,6 +227,8 @@ pub struct RewindWish {
     pub conversation: bool,
     /// Files somebody else changed since, to put back all the same.
     pub overwrite: Vec<String>,
+    /// A redo may take away what came after the step back.
+    pub new_work: bool,
 }
 
 /// The session after it went back.
@@ -651,20 +645,6 @@ impl SessionLog for Unrecorded {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn who_reads_again_for_a_twentieth_does_it_cheaply() {
-        let price = |input, cached_input| Price { input, cached_input, output: 1.0 };
-        for (input, cached_input, is_cheap) in [
-            (0.25, 0.005, true),
-            (1.0, 0.05, true),
-            (1.0, 0.051, false),
-            (0.15, 0.03, false),
-            (0.0, 0.0, false),
-        ] {
-            assert_eq!(price(input, cached_input).rereads_cheaply(), is_cheap, "{input} {cached_input}");
-        }
-    }
 
     /// F-0691. Between the question and the start the settings can change. Each way to get more is another
     /// question, and less is none.

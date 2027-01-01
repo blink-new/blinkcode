@@ -307,6 +307,38 @@ fn an_edit_of_a_file_the_agent_has_not_seen_is_refused() {
     assert!(work.write(vec![(path, Some("four"))]).unwrap_err().contains("deleted"));
 }
 
+/// What a step back did to a file is no work of somebody else: one that it took away can be made again, and one that it
+/// put back has to be read again, with the reason.
+#[test]
+fn a_step_back_is_known_to_the_next_edit() {
+    let work = Work::new();
+    work.put("a.txt", "one");
+    let (a, new) = (work.root.join("a.txt"), work.root.join("new.txt"));
+    let first = work.prompt();
+    work.edit("a.txt", "two").unwrap();
+    work.edit("new.txt", "made").unwrap();
+    let undo = work.back(first);
+    assert!(!work.exists("new.txt"));
+    let refused = work.write(vec![(a.clone(), Some("three"))]).unwrap_err();
+    assert!(refused.contains("went back with /undo") && refused.contains("read it again"), "{refused}");
+    // A redo puts back what the agent made, so it knows it.
+    work.back(undo);
+    work.write(vec![(a.clone(), Some("three")), (new.clone(), Some("made better"))]).unwrap();
+
+    work.back(first);
+    work.write(vec![(new.clone(), Some("made anew"))]).unwrap();
+    assert_eq!(work.get("new.txt"), b"made anew");
+    work.edit("a.txt", "four").unwrap();
+    // What somebody else does after that is still told.
+    fs::remove_file(&new).unwrap();
+    assert!(work.write(vec![(new, Some("again"))]).unwrap_err().contains("deleted after the last read"));
+    let third = work.prompt();
+    work.edit("a.txt", "five").unwrap();
+    work.back(third);
+    fs::remove_file(&a).unwrap();
+    assert!(work.write(vec![(a, Some("six"))]).unwrap_err().contains("deleted after the last read"));
+}
+
 /// CX-133's apply_patch: all files or none.
 #[test]
 fn a_change_of_many_files_is_all_or_nothing() {

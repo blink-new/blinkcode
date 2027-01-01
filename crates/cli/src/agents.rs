@@ -38,6 +38,9 @@ pub fn run(arguments: Arguments) -> Exit {
 
 fn act(arguments: Arguments, store: &Store, here: &Path) -> Result<Exit, Failure> {
     let Some(what) = arguments.what else {
+        if arguments.all {
+            let _ = store.refresh_index();
+        }
         let live = store.live(None).look(if arguments.all { 50 } else { 0 }).map_err(failed)?;
         let live: Vec<&LiveSession> = live.iter().filter(|one| arguments.all || one.is_open).collect();
         if arguments.json {

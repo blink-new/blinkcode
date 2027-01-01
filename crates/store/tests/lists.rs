@@ -36,6 +36,106 @@ fn index_file(place: &Place) -> std::path::PathBuf {
     place.store.data().join("sessions/index-v2.sqlite")
 }
 
+/// A program that is killed right after a prompt has saved it, and never told the index. Another store that writes the
+/// same files stands for it here.
+#[test]
+fn the_session_used_last_is_found_when_its_program_was_killed() {
+    let place = Place::new();
+    let old = talk(&place, &place.project, &["the old one"]);
+    talk(&place, &place.project, &["the one before"]);
+    place.store.refresh_index().unwrap();
+    let project = place.store.project(&place.project).unwrap().id;
+    let latest = || place.store.latest(&project).unwrap().unwrap().id;
+    let killed = Store::open(place.dir.path().join("killed")).unwrap();
+    let file = |store: &Store, id: &SessionId| {
+        let folder = store.data().join("sessions").join(project.as_str());
+        fs::create_dir_all(&folder).unwrap();
+        folder.join(format!("{id}.jsonl"))
+    };
+
+    let session = killed.create(new_in(&place.project)).unwrap();
+    add(&session, started(&place.project));
+    add(&session, user("only this"));
+    let new = session.id().clone();
+    drop(session);
+    fs::copy(file(&killed, &new), file(&place.store, &new)).unwrap();
+    assert_eq!(latest(), new, "a new session");
+
+    fs::copy(file(&place.store, &old), file(&killed, &old)).unwrap();
+    let session = killed.resume(&old).unwrap();
+    add(&session, user("go on"));
+    drop(session);
+    for damage in ["none", "missing", "cut off"] {
+        // A data folder that no program has open, or Windows wouldn't let go of its index.
+        let data = place.dir.path().join(damage);
+        let store = Store::open(&data).unwrap();
+        for entry in fs::read_dir(file(&place.store, &old).parent().unwrap()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_some_and(|ending| ending == "jsonl") {
+                fs::copy(entry.path(), file(&store, &old).with_file_name(entry.file_name())).unwrap();
+            }
+        }
+        store.refresh_index().unwrap();
+        assert_eq!(store.latest(&project).unwrap().unwrap().id, new, "before it went on");
+        drop(store);
+        let index = data.join("sessions").join(index_file(&place).file_name().unwrap());
+        match damage {
+            "missing" => fs::remove_file(&index).unwrap(),
+            "cut off" => fs::File::options().write(true).open(&index).unwrap().set_len(5_000).unwrap(),
+            _ => {}
+        }
+        // As the next start of the program finds it.
+        let store = Store::open(&data).unwrap();
+        fs::copy(file(&killed, &old), file(&store, &old)).unwrap();
+        assert_eq!(
+            store.latest(&project).unwrap().unwrap().id,
+            old,
+            "an old one that went on, index: {damage}"
+        );
+        store.refresh_index().unwrap();
+        wait_until_ready(&store);
+    }
+}
+
+/// Half a line at the end is what a kill leaves, and a file that is shorter than it was is read anew.
+#[test]
+fn a_file_that_was_cut_is_listed_as_it_is() {
+    let place = Place::new();
+    let id = talk(&place, &place.project, &["one", "answer", "two", "answer", "three"]);
+    place.store.refresh_index().unwrap();
+    let project = place.store.project(&place.project).unwrap().id;
+    let prompts = || place.store.latest(&project).unwrap().unwrap().prompts;
+    assert_eq!(prompts(), 3);
+    let file = sessions_folder(place.store.data()).join(format!("{id}.jsonl"));
+    let whole = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{whole}{{\"seq\":9,\"at\":1")).unwrap();
+    assert_eq!(prompts(), 3);
+    let last = whole.trim_end().rfind('\n').unwrap() + 1;
+    for left in [&whole[..last], &whole[..last + 20]] {
+        fs::write(&file, left).unwrap();
+        assert_eq!(prompts(), 2);
+    }
+}
+
+/// Another window of the same folder finds what was said here a moment ago, and never the session before it.
+#[test]
+fn the_session_of_another_window_is_the_last_one_at_once() {
+    let place = Place::new();
+    talk(&place, &place.project, &["the one before"]);
+    place.store.refresh_index().unwrap();
+    let project = place.store.project(&place.project).unwrap().id;
+    let other = Store::open(place.store.data()).unwrap();
+    let mut open = Vec::new();
+    for _ in 0..2 {
+        let session = place.start();
+        add(&session, user("and now this"));
+        assert_eq!(other.latest(&project).unwrap().unwrap().id, *session.id());
+        let here = SearchQuery { text: "now this".into(), project: Some(project.clone()), limit: 0 };
+        assert_eq!(other.search(&here).unwrap()[0].session.id, *session.id());
+        open.push(session);
+    }
+}
+
 /// CC-732, CX-198, AG-032, STATE-002, STATE-031, STATE-043.
 #[test]
 fn sessions_are_listed_newest_first_and_found_by_text() {

@@ -148,7 +148,7 @@ fn keys_typed_too_early_are_kept() {
 
 /// TUI-189, TUI-190, TUI-239, TUI-240, TUI-271
 #[test]
-fn commands_are_typed_and_never_pasted() {
+fn a_command_is_one_however_it_got_there() {
     let played = play("first-start", &[], light());
     let terminal = &played.terminal;
     terminal.wait_until("an empty prompt", is_idle).unwrap();
@@ -157,10 +157,12 @@ fn commands_are_typed_and_never_pasted() {
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(1)[0]["type"], "plan_rewind");
 
-    terminal.paste("/exit").unwrap();
-    terminal.wait_for_marked("/exit").unwrap();
+    // Copied out of a page, with the line end. It waits for Enter, and is no question to the model.
+    terminal.paste("/undo\n").unwrap();
+    terminal.wait_for_marked("/undo").unwrap();
+    assert_eq!(played.commands(1).len(), 1);
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(played.commands(2)[1]["parts"][0]["text"], "/exit");
+    assert_eq!(played.commands(2)[1]["type"], "plan_rewind");
 
     terminal.type_text("/etc/hosts is wrong").unwrap();
     terminal.wait_for("/etc/hosts is wrong").unwrap();
@@ -471,19 +473,23 @@ fn a_question_is_answered_only_after_a_quiet_moment() {
     let terminal = &played.terminal;
     terminal.wait_for("Run this outside the sandbox?").unwrap();
     terminal.type_text("yes 1").unwrap();
-    terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Draft       yes 1").unwrap();
-    // The word `enter` appears on the marked row once a key counts. This one asks to leave the
-    // sandbox, so Enter says no.
-    terminal.wait_for("enter").unwrap();
+    // Enter is for the words, however long they have stood there.
+    terminal.wait_for("enter send after this").unwrap();
     terminal.press(Key::Enter).unwrap();
-    let commands = played.commands(1);
-    assert_eq!(commands[0]["request_id"], "p1");
-    assert_eq!(commands[0]["decision"]["decision"], "deny");
+    assert_eq!(played.commands(1)[0]["parts"][0]["text"], "yes 1");
+    // The next words may come, so the question has its keys once somebody goes there. This one asks to leave the
+    // sandbox, so Enter says no.
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("enter choose").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let commands = played.commands(2);
+    assert_eq!(commands[1]["request_id"], "p1");
+    assert_eq!(commands[1]["decision"]["decision"], "deny");
     terminal.wait_for("npm ci").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_until("the second question to take answers", |screen| screen.contains("enter")).unwrap();
-    assert_eq!(played.commands(1).len(), 1, "the second question took no early key");
+    terminal.wait_for("enter choose").unwrap();
+    assert_eq!(played.commands(2).len(), 2, "the second question took no early key");
 }
 
 /// A terminal that says that the window is in front whenever it is asked for focus reports.

@@ -30,7 +30,7 @@ cargo run -p xtask -- ledger              # which features and edge cases a test
 | `crates/lsp` | Errors an edit makes, from the language servers a person has installed |
 | `crates/tools` | The built-in tools, and the repair of their arguments |
 | `crates/mcp` | `Mcp`: other people's MCP servers as tools, resources and commands, their sign-in, and our own tools as a server |
-| `crates/sandbox` | `SandboxRunner`, the `CommandRunner`: starts commands and holds each to its confinement, with bubblewrap on Linux and Seatbelt on macOS |
+| `crates/sandbox` | `SandboxRunner`, the `CommandRunner`: starts commands and holds each to its confinement, with bubblewrap on Linux and Seatbelt on macOS. Read [its own notes](crates/sandbox/AGENTS.md) first |
 | `crates/store` | Session files and their index, the change journal and undo, sessions of other agents |
 | `crates/tui` | The screen: state, layout and drawing. `blinkcode-play` plays a recorded session, or draws a picture of it |
 | `crates/engine` | The loop: turns, tool calls, permission questions, retries, budgets. Knows the rest of the program only through `Parts` |

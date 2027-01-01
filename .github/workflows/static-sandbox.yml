@@ -1,7 +1,7 @@
 # The tests of every pull request run on Linux for x64 with the C library of the system. What is
 # published is another program there, and on ARM another filter for the kernel. So the sandbox is
-# tested as it is published: before each release, and once a week, so that nobody hears of a
-# mistake only when a release is due.
+# tested as it is published: at every pull request, in the merge queue and before each release. Once
+# a release stopped here, at something that no pull request had seen.
 name: The sandbox in static programs
 
 on:

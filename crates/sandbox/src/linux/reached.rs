@@ -4,12 +4,17 @@
 //! follow no link, and do everything from the folder that we hold open.
 
 use std::{
-    ffi::OsString,
+    ffi::{CString, OsString},
     fs::File,
     io::{self, ErrorKind},
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
+    },
     path::{Path, PathBuf},
 };
+
+use crate::spawn::check;
 
 pub struct Reached {
     folder: File,
@@ -42,6 +47,37 @@ impl Reached {
 }
 
 /// Only to start from. That needs no right to read, and a link is opened as what it is.
+///
+/// Not by `File::options`. In a static program `O_PATH` counts as a part of the access mode there, and is left out
+/// without a word.
 fn open(path: &Path) -> io::Result<File> {
-    File::options().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(path)
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the path outlives the call, and the new number is ours alone.
+    unsafe {
+        let opened = libc::open(path.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        check(opened)?;
+        Ok(File::from_raw_fd(opened))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a computer that many share, `/home` can often be crossed and not read.
+    #[test]
+    fn a_folder_that_can_only_be_crossed_is_on_the_way() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let outer = folder.path().canonicalize().unwrap().join("outer");
+        std::fs::create_dir_all(outer.join("inner")).unwrap();
+        let rights = |mode| std::fs::set_permissions(&outer, PermissionsExt::from_mode(mode)).unwrap();
+        rights(0o311);
+        let is_closed = std::fs::read_dir(&outer).is_err();
+        let made = Reached::new(&outer.join("inner/new")).and_then(|place| std::fs::create_dir(place.path()));
+        rights(0o755);
+        made.unwrap();
+        assert!(outer.join("inner/new").is_dir());
+        assert!(is_closed || unsafe { libc::getuid() } == 0, "or this shows nothing");
+    }
 }
