@@ -1,6 +1,7 @@
 ### Changed
 
 - On Windows, hooks and the status line run in the Bash of Git for Windows, as in Claude Code, and in PowerShell where Git isn't installed. Before, they ran in `cmd`, where a script such as `"$CLAUDE_PROJECT_DIR"/.claude/hooks/guard.sh` failed. A line for `cmd` needs a small change: write `$HOME` for `%USERPROFILE%`, and paths with `/` or in quotes, or hand it to `cmd` with `cmd //c "…"`.
+- On Windows without Git, a hook before a call that fails in PowerShell refuses the call, as in Claude Code, because it is probably a guard written for Bash. Before, the call went on. `"onFailure": "continue"` lets it go on, and `"shell": "powershell"` says that a hook is meant for PowerShell.
 
 ### Fixed
 

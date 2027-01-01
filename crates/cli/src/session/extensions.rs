@@ -8,6 +8,7 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
+use blinkcode_api::NO_BASH;
 use blinkcode_config::{
     Config, Extensions, GUARDING_EVENTS, HookHandler, HookKind, Level, Program, Refusal, Severity, Skill,
     Start, is_event, with_our_name,
@@ -205,8 +206,12 @@ fn ready(
     };
     let action = action.map_err(|problem| format!("A hook for {} is left out: {problem}", found.event))?;
     let may_allow = found.origin.level == Level::Company || !config.policy().company_rules_only();
+    // As in Claude Code: it is probably written for Bash, so it fails each time and would guard nothing.
+    let would_guard = handler.on_failure.is_none()
+        && found.lacks_bash()
+        && matches!(found.event.as_str(), "PreToolUse" | "PermissionRequest");
     let made = hook(found.event, found.matcher, handler, action, own);
-    Ok(Hook { is_own, may_allow, hint, ..made })
+    Ok(Hook { is_own, may_allow, must_work: made.must_work || would_guard, hint, ..made })
 }
 
 fn hook(
@@ -292,6 +297,15 @@ impl HookCommand for Checked {
             start(CommandLine { command, args, shell: program.shell })
         };
         cleared.start(run).await.map_err(|error| error.to_string())
+    }
+
+    fn lacks(&self) -> Option<String> {
+        self.hook.lacks_bash().then(|| {
+            format!(
+                "Hooks are written for Bash, and {NO_BASH}. Until then they run in PowerShell. One that is meant for \
+                 it says so with `\"shell\": \"powershell\"`, and one that may fail with `\"onFailure\": \"continue\"`."
+            )
+        })
     }
 }
 

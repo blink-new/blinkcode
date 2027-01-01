@@ -111,6 +111,11 @@ pub trait HookCommand: Send + Sync {
     fn must_work(&self) -> bool {
         false
     }
+
+    /// Something this computer lacks and the command may need, in a sentence. It is said once when one fails.
+    fn lacks(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Starts a command line, in the folder and with the variables of a hook.
@@ -513,6 +518,13 @@ impl AgentHost {
                     "Ignored approval from hook `{name}`. Only your company's rules can grant permission."
                 ));
             }
+        }
+        if said.trouble.is_some()
+            && let HookAction::Command(command) = &hook.action
+            && let Some(lack) = command.lacks()
+            && lock(&set.done_once).insert(lack.clone())
+        {
+            self.emit(EventBody::Notice { text: lack });
         }
         said.mask(&self.shared.masker);
         let outcome = match (&said.block, &said.trouble) {

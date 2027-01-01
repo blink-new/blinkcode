@@ -11,11 +11,12 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
+use blinkcode_api::ScriptShell;
 use blinkcode_protocol::{PermissionMode, model::Effort};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{HookHandler, McpEntry, Origin, RunFile, Transport, runs::Line, start::Hashes};
+use crate::{HookHandler, HookKind, McpEntry, Origin, RunFile, Transport, runs::Line, start::Hashes};
 
 /// What skills, commands, agents and output styles have in common.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -274,6 +275,12 @@ impl Hook {
     /// The command line, to show it to a person. Not to run it: hidden characters are written out.
     pub fn shown(&self) -> String {
         crate::start::shown(&crate::runs::lines_of_hook(&self.handler))
+    }
+
+    /// Its line may be for Bash, and there is none on this computer. A program with arguments needs no shell.
+    pub fn lacks_bash(&self) -> bool {
+        let HookHandler { kind, args, shell, .. } = &self.handler;
+        *kind == HookKind::Command && args.is_none() && ScriptShell::of(shell.as_deref()).lacks_bash()
     }
 }
 

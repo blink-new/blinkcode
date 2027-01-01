@@ -7,7 +7,7 @@ mod support;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use blinkcode_api::{ModelError, ToolOutput};
-use blinkcode_engine::{Hook, HookAction, Hooks};
+use blinkcode_engine::{Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, PermissionMode, TurnOutcome};
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
@@ -405,6 +405,37 @@ async fn a_hook_that_fails_is_said_and_blocks_only_when_it_must_work() {
                 assert!(notices(&events).contains(words), "{}", notices(&events));
             }
         }
+    }
+}
+
+/// A command that needs something this computer doesn't have.
+struct Lacking(&'static str);
+
+#[async_trait::async_trait]
+impl HookCommand for Lacking {
+    fn shown(&self) -> String {
+        self.0.into()
+    }
+
+    async fn start(&self, start: StartHook<'_>) -> Result<Started, String> {
+        Line(self.0.into()).start(start).await
+    }
+
+    fn lacks(&self) -> Option<String> {
+        Some("There is no Bash here.".into())
+    }
+}
+
+/// F-0297: what a hook that fails may lack is said, once for all of them, and never about one that works.
+#[tokio::test]
+async fn what_a_hook_lacks_is_said_once() {
+    for (command, said) in [("exit 1", 1), ("true", 0)] {
+        let lacking =
+            Hook { action: HookAction::Command(Arc::new(Lacking(command))), ..hook("PreToolUse", "", "") };
+        let scene = Scene::new([bash("ls"), bash("ls -a"), say("done")], |_| vec![lacking.clone(), lacking])
+            .with(FakeTool::echo("Bash"));
+        let events = scene.stage.play("go").await;
+        assert_eq!(notices(&events).matches("There is no Bash here.").count(), said, "{}", notices(&events));
     }
 }
 

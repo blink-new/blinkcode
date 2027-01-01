@@ -112,3 +112,39 @@ async fn an_exit_code_says_no_in_powershell() {
         assert_eq!(heard_it.contains("the content"), !is_refused, "{line}: {heard_it}");
     }
 }
+
+/// F-0297: a guard for Bash fails in PowerShell, and without Git for Windows it runs there. It refuses then, unless it
+/// says what its failure means, or that it is for PowerShell.
+#[tokio::test]
+async fn a_guard_that_lacks_its_bash_refuses() {
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let path = std::env::join_paths([system.clone(), system.join(r"WindowsPowerShell\v1.0")]).unwrap();
+    let guard = "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard.sh";
+    let hook = |more: Value| {
+        let mut hook = line(guard);
+        hook.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        hook
+    };
+    let (git, bash) = ("https://git-scm.com/download/win", json!({"shell": "bash"}));
+    for (event, hook, is_refused, names_git) in [
+        ("PreToolUse", hook(json!({})), true, true),
+        ("PreToolUse", hook(json!({"command": "\"$HOME/guard.sh\""})), true, true),
+        ("PreToolUse", hook(bash), true, true),
+        ("PreToolUse", hook(json!({"onFailure": "continue"})), false, true),
+        ("PreToolUse", hook(json!({"shell": "powershell"})), false, false),
+        ("PostToolUse", hook(json!({})), false, true),
+        ("PreToolUse", line("exit 0"), false, false),
+    ] {
+        let (heard_it, said) = heard(event, hook.clone(), |program| {
+            program.env("PATH", &path);
+        })
+        .await;
+        assert_eq!(heard_it.contains("must work for this"), is_refused, "{event} {hook}: {heard_it}\n{said}");
+        assert_eq!(heard_it.contains("the content"), !is_refused, "{event} {hook}: {heard_it}\n{said}");
+        assert_eq!(
+            said.matches(git).count(),
+            usize::from(names_git),
+            "once for two calls: {event} {hook}\n{said}"
+        );
+    }
+}

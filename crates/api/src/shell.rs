@@ -80,6 +80,11 @@ impl ScriptShell {
         matches!(self, Self::PowerShell(_) | Self::InsteadOfBash(_))
     }
 
+    /// A line for Bash can't work here, and nobody said that it is for another shell.
+    pub fn lacks_bash(&self) -> bool {
+        matches!(self, Self::InsteadOfBash(_) | Self::NoBash)
+    }
+
     /// The program with the line.
     pub fn command(&self, line: &str) -> io::Result<Command> {
         let mut command = match self {
@@ -88,6 +93,10 @@ impl ScriptShell {
                 command.arg("-c").arg(whole(line));
                 command
             }
+            // It ends well, so a guard would seem to have said yes.
+            Self::InsteadOfBash(_) if is_only_text(line) => {
+                return Err(io::Error::other("PowerShell prints a line in quotes and starts nothing"));
+            }
             Self::PowerShell(shell) | Self::InsteadOfBash(shell) => {
                 let mut command = Command::new(shell);
                 // As Claude Code starts it. Without the policy it reads no script on most computers.
@@ -95,11 +104,18 @@ impl ScriptShell {
                 command.arg(for_powershell(line));
                 command
             }
-            Self::NoBash => return Err(io::Error::other(format!("it is for Bash, and {NO_BASH}"))),
+            Self::NoBash => return Err(io::Error::other("it is for Bash, and there is none")),
         };
         command.envs(only_from_path());
         Ok(command)
     }
+}
+
+/// `"$HOME/guard.sh"` is a program in `sh`, and only a text in PowerShell.
+fn is_only_text(line: &str) -> bool {
+    let line = line.trim();
+    let quote = line.chars().next().filter(|first| matches!(first, '"' | '\''));
+    quote.is_some_and(|quote| line.len() > 1 && line[1..].find(quote) == Some(line.len() - 2))
 }
 
 /// `${CLAUDE_PROJECT_DIR}` is how a line names its folders in every shell, and in PowerShell a variable of the
@@ -217,8 +233,24 @@ mod tests {
             assert_eq!(of(asked, true, Some(&git)), with_git, "{asked:?}");
             assert_eq!(of(asked, true, None), without_git, "{asked:?}");
         }
-        let refused = ScriptShell::NoBash.command("ls").unwrap_err().to_string();
-        assert!(refused.contains("https://git-scm.com/download/win"), "{refused}");
+        assert!(ScriptShell::NoBash.command("ls").is_err(), "and no other one is started for it");
+    }
+
+    #[test]
+    fn a_line_that_powershell_only_prints_is_no_guard() {
+        for (line, is_text) in [
+            (r#" "$HOME/my hooks/guard.sh" "#, true),
+            ("'./guard.sh'", true),
+            (r#""$HOME/guard.sh" --fast"#, false),
+            (r#""a" + "b""#, false),
+            ("./guard.sh", false),
+            ("\"", false),
+            ("", false),
+        ] {
+            assert_eq!(is_only_text(line), is_text, "{line}");
+            let shells = [ScriptShell::InsteadOfBash("p".into()), ScriptShell::PowerShell("p".into())];
+            assert_eq!(shells.map(|shell| shell.command(line).is_err()), [is_text, false], "{line}");
+        }
     }
 
     /// Only the folders a hook is told, and only in the form that means them in every shell.
