@@ -275,6 +275,8 @@ pub struct App {
     /// Somebody tells us the time. Until then the events do, as when a file is drawn.
     has_clock: bool,
     model: String,
+    /// The model of the last answer.
+    answered_by: Option<String>,
     effort: Option<Effort>,
     mode: PermissionMode,
     mode_is_known: bool,
@@ -792,6 +794,7 @@ impl App {
             typed_at: 0,
             wrote_at: 0,
             steady: steady::Steady::default(),
+            answered_by: None,
             answered_one: None,
             last_asked: Vec::new(),
             shortcuts: Shortcuts::default(),
@@ -1168,12 +1171,33 @@ impl App {
         }
     }
 
+    /// Where another model than before begins to answer. One that was only chosen, or failed, leaves no line.
+    fn say_who_answers(&mut self) {
+        if self.answered_by.as_ref() == Some(&self.model) {
+            return;
+        }
+        if self.answered_by.replace(self.model.clone()).is_some() && !self.transcript.has_not_begun() {
+            let words = format!("{} answers from here", self.model_title(&self.model));
+            self.transcript_of(None).note(&words, SOFT);
+        }
+    }
+
     fn main_event(&mut self, body: EventBody) {
         let now = self.now;
         if let Some(turn) = &mut self.turn
             && !matches!(body, EventBody::Retrying { .. } | EventBody::Waiting { .. })
         {
             (turn.heard, turn.retry, turn.silent) = (now, None, None);
+        }
+        let is_answer = match &body {
+            EventBody::TextDelta { .. }
+            | EventBody::ReasoningDelta { .. }
+            | EventBody::ToolCallDelta { .. } => true,
+            EventBody::MessageAdded { message } => message.role == Role::Assistant,
+            _ => false,
+        };
+        if is_answer {
+            self.say_who_answers();
         }
         match body {
             EventBody::SessionStarted { cwd, model, permission_mode, forked_from, .. } => {

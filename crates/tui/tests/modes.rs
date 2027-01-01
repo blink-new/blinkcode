@@ -373,3 +373,35 @@ fn a_level_beside_a_model_is_kept_with_it() {
     let both = vec![("model", Some("a/small".to_owned())), ("effort", Some("low".to_owned()))];
     assert_eq!(kept, Some((both, "Small, thinking low".to_owned())));
 }
+
+/// 4P47: the conversation says from where on another model answers, and nothing about one that only was chosen or
+/// failed.
+#[test]
+fn another_model_that_answers_is_named_where_it_begins() {
+    let model = Model { id: "a/small".into(), name: "Small 2".into(), ..Model::default() };
+    let mut person = starts_with("default");
+    let choice = Choice { value: "a/small".into(), model: Some(model), ..Choice::default() };
+    person.app.set_models(vec![choice], false);
+    let says = |role: &str, text: &str| json!({"type": "message_added", "message": {"role": role, "parts": [{"type": "text", "text": text}]}});
+    let changes = |model: &str| json!({"type": "model_changed", "model": model});
+    for event in [
+        says("user", "one"),
+        says("assistant", "From the big one."),
+        says("user", "two"),
+        changes("a/broken"),
+        json!({"type": "error", "kind": "bad_request", "message": "No such model"}),
+        changes("a/small"),
+        json!({"type": "text_delta", "text": "From the"}),
+        says("assistant", "From the small one."),
+        says("user", "three"),
+        says("assistant", "And again."),
+    ] {
+        person.sees(None, event);
+    }
+    let screen = person.screen();
+    let places =
+        ["From the big one.", "two", "Small 2 answers from here", "From the small one.", "And again."]
+            .map(|words| screen.find(words));
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{screen}");
+    assert_eq!(screen.matches("answers from here").count(), 1, "{screen}");
+}
