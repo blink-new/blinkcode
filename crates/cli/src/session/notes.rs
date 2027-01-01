@@ -46,6 +46,47 @@ enum About {
     Person,
 }
 
+/// What the model hears when servers keep notes, too. Small models took "my notes" for ours. Without such a
+/// server nothing is said: words in the description of `Notes` made them look for one.
+pub fn of_the_person(tools: &[String]) -> Option<String> {
+    const NAMED: usize = 5;
+    let theirs: Vec<&str> = tools.iter().map(String::as_str).filter(|name| keeps_notes(name)).collect();
+    let names = theirs.get(..NAMED).unwrap_or(&theirs).join(", ");
+    (!theirs.is_empty()).then(|| {
+        format!(
+            "These tools of MCP servers keep the person's own notes: {names}. Use them only when the person \
+             speaks of notes. What you are asked to remember doesn't belong there."
+        )
+    })
+}
+
+/// All tools of a server for notes, and of the others those like `add_note` or `listNotes`. One that
+/// writes release notes is something else.
+fn keeps_notes(tool: &str) -> bool {
+    let Some((server, tool)) = tool.strip_prefix("mcp__").and_then(|name| name.split_once("__")) else {
+        return false;
+    };
+    let is_note = |word: &String| word == "note" || word == "notes";
+    let (server, tool) = (words(server), words(tool));
+    server.iter().any(is_note) || tool.len() <= 2 && tool.iter().any(is_note)
+}
+
+fn words(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut was_small = false;
+    for letter in name.chars() {
+        if !letter.is_alphanumeric() || letter.is_uppercase() && was_small {
+            words.push(String::new());
+        }
+        was_small = letter.is_lowercase();
+        if let Some(word) = words.last_mut().filter(|_| letter.is_alphanumeric()) {
+            word.extend(letter.to_lowercase());
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
 impl Notes {
     pub fn new(live: Arc<Live>) -> Self {
         let description = "Notes for later sessions. Save what the person wants remembered, or a fact about \
@@ -140,5 +181,30 @@ fn work(memory: &Memory, wish: &Wish) -> Result<String, String> {
             Some(note) => Ok(format!("Forgot: {}", note.summary)),
             None => Err(format!("There is no note called {}.", wish.note)),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_with_notes_is_told_and_nothing_else() {
+        for theirs in [
+            "mcp__notes__add",
+            "mcp__apple-notes__search",
+            "mcp__AppleNotes__search",
+            "mcp__desk__add_note",
+            "mcp__desk__listNotes",
+            "mcp__desk__notes",
+        ] {
+            let told = of_the_person(&["mcp__git__log".into(), theirs.into()]).expect(theirs);
+            assert!(told.contains(theirs) && !told.contains("mcp__git__log"), "{told}");
+        }
+        for other in ["mcp__git__generate_release_notes", "mcp__git__log", "mcp__x__annotate", "Notes", ""] {
+            assert_eq!(of_the_person(&[other.into()]), None, "{other}");
+        }
+        let many: Vec<String> = (0..30).map(|at| format!("mcp__notes__tool_{at}")).collect();
+        assert_eq!(of_the_person(&many).unwrap().matches("mcp__notes__").count(), 5);
     }
 }

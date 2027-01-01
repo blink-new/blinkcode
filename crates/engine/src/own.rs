@@ -185,6 +185,10 @@ impl SessionHost for ForPerson {
         self.0.find_tools(query)
     }
 
+    fn is_listed(&self, name: &str) -> bool {
+        self.0.is_listed(name)
+    }
+
     fn folder_changed(&self, folder: &std::path::Path) {
         self.0.folder_changed(folder);
     }

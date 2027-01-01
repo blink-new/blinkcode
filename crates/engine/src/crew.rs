@@ -807,8 +807,8 @@ impl AgentHost {
                     || has_servers && [SEARCH, CALL_TOOL].contains(&name))
                 && !without.iter().any(fits)
         };
-        let window = self.shared.parts.catalog.info(model).context_window;
-        let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        let info = self.shared.parts.catalog.info(model);
+        let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
         let tools = self.tools.part(servers, may_use);
         if only_edits { tools.only_for_edits() } else { tools }
     }
