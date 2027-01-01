@@ -13,6 +13,7 @@ many answers the program carries itself, whatever the summary says.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -170,7 +171,10 @@ class Scripted:
                 self._send("application/json", b'{"data": []}')
 
             def do_POST(self) -> None:
-                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                sent = self.rfile.read(int(self.headers["content-length"]))
+                # The program packs its requests to Blink, and the real service unpacks them.
+                packed = self.headers.get("content-encoding") == "gzip"
+                body = json.loads(gzip.decompress(sent) if packed else sent)
                 outer.last = "\n".join(_texts(body["messages"]))
                 chunks: list[dict[str, Any]] = [
                     {"choices": [{"index": 0, "delta": {"content": outer.answer(outer.last)}}]},
@@ -239,7 +243,11 @@ def measure(program: Path, session: Session, model: Model, limit: float) -> Resu
             if real and model.name:
                 more = ("--model", model.name, "--max-budget-usd", f"{limit - spent:.4f}", *more)
             command = [str(program), "-p", prompt, "--output-format", "json", "--tools", "", *more]
-            done = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=600)
+            # The scripted model answers at once, so whoever waits longer waits for something else.
+            limit_s = 600 if real and model.name else 60
+            done = subprocess.run(
+                command, cwd=project, env=env, capture_output=True, text=True, timeout=limit_s
+            )
             if done.returncode:
                 raise RuntimeError(f"{session.name}: {done.stderr.strip() or done.stdout[-500:]}")
             result = json.loads(done.stdout)
