@@ -3,7 +3,7 @@
 
 use blinkcode_protocol::PermissionMode;
 
-use super::{Answer, BY_MODE, Finding, View, named, sentence};
+use super::{Answer, BY_MODE, Finding, NEEDS_NETWORK, ONLY_OUTSIDE, UNKEPT, View, named, sentence};
 use crate::{
     deeds::deletes,
     judge::{Effect, GOES_ONLINE, Judged, Via, shown_word},
@@ -32,30 +32,38 @@ impl View<'_> {
         let (by_mode, others): (Vec<_>, Vec<_>) = asks.iter().partition(|(_, finding)| is_by_mode(finding));
         let mut told: Vec<String> = Vec::new();
 
+        // Settings that can't be read are one reason for all parts, and the same part twice needs one.
+        let mut reasons: Vec<(String, &str, bool)> = Vec::new();
+        for (index, finding) in &others {
+            let part = &judged[*index].shown;
+            let whole = if judged.len() == 1 { finding.why.clone() } else { named(part, &finding.why) };
+            if !reasons.iter().any(|(known, ..)| *known == whole) {
+                // Only a sentence of ours says that the line leaves, whatever a file is called.
+                let says_so = [NEEDS_NETWORK, ONLY_OUTSIDE, UNKEPT].contains(&finding.why.as_str());
+                reasons.push((whole, part, says_so));
+            }
+        }
+        let mut shown: Vec<(String, bool)> = Vec::new();
+        for (whole, part, says_so) in &reasons {
+            let short = match judged.len() {
+                1 => whole.clone(),
+                _ => whole.replacen(&format!("`{part}`"), &format!("`{}`", both_ends(part)), 1),
+            };
+            if shown.len() < REASONS && !shown.iter().any(|(known, _)| *known == short) {
+                shown.push((short, *says_so));
+            }
+        }
+        let mut more = reasons.len() - shown.len();
         let out = judged.iter().find(|part| self.leaves(part));
-        if let Some(part) = out.filter(|_| !others.iter().any(|(_, finding)| finding.why.contains(OUTSIDE))) {
+        if let Some(part) = out.filter(|_| !shown.iter().any(|(_, says_so)| *says_so)) {
             let why = if part.why == GOES_ONLINE { "needs the network" } else { "can't work in the sandbox" };
             told.push(format!(
                 "`{}` {why}, so all of this runs {OUTSIDE} after approval",
                 both_ends(&part.shown)
             ));
+            more -= usize::from(reasons.iter().any(|(_, known, says_so)| *says_so && *known == part.shown));
         }
-        // Settings that can't be read are one reason for all parts, and the same part twice needs one.
-        let mut reasons: Vec<(String, &str)> = Vec::new();
-        for (index, finding) in &others {
-            let part = &judged[*index].shown;
-            let whole = if judged.len() == 1 { finding.why.clone() } else { named(part, &finding.why) };
-            if !reasons.iter().any(|(known, _)| *known == whole) {
-                reasons.push((whole, part));
-            }
-        }
-        let (count, parts) = (reasons.len(), judged.len());
-        let shown = |(whole, part): (String, &str)| match parts {
-            1 => whole,
-            _ => whole.replacen(&format!("`{part}`"), &format!("`{}`", both_ends(part)), 1),
-        };
-        let reasons = without_twins(reasons.into_iter().map(shown).collect(), REASONS);
-        let more = count - reasons.len();
+        let reasons = shown.into_iter().map(|(short, _)| short);
         told.extend(reasons);
         if more > 0 {
             let parts = if more == 1 { "part of it needs" } else { "parts of it need" };
