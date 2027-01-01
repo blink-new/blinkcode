@@ -203,7 +203,7 @@
           },
           "listModels": {
             "type": "boolean",
-            "description": "Ask the address which models it has. This is on unless you switch it off. Ignored in a project's file."
+            "description": "Ask the address which models it has, and offer them all. Without this they are all offered too, unless `models` names some. `false` asks nothing. Ignored in a project's file."
           },
           "models": {
             "anyOf": [

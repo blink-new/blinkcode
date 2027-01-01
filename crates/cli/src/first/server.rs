@@ -1,8 +1,10 @@
 //! The pages for a server of one's own: where it is, its key, its models and its name.
 
+use std::path::PathBuf;
+
 use blinkcode_account::ProviderKeyError;
 use blinkcode_models::{
-    ModelInfo,
+    Client, ModelInfo,
     look::{Asked, Kind, Seen, Trouble, look_at},
 };
 use blinkcode_net::Net;
@@ -20,7 +22,7 @@ use crate::{
         self, Keep,
         address::{self, Wrong},
         curl::{Example, Key},
-        own::{Chosen, Own, name_for, read_tokens},
+        own::{Chosen, Own, name_for, name_of, read_tokens},
     },
     out, provider_key,
 };
@@ -70,7 +72,10 @@ impl Asking<'_> {
                 self.of(Example::read(&text, &self.here.environment))
             }
             Some(text) => self.at(&text),
-            None => Step::Address { typed: String::new(), trouble: None },
+            None => {
+                self.look_for_proxy().await;
+                Step::Address { typed: String::new(), trouble: None }
+            }
         };
         self.go_on(step).await
     }
@@ -122,7 +127,10 @@ impl Asking<'_> {
         loop {
             step = match step {
                 Step::Address { typed, trouble } => {
-                    match self.ask(&page::new_server(&typed).with_trouble(trouble)).await? {
+                    match self
+                        .ask(&page::new_server(&typed, self.found.proxy.as_ref()).with_trouble(trouble))
+                        .await?
+                    {
                         Did::Typed(typed) => self.at(&typed),
                         Did::Curl(text) => self.of(Example::read(text.expose(), &self.here.environment)),
                         _ => return Ok(Went::Nowhere),
@@ -265,6 +273,10 @@ impl Asking<'_> {
                 Did::Typed(typed) => id = typed,
                 _ => return Ok(None),
             }
+            // Blink has one by this name, so nobody has to know its size.
+            if Client::size_at_blink(&id, self.cache_folder()).is_some() {
+                return Ok(Some(Chosen::named(id, None)));
+            }
             let mut trouble = None;
             loop {
                 let window = match self.ask(&page::model_size(&id)).await? {
@@ -289,8 +301,19 @@ impl Asking<'_> {
         }
     }
 
+    fn cache_folder(&self) -> Option<PathBuf> {
+        Some(self.here.config.paths().data.join("cache"))
+    }
+
     async fn name(&mut self, address: &Url) -> Result<Option<String>, Failure> {
-        let mut typed = name_for(address, &self.here.config);
+        let config = &self.here.config;
+        let proxy = self.found.proxy.as_ref().filter(|proxy| {
+            proxy.address.parse().is_ok_and(|known: Url| super::is_same_server(&known, address))
+        });
+        let mut typed = match proxy {
+            Some(proxy) => name_of(&proxy.title, config),
+            None => name_for(address, config),
+        };
         let mut trouble = None;
         loop {
             match self.ask(&page::server_name(&typed).with_trouble(trouble.take())).await? {

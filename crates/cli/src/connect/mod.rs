@@ -4,6 +4,7 @@
 pub mod address;
 pub mod curl;
 pub mod own;
+pub mod proxy;
 mod shell;
 
 use std::io::{IsTerminal, Read, stderr, stdin, stdout};

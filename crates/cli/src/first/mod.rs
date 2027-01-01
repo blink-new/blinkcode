@@ -21,11 +21,12 @@ use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tui::{Entrance, OtherWay};
 use serde_json::json;
+use url::Url;
 
 use crate::{
     account::{self, Failure, Here},
     blink_key,
-    connect::curl::Example,
+    connect::{curl::Example, proxy},
     exit::Exit,
     headless::args::RunArgs,
     login, out,
@@ -163,8 +164,16 @@ async fn look_around(environment: &Environment, config: &Config) -> Found {
         saved: None,
         local: local_models(config).await,
         has_ollama: std::env::split_paths(path).any(|folder| folder.join(ollama).is_file()),
+        proxy: None,
         free: None,
     }
+}
+
+/// `localhost` and `127.0.0.1` are two names of this computer.
+fn is_same_server(one: &Url, other: &Url) -> bool {
+    let is_here = |url: &Url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]"));
+    one.port_or_known_default() == other.port_or_known_default()
+        && (one.host_str() == other.host_str() || is_here(one) && is_here(other))
 }
 
 async fn local_models(config: &Config) -> Vec<Local> {
@@ -188,6 +197,8 @@ struct Asking<'a> {
     here: &'a Here,
     entrance: &'a Entrance,
     found: Found,
+    /// For a proxy at the usual ports.
+    has_looked: bool,
     /// Closed while somebody else has the terminal.
     window: Option<Window>,
     /// The first of the models that were chosen last.
@@ -197,7 +208,19 @@ struct Asking<'a> {
 impl<'a> Asking<'a> {
     async fn new(here: &'a Here, entrance: &'a Entrance) -> Result<Self, Failure> {
         let found = look_around(&here.environment, &here.config).await;
-        Ok(Self { here, entrance, found, window: None, named_first: None })
+        Ok(Self { here, entrance, found, has_looked: false, window: None, named_first: None })
+    }
+
+    /// Only a page that asks for a server looks for one at the usual ports, once. No session does so at its start.
+    async fn look_for_proxy(&mut self) {
+        if std::mem::replace(&mut self.has_looked, true) {
+            return;
+        }
+        let net = Net::new(blinkcode_net::Settings::from_env());
+        let providers = self.here.config.settings().providers.values();
+        let connected: Vec<Url> = providers.filter_map(|own| own.base_url.as_deref()?.parse().ok()).collect();
+        let is_connected = |address: &Url| connected.iter().any(|known| is_same_server(known, address));
+        self.found.proxy = proxy::running(&net, is_connected).await;
     }
 
     async fn ask(&mut self, page: &Page) -> Result<Did, Failure> {
@@ -222,6 +245,7 @@ impl<'a> Asking<'a> {
             Err(failure) => Some(failure.words),
         };
         let mut signed_in: Option<SignedIn> = None;
+        self.look_for_proxy().await;
         loop {
             let page = page::ways(&self.found).with_trouble(trouble.take());
             let model = match self.ask(&page).await? {

@@ -114,6 +114,13 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         .map(|model| (*client.model(&model.id)).clone())
         .filter(|_| !refused)
         .collect();
+    // Whoever names models means these. The others of the answer still say how large they are and what they cost. To one
+    // that we know by itself a name only adds something.
+    let names_its_own = own.is_some_and(|own| !own.models.is_empty() && own.list_models != Some(true))
+        && Endpoint::preset(&provider).is_none();
+    if names_its_own {
+        known.clear();
+    }
     for (name, own) in own.iter().flat_map(|own| &own.models).filter(|_| !refused) {
         // It is there once, under the name the person gave it.
         known.retain(|model| model.id != *name && model.id != client.name_there(name));

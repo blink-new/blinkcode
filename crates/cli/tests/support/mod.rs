@@ -120,7 +120,7 @@ impl Stage {
             .env("BLINK_APP_URL", self.model.url())
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
-            .envs([NO_KEYCHAIN])
+            .envs([NO_KEYCHAIN, ("BLINKCODE_TEST_PROXY", "none")])
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_UNDO", "yes")

@@ -518,7 +518,7 @@ async fn models_from_the_settings_are_on_top_and_found_by_their_provider() {
     office.route("/v1/models", Reply::json(json!({ "data": listed })));
     let models = json!({"quick": {"id": "org/quick-v2", "name": "Quick one"}, "big": {}});
     let work = json!({"name": "At the office", "baseUrl": format!("{}/v1", office.url()),
-        "apiKeyEnv": "WORK_KEY", "models": models});
+        "apiKeyEnv": "WORK_KEY", "models": models, "listModels": true});
     settings(&stage, &json!({"providers": {"work": work}}));
     let terminal = open(&stage, &[], &[("WORK_KEY", "sk-of-work")]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();

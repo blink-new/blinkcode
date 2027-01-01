@@ -4,7 +4,7 @@ use blinkcode_models::ModelInfo;
 use blinkcode_tui::{Entry, ExampleHere, KeyHere, LineHere, ListHere, Way, count};
 
 use super::whose;
-use crate::connect::curl::Shown;
+use crate::connect::{curl::Shown, proxy::Proxy};
 
 /// One question with its answers.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -113,6 +113,7 @@ pub struct Found {
     pub saved: Option<String>,
     pub local: Vec<Local>,
     pub has_ollama: bool,
+    pub proxy: Option<Proxy>,
     /// Who is signed in already and has no plan with models.
     pub free: Option<String>,
 }
@@ -160,11 +161,15 @@ pub fn ways(found: &Found) -> Page {
             [model, more @ ..] => format!("{} has {model} and {} more", one.title, more.len()),
         },
     };
+    let server = match &found.proxy {
+        Some(proxy) => format!("{} is running on this computer", proxy.title),
+        None => "vLLM, LiteLLM, llama.cpp and others".into(),
+    };
     let ways = [
         first,
         way("Use my own API key", own, Answer::OwnKey),
         way("Run a local model", local, Answer::Local),
-        way("Use my own server", "vLLM, LiteLLM, llama.cpp and others", Answer::Server),
+        way("Use my own server", server, Answer::Server),
     ];
     let mut page = Page::new(question, ways);
     if found.free.is_none() {
@@ -270,8 +275,11 @@ pub fn server_address(typed: &str) -> Page {
 }
 
 /// Or an example of its documentation, which answers most of the other questions.
-pub fn new_server(typed: &str) -> Page {
-    let mut page = server_address(typed);
+///
+/// A proxy that runs here already stands in the line, and Enter is enough.
+pub fn new_server(typed: &str, proxy: Option<&Proxy>) -> Page {
+    let proxy = proxy.filter(|proxy| typed.is_empty() || typed == proxy.address);
+    let mut page = server_address(proxy.map_or(typed, |proxy| &proxy.address));
     page.shown.hints = vec![
         "Or paste a curl example from its documentation.".into(),
         "Any server that speaks like OpenAI or Anthropic: vLLM, LiteLLM, SGLang, llama.cpp and others."
@@ -280,12 +288,16 @@ pub fn new_server(typed: &str) -> Page {
     if let Some(line) = &mut page.shown.line {
         line.takes_curl = true;
     }
+    if let Some(proxy) = proxy {
+        page.shown.hints.pop();
+        page.shown.hints.insert(0, format!("{} is running there. Enter connects it.", proxy.title));
+    }
     page
 }
 
 /// Before anything is sent one sees where it goes, and with which key.
 pub fn example(shown: Shown) -> Page {
-    let mut page = new_server("");
+    let mut page = new_server("", None);
     page.shown.hints = vec!["Nothing was sent yet. Enter asks this server which models it has.".into()];
     let Shown { address, about, warnings } = shown;
     if let Some(line) = &mut page.shown.line {

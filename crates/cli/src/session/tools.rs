@@ -48,6 +48,10 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
 
 type Tools = Vec<Arc<dyn Tool>>;
 
+/// The two ways of changing files. GPT models are made for the first.
+const PATCH: &str = "apply_patch";
+const REPLACING: [&str; 2] = ["Write", "Edit"];
+
 /// The shell the person wants for their own commands.
 fn own_shell(config: &Config, notes: &Notes) -> Option<String> {
     let shell = config.settings().commands.shell.clone()?;
@@ -129,10 +133,29 @@ pub fn choose_tools(
             notes.speak_up(format!("--tools: there is no tool {name}."));
         }
     }
+    // Each model edits with the tools it was made for. Whoever allows one of them means that way of working, whatever it
+    // is called, and the others are never shown to the model.
+    let has = |name: &str| wanted.iter().any(|wanted| name.eq_ignore_ascii_case(wanted));
+    // One that was refused brings nothing along.
+    let is_there = |name: &str| has(name) && tools.iter().any(|tool| tool.spec().name == name);
+    let (may_patch, may_replace) = (REPLACING.into_iter().any(is_there), is_there(PATCH));
+    // `Edit` alone makes no new files, and then a patch doesn't either.
+    let may_only_edit = is_there("Edit") && !is_there("Write") && !may_replace;
+    let is_other_form = |name: &str| match name {
+        PATCH => may_patch,
+        _ => may_replace && REPLACING.contains(&name),
+    };
     // Servers are named elsewhere, and need their two.
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
-        FOR_SERVERS.contains(&name) || wanted.iter().any(|wanted| name.eq_ignore_ascii_case(wanted))
+        FOR_SERVERS.contains(&name) || has(name) || is_other_form(name)
     });
+    if may_only_edit {
+        for tool in tools.iter_mut().filter(|tool| tool.spec().name == PATCH) {
+            if let Some(narrower) = tool.only_for_edits() {
+                *tool = narrower;
+            }
+        }
+    }
     tools
 }

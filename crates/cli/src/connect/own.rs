@@ -127,12 +127,20 @@ impl Own {
 
 /// A name nobody here has yet: `llm` for `https://llm.example.com/v1`, `acme` for `https://api.acme.com`.
 pub fn name_for(address: &Url, config: &Config) -> String {
-    let wanted = wanted_name(address);
+    free_name(wanted_name(address), config)
+}
+
+fn free_name(wanted: String, config: &Config) -> String {
     let is_taken = |name: &str| {
         name == "blink" || Endpoint::preset(name).is_some() || config.settings().providers.contains_key(name)
     };
     let others = (2..).map(|number| format!("{wanted}-{number}"));
     std::iter::once(wanted.clone()).chain(others).find(|name| !is_taken(name)).unwrap_or(wanted)
+}
+
+/// The name of a proxy that was found here: `cliproxyapi` says more than `local`.
+pub fn name_of(proxy: &str, config: &Config) -> String {
+    free_name(proxy.to_lowercase(), config)
 }
 
 fn wanted_name(address: &Url) -> String {

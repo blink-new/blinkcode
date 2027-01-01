@@ -643,7 +643,13 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
         (Some(false), _) => Some("sees no pictures"),
         (None, _) => None,
     };
-    let about = [place.asks_behind.then_some(NOT_COVERED), is_here.then_some("on this computer"), sees];
+    let is_guessed = model.context_window.is_none() && model.likely_window.is_some();
+    let about = [
+        place.asks_behind.then_some(NOT_COVERED),
+        is_here.then_some("on this computer"),
+        sees,
+        is_guessed.then_some("size as at Blink"),
+    ];
     let is_blink = place.provider == BLINK;
     let is_elsewhere = !is_blink && !place.is_local;
     let is_own = place.own.is_some_and(|own| own.contains(id));
@@ -652,7 +658,7 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
         // stand under the name of their provider.
         name: if !(is_blink || is_own) || model.name.is_empty() { id.to_owned() } else { model.name.clone() },
         id: id.to_owned(),
-        window: model.context_window,
+        window: model.context_window.or(model.likely_window),
         price,
         efforts,
         about: about.into_iter().flatten().map(str::to_owned).collect(),

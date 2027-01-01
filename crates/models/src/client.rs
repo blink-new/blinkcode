@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     pin::Pin,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -26,6 +26,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
     ReasoningStyle, Temperature,
+    catalog::Sizes,
     endpoint::{is_passed_on, safe_address},
     estimate_request,
     failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
@@ -183,6 +184,8 @@ struct Inner {
     net: Net,
     options: ClientOptions,
     catalog: Catalog,
+    /// For models of others that don't say how much they can read.
+    sizes: OnceLock<Sizes>,
     learned: Mutex<Learned>,
     /// Whose key pays now, when the program gave us the value itself. No other place keeps it, so
     /// after a change the old one is gone.
@@ -330,7 +333,9 @@ struct Prepared {
 impl Client {
     /// Does no work: no file is read and no connection is made before the first request.
     pub fn new(mut endpoint: Endpoint, net: Net, options: ClientOptions) -> Self {
-        let catalog = Catalog::new(&endpoint.id, options.cache_folder.clone());
+        // Whoever doesn't want the server to be asked doesn't want its answer of last week either.
+        let folder = options.cache_folder.clone().filter(|_| endpoint.list_url().is_some());
+        let catalog = Catalog::new(&endpoint.id, folder);
         let places = endpoint.parallel.map(|most| Arc::new(Semaphore::new(most.max(1))));
         // Asked before the key moves to its place.
         let is_ones_own = endpoint.is_ones_own();
@@ -351,6 +356,7 @@ impl Client {
             net,
             options,
             catalog,
+            sizes: OnceLock::new(),
             learned: Mutex::default(),
             signed_in: Mutex::new(signed_in),
             is_signed_out: AtomicBool::default(),
@@ -462,10 +468,29 @@ impl Client {
             model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
         }
+        if known.context_window.is_none() {
+            let size = self.likely_window(self.name_there(id));
+            Arc::make_mut(&mut known).likely_window = size;
+        }
         if known.prices.is_none() && self.0.is_ones_own && !is_passed_on(self.name_there(id)) {
             Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
+    }
+
+    /// How much the model can read that Blink has by this name.
+    pub fn size_at_blink(name: &str, cache_folder: Option<PathBuf>) -> Option<u64> {
+        Sizes::read(cache_folder).of(name)
+    }
+
+    /// The same for a model of this client, as a guess. A server that somebody runs themselves often gives less room than
+    /// the model could take, so nothing is guessed there.
+    pub fn likely_window(&self, name: &str) -> Option<u64> {
+        if self.0.is_ones_own || self.0.endpoint.id == "blink" {
+            return None;
+        }
+        let sizes = self.0.sizes.get_or_init(|| Sizes::read(self.0.options.cache_folder.clone()));
+        sizes.of(name)
     }
 
     /// The dearest price that can apply to a call with so many tokens: they may be written to the cache. `None` when

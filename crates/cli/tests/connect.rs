@@ -68,6 +68,79 @@ fn enter_until(terminal: &Terminal, next: &str) {
     terminal.wait_until(next, goes_on).unwrap();
 }
 
+/// Whoever runs CLIProxyAPI pastes its key, and that is all: it is found, and named after itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_on_this_computer_is_found_and_wants_only_its_key() {
+    let (stage, server) = (Stage::new([]).await, server(&["claude-opus-5-6"]).await);
+    server.route("/", Reply::json(json!({"message": "CLI Proxy API Server"})));
+    server.route("/v1/models", no_key());
+    let here = ("BLINKCODE_TEST_PROXY", server.url());
+    let terminal = open(&stage, &[], &[&ALONE[..], &[here]].concat());
+    terminal.wait_for("CLIProxyAPI is running on this computer").unwrap();
+    terminal.type_text("4").unwrap();
+    let screen = terminal.wait_for("CLIProxyAPI is running there. Enter connects it.").unwrap();
+    assert!(screen.contains(server.url()), "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("needs a key").unwrap();
+    terminal.paste(KEY_OF_SERVER).unwrap();
+    terminal.wait_for("15 characters, not shown").unwrap();
+    server.route(
+        "/v1/models",
+        Reply::json(json!({"data": [{"id": "claude-opus-5-6"}, {"id": "gpt-image-2"}]})),
+    );
+    is_looked_at(&server);
+    enter_until(&terminal, "Which models do you want to use?");
+    assert!(!terminal.screen().contains("gpt-image-2"), "{}", terminal.screen());
+    terminal.type_text("opus ").unwrap();
+    terminal.wait_for("1 chosen").unwrap();
+    enter_until(&terminal, "What should it be called?");
+    terminal.wait_for("cliproxyapi").unwrap();
+    enter_until(&terminal, "Try \"");
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    assert_eq!(leave(terminal), 0);
+    assert_eq!(saved(&stage)["model"], "cliproxyapi:claude-opus-5-6");
+
+    // The next time it is connected already, and nobody is told twice.
+    let terminal = open(&stage, &["connect"], &[&ALONE[..], &[here]].concat());
+    terminal.wait_for("Your servers").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Where is your server?").unwrap();
+    assert!(!terminal.screen().contains("is running there"), "{}", terminal.screen());
+}
+
+/// The usual ports are asked only for a page that wants an address. Who works, runs a script or has no key hears of
+/// nothing of that.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_session_looks_for_a_proxy_by_itself() {
+    let (stage, proxy) = (Stage::new([Reply::text("One."), Reply::text("Two.")]).await, server(&[]).await);
+    proxy.route("/", Reply::json(json!({"message": "CLI Proxy API Server"})));
+    let here = ("BLINKCODE_TEST_PROXY", proxy.url());
+    let terminal = open(&stage, &[], &[here]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("One.").unwrap();
+    terminal.type_text("/model ").unwrap();
+    terminal.wait_for("Choose a model").unwrap();
+    drop(terminal);
+    for signed_in in [true, false] {
+        let mut script = stage.command(&["-p", "hi"]);
+        script.env(here.0, here.1);
+        if !signed_in {
+            script
+                .env_remove("BLINK_API_KEY")
+                .env_remove("BLINKCODE_MODEL")
+                .env("OLLAMA_HOST", "http://127.0.0.1:9");
+        }
+        assert_eq!(stage.end(script, None).await.code == Some(0), signed_in);
+    }
+    assert!(
+        proxy.requests().is_empty(),
+        "{:?}",
+        proxy.requests().iter().map(|one| &one.path).collect::<Vec<_>>()
+    );
+}
+
 /// From nothing to the first answer: where it is, its key, two of its models, and a name.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_pages_lead_to_an_answer_of_the_server() {

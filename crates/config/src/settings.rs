@@ -171,7 +171,7 @@ settings! {
         extra_fields "extraFields": BTreeMap<String, Value> = Join, Person;
         /// What this server does in another way than others, by the name of the difference.
         compatibility "compatibility": BTreeMap<String, Value> = Join, Person;
-        /// Ask the address which models it has. This is on unless you switch it off.
+        /// Ask the address which models it has, and offer them all. Without this they are all offered too, unless `models` names some. `false` asks nothing.
         list_models "listModels": Option<bool> = Replace, Person;
         /// Its models: a list of names, or what is known about each, by the name you want to type.
         models "models": IndexMap<String, ProviderModel> = Join, Person;

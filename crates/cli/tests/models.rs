@@ -241,6 +241,61 @@ async fn a_provider_describes_its_models() {
     );
 }
 
+/// A proxy such as CLIProxyAPI lists 131 models by name alone, those for pictures and videos among them. Whoever names
+/// some in the settings means these, and how much one can read is known from the model of that name at Blink.
+#[tokio::test]
+async fn of_a_long_list_only_those_that_were_named_are_offered() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[("anthropic/claude-opus-5.6", 1_000_000)]);
+    let ids = ["claude-opus-5-6", "grok-9", "mine", "gpt-image-2", "grok-imagine-video"];
+    let list = ids.map(|id| json!({"id": id, "object": "model", "owned_by": "x"}));
+    let server = provider([]).await;
+    server.route("/v1/models", Reply::json(json!({"data": list})));
+    let listed = async |lists: Value| {
+        let mut hub = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyEnv": "HUB_KEY"});
+        hub.as_object_mut().unwrap().extend(lists.as_object().unwrap().clone());
+        settings(&stage, &json!({"providers": {"hub": hub}}));
+        let mut command = stage.command(&["models"]);
+        command.env("HUB_KEY", "sk-of-the-hub");
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let hubs = ended.stdout.lines().filter_map(|line| line.strip_prefix("hub:"));
+        hubs.map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>()
+    };
+    let (opus, grok, mine) = ("claude-opus-5-6 about 1M no price", "grok-9 ? no price", "mine ? no price");
+    assert_eq!(listed(json!({})).await, [opus, grok, mine]);
+    let named = json!({"claude-opus-5-6": {}, "mine": {"contextWindow": 32_000}});
+    let sized = "mine 32k no price";
+    assert_eq!(listed(json!({"models": named})).await, [opus, sized]);
+    assert_eq!(listed(json!({"models": named, "listModels": true})).await, [grok, opus, sized]);
+    // The answer of before lies on the disk, and nobody wants it.
+    let before = server.requests().len();
+    assert_eq!(listed(json!({"models": named, "listModels": false})).await, [opus, sized]);
+    assert_eq!(server.requests().len(), before, "and nobody is asked");
+}
+
+/// GPT models write with `apply_patch`, which can do both: `Edit` alone lets them change files and make none.
+#[tokio::test]
+async fn a_gpt_model_may_do_what_the_named_tools_may() {
+    let stage = Stage::new([]).await;
+    let server = provider([]).await;
+    settings(&stage, &json!({"providers": {"corp": {"baseUrl": format!("{}/v1", server.url())}}}));
+    for (tools, makes) in
+        [("Write,Read", true), ("Edit,Read", false), ("Edit,Write", true), ("apply_patch", true)]
+    {
+        let patch = "*** Begin Patch\n*** Add File: new.txt\n+new\n*** End Patch";
+        server.push(Reply::tool_calls(&[("p", "apply_patch", json!({"patch": patch}))]));
+        server.push(text("chat"));
+        let args =
+            ["-p", "go", "--model", "corp:gpt-6-luna", "--tools", tools, "--permission-mode", "accept-edits"];
+        let ended = stage.run(&args).await;
+        assert_eq!(ended.code, Some(0), "{tools}: {}", ended.stderr);
+        let file = stage.project.path().join("new.txt");
+        assert_eq!(file.exists(), makes, "{tools}: {}", ended.stderr);
+        std::fs::remove_file(file).ok();
+    }
+}
+
 /// F-0011: `blinkcode login corp` was a sign-in that nothing used.
 #[tokio::test]
 async fn a_key_saved_for_an_address_of_ones_own_is_used_there() {
