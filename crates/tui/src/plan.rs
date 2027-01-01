@@ -5,7 +5,7 @@ use blinkcode_protocol::{PermissionMode, PlanAnswer};
 
 use crate::{
     areas::{Area, Hit},
-    choices::{self, Choice},
+    choices::{self, Choice, Keyboard},
     composer::Composer,
     input::{Code, Key},
     markdown::Document,
@@ -160,7 +160,7 @@ impl Plan {
         Some(Said::Answer(PlanAnswer::Approve { mode, plan }))
     }
 
-    pub fn rows(&mut self, width: usize, height: usize, armed: bool) -> Panel {
+    pub fn rows(&mut self, width: usize, height: usize, armed: bool, keyboard: Keyboard) -> Panel {
         let mut rows = vec![title(self.is_changed, width), Line::default()];
         let editor = Hit::Key(Key { ctrl: true, ..Key::new(Code::Char('g')) });
         let mut areas = vec![Area::new(0, width.saturating_sub(EDITOR.len())..width, editor)];
@@ -185,7 +185,8 @@ impl Plan {
         let is_shown = armed && (self.is_read() || self.is_writing());
         let (enter, esc) =
             if self.is_writing() { ("send", "stop here") } else { ("choose", "go on planning") };
-        choices::end(&mut rows, choices::keys(enter, esc, is_shown, width), height);
+        // A prompt while a plan waits is what somebody thinks of it.
+        choices::end(&mut rows, keyboard.keys((enter, esc), "send as feedback", is_shown, width), height);
         Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas, keys_at: None }
     }
 
@@ -239,7 +240,7 @@ mod tests {
             let mut plan = Plan::new("p".into(), &long(), &[]);
             let mut seen = String::new();
             for _ in 0..200 {
-                let panel = plan.rows(width, height, true);
+                let panel = plan.rows(width, height, true, Keyboard::Question);
                 assert!(panel.rows.len() <= height, "{}", text(&panel));
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{}", text(&panel));
                 seen += &text(&panel);
@@ -262,15 +263,15 @@ mod tests {
     #[test]
     fn a_remark_goes_back_and_esc_approves_nothing() {
         let mut plan = Plan::new("p".into(), "1. Rename it.", &[]);
-        plan.rows(80, 20, true);
+        plan.rows(80, 20, true, Keyboard::Question);
         plan.shown();
         assert_eq!(press(&mut plan, Code::Escape), None);
-        assert!(text(&plan.rows(80, 20, true)).contains("What should be different?"));
+        assert!(text(&plan.rows(80, 20, true, Keyboard::Question)).contains("What should be different?"));
         assert_eq!(press(&mut plan, Code::Enter), None, "an empty line is no answer");
         "looks good, but use 2 files".chars().for_each(|letter| {
             assert_eq!(press(&mut plan, Code::Char(letter)), None, "words approve nothing");
         });
-        assert!(plan.rows(80, 20, true).cursor.is_some());
+        assert!(plan.rows(80, 20, true, Keyboard::Question).cursor.is_some());
         let feedback = Some("looks good, but use 2 files".to_owned());
         assert_eq!(press(&mut plan, Code::Enter), Some(Said::Answer(PlanAnswer::Revise { feedback })));
         assert_eq!(press(&mut plan, Code::Escape), Some(Said::Stop("looks good, but use 2 files".into())));
@@ -279,13 +280,13 @@ mod tests {
     #[test]
     fn a_changed_plan_goes_with_the_yes_and_an_unchanged_one_does_not() {
         let mut plan = Plan::new("p".into(), "1. Rename it.", &[]);
-        plan.rows(80, 20, true);
+        plan.rows(80, 20, true, Keyboard::Question);
         plan.shown();
         assert!(plan.change("  \n").is_err());
         plan.change("1. Rename it.\n").unwrap();
         assert_eq!(press(&mut plan, Code::Enter), yes(PermissionMode::Default, None));
         plan.change("1. Rename it.\n2. Test it.").unwrap();
-        assert!(text(&plan.rows(80, 20, true)).contains("changed by you"));
+        assert!(text(&plan.rows(80, 20, true, Keyboard::Question)).contains("changed by you"));
         let changed = Some("1. Rename it.\n2. Test it.");
         assert_eq!(press(&mut plan, Code::Char('2')), yes(PermissionMode::AcceptEdits, changed));
     }
@@ -293,12 +294,12 @@ mod tests {
     #[test]
     fn what_is_forbidden_is_not_offered() {
         let mut plan = Plan::new("p".into(), "1. Rename it.", &[PermissionMode::AcceptEdits]);
-        let shown = text(&plan.rows(80, 20, true));
+        let shown = text(&plan.rows(80, 20, true, Keyboard::Question));
         assert!(shown.contains("ask before each") && !shown.contains("without asking"), "{shown}");
         assert_eq!(press(&mut plan, Code::Char('2')), None);
         assert!(plan.is_writing());
         let mut plan = Plan::new("p".into(), "1. x", &[PermissionMode::AcceptEdits, PermissionMode::Default]);
-        plan.rows(80, 20, true);
+        plan.rows(80, 20, true, Keyboard::Question);
         plan.shown();
         assert_eq!(press(&mut plan, Code::Enter), None, "nothing is left to say yes to");
     }

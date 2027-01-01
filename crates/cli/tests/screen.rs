@@ -1006,6 +1006,30 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
     assert_eq!(stage.read("count.txt"), "two\n");
 }
 
+/// Undo takes the file back, and leaves what Git did. That is said before anybody answers.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_says_that_a_commit_stays() {
+    let stage = Stage::new([]).await;
+    let who = "[user]\n\tname = t\n\temail = t@example.com\n";
+    std::fs::write(stage.home.path().join(".gitconfig"), who).unwrap();
+    let init =
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(stage.project.path()).status();
+    assert!(init.unwrap().success());
+    let command = "echo x > one.txt && git add one.txt && git commit -qm one";
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", json!({"command": command}))]));
+    stage.model.push(Reply::text("Committed."));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "make a file and commit it");
+    terminal.wait_for("Committed.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_until("the plan to take an answer", |screen| is_chosen(screen, "1 ")).unwrap();
+    assert!(screen.contains("one.txt") && screen.contains("made since then stays in Git: "), "{screen}");
+    assert!(screen.contains(" one"), "its subject: {screen}");
+}
+
 /// The first screen suggests a question about the file that was changed last, and says once what is new since
 /// the version before. `/changelog` opens it all, and nothing of that stays in the conversation.
 #[tokio::test(flavor = "multi_thread")]

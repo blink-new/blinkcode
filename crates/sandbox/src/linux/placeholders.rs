@@ -19,12 +19,13 @@
 
 use std::{
     collections::HashSet,
+    ffi::CString,
     fs::File,
     io::{self, ErrorKind, Write},
     os::{
         fd::{AsRawFd, OwnedFd},
         unix::{
-            ffi::OsStrExt,
+            ffi::{OsStrExt, OsStringExt},
             fs::{DirBuilderExt, OpenOptionsExt},
         },
     },
@@ -124,6 +125,14 @@ impl Turn {
 
     /// Puts something in each place, and keeps it there until this and the sandbox are gone.
     pub fn hold(self, missing: &[(PathBuf, Filler)]) -> Result<Placeholders, String> {
+        self.hold_by(missing, Reached::new)
+    }
+
+    fn hold_by(
+        self,
+        missing: &[(PathBuf, Filler)],
+        reach: impl Fn(&Path) -> io::Result<Reached>,
+    ) -> Result<Placeholders, String> {
         let mut held = Placeholders::default();
         held.folder.clone_from(&self.folder);
         if missing.is_empty() {
@@ -131,12 +140,13 @@ impl Turn {
         }
         let used = open_fresh(&self.folder.join("used")).map_err(|error| error.to_string())?;
         for (place, filler) in missing {
+            let in_words = |error: io::Error| format!("{} can't be protected: {error}", place.display());
             share(&used, byte(place)).map_err(|error| error.to_string())?;
             let mark = self.mark(place);
-            let made = std::fs::write(&mark, place.as_os_str().as_bytes())
-                .and_then(|()| Reached::new(place))
-                .and_then(|place| make(&place, *filler));
-            match made {
+            std::fs::write(&mark, place.as_os_str().as_bytes()).map_err(in_words)?;
+            let reached = reach(place);
+            let is_reached = reached.is_ok();
+            match reached.and_then(|place| make(&place, *filler)) {
                 Ok(()) => held.places.push((place.clone(), *filler)),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                     held.places.push((place.clone(), *filler));
@@ -144,15 +154,19 @@ impl Turn {
                 Err(error) => {
                     // Only marked by us, so nobody misses the mark.
                     let _ = std::fs::remove_file(&mark);
-                    // Where we can't make anything, the command can't either.
-                    let refused = [
-                        ErrorKind::PermissionDenied,
-                        ErrorKind::ReadOnlyFilesystem,
-                        ErrorKind::NotFound,
-                        ErrorKind::NotADirectory,
-                    ];
-                    if !refused.contains(&error.kind()) {
-                        return Err(format!("{} can't be protected: {error}", place.display()));
+                    // Without anything there, the place is open to every command that can make it.
+                    let nobody_can = match error.kind() {
+                        // The system refused the same call that a command would make.
+                        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem if is_reached => true,
+                        // This can be a fault of ours, so the system is asked.
+                        ErrorKind::PermissionDenied
+                        | ErrorKind::ReadOnlyFilesystem
+                        | ErrorKind::NotFound
+                        | ErrorKind::NotADirectory => place.parent().is_some_and(is_closed),
+                        _ => false,
+                    };
+                    if !nobody_can {
+                        return Err(in_words(error));
                     }
                 }
             }
@@ -190,6 +204,23 @@ impl Turn {
     }
 }
 
+/// Whether the system says clearly that we can make nothing in this folder. A command has no more rights than we do.
+fn is_closed(folder: &Path) -> bool {
+    // With the dot a file isn't taken for a folder.
+    let Ok(folder) = CString::new(folder.join(".").into_os_string().into_vec()) else { return false };
+    let rights = libc::W_OK | libc::X_OK;
+    // SAFETY: only asks, and the name outlives the call.
+    let answer = unsafe { libc::faccessat(libc::AT_FDCWD, folder.as_ptr(), rights, libc::AT_EACCESS) };
+    answer != 0
+        && matches!(
+            io::Error::last_os_error().kind(),
+            ErrorKind::PermissionDenied
+                | ErrorKind::ReadOnlyFilesystem
+                | ErrorKind::NotFound
+                | ErrorKind::NotADirectory
+        )
+}
+
 fn make(place: &Reached, filler: Filler) -> io::Result<()> {
     let place = place.path();
     match filler {
@@ -203,8 +234,9 @@ fn make(place: &Reached, filler: Filler) -> io::Result<()> {
         }
         Filler::File(text) => {
             let mut file = File::options().write(true).create_new(true).open(place)?;
-            file.write_all(text.as_bytes())?;
-            file.set_modified(untouched())
+            // It is there by now, so a refusal doesn't mean that nobody can make it.
+            file.write_all(text.as_bytes()).map_err(io::Error::other)?;
+            file.set_modified(untouched()).map_err(io::Error::other)
         }
     }
 }
@@ -497,6 +529,61 @@ mod tests {
         let places = ["gone/.git", "file/.git"].map(|name| (folder.path().join(name), Filler::Folder));
         let held = Placeholders::turn(&folder.path().join("locks")).unwrap().hold(&places).unwrap();
         assert!(held.places.is_empty());
+    }
+
+    /// A fault of ours must not look like a place where nobody can make anything.
+    #[test]
+    fn a_place_that_only_we_do_not_reach_stops_the_command() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        for name in ["open", "closed"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        // One that could be run isn't a folder either.
+        std::fs::write(root.join("file"), "").unwrap();
+        std::fs::set_permissions(root.join("file"), PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(root.join("closed"), PermissionsExt::from_mode(0o555)).unwrap();
+        let locks = root.join("locks");
+        let hold = |name: &str, kind: ErrorKind| {
+            let places = [(root.join(name).join(".claude"), Filler::Folder)];
+            Placeholders::turn(&locks).unwrap().hold_by(&places, |_| Err(kind.into()))
+        };
+        let refusals = [
+            ErrorKind::PermissionDenied,
+            ErrorKind::ReadOnlyFilesystem,
+            ErrorKind::NotFound,
+            ErrorKind::NotADirectory,
+        ];
+        for kind in refusals {
+            let why = hold("open", kind).unwrap_err();
+            assert!(why.contains("open/.claude can't be protected"), "{kind}: {why}");
+            for name in ["gone", "file", "closed"] {
+                // Nothing is closed to root.
+                if name != "closed" || unsafe { libc::getuid() } != 0 {
+                    assert!(hold(name, kind).unwrap().places.is_empty(), "{name}, {kind}");
+                }
+            }
+        }
+        assert!(hold("closed", ErrorKind::Other).is_err(), "what we don't know isn't a refusal");
+        assert_eq!(std::fs::read_dir(locks.join("made")).unwrap().count(), 0);
+        assert!(!root.join("open/.claude").exists());
+    }
+
+    /// That our own folder refuses us says nothing about the project.
+    #[test]
+    fn without_a_mark_no_command_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join(".claude"));
+        let turn = Placeholders::turn(&locks).unwrap();
+        std::fs::set_permissions(locks.join("made"), PermissionsExt::from_mode(0o500)).unwrap();
+        let held = turn.hold(&[(place.clone(), Filler::Folder)]);
+        // Nothing is closed to root.
+        if unsafe { libc::getuid() } != 0 {
+            assert!(held.unwrap_err().contains(".claude can't be protected"));
+            assert!(!place.exists());
+        }
     }
 
     /// `cp -p` of a file from a Nix store brings the date that ours have.

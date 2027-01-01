@@ -7,6 +7,7 @@ use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
 use crate::{
     ask::Done,
+    choices::Keyboard,
     commands::{Asked, BUILTINS, SessionWish},
     history::Earlier,
     input::{Mouse, MouseKind},
@@ -36,9 +37,7 @@ impl App {
             self.is_answering = false;
             self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
             self.take_again();
-            if !self.questions.is_armed() || !matches!(input, Input::Key(_)) {
-                self.wrote_at = self.now;
-            }
+            self.questions.has_words = !self.draft.is_blank();
         }
         // Writing moves nothing. Whatever else somebody does may have made the conversation shorter.
         if !matches!(
@@ -177,7 +176,7 @@ impl App {
         }
     }
 
-    /// A paste is always text. It opens no list, runs no command and answers nothing.
+    /// A paste runs nothing and answers nothing. It is text, unless it is the line of a command: that waits for Enter.
     fn paste(&mut self, text: &str) {
         self.may_move = false;
         if self.questions.is_armed()
@@ -190,7 +189,9 @@ impl App {
         {
             return plan.paste(text);
         }
-        if let Some(words) = self.questions.words() {
+        if self.questions.keyboard() != Keyboard::Words
+            && let Some(words) = self.questions.words()
+        {
             return words.paste(text);
         }
         if self.agent_list.is_some() && self.questions.is_empty() {
@@ -209,6 +210,9 @@ impl App {
             self.is_command = false;
         }
         self.menu = None;
+        if self.draft.is_empty() && !self.draft.is_own() && self.type_pasted_command(text.trim()) {
+            return;
+        }
         // It is a command line then, for everybody to see, and only Enter runs it.
         let text = match text.trim_start().strip_prefix('!') {
             Some(command) if self.draft.is_empty() && !self.draft.is_own() && self.shown_agent.is_none() => {
@@ -230,6 +234,29 @@ impl App {
         } else {
             self.effects.push(Effect::Drop { whose: self.shown_agent.clone(), text: text.to_owned(), paths });
         }
+    }
+
+    /// One line that begins with the name of a command is that command, as if somebody had typed it: people copy them
+    /// out of a page. A path that begins like one isn't, and neither is a text of several lines.
+    fn type_pasted_command(&mut self, line: &str) -> bool {
+        let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let Some(word) = name.strip_prefix('/').filter(|_| !line.contains(['\n', '\r'])) else {
+            return false;
+        };
+        if commands::find(word).is_none() && !self.custom.iter().any(|custom| custom.name == word) {
+            return false;
+        }
+        name.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+        if !rest.is_empty() {
+            self.edit_draft(Code::Char(' ').into());
+        }
+        // Words that a list looks for are typed. The others were written elsewhere, and stay marked as that.
+        if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) {
+            rest.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+        } else if !rest.is_empty() {
+            self.draft.paste(rest);
+        }
+        true
     }
 
     /// Keys that mean the same everywhere. Returns false for the others.
@@ -785,6 +812,19 @@ impl App {
         self.is_command = !past.is_own && self.draft.text().starts_with('/');
     }
 
+    /// The whole name of a command that needs more, and Enter: the list of what may follow opens, as it does from the
+    /// list of commands. False when there is a word already, or nothing to choose from and the name waited for a word.
+    fn asks_what_follows(&mut self, text: &str) -> bool {
+        let name = text.trim_end();
+        if name.contains(char::is_whitespace) {
+            return false;
+        }
+        self.draft.take();
+        self.draft.type_text(name);
+        self.edit_draft(Code::Char(' ').into());
+        self.menu.is_some() || name == text
+    }
+
     /// Returns false when it isn't a command, so it is a message.
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
@@ -794,8 +834,13 @@ impl App {
             self.say(&format!("Use /{name} in the main conversation    esc back"));
             return true;
         }
+        let is_custom = self.custom.iter().any(|custom| custom.name == name);
+        let says_too_little = !is_custom && matches!(asked, Asked::Wrong(_)) || self.finds(&name);
+        if says_too_little && self.asks_what_follows(text) {
+            return true;
+        }
         match asked {
-            _ if self.custom.iter().any(|custom| custom.name == name) => return false,
+            _ if is_custom => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 self.answered = Some(text.to_owned());
@@ -915,13 +960,9 @@ impl App {
                 Some((plan, false)) => self.open_words("The last plan, not approved", &plan),
                 None => self.say("No plan yet    shift+tab switch to Plan mode"),
             },
-            Asked::Redo => match self.redo.take() {
-                Some(to_event) => self.commands.push(Command::Rewind {
-                    to_event,
-                    files: true,
-                    conversation: true,
-                    overwrite: Vec::new(),
-                }),
+            // The plan tells whether it would take something away that came since. See `planned`.
+            Asked::Redo => match self.redo {
+                Some(to_event) => self.commands.push(Command::PlanRewind { to_event: Some(to_event) }),
                 None => self.say("Nothing to redo"),
             },
             Asked::Rewind if self.transcript.prompts().next().is_none() => {
@@ -1694,6 +1735,7 @@ impl App {
         match plan.key(key) {
             None => {}
             Some(Said::Answer(answer)) => {
+                self.answered_at = Some(self.now);
                 self.questions.done();
                 self.commands.push(Command::AnswerPlan { request_id, answer });
             }
@@ -1723,6 +1765,7 @@ impl App {
             Some(Done::Leave) => Vec::new(),
         };
         let Some(request_id) = self.questions.asked().map(|ask| ask.request_id.clone()) else { return };
+        self.answered_at = Some(self.now);
         self.questions.done();
         self.commands.push(Command::Answer { request_id, answers });
     }
@@ -1733,6 +1776,12 @@ impl App {
         let is_no = key.code == Code::Escape && !key.repeat;
         if is_no && !self.questions.was_shown() {
             return self.stop();
+        }
+        match self.questions.keyboard() {
+            Keyboard::Words if key.code != Code::Escape => return self.key_beside_question(key),
+            // What was written is nearer than a no.
+            Keyboard::Lent if is_no => return self.questions.give_back(),
+            _ => {}
         }
         let counts = is_no || self.questions.is_armed() && key.is_alone();
         // Once it takes answers, typing is the answer in one's own words. The end of a paste is no Enter.
@@ -1786,13 +1835,18 @@ impl App {
             Code::Char('y') if counts && self.draft.is_empty() && self.questions.takes_y() => {
                 self.questions.answer(Decision::Allow)
             }
-            Code::Char('1'..='9') if self.questions.is_next_step() => {
+            // Meant for the question, and too early for an answer.
+            Code::Char('1'..='9')
+                if self.questions.is_next_step() || self.questions.keyboard() == Keyboard::Lent =>
+            {
                 self.questions.key_pressed(self.now);
                 None
             }
             _ => {
-                self.wrote_at = self.now;
                 self.questions.key_pressed(self.now);
+                if matches!(key.code, Code::Char(_)) {
+                    self.questions.give_back();
+                }
                 // Alt+y is also how Esc and a quick y arrive.
                 if !(key.alt || key.code == Code::Enter) {
                     self.edit_draft(key);
@@ -1802,6 +1856,7 @@ impl App {
             }
         };
         if let Some(question::Answered { request_id, decision, frees_edits }) = answer {
+            self.answered_at = Some(self.now);
             let has_more = self.questions.is_empty() && self.transcript.has_waiting(2);
             self.answered_one = (has_more && !frees_edits).then_some(self.now);
             if frees_edits {
@@ -1812,15 +1867,83 @@ impl App {
         }
     }
 
+    /// A key while words stand in the prompt: it is for them. Only an arrow goes to the question.
+    fn key_beside_question(&mut self, key: Key) {
+        let is_plain = !(key.shift || key.alt || key.ctrl);
+        match key.code {
+            Code::Up | Code::Down if is_plain && self.questions.was_shown() => self.questions.lend(self.now),
+            Code::PageUp | Code::PageDown => self.questions.scroll(key.code == Code::PageDown),
+            Code::Tab if !key.shift && !key.burst && self.questions.put_off() => {}
+            Code::Enter => self.send_beside_question(key),
+            _ => {
+                self.questions.key_pressed(self.now);
+                // Alt+y is also how Esc and a quick y arrive.
+                if !key.alt {
+                    self.edit_draft(key);
+                    self.menu = None;
+                }
+            }
+        }
+    }
+
+    /// Enter does with the words what it does while the agent works. The next one may be for the question, so it has
+    /// to be read again before that.
+    fn send_beside_question(&mut self, key: Key) {
+        // One more Enter right after an answer was for a question, too. Half a sentence doesn't go out with it.
+        let is_for_a_question = self.answered_at.is_some_and(|at| self.now.saturating_sub(at) < FOLLOWS_MS);
+        let is_command = self.is_command && commands::find(self.command_name()).is_some();
+        if is_command {
+            self.say("Answer the question first    enter then runs this command");
+        } else if !(key.repeat || key.burst || is_for_a_question) {
+            self.prompt_key(key);
+        }
+        self.questions.key_pressed(self.now);
+    }
+
     pub(super) fn open(&mut self, what: What) {
         self.page = None;
         self.panels += 1;
         let (number, in_frame) = (self.panels, false);
-        self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default(), number, in_frame });
+        // Whoever asks for the last undo to be undone doesn't ask for newer work to go, so Enter alone leaves it.
+        let selected = match &what {
+            What::Undo(plan) if plan.new_work.is_some() => what.count() - 1,
+            _ => 0,
+        };
+        let (quiet, is_lent) = (Quiet::default(), false);
+        self.panel = Some(Panel { what, selected, quiet, number, in_frame, is_lent });
+    }
+
+    /// What going back would do is known. A redo that takes nothing away but what it redoes needs no question.
+    pub(super) fn planned(&mut self, plan: RewindPlan) {
+        if self.redo != Some(plan.to_event) || plan.new_work.is_some() {
+            return self.open(What::Undo(plan));
+        }
+        self.uncounted = plan.ignored;
+        self.commands.push(Command::Rewind {
+            to_event: plan.to_event,
+            files: true,
+            conversation: true,
+            overwrite: Vec::new(),
+            new_work: false,
+        });
     }
 
     pub(super) fn panel_is_armed(&self) -> bool {
         self.panel.as_ref().is_some_and(|panel| panel.quiet.is_armed())
+    }
+
+    /// Who gets the next key while a panel stands there. The same as with a question of the agent.
+    pub(super) fn keyboard_of_panel(&self) -> Keyboard {
+        match &self.panel {
+            _ if self.draft.is_blank() => Keyboard::Question,
+            Some(panel) if panel.is_lent => Keyboard::Lent,
+            _ => Keyboard::Words,
+        }
+    }
+
+    /// Will a key count as its answer?
+    pub(super) fn panel_takes_keys(&self) -> bool {
+        self.panel_is_armed() && self.keyboard_of_panel() != Keyboard::Words
     }
 
     /// Undo and trust stand where the prompt is.
@@ -1837,6 +1960,7 @@ impl App {
                 return;
             }
             self.say(match what {
+                Some(What::Undo(plan)) if plan.new_work.is_some() => "Nothing was changed. /redo asks again",
                 Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
                 Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
                 Some(What::Payer(_)) => "Nothing was changed. You are asked again after the next prompt",
@@ -1847,10 +1971,10 @@ impl App {
 
     fn panel_key(&mut self, key: Key) {
         let covers = self.panel_covers_prompt();
-        let is_empty = self.draft.is_empty();
+        let keyboard = self.keyboard_of_panel();
         // Esc leaves everything as it is, so it counts at once.
         let is_no = key.code == Code::Escape && !key.repeat && covers;
-        let counts = is_no || self.panel_is_armed() && key.is_alone() && (covers || is_empty);
+        let counts = is_no || self.panel_takes_keys() && key.is_alone();
         let Some(panel) = &mut self.panel else { return };
         if let What::Takeover(_, shown @ Some(_)) = &mut panel.what {
             match key.code {
@@ -1869,6 +1993,18 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        match (key.code, keyboard) {
+            (Code::Up | Code::Down, Keyboard::Words) => {
+                panel.is_lent = true;
+                if !panel.quiet.is_armed() {
+                    panel.quiet.begin_again(self.now);
+                }
+                return;
+            }
+
+            (Code::Escape, Keyboard::Lent) if !covers => return panel.is_lent = false,
+            _ => {}
         }
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
@@ -1895,7 +2031,7 @@ impl App {
             return self.take_panel(choice);
         }
         panel.quiet.begin_again(self.now);
-        let goes_on_writing = !is_empty && matches!(key.code, Code::Char(_));
+        let goes_on_writing = keyboard == Keyboard::Words && matches!(key.code, Code::Char(_));
         if covers && answer.is_some() && !key.burst && !goes_on_writing {
             // Too early to be an answer, and nobody would see it in the prompt.
             return;
@@ -1943,7 +2079,14 @@ impl App {
                     let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
                     let to_event = plan.to_event;
                     self.uncounted = plan.ignored;
-                    self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
+                    let new_work = plan.new_work.is_some();
+                    self.commands.push(Command::Rewind {
+                        to_event,
+                        files,
+                        conversation,
+                        overwrite,
+                        new_work,
+                    });
                 }
                 Some(undo::Act::Further) => self.open_prompts(),
                 Some(undo::Act::Leave) | None => {}
@@ -2023,10 +2166,11 @@ mod tests {
             for name in [&builtin.name].into_iter().chain(builtin.also) {
                 let typed = format!("/{name}");
                 let got = after(&typed, skills(), true);
-                // One that says too little alone gets the list of what may follow.
+                // One that says too little alone gets the list of what may follow. Somebody who has closed the list
+                // of commands, or brought the line back with Up, gets the same.
                 let waits = got[0] == format!("{typed} ") && got[2].ends_with("[] None");
-                let waits = waits && !builtin.argument.is_empty();
-                assert!(waits || got == after(&typed, Vec::new(), false), "{typed}: {got:?}");
+                assert!(!waits || !builtin.argument.is_empty(), "{typed}: {got:?}");
+                assert_eq!(got, after(&typed, Vec::new(), false), "{typed}");
                 assert!(commands::find(name).is_some_and(|found| found.name == builtin.name), "{typed}");
             }
         }

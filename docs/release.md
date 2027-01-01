@@ -6,6 +6,22 @@
 
 **To rehearse all of it,** push a branch named `rehearse/…`. It does everything but publish. Do this for a change to the packages or to the workflow, and not for others: it takes the few machines with macOS. A branch named `rehearse/without-mac/…` leaves those out. Started by hand on `main` with `dry_run`, the workflow also asks npm whether it is trusted.
 
+**Before each release, try the new program with what the version before has left,** and the version before with what the new one leaves:
+
+```
+scripts/try-upgrade/run.sh <program> 0.1.3
+```
+
+It installs that version from npm, has sessions with a scripted model, kills one in the middle, and goes on with each in the other program. Nothing may be lost or damaged. Somebody who goes back with `blinkcode update` may lack what is new. It needs npm, Python and tmux, and a fresh user on a machine to throw away. Tests with files of an earlier version stay in the repository, so a pull request shows most of it. This trial finds what nobody has thought of: 0.1.4 would have refused every session that 0.1.3 had with somebody's own provider.
+
+**And run all tests once as the static program that is published for Linux.** Rust's library does less there, and says so nowhere: it leaves out a flag, or has no answer for when a file was made. A pull request runs only the tests of the sandbox that way. On a Linux machine with `musl-tools`, about 20 minutes:
+
+```
+rustup target add x86_64-unknown-linux-musl
+cargo build -p blinkcode-mcp --example mcp_test_server --locked --target x86_64-unknown-linux-musl
+cargo nextest run --workspace --locked --no-fail-fast --target x86_64-unknown-linux-musl
+```
+
 **When a run breaks off** in the middle, start its failed jobs again. What npm has already is left out. This is also what to do when npm doesn't show a program within ten minutes.
 
 ## The packages

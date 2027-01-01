@@ -143,32 +143,33 @@ async fn a_server_with_notes_keeps_those_of_the_person() {
     }
 }
 
-/// A search costs a model that reads again for next to nothing only time.
+/// Most questions use no server, so nobody reads the descriptions of all of them with each: 71 tools of 15
+/// servers, and a model that reads again for a fiftieth of the price. (4P4)
 #[tokio::test]
-async fn who_reads_again_for_little_keeps_the_whole_list() {
-    for (again, window, are_listed) in [
-        (Some(0.05), 1_000_000, true),
-        (Some(0.05), 60_000, false),
-        (Some(0.1), 1_000_000, false),
-        (None, 1_000_000, false),
-    ] {
-        let stage = Stage::new([Reply::text("Done.")]).await;
-        let mut prices = vec![
-            json!({"unit": "input_token", "per": 1_000_000, "usd": 1.0}),
-            json!({"unit": "output_token", "per": 1_000_000, "usd": 5.0}),
-        ];
-        prices.extend(again.map(|usd| json!({"unit": "cache_read_token", "per": 1_000_000, "usd": usd})));
-        let model = json!({"id": "test/reader", "type": "language", "context_window": window,
-            "max_tokens": 8_000, "supported_parameters": ["tools"], "prices": prices});
-        stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [model]})));
-        let servers = json!({"mcpServers": {"many": server("many", json!({"TOOLS": "80"}))}}).to_string();
-        let args = ["-p", "go", "--model", "test/reader", "--mcp-config", &servers];
-        let ended = stage.run(&args).await;
-        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-        let asked = stage.asked();
-        let is_in_list = names(&asked[0]).contains(&"mcp__many__tool_79");
-        assert_eq!(is_in_list, are_listed, "{again:?} {window}");
-    }
+async fn many_servers_add_little_to_the_first_request() {
+    // It waits for the last of them, and then the model knows of all.
+    let search = calls("a", "ToolSearch", json!({"query": "select:nothing"}));
+    let stage = Stage::new([search, Reply::text("Done.")]).await;
+    let price = |unit: &str, usd: f64| json!({"unit": unit, "per": 1_000_000, "usd": usd});
+    let prices = [price("input_token", 0.25), price("cache_read_token", 0.005), price("output_token", 1.0)];
+    let model = json!({"id": "test/cheap", "type": "language", "context_window": 1_000_000,
+        "max_tokens": 8_000, "supported_parameters": ["tools"], "prices": prices});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [model]})));
+    let tools = |at: u32| if at == 0 { "1" } else { "5" };
+    let servers: serde_json::Map<String, Value> =
+        (0..15).map(|at| (format!("s{at}"), server("many", json!({"TOOLS": tools(at)})))).collect();
+    let servers = json!({ "mcpServers": servers }).to_string();
+    let ended = stage.run(&["-p", "go", "--model", "test/cheap", "--mcp-config", &servers]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    keeps_all(&asked);
+    assert!(!names(&asked[0]).iter().any(|name| name.starts_with("mcp__")), "{:?}", names(&asked[0]));
+    let messages = asked[1]["messages"].to_string();
+    assert_eq!(messages.matches("__tool_").count(), 71, "{messages}");
+    // Four letters are about one token.
+    let tokens = (asked[1]["tools"].to_string().len() + messages.len()) / 4;
+    println!("71 tools of 15 servers: {tokens} tokens");
+    assert!(tokens < 6_500, "{tokens}");
 }
 
 /// A server that comes late, changes its list, and dies: told in the conversation, and the list

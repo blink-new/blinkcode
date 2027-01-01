@@ -951,6 +951,30 @@ fn a_named_marketplace_must_be_the_one_it_says() {
     config.plugins().fetch_for_here("greet@near").unwrap();
     assert_eq!(config.plugins().marketplaces().unwrap()[0].source, near);
 
+    // The same for an address in their own settings, which goes before all but the company's.
+    let other = |config: &Config| {
+        let named = config.plugins().marketplaces_to_fetch().unwrap().into_iter();
+        named.filter(|(name, _)| name == "other").map(|(_, address)| address).collect::<Vec<_>>()
+    };
+    for file in ["settings.json", "settings.local.json"] {
+        let theirs = r#"{"marketplaces": {"other": {"source": "theirs/list"}}}"#;
+        world.write(&format!("project/.blinkcode/{file}"), theirs);
+    }
+    let known = world.at("home/.claude/plugins/known_marketplaces.json");
+    fs::remove_file(&known).unwrap();
+    assert_eq!(other(&world.trusted()), ["theirs/list"], "nobody else has the name");
+    world.user(r#"{"marketplaces": {"other": {"source": "mine/list"}}}"#);
+    assert_eq!(other(&world.trusted()), ["mine/list"]);
+    fs::write(&known, r#"{"other": {"source": "claudes/list"}}"#).unwrap();
+    assert_eq!(other(&world.trusted()), ["mine/list"]);
+    world.user("{}");
+    assert_eq!(other(&world.trusted()), ["claudes/list"]);
+    world.user(r#"{"marketplaces": {"other": {"source": "mine/list"}}}"#);
+    world.company(r#"{"marketplaces": {"other": {"source": "company/list"}}}"#);
+    assert_eq!(other(&world.trusted()), ["company/list"]);
+    fs::remove_file(world.at("company/managed.json")).unwrap();
+    fs::remove_file(world.at("project/.blinkcode/settings.local.json")).unwrap();
+
     world.user(r#"{"claudeFiles": false}"#);
     world.write("project/.blinkcode/settings.json", "{}");
     let config = world.load();

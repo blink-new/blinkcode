@@ -80,6 +80,41 @@ pub struct RewindPlan {
     /// There is no other prompt to go back to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_only: bool,
+    /// It redoes a step back, and this came after that step and would go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_work: Option<NewWork>,
+}
+
+/// What was done after a step back. Nobody asked a redo to take it away.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NewWork {
+    /// Prompts that go, with their answers.
+    pub prompts: u64,
+    /// Commands the person ran.
+    pub commands: u64,
+    /// What happens to the files that changed since, as in a plan. Ignored ones are left out.
+    pub files: Vec<FileRewind>,
+    /// Of all of them, also when `files` is cut short.
+    pub file_count: u64,
+}
+
+impl NewWork {
+    /// `2 files, 1 prompt and 1 command`, or `A file you changed by hand` when nothing else is new.
+    pub fn in_words(&self) -> String {
+        let count = |number: u64, what: &str| match number {
+            0 => None,
+            1 => Some(format!("1 {what}")),
+            _ => Some(format!("{number} {what}s")),
+        };
+        let parts =
+            [count(self.file_count, "file"), count(self.prompts, "prompt"), count(self.commands, "command")];
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        match parts.split_last() {
+            None => "A file you changed by hand".into(),
+            Some((last, [])) => last.clone(),
+            Some((last, others)) => format!("{} and {last}", others.join(", ")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

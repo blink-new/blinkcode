@@ -704,8 +704,8 @@ impl Desk {
                 };
                 return;
             }
-            Command::Rewind { to_event, files, conversation, overwrite } => {
-                RewindWish { to_event, files, conversation, overwrite }
+            Command::Rewind { to_event, files, conversation, overwrite, new_work } => {
+                RewindWish { to_event, files, conversation, overwrite, new_work }
             }
             _ => return,
         };
