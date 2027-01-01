@@ -194,3 +194,22 @@ fn a_clicked_command_leaves_the_draft_alone() {
     assert!(matches!(effects[..], [Effect::Changes(_)]), "{effects:?}");
     assert!(person.screen().marks("not yet sent"), "{}", person.screen());
 }
+
+/// What the main agent says stands above the agents and grows while somebody aims at one of them. They keep their rows, or
+/// the click goes to where the agent was a moment ago, and nothing happens.
+#[test]
+fn an_agent_stays_where_it_is_clicked_while_the_answer_above_grows() {
+    for size in [(110, 40), (80, 36)] {
+        let mut person = Person::with_agents(1);
+        person.size = size;
+        person.ctrl('t');
+        let at = place(&mut person, "agent 1");
+        for _ in 0..40 {
+            person.sees(None, json!({"type": "text_delta", "text": "waiting "}));
+            assert_eq!(place(&mut person, "agent 1"), at, "{}", person.screen());
+        }
+        event(&mut person, MouseKind::Press, at);
+        event(&mut person, MouseKind::Release, at);
+        assert!(person.screen().contains("Message agent 1"), "{}", person.screen());
+    }
+}
