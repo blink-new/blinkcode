@@ -8,7 +8,7 @@ use blinkcode_tui::{Choice, Code, CustomCommand, Model};
 use support::*;
 
 fn skill(name: &str) -> CustomCommand {
-    CustomCommand { name: name.into(), argument: String::new(), description: "Theirs.".into() }
+    CustomCommand { name: name.into(), argument: String::new(), description: "Theirs.".into(), finds: false }
 }
 
 /// The names in the open list, from the top, without what was typed.
