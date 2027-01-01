@@ -204,6 +204,11 @@ fn ask(held: &HeldBack) {
     held.unclear.iter().for_each(|unclear| out::line(unclear));
 }
 
+/// `github: connected, 41 tools`
+pub fn in_a_line(server: &ServerStatus) -> String {
+    format!("{}: {}", server.name, state(&server.state, server.tools.len()))
+}
+
 fn state(state: &ServerState, tools: usize) -> String {
     match state {
         ServerState::Connected | ServerState::Ready => match tools {

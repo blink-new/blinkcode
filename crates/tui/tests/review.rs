@@ -19,7 +19,13 @@ fn with_review(is_ours: bool) -> Person {
 fn commands(is_ours: bool) -> Vec<CustomCommand> {
     let description = if is_ours { "A fresh agent looks" } else { "As we do it" };
     let name = REVIEW.into();
-    vec![CustomCommand { name, argument: String::new(), description: description.into(), finds: is_ours }]
+    vec![CustomCommand {
+        name,
+        also: Vec::new(),
+        argument: String::new(),
+        description: description.into(),
+        finds: is_ours,
+    }]
 }
 
 /// What the screen asks for, with its number.

@@ -56,7 +56,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0060 | Let another program answer permission questions, through an MCP tool or the control lines | The tool's yes lets the call run, and its no refuses it | niche | CC-070 |
 | F-0061 | Trust the project for one automated run with `--trust`, so that its hooks and servers load | A project's MCP server is missing without it and there with it, and nothing is saved | common | CX-053 |
 | F-0062 | A run can wait until the project's plugins are installed, and says how that went | The first request has the tool of a plugin that wasn't there before; one that can't be installed is an event with its reason | niche | CC-109 CC-1282 CC-1283 |
-| F-0063 | Use skills and commands in a run: `-p "/review main"` | The request holds the skill's text; a command that needs the screen says so | common | CC-120 OC-026 |
+| F-0063 | Give a skill or a command with the start: `-p "/review main"`, `blinkcode "/context"` | The request holds the skill's text. On the screen a command does what it does when it is typed; with `-p` it answers in words or says what to do in its place, and nothing is sent | common | CC-120 OC-026 |
 | F-0064 | Attach files and images to a run with `-f` and `-i` | Two files and one picture arrive in the first request | core | CX-003 OC-022 |
 | F-0065 | At the end a run waits for its agents and background commands, up to a limit, and names what it stopped | With a limit of 1 s, standard error names the command that still ran, and it is gone | common | CC-118 CC-1233 |
 | F-0066 | Stopping a run stops its commands and leaves a session that can go on | After SIGTERM during a command the exit code is 143, no child is left, and `--resume` works | common | CC-119 |

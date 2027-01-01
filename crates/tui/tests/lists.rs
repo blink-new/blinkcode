@@ -11,7 +11,13 @@ use support::*;
 const KEYS: &str = "↑↓ move    enter choose    esc back";
 
 fn skill(name: &str) -> CustomCommand {
-    CustomCommand { name: name.into(), argument: String::new(), description: "Theirs.".into(), finds: false }
+    CustomCommand {
+        name: name.into(),
+        also: Vec::new(),
+        argument: String::new(),
+        description: "Theirs.".into(),
+        finds: false,
+    }
 }
 
 /// The names in the open list, from the top, without what was typed.
@@ -51,8 +57,11 @@ fn our_own_commands_stand_first() {
 /// the prompt and sends nothing. As long as a name fits, the list stays as short as it was.
 #[test]
 fn a_skill_is_found_by_what_it_is_for() {
-    let about =
-        |name: &str, description: &str| CustomCommand { description: description.into(), ..skill(name) };
+    let about = |name: &str, description: &str| CustomCommand {
+        also: Vec::new(),
+        description: description.into(),
+        ..skill(name)
+    };
     let mut person = Person::new();
     person.app.set_commands(vec![
         about("acme-delegate", "Hands work to another agent and opens the pull request at the end"),
@@ -254,6 +263,7 @@ fn a_list_to_choose_from_has_its_keys() {
 #[test]
 fn a_list_opens_where_there_is_room() {
     let named = |n: usize| CustomCommand {
+        also: Vec::new(),
         name: format!("mine-{n:02}"),
         argument: String::new(),
         description: "x".into(),

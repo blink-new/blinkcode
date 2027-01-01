@@ -283,7 +283,13 @@ fn two_hints_never_share_the_end_of_a_row() {
 fn with_a_skill() -> Person {
     let mut person = Person::new();
     let (name, argument) = ("fix-it".to_owned(), "what".to_owned());
-    person.app.set_commands(vec![CustomCommand { name, argument, description: String::new(), finds: false }]);
+    person.app.set_commands(vec![CustomCommand {
+        name,
+        also: Vec::new(),
+        argument,
+        description: String::new(),
+        finds: false,
+    }]);
     person
 }
 
