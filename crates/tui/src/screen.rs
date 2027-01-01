@@ -264,13 +264,17 @@ impl Screen {
         }
     }
 
-    /// Everything above `end` in one grey, without grounds and without bold letters. Badges stay badges.
+    /// Everything above `end` in one grey, without grounds and without bold letters. Badges stay badges, and so does the
+    /// large name, whose letters are made of ground.
     pub fn fade(&mut self, end: usize) {
         for cell in &mut self.next[..end.min(self.rows) * self.cols] {
             cell.style = match cell.style.paper {
-                Paper::Brand | Paper::Proved | Paper::Asks | Paper::Failed | Paper::Slate => {
-                    Style::ink(Ink::Tag).on(Paper::Slate)
-                }
+                Paper::Brand
+                | Paper::Proved
+                | Paper::Asks
+                | Paper::Failed
+                | Paper::Slate
+                | Paper::Name { .. } => Style::ink(Ink::Tag).on(Paper::Slate),
                 _ => Style::ink(Ink::Past),
             };
         }
@@ -618,6 +622,22 @@ mod tests {
             let (words, clears) = (out.find("the end").unwrap(), out.find("\x1b[J").unwrap());
             assert!(out.matches("\x1b[J").count() == 1 && (clears < words) == is_full, "{out:?}");
         }
+    }
+
+    /// While a question stands, what is above it is grey. The name went away with the grounds, and left a hole.
+    #[test]
+    fn the_large_name_stays_when_everything_is_grey() {
+        let mut screen = Screen::new(80, 6);
+        for (row, line) in crate::look::wordmark::rows(None).iter().enumerate() {
+            screen.put_line(0, row, 80, line);
+        }
+        let letters = |screen: &Screen| -> Vec<bool> {
+            screen.next.iter().map(|cell| cell.style.paper != Paper::None).collect()
+        };
+        let before = letters(&screen);
+        assert!(before.iter().filter(|is_letter| **is_letter).count() > 100);
+        screen.fade(6);
+        assert_eq!(letters(&screen), before);
     }
 
     /// TUI-087, TUI-091

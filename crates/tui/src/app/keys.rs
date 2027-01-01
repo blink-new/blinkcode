@@ -661,18 +661,10 @@ impl App {
         }
         let is_second = self.is_second(&Again::Escape);
         match (self.draft.is_empty(), is_second) {
+            // What is typed next would stand right behind it, and go to the model.
+            (false, false) if self.is_begun_command() => self.clear_draft(),
             (false, false) => self.ask_again(Again::Escape, "esc again clear prompt"),
-            (false, true) => {
-                let is_own = self.draft.is_own();
-                // The same words may have been sent before.
-                let draft = Past { words: self.draft.words(), is_own };
-                let was_sent = self.history.iter().any(|past| past.is_same(&draft));
-                let kept = self.keep_earlier().filter(|_| !was_sent);
-                self.emptied.extend(kept);
-                self.draft.take();
-                self.draft.set_own(is_own);
-                self.say("Cleared    ↑ restore");
-            }
+            (false, true) => self.clear_draft(),
             (true, false) => {
                 let has_prompts = self.transcript.prompts().next().is_some();
                 let words = if has_prompts { "esc again return to an earlier prompt" } else { "" };
@@ -682,6 +674,26 @@ impl App {
                 self.open_prompts();
             }
         }
+    }
+
+    /// `/perm`, and nothing else.
+    fn is_begun_command(&self) -> bool {
+        let text = self.draft.text();
+        text.starts_with('/') && !text.contains(char::is_whitespace) && !self.draft.is_own()
+    }
+
+    fn clear_draft(&mut self) {
+        let is_own = self.draft.is_own();
+        // The same words may have been sent before.
+        let draft = Past { words: self.draft.words(), is_own };
+        let was_sent = self.history.iter().any(|past| past.is_same(&draft));
+        let kept = self.keep_earlier();
+        // The command of a page is not among them.
+        let said = if kept.is_some() { "Cleared    ↑ restore" } else { "Cleared" };
+        self.emptied.extend(kept.filter(|_| !was_sent));
+        self.draft.take();
+        self.draft.set_own(is_own);
+        self.say(said);
     }
 
     /// The prompts of this session, to go back to before one of them.

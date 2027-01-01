@@ -802,3 +802,30 @@ fn what_is_written_while_another_session_comes_goes_there() {
     person.press(Code::Enter);
     assert!(matches!(&person.app.take_commands()[..], [Command::Prompt { .. }]));
 }
+
+/// Two Esc take a command away that was begun: one its list, one what was typed. `/perm`, twice Esc and then `/status` went
+/// to the model as `/perm/status`. ↑ brings it back. A sentence takes two Esc as ever, without a list.
+#[test]
+fn two_esc_take_a_begun_command_away() {
+    let mut person = Person::new();
+    person.types("/perm");
+    assert!(person.press(Code::Escape).marks("/perm"), "{}", person.screen());
+    let screen = person.press(Code::Escape);
+    assert!(!screen.contains("/perm") && screen.contains("Cleared    ↑ restore"), "{screen}");
+    let screen = person.press(Code::Up);
+    assert!(screen.marks("/perm"), "{screen}");
+
+    let mut person = Person::new();
+    person.types("/perm");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let screen = person.types("/status");
+    assert!(screen.contains("/status") && !screen.contains("/perm"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+
+    let mut person = Person::new();
+    person.types("use /perm");
+    let screen = person.press(Code::Escape);
+    assert!(screen.marks("use /perm") && screen.contains("esc again clear prompt"), "{screen}");
+}

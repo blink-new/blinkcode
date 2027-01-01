@@ -13,7 +13,8 @@ use support::*;
 const CLEARS: &str = "esc again clear prompt";
 const GOES_BACK: &str = "esc again return to an earlier prompt";
 
-/// Closing the list that came with `/` or `@` is all that Esc does. What was written stays until two more.
+/// Closing the list that came with `/` or `@` is all that Esc does. What was written stays until two more, and a command
+/// that was only begun until one more.
 #[test]
 fn closing_a_list_empties_nothing() {
     for words in ["/mod", "fix the bug in @app"] {
@@ -22,8 +23,10 @@ fn closing_a_list_empties_nothing() {
         person.types(words);
         let screen = person.press(Code::Escape);
         assert!(screen.marks(words) && !screen.contains("esc again"), "{words}: {screen}");
-        let screen = person.press(Code::Escape);
-        assert!(screen.marks(words) && screen.contains(CLEARS), "{words}: {screen}");
+        if words != "/mod" {
+            let screen = person.press(Code::Escape);
+            assert!(screen.marks(words) && screen.contains(CLEARS), "{words}: {screen}");
+        }
         let screen = person.press(Code::Escape);
         assert!(!screen.marks(words) && screen.contains("Cleared"), "{words}: {screen}");
     }
