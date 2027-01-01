@@ -695,6 +695,9 @@ impl App {
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
+        if let Some(why) = self.no_session {
+            return self.say(why);
+        }
         if self.draft.has_pictures() && self.is_model_blind() && !self.is_confirmed(&text) {
             return self.say(&format!(
                 "{} can't read images    enter send text only    /model switch models",
@@ -887,6 +890,9 @@ impl App {
 
     /// Do what a command asks for. It may have been clicked, so nothing here is about the draft.
     pub(super) fn carry_out(&mut self, asked: Asked) {
+        if let Some(why) = self.no_session.filter(|_| needs_session(&asked)) {
+            return self.say(why);
+        }
         match asked {
             Asked::Engine(Command::SetPermissionMode { mode })
                 if self.options.forbidden_modes.contains(&mode) =>
@@ -2095,6 +2101,25 @@ fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
     let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
     found.sort_unstable();
     found.into_iter().map(|(_, index)| index).collect()
+}
+
+/// Without a session nobody hears it, or there is nothing it could show.
+fn needs_session(asked: &Asked) -> bool {
+    matches!(
+        asked,
+        Asked::Skills
+            | Asked::Trust
+            | Asked::Hooks
+            | Asked::Rules
+            | Asked::Server(_)
+            | Asked::Session(SessionWish::Fork | SessionWish::Rename(_) | SessionWish::Export(_))
+            | Asked::Redo
+            | Asked::Agents
+            | Asked::Kinds
+            | Asked::Goal
+            | Asked::Planned { .. }
+            | Asked::Engine(_)
+    )
 }
 
 /// Is `name` this command, or another word for it?

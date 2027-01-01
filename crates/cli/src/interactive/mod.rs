@@ -613,6 +613,7 @@ async fn relay(
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message: message.clone(), url: None };
             paying.hold(None);
+            inbox.no_session(exit == Exit::SignIn);
             if exit == Exit::SignIn {
                 inbox.payer(None);
                 inbox.trouble(Paying::no_start(&message));

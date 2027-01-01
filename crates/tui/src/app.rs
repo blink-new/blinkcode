@@ -388,6 +388,8 @@ pub struct App {
     last_asked: Vec<Line>,
     /// When the last question was answered here.
     answered_at: Option<u64>,
+    /// The session couldn't start, and this is what somebody hears who wants something from it.
+    no_session: Option<&'static str>,
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
@@ -754,6 +756,7 @@ impl App {
             level_beside: None,
             typed_at: 0,
             answered_at: None,
+            no_session: None,
             steady: steady::Steady::default(),
             answered_one: None,
             last_asked: Vec::new(),
@@ -802,6 +805,15 @@ impl App {
         if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Command) {
             self.list_again();
         }
+    }
+
+    /// The session couldn't start: for want of a sign-in, or for another reason that stands on the screen.
+    pub fn has_no_session(&mut self, needs_sign_in: bool) {
+        self.no_session = Some(if needs_sign_in {
+            "Nobody is signed in    /login"
+        } else {
+            "This session couldn't start    /new tries again"
+        });
     }
 
     /// Milliseconds since 1970, like the time of an event. Only for a moment in which no key is on its
