@@ -864,7 +864,11 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> (Line, String) {
     }
     keys.extend(letters.iter().map(|(letter, does)| (letter.as_str(), *does)));
     keys.push(("esc", "back"));
-    let mut line = choices::keys_of(&keys, width);
+    // What Enter does and the way back stay the longest. That the arrows move a mark goes first.
+    let last = keys.len() - 1;
+    let goes_first: Vec<usize> =
+        std::iter::once(0).chain((1..last).rev()).filter(|at| *at < last && keys[*at].0 != "enter").collect();
+    let mut line = choices::keys_without(&keys, &goes_first, width);
     let more = match page.below() {
         0 => return (line, String::new()),
         below => format!("{below} more ↓"),

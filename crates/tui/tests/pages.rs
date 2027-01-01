@@ -616,3 +616,18 @@ fn a_page_says_that_there_is_more_below() {
         }
     }
 }
+
+/// 4P12: in a narrow window the keys say what Enter does and how one leaves, and something else goes.
+#[test]
+fn narrow_windows_keep_what_enter_does() {
+    let mut person = Person::new();
+    run(&mut person, "/mcp");
+    person.app.set_more_servers(more(&[other("web", "https://a.example/mcp", true, None)]));
+    for width in [100, 80, 60, 50, 44] {
+        person.size = (width, 20);
+        person.screen();
+        person.waits(1_000);
+        let screen = person.screen();
+        assert!(screen.contains("enter add") && screen.contains("esc back"), "{width}: {screen}");
+    }
+}
