@@ -1469,7 +1469,7 @@ impl Core {
         let targets: Vec<(PathBuf, Kept)> = restores.iter().map(|r| (r.path.clone(), r.to.clone())).collect();
         let repository = now.repository.clone();
         if repository.is_some() {
-            // It only adds what is missing, so nothing has to be taken back when it fails.
+            // It only adds what is missing or broken, so nothing has to be taken back when it fails.
             locked(&self.repository).bring_back().map_err(|e| {
                 let _ = self.forget(change);
                 StoreError::Changes(format!("Couldn't restore the Git folder: {e}. Nothing else changed."))

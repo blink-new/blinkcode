@@ -357,7 +357,7 @@ Undo and redo move files and conversation together, or either alone. They work w
 
 **Work of the person during a command.** No system tells who wrote a file. So a file that changed while a command ran stays as well, and is named, when nothing speaks for the command: it was written a second or more after the start, alone, as text, and neither the command nor a list that programs keep has its name. When the terminal was in front all the time, nobody else can have written it, and nothing is asked.
 
-**Git's own folder** is not taken back: a commit stays a commit. But when a command destroys the repository, undo brings back what is missing, with every commit, branch and stash. A second copy of the folder waits for that. It shares its objects with the first by clones or hard links, so it costs almost nothing. Where the disk can do neither, only up to 100 MB are copied, and a larger repository is not covered.
+**Git's own folder** is not taken back: a commit stays a commit. But when a command destroys the repository, undo brings back what is missing and what the command wrote over, with every commit, branch and stash. What Git itself did in the same command stays, such as a commit. A second copy of the folder waits for that. It shares its objects with the first by clones or hard links, so it costs almost nothing. Where the disk can do neither, only up to 100 MB are copied, and a larger repository is not covered.
 
 What a command does is covered for everything in the project, ignored files such as `.env` included, except:
 

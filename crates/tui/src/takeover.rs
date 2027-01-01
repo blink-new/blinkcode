@@ -18,7 +18,10 @@ const TASK_ROWS: usize = 4;
 
 /// The rows of the card, and which of them carries the mark of the chosen action.
 pub fn rows(offer: &Takeover, selected: usize, armed: bool, now: u64, width: usize) -> (Vec<Line>, usize) {
-    let mut out = vec![title(offer, now), Line::default()];
+    // Why it stopped is what it's about, and stands at the end: in a narrow window it goes below, and isn't cut.
+    let mut out = Vec::new();
+    wrap(&title(offer, now), width, &Line::default(), &Line::default(), &mut out);
+    out.push(Line::default());
 
     let mut task = Vec::new();
     let quote = Line::new(&format!("“{}”", text::prose(offer.task.trim()).replace('\n', " ")), TEXT.bold());
@@ -165,5 +168,44 @@ fn ago(ms: u64) -> String {
         1..60 => format::plural(minutes as usize, "minute ago", "minutes ago"),
         60..1_440 => format::plural(minutes as usize / 60, "hour ago", "hours ago"),
         _ => format::plural(minutes as usize / 1_440, "day ago", "days ago"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Why it stopped is never cut, however narrow the window is.
+    #[test]
+    fn the_reason_is_there_at_every_width() {
+        let offer = |because: Option<&str>| Takeover {
+            id: "x".into(),
+            agent: "Claude Code".into(),
+            stopped_at: 0,
+            stopped_because: because.map(str::to_owned),
+            still_open: None,
+            task: "Fix it".into(),
+            steps: None,
+            files_changed: 1,
+            last_failure: None,
+            model: "m".into(),
+            host: "h".into(),
+            tokens: 1,
+            cost: None,
+        };
+        for because in [Some("at its usage limit"), None] {
+            let offer = offer(because);
+            let whole = title(&offer, 300_000).text;
+            assert!(whole.starts_with("Claude Code stopped here 5 minutes ago"), "{whole}");
+            for width in 20..=100 {
+                let (rows, mark) = rows(&offer, 0, true, 300_000, width);
+                let end = rows.iter().position(|row| row.text.is_empty()).unwrap();
+                let said: Vec<&str> = rows[..end].iter().map(|row| row.text.trim()).collect();
+                assert_eq!(said.join(" "), whole, "{width}");
+                assert!(rows[..end].iter().all(|row| row.width() <= width), "{width}: {said:?}");
+                assert_eq!(end == 1, whole.len() <= width, "{width}: {said:?}");
+                assert!(rows[mark].text.contains("Go on with"), "{width}");
+            }
+        }
     }
 }

@@ -14,6 +14,7 @@ use std::{
 use super::{
     ChangeLimits, UncoveredReason, db,
     place::{self, Kind},
+    repository::is_passing,
     walk::{self, threads},
 };
 use crate::{Result, StoreError, fsio};
@@ -66,6 +67,43 @@ impl Fingerprint {
             Ok(())
         })?;
         Ok(Self { parts: parts.into_inner().unwrap_or_else(PoisonError::into_inner) })
+    }
+
+    /// Every file in Git's own folder, which the walk above passes by. Without one it is empty.
+    pub fn of_repository(root: &Path) -> Result<Self> {
+        let mut files = Vec::new();
+        let mut open = vec![root.join(".git")];
+        while let Some(folder) = open.pop() {
+            // A command can take away a folder, and the right to read one.
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => open.push(entry.path()),
+                    Ok(kind) if kind.is_file() && !is_passing(&entry.file_name().to_string_lossy()) => {
+                        files.push(entry.path());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let parts = Mutex::new(BTreeMap::new());
+        in_threads(files.len(), |at| {
+            let path = &files[at];
+            let (file, meta) = match place::open_inside(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                opened => opened.map_err(StoreError::io(path))?,
+            };
+            let hash = db::hash_file(&file).map_err(StoreError::io(path))?;
+            let part = Part::File { hash, bytes: meta.len(), mode: place::stat_of(&meta).mode & 0o777 };
+            let name = path.strip_prefix(root).unwrap_or(path).to_owned();
+            parts.lock().unwrap_or_else(PoisonError::into_inner).insert(name, part);
+            Ok(())
+        })?;
+        Ok(Self { parts: parts.into_inner().unwrap_or_else(PoisonError::into_inner) })
+    }
+
+    /// Whether there is something by this name.
+    pub fn has(&self, name: &Path) -> bool {
+        self.parts.contains_key(name)
     }
 
     /// Files and links, without folders.

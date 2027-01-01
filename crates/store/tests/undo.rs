@@ -1393,7 +1393,18 @@ mod shell {
             "echo garbage > .git/HEAD",
             "rm -rf .git/refs .git/packed-refs",
             "rm -rf .git && git init -q --template= . && rm .git/HEAD",
+            "rm -rf .git && git init -q .",
+            "rm -rf .git/refs && echo x > .git/refs",
+            "find .git -type f -exec sh -c 'echo gone > \"$1\"' _ {} \\; 2>/dev/null",
+            "echo gone > .git/index; echo gone > .git/refs/heads/other; rm .git/HEAD",
+            // Without clones the copy shares the objects, and this one writes into them.
+            "#clones chmod -R u+w .git && find .git -type f -exec sh -c ': > \"$1\"' _ {} \\;",
         ] {
+            let has_clones = cfg!(target_os = "macos") || std::env::var_os("BLINKCODE_TEST_CLONES").is_some();
+            if command.starts_with("#clones") && !has_clones {
+                continue;
+            }
+            let command = command.trim_start_matches("#clones ");
             let work = Work::with(ChangeLimits::default(), fill);
             let run = |command: &str| {
                 let all = format!(
@@ -1429,6 +1440,37 @@ mod shell {
             work.command(|| drop(run("rm -rf .git")));
             work.back(prompt);
             assert_eq!(history(&work.root), now);
+        }
+    }
+
+    /// F-0514: the same command commits, and then destroys the repository. What it destroyed comes back, and the commit
+    /// stays on its branch.
+    #[test]
+    fn a_commit_stays_when_the_repository_comes_back() {
+        for command in [
+            "rm .git/HEAD",
+            "echo gone > .git/HEAD; echo gone > .git/refs/heads/old",
+            "rm -rf .git/refs/tags .git/HEAD",
+        ] {
+            let work = Work::with(ChangeLimits::default(), fill);
+            let run = |command: &str| {
+                let who = "-c user.name=t -c user.email=t@example.com";
+                let command = command.replace("git commit", &format!("git {who} commit"));
+                let done =
+                    Command::new("sh").args(["-c", &command]).current_dir(&work.root).output().unwrap();
+                assert!(done.status.success(), "{done:?}");
+            };
+            run("git branch old; git tag first");
+            let prompt = work.prompt();
+            let mut wanted = String::new();
+            work.command(|| {
+                run("git commit -qam 'by the agent'");
+                wanted = history(&work.root);
+                run(command);
+            });
+            work.back(prompt);
+            assert!(wanted.contains("by the agent"), "{wanted}");
+            assert_eq!(history(&work.root), wanted, "after `{command}`");
         }
     }
 

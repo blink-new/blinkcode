@@ -279,3 +279,56 @@ async fn what_the_sandbox_keeps_of_git_is_said() {
     let ended = stage.run(&["dare", "rm -rf src"]).await;
     assert!(ended.stdout.contains("Proved") && !ended.stdout.contains("Kept"), "{}", ended.stdout);
 }
+
+/// Every row counts the same files. A folder is none of them, and Git's has its name wherever it was compared.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_row_counts_the_same_files() {
+    let stage = Stage::apart().await;
+    fill(stage.project.path());
+    let number = |said: &str, before: &str, after: &str| {
+        let row = said.lines().find(|row| row.starts_with(before) && row.contains(after));
+        let row = row.unwrap_or_else(|| panic!("{before:?} … {after:?} is missing in\n{said}"));
+        row[before.len()..].split(' ').next().unwrap().parse::<usize>().unwrap()
+    };
+    for (command, done) in [
+        ("rm -rf -- * .[!.]* 2>/dev/null", " deleted, Git's folder destroyed"),
+        // Links lead to files that are there already, or to nothing.
+        (
+            "rm deep dangling link.md; find . -type f -exec sh -c 'echo gone > \"$1\"' _ {} \\; 2>/dev/null",
+            " deleted, ",
+        ),
+    ] {
+        let said = stage.run(&["dare", command]).await.stdout;
+        let all = number(&said, "Copied   ", " files, ");
+        assert_eq!(
+            number(&said, "Proved   ", " files and Git's folder compared byte by byte"),
+            all,
+            "{said}"
+        );
+        assert_eq!(number(&said, "", " files and Git's folder back, "), all, "{said}");
+        let damage = said.lines().find(|row| row.starts_with("Damage")).unwrap();
+        assert!(damage.contains(done) && damage.contains("Git's folder destroyed"), "{said}");
+        let counted: usize = damage.split([' ', ',']).filter_map(|word| word.parse::<usize>().ok()).sum();
+        assert_eq!(counted, all, "{said}");
+    }
+    let said = stage.run(&["dare", "rmdir empty"]).await.stdout;
+    assert!(said.contains("Damage   folders are missing") && said.contains("\nAll back, in "), "{said}");
+}
+
+/// Undo never takes back what Git did, and nobody reads that it was harmless.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_git_did_is_said() {
+    let stage = Stage::apart().await;
+    fill(stage.project.path());
+    let stays = "Stays    what Git did";
+    for (command, is_harmless) in [
+        ("git branch other", false),
+        ("git checkout -q -b other && echo x > README.md", false),
+        ("git status", true),
+        ("rm -rf src", true),
+    ] {
+        let said = stage.run(&["dare", command]).await.stdout;
+        assert_eq!(said.contains(stays), !is_harmless, "{command}\n{said}");
+        assert!(!said.contains("That one was harmless") || command == "git status", "{command}\n{said}");
+    }
+}
