@@ -65,6 +65,35 @@ pub fn keys(enter: &str, esc: &str, armed: bool, width: usize) -> Line {
     }
 }
 
+/// Who has the keyboard while something is asked. Words in the prompt keep it: no time that passes tells whether
+/// somebody has ended a sentence or thinks about its next word, so only an arrow or a click goes to the question.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Keyboard {
+    /// Nothing is written, so the question has it.
+    #[default]
+    Question,
+    /// The question, since somebody went there. Esc goes back to the words.
+    Lent,
+    Words,
+}
+
+impl Keyboard {
+    /// The row that says what the keys do at this moment. `sends` is what Enter does with the words, if anything.
+    pub fn keys(self, (enter, esc): (&str, &str), sends: &str, armed: bool, width: usize) -> Line {
+        match self {
+            Self::Question => keys(enter, esc, armed, width),
+            Self::Lent => keys(enter, "back", armed, width),
+            Self::Words if sends.is_empty() => keys_of(&[("↑↓", "answer")], width),
+            Self::Words => keys_of(&[("↑↓", "answer"), ("enter", sends)], width),
+        }
+    }
+}
+
+/// What Enter does with the words while the agent waits for an answer.
+pub const LATER: &str = "send after this";
+/// Nothing: what stands there has the place of the prompt, and nobody sends words they can't see.
+pub const NOTHING: &str = "";
+
 /// Keys with what they do.
 pub fn keys_of(parts: &[(&str, &str)], width: usize) -> Line {
     let mut line = Line::default();

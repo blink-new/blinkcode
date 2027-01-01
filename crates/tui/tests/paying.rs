@@ -62,6 +62,12 @@ fn the_draft_waits_behind_the_panel() {
         screen.contains("The sign-in no longer works.") && !screen.contains("half a thought"),
         "{screen}"
     );
+    // Nobody knows whether that Enter was for the words, and they can't be seen now. An arrow goes to the panel.
+    assert!(screen.contains("↑↓ answer") && !screen.contains("enter choose"), "{screen}");
+    press(&mut app, Code::Enter);
+    assert_eq!((app.take_effects().len(), app.take_commands().len()), (0, 0));
+    press(&mut app, Code::Up);
+    assert!(ready(&mut app, 4_000).contains("enter choose"));
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [Effect::SignIn]);
     app.signed_in(Ok(Some(SignedIn::Done("Acme".into()))));
@@ -133,6 +139,8 @@ fn a_trouble_at_the_start_keeps_what_is_written() {
     app.trouble(help("The sign-in no longer works.", Answer::SignIn));
     let screen = ready(&mut app, 3_000);
     assert!(screen.contains("Use my own API key") && screen.contains("on this computer"), "{screen}");
+    press(&mut app, Code::Up);
+    ready(&mut app, 4_000);
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [Effect::SignIn]);
     app.signed_in(Ok(Some(SignedIn::Done("Acme".into()))));

@@ -35,6 +35,8 @@ const MAX_LIVE_OUTPUT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
+    /// The session couldn't start. True for want of a sign-in.
+    NoSession(bool),
     Resized,
     Suspend,
     Continued,
@@ -208,6 +210,11 @@ impl Inbox {
         if !batch.collects {
             self.0.changed.notify_one();
         }
+    }
+
+    /// The session couldn't start, and nobody hears what is asked of it. `needs_sign_in`: that is the reason.
+    pub fn no_session(&self, needs_sign_in: bool) {
+        self.system(Message::NoSession(needs_sign_in));
     }
 
     /// Nothing more will come: the screen may close.

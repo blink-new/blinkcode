@@ -682,3 +682,22 @@ fn files_below(folder: &Path) -> Vec<std::path::PathBuf> {
     let paths = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
     paths.flat_map(|path| if path.is_dir() { files_below(&path) } else { vec![path] }).collect()
 }
+
+/// 5A5: a provider of the person's own has the name they gave it, and a key that nobody asks for is said in words.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_provider_has_its_name_on_the_pages() {
+    let stage = Stage::new([]).await;
+    stage.model.route("/v1/models", Reply::json(json!({"data": [{"id": "big"}]})));
+    let place =
+        json!({"name": "At work", "baseUrl": format!("{}/v1", stage.model.url()), "protocol": "chat"});
+    settings(&stage, &json!({"providers": {"work": place}}));
+    let terminal = open(&stage, &["--model", "work:big"], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    for page in ["/status", "/usage"] {
+        say(&terminal, page);
+        terminal.wait_for("At work, needs no key").unwrap();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    }
+    assert_eq!(leave(terminal), 0);
+}

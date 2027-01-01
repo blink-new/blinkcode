@@ -886,6 +886,7 @@ impl Window<'_> {
                     app.pasted(whose.as_deref(), text);
                     self.is_dirty = true;
                 }
+                Message::NoSession(needs_sign_in) => app.has_no_session(needs_sign_in),
                 Message::Commands(commands) => app.set_commands(commands),
                 Message::Agents(kinds) => app.set_kinds(kinds),
                 Message::Servers(servers) => {

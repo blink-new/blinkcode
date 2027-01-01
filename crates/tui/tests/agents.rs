@@ -79,9 +79,12 @@ fn letters_for_the_prompt_answer_nothing() {
     person.types("y");
     person.asks(Some("a1"), "p", "rm -rf dist");
     let screen = person.types("es please");
-    person.press(Code::Enter);
-    assert_eq!(person.sent(), []);
     assert!(screen.contains("yes please") && screen.contains("rm -rf dist"), "{screen}");
+    assert_eq!(person.sent(), []);
+    // The words go out, and the question is still one.
+    let screen = person.press(Code::Enter);
+    assert!(matches!(&person.sent()[..], [Command::Prompt { .. }]));
+    assert!(screen.contains("rm -rf dist"), "{screen}");
 }
 
 /// AGENT-123
