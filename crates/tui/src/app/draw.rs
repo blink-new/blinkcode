@@ -813,10 +813,8 @@ impl App {
                 Some(idea) => &format!("Try \"{idea}\""),
                 None => "What should we work on?",
             }
-        } else if let Some(next) = self.next_prompt() {
-            next
         } else {
-            "Ask a follow-up"
+            self.next_prompt().unwrap_or("Ask a follow-up")
         };
         // The cursor stands before it, and not on it.
         let left = place.left + 1;

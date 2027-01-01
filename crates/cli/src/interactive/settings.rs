@@ -32,8 +32,8 @@ pub fn kept(config: &Config) -> Kept {
     };
     let (suggests, switched) = match &config.settings().small_model {
         _ if config.settings().prompt_suggestions == Some(false) => ("off".to_owned(), "true"),
-        Some(model) => (format!("on, {model} reads your last words"), "false"),
-        None => ("on, a small model of the same maker reads your last words".to_owned(), "false"),
+        Some(model) => (format!("on, read by {}", model.rsplit('/').next().unwrap_or(model)), "false"),
+        None => ("on, read by a small model of the same maker".to_owned(), "false"),
     };
     Kept {
         switches: vec![
