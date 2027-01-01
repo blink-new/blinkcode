@@ -274,8 +274,7 @@ impl App {
             Code::Char('z') => self.effects.push(Effect::Suspend),
             Code::Char('l') => self.effects.push(Effect::Redraw),
             // Also while a question waits: to see who asks, and what the others do.
-            Code::Char('t') if self.agent_list.take().is_none() => self.open_agents(),
-            Code::Char('t') => {}
+            Code::Char('t') => self.next_list(),
             _ => return false,
         }
         true

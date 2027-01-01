@@ -360,6 +360,8 @@ pub struct App {
     said_for: u64,
     /// The steps of the work stand above the prompt.
     shows_steps: bool,
+    /// They came after the list of agents, with the same key, so the next press puts them away.
+    came_to_steps: bool,
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
@@ -784,6 +786,7 @@ impl App {
             wishes: 0,
             said_for: 0,
             shows_steps: false,
+            came_to_steps: false,
             models: Vec::new(),
             more_models_come: true,
             key_waits: None,

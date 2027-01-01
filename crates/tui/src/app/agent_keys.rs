@@ -9,6 +9,22 @@ use crate::{
 };
 
 impl App {
+    /// The agents, then the steps of the work, then neither. What there is none of is passed over.
+    pub(super) fn next_list(&mut self) {
+        let was_open = self.agent_list.take().is_some();
+        // A question stands where they would.
+        let has_steps = self.questions.is_empty() && !self.transcript.steps().is_empty();
+        if was_open {
+            (self.came_to_steps, self.shows_steps) = (has_steps, self.shows_steps || has_steps);
+        } else if std::mem::take(&mut self.came_to_steps) && self.shows_steps {
+            self.shows_steps = false;
+        } else if has_steps && self.agents.is_empty() {
+            self.shows_steps = !self.shows_steps;
+        } else {
+            self.open_agents();
+        }
+    }
+
     pub(super) fn open_agents(&mut self) {
         if self.agents.is_empty() {
             return self.say("No other agents have worked here");

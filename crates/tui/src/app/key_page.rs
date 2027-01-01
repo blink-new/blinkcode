@@ -55,7 +55,7 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("ctrl+o", "show all", "search the conversation or expand a long paste"),
         key("alt+x twice", "stop all agents", "keep this session open"),
         key("ctrl+c", "stop or exit", "clear the prompt before exiting"),
-        key("ctrl+t", "show agents", "open, answer or stop a running agent"),
+        key("ctrl+t", "show agents", "open, answer or stop a running agent    again for the steps"),
         key("ctrl+r", "search prompts", ""),
         key("ctrl+g", "open your editor", ""),
         key("cmd+v", "paste text", ""),
