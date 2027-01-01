@@ -546,6 +546,13 @@ async fn a_no_holds_until_the_person_says_something() {
     assert!(told[0].contains("said no") && told[1].contains("said no"), "{told:?}");
     assert!(told[2].contains("There is no secret KEY"), "{told:?}");
     assert!(scene.ran().is_empty());
+    // Those words are for the model. The screen hears which one is missing, and has words of its own.
+    let displays = scene.events.iter().filter_map(|event| match &event.body {
+        EventBody::ToolFinished { display, .. } => Some(display.clone()),
+        _ => None,
+    });
+    let needs = Some(json!({"needs": ["KEY"]}));
+    assert_eq!(displays.collect::<Vec<_>>(), [None, needs.clone(), needs]);
 
     scene.stage.model.answer_all_else(say("done"));
     scene.play([]).await;

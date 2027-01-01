@@ -516,7 +516,7 @@ async fn asked_for(command: &str, more: &[(&str, Value)]) -> (Stage, Terminal) {
     let terminal = open(&stage, &log, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "list the plans");
-    until_chosen(&terminal, "1 Type or paste it");
+    until_chosen(&terminal, FIRST);
     (stage, terminal)
 }
 
@@ -530,9 +530,17 @@ fn until_chosen(terminal: &Terminal, words: &str) -> String {
     terminal.wait_until(words, |screen| is_chosen(screen, words)).unwrap()
 }
 
+const FIRST: &str = "› Type or paste it here";
+
 fn open_the_field(terminal: &Terminal) {
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Nobody sees it").unwrap();
+    terminal.wait_for("esc back").unwrap();
+}
+
+/// The field says that something is in it, and never how much. So the rest gets a moment.
+fn all_has_arrived(terminal: &Terminal) {
+    terminal.wait_for("••••").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
 }
 
 /// Everything that the program wrote, sent or left anywhere.
@@ -561,19 +569,20 @@ async fn a_typed_secret_reaches_its_command_and_nothing_else() {
         "“To list the plans of the shop”",
         "$(cat expected)",
         "$STRIPE_KEY",
-        "Reaches",
+        "It can go",
+        "The model never sees it.",
         "Open the page of dashboard.stripe.com",
     ] {
         assert!(card.contains(part), "{part} is missing:\n{card}");
     }
 
     // A click opens the field. Half of it is typed, with a slip, and half of it pasted.
-    click(&terminal, "Type or paste it");
-    terminal.wait_for("Nobody sees it").unwrap();
+    click(&terminal, "Type or paste it here");
+    terminal.wait_for("esc back").unwrap();
     terminal.type_text(&format!("{}x", &VALUE[..12])).unwrap();
     terminal.press(Key::Backspace).unwrap();
     terminal.paste(&VALUE[12..]).unwrap();
-    terminal.wait_for("••••••").unwrap();
+    all_has_arrived(&terminal);
     // Without the sandbox of Linux nothing holds the command, and then the answer has to be chosen.
     terminal.press(Key::Down).unwrap();
     terminal.press(Key::Up).unwrap();
@@ -608,7 +617,7 @@ async fn a_program_that_is_killed_leaves_no_typed_secret_behind() {
     let (stage, terminal) = asked_for("stripe plans", &[]).await;
     open_the_field(&terminal);
     terminal.type_text(VALUE).unwrap();
-    terminal.wait_for("••••••••••").unwrap();
+    all_has_arrived(&terminal);
     // Longer than a draft waits before it is written.
     std::thread::sleep(std::time::Duration::from_secs(2));
     let process = terminal.process_id().unwrap().to_string();
@@ -630,10 +639,10 @@ async fn a_secret_counts_as_long_as_the_person_says() {
     terminal.wait_for("This is short.").unwrap();
     // Esc goes back a step, and what was typed is gone.
     terminal.press(Key::Escape).unwrap();
-    until_chosen(&terminal, "1 Type or paste it");
+    until_chosen(&terminal, FIRST);
     open_the_field(&terminal);
     terminal.paste(VALUE).unwrap();
-    terminal.wait_for("••••••").unwrap();
+    all_has_arrived(&terminal);
     let screen = terminal.screen();
     assert!(screen.contains("until this session ends"), "{screen}");
     terminal.press(Key::Up).unwrap();
@@ -644,7 +653,7 @@ async fn a_secret_counts_as_long_as_the_person_says() {
     // Twice without a word, and now the other one.
     let asks = |screen: &str| screen.contains("> counted") && screen.contains("Gets") && takes_keys(screen);
     let question = terminal.wait_until("the question about the other command", asks).unwrap();
-    assert!(question.contains("$STRIPE_KEY") && question.contains("Reaches"), "{question}");
+    assert!(question.contains("$STRIPE_KEY") && question.contains("It can go"), "{question}");
     let got = results(&stage);
     assert!(got[1].contains("it had it") && got[2].contains("it had it"), "{got:#?}");
     terminal.press(Key::Escape).unwrap();
@@ -667,8 +676,11 @@ async fn a_secret_counts_as_long_as_the_person_says() {
 async fn nobody_has_to_give_one() {
     let (stage, terminal) = asked_for("touch ran", &[with_secret("touch ran")]).await;
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("$STRIPE_KEY was not given").unwrap();
-    terminal.wait_for("Done.").unwrap();
+    terminal.wait_for("not given").unwrap();
+    let screen = terminal.wait_for("Done.").unwrap();
+    // What the model is told is for the model, and nothing went wrong.
+    assert!(screen.contains("not run, needs $STRIPE_KEY"), "{screen}");
+    assert!(!screen.contains("RequestSecret") && !screen.contains("failed"), "{screen}");
     assert_eq!(leave(terminal), 0);
     let told = results(&stage);
     assert!(told[0].contains("STRIPE_KEY"), "{told:?}");
@@ -692,7 +704,7 @@ async fn a_key_in_a_prompt_is_a_secret_and_no_text() {
     until_chosen(&terminal, "1 Send only the name, $STRIPE_KEY");
     assert!(stage.asked().is_empty(), "nothing was sent yet");
     terminal.press(Key::Enter).unwrap();
-    let asks = |screen: &str| screen.contains("Gets") && screen.contains("Reaches") && takes_keys(screen);
+    let asks = |screen: &str| screen.contains("Gets") && screen.contains("It can go") && takes_keys(screen);
     terminal.wait_until("the question about the command", asks).unwrap();
     // Nothing holds it where the sandbox can't, and then Enter alone says no.
     terminal.type_text("1").unwrap();

@@ -249,17 +249,19 @@ impl Secrets {
         }
     }
 
-    /// What stands between a command and the secrets it wants.
+    /// What stands between a command and the secrets it wants. An error has the words for the model, and the names of
+    /// those that aren't there.
     pub async fn question(
         &self,
         want: &SecretWant,
         access: &Access,
         (confinement, scripts): (&Confinement, Option<&[ScriptSum]>),
         attended: bool,
-    ) -> Result<Question, String> {
+    ) -> Result<Question, (String, Vec<String>)> {
         let mut absent = Vec::new();
         for name in want.names.iter().filter(|_| !want.has_them) {
-            if !self.has(name).await.map_err(|why| format!("The secret {name} can't be read: {why}"))? {
+            let found = self.has(name).await;
+            if !found.map_err(|why| (format!("The secret {name} can't be read: {why}"), Vec::new()))? {
                 absent.push(name.clone());
             }
         }
@@ -267,10 +269,11 @@ impl Secrets {
             if !attended {
                 *lock(&self.missing) = Some(name.clone());
             }
-            return Err(format!(
-                "There is no secret {}. Ask the person for it with RequestSecret. Nothing was run.",
-                absent.join(", ")
-            ));
+            let names = absent.join(", ");
+            let words = format!(
+                "There is no secret {names}. Ask the person for it with RequestSecret. Nothing was run."
+            );
+            return Err((words, absent));
         }
         if !attended {
             return Ok(Question::Named);
@@ -376,6 +379,11 @@ impl Secrets {
     pub async fn request(&self, host: &AgentHost, wish: SecretWish) -> Result<ToolOutput, ToolError> {
         let failed = |text: String| Err(ToolError::Failed(text));
         let name = &wish.name;
+        // Nothing went wrong: the screen says that it wasn't given, and the words are for the model.
+        let not_given = |text: &str| {
+            let display = Some(serde_json::json!({ "needs": [name] }));
+            Ok(ToolOutput { is_error: true, display, ..ToolOutput::text(text) })
+        };
         match self.has(name).await {
             Ok(true) if !wish.replace => {
                 return Ok(ToolOutput::text(format!(
@@ -396,12 +404,12 @@ impl Secrets {
             ));
         }
         if !host.shared.is_attended() || host.mode() == PermissionMode::DontAsk {
-            return failed(
-                "Nobody can be asked for it now. Go on without it, and say what is left to do.".into(),
+            return not_given(
+                "Nobody can be asked for it now. Go on without it, and say what is left to do.",
             );
         }
         if lock(&self.declined).contains(name) {
-            return failed(format!(
+            return not_given(&format!(
                 "The person said no to {name} already, and nothing has changed since. Go on without it, or say \
                  what is left for them to do."
             ));

@@ -41,6 +41,20 @@ pub fn rows(choices: &[Choice], selected: usize, armed: bool, width: usize) -> V
     choices.iter().enumerate().map(row).collect()
 }
 
+/// The same where every letter and number is meant for a field, so that only the arrows and Enter choose.
+pub fn rows_without_numbers(
+    choices: &[Choice],
+    selected: Option<usize>,
+    armed: bool,
+    width: usize,
+) -> Vec<Line> {
+    let mut rows = rows(choices, selected.unwrap_or(usize::MAX), armed, width);
+    for (at, row) in rows.iter_mut().enumerate() {
+        row.sign = (armed && selected == Some(at)).then_some(signs::CHOSEN);
+    }
+    rows
+}
+
 /// The same with every choice in full, on as many rows as it needs: for one that says itself what it allows.
 pub fn whole_rows(choices: &[Choice], selected: usize, armed: bool, width: usize) -> Vec<Vec<Line>> {
     let none = Line::default();

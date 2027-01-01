@@ -983,6 +983,8 @@ impl App {
                 destructive,
                 keep,
             } => {
+                let call = self.transcript_of(event.agent_id.as_deref());
+                call.waits_for_the_person("Ask", "not given");
                 let agent = self.asker(event.agent_id);
                 self.notify("A secret is needed".to_owned());
                 let wanted =
@@ -991,8 +993,12 @@ impl App {
             }
             EventBody::SecretAnswered { request_id, name, given } => {
                 self.withdraw(&request_id);
-                let how = if given { "was given" } else { "was not given" };
-                self.transcript.note(&format!("${} {how}", text::exact(&name)), SOFT);
+                let how = if given { "given" } else { "not given" };
+                let transcript = self.transcript_of(event.agent_id.as_deref());
+                // The row of the call says it. Without one somebody still wants to know.
+                if transcript.waits_for_the_person("Ask", how).is_none() {
+                    transcript.note(&format!("${} was {how}", text::exact(&name)), SOFT);
+                }
             }
             EventBody::PlanProposed { request_id, plan } => {
                 self.notify("A plan needs your approval".to_owned());

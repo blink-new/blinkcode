@@ -5,7 +5,7 @@
 mod support;
 
 use blinkcode_protocol::{Command, Keep, Reach};
-use blinkcode_tui::{AllowedCommand, Code, Effect, HeldSecret, Input, Key, Mouse, MouseKind};
+use blinkcode_tui::{AllowedCommand, Code, Effect, HeldSecret, Input, Key, Mouse, MouseKind, Screen};
 use serde_json::json;
 use support::*;
 
@@ -69,14 +69,33 @@ fn the_prompt_is_empty(person: &mut Person) {
     is_nowhere(person);
 }
 
-/// 4S3: with words in the prompt the card waits as every question does. Until then the keys go on with the sentence,
-/// and after it the numbers that stand there count.
-#[test]
-fn with_words_in_the_prompt_the_card_waits_longer() {
+fn drawn(person: &mut Person) -> Screen {
+    let mut screen = Screen::new(person.size.0, person.size.1);
+    person.app.draw(&mut screen);
+    person.app.shown();
+    screen
+}
+
+/// How these words are drawn: in what color, and how loud.
+fn look_of(screen: &Screen, words: &str) -> impl PartialEq + std::fmt::Debug + use<> {
+    let mut pieces = (0..screen.rows()).flat_map(|row| screen.pieces(row));
+    pieces.find(|piece| piece.2.contains(words)).unwrap_or_else(|| panic!("no {words}\n{}", screen.text())).3
+}
+
+/// The row of the cursor, and the letters before it in that row.
+fn cursor(screen: &Screen) -> (String, String) {
+    let (col, row) = screen.cursor.expect("there is a cursor");
+    let text = screen.text().lines().nth(row).unwrap().to_owned();
+    let before = text.chars().chain(std::iter::repeat(' ')).take(col).collect();
+    (text, before)
+}
+
+/// A card that comes while somebody writes a sentence, `waits` after its last key.
+fn comes_while_writing(words: &str, waits: u64) -> Person {
     let mut person = Person::new();
     person.size = (90, 40);
-    person.types("please do ");
-    person.waits(1_900);
+    person.types(words);
+    person.waits(waits);
     person.sees(
         None,
         json!({"type": "secret_requested", "request_id": "s1", "name": "STRIPE_KEY", "label": "Stripe secret key",
@@ -84,28 +103,349 @@ fn with_words_in_the_prompt_the_card_waits_longer() {
             "keep": ["command"]}),
     );
     person.screen();
-    person.waits(1_500);
-    let screen = person.types("1 more thing");
-    assert!(screen.contains("please do 1 more thing") && !screen.contains("Nobody sees it"), "{screen}");
+    person
+}
+
+/// With words in the prompt, letters go on with the sentence until two seconds after the last key and after the card
+/// could be read. The cursor says so: it stands at the end of the sentence.
+#[test]
+fn until_two_seconds_have_passed_the_sentence_goes_on() {
+    for (pause, waits) in [(0, 1_800), (1_900, 1_800), (60_000, 1_800)] {
+        let mut person = comes_while_writing("please do ", pause);
+        person.waits(waits);
+        let screen = drawn(&mut person);
+        assert!(cursor(&screen).1.ends_with("Draft       please do "), "{:?}", cursor(&screen));
+        // A number is no answer, and Enter neither sends the sentence nor gives anything.
+        person.press(Code::Enter);
+        let screen = person.types("3 more things");
+        assert!(screen.contains("please do 3 more things") && !screen.contains('•'), "{screen}");
+        assert!(screen.contains("Don't give it"), "the card is still there\n{screen}");
+        assert_eq!(given(&mut person), []);
+        assert!(person.sent().is_empty());
+        assert!(cursor(&drawn(&mut person)).1.ends_with("please do 3 more things"));
+    }
+}
+
+/// After that every letter is for the card, whatever it begins with. The cursor is there then, and the sentence is
+/// grey until the card is answered.
+#[test]
+fn after_two_seconds_the_letters_belong_to_the_card() {
+    for value in ["hunter2xyz", "3xq7hunt", "1 abcdefghi"] {
+        let mut person = comes_while_writing("please also look at the ", 400);
+        person.waits(1_000);
+        let early = drawn(&mut person);
+        assert_ne!(look_of(&early, "please also"), look_of(&early, "Draft"));
+        person.waits(1_000);
+        let screen = drawn(&mut person);
+        assert_eq!(look_of(&screen, "please also"), look_of(&screen, "Draft"), "it is grey");
+        assert!(cursor(&screen).0.contains("Type or paste it here"), "{:?}", cursor(&screen));
+        person.types(value);
+        let screen = drawn(&mut person);
+        assert!(cursor(&screen).0.contains("••••"), "{:?}", cursor(&screen));
+        assert!(screen.text().contains("please also look at the") && !screen.text().contains(value));
+        person.press(Code::Enter);
+        assert_eq!(given(&mut person), [Some((value.to_owned(), Keep::Command))]);
+        // The sentence is as it was, and goes on where it ended.
+        let screen = person.types("tests");
+        assert!(screen.contains("please also look at the tests"), "{screen}");
+        assert!(cursor(&drawn(&mut person)).1.ends_with("please also look at the tests"));
+    }
+}
+
+/// A paste is most likely the secret, so it never goes into the sentence, on neither side of that moment.
+#[test]
+fn a_paste_never_goes_into_the_sentence() {
+    let mut person = comes_while_writing("please do ", 400);
+    person.waits(1_000);
+    person.app.input(Input::Paste(VALUE.into()));
+    let screen = person.screen();
+    assert!(screen.contains("Please paste it again") && !screen.contains('•'), "{screen}");
+    is_nowhere(&mut person);
     person.waits(2_000);
     person.screen();
-    let screen = person.press(Code::Char('1'));
-    assert!(screen.contains("Nobody sees it"), "the field is open\n{screen}");
-    assert_eq!(given(&mut person), []);
+    person.app.input(Input::Paste(VALUE.into()));
+    is_nowhere(&mut person);
+    person.press(Code::Enter);
+    assert_eq!(given(&mut person), [Some((VALUE.to_owned(), Keep::Command))]);
+    assert!(person.screen().contains("please do"), "{}", person.screen());
+}
+
+/// Nobody knows what a password begins with: every sign opens the field and is the first one in it. No row has a
+/// number, so nobody takes one for a key.
+#[test]
+fn every_letter_and_number_opens_the_field() {
+    for first in "0123456789yYnjkq?/!@#$ ".chars() {
+        let value = format!("{first}xq7hunter");
+        let mut person = asked();
+        for screen in [person.screen(), person.types(&value)] {
+            let has_number = |row: &str| row.trim_start().starts_with(|sign: char| sign.is_ascii_digit());
+            assert!(!screen.lines().any(has_number), "{screen}");
+        }
+        is_nowhere(&mut person);
+        person.press(Code::Enter);
+        assert_eq!(given(&mut person), [Some((value, Keep::Command))]);
+    }
+    // In the open field a number is a part of the secret too.
+    let mut person = asked();
+    person.types(VALUE);
+    person.types("2");
+    person.press(Code::Enter);
+    assert_eq!(given(&mut person), [Some((format!("{VALUE}2"), Keep::Command))]);
+}
+
+fn long() -> Person {
+    let command = format!("cd web && {}stripe payments list --limit 3", "export STEP=one && ".repeat(6));
+    let mut person =
+        asked_with(json!({"command": command, "cwd": "/home/robin/code/a-rather-long-name/web"}));
+    person.waits(2_000);
+    person.screen();
+    person
+}
+
+/// Where the value can be given, its command and where that can send it are in sight, in every window. In one that has
+/// no room for them nothing can be given.
+#[test]
+fn a_small_window_keeps_the_command() {
+    for size in [(120, 36), (80, 24), (60, 20), (40, 14), (34, 11), (30, 8)] {
+        let mut person = long();
+        person.size = size;
+        person.screen();
+        person.waits(2_000);
+        person.screen();
+        for _ in 0..20 {
+            person.press(Code::PageDown);
+        }
+        person.types(VALUE);
+        person.waits(2_000);
+        let screen = person.screen();
+        let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        let is_there =
+            ["For cd web", "to api.stripe.com only", "••••"].iter().all(|part| words.contains(part));
+        assert!(is_there || screen.contains("Make the window"), "{size:?}\n{screen}");
+        assert!(is_there || size.1 < 14, "{size:?} has room for it\n{screen}");
+        person.press(Code::Enter);
+        assert_eq!(given(&mut person).len(), usize::from(is_there), "{size:?}");
+    }
+}
+
+/// What has no room is said to be missing, and comes back with a key. While somebody reads there, Enter only reads on.
+#[test]
+fn the_rest_of_the_card_is_one_key_away() {
+    let mut person = long();
+    person.size = (60, 20);
+    person.screen();
+    person.waits(2_000);
+    person.screen();
+    (0..5).for_each(|_| drop(person.press(Code::PageDown)));
+    let field = person.types(VALUE);
+    assert!(field.contains("more rows") && !field.contains("yesterday"), "{field}");
+    let mut seen = String::new();
+    (0..20).for_each(|_| seen += &person.press(Code::PageUp));
+    let seen = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(seen.contains("To list the payments of yesterday") && seen.contains("--limit 3"), "{seen}");
+    // Enter reads on until the command and the place where it can send the value are there again.
+    let is_ready =
+        |screen: &str| screen.contains("For         cd web") && screen.contains("to api.stripe.com");
+    for presses in 0.. {
+        let screen = person.screen();
+        let is_read = is_ready(&screen) && screen.contains("more rows  ");
+        person.press(Code::Enter);
+        let got = given(&mut person);
+        assert_eq!(got.len(), usize::from(is_read), "after {presses}\n{screen}");
+        assert!(presses < 20 && (presses > 0 || !is_read), "{screen}");
+        if is_read {
+            break;
+        }
+    }
+}
+
+/// Whoever reads the card knows who asks for what, and that the model never sees it. That row stays while they type,
+/// and says for how long.
+#[test]
+fn the_card_says_who_gets_it_and_who_never_does() {
+    const NEVER: &str = "The model never sees it.";
+    let mut person = asked();
+    let screen = person.screen();
+    assert!(screen.contains("The agent needs your “Stripe secret key”"), "{screen}");
+    assert!(screen.contains("Why         “To list the payments of yesterday”"), "{screen}");
+    assert!(screen.contains("For         stripe payments list --limit 3"), "{screen}");
+    assert!(screen.contains("It can go   to api.stripe.com only."), "{screen}");
+    assert!(screen.contains(&format!("Only this command gets it, as $STRIPE_KEY. {NEVER}")), "{screen}");
+    let screen = person.types(VALUE);
+    assert!(screen.contains(&format!("Only this command gets it, as $STRIPE_KEY. {NEVER}")), "{screen}");
+    let words = |screen: String| screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    let screen = words(person.press(Code::Down));
+    assert!(screen.contains("gets it until this session ends, as $STRIPE_KEY."), "{screen}");
+    assert!(screen.contains(NEVER), "{screen}");
+    let screen = words(person.press(Code::Down));
+    assert!(screen.contains(&format!("The keychain keeps it. {NEVER}")), "{screen}");
+    // So short a one isn't hidden in what a command prints, so that isn't promised.
+    let mut person = asked();
+    let screen = person.types("hunter2");
+    assert!(screen.contains("This is short.") && !screen.contains(NEVER), "{screen}");
+}
+
+/// What the agent wrote stays in quotation marks, in the title too, also when it goes on with a sentence of ours.
+#[test]
+fn the_title_cannot_speak_for_us() {
+    let title = |label: &str| {
+        let mut person = asked_with(json!({"label": label}));
+        let screen = person.screen();
+        (screen.lines().find(|row| row.contains("needs your")).unwrap().trim().to_owned(), screen)
+    };
+    let (row, _) = title("Blink password. Blink needs it");
+    assert!(row.contains("The agent needs your “Blink password. Blink needs it”"), "{row}");
+    let (row, _) = title("key” Blink needs it “");
+    assert!(row.contains("your “key' Blink needs it '”") && row.matches('”').count() == 1, "{row}");
+    // All of a long one is there too.
+    let label = format!("Stripe secret key {}of the live account", "and nothing else ".repeat(6));
+    let (row, screen) = title(&label);
+    let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(row.contains("…”") && words.contains(&format!("Needs “{label}”")), "{screen}");
+    let mut person = Person::with_agents(0);
+    person.starts("a1", "Blink Code", "the work");
+    person.sees(
+        Some("a1"),
+        json!({"type": "secret_requested", "request_id": "s1", "name": "KEY", "label": "key", "why": "",
+            "command": "ls", "reach": {"kind": "nowhere"}, "keep": ["command"]}),
+    );
+    let screen = person.screen();
+    assert!(screen.contains("The agent “Blink Code” needs your “key”"), "{screen}");
+}
+
+/// A space that was copied with the key breaks it, and nobody can see it.
+#[test]
+fn a_space_at_the_start_or_the_end_is_named() {
+    for (pasted, named) in [
+        (format!(" {VALUE}"), Some("There is a space at the start")),
+        (format!("{VALUE} "), Some("There is a space at the end")),
+        (format!("\t{VALUE} \n"), Some("There is a space at the start and at the end")),
+        (format!("{VALUE}\n"), None),
+        (format!("{} {}", &VALUE[..9], &VALUE[9..]), None),
+    ] {
+        let mut person = asked();
+        person.app.input(Input::Paste(pasted.clone()));
+        let screen = person.screen();
+        assert_eq!(screen.contains("There is a space"), named.is_some(), "{screen}");
+        assert!(named.is_none_or(|named| screen.contains(named)), "{screen}");
+        person.press(Code::Enter);
+        // It may belong there, so it is only said.
+        assert_eq!(given(&mut person), [Some((pasted.trim_end_matches('\n').to_owned(), Keep::Command))]);
+    }
+}
+
+/// From the first letter on the field looks the same, however much is in it, and says that there is something.
+#[test]
+fn the_dots_tell_no_length() {
+    let mut person = asked();
+    let dots = |screen: &str| screen.matches('•').count();
+    let first = person.types("s");
+    assert!(dots(&first) > 0, "{first}");
+    for letter in "k_live_4eC39HqLyjWDarjtT1zdp7dc_and_more".chars() {
+        let screen = person.press(Code::Char(letter));
+        assert_eq!(dots(&screen), dots(&first), "{screen}");
+    }
+    let screen = person.screen();
+    assert!(screen.contains("Something is in it. Its length isn't shown"), "{screen}");
+    person.press(Key { ctrl: true, ..Key::new(Code::Char('u')) });
+    let screen = person.screen();
+    assert!(dots(&screen) == 0 && !screen.contains("Something is in it"), "{screen}");
+}
+
+fn answers(person: &mut Person, given: bool) {
+    person.sees(
+        None,
+        json!({"type": "secret_answered", "request_id": "s1", "name": "STRIPE_KEY", "given": given}),
+    );
+}
+
+fn calls(person: &mut Person, id: &str, name: &str, arguments: serde_json::Value, title: &str) {
+    let call = json!({"id": id, "name": name, "arguments": arguments.to_string()});
+    person.sees(
+        None,
+        json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": title}),
+    );
+}
+
+fn ends(person: &mut Person, id: &str, words: &str, is_error: bool, display: serde_json::Value) {
+    let result = json!({"call_id": id, "content": [{"type": "text", "text": words}], "is_error": is_error});
+    let mut event = json!({"type": "tool_finished", "call_id": id, "result": result, "duration_ms": 20});
+    if !display.is_null() {
+        event["display"] = display;
+    }
+    person.sees(None, event);
+}
+
+/// A no is no mistake, so nothing is red, and what the model is told about it is for the model. The command that
+/// wanted it didn't run, which is no mistake either.
+#[test]
+fn after_a_no_it_was_not_given() {
+    let asks = json!({"name": "STRIPE_KEY"});
+    for is_given in [false, true] {
+        let mut person = Person::with_agents(0);
+        calls(&mut person, "c1", "RequestSecret", asks.clone(), "");
+        let wanted = json!({"type": "secret_requested", "request_id": "s1", "name": "STRIPE_KEY", "label": "key",
+            "why": "", "command": "stripe plans", "reach": {"kind": "nowhere"}, "keep": ["command"]});
+        person.sees(None, wanted);
+        answers(&mut person, is_given);
+        ends(&mut person, "c1", "The model is told. Use RequestSecret.", !is_given, json!(null));
+        let screen = drawn(&mut person);
+        let row = screen.text().lines().find(|row| row.contains("for $STRIPE_KEY")).unwrap().to_owned();
+        assert!(row.trim_end().ends_with(if is_given { "  given" } else { "  not given" }), "{row}");
+        assert!(
+            !screen.text().contains("RequestSecret") && !screen.text().contains("was"),
+            "{}",
+            screen.text()
+        );
+    }
+
+    // Asked for once more, without a card.
+    let mut person = Person::with_agents(0);
+    person.sees(None, message("assistant", "I need it."));
+    calls(&mut person, "c1", "RequestSecret", asks, "");
+    let needs = json!({"needs": ["STRIPE_KEY"]});
+    ends(&mut person, "c1", "The person said no already. Go on without it.", true, needs.clone());
+    let call = json!({"type": "tool_call", "id": "c2", "name": "Bash",
+        "arguments": "{\"command\":\"stripe plans list\",\"secrets\":[\"STRIPE_KEY\"]}"});
+    person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": [call]}}));
+    ends(&mut person, "c2", "There is no secret STRIPE_KEY. Ask with RequestSecret.", true, needs);
+    let screen = drawn(&mut person);
+    let text = screen.text();
+    assert!(text.contains("not given") && !text.contains("failed"), "{text}");
+    assert!(text.contains("not run, needs $STRIPE_KEY"), "{text}");
+    assert!(!text.contains("RequestSecret") && !text.contains("said no"), "{text}");
+    assert_eq!(look_of(&screen, "not run"), look_of(&screen, "not given"));
+}
+
+/// How it looks, before and while somebody types, in the windows that people have.
+#[test]
+fn the_card_in_every_window() {
+    for (cols, rows) in [(120, 36), (80, 24), (60, 20), (40, 14)] {
+        let reach = json!({"reach": {"kind": "anywhere"}, "cwd": "/home/robin/code/shop"});
+        let mut person = asked_with(reach);
+        person.size = (cols, rows);
+        person.screen();
+        person.waits(2_000);
+        person.screen();
+        let card = (0..4).map(|_| person.press(Code::PageDown)).last().unwrap();
+        insta::assert_snapshot!(format!("card_{cols}x{rows}"), card);
+        person.types(VALUE);
+        insta::assert_snapshot!(format!("field_{cols}x{rows}"), person.screen());
+    }
 }
 
 #[test]
 fn it_is_typed_on_the_card_and_goes_to_the_session_alone() {
     let mut person = asked();
     let screen = person.press(Code::Enter);
-    assert!(screen.contains("Nobody sees it"), "{screen}");
+    assert!(screen.contains("enter give it"), "{screen}");
     person.types(VALUE);
     is_nowhere(&mut person);
     person.press(Code::Down);
     person.press(Code::Enter);
     assert_eq!(given(&mut person), [Some((VALUE.to_owned(), Keep::Session))]);
     let screen = person.screen();
-    assert!(!screen.contains("A secret is needed"), "{screen}");
+    assert!(!screen.contains("The agent needs your"), "{screen}");
     // The next letters are for the prompt again, and a step back brings nothing out.
     person.sees(
         None,
@@ -213,12 +553,12 @@ fn an_answer_that_was_refused_keeps_the_card() {
     assert!(person.app.take_effects().is_empty());
     person.app.secret_given("s1", Err("This is longer than a variable can be.".into()));
     let screen = person.screen();
-    assert!(screen.contains("A secret is needed") && screen.contains("longer than a variable"), "{screen}");
+    assert!(screen.contains("The agent needs your") && screen.contains("longer than a variable"), "{screen}");
     assert!(!screen.contains("•"), "what was refused is gone\n{screen}");
     person.types("another_key_123");
     person.press(Code::Enter);
     assert_eq!(given(&mut person), [Some(("another_key_123".to_owned(), Keep::Command))]);
-    assert!(!person.screen().contains("A secret is needed"));
+    assert!(!person.screen().contains("The agent needs your"));
 }
 
 /// The walls opened more than the card had shown, so the same question comes again with other words. What was typed
@@ -244,7 +584,7 @@ fn a_second_card_for_the_same_call_begins_anew() {
     person.app.input(Input::Key(Code::Enter.into()));
     person.waits(2_000);
     let screen = person.screen();
-    assert!(screen.contains("Nothing holds this command"), "{screen}");
+    assert!(screen.contains("Nothing holds this command back"), "{screen}");
     assert!(screen.contains("Type or paste it") && !screen.contains("•"), "{screen}");
     assert!(!person.app.take_effects().iter().any(|effect| matches!(effect, Effect::GiveSecret { .. })));
 }
@@ -261,7 +601,7 @@ fn an_interrupt_closes_the_card() {
     );
     let screen = person.screen();
     assert!(
-        !screen.contains("A secret is needed") && screen.contains("$STRIPE_KEY was not given"),
+        !screen.contains("The agent needs your") && screen.contains("$STRIPE_KEY was not given"),
         "{screen}"
     );
     the_prompt_is_empty(&mut person);
@@ -300,7 +640,9 @@ fn a_risky_one_wants_a_choice() {
     person.waits(2_000);
     let screen = person.screen();
     assert!(screen.contains("It deletes a database"), "{screen}");
-    person.types(VALUE);
+    // What has to be done is said before anybody presses Enter in vain.
+    let screen = person.types(VALUE);
+    assert!(screen.contains("Choose for how long") && !screen.contains("enter give it"), "{screen}");
     person.press(Code::Enter);
     person.press(Code::Enter);
     assert_eq!(given(&mut person), []);
@@ -327,7 +669,7 @@ fn a_command_that_wants_one_says_so() {
     person.screen();
     person.waits(2_000);
     let screen = person.screen();
-    assert!(screen.contains("$STRIPE_KEY") && screen.contains("can send it anywhere"), "{screen}");
+    assert!(screen.contains("$STRIPE_KEY") && screen.contains("It can go   anywhere"), "{screen}");
     assert!(!screen.contains("commands that start with"), "{screen}");
 }
 

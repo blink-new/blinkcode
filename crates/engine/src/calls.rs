@@ -67,6 +67,19 @@ struct Permitted {
     by_a_person: bool,
 }
 
+/// What came of one that may not.
+struct NotPermitted {
+    result: ToolResult,
+    /// The secrets that aren't there.
+    needs: Vec<String>,
+}
+
+impl From<ToolResult> for NotPermitted {
+    fn from(result: ToolResult) -> Self {
+        Self { result, needs: Vec::new() }
+    }
+}
+
 pub(crate) enum Plan {
     Run(Ready),
     /// The same writing call as an earlier one of this answer.
@@ -236,9 +249,11 @@ impl AgentHost {
         let written = if let Access::Write { paths } = &access { paths.clone() } else { Vec::new() };
         match self.permit(&ready, &access, before.permission, secrets.as_ref(), &cancel).await {
             Ok(permitted) => context.confinement = permitted.confinement,
-            Err(refusal) => {
+            Err(NotPermitted { result, needs }) => {
                 lock(&self.touched).wrote(&written, false);
-                return self.finish(&id, refusal, Duration::ZERO, None);
+                // The words are for the model. The screen has its own for this.
+                let display = (!needs.is_empty()).then(|| json!({"needs": needs}));
+                return self.finish(&id, result, Duration::ZERO, display);
             }
         }
         // The question may have been open for an hour, and Esc may have come with the answer.
@@ -383,7 +398,7 @@ impl AgentHost {
         match self.permit(ready, &wider, None, secrets, cancel).await {
             Ok(permitted) if permitted.by_a_person => Ok((wider, permitted.confinement)),
             Ok(_) => Err(is_open),
-            Err(no) => Err(format!("{told} {}]", text_of(&no))),
+            Err(no) => Err(format!("{told} {}]", text_of(&no.result))),
         }
     }
 
@@ -696,7 +711,7 @@ impl AgentHost {
         hook: Option<Permission>,
         secrets: Option<&SecretWant>,
         cancel: &CancellationToken,
-    ) -> Result<Permitted, ToolResult> {
+    ) -> Result<Permitted, NotPermitted> {
         let mut by_a_person = false;
         let names = secrets.map(|want| &*want.names).unwrap_or_default();
         // What was said yes to so far: the verdict, and the walls and scripts a secret was shown with.
@@ -710,7 +725,7 @@ impl AgentHost {
             };
             let verdict = self.verdict(&check);
             let confinement = match &verdict {
-                Verdict::Deny { reason } => return Err(self.deny(ready, access, reason.clone())),
+                Verdict::Deny { reason } => return Err(self.deny(ready, access, reason.clone()).into()),
                 Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. } => confinement.clone(),
             };
             // Two questions, and neither answer is one to the other.
@@ -729,7 +744,12 @@ impl AgentHost {
                         });
                         secret = (!is_shown).then_some(wanted);
                     }
-                    Err(problem) => return Err(ToolResult::error(&ready.call.id, problem)),
+                    Err((problem, needs)) => {
+                        return Err(NotPermitted {
+                            result: ToolResult::error(&ready.call.id, problem),
+                            needs,
+                        });
+                    }
                 }
             }
             let is_same =
@@ -755,7 +775,7 @@ impl AgentHost {
             if secret.is_some() && check.mode == PermissionMode::DontAsk {
                 let reason = "In this mode nobody is asked, and the person has not said yes to exactly this \
                               command with this secret.";
-                return Err(self.deny(ready, access, reason.into()));
+                return Err(self.deny(ready, access, reason.into()).into());
             }
             let open = Open { verdict: &verdict, may_run, secret, scripts: scripts.as_deref() };
             by_a_person = self.ask(ready, access, &open, cancel).await?;
