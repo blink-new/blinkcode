@@ -62,8 +62,9 @@ async fn a_line_written_for_claude_code_runs_in_the_bash_of_git() {
     assert!(heard_it.contains("not this one") && !heard_it.contains("the content"), "{heard_it}\n{said}");
 
     // The way for a line that is for `cmd`. One `/` would be a path for this Bash.
-    let (heard_it, said) = heard("PreToolUse", line("cmd //c \"echo in %OS%>&2& exit 2\""), |_| {}).await;
-    assert!(heard_it.contains("in Windows_NT"), "{heard_it}\n{said}");
+    let (heard_it, said) =
+        heard("PreToolUse", line("cmd //c \"echo in %CLAUDE_PROJECT_DIR%>&2& exit 2\""), |_| {}).await;
+    assert!(heard_it.contains(r":\") && !heard_it.contains('%'), "{heard_it}\n{said}");
 
     let log = line("jq -r '.tool_input.file_path' >> ~/log.txt");
     let (heard_it, said) = heard("PostToolUse", log, |_| {}).await;
@@ -136,7 +137,7 @@ async fn an_exit_code_says_no_in_powershell() {
     let call = "& \"${CLAUDE_PROJECT_DIR}/.claude/hooks/check.ps1\"";
     for (line, is_refused) in [
         (call.to_owned(), true),
-        ("cmd /c \"echo not this one>&2& exit 2\"".to_owned(), true),
+        ("cmd.exe /c \"echo not this one>&2& exit 2\"".to_owned(), true),
         (format!("{call}; Write-Output fine"), false),
         ("Write-Output fine".to_owned(), false),
     ] {

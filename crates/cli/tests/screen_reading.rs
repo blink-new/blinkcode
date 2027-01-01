@@ -470,20 +470,15 @@ async fn a_status_line_of_ones_own() {
     assert!(told["cost"]["total_cost_usd"].as_f64().unwrap() > 0.0, "{told}");
 }
 
-/// The path of a script can have a space, on Windows too, where `cmd` reads quotes in its own way.
+/// The path of a script can have a space, on Windows too, where it runs in the Bash of Git.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_line_whose_command_has_quotes() {
     let stage = Stage::new([]).await;
     let folder = stage.home.path().join("blinkcode");
     std::fs::create_dir_all(folder.join("my lines")).unwrap();
-    let (name, text, start) = if cfg!(windows) {
-        ("one.cmd", "@echo mine [%~1]\r\n", "")
-    } else {
-        ("one.sh", "echo \"mine [$1]\"\n", "sh ")
-    };
-    let script = folder.join("my lines").join(name);
-    std::fs::write(&script, text).unwrap();
-    let command = format!("{start}\"{}\" \"a b\"", script.display());
+    let script = folder.join("my lines").join("one.sh");
+    std::fs::write(&script, "echo \"mine [$1]\"\n").unwrap();
+    let command = format!("sh \"{}\" \"a b\"", script.display());
     let settings = json!({"statusLine": {"command": command}});
     std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
     let terminal = ready(&stage, &[]);

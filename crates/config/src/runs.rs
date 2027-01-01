@@ -475,7 +475,8 @@ impl Finder<'_> {
                     at = (at + 2 + inner.chars().count()).min(letters.len());
                     self.inner(&inner, folder, depth, word.get_or_insert_default(), reads);
                 }
-                (_, '`') if reads == Reads::Posix => {
+                // Not in `cmd`, where it is only a sign. One file too many is better than one too few.
+                (_, '`') if reads != Reads::PowerShell => {
                     let inner: String = letters[at..].iter().take_while(|letter| **letter != '`').collect();
                     at = (at + 1 + inner.chars().count()).min(letters.len());
                     self.inner(&inner, folder, depth, word.get_or_insert_default(), reads);
