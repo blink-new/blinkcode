@@ -6,7 +6,3 @@
 - `/output-style` chooses how answers are written: the usual way, with explanations, or in a style of your own.
 - `language` in the settings: answers, summaries and titles in your language.
 - `announcements` in your company's `managed.json`: a line everybody sees at the start.
-
-### Security
-
-- `sandbox.readable` and `sandbox.network.unixSockets` count only from you or your company. The file of a project opens neither any more, also when you trust it.
