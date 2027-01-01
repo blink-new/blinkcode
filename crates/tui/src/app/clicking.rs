@@ -66,9 +66,11 @@ impl App {
             }
             return self.take_panel(choice);
         }
-        if !self.questions.is_armed() {
+        if !self.questions.takes_clicks() {
             return;
         }
+        self.questions.has_words = !self.draft.is_blank();
+        self.questions.lend(self.now);
         let is_new = self.questions.is_last_page_new();
         if let Some(ask) = self.questions.asked() {
             let done = if is_new && ask.sends(choice) { None } else { ask.choose(choice) };

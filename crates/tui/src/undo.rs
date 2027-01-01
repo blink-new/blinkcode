@@ -9,7 +9,7 @@ use blinkcode_protocol::{
 };
 
 use crate::{
-    choices::{self, Choice},
+    choices::{self, Choice, Keyboard},
     format,
     look::frame::ledger,
     style::{BAD, GOOD, SOFT, TEXT, WARN},
@@ -20,7 +20,7 @@ use crate::{
 pub fn rows(
     plan: &RewindPlan,
     selected: usize,
-    armed: bool,
+    (armed, keyboard): (bool, Keyboard),
     width: usize,
     height: usize,
 ) -> (Vec<Line>, usize) {
@@ -76,7 +76,11 @@ pub fn rows(
     air(&mut out);
     let mark = out.len() + selected;
     out.extend(choices::rows(&choices, selected, armed, width));
-    choices::end(&mut out, choices::keys("choose", "leave as it is", armed, width), height);
+    choices::end(
+        &mut out,
+        keyboard.keys(("choose", "leave as it is"), choices::NOTHING, armed, width),
+        height,
+    );
     (out, mark)
 }
 
@@ -253,7 +257,7 @@ mod tests {
             "Changes made by commands can't be undone here, because this is your home folder. Edits can.";
         let plan = RewindPlan { notes: vec![note.into()], is_only: true, ..plan(1) };
         for width in [40, 100] {
-            let (rows, _) = rows(&plan, 0, true, width, 30);
+            let (rows, _) = rows(&plan, 0, (true, Keyboard::Question), width, 30);
             let text: Vec<&str> = rows.iter().map(|row| row.text.trim()).collect();
             assert_eq!(text[0], "1 file goes back");
             assert!(text.join(" ").contains(note), "{text:?}");
@@ -270,7 +274,7 @@ mod tests {
             (file.is_ignored, file.path) = (true, "__pycache__/a.pyc".into());
         }
         plan.ignored = 3;
-        let (rows, _) = rows(&plan, 0, true, 70, 20);
+        let (rows, _) = rows(&plan, 0, (true, Keyboard::Question), 70, 20);
         let text: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
         assert!(text.starts_with("2 files go back, nothing is lost\n"), "{text}");
         assert!(text.contains("folder1/1.ts") && text.contains("and ignored files"), "{text}");
@@ -283,7 +287,7 @@ mod tests {
     fn every_file_is_counted_and_the_choices_always_fit() {
         for (count, height) in [(1, 20), (3, 12), (50_000, 20), (50_000, 60), (200, 9)] {
             let plan = plan(count);
-            let (rows, mark) = rows(&plan, 0, true, 70, height);
+            let (rows, mark) = rows(&plan, 0, (true, Keyboard::Question), 70, height);
             let text: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
             assert!(rows.len() <= height, "{count} files in {height} rows\n{text}");
             assert!(rows[mark].text.contains("Undo files and conversation"));

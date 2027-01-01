@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::{
     areas::{Area, Hit},
     ask::Ask,
-    choices,
+    choices::{self, Keyboard},
     code::{self, Language, Open},
     composer::Composer,
     diff::{Change, Diff, Hunk},
@@ -115,6 +115,10 @@ pub struct Questions {
     is_cut: bool,
     /// The question in the last frame that was drawn.
     in_frame: Option<String>,
+    /// Words stand in the prompt.
+    pub has_words: bool,
+    /// The question that somebody went to from those words. Another one doesn't have the keyboard yet.
+    lent_to: Option<String>,
     /// Changes of questions that haven't come yet.
     previews: Vec<(String, Diff, bool)>,
     /// The page of a form with all its answers is in the last frame that was drawn. Each time it comes
@@ -350,9 +354,26 @@ impl Questions {
         [self.quiet.arms_at(), page].into_iter().flatten().min()
     }
 
-    /// Since when it can be read and nothing was pressed.
-    pub fn quiet_since(&self) -> Option<u64> {
-        self.quiet.since()
+    /// Who gets the next key.
+    pub fn keyboard(&self) -> Keyboard {
+        match self.id() {
+            _ if !self.has_words => Keyboard::Question,
+            Some(id) if self.lent_to.as_deref() == Some(id) => Keyboard::Lent,
+            _ => Keyboard::Words,
+        }
+    }
+
+    /// Somebody goes to the question. When it has just come, they have to read it first.
+    pub fn lend(&mut self, now: u64) {
+        self.lent_to = self.id().map(str::to_owned);
+        if !self.quiet.is_armed() {
+            self.key_pressed(now);
+        }
+    }
+
+    /// Back to the words.
+    pub fn give_back(&mut self) {
+        self.lent_to = None;
     }
 
     /// Whoever looks at the terminal has seen it, for however short a time.
@@ -383,6 +404,11 @@ impl Questions {
 
     /// Will a key count as an answer?
     pub fn is_armed(&self) -> bool {
+        self.quiet.is_armed() && self.keyboard() != Keyboard::Words
+    }
+
+    /// Will a click? That is an answer whoever has the keyboard.
+    pub fn takes_clicks(&self) -> bool {
         self.quiet.is_armed()
     }
 
@@ -498,11 +524,11 @@ impl Questions {
 
     /// All of it, also when that is more than `height` rows. Marks in the margin are returned with their row.
     fn panel(&mut self, width: usize, height: usize) -> Panel {
-        let armed = self.is_armed();
+        let (armed, keyboard) = (self.is_armed(), self.keyboard());
         let may_send = self.last_page.is_some_and(|page| page.is_armed());
         if let Some(ask) = self.asked() {
             ask.may_send = may_send;
-            let (panel, is_last_page) = (ask.rows(width, height, armed), ask.is_last_page());
+            let (panel, is_last_page) = (ask.rows(width, height, armed, keyboard), ask.is_last_page());
             if !is_last_page {
                 (self.last_page_in_frame, self.last_page) = (None, None);
             } else if self.last_page_in_frame.is_none() {
@@ -512,7 +538,7 @@ impl Questions {
             return panel;
         }
         if let Some(plan) = self.planned() {
-            return plan.rows(width, height, armed);
+            return plan.rows(width, height, armed, keyboard);
         }
         let words = self.is_writing.then(|| self.words.rows_at_cursor(width, height / 3));
         let Some(question) = self.permission() else { return Panel::default() };
@@ -536,7 +562,8 @@ impl Questions {
         let mut subject = Vec::new();
         question.subject(self.folder.as_deref(), width, &mut subject);
         let esc = if self.confirming || self.is_writing { "back" } else { "no" };
-        let keys = choices::keys(if self.is_writing { "send" } else { "choose" }, esc, armed, width);
+        let enter = if self.is_writing { "send" } else { "choose" };
+        let keys = keyboard.keys((enter, esc), choices::LATER, armed, width);
 
         // The choices and the title always fit; then the command, then the reasons, then the keys.
         let fixed = head.len() + choices.iter().map(Vec::len).sum::<usize>() + 2;

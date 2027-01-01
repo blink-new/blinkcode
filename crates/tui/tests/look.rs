@@ -766,7 +766,8 @@ mod answering {
         vec![Command::Permission { request_id: id.into(), decision: Decision::Allow }]
     }
 
-    /// TUI-259: `yes please do 1 and 2`, ten keys a second, then Enter.
+    /// TUI-259: `yes please do 1 and 2`, ten keys a second, then Enter. That sends the words. The next one, with nothing
+    /// in the prompt, answers.
     #[test]
     fn typing_goes_to_the_draft_and_answers_nothing() {
         let mut app = App::new(Options::default());
@@ -775,9 +776,10 @@ mod answering {
         for (index, letter) in text.chars().enumerate() {
             press(&mut app, Code::Char(letter), 1_010 + index as u64 * 100);
         }
-        press(&mut app, Code::Enter, 1_010 + text.len() as u64 * 100);
         assert_eq!(app.take_commands(), []);
         assert!(draw(&mut app).contains(&format!("Draft       {text}")));
+        press(&mut app, Code::Enter, 1_010 + text.len() as u64 * 100);
+        assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
         press(&mut app, Code::Enter, 9_000);
         assert_eq!(app.take_commands(), answer("a"));
     }
@@ -852,9 +854,10 @@ mod answering {
         app.set_time(9_000);
         app.input(Input::Paste("y\n1\n".into()));
         app.input(Input::Focus(true));
-        press(&mut app, Code::Enter, 9_200);
         assert_eq!(app.take_commands(), []);
-        assert!(draw(&mut app).contains("Draft       y1y 1"));
+        assert!(draw(&mut app).contains("Draft       1"), "the row that is written in\n{}", draw(&mut app));
+        press(&mut app, Code::Enter, 9_200);
+        assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
     }
 }
 

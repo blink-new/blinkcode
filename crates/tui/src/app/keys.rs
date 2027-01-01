@@ -7,6 +7,7 @@ use blinkcode_protocol::{message::BROUGHT, report::FileCount};
 
 use crate::{
     ask::Done,
+    choices::Keyboard,
     commands::{Asked, BUILTINS, SessionWish},
     history::Earlier,
     input::{Mouse, MouseKind},
@@ -36,9 +37,7 @@ impl App {
             self.is_answering = false;
             self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
             self.take_again();
-            if !self.questions.is_armed() || !matches!(input, Input::Key(_)) {
-                self.wrote_at = self.now;
-            }
+            self.questions.has_words = !self.draft.is_blank();
         }
         // Writing moves nothing. Whatever else somebody does may have made the conversation shorter.
         if !matches!(
@@ -190,7 +189,9 @@ impl App {
         {
             return plan.paste(text);
         }
-        if let Some(words) = self.questions.words() {
+        if self.questions.keyboard() != Keyboard::Words
+            && let Some(words) = self.questions.words()
+        {
             return words.paste(text);
         }
         if self.agent_list.is_some() && self.questions.is_empty() {
@@ -1738,6 +1739,7 @@ impl App {
         match plan.key(key) {
             None => {}
             Some(Said::Answer(answer)) => {
+                self.answered_at = Some(self.now);
                 self.questions.done();
                 self.commands.push(Command::AnswerPlan { request_id, answer });
             }
@@ -1767,6 +1769,7 @@ impl App {
             Some(Done::Leave) => Vec::new(),
         };
         let Some(request_id) = self.questions.asked().map(|ask| ask.request_id.clone()) else { return };
+        self.answered_at = Some(self.now);
         self.questions.done();
         self.commands.push(Command::Answer { request_id, answers });
     }
@@ -1777,6 +1780,12 @@ impl App {
         let is_no = key.code == Code::Escape && !key.repeat;
         if is_no && !self.questions.was_shown() {
             return self.stop();
+        }
+        match self.questions.keyboard() {
+            Keyboard::Words if key.code != Code::Escape => return self.key_beside_question(key),
+            // What was written is nearer than a no.
+            Keyboard::Lent if is_no => return self.questions.give_back(),
+            _ => {}
         }
         let counts = is_no || self.questions.is_armed() && key.is_alone();
         // Once it takes answers, typing is the answer in one's own words. The end of a paste is no Enter.
@@ -1830,13 +1839,18 @@ impl App {
             Code::Char('y') if counts && self.draft.is_empty() && self.questions.takes_y() => {
                 self.questions.answer(Decision::Allow)
             }
-            Code::Char('1'..='9') if self.questions.is_next_step() => {
+            // Meant for the question, and too early for an answer.
+            Code::Char('1'..='9')
+                if self.questions.is_next_step() || self.questions.keyboard() == Keyboard::Lent =>
+            {
                 self.questions.key_pressed(self.now);
                 None
             }
             _ => {
-                self.wrote_at = self.now;
                 self.questions.key_pressed(self.now);
+                if matches!(key.code, Code::Char(_)) {
+                    self.questions.give_back();
+                }
                 // Alt+y is also how Esc and a quick y arrive.
                 if !(key.alt || key.code == Code::Enter) {
                     self.edit_draft(key);
@@ -1846,6 +1860,7 @@ impl App {
             }
         };
         if let Some(question::Answered { request_id, decision, frees_edits }) = answer {
+            self.answered_at = Some(self.now);
             let has_more = self.questions.is_empty() && self.transcript.has_waiting(2);
             self.answered_one = (has_more && !frees_edits).then_some(self.now);
             if frees_edits {
@@ -1856,15 +1871,63 @@ impl App {
         }
     }
 
+    /// A key while words stand in the prompt: it is for them. Only an arrow goes to the question.
+    fn key_beside_question(&mut self, key: Key) {
+        let is_plain = !(key.shift || key.alt || key.ctrl);
+        match key.code {
+            Code::Up | Code::Down if is_plain && self.questions.was_shown() => self.questions.lend(self.now),
+            Code::PageUp | Code::PageDown => self.questions.scroll(key.code == Code::PageDown),
+            Code::Tab if !key.shift && !key.burst && self.questions.put_off() => {}
+            Code::Enter => self.send_beside_question(key),
+            _ => {
+                self.questions.key_pressed(self.now);
+                // Alt+y is also how Esc and a quick y arrive.
+                if !key.alt {
+                    self.edit_draft(key);
+                    self.menu = None;
+                }
+            }
+        }
+    }
+
+    /// Enter does with the words what it does while the agent works. The next one may be for the question, so it has
+    /// to be read again before that.
+    fn send_beside_question(&mut self, key: Key) {
+        // One more Enter right after an answer was for a question, too. Half a sentence doesn't go out with it.
+        let is_for_a_question = self.answered_at.is_some_and(|at| self.now.saturating_sub(at) < FOLLOWS_MS);
+        let is_command = self.is_command && commands::find(self.command_name()).is_some();
+        if is_command {
+            self.say("Answer the question first    enter then runs this command");
+        } else if !(key.repeat || key.burst || is_for_a_question) {
+            self.prompt_key(key);
+        }
+        self.questions.key_pressed(self.now);
+    }
+
     pub(super) fn open(&mut self, what: What) {
         self.page = None;
         self.panels += 1;
         let (number, in_frame) = (self.panels, false);
-        self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default(), number, in_frame });
+        let (quiet, is_lent) = (Quiet::default(), false);
+        self.panel = Some(Panel { what, selected: 0, quiet, number, in_frame, is_lent });
     }
 
     pub(super) fn panel_is_armed(&self) -> bool {
         self.panel.as_ref().is_some_and(|panel| panel.quiet.is_armed())
+    }
+
+    /// Who gets the next key while a panel stands there. The same as with a question of the agent.
+    pub(super) fn keyboard_of_panel(&self) -> Keyboard {
+        match &self.panel {
+            _ if self.draft.is_blank() => Keyboard::Question,
+            Some(panel) if panel.is_lent => Keyboard::Lent,
+            _ => Keyboard::Words,
+        }
+    }
+
+    /// Will a key count as its answer?
+    pub(super) fn panel_takes_keys(&self) -> bool {
+        self.panel_is_armed() && self.keyboard_of_panel() != Keyboard::Words
     }
 
     /// Undo and trust stand where the prompt is.
@@ -1891,10 +1954,10 @@ impl App {
 
     fn panel_key(&mut self, key: Key) {
         let covers = self.panel_covers_prompt();
-        let is_empty = self.draft.is_empty();
+        let keyboard = self.keyboard_of_panel();
         // Esc leaves everything as it is, so it counts at once.
         let is_no = key.code == Code::Escape && !key.repeat && covers;
-        let counts = is_no || self.panel_is_armed() && key.is_alone() && (covers || is_empty);
+        let counts = is_no || self.panel_takes_keys() && key.is_alone();
         let Some(panel) = &mut self.panel else { return };
         if let What::Takeover(_, shown @ Some(_)) = &mut panel.what {
             match key.code {
@@ -1913,6 +1976,18 @@ impl App {
                 _ => {}
             }
             return;
+        }
+        match (key.code, keyboard) {
+            (Code::Up | Code::Down, Keyboard::Words) => {
+                panel.is_lent = true;
+                if !panel.quiet.is_armed() {
+                    panel.quiet.begin_again(self.now);
+                }
+                return;
+            }
+
+            (Code::Escape, Keyboard::Lent) if !covers => return panel.is_lent = false,
+            _ => {}
         }
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
@@ -1939,7 +2014,7 @@ impl App {
             return self.take_panel(choice);
         }
         panel.quiet.begin_again(self.now);
-        let goes_on_writing = !is_empty && matches!(key.code, Code::Char(_));
+        let goes_on_writing = keyboard == Keyboard::Words && matches!(key.code, Code::Char(_));
         if covers && answer.is_some() && !key.burst && !goes_on_writing {
             // Too early to be an answer, and nobody would see it in the prompt.
             return;
