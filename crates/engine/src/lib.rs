@@ -25,12 +25,14 @@ mod copies;
 mod crew;
 mod delivery;
 mod direct;
+mod envelope;
 mod filling;
 mod fit;
 mod goal;
 mod history;
 mod hooks;
 mod host;
+mod in_use;
 mod listen;
 mod loop_guard;
 mod mentions;
@@ -63,9 +65,9 @@ pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, St
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{
-    Does, Files, FromTill, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions,
-    Price, RewindWish, Room, Servers, SessionLog, SkillText, Surroundings, Till, ToolSource, Unrecorded,
-    Verdict, Watch, WentBack,
+    Author, Does, Files, FromTill, HooksNow, Lending, Loan, ModelCatalog, ModelInfo, Nothing, Parts,
+    PermissionCheck, Permissions, Price, RewindWish, Room, Servers, SessionLog, SkillText, Surroundings,
+    Till, ToolSource, Unrecorded, Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;

@@ -131,8 +131,9 @@ jobs:
       - env:
           SOME: ${{ startsWith(github.ref, 'refs/heads/rehearse/without-mac/') && '--only-there' || '' }}
         run: |
-          node packaging/npm/pack.mjs programs packed/packages $SOME | tee -a "$GITHUB_STEP_SUMMARY"
-          node packaging/npm/pack.mjs programs packed/newer $SOME --version 99.0.0 > /dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq libdeflate-tools
+          node packaging/npm/pack.mjs programs packed/packages $SOME --tight | tee -a "$GITHUB_STEP_SUMMARY"
+          node packaging/npm/pack.mjs programs packed/newer $SOME --tight --version 99.0.0 > /dev/null
           cat packed/packages/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: packed, path: packed, if-no-files-found: error, retention-days: 7 }

@@ -9,7 +9,6 @@ use std::{
 use blinkcode_config::{Config, HeldBack, Instructions, RunFile};
 use blinkcode_protocol::Masker;
 use blinkcode_tui::{self as tui, Trusted};
-use similar::TextDiff;
 use tokio::sync::Notify;
 
 use super::{
@@ -17,7 +16,7 @@ use super::{
     servers::Desk,
     status::{self, About},
 };
-use crate::session::{SESSION_START, refuses};
+use crate::session::{BLINK, SESSION_START, refuses};
 
 /// Longer than any session takes to start. It only keeps a thread from waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -56,6 +55,16 @@ impl Waiting {
     pub fn session_id(&self) -> Option<String> {
         let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
         waiting.as_ref()?.about.start["session_id"].as_str().map(str::to_owned)
+    }
+
+    /// The name of a model of this session for a file, where nobody knows which provider the session began with.
+    /// Only Blink's stand there without one.
+    pub fn name_in_a_file(&self, model: &str) -> String {
+        let name = self.ask(|held| {
+            let (provider, _, there) = held.about.providers.of(model);
+            Some(if provider == BLINK { there.to_owned() } else { format!("{provider}:{there}") })
+        });
+        name.unwrap_or_else(|| model.to_owned())
     }
 
     /// The servers of the session, once it has started. What is done with them can take long, such as
@@ -131,6 +140,12 @@ impl Waiting {
             *config = new;
         }
         Some(shown(config, things))
+    }
+
+    /// Whether the person trusts all of this folder. Not before the session has started.
+    pub fn is_trusted(&self) -> bool {
+        let held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().is_some_and(|held| held.config.trust().trusted)
     }
 
     /// The person said yes to these, by their place in what the screen was given.
@@ -213,10 +228,8 @@ pub fn thing(held: &HeldBack, root: &Path) -> tui::Held {
 fn changed(file: &RunFile, root: &Path) -> tui::HeldFile {
     let path = file.path.strip_prefix(root).unwrap_or(&file.path).display().to_string();
     let before = file.before.as_deref();
-    let change = file
-        .now
-        .as_deref()
-        .map(|now| TextDiff::from_lines(before.unwrap_or(""), now).unified_diff().to_string());
+    let change =
+        file.now.as_deref().map(|now| blinkcode_tools::compare::unified(before.unwrap_or(""), now, 3, None));
     tui::HeldFile { path, is_new: before.is_none(), change }
 }
 
@@ -226,6 +239,8 @@ mod tests {
     use std::fs;
 
     use blinkcode_config::{Options, Paths};
+    use blinkcode_models::{Client, ClientOptions, Endpoint, Providers};
+    use blinkcode_net::Net;
 
     use super::*;
     use crate::session::Live;
@@ -257,6 +272,14 @@ mod tests {
             is_bare: false,
             masker: Masker::default(),
             rules: None,
+            providers: Providers::new(
+                BLINK,
+                Client::new(
+                    Endpoint::blink(),
+                    Net::new(blinkcode_net::Settings::default()),
+                    ClientOptions::default(),
+                ),
+            ),
         };
         waiting.hold(config, Vec::new(), about, None, Arc::default());
         (waiting, live)

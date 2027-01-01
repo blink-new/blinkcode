@@ -77,6 +77,7 @@ struct State {
     /// In billionths of a dollar, because ten thousand small sums must add up exactly.
     spent_nano: u64,
     reserved_nano: u64,
+    is_at_limit: bool,
     reserved_tokens: u64,
 }
 
@@ -231,6 +232,11 @@ impl Purses {
 }
 
 impl SetAside {
+    /// A limit of a day, a month or a company holds for this call.
+    pub fn is_limited(&self) -> bool {
+        self.from_till.as_ref().is_some_and(|money| money.usd().is_some())
+    }
+
     /// The cost, and lines the person should read now.
     pub fn settle(
         self,
@@ -277,8 +283,15 @@ impl Meter {
 
     /// The person gives more, or less. Calls that wait look again.
     pub fn set_usd(&self, limit: Option<f64>) {
-        lock(&self.state).limits.usd = limit;
+        let mut state = lock(&self.state);
+        (state.limits.usd, state.is_at_limit) = (limit, false);
+        drop(state);
         self.settled.notify_waiters();
+    }
+
+    /// A call had no room in here, and nobody has given more since.
+    pub fn is_at_limit(&self) -> bool {
+        lock(&self.state).is_at_limit
     }
 
     pub fn read(&self) -> Reading {
@@ -298,7 +311,7 @@ impl Meter {
 
 impl State {
     /// The longest answer the limits pay for. `None` when a running call has to end first.
-    fn room_for(&self, wish: &Wish) -> Result<Option<u64>, String> {
+    fn room_for(&mut self, wish: &Wish) -> Result<Option<u64>, String> {
         let least = wish.least_answer();
         let mut output = wish.output;
         if let Some(limit) = self.limits.tokens {
@@ -324,6 +337,7 @@ impl State {
             };
             let (limit, costs) = (nano(limit), wish.nano(least));
             if self.spent_nano + costs > limit {
+                self.is_at_limit = true;
                 return Err(format!(
                     "The limit of {} is reached: {} is spent, and the next call costs at least {}.",
                     in_words(limit),

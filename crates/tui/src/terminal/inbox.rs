@@ -83,7 +83,11 @@ pub enum Message {
     /// What came of an order about servers.
     ServersSaid(Result<String, String>),
     /// Text from the clipboard, as if the terminal had pasted it.
-    Pasted(String),
+    /// Text from the clipboard, and for whose conversation.
+    Pasted {
+        whose: Option<String>,
+        text: String,
+    },
     /// The person's own keys, and what to say about it.
     Shortcuts(String, Option<String>),
     Changes {
@@ -119,6 +123,8 @@ pub enum Message {
     SetUp(usize),
     /// What other programs have for the person, and the command that shows it.
     Elsewhere(String, &'static str),
+    /// The server on this computer that has the model isn't running, and this is what to do.
+    ServerDown(Option<String>),
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
@@ -149,6 +155,7 @@ pub enum Message {
     },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
+        whose: Option<String>,
         text: String,
         files: Option<Vec<Dropped>>,
     },
@@ -285,6 +292,11 @@ impl Inbox {
     /// The very first start says this in the place of that number.
     pub fn others_have(&self, what: String, place: &'static str) {
         self.system(Message::Elsewhere(what, place));
+    }
+
+    /// The server on this computer that has the model isn't running. `None` when it runs again.
+    pub fn server_down(&self, words: Option<String>) {
+        self.system(Message::ServerDown(words));
     }
 
     /// Nothing will answer in this session, and this is why and what helps.

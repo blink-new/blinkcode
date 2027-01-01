@@ -60,6 +60,7 @@ fn order(prompt: &str) -> Order {
         opening: None,
         tools: Vec::new(),
         heard: None,
+        skill: None,
         counted: false,
         stop: CancellationToken::new(),
     }
@@ -70,7 +71,7 @@ fn start(stage: &Stage) -> (Session, Arc<AgentHost>) {
     let session = stage.start();
     let host = AgentHost::make(Arc::clone(&session.shared), |host| {
         lock(&host.wanted).model = "main".into();
-        host.tools = Toolbox::new(host.shared.parts.tools.clone(), Vec::new());
+        host.tools = Toolbox::new(host.shared.parts.tools.clone());
     });
     (session, host)
 }

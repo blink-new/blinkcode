@@ -27,6 +27,10 @@ fn main() {
     if let Ok(given) = std::env::var("GIVEN_TOKEN") {
         note(&format!("given {given} {:?}", std::env::args().skip(2).collect::<Vec<_>>()));
     }
+    // As one that has to be downloaded first.
+    if let Some(late) = std::env::var("LATE_MS").ok().and_then(|late| late.parse().ok()) {
+        std::thread::sleep(Duration::from_millis(late));
+    }
     match mode.as_str() {
         "ourselves" => {
             let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -221,8 +225,12 @@ impl Server {
             json!({"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]});
         let none = json!({"type": "object"});
         if self.mode == "many" {
-            return (0..300)
-                .map(|n| json!({"name": format!("tool_{n}"), "description": "A tool ".repeat(40), "inputSchema": text}))
+            let count = std::env::var("TOOLS").ok().and_then(|count| count.parse().ok()).unwrap_or(300);
+            return (0..count)
+                .map(|n| {
+                    json!({"name": format!("tool_{n}"), "description": "A tool ".repeat(40), "inputSchema": text,
+                        "_meta": {"anthropic/alwaysLoad": n == 0}})
+                })
                 .collect();
         }
         if self.mode == "wordy" {

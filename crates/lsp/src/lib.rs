@@ -68,6 +68,16 @@ impl Servers {
         Self { known: list::common(), wait: WAIT, running: Mutex::default(), stop: CancellationToken::new() }
     }
 
+    /// Add one that somebody describes. We know some programs better than their plugins do, such as
+    /// how to keep one from holding up `cargo`, so of those only the endings we lack are taken.
+    pub fn with_described(mut self, mut server: Server) -> Self {
+        let known = self.known.iter_mut().find(|known| known.command.first() == server.command.first());
+        let Some(known) = known else { return self.with_server(server) };
+        server.endings.retain(|(ending, _)| known.language(ending).is_none());
+        known.endings.append(&mut server.endings);
+        self
+    }
+
     /// Add a server, or replace the built-in one for the same endings.
     pub fn with_server(mut self, server: Server) -> Self {
         self.known.insert(0, server);

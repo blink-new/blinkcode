@@ -217,11 +217,15 @@ impl App {
         }
         let place = self.start_place(screen);
         let head = Head::largest(&place, screen.rows());
-        let notes: Vec<Line> = if self.transcript.is_empty() {
+        let mut notes: Vec<Line> = if self.transcript.is_empty() {
             Vec::new()
         } else {
             self.transcript.view(place.width, MOST_NOTES + 1).iter().map(|row| row.line.clone()).collect()
         };
+        if let Some(words) = &self.server_down {
+            let none = Line::default();
+            wrap(&Line::new(&text::prose(words), SOFT), place.width, &none, &none, &mut notes);
+        }
         if notes.len() > MOST_NOTES || self.transcript.is_scrolled() {
             // They matter more than a name in large letters.
             return false;
@@ -278,13 +282,13 @@ impl App {
     /// `room` cells, or not at all. Then whether that is all that the last turn changed.
     fn changed(&self, room: usize) -> Option<(Line, bool)> {
         let works = self.turn.is_some();
-        let of_turn = self.transcript.changed(works)?;
+        let of_turn = self.transcript.changed(works);
         let diff = if self.in_folder.is_some() { DIFF } else { DIFF_TURN };
-        let files = self.in_folder.filter(|_| works || !self.is_counting).unwrap_or(of_turn);
+        let files = self.in_folder.filter(|_| works || !self.is_counting).or(of_turn)?;
         if files == FileCount::default() {
             return None;
         }
-        let is_all = files == of_turn;
+        let is_all = Some(files) == of_turn;
         let can_undo = !works && self.transcript.offers_undo();
         let line = |commands: &[&str], is_short: bool| {
             let mut line = receipt::total(&files, is_short);
@@ -386,7 +390,7 @@ impl App {
         // under a question takes this row, and none of its own.
         // The same while something goes on: the row that says so, and how to stop it, is never covered.
         let has_no_row = !self.questions.is_empty() || self.is_busy();
-        match self.passing_in_a_row().filter(|_| has_no_row) {
+        match self.said_now(true).filter(|_| has_no_row) {
             Some(said) => {
                 screen.put_line(place.left, row, place.right, &said.shortened(place.width, SOFT));
             }
@@ -967,10 +971,7 @@ impl App {
 
     /// The row above the prompt says what goes on.
     fn is_busy(&self) -> bool {
-        match self.agent_in_view() {
-            Some(agent) => agent.ended.is_none(),
-            None => self.turn.is_some() || !self.own.is_empty(),
-        }
+        self.is_at_work() || self.shown_agent.is_none() && !self.own.is_empty()
     }
 
     fn keep_steady(&mut self) {
@@ -991,7 +992,8 @@ impl App {
             let wait = format::elapsed((retry.at.saturating_sub(self.now) + 999).max(1_000));
             let count =
                 if retry.of > 0 { format!(", {} of {}", retry.attempt, retry.of) } else { String::new() };
-            return (format!("Trying again in {wait}{count}"), None);
+            let why = if retry.is_offline { "Offline. " } else { "" };
+            return (format!("{why}Trying again in {wait}{count}"), None);
         }
         if turn.is_stopping {
             return ("Stopping".to_owned(), Some(turn.since));

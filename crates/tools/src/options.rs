@@ -140,6 +140,9 @@ pub enum EditForm {
     /// One patch for several files, in the form GPT models were trained on. The tool is then
     /// `apply_patch` instead of `Edit`.
     Patch,
+    /// `Edit`, `Write` and `apply_patch`, for a session whose model can change. Whoever takes this
+    /// shows each model only the ones it was made for.
+    Every,
 }
 
 /// Something that searches the web.

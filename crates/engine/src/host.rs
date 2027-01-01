@@ -30,6 +30,7 @@ use crate::{
     asides::RunLimits,
     crew::{Crew, Touched, held_to},
     hooks::HookSet,
+    in_use::InUse,
     lock,
     meter::{Meter, Purses, SetAside, Wish},
     outbox::Outbox,
@@ -115,6 +116,10 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// A round of a goal runs, which the person need not wait for.
+    pub is_round: AtomicBool,
+    /// When the person did something last.
+    pub heard_person: Mutex<Option<std::time::Instant>>,
     /// The files were told that somebody works here.
     pub is_prepared: AtomicBool,
     /// Changed only by [`set_mode`](Self::set_mode).
@@ -126,6 +131,9 @@ pub(crate) struct Shared {
     pub asking: Asking,
     pub last_request: AtomicU64,
 }
+
+/// Whoever did nothing for so long may have gone, and then hours of work must not end for a short gap.
+const STAYS: Duration = Duration::from_secs(5 * 60);
 
 /// A question on the screen that nobody has answered yet.
 pub(crate) enum OpenRequest {
@@ -155,6 +163,12 @@ impl Shared {
     /// Whether a question would reach somebody now.
     pub fn is_attended(&self) -> bool {
         self.attended && !self.is_alone.load(Ordering::Relaxed)
+    }
+
+    /// Whether somebody sits there and waits for this turn, as far as anybody can know.
+    pub fn is_watched(&self) -> bool {
+        let is_there = lock(&self.heard_person).is_some_and(|at| at.elapsed() < STAYS);
+        is_there && self.is_attended() && !self.is_round.load(Ordering::Relaxed)
     }
 
     /// Ends every wait for a provider.
@@ -389,6 +403,10 @@ pub(crate) struct AgentHost {
     pub todos: Mutex<Vec<Todo>>,
     /// Taken over at the next model call, never in the middle of one.
     pub wanted: Mutex<Wanted>,
+    /// What the skills in use change until the turn is over.
+    pub in_use: Mutex<InUse>,
+    /// Takes the place of the model in `wanted` while the mode is plan.
+    pub plan_model: Mutex<Option<String>>,
     /// Commands that go on after their call returned: id and title.
     pub background: Mutex<BTreeMap<String, String>>,
     /// What they change is watched until they end.
@@ -446,6 +464,8 @@ impl AgentHost {
                 spoken: Notify::new(),
                 todos: Mutex::default(),
                 wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
+                in_use: Mutex::default(),
+                plan_model: Mutex::default(),
                 background: Mutex::default(),
                 behind: Mutex::default(),
                 turn: Mutex::new(CancellationToken::new()),
@@ -476,7 +496,14 @@ impl AgentHost {
 
     /// A call of this agent, as the rules want to see it.
     pub fn check<'a>(&'a self, tool: &'a str, input: &'a Value, access: &'a Access) -> PermissionCheck<'a> {
-        PermissionCheck { tool, input, access, mode: self.mode(), cwd: &self.place.cwd }
+        PermissionCheck {
+            tool,
+            input,
+            access,
+            mode: self.mode(),
+            cwd: &self.place.cwd,
+            agent_id: self.id.as_deref(),
+        }
     }
 
     /// Tells the one who waits for its first answer. Only once.
@@ -747,7 +774,7 @@ impl SessionHost for AgentHost {
 
     async fn run_agent(&self, request: AgentRequest) -> Result<ToolOutput, ToolError> {
         match self.me.upgrade() {
-            Some(host) => host.start_agent(request).await,
+            Some(host) => host.start_agent(request, None).await,
             None => Err(ToolError::Interrupted("the session has ended".into())),
         }
     }
@@ -758,12 +785,31 @@ impl SessionHost for AgentHost {
             Some(Err(problem)) => return Err(ToolError::Failed(problem)),
             Some(Ok(skill)) => skill,
         };
-        let (Some(agent), Some(host)) = (skill.fork, self.me.upgrade()) else {
-            return Ok(ToolOutput::text(skill.text));
+        let (Some(agent), Some(host)) = (&skill.fork, self.me.upgrade()) else {
+            self.take_in(name, &skill, false);
+            let mut text = skill.text;
+            if !skill.files.is_empty() {
+                text.push_str(&format!(
+                    "\nIt names these files. Read them first: {}",
+                    skill.files.join(", ")
+                ));
+            }
+            return Ok(ToolOutput::text(text));
         };
-        let request =
-            AgentRequest { description: name.into(), prompt: skill.text, agent, ..AgentRequest::default() };
-        host.start_agent(request).await
+        let request = AgentRequest {
+            description: name.into(),
+            prompt: skill.text.clone(),
+            agent: agent.clone(),
+            ..AgentRequest::default()
+        };
+        host.start_agent(request, Some(skill)).await
+    }
+
+    async fn wait_for_tools(&self) -> bool {
+        if let Some(text) = self.tools.arrive().await {
+            self.deliver(Input::Aside(text));
+        }
+        self.tools.is_starting()
     }
 
     fn find_tools(&self, query: &str) -> Vec<ToolSpec> {

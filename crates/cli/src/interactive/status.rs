@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
+use blinkcode_models::{ASKS_BEHIND, Providers, ZeroRetention};
 use blinkcode_protocol::Masker;
 use serde_json::Value;
 
 use crate::{
     out,
-    session::{Live, problems, refuses, spent_in_words},
+    session::{Live, problems, refuses, spent_in_words, zero_retention},
 };
 
 /// What a session knows about itself.
@@ -23,6 +24,7 @@ pub struct About {
     pub is_bare: bool,
     pub masker: Masker,
     pub rules: Option<crate::session::Look>,
+    pub providers: Providers,
 }
 
 /// Names and values, from the first line of the session and from the settings.
@@ -64,6 +66,22 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
         (held, _) => format!("{held} off until trusted · /trust"),
     };
     out.push(("Trust".to_owned(), trust));
+    let kept = match zero_retention(config) {
+        ZeroRetention::Off => None,
+        ZeroRetention::Wanted => {
+            Some(format!("where nothing of them is kept; Blink or OpenRouter {ASKS_BEHIND}"))
+        }
+        ZeroRetention::Required => {
+            Some("only to this computer, or where your company says that nothing is kept".to_owned())
+        }
+    };
+    out.extend(kept.map(|kept| ("Your requests".to_owned(), kept)));
+    let network = blinkcode_net::settings_in_words(&blinkcode_net::Settings::from_env());
+    out.extend(network.into_iter().map(|(name, said)| match said {
+        Ok(said) => (name.to_owned(), said),
+        // The page shows a problem at once, and the rest only with the details.
+        Err(why) => ("Problem".to_owned(), format!("{name} {why}")),
+    }));
     let speak_up = problems(&live.now()).into_iter().filter(|note| note.speaks_up);
     out.extend(speak_up.map(|note| ("Problem".to_owned(), out::short(&note.text))));
     out.extend(live.set_up().into_iter().map(|text| ("Note".to_owned(), text)));

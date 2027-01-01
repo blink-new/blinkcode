@@ -27,7 +27,7 @@ use crate::{
     change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN, nobody_watches},
-    filling::estimate_spec,
+    envelope,
     fit::{fit_message, fit_specs},
     history::{History, Withheld},
     hooks::{Moment, Said},
@@ -70,6 +70,8 @@ const PLAN_MODE_AS_ANSWER: &str = "Plan mode is on: look and think, and change n
 const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change nothing.";
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
+/// A conversation shorter than this costs next to nothing to read again.
+const WORTH_A_LINE: u64 = 10_000;
 /// How long showing a request waits for facts and hooks of the start.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Room for counting errors between our guess and the provider's count.
@@ -230,17 +232,21 @@ impl Agent {
 
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
-        let specs = fit_specs(self.host.tools.specs(), self.info().context_window);
+        let mut specs = self.host.tools.specs();
+        let catalog = &self.host.shared.parts.catalog;
+        specs.retain(|spec| catalog.fits(&self.using.model, &spec.name));
+        // The list changes only with the model or its window, and then its cache is lost anyway.
+        let specs = fit_specs(specs, self.info().context_window);
         if self.fixed_tokens > 0 && self.specs == specs {
             return;
         }
         self.specs = specs;
-        let tools = self.specs.iter().map(estimate_spec);
+        let tools = self.specs.iter().map(blinkcode_models::estimate_tool);
         self.fixed_tokens = estimate_tokens(&self.system) + tools.sum::<u64>();
         self.of_servers.clear();
         for (spec, server) in self.specs.iter().filter_map(|spec| Some((spec, server_of(&spec.name)?))) {
             let key = (ContextKind::Server, server.to_owned());
-            *self.of_servers.entry(key).or_default() += estimate_spec(spec);
+            *self.of_servers.entry(key).or_default() += blinkcode_models::estimate_tool(spec);
         }
     }
 
@@ -323,6 +329,10 @@ impl Agent {
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
+        // Said now, so that a session that goes on later begins with the person's own choice.
+        if self.host.give_back() {
+            self.take_over_settings();
+        }
         self.host.is_ending.store(true, Ordering::Relaxed);
         self.end =
             Some(EventBody::TurnFinished { turn: self.turn, outcome, duration_ms: took.as_millis() as u64 });
@@ -404,6 +414,9 @@ impl Agent {
             let inbox = self.bring_mentions(inbox).await;
             if tries.calls == 0 {
                 self.hear_changes().await;
+            } else {
+                // A server can bring tools because one of its tools was asked to.
+                self.notes.extend(self.host.tools.update());
             }
             self.hear_of_plan_mode();
             if tries.calls == 0 && came > 0 && inbox.is_empty() {
@@ -505,8 +518,9 @@ impl Agent {
         let servers = self.host.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
         let told = servers.as_ref().and_then(|servers| servers.update());
         texts.extend(hooks.chain(told).map(|note| from_program(&note)));
-        let tools = servers.map(|servers| servers.tools()).unwrap_or_default();
-        (tools.iter().map(|tool| tool.spec().clone()).collect(), texts)
+        let Some(servers) = servers.filter(|servers| servers.has_any()) else { return (Vec::new(), texts) };
+        let tools = servers.tools().into_iter().map(|tool| tool.spec().clone());
+        (self.host.tools.way_to_servers().chain(tools).collect(), texts)
     }
 
     async fn hear_start_hooks(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
@@ -653,14 +667,15 @@ impl Agent {
                 && let Some(skill) = self.host.shared.skill(name, arguments, true).await
             {
                 let skill = skill.map_err(cant_be_done)?;
-                if let Some(kind) = skill.fork {
-                    let order =
-                        self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
+                if skill.fork.is_some() {
+                    let order = self.host.order_for(name, skill).map_err(cant_be_done)?;
                     self.add(Message { role: Role::User, parts: std::mem::take(parts) });
                     self.answer_through(order, cancel).await?;
                     continue;
                 }
+                self.host.take_in(name, &skill, true);
                 parts.insert(1, Part::Text { text: skill.text });
+                parts.extend(self.host.attach_for_skill(&skill.files).await);
             }
             ready.push(input);
         }
@@ -697,7 +712,6 @@ impl Agent {
     fn hear_of_plan_mode(&mut self) {
         let is_planning = self.host.mode() == PermissionMode::Plan;
         if is_planning && !self.is_planning {
-            self.host.tools.find(&format!("select:{PLAN}"));
             let note = match self.host.id {
                 Some(_) => PLAN_MODE_OF_AGENT,
                 None if self.host.tools.has(PLAN) => PLAN_MODE,
@@ -746,6 +760,7 @@ impl Agent {
         *lock(&self.host.shared.plan) = now.plan;
         self.resume(now.messages, now.turn.max(self.turn));
         self.host.shared.parts.surroundings.forgotten(self.host.id.as_deref());
+        self.host.tools.forgotten();
     }
 
     /// The model is done. A hook may see that it isn't.
@@ -882,8 +897,16 @@ impl Agent {
 
     /// A changed model or effort counts from here, so one call never has the settings of two.
     pub fn take_over_settings(&mut self) {
-        let wanted = lock(&self.host.wanted).clone();
-        if wanted.model != self.using.model {
+        let mut wanted = lock(&self.host.wanted).clone();
+        if self.host.mode() == PermissionMode::Plan
+            && let Some(model) = lock(&self.host.plan_model).clone()
+        {
+            wanted.model = model;
+        }
+        // What a skill asks for is the more exact wish.
+        lock(&self.host.in_use).apply(&mut wanted);
+        let is_new = wanted.model != self.using.model;
+        if is_new {
             self.host.emit(EventBody::ModelChanged { model: wanted.model.clone() });
             self.room.other_model();
         }
@@ -891,6 +914,31 @@ impl Agent {
             self.host.emit(EventBody::EffortChanged { effort });
         }
         self.using = wanted;
+        if is_new {
+            self.take_over_tools();
+            self.say_what_the_change_costs();
+        }
+    }
+
+    /// Another model has read nothing yet, so the next request pays for all of the conversation.
+    fn say_what_the_change_costs(&self) {
+        let tokens = self.context_tokens();
+        let was_sent = self.turn > 1 || self.history.was_counted();
+        // A short talk costs next to nothing, and a line about it is only noise.
+        if self.host.id.is_some() || !was_sent || tokens < WORTH_A_LINE {
+            return;
+        }
+        let model = &self.using.model;
+        let cost = match self.info().price {
+            Some(price) if price.input > 0.0 => {
+                format!("That costs about ${:.2}.", tokens as f64 * price.input / 1e6)
+            }
+            Some(_) => return,
+            None => "Nobody knows what it costs.".to_owned(),
+        };
+        let text =
+            format!("{model} reads the whole conversation anew, about {}k tokens. {cost}", tokens / 1_000);
+        self.host.emit(EventBody::Notice { text });
     }
 
     /// Gets one whole answer, sending the call again when that can help.
@@ -926,7 +974,7 @@ impl Agent {
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => return Err(Stop::Interrupted),
-                    () = shared.parts.catalog.look_for_prices() => info = self.info(),
+                    () = shared.parts.catalog.look_for_price(&self.using.model) => info = self.info(),
                 }
             }
             let wish = Wish {
@@ -987,6 +1035,7 @@ impl Agent {
                 }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
+                    failures.is_watched = self.host.id.is_none() && shared.is_watched();
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
                         Next::Wait(delay) => {
                             // Listening before the event: whoever reads it may answer at once.
@@ -1001,6 +1050,7 @@ impl Agent {
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
                                 status: error.status(),
+                                offline: matches!(error, ModelError::Offline { .. }),
                             });
                             if !wait(delay, asked, cancel).await {
                                 return Err(Stop::Interrupted);
@@ -1093,12 +1143,13 @@ impl Agent {
             model: using.model.clone(),
             conversation: self.conversation.clone(),
             system: self.system.clone(),
-            messages: self.history.messages(),
+            messages: envelope::close(self.history.messages(), &self.specs),
             tools: self.specs.clone(),
             effort: using.effort,
             temperature: None,
             max_output_tokens: info.max_output_tokens.map(|_| longest_answer(info, input)),
             output_schema: None,
+            needs_price: false,
         }
     }
 
@@ -1258,6 +1309,7 @@ impl Agent {
             delay_ms: delay.as_millis() as u64,
             reason: "The model gave no answer.".into(),
             status: None,
+            offline: false,
         });
         if thought {
             self.notes.push(
@@ -1329,7 +1381,11 @@ fn is_json(text: &str) -> bool {
 
 fn failed(error: ModelError, more: Option<String>) -> Stop {
     let message = match more {
-        Some(more) => format!("{error} {more}"),
+        Some(more) => {
+            let said = error.to_string();
+            let end = if said.ends_with(['.', '!', '?']) { "" } else { "." };
+            format!("{said}{end} {more}")
+        }
         None => error.to_string(),
     };
     let (kind, url) = match error {
@@ -1339,9 +1395,8 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::ContextTooLong { .. } => (ErrorKind::ContextTooLong, None),
         ModelError::Refused { .. } => (ErrorKind::Refused, None),
         ModelError::BadRequest { .. } => (ErrorKind::BadRequest, None),
-        ModelError::Unavailable { .. } | ModelError::Offline { .. } | ModelError::NotRunning { .. } => {
-            (ErrorKind::Unavailable, None)
-        }
+        ModelError::Unavailable { .. } | ModelError::NotRunning { .. } => (ErrorKind::Unavailable, None),
+        ModelError::Offline { .. } => (ErrorKind::Offline, None),
     };
     Stop::Failed { kind, message, url }
 }

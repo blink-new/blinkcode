@@ -7,7 +7,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Part};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Choice, Code, Effect, SessionReply, SessionWish};
+use blinkcode_tui::{Choice, Code, Effect, Input, SessionReply, SessionWish};
 use serde_json::json;
 use support::*;
 
@@ -191,6 +191,29 @@ fn a_refused_prompt_says_why_until_the_next_one() {
         person.turn_ends();
         assert!(!person.screen().contains("not today"), "{}", person.screen());
     }
+}
+
+/// The same for a message to an agent beside the main one: the reason stands in its conversation, and in no other for
+/// longer than it takes to read it. Signs in it are the hook's own, wherever it is said.
+#[test]
+fn a_refused_message_says_why_in_its_own_conversation() {
+    let mut person = Person::with_agents(1);
+    person.turn_ends();
+    goes_to_agent(&mut person);
+    person.types("drop the table");
+    person.press(Code::Enter);
+    person.press(Code::Escape);
+    let part = json!({"type": "text", "text": "drop the table"});
+    let reason = "A hook did not let this through: `not` today";
+    person.sees(Some("a1"), json!({"type": "prompts_returned", "prompts": [[part]], "reason": reason}));
+    assert!(person.screen().contains(reason), "{}", person.screen());
+    person.waits(60_000);
+    assert!(!person.screen().contains("today"), "{}", person.screen());
+    person.sees(None, json!({"type": "agent_finished", "id": "a1", "ok": true, "summary": "x"}));
+    let screen = goes_to_agent(&mut person);
+    assert!(screen.contains(reason) && screen.marks("drop the table"), "{screen}");
+    person.sees(Some("a1"), message("user", "look at the table"));
+    assert!(!person.screen().contains("today"), "{}", person.screen());
 }
 
 /// Ctrl+C closes the search in the earlier prompts, and what was being written is there again.
@@ -626,6 +649,86 @@ fn what_was_never_sent_is_no_earlier_prompt() {
     assert!(person.press(Code::Enter).contains("has stopped") && !is_kept(&mut person));
 }
 
+/// 2A1a: the same for a message to an agent beside the main one. It stands in the conversation of that agent alone,
+/// and comes back to its prompt when nobody reads it.
+#[test]
+fn what_was_sent_to_an_agent_is_seen_until_it_is_read() {
+    let mut person = Person::with_agents(2);
+    goes_to_agent(&mut person);
+    person.types("be brief");
+    let screen = person.press(Code::Enter);
+    let row = |screen: &str| screen.lines().find(|row| row.contains("be brief")).unwrap_or("").to_owned();
+    assert!(row(&screen).contains("Sent  ") && screen.contains("read after this step"), "{screen}");
+    assert_eq!(person.sent(), [Command::AgentMessage { agent_id: "a1".into(), text: "be brief".into() }]);
+    assert!(!person.press(Code::Escape).contains("be brief"), "{}", person.screen());
+
+    // It reads that while the main conversation is on the screen.
+    person.sees(Some("a1"), message("user", "be brief"));
+    let screen = goes_to_agent(&mut person);
+    assert_eq!(screen.matches("be brief").count(), 1, "{screen}");
+    assert!(!screen.contains("Sent  "), "{screen}");
+
+    person.types("and use tabs");
+    person.press(Code::Enter);
+    person.press(Code::Escape);
+    let part = json!({"type": "text", "text": "and use tabs"});
+    person.sees(Some("a1"), json!({"type": "prompts_returned", "prompts": [[part]]}));
+    assert!(!person.screen().contains("and use tabs"), "{}", person.screen());
+    let screen = goes_to_agent(&mut person);
+    assert!(screen.marks("and use tabs") && !screen.contains("Sent  "), "{screen}");
+}
+
+/// S26: reading a file or the clipboard takes a moment. What comes of it belongs to the conversation in which it was
+/// pasted, wherever somebody went meanwhile.
+#[test]
+fn a_paste_stays_in_its_own_conversation() {
+    let asked = |person: &mut Person| {
+        let whose = |effect| match effect {
+            Effect::Drop { whose, .. } | Effect::TakeClipboard(whose) => Some(whose),
+            _ => None,
+        };
+        person.app.take_effects().into_iter().find_map(whose).unwrap()
+    };
+    let mut person = Person::with_agents(1);
+    person.types("look at ");
+    person.app.input(Input::Paste("/tmp/shop.txt".into()));
+    let whose = asked(&mut person);
+    goes_to_agent(&mut person);
+    person.types("be brief ");
+    // It is no file, so it was text.
+    person.app.dropped(whose.as_deref(), "/tmp/shop.txt", None);
+    assert!(
+        !person.screen().contains("shop.txt") && person.screen().marks("be brief"),
+        "{}",
+        person.screen()
+    );
+    person.ctrl('v');
+    let whose = asked(&mut person);
+    assert!(person.press(Code::Escape).marks("look at /tmp/shop.txt"), "{}", person.screen());
+    person.app.pasted(whose.as_deref(), "and use tabs".into());
+    assert!(!person.screen().contains("use tabs"), "{}", person.screen());
+    assert!(goes_to_agent(&mut person).marks("be brief and use tabs"), "{}", person.screen());
+    person.ctrl('v');
+    let whose = asked(&mut person);
+    person.app.pasted(whose.as_deref(), ", please".into());
+    assert!(person.screen().marks("be brief and use tabs, please"), "{}", person.screen());
+}
+
+/// 2C9: a command of other agents has its answer, and nothing in it can be corrected. So it leaves the line, and what
+/// comes next is typed into an empty one. A slip of the finger stays, because one letter makes it right.
+#[test]
+fn a_command_of_others_leaves_the_line() {
+    let mut person = Person::new();
+    person.types("/plugin");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("blinkcode plugin") && !screen.marks("/plugin"), "{screen}");
+    person.types("look at the shop");
+    person.press(Code::Enter);
+    assert_eq!(prompts(&mut person), ["look at the shop"]);
+    person.types("/skils");
+    assert!(person.press(Code::Enter).marks("/skils"), "{}", person.screen());
+}
+
 /// Somebody reads this page to decide whether to trust a project, so what can't be seen in a rule, in the name of its
 /// file or in what is wrong with it is written out, and nothing in them becomes a sign of Markdown.
 #[test]
@@ -668,6 +771,7 @@ fn the_page_of_the_hooks_hides_nothing() {
         when: "PreToolUse *_Edit_*|`Write`".into(),
         what: "rm **/*.o _tmp_ `cat <i>x</i>` \\| sh\u{202e}".into(),
         off: Some("not *there*".into()),
+        answers: true,
     }]);
     let screen = person.screen();
     for shown in [

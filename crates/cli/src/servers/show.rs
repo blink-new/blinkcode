@@ -11,7 +11,7 @@ use super::{ServerFiles, Servers, scope, start};
 use crate::{account::Failure, exit::Exit, out};
 
 /// Longer than any server may take to start.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(150);
 /// Somebody looks at the list meanwhile. The slower ones are said to be slow.
 const FOR_A_PERSON: Duration = Duration::from_secs(10);
 

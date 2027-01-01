@@ -326,3 +326,156 @@ async fn a_marketplace_can_be_anywhere() {
         assert_eq!(ended.code, Some(2), "{wrong}: {}", ended.stderr);
     }
 }
+
+/// The same words in two plugins are two commands, because each names a file of its own.
+/// Both an ordinary hook and one of a skill get the folder of their plugin.
+#[cfg(unix)]
+#[tokio::test]
+async fn two_plugins_with_the_same_line_both_run() {
+    let shop = Shop::new().await;
+    let line = "sh \"${CLAUDE_PLUGIN_ROOT}/say.sh\"";
+    let hook = json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": line}]}]}});
+    shop.put("greet/.mcp.json", "{}");
+    for name in ["greet", "helper"] {
+        shop.put(&format!("{name}/hooks/hooks.json"), &hook.to_string());
+        shop.put(&format!("{name}/say.sh"), &format!("echo I am {name}"));
+        let head = "hooks:\n  Stop:\n    - hooks:\n        - command: sh $CLAUDE_PLUGIN_ROOT/end.sh\n";
+        let text = format!("---\ndescription: Ends.\n{head}---\nEnd well.\n");
+        shop.put(&format!("{name}/skills/end/SKILL.md"), &text);
+        shop.put(&format!("{name}/end.sh"), &format!("echo {name} >> \"$HOME/ended.txt\""));
+    }
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    for name in ["greet@shop", "helper@shop"] {
+        shop.ok(&["install", name, "--yes"]).await;
+    }
+    (0..2).for_each(|_| shop.stage.model.push(Reply::text("ok")));
+    for prompt in ["/greet:end", "/helper:end"] {
+        let ended = shop.stage.run(&["-p", prompt]).await;
+        assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
+    }
+    let sent = shop.stage.asked()[0].to_string();
+    assert!(sent.contains("I am greet") && sent.contains("I am helper"), "{sent}");
+    let ended = std::fs::read_to_string(shop.stage.home.path().join("ended.txt")).unwrap();
+    assert_eq!(ended, "greet\nhelper\n");
+}
+
+/// F-0171: a plugin with its own `plugin.json`, one that only its marketplace describes, and one that
+/// is a single skill. What we can't use is said at the install, and not at every start.
+#[tokio::test]
+async fn plugins_made_for_claude_code_work_as_they_are() {
+    let shop = Shop::new().await;
+    let list = json!({"name": "shop", "owner": {"name": "Us"}, "metadata": {"version": "1"}, "plugins": [
+        {"name": "own", "source": "./own", "category": "x", "tags": ["y"]},
+        {"name": "documents", "source": "./", "strict": false, "skills": ["./skills/docx"],
+         "description": "Only one of the two."},
+        {"name": "single", "source": "./single"},
+    ]});
+    shop.put(".claude-plugin/marketplace.json", &list.to_string());
+    let own = json!({"name": "own", "version": "2.1.0", "author": {"name": "Us"}, "keywords": ["k"],
+        "commands": ["./orders/go.md"], "userConfig": {"token": {"type": "string", "title": "T", "description": "d"}}});
+    shop.put("own/.claude-plugin/plugin.json", &own.to_string());
+    shop.put(
+        "own/orders/go.md",
+        "---\ndescription: Goes.\nhide-from-slash-command-tool: true\n---\nGo to $1.\n",
+    );
+    shop.put("own/commands/not-this.md", "No.");
+    for name in ["docx", "pdf"] {
+        shop.put(
+            &format!("skills/{name}/SKILL.md"),
+            &format!("---\nname: {name}\ndescription: x\n---\nOpen {name}."),
+        );
+    }
+    shop.put("single/SKILL.md", "---\nname: fancy\ndescription: Fancy things.\n---\nBe fancy.\n");
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    let told = shop.ok(&["install", "own@shop", "--yes"]).await.stderr;
+    assert!(
+        told.contains("settings of its own: token") && told.contains("`hide-from-slash-command-tool`"),
+        "{told}"
+    );
+    for name in ["documents@shop", "single@shop"] {
+        shop.ok(&["install", name, "--yes"]).await;
+    }
+    let prompts =
+        [("/own:go home", "Go to home."), ("/documents:docx", "Open docx."), ("/single:fancy", "Be fancy.")];
+    for (prompt, wanted) in prompts {
+        shop.stage.model.push(Reply::text("ok"));
+        let ended = shop.stage.run(&["-p", prompt]).await;
+        assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""), "{prompt}");
+        let sent = last_text(shop.stage.asked().last().unwrap());
+        assert!(sent.contains(wanted), "{prompt}: {sent}");
+        assert!(!sent.contains("documents:pdf") && !sent.contains("not-this"), "{sent}");
+    }
+}
+
+/// Where a project pins a version, the question says so and names the newest, although our copy of the
+/// list doesn't know of that yet. An old version can have a known hole.
+#[tokio::test]
+async fn an_older_version_of_the_project_is_said_before_the_yes() {
+    let shop = Shop::new().await;
+    shop.version("1.2.0", "echo old");
+    shop.git(&["init", "-q", "-b", "main"]);
+    let save = |message: &str| {
+        shop.git(&["add", "."]);
+        shop.git(&["commit", "-q", "-m", message]);
+    };
+    save("one");
+    let address =
+        format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, shop.path().replace('\\', "/"));
+    shop.ok(&["marketplace", "add", &address]).await;
+    let ended = shop.ok(&["install", "greet@shop", "--yes", "--scope", "project"]).await;
+    assert!(!ended.stderr.contains("asks for"), "it is the newest, for everybody: {}", ended.stderr);
+
+    let ask = async || shop.plugin(&["install", "greet@shop"]).await.stderr;
+    let said = ask().await;
+    assert!(said.contains("This is version 1.2.0, which this project asks for."), "{said}");
+    shop.version("1.4.1", "echo new");
+    save("two");
+    let said = ask().await;
+    assert!(said.contains("version 1.2.0, which this project asks for; the newest is 1.4.1."), "{said}");
+    assert!(said.contains("echo old") && !said.contains("echo new"), "what is shown is what comes: {said}");
+    let lines = shop.plugin(&["install", "greet@shop", "--json"]).await.lines();
+    assert_eq!((&lines[0]["asked_by_project"], &lines[0]["newest"]), (&json!(true), &json!("1.4.1")));
+
+    // Without an answer about the newest, only what is known is said.
+    std::fs::write(shop.folder.path().join(".claude-plugin/marketplace.json"), "{").unwrap();
+    save("broken");
+    let said = ask().await;
+    assert!(said.contains("which this project asks for.") && !said.contains("newest"), "{said}");
+}
+
+/// 2C9: whoever comes from Claude Code sees which of their plugins aren't here, and installs one with the
+/// line that stands below it.
+#[tokio::test]
+async fn plugins_of_claude_code_are_listed_with_how_to_get_them() {
+    let shop = Shop::new().await;
+    let there = shop.stage.home.path().join(".claude");
+    std::fs::create_dir_all(&there).unwrap();
+    let source = json!({"source": "directory", "path": shop.path()});
+    let settings = json!({
+        "enabledPlugins": {"greet@shop": true, "far@nowhere": true},
+        "extraKnownMarketplaces": {"shop": {"source": source}},
+    });
+    std::fs::write(there.join("settings.json"), settings.to_string()).unwrap();
+
+    let ended = shop.ok(&["list"]).await;
+    for part in [
+        "greet@shop  not installed, but on in ",
+        "  blinkcode plugin install greet@shop",
+        "far@nowhere  not installed",
+        "Add its marketplace first",
+    ] {
+        assert!(ended.stdout.contains(part), "{part} in: {}", ended.stdout);
+    }
+    assert!(!ended.stdout.contains("No plugin is installed"), "{}", ended.stdout);
+    let ended = shop.ok(&["marketplace", "list"]).await;
+    assert!(ended.stdout.contains("blinkcode plugin marketplace update shop"), "{}", ended.stdout);
+    let ended = shop.stage.run(&["doctor"]).await;
+    assert!(ended.stdout.contains("2 plugins in your settings aren't installed here"), "{}", ended.stdout);
+
+    assert_eq!(shop.plugin(&["install", "greet@shop"]).await.code, Some(2), "it asks first");
+    shop.ok(&["install", "greet@shop", "--yes"]).await;
+    let ended = shop.ok(&["list", "--json"]).await;
+    assert_eq!(last(&ended)["data"], json!({"count": 1, "missing": 1}));
+    let ended = shop.ok(&["marketplace", "list"]).await;
+    assert!(ended.stdout.contains("greet@shop (installed)"), "{}", ended.stdout);
+}

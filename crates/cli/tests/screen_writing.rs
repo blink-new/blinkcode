@@ -328,8 +328,9 @@ async fn a_key_changes_things_and_the_draft_waits() {
 
     alt(&terminal, 't');
     terminal.wait_for_marked("high").unwrap();
+    // This one knows low and high only, so nothing else is there as soon as the models have come.
+    terminal.wait_until("its own levels", |screen| !screen.contains("minimal")).unwrap();
     terminal.press(Key::Up).unwrap();
-    // This one knows low and high only, so nothing else is there.
     terminal.wait_for_marked("low").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("model  low").unwrap();
@@ -352,37 +353,40 @@ async fn a_key_changes_things_and_the_draft_waits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_list_of_models_grows() {
     let stage = Stage::new([]).await;
-    let gate = Arc::new(Barrier::new(2));
+    // The session asks for them and so does the list, and then there is this test.
+    let gate = Arc::new(Barrier::new(3));
     let row = json!({"id": "ours/new-one", "type": "language", "context_window": 300_000,
         "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
     stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
+    // The page may be there a moment before the models that the program knows by itself.
+    terminal.wait_for("DeepSeek V4.1 Flash").unwrap();
     let screen = terminal.wait_for("Loading models for your account").unwrap();
-    assert!(screen.contains("DeepSeek V4.1 Flash") && !screen.contains("ours/new-one"), "{screen}");
+    assert!(!screen.contains("ours/new-one"), "{screen}");
     gate.wait().await;
     terminal.type_text("new-one").unwrap();
-    let screen = terminal.wait_for_marked("ours/new-one").unwrap();
-    assert!(!screen.contains("Loading models"), "{screen}");
+    terminal.wait_for_marked("ours/new-one").unwrap();
+    // The other providers are asked as well, and may take longer.
+    terminal.wait_until("the end of the waiting", |screen| !screen.contains("Loading models")).unwrap();
 }
 
-/// CC-178: on a slow line nobody is told to wait for ever, and the account's models still come.
+/// CC-178: on a bad line nobody is told to wait for ever, and the account's models still come.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_models_of_the_account_may_come_late() {
     let stage = Stage::new([]).await;
-    let gate = Arc::new(Barrier::new(2));
     let row = json!({"id": "ours/new-one", "type": "language", "context_window": 300_000,
         "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
-    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
+    stage.model.route("/api/v1/ai/models", Reply::error(503, json!("Later.")));
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
-    terminal.wait_for("Loading models for your account").unwrap();
-    terminal.wait_until("the end of the waiting", |screen| !screen.contains("Loading models")).unwrap();
+    terminal.wait_for("Choose a model").unwrap();
     terminal.type_text("new-one").unwrap();
     terminal.wait_for("No model fits").unwrap();
-    gate.wait().await;
+    // Nobody has to come back for it: the open page asks again.
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
     terminal.wait_for_marked("ours/new-one").unwrap();
 }
 
@@ -407,9 +411,11 @@ async fn who_started_with_full_access_finds_the_way_back() {
     let stage = Stage::new([]).await;
     let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
-    for mode in ["Ask first", "Accept edits", "Plan mode", "Auto mode", "Full access", "Ask first"] {
+    for mode in
+        ["?  Ask first", "+  Accept edits", "=  Plan mode", "▸  Auto mode", "▸▸ Full access", "?  Ask first"]
+    {
         terminal.press(Key::ShiftTab).unwrap();
-        terminal.wait_for(&format!("▸▸ {mode} on")).unwrap();
+        terminal.wait_for(&format!("{mode} on")).unwrap();
     }
     terminal.type_text("/mode full").unwrap();
     terminal.wait_for(if cfg!(windows) { "Runs without approval" } else { "Doesn't ask" }).unwrap();

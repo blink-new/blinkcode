@@ -28,6 +28,8 @@ const SHORT_DIFF: usize = 4_000;
 pub struct ApplyPatch {
     spec: Form,
     shared: Arc<Shared>,
+    /// It may only change files that are there.
+    only_edits: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +73,21 @@ impl ApplyPatch {
                 &["patch"],
             ),
             shared,
+            only_edits: false,
+        }
+    }
+
+    /// The parts of a patch, when this one may do all of them.
+    fn read<'a>(&self, patch: &'a str) -> Result<Vec<Part<'a>>, ToolError> {
+        let parts = read(patch)?;
+        let is_edit = |part: &&Part<'_>| matches!(part.action, Action::Update { to: None, .. });
+        match parts.iter().find(|part| self.only_edits && !is_edit(part)) {
+            Some(part) => Err(ToolError::Failed(format!(
+                "You may change files that are there, and not make, move or delete one: your list of tools \
+                 has `Edit` and no `Write`. {} was refused. Nothing was changed.",
+                crate::paths::printable(part.path)
+            ))),
+            None => Ok(parts),
         }
     }
 }
@@ -81,7 +98,11 @@ impl Tool for ApplyPatch {
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
         let args: Args = parse(&self.spec, input.clone())?;
-        Ok(Access::Write { paths: self.shared.ask_for_all(&paths(&read(&args.patch)?), context)? })
+        Ok(Access::Write { paths: self.shared.ask_for_all(&paths(&self.read(&args.patch)?), context)? })
+    }
+
+    fn only_for_edits(&self) -> Option<Arc<dyn Tool>> {
+        Some(Arc::new(Self { only_edits: true, ..Self::new(Arc::clone(&self.shared)) }))
     }
 
     fn title(&self, input: &Value) -> String {
@@ -92,6 +113,7 @@ impl Tool for ApplyPatch {
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let args: Args = parse(&self.spec, input)?;
+        self.read(&args.patch)?;
         let (shared, here) = (Arc::clone(&self.shared), context.clone());
         let done = crate::tool::blocking(move || {
             let parts = read(&args.patch)?;

@@ -28,6 +28,12 @@ pub trait Tool: Send + Sync {
     /// One line for the screen, such as `src/main.rs` or `cargo test`.
     fn title(&self, input: &Value) -> String;
 
+    /// The same tool without the right to make, move or delete a file, for an agent that has `Edit` and
+    /// not `Write`. `None` when it does nothing of that kind.
+    fn only_for_edits(&self) -> Option<Arc<dyn Tool>> {
+        None
+    }
+
     /// Whether this call may run beside others. Only for calls that change nothing.
     fn runs_in_parallel(&self, _input: &Value) -> bool {
         false

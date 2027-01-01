@@ -60,7 +60,7 @@ impl App {
                 self.focused_at = is_front.then_some(self.now);
                 self.is_in_front = Some(is_front);
             }
-            Input::PasteKey => self.effects.push(Effect::TakeClipboard),
+            Input::PasteKey => self.effects.push(Effect::TakeClipboard(self.shown_agent.clone())),
         }
         self.second = None;
     }
@@ -228,7 +228,7 @@ impl App {
         if paths.is_empty() {
             self.draft.paste(text);
         } else {
-            self.effects.push(Effect::Drop { text: text.to_owned(), paths });
+            self.effects.push(Effect::Drop { whose: self.shown_agent.clone(), text: text.to_owned(), paths });
         }
     }
 
@@ -432,7 +432,9 @@ impl App {
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
-            Code::Char('v') if key.ctrl => self.effects.push(Effect::TakeClipboard),
+            Code::Char('v') if key.ctrl => {
+                self.effects.push(Effect::TakeClipboard(self.shown_agent.clone()));
+            }
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),
@@ -644,6 +646,9 @@ impl App {
         if self.draft.is_own() {
             return self.run_own();
         }
+        if self.sends_again() {
+            return;
+        }
         let words = self.draft.words();
         let text = words.text().to_owned();
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
@@ -660,6 +665,7 @@ impl App {
             self.draft.take();
             // It goes out as one text, so with a paste in it no word of it counts as the person's.
             let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
+            self.sent.push(Sent { parts: vec![Part::Text { text: text.clone() }], waits: true });
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
@@ -808,13 +814,15 @@ impl App {
                 return true;
             }
             Asked::Elsewhere(why) => {
-                self.answered = Some(text.to_owned());
+                // No letter of it can be corrected, so the line is free again.
+                self.draft.take();
                 self.say(why);
                 return true;
             }
             _ => {}
         }
-        if std::mem::take(&mut self.keeps_choice) && self.covered.is_some() && !self.keep_choice(&asked) {
+        let on_the_page = std::mem::take(&mut self.keeps_choice) && self.covered.is_some();
+        if on_the_page && !self.is_on_the_list(&asked) {
             self.type_command(&format!("/{name} "));
             self.keeps_choice = true;
             self.say("Choose one from the list");
@@ -826,7 +834,10 @@ impl App {
             self.remember();
         }
         self.draft.take();
+        let level = self.level_beside.take();
+        self.keep_choice(&asked, level, on_the_page);
         self.carry_out(asked);
+        self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
         true
     }
 
@@ -882,11 +893,10 @@ impl App {
                 }
                 Err(why) => self.say(&why),
             },
-            Asked::Changes(Since::Turn(turn)) => match self.transcript.changes_of_turn(turn) {
-                Some(files) => self.show_files(&Since::Turn(turn), files),
-                None => self.say("There is no such turn in this session"),
-            },
-            Asked::Changes(since) => self.effects.push(Effect::Changes(since)),
+            Asked::Changes(since) => {
+                self.changes_asked = None;
+                self.look_at_changes(since);
+            }
             Asked::Keys(action) => {
                 // It stands in place of the prompt as long as it waits.
                 self.rekeying = Some(action);
@@ -1089,6 +1099,7 @@ impl App {
             self.level = None;
             if self.is_choosing_theme() {
                 self.effects.push(Effect::FindThemes);
+                self.themes_come = true;
             }
         }
         // The cursor may stand anywhere in what is looked for.
@@ -1108,16 +1119,22 @@ impl App {
         // Sessions are found by what was said in them, so by any number of words. Modes have names of two, and
         // models are found by the words of theirs.
         let takes_words = ["resume", "mode", "model", "keys"].iter().any(|command| is(command, name));
-        ((is_one_word && is_known) || takes_words).then(|| before.len() - rest.len())
+        // Words for a reviewer start it at once. Only a commit is chosen from one more list.
+        let finds = self.finds(name) && (rest.is_empty() || rest.starts_with(commands::COMMIT));
+        ((is_one_word && is_known) || takes_words || finds).then(|| before.len() - rest.len())
+    }
+
+    /// Our review, and not a skill of the person with its name.
+    fn finds(&self, name: &str) -> bool {
+        self.custom.iter().any(|custom| custom.finds && custom.name == name)
     }
 
     pub(super) fn arguments(&self) -> Vec<Item> {
         let name = self.command_name();
+        // Leave room for the full explanation beside "Accept edits" at 80 columns.
+        let in_use = if is("mode", name) { "  in use" } else { "   in use" };
         let item = |label: &str, detail: &str| {
-            Item::new(
-                label,
-                format!("{detail}{}", if self.is_in_use(name, label) { "   in use" } else { "" }),
-            )
+            Item::new(label, format!("{detail}{}", if self.is_in_use(name, label) { in_use } else { "" }))
         };
         if is("keys", name) {
             // By the name that `?` has for it, and found by that of the file as well.
@@ -1167,8 +1184,12 @@ impl App {
             };
             let levels = commands::choices(name).iter().filter(|(level, _)| knows(level));
             // Nobody has chosen one yet, and Enter right away leaves it at that.
-            let own = self.effort.is_none().then(|| item(OWN_LEVEL, "Use the model's default"));
-            return own.into_iter().chain(levels.map(|(level, detail)| item(level, detail))).collect();
+            let own = || item(OWN_LEVEL, "Use the model's default");
+            let first = self.effort.is_none().then(own);
+            // With a level there is a way back from it, for new sessions.
+            let last = self.effort.is_some().then(own);
+            let levels = levels.map(|(level, detail)| item(level, detail));
+            return first.into_iter().chain(levels).chain(last).collect();
         }
         let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
@@ -1268,6 +1289,12 @@ impl App {
         if self.draft.has_pictures() {
             self.warn_of_blind_model();
         }
+        if is("effort", self.command_name())
+            && self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument)
+        {
+            // Now it is known which levels the model has.
+            self.list_again();
+        }
         if !is("model", self.command_name()) {
             return;
         }
@@ -1319,6 +1346,13 @@ impl App {
                     Some(if is_all { "No earlier sessions in this folder" } else { "No session matches" });
             }
             self.effects.push(Effect::FindSessions { asked: self.asked, query });
+            return;
+        }
+        if kind == Kind::Argument && self.finds(self.command_name()) {
+            if let Some(menu) = &mut self.menu {
+                (menu.is_searching, menu.nothing) = (true, Some("No commit with these words"));
+            }
+            self.effects.push(Effect::FindReviews { asked: self.asked, query });
             return;
         }
         let all: Vec<Item> = match kind {
@@ -1469,11 +1503,12 @@ impl App {
         }
     }
 
-    /// Sessions that fit, for the list that asked.
+    /// Sessions that fit, or what can be reviewed, for the list that asked.
     pub fn found_sessions(&mut self, asked: u64, sessions: Vec<commands::Choice>) {
         let item = |session: commands::Choice| {
             let label = session.label.unwrap_or_else(|| session.value.clone());
-            Item { value: Some(session.value), ..Item::new(label, session.detail) }
+            let goes_on = session.value.ends_with(' ');
+            Item { value: Some(session.value), ..Item::new(label, session.detail) }.that_wants_more(goes_on)
         };
         self.list_is_here(asked, Kind::Argument, sessions.into_iter().map(item).collect(), true);
     }
@@ -1490,19 +1525,25 @@ impl App {
             return true;
         }
         let has_no_models = self.is_choosing_model() && self.models.is_empty() && self.more_models_come;
+        // One of the person's own is found a moment after the list opens. Those of ours are there at once.
+        let has_none = self.menu.as_ref().is_some_and(|menu| menu.count() == 0);
+        let themes_come = self.themes_come && has_none && self.is_choosing_theme();
         // The second time it means what stands there, whatever is found.
         let is_too_early = self.key_waits.take().is_none()
-            && self.menu.as_ref().is_some_and(|menu| menu.is_searching)
+            && (themes_come || self.menu.as_ref().is_some_and(|menu| menu.is_searching))
             && !(key.shift || key.alt || key.ctrl);
         let waits = match key.code {
             Code::Enter => has_no_models || is_too_early,
-            Code::Tab => is_too_early,
+            Code::Tab => is_too_early && !themes_come,
             _ => false,
         };
         if waits {
-            self.key_waits = Some(key);
+            // A review costs something, so only an Enter that has seen how much there is to read is a yes.
+            let is_a_yes = self.finds(self.command_name());
+            self.key_waits = (!is_a_yes).then_some(key);
             return true;
         }
+        let finds = self.finds(self.command_name());
         let Some(menu) = &mut self.menu else { return false };
         match key.code {
             Code::Up => menu.go(false),
@@ -1531,6 +1572,8 @@ impl App {
             Code::Tab => self.take_item(false),
             // There is nothing to choose from at all, and the list says so.
             Code::Enter if menu.kind == Kind::Argument && menu.query.is_empty() && menu.count() == 0 => {}
+            // The yes to a review is for what stands in its row, and that is on its way.
+            Code::Enter if menu.kind == Kind::Argument && finds && menu.is_searching => {}
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 // In a sentence Enter sends, unless somebody has chosen in the list. A command whose letters
                 // only happen to be in what was typed isn't taken either.
@@ -1602,7 +1645,8 @@ impl App {
                 // Whatever can take words after it waits for them, unless its whole name was typed by hand
                 // and says enough.
                 let is_whole = menu.query.eq_ignore_ascii_case(item.sought_name())
-                    && !matches!(commands::read(&item.label), Asked::Wrong(_));
+                    && !matches!(commands::read(&item.label), Asked::Wrong(_))
+                    && !self.finds(item.sought_name());
                 self.draft.complete(menu.from, item.sought_name());
                 if may_run && (!item.wants_more || is_whole) {
                     self.send_choice(&typed);
@@ -1615,14 +1659,21 @@ impl App {
                 self.draft.take();
                 self.is_command = false;
                 self.uncover_draft();
+                self.effects.extend(self.effort.map(|stays| Effect::OwnLevel { stays }));
             }
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);
                 self.draft.hold_behind(usize::MAX);
-                self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
-                if may_run {
+                let value = item.value.as_ref().unwrap_or(&item.label);
+                self.draft.complete(menu.from, value);
+                if item.wants_more {
+                    // The next list, with what it can be.
+                    self.menu = Some(Menu::new(Kind::Argument, menu.from));
+                    self.search(value.clone());
+                } else if may_run {
+                    self.level_beside = level;
                     self.send_choice(&typed);
-                    self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
+                    self.level_beside = None;
                 }
             }
         }
@@ -1934,8 +1985,12 @@ mod tests {
     fn skills() -> Vec<CustomCommand> {
         const WORDS: [&str; 7] =
             ["blender", "commercial", "director", "kstack", "skill-creator", "app-store", "text-to-speech"];
-        let named =
-            |name: String| CustomCommand { name, argument: String::new(), description: String::new() };
+        let named = |name: String| CustomCommand {
+            name,
+            argument: String::new(),
+            description: String::new(),
+            finds: false,
+        };
         let three = |n: usize| [WORDS[n % 7], WORDS[n / 7 % 7], WORDS[n / 49 % 7]].join("-");
         (0..300).map(|n| named(format!("{}-{n}", three(n)))).collect()
     }
@@ -1978,10 +2033,11 @@ mod tests {
                 name: format!("{}-maker", name.to_lowercase()),
                 argument: String::new(),
                 description: String::new(),
+                finds: false,
             };
             let got = after(&typed, [skills(), vec![longer]].concat(), true);
             let why = commands::elsewhere(name).unwrap();
-            assert_eq!(got, [typed, why.to_owned(), NOTHING.to_owned()]);
+            assert_eq!(got, [String::new(), why.to_owned(), NOTHING.to_owned()], "{typed}");
         }
         let own = after("/kstack-kstack-kstack-171", skills(), true);
         assert!(own[2].contains("Prompt"), "typed whole, it runs: {own:?}");
@@ -2032,7 +2088,7 @@ mod tests {
     /// The next slash begins a new line, and nothing of two commands goes to the model.
     #[test]
     fn a_slash_after_an_answer_begins_a_new_line() {
-        for first in ["/nonsense now", "/vim", "/effort 7"] {
+        for first in ["/nonsense now", "/effort 7"] {
             let mut app = App::new(Options::default());
             typed(&mut app, &[letters(first), vec![Code::Enter]].concat());
             assert_eq!(app.draft.text(), first, "it stays, to be put right");
@@ -2081,6 +2137,7 @@ mod tests {
             let mut app = App::new(Options::default());
             let skill = |n: usize| CustomCommand {
                 name: format!("team-app-store-screens-{n:03}"),
+                finds: false,
                 argument: String::new(),
                 description: "Use when the user asks to compare the weekly numbers | or shares a link. "
                     .repeat(5),

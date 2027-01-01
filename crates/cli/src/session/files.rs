@@ -17,7 +17,6 @@ use blinkcode_store::{
     BaselineState, ChangeJournal, ChangedFile, CommandChanges, CommandWatch, FileState, OnConflict,
     RewindScope, SessionWriter, StoreError,
 };
-use similar::TextDiff;
 
 use crate::presence;
 
@@ -151,12 +150,8 @@ impl Files for ProjectFiles {
             }
             let name = self.name(&file.path);
             let part = self.text_of(&file.before).zip(self.text_of(&file.after)).map(|(before, after)| {
-                let lines = TextDiff::from_lines(&before, &after);
-                lines
-                    .unified_diff()
-                    .context_radius(AROUND)
-                    .header(&format!("a/{name}"), &format!("b/{name}"))
-                    .to_string()
+                let names = [format!("a/{name}"), format!("b/{name}")];
+                blinkcode_tools::compare::unified(&before, &after, AROUND, Some((&names[0], &names[1])))
             });
             match part {
                 Some(part) if diff.len() + part.len() <= LONGEST_DIFF => diff.push_str(&part),
@@ -220,7 +215,7 @@ impl Files for ProjectFiles {
             Some(Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body })
         });
         let event = event.ok_or("The session file is missing the undo record")?;
-        Ok(WentBack { event, now: super::saved::replay(&self.session).map_err(words)? })
+        Ok(WentBack { event, now: super::saved::replay(&self.session).map_err(words)?.0 })
     }
 }
 

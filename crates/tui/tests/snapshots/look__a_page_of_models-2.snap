@@ -25,4 +25,4 @@ expression: "screen_after(\"receipt\", (80, 24), ask)"
           Thinking   off  low  high  max
           ↑↓ move    tab thinking    enter switch    esc cancel
 
-          DeepSeek V4.1 Flash  high    ▸▸ Ask first on            5% context
+          DeepSeek V4.1 Flash  high    ?  Ask first on            5% context

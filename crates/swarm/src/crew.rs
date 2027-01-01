@@ -39,6 +39,10 @@ pub trait Crew: Send + Sync + 'static {
     /// Says something to the person that is not a step.
     fn say(&self, text: String);
 
+    /// Says why an order of the person can't be followed. Whoever gave it, such as a script, has to
+    /// tell this from everything else that is said meanwhile.
+    fn refuse(&self, why: String);
+
     /// The full name of a model, or why it can't be used.
     fn model(&self, name: &str) -> Result<String, String>;
 
@@ -51,6 +55,10 @@ pub trait Crew: Send + Sync + 'static {
 
     /// What the swarm has cost, over all of its agents.
     fn spent(&self) -> f64;
+
+    /// Whether a call didn't fit into the purse. When an agent ends for want of money and this is
+    /// false, another limit stopped it, such as the session's or the one for a day.
+    fn is_at_limit(&self) -> bool;
 
     /// What the person's rules say about these files in their folder. A worker's command can change
     /// more than its own tools may, so nothing goes there that this hasn't let through.

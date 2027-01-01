@@ -204,18 +204,22 @@ fn the_hooks_are_a_page() {
         when: when.into(),
         what: "say a|b".into(),
         off: off.map(Into::into),
+        answers: from.contains("the skill"),
     };
     let mine = "Yours, ~/.claude/settings.json";
     let rows = [
         hook(mine, "PreToolUse Edit|Write", None),
         hook("The plugin x", "Stop", None),
         hook(mine, "Stop", Some("not there")),
+        hook("While the skill y is in use", "PreToolUse", None),
     ];
     app.show_hooks(&rows);
     let text = page(&mut app);
     let close = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let all = "Yours, ~/.claude/settings.json PreToolUse Edit|Write say a|b Stop say a|b not there The plugin x Stop say a|b";
     assert!(close.contains(all), "those of one file stand together: {text}");
+    let of_skill = "While the skill y is in use PreToolUse say a|b can answer permission questions";
+    assert!(close.contains(of_skill), "{text}");
     assert!(!text.contains("Additional context sent to the model"), "{text}");
 }
 
@@ -236,6 +240,7 @@ fn the_lists_of_a_page_stand_in_line() {
         when: when.into(),
         what: what.into(),
         off: off.map(Into::into),
+        answers: false,
     };
     app.show_hooks(&[
         hook("Yours", "PostToolUse Edit|Write", "tidy", None),
@@ -352,10 +357,17 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
     for text in ["/model ki", "a model ", ""] {
         let mut app = asked_for(text);
         app.set_models(models(&["a/one"]), false);
-        assert!(!shown(&mut app).contains("200k context"), "{text}");
+        assert!(!shown(&mut app).contains("a/one"), "{text}");
     }
+    // Whoever goes on typing meanwhile gets the list too, and isn't told that nothing fits.
+    let mut app = asked_for("/model th");
+    let screen = shown(&mut app);
+    assert!(screen.contains("Loading models") && !screen.contains("No model fits"), "{screen}");
+    app.set_models(models(&["b/two", "c/three"]), false);
+    let screen = shown(&mut app);
+    assert!(screen.marks("c/three") && !screen.contains("b/two"), "{screen}");
     let mut app = asked_for("/model ");
-    assert!(!shown(&mut app).contains("200k context"));
+    assert!(shown(&mut app).contains("Loading models"));
     // What is known is shown at once, and that it isn't all.
     app.set_models(models(&["b/two", "c/three"]), true);
     let screen = shown(&mut app);
@@ -1109,6 +1121,20 @@ fn the_level_of_the_model_itself_can_stay() {
     press(&mut app, blinkcode_tui::Code::Enter);
     assert_eq!(app.take_commands(), []);
     assert!(!shown(&mut app, 120, 36).contains("/effort"));
+}
+
+/// The list of the levels may be open before anybody knows which ones the model has.
+#[test]
+fn an_open_list_of_levels_loses_those_the_model_has_not() {
+    use serde_json::json;
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.event(says(json!({"type": "model_changed", "model": "zai/glm-5.4"})));
+    app.event(says(json!({"type": "effort_changed", "effort": "high"})));
+    typed(&mut app, "/effort ");
+    assert!(shown(&mut app, 120, 36).contains("minimal"));
+    app.set_models(many_models(), false);
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.marks("high") && !screen.contains("minimal"), "{screen}");
 }
 
 /// F19: both lists have the same levels under the same names, and say which one is on.

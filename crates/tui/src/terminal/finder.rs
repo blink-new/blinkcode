@@ -56,6 +56,12 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// What can be reviewed, each with how much it is. Its value is what stands behind `/review` for it, and
+    /// one that ends with a space opens the next list.
+    fn reviews(&self, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
     /// Something about the session on the screen as a whole. The error is for the person.
     fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
         Err("There are no sessions here".into())
@@ -155,6 +161,12 @@ pub trait Host: Send + Sync {
     /// came of it, in both cases.
     fn take_servers(&self, _which: &[OtherServer]) -> Result<String, String> {
         Err("There are no servers here".into())
+    }
+
+    /// Keep what somebody chose for this session for new ones, too, or take it out of their settings. Gives a sentence about who decides for them
+    /// when that is somebody else.
+    fn keep_choice(&self, _choices: &[(&'static str, Option<String>)]) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.

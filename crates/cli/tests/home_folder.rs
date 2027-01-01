@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -109,5 +109,46 @@ async fn a_folder_in_the_home_folder_is_looked_into_once_it_was_typed() {
         terminal.type_text(typed).unwrap();
         let screen = terminal.wait_for(there).unwrap();
         assert!(!screen.contains(elsewhere), "{typed}: {screen}");
+    }
+}
+
+/// 2A10: where the home folder is a repository itself, nobody lets Git go through all of it at the start, neither
+/// there nor in a folder of it. In a project with a repository of its own Git may look.
+#[tokio::test(flavor = "multi_thread")]
+async fn git_goes_through_no_home_folder_at_the_start() {
+    let stage = Stage::new([]).await;
+    let run = |script: &str| {
+        let folder = stage.project.path();
+        let ran = std::process::Command::new("sh").args(["-c", script]).current_dir(folder).output().unwrap();
+        String::from_utf8(ran.stdout).unwrap().trim().to_owned()
+    };
+    stage.write("Documents/letter.txt", "x");
+    stage.write("code/app/a.txt", "x");
+    stage.write("code/shop/a.txt", "x");
+    run("git init -q -b main . && git init -q -b main code/shop");
+    let home = stage.project.path().to_str().unwrap().to_owned();
+    // It stands in front of Git and writes down what that is asked.
+    let real = run("command -v git");
+    stage.write("shims/git", &format!("#!/bin/sh\necho \"$*\" >> '{home}/asked'\nexec {real} \"$@\"\n"));
+    run("chmod 755 shims/git");
+    for (place, may_look) in [(".", false), ("code/app", false), ("code/shop", true)] {
+        stage.write("asked", "");
+        let script = format!(
+            "cd {place} && PATH='{home}/shims':\"$PATH\" exec \"$BLINKCODE\" --permission-mode default"
+        );
+        let terminal = open_shell(&stage, &script, &[("HOME", &home)]);
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        let has_asked = |all: &[&str]| all.iter().all(|word| stage.read("asked").contains(word));
+        let wanted: &[&str] = if may_look { &["status", "ls-files"] } else { &["symbolic-ref"] };
+        let begun = std::time::Instant::now();
+        while !has_asked(wanted) {
+            assert!(begun.elapsed().as_secs() < 30, "{place}: {}", stage.read("asked"));
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        if !may_look {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(!has_asked(&["status"]) && !has_asked(&["ls-files"]), "{place}: {}", stage.read("asked"));
+        }
+        assert_eq!(leave(terminal), 0);
     }
 }

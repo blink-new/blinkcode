@@ -20,10 +20,10 @@ use blinkcode_api::{
     ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo,
-    Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions,
-    Servers, Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, SwarmSetup, ToolSource,
-    Unrecorded, Verdict, Watch,
+    Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan,
+    ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume,
+    RetryPolicy, ReviewOptions, Servers, Session, SessionLog, SessionOptions, StartHook, Started,
+    Surroundings, SwarmSetup, ToolSource, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
@@ -423,6 +423,29 @@ pub struct Rules {
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
     /// What a command is held to that needs no question.
     pub confinement: Option<Confinement>,
+    pub lent: Arc<Lent>,
+}
+
+/// Rules of skills: what holds now, and all that was ever lent.
+#[derive(Default)]
+pub struct Lent {
+    pub now: Mutex<Vec<(usize, Loaned)>>,
+    pub ever: Mutex<Vec<Loaned>>,
+    pub wishes: Mutex<Vec<Wish>>,
+}
+
+/// Who it was lent to, what it allows, and what it refuses.
+pub type Loaned = (Option<String>, Vec<String>, Vec<String>);
+
+/// Which skill it was for, who wrote that, and what a yes named.
+pub type Wish = (String, Author, Option<Vec<String>>);
+
+struct GiveBack(Arc<Lent>, usize);
+
+impl Drop for GiveBack {
+    fn drop(&mut self) {
+        self.0.now.lock().unwrap().retain(|(number, _)| *number != self.1);
+    }
 }
 
 impl Permissions for Rules {
@@ -431,6 +454,14 @@ impl Permissions for Rules {
         self.modes.lock().unwrap().push(request.mode);
         if self.denies.contains(&tool) {
             return Verdict::Deny { reason: format!("A rule forbids {tool}.") };
+        }
+        let lent = self.lent.now.lock().unwrap().clone();
+        let ours = |loan: &&(usize, Loaned)| loan.1.0.as_deref() == request.agent_id;
+        if lent.iter().filter(ours).any(|(_, (_, _, deny))| deny.contains(&tool)) {
+            return Verdict::Deny { reason: format!("A skill takes {tool} away.") };
+        }
+        if lent.iter().filter(ours).any(|(_, (_, allow, _))| allow.contains(&tool)) {
+            return Verdict::Allow { by: "a skill".into(), confinement: Confinement::None };
         }
         let names_closed = |closed: &PathBuf| match request.access {
             Access::Read { paths } | Access::Write { paths } => paths.contains(closed),
@@ -478,12 +509,31 @@ impl Permissions for Rules {
         if self.forbidden.contains(&mode) { Err("Your company forbids it.".into()) } else { Ok(()) }
     }
 
+    fn lend(&self, agent_id: Option<&str>, wish: &Lending<'_>) -> Option<Loan> {
+        let (allow, deny) = (wish.allow, wish.deny);
+        self.lent.wishes.lock().unwrap().push((
+            wish.skill.into(),
+            wish.from,
+            wish.approved.map(<[_]>::to_vec),
+        ));
+        let mut ever = self.lent.ever.lock().unwrap();
+        let loan = (agent_id.map(str::to_owned), allow.to_vec(), deny.to_vec());
+        ever.push(loan.clone());
+        self.lent.now.lock().unwrap().push((ever.len(), loan));
+        let problems =
+            allow.iter().filter(|rule| rule.contains('?')).map(|rule| format!("{rule} is no rule."));
+        Some(Loan::new(GiveBack(Arc::clone(&self.lent), ever.len()), problems.collect()))
+    }
+
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
         self.asks.lock().unwrap().retain(|tool| tool != rule);
         self.remembered.lock().unwrap().push((rule.into(), scope));
         Ok(())
     }
 }
+
+/// A model that reads less at once than the others.
+pub const SMALL: &str = "small";
 
 pub struct Catalog(
     pub ModelInfo,
@@ -496,11 +546,21 @@ impl ModelCatalog for Catalog {
     fn info(&self, model: &str) -> ModelInfo {
         let price = self.1.get(model).copied().or(self.0.price);
         let window = self.2.lock().unwrap().get(model).copied().unwrap_or(u64::MAX);
+        let window = if model == SMALL { window.min(20_000) } else { window };
         ModelInfo { price, context_window: self.0.context_window.min(window), ..self.0.clone() }
     }
 
     fn learn_window(&self, model: &str, window: u64) {
         self.2.lock().unwrap().insert(model.into(), window);
+    }
+
+    /// The small one works with patches and the others don't.
+    fn fits(&self, model: &str, tool: &str) -> bool {
+        match tool {
+            "Edit" => model != SMALL,
+            "apply_patch" => model == SMALL,
+            _ => true,
+        }
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
@@ -675,6 +735,8 @@ pub struct Stage {
     pub opening: Option<String>,
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
+    pub goes_on_in: Option<PermissionMode>,
+    pub plan_model: Option<String>,
     pub resume: Option<Resume>,
     pub compaction: Compaction,
     pub hooks: Hooks,
@@ -686,7 +748,6 @@ pub struct Stage {
     pub person: Option<PersonShell>,
     pub commands: Arc<dyn CommandRunner>,
     pub more_tools: Vec<Arc<dyn Tool>>,
-    pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
     /// The same for windows that are smaller.
@@ -726,6 +787,8 @@ impl Stage {
                 ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
+            goes_on_in: None,
+            plan_model: None,
             resume: None,
             compaction: Compaction::default(),
             hooks: Hooks::default(),
@@ -737,7 +800,6 @@ impl Stage {
             person: None,
             commands: Arc::new(NoCommands),
             more_tools: Vec::new(),
-            later_tools: Vec::new(),
             prices: Default::default(),
             windows: std::collections::BTreeMap::new(),
             swarm: None,
@@ -773,7 +835,6 @@ impl Stage {
                 .map(|tool| Arc::clone(tool) as Arc<dyn Tool>)
                 .chain(self.more_tools.iter().cloned())
                 .collect(),
-            later_tools: self.later_tools.clone(),
             commands: Arc::clone(&self.commands),
             person: self.person.clone(),
             files: self.files.clone(),
@@ -790,8 +851,10 @@ impl Stage {
                 conversation: Some("c1".into()),
                 cwd: self.cwd.clone(),
                 model: "main".into(),
+                plan_model: self.plan_model.clone(),
                 effort: None,
                 permission_mode: self.mode,
+                goes_on_in: self.goes_on_in,
                 system_prompt: "You are a test.".into(),
                 opening: self.opening.clone(),
                 opening_rest: None,
@@ -993,8 +1056,30 @@ impl ToolSource for FakeSource {
         vec![Arc::new(FakeTool::new("mcp__git__log", |_, _| Ok(ToolOutput::text("commit 1"))))]
     }
 
-    fn find(&self, _: &str) -> Vec<ToolSpec> {
-        Vec::new()
+    /// Two more than the list has.
+    fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        if name == "mcp__git__log" {
+            return self.tools().pop();
+        }
+        let known = ["mcp__git__blame", "mcp__git__delete"].contains(&name);
+        known.then(|| Arc::new(FakeTool::echo(name).writes()) as Arc<dyn Tool>)
+    }
+
+    fn find(&self, query: &str) -> Vec<ToolSpec> {
+        let names = ["mcp__git__blame", "mcp__git__delete"].into_iter();
+        let fits = names.filter(|name| query.split(' ').any(|word| name.ends_with(word)));
+        fits.map(|name| FakeTool::echo(name).spec().clone()).collect()
+    }
+}
+
+/// Every request has all of the one before at its beginning, so a provider that keeps what it has
+/// read reads nothing twice.
+pub fn keeps_all(requests: &[ModelRequest]) {
+    for pair in requests.windows(2) {
+        assert_eq!(pair[0].system, pair[1].system);
+        assert_eq!(pair[0].tools, pair[1].tools, "the list stands before everything else");
+        let before = pair[0].messages.len();
+        assert_eq!(pair[0].messages[..], pair[1].messages[..before]);
     }
 }
 

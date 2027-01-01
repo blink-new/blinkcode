@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use blinkcode_protocol::Usage;
+use blinkcode_protocol::{ToolSpec, Usage};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -52,17 +52,7 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
         body.insert("text".into(), json!({"format": format}));
     }
     if !call.request.tools.is_empty() {
-        let tool = |tool: &blinkcode_protocol::ToolSpec| {
-            json!({
-                "type": "function",
-                "name": call.names.send(&tool.name),
-                "description": tool.description,
-                "parameters": tool_schema(&tool.input_schema),
-                // Strict is the default here, and it refuses optional arguments.
-                "strict": false,
-            })
-        };
-        body.insert("tools".into(), call.request.tools.iter().map(tool).collect());
+        body.insert("tools".into(), tools(call, &call.request.tools));
         if call.parallel_calls() {
             body.insert("parallel_tool_calls".into(), json!(true));
         }
@@ -75,6 +65,20 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
         body.insert("max_output_tokens".into(), json!(limit));
     }
     body
+}
+
+fn tools(call: &Call, tools: &[ToolSpec]) -> Value {
+    let tool = |tool: &ToolSpec| {
+        json!({
+            "type": "function",
+            "name": call.names.send(&tool.name),
+            "description": tool.description,
+            "parameters": tool_schema(&tool.input_schema),
+            // Strict is the default here, and it refuses optional arguments.
+            "strict": false,
+        })
+    };
+    tools.iter().map(tool).collect()
 }
 
 fn input(call: &Call) -> Vec<Value> {
@@ -90,17 +94,25 @@ fn input(call: &Call) -> Vec<Value> {
                     ("content", shown.iter().map(content).collect()),
                 ]));
             }
-            Turn::Results(outcomes) => items.extend(outcomes.iter().map(|outcome| {
-                let output = match outcome.content.as_slice() {
-                    [Shown::Text(text)] => string(*text),
-                    several => several.iter().map(content).collect(),
-                };
-                object([
-                    ("type", string("function_call_output")),
-                    ("call_id", string(&outcome.id)),
-                    ("output", output),
-                ])
-            })),
+            Turn::Results(outcomes) => {
+                items.extend(outcomes.iter().map(|outcome| {
+                    let output = match (outcome.loaded, outcome.content.as_slice()) {
+                        ([], [Shown::Text(text)]) => string(*text),
+                        ([], several) => several.iter().map(content).collect(),
+                        (loaded, _) => Value::String(call.names_of(loaded)),
+                    };
+                    object([
+                        ("type", string("function_call_output")),
+                        ("call_id", string(&outcome.id)),
+                        ("output", output),
+                    ])
+                }));
+                let loaded = outcomes.iter().filter(|outcome| !outcome.loaded.is_empty());
+                items.extend(loaded.map(|outcome| {
+                    let tools = tools(call, outcome.loaded);
+                    json!({"type": "additional_tools", "role": "developer", "tools": tools})
+                }));
+            }
             Turn::Assistant(pieces) => add_answer(&pieces, &mut items),
         }
     }

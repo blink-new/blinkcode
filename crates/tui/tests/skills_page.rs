@@ -22,7 +22,12 @@ fn a_skill_is_found_and_put_into_the_prompt() {
                 format!("Use when somebody asks for the weekly numbers of team {n}, or shares a link to them")
             }
         };
-        blinkcode_tui::CustomCommand { name: format!("team-{n:03}"), argument: String::new(), description }
+        blinkcode_tui::CustomCommand {
+            name: format!("team-{n:03}"),
+            argument: String::new(),
+            description,
+            finds: false,
+        }
     };
     let mut person = Person::new();
     person.app.set_commands((1..=300).map(skill).collect());
@@ -65,6 +70,7 @@ fn a_page_that_was_opened_early_gets_its_skills() {
         name: name.into(),
         argument: String::new(),
         description: "Does it".into(),
+        finds: false,
     };
     person.app.set_commands(vec![skill("one"), skill("two")]);
     let page = person.screen();

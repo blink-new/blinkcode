@@ -25,4 +25,4 @@ expression: person.screen()
 
           d overview    esc back
 
-          deepseek-v4    ▸▸ Ask first on (shift+tab change)                39% context
+          deepseek-v4    ?  Ask first on (shift+tab change)                39% context

@@ -736,3 +736,129 @@ async fn after_a_summary_the_model_knows_whom_it_can_ask() {
     let of_agent = asked.iter().find(|request| last_text(request).contains("What do they cost?")).unwrap();
     assert!(of_agent["messages"].to_string().contains("Red ones."), "it remembers its work");
 }
+
+/// F-0151, CC-691, AGENT-117: what an agent's file takes away is not in its request, in whatever case
+/// and by whoever's name it was written. A name with a wrong letter is said at the start.
+#[tokio::test]
+async fn an_agent_gets_the_tools_its_file_names() {
+    let kinds =
+        ["loose", "strict", "typo"].map(|kind| task(kind, json!({"prompt": kind, "subagent_type": kind})));
+    let replies = kinds.iter().flat_map(|kind| [start(std::slice::from_ref(kind)), Reply::text("ok")]);
+    let stage = Stage::new(replies.chain([Reply::text("Done.")])).await;
+    let agent = |name: &str, head: &str| {
+        let folder = stage.home.path().join(".claude/agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!("---\nname: {name}\ndescription: x\n{head}\n---\nYou look.");
+        std::fs::write(folder.join(format!("{name}.md")), text).unwrap();
+    };
+    agent("loose", "disallowed_tools: bash, MultiEdit, Web*");
+    agent("strict", "tools: read, GREP");
+    agent("typo", "tools: Read, Gerp");
+    let ended = stage.run(&STREAM).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let line = "No tool is called `Gerp`. Did you mean `Grep`? It doesn't get Grep.";
+    assert_eq!(ended.stderr.matches(line).count(), 1, "{}", ended.stderr);
+    let asked = stage.asked();
+    let loose = tools(&asked[1]);
+    assert!(loose.contains(&"Read") && loose.contains(&"Write"), "{loose:?}");
+    assert!(!loose.iter().any(|tool| ["Bash", "Edit", "WebFetch", "WebSearch"].contains(tool)), "{loose:?}");
+    let mut strict = tools(&asked[3]);
+    strict.sort_unstable();
+    assert_eq!((strict, tools(&asked[5])), (vec!["Grep", "Read"], vec!["Read"]));
+    // The names we look for in such files are the ones there are.
+    let all = ended.lines()[0]["tools"].as_array().unwrap().clone();
+    let unknown = all.iter().filter(|name| !blinkcode_config::TOOLS.contains(&name.as_str().unwrap()));
+    assert_eq!(unknown.count(), 0, "{all:?}");
+}
+
+/// F-0152, CC-692: the requests of an agent have the model and the effort of its file, and those of the
+/// session stay as they are.
+#[tokio::test]
+async fn an_agent_has_its_own_model_and_effort() {
+    let replies =
+        [start(&[task("t", json!({"prompt": "Look.", "subagent_type": "deep"}))]), Reply::text("ok")];
+    let stage = Stage::new(replies.into_iter().chain([Reply::text("Done.")])).await;
+    let row = |id: &str| {
+        json!({"id": id, "type": "language", "context_window": 200_000, "max_tokens": 8_000,
+            "modalities": {"input": ["text"]}, "supported_parameters": ["tools", "reasoning"],
+            "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
+            "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
+                       {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]})
+    };
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row(MODEL), row("test/other")]})));
+    let folder = stage.home.path().join(".claude/agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = "---\nname: deep\ndescription: x\nmodel: test/other\neffort: high\n---\nThink.";
+    std::fs::write(folder.join("deep.md"), text).unwrap();
+    let ended = stage.run(&["-p", "go", "--effort", "low"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    let of = |request: &Value| {
+        let text = request.to_string();
+        let effort = ["\"low\"", "\"high\""].map(|word| text.contains(word));
+        (request["model"].as_str().unwrap().to_owned(), effort)
+    };
+    let (ours, theirs) = ((MODEL.to_owned(), [true, false]), ("test/other".to_owned(), [false, true]));
+    assert_eq!([of(&asked[0]), of(&asked[1]), of(&asked[2])], [ours.clone(), theirs, ours]);
+}
+
+/// F-0151: a model that was trained on patches has one tool in the place of `Edit` and `Write`. An agent's
+/// file doesn't know of it, and what it says about those two holds for that one.
+#[tokio::test]
+async fn limits_on_edits_hold_for_patches_too() {
+    let [reader, editor] =
+        ["reader", "editor"].map(|kind| task(kind, json!({"prompt": kind, "subagent_type": kind})));
+    let patch = |id: &str, more: &str| {
+        let change = "*** Update File: a.txt\n@@\n-one\n+two\n";
+        let patch = format!("*** Begin Patch\n{change}{more}*** End Patch");
+        Reply::tool_calls(&[(id, "apply_patch", json!({"patch": patch}))])
+    };
+    let stage = Stage::new([
+        start(&[reader]),
+        Reply::text("ok"),
+        start(&[editor]),
+        patch("p1", "*** Add File: new.txt\n+x\n"),
+        patch("p2", "*** Delete File: b.txt\n"),
+        patch("p3", "*** Update File: b.txt\n*** Move to: c.txt\n@@\n-b\n+c\n"),
+        patch("p4", ""),
+        Reply::text("ok"),
+        Reply::text("Done."),
+    ])
+    .await;
+    stage.write("a.txt", "one\n");
+    stage.write("b.txt", "b\n");
+    let folder = stage.home.path().join(".claude/agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, head) in [("reader", "disallowedTools: Write"), ("editor", "tools: Read, Edit")] {
+        let text = format!("---\nname: {name}\ndescription: x\n{head}\n---\nYou look.");
+        std::fs::write(folder.join(format!("{name}.md")), text).unwrap();
+    }
+    stage.model.route("/mine/models", Reply::json(json!({"data": []})));
+    let place = json!({"baseUrl": format!("{}/mine", stage.model.url()), "protocol": "chat"});
+    let settings = json!({"providers": {"mine": place}}).to_string();
+    let args =
+        ["-p", "go", "--settings", &settings, "--model", "mine:gpt-5.5", "--permission-mode", "bypass"];
+    let ended = stage.run(&args).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    assert!(tools(&asked[0]).contains(&"apply_patch"), "{:?}", tools(&asked[0]));
+    let reader = tools(&asked[1]);
+    assert!(!reader.contains(&"apply_patch"), "{reader:?} {}", last_text(&asked[1]));
+    let mut editor = tools(&asked[3]);
+    editor.sort_unstable();
+    assert_eq!(editor, ["Read", "apply_patch"]);
+    // It has no `Write`, so it makes, moves and deletes nothing, and such a patch does none of its parts.
+    for refused in asked[4..7].iter().map(last_text) {
+        assert!(
+            refused.contains("has `Edit` and no `Write`") && refused.contains("Nothing was changed"),
+            "{refused}"
+        );
+    }
+    assert_eq!((stage.read("a.txt"), stage.read("b.txt")), ("two\n".to_owned(), "b\n".to_owned()));
+    assert!(!stage.project.path().join("new.txt").exists() && !stage.project.path().join("c.txt").exists());
+    assert!(
+        !last_text(&asked[7]).contains("no `Write`"),
+        "the last one only edits: {}",
+        last_text(&asked[7])
+    );
+}

@@ -1,9 +1,9 @@
 //! What a change did: short for the model, whole for the screen.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
-use similar::{ChangeTag, TextDiff};
+use similar::{DiffOp, group_diff_ops};
+
+use crate::compare;
 
 const CONTEXT: usize = 3;
 /// The screen gets no more than this, and the session file holds no more.
@@ -31,32 +31,36 @@ impl Diff {
         let until = |lines: &[&str]| (lines.len() - same_end + CONTEXT).min(lines.len());
         let (old_part, new_part) = (&before[from..until(&before)], &after[from..until(&after)]);
 
-        let compared =
-            TextDiff::configure().timeout(Duration::from_millis(500)).diff_slices(old_part, new_part);
         let mut diff = Self { path: path.to_owned(), text: String::new(), lines: 0, added: 0, removed: 0 };
-        for group in compared.grouped_ops(CONTEXT) {
+        for group in group_diff_ops(compare::lines(old_part, new_part), CONTEXT) {
             let (Some(first), Some(last)) = (group.first(), group.last()) else { continue };
             let (old_at, new_at) = (first.old_range().start, first.new_range().start);
             let (old_count, new_count) = (last.old_range().end - old_at, last.new_range().end - new_at);
             let place = |at: usize, count: usize| format!("{},{count}", from + at + usize::from(count > 0));
             diff.push(&format!("@@ -{} +{} @@", place(old_at, old_count), place(new_at, new_count)));
-            for change in group.iter().flat_map(|op| compared.iter_changes(op)) {
-                let sign = match change.tag() {
-                    ChangeTag::Equal => ' ',
-                    ChangeTag::Delete => '-',
-                    ChangeTag::Insert => '+',
-                };
-                diff.added += usize::from(sign == '+');
-                diff.removed += usize::from(sign == '-');
-                let line = change.value().trim_end_matches(['\n', '\r']);
-                let cut = crate::tool::floor(line, LINE);
-                diff.push(&format!("{sign}{}{}", &line[..cut], if cut < line.len() { "…" } else { "" }));
-                if !change.value().ends_with('\n') {
-                    diff.push("\\ No newline at end of file");
+            for op in &group {
+                if let DiffOp::Equal { .. } = op {
+                    diff.push_all(' ', &old_part[op.old_range()]);
+                } else {
+                    diff.removed += op.old_range().len();
+                    diff.added += op.new_range().len();
+                    diff.push_all('-', &old_part[op.old_range()]);
+                    diff.push_all('+', &new_part[op.new_range()]);
                 }
             }
         }
         diff
+    }
+
+    fn push_all(&mut self, sign: char, lines: &[&str]) {
+        for whole in lines {
+            let line = whole.trim_end_matches(['\n', '\r']);
+            let cut = crate::tool::floor(line, LINE);
+            self.push(&format!("{sign}{}{}", &line[..cut], if cut < line.len() { "…" } else { "" }));
+            if !whole.ends_with('\n') {
+                self.push("\\ No newline at end of file");
+            }
+        }
     }
 
     fn push(&mut self, line: &str) {

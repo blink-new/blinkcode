@@ -13,7 +13,9 @@ use blinkcode_swarm::Claim;
 use blinkcode_swarm::{CopyFiles, Place as Copy};
 use serde_json::json;
 
-use crate::{PermissionCheck, Permissions, Verdict, host::AgentHost, meter::Meter, place::Place};
+use crate::{
+    Lending, Loan, PermissionCheck, Permissions, Verdict, host::AgentHost, meter::Meter, place::Place,
+};
 
 impl AgentHost {
     /// A place in a copy of the project, for an agent that is started there. It changes what
@@ -69,6 +71,11 @@ impl Permissions for InCopy {
 
     fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
         self.rules.may_use(mode)
+    }
+
+    /// What a skill takes away is taken away in a copy too.
+    fn lend(&self, agent_id: Option<&str>, wish: &Lending<'_>) -> Option<Loan> {
+        self.rules.lend(agent_id, wish)
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
@@ -387,6 +394,10 @@ mod tests {
         fn may_use(&self, _: PermissionMode) -> Result<(), String> {
             Ok(())
         }
+
+        fn lend(&self, agent_id: Option<&str>, wish: &Lending<'_>) -> Option<Loan> {
+            Some(Loan::new((), vec![format!("{agent_id:?} without {}", wish.deny.join(", "))]))
+        }
         fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
             Ok(())
         }
@@ -432,7 +443,14 @@ mod tests {
 
         fn say_in(&self, mode: PermissionMode, confined: bool, access: Access) -> Verdict {
             let (input, cwd) = (json!({}), self.root.join("app"));
-            let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: &cwd };
+            let check = PermissionCheck {
+                tool: "T",
+                input: &input,
+                access: &access,
+                mode,
+                cwd: &cwd,
+                agent_id: None,
+            };
             self.rules(confined).check(&check)
         }
     }
@@ -468,6 +486,16 @@ mod tests {
             let writable = vec![root.clone()];
             assert_eq!(confinement, walls(writable, vec![], unreadable));
         }
+    }
+
+    /// A limit of a skill reaches the rules of the session, for the agent it is meant for.
+    #[test]
+    fn a_skill_takes_away_in_a_copy_too() {
+        let deny = ["Bash".to_owned()];
+        let wish =
+            Lending { skill: "s", from: crate::Author::Project, allow: &[], deny: &deny, approved: None };
+        let loan = folders().rules(true).lend(Some("a1"), &wish).expect("a loan");
+        assert_eq!(loan.problems, ["Some(\"a1\") without Bash"]);
     }
 
     /// Workers look for files that may not be there, and nobody is asked about that.

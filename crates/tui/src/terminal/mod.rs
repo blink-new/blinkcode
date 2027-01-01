@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use blinkcode_protocol::Command;
+use blinkcode_protocol::{Command, PermissionMode};
 
 pub use clipboard::{Copied, base64};
 pub use door::{Door, Entrance};
@@ -51,6 +51,7 @@ use crate::{
     app::{Effect, key_name},
     attach, drafts, history,
     input::Input,
+    look::foot::effort_name,
     own, shortcuts, small,
     theme::Wish,
     words::Words,
@@ -59,6 +60,8 @@ use crate::{
 /// The shortest time between two frames. While text streams in, a word waits half of it on
 /// average, and every frame costs work.
 const FRAME: Duration = Duration::from_millis(14);
+/// So long a list waits for files that are read for it.
+const LONGEST_LOOK: Duration = Duration::from_secs(5);
 /// How long the first frame waits for the terminal to say its colors.
 const PATIENCE: Duration = Duration::from_millis(30);
 /// A line that takes longer for a frame is a slow one.
@@ -151,10 +154,12 @@ pub enum Ended {
         draft: Words,
         /// The next one is on the same screen.
         look: Look,
+        /// What stands on it.
+        mode: PermissionMode,
     },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
-    Elsewhere { draft: Words, goes_on: bool },
+    Elsewhere { draft: Words, goes_on: bool, look: Look },
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
@@ -163,7 +168,7 @@ pub enum Ended {
 
 fn elsewhere(app: &App) -> Ended {
     let (draft, goes_on) = app.left_behind();
-    Ended::Elsewhere { draft, goes_on }
+    Ended::Elsewhere { draft, goes_on, look: app.look() }
 }
 
 /// The large name of the first screen has moved.
@@ -421,7 +426,7 @@ impl Window<'_> {
                     Effect::Quit => return Ok(Ended::Left),
                     Effect::Switch(session) => {
                         let (draft, _) = app.left_behind();
-                        return Ok(Ended::Switched { session, draft, look: app.look() });
+                        return Ok(Ended::Switched { session, draft, look: app.look(), mode: app.mode() });
                     }
                     Effect::Session(wish) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -434,10 +439,17 @@ impl Window<'_> {
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
+                    Effect::FindReviews { asked, query } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let sessions = host.reviews(&query);
+                            inbox.system(Message::Sessions { asked, sessions });
+                        });
+                    }
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
-                    Effect::Drop { text, paths } => self.read_dropped(text, paths),
+                    Effect::Drop { whose, text, paths } => self.read_dropped(whose, text, paths),
                     Effect::FindPaths { asked, folder, word } => {
                         let inbox = self.inbox.clone();
                         thread::spawn(move || {
@@ -465,6 +477,31 @@ impl Window<'_> {
                                 Ok(()) => Message::Saved { said: format!("{value}, from now on"), notices },
                                 Err(why) => Message::Said(format!("{value}, for this session: {why}")),
                             });
+                        });
+                    }
+                    Effect::KeepChoice { choices, said } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        let notices = app.notices();
+                        self.saver.add(move || {
+                            let said = match host.keep_choice(&choices) {
+                                Ok(None) => format!("{said}, also for new sessions"),
+                                Ok(Some(others)) => format!("{said}, for this session. {others}"),
+                                Err(why) => format!("{said}, for this session: {why}"),
+                            };
+                            inbox.system(Message::Saved { said, notices });
+                        });
+                    }
+                    Effect::OwnLevel { stays } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        let notices = app.notices();
+                        self.saver.add(move || {
+                            let said = match host.keep_choice(&[("effort", None)]) {
+                                Ok(None) => "New sessions think as long as their model does by itself".into(),
+                                Ok(Some(others)) => others,
+                                Err(why) => why,
+                            };
+                            let said = format!("{said}. This one stays at {}", effort_name(stays));
+                            inbox.system(Message::Saved { said, notices });
                         });
                     }
                     Effect::ReadOutput { call, file } => {
@@ -534,23 +571,29 @@ impl Window<'_> {
                     }
                     Effect::FindThemes => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || inbox.system(Message::Themes(host.themes())));
+                        let (tell, told) = std::sync::mpsc::channel();
+                        thread::spawn(move || tell.send(host.themes()));
+                        // A folder on a disk that is away never answers, and somebody may have pressed Enter.
+                        thread::spawn(move || {
+                            let found = told.recv_timeout(LONGEST_LOOK).unwrap_or_default();
+                            inbox.system(Message::Themes(found));
+                        });
                     }
                     Effect::ShowPicture(small) => {
                         self.has_pictures = true;
                         self.codes.extend(small.codes());
                         self.is_dirty = true;
                     }
-                    Effect::TakeClipboard => {
+                    Effect::TakeClipboard(whose) => {
                         let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
                         thread::spawn(move || {
                             inbox.system(match clipboard::take() {
                                 clipboard::Taken::Picture(bytes) => {
                                     let files =
                                         Some(vec![attach::picture("from the clipboard", &bytes, draws)]);
-                                    Message::Dropped { text: String::new(), files }
+                                    Message::Dropped { whose, text: String::new(), files }
                                 }
-                                clipboard::Taken::Text(text) => Message::Pasted(text),
+                                clipboard::Taken::Text(text) => Message::Pasted { whose, text },
                                 clipboard::Taken::Nothing(why) => Message::Said(why),
                             });
                         });
@@ -788,6 +831,10 @@ impl Window<'_> {
                     app.set_up(notes);
                     self.is_dirty = true;
                 }
+                Message::ServerDown(words) => {
+                    app.server_down(words);
+                    self.is_dirty = true;
+                }
                 Message::Elsewhere(what, place) => {
                     app.others_have(what, place);
                     self.is_dirty = true;
@@ -812,8 +859,8 @@ impl Window<'_> {
                         self.is_dirty = true;
                     }
                 }
-                Message::Pasted(text) => {
-                    app.input(Input::Paste(text));
+                Message::Pasted { whose, text } => {
+                    app.pasted(whose.as_deref(), text);
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
@@ -910,8 +957,8 @@ impl Window<'_> {
                     app.say(&text);
                     self.is_dirty = true;
                 }
-                Message::Dropped { text, files } => {
-                    app.dropped(&text, files);
+                Message::Dropped { whose, text, files } => {
+                    app.dropped(whose.as_deref(), &text, files);
                     self.is_dirty = true;
                 }
                 Message::Copied { what, how } => {
@@ -1133,11 +1180,11 @@ impl Window<'_> {
         }
     }
 
-    fn read_dropped(&self, text: String, paths: Vec<String>) {
+    fn read_dropped(&self, whose: Option<String>, text: String, paths: Vec<String>) {
         let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
         thread::spawn(move || {
             let files = attach::read(&paths, draws);
-            inbox.system(Message::Dropped { text, files });
+            inbox.system(Message::Dropped { whose, text, files });
         });
     }
 

@@ -4,10 +4,11 @@
 
 mod support;
 
-use blinkcode_protocol::{Command, PermissionMode};
-use blinkcode_tui::{App, Code, Effect, Key, Options, Sandbox};
+use blinkcode_protocol::{Command, Effort, PermissionMode};
+use blinkcode_tui::{App, Choice, Code, Effect, Key, Model, Options, Sandbox, Screen};
 use serde_json::json;
 use support::*;
+use unicode_width::UnicodeWidthStr;
 
 fn starts_with(mode: &str) -> Person {
     let mut person = Person::new();
@@ -118,6 +119,61 @@ fn a_forbidden_mode_stays_forbidden() {
     assert!(!screen.contains("Full access   ") && !screen.contains("Auto mode   "), "{screen}");
 }
 
+/// 2A8: distinct even without color. Wide ambiguous characters must not shift the mode names.
+#[test]
+fn each_mode_has_its_own_mark_and_color() {
+    for cols in [60, 80] {
+        let mut colors = std::collections::HashSet::new();
+        let mut marks = std::collections::HashSet::new();
+        for (mode, label) in [
+            ("default", "?  Ask first on"),
+            ("accept-edits", "+  Accept edits on"),
+            ("plan", "=  Plan mode on"),
+            ("auto", "▸  Auto mode on"),
+            ("dont-ask", "✓  Allowed only on"),
+            ("bypass", "▸▸ Full access on"),
+        ] {
+            let mut person = starts_with(mode);
+            let mut screen = Screen::new(cols, 24);
+            person.app.draw(&mut screen);
+            let mut runs = (0..24).flat_map(|row| screen.pieces(row));
+            let Some((_, _, _, style)) = runs.find(|(_, _, text, _)| text.contains(label)) else {
+                panic!("{label}: {}", screen.text());
+            };
+            let prefix = &label[..label.find(char::is_alphabetic).unwrap()];
+            assert_eq!((prefix.width(), prefix.width_cjk()), (3, 3), "{label}");
+            assert!(marks.insert(prefix.trim()), "{label} repeats a mark");
+            assert!(colors.insert(style.ink), "{label} repeats a color");
+        }
+    }
+}
+
+/// 2A8: the short explanation survives the current-mode label, and /permissions adds the sandbox context.
+#[test]
+fn modes_explain_which_commands_ask_to_read_outside_the_project() {
+    for (mode, short, words) in [
+        (
+            "accept-edits",
+            "Edits the project, asks to read elsewhere",
+            "Commands ask to read outside the project",
+        ),
+        ("auto", "Edits the project, may read elsewhere", "Commands may read outside the project"),
+    ] {
+        let mut person = starts_with(mode);
+        person.size = (80, 24);
+        person.app.set_sandbox(Sandbox::Holds { may_leave: true });
+        let menu = person.types("/mode ");
+        assert!(menu.contains(&format!("{short}  in use")), "{menu}");
+        person.press(Code::Escape);
+        person.app.show_rules(&[]);
+        let page = one_row(&person.screen());
+        assert!(
+            page.contains(&format!("Edits project files and runs commands in the sandbox. {words}")),
+            "{page}"
+        );
+    }
+}
+
 /// The words say what really happens, and that depends on whether commands have a sandbox. All of it can
 /// be read in a window of 80 columns.
 #[test]
@@ -127,18 +183,19 @@ fn a_mode_says_what_it_does_with_commands() {
     let with = person.types("/mode ");
     for words in [
         "Asks before edits, commands run sandboxed",
-        "Edits the project, commands run sandboxed",
+        "Edits the project, asks to read elsewhere",
         "Proposes a plan without making changes",
-        "Works in the sandbox, asks to leave it",
+        "Edits the project, may read elsewhere",
         "Commands run sandboxed, edits need a rule",
         "Doesn't ask, even to leave the sandbox",
     ] {
         assert!(with.contains(words), "{words}: {with}");
     }
-    assert!(with.contains("leave the sandbox   in use"), "{with}");
+    assert!(with.contains("leave the sandbox  in use"), "{with}");
     person.ctrl('u');
     person.app.set_sandbox(Sandbox::Missing);
     let without = person.types("/mode ");
+    assert_eq!(without.matches("Edits project files and asks before commands").count(), 2, "{without}");
     assert!(
         !without.contains("sandboxed") && without.contains("Asks before edits and commands"),
         "{without}"
@@ -177,9 +234,11 @@ fn saves(person: &mut Person) -> Vec<String> {
     let effects = person.app.take_effects().into_iter();
     effects
         .filter_map(|effect| match effect {
-            Effect::Save { key, value } => Some(format!("{key}={value}")),
+            Effect::KeepChoice { choices, .. } => Some(choices),
             _ => None,
         })
+        .flatten()
+        .map(|(key, value)| format!("{key}={}", value.unwrap_or_default()))
         .collect()
 }
 
@@ -205,11 +264,9 @@ fn a_choice_is_kept_once_it_counts() {
     round(&mut person, 1);
     assert_eq!(saves(&mut person), Vec::<String>::new());
 
-    // The level of thinking waits for the same yes.
+    // No level of thinking is ever refused.
     let mut person = starts_with("default");
     chooses(&mut person, "Thinking", "low");
-    assert!(saves(&mut person).is_empty(), "the engine hasn't taken it over yet");
-    person.sees(None, json!({"type": "effort_changed", "effort": "low"}));
     assert_eq!(saves(&mut person), ["effort=low"]);
 
     // What counts already is only kept.
@@ -238,4 +295,78 @@ fn the_warning_goes_with_the_mode() {
     let mut person = starts_with("bypass");
     person.app.say("Copied 3 lines");
     assert!(goes_to(&mut person, "default").contains("Copied 3 lines"));
+}
+
+/// `/model` and `/effort` by hand count for new sessions, too, as soon as the engine has said yes. A mode by hand
+/// is for this session.
+#[test]
+fn a_model_and_a_level_are_kept_from_everywhere() {
+    let mut person = starts_with("default");
+    // Otherwise Enter waits for the models.
+    person.app.set_models(Vec::new(), false);
+    person.types("/effort high");
+    person.press(Code::Enter);
+    assert_eq!(saves(&mut person), ["effort=high"]);
+
+    // What comes within a moment after Enter would be part of a paste.
+    person.waits(2_000);
+    person.types("/model a/small");
+    person.press(Code::Enter);
+    assert_eq!(saves(&mut person), Vec::<String>::new(), "the engine hasn't said yes yet");
+    person.sees(None, json!({"type": "model_changed", "model": "a/small"}));
+    assert_eq!(saves(&mut person), ["model=a/small"]);
+
+    // Of all that the engine goes on with, only what was chosen: not the model of the start or of a plan.
+    person.waits(2_000);
+    person.types("/model acme:org/coder");
+    person.press(Code::Enter);
+    person.sees(None, json!({"type": "model_changed", "model": "a/big"}));
+    assert_eq!(saves(&mut person), Vec::<String>::new(), "that is another one");
+    // Its provider is the one the session began with.
+    person.sees(None, json!({"type": "model_changed", "model": "org/coder"}));
+    assert_eq!(saves(&mut person), ["model=org/coder"]);
+    person.waits(2_000);
+    person.types("/model kimi");
+    person.press(Code::Enter);
+    person.sees(None, json!({"type": "model_changed", "model": "moonshotai/kimi-k3.2-flash"}));
+    assert_eq!(saves(&mut person), ["model=moonshotai/kimi-k3.2-flash"]);
+
+    person.waits(2_000);
+    person.types("/model a/nothing");
+    person.press(Code::Enter);
+    person.sees(None, json!({"type": "notice", "text": "There is no model a/nothing."}));
+    person.sees(None, json!({"type": "model_changed", "model": "a/big"}));
+    assert_eq!(saves(&mut person), Vec::<String>::new(), "it was refused");
+
+    round(&mut person, 1);
+    person.sees(None, json!({"type": "permission_mode_changed", "mode": "accept-edits"}));
+    assert_eq!(saves(&mut person), Vec::<String>::new());
+}
+
+/// A level that is chosen in the list of models goes with its model, in one answer.
+#[test]
+fn a_level_beside_a_model_is_kept_with_it() {
+    let model = Model {
+        id: "a/small".into(),
+        name: "Small".into(),
+        efforts: vec![Effort::Low, Effort::High],
+        ..Model::default()
+    };
+    let mut person = starts_with("default");
+    person
+        .app
+        .set_models(vec![Choice { value: "a/small".into(), model: Some(model), ..Choice::default() }], false);
+    person.types("/model small");
+    // From the model's own level to the first of its levels.
+    person.press(Code::Tab);
+    person.press(Code::Enter);
+    let (model, effort) = ("a/small".to_owned(), Effort::Low);
+    assert_eq!(person.sent(), [Command::SetModel { model }, Command::SetEffort { effort }]);
+    person.sees(None, json!({"type": "model_changed", "model": "a/small"}));
+    let kept = person.app.take_effects().into_iter().find_map(|effect| match effect {
+        Effect::KeepChoice { choices, said } => Some((choices, said)),
+        _ => None,
+    });
+    let both = vec![("model", Some("a/small".to_owned())), ("effort", Some("low".to_owned()))];
+    assert_eq!(kept, Some((both, "Small, thinking low".to_owned())));
 }

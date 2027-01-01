@@ -40,10 +40,10 @@ fn enter_closes_a_file_that_is_open() {
     let mut person = Person::with_agents(0);
     let file = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n";
     person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file.into())));
-    assert!(person.screen().contains("enter close"), "{}", person.screen());
+    assert!(person.screen().contains("enter fold"), "{}", person.screen());
     person.waits(1_000);
     person.screen();
-    assert!(person.press(Code::Enter).contains("enter open"));
+    assert!(person.press(Code::Enter).contains("enter unfold"));
 }
 
 /// Many files have the same name, so a question names the folder in the project. Outside of it, all of the path.

@@ -12,10 +12,14 @@ pub struct CustomCommand {
     /// What may follow, such as `[file]`. Empty when nothing does.
     pub argument: String,
     pub description: String,
+    /// What can follow comes from outside, as for our review: [`crate::Effect::FindReviews`].
+    pub finds: bool,
 }
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
 pub const REVIEW: &str = "review";
+/// Behind it the commits are listed.
+pub const COMMIT: &str = "--commit ";
 
 /// After `/keys`, in place of an action.
 pub const RESET_KEYS: &str = "reset";
@@ -302,9 +306,9 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
         ],
         Some("mode") => &[
             ("default", "Asks before edits, commands run sandboxed"),
-            ("accept-edits", "Edits the project, commands run sandboxed"),
+            ("accept-edits", "Edits the project, asks to read elsewhere"),
             ("plan", "Proposes a plan without making changes"),
-            ("auto", "Works in the sandbox, asks to leave it"),
+            ("auto", "Edits the project, may read elsewhere"),
             ("dont-ask", "Commands run sandboxed, edits need a rule"),
             // Shown only to who started with it. For anybody else the engine refuses it.
             ("bypass", "Doesn't ask, even to leave the sandbox"),
@@ -314,11 +318,19 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 /// What a mode does by itself.
-pub fn about_mode(mode: PermissionMode, has_sandbox: bool) -> &'static str {
+pub fn about_mode(mode: PermissionMode, has_sandbox: bool) -> String {
     let is_it = |name: &str| mode_called(name) == Some(mode);
     let known = choices("mode").iter().find(|(name, _)| is_it(name));
     let (name, does) = known.copied().unwrap_or_default();
-    without_sandbox(name).filter(|_| !has_sandbox).unwrap_or(does)
+    if !has_sandbox {
+        return without_sandbox(name).unwrap_or(does).to_owned();
+    }
+    let reads = match mode {
+        PermissionMode::AcceptEdits => "Commands ask to read outside the project",
+        PermissionMode::Auto => "Commands may read outside the project",
+        _ => return does.to_owned(),
+    };
+    format!("Edits project files and runs commands in the sandbox. {reads}")
 }
 
 /// The same about a mode where commands have no sandbox around them: then most of them ask as well.

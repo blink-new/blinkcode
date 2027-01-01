@@ -26,11 +26,26 @@ use crate::{
 /// The title of the page behind `?`.
 pub(super) const KEYS: &str = "Keys";
 
-/// A choice on the page of the settings that waits until the engine has taken it over.
+/// A choice that waits until the engine has taken it over.
+#[derive(Default)]
 pub(super) struct ToKeep {
-    key: &'static str,
-    value: String,
-    command: Command,
+    /// Its whole name, or as it was typed when it isn't on the list.
+    model: Option<String>,
+    is_taken_over: bool,
+    effort: Option<Effort>,
+    mode: Option<PermissionMode>,
+}
+
+/// Whether the engine means the model that was chosen. Without a list that is told by the name as it was typed:
+/// `kimi`, or a whole one. The provider the session began with isn't in the engine's name.
+fn is_meant(chosen: &str, model: &str) -> bool {
+    let chosen = chosen.strip_prefix("blink:").unwrap_or(chosen);
+    let ends = |whole: &str, name: &str| whole.strip_suffix(name).is_some_and(|front| front.ends_with(':'));
+    let is_short = !chosen.contains(['/', ':']);
+    chosen == model
+        || ends(chosen, model)
+        || ends(model, chosen)
+        || is_short && model.to_lowercase().contains(&chosen.to_lowercase())
 }
 
 impl App {
@@ -151,9 +166,19 @@ impl App {
                 document.height(width);
                 Sheet { rows: document.drawn().cloned().collect(), ..Sheet::default() }
             }
-            About::Changes(files) => {
-                let mut sheet = Sheet { enter: "open", ..Sheet::default() };
-                for file in files {
+            About::Changes(changes) => {
+                let keys = changes.keys().map(|(letter, does, _)| (letter, does)).collect();
+                let mut sheet = Sheet { enter: changes.enter(marked), keys, ..Sheet::default() };
+                if changes.files.is_empty() {
+                    text::wrap(
+                        &Line::new(&changes.says, SOFT),
+                        width,
+                        &Line::default(),
+                        &Line::default(),
+                        &mut sheet.rows,
+                    );
+                }
+                for file in &mut changes.files {
                     if sheet.rows.last().is_some_and(|line| !line.is_empty()) && file.open == Some(true) {
                         sheet.rows.push(Line::default());
                     }
@@ -261,9 +286,18 @@ impl App {
                     self.open_call(item, Find::default());
                 }
             }
-            (About::Changes(files), Did::Choice(at)) => {
-                if let Some(file) = files.get_mut(at) {
+            (About::Changes(changes), Did::Choice(at)) => {
+                if !changes.enter(at).is_empty()
+                    && let Some(file) = changes.files.get_mut(at)
+                {
                     file.open = Some(file.open != Some(true));
+                }
+            }
+            (About::Changes(changes), Did::Key(letter, _)) => {
+                let since = changes.keys().find(|(key, ..)| *key == letter).map(|(.., since)| since);
+                if let Some(since) = since {
+                    self.changes_asked = Some(since.clone());
+                    self.look_at_changes(since);
                 }
             }
             (About::Servers(servers), Did::Key(' ', at)) => servers.tick(at, &self.servers),
@@ -481,56 +515,86 @@ impl App {
         }
     }
 
-    /// The theme and the view are kept anyway. These three are for one session elsewhere. They are written once
-    /// they count, so that nothing the engine refuses is there at the next start. False when the list doesn't
-    /// have it.
-    pub(super) fn keep_choice(&mut self, asked: &Asked) -> bool {
-        let Asked::Engine(command) = asked else { return true };
-        let (key, value, command) = match command {
+    /// Whether the list of the page has it. What it doesn't have can't be chosen there.
+    pub(super) fn is_on_the_list(&self, asked: &Asked) -> bool {
+        match asked {
+            Asked::Theme(name) => self.theme_named(name).is_ok(),
+            Asked::Engine(Command::SetModel { model }) => {
+                self.models.is_empty() || self.model_known_as(model).is_some()
+            }
+            Asked::Engine(Command::SetEffort { .. } | Command::SetPermissionMode { .. }) => {
+                let is_it = |item: &Item| {
+                    let value = item.value.as_ref().unwrap_or(&item.label);
+                    commands::read(&format!("/{} {value}", self.command_name())) == *asked
+                };
+                self.arguments().iter().any(is_it)
+            }
+            _ => true,
+        }
+    }
+
+    /// A model and a level count for new sessions, too, and a mode when it was chosen on the page of the settings.
+    /// They are written once they count here, so that nothing the engine refuses is there at the next start.
+    pub(super) fn keep_choice(&mut self, asked: &Asked, level: Option<Effort>, on_the_page: bool) {
+        let Asked::Engine(command) = asked else { return };
+        let kept = match command {
             Command::SetModel { model } => {
-                // It is told by its whole name, whatever it was chosen by.
-                let id = self.model_known_as(model).map(|known| known.id.clone());
-                if id.is_none() && !self.models.is_empty() {
-                    return false;
-                }
-                let value = serde_json::to_value(model);
-                ("model", value, Command::SetModel { model: id.unwrap_or_else(|| model.clone()) })
+                let known = self.model_known_as(model).map_or(model, |known| &known.id).clone();
+                let has_it = is_meant(&known, &self.model);
+                ToKeep { model: Some(known), is_taken_over: has_it, effort: level, ..ToKeep::default() }
             }
-            Command::SetEffort { effort } => ("effort", serde_json::to_value(effort), command.clone()),
-            Command::SetPermissionMode { mode } => {
-                ("permissions.defaultMode", serde_json::to_value(mode), command.clone())
+            // No level is ever refused.
+            Command::SetEffort { effort } => ToKeep { effort: Some(*effort), ..ToKeep::default() },
+            Command::SetPermissionMode { mode } if on_the_page => {
+                ToKeep { mode: Some(*mode), ..ToKeep::default() }
             }
-            _ => return true,
+            _ => return,
         };
-        let is_offered = |item: &Item| {
-            let value = item.value.as_ref().unwrap_or(&item.label);
-            commands::read(&format!("/{} {value}", self.command_name())) == *asked
-        };
-        if key != "model" && !self.arguments().iter().any(is_offered) {
-            return false;
-        }
-        let value = value.ok().and_then(|value| value.as_str().map(str::to_owned));
-        self.to_keep = value.map(|value| ToKeep { key, value, command });
+        self.to_keep = Some(kept);
         self.keep_what_counts();
-        true
     }
 
-    /// The engine has taken something over. What was chosen on the page of the settings is written now.
-    pub(super) fn keep_what_counts(&mut self) {
-        let counts = |kept: &mut ToKeep| match &kept.command {
-            Command::SetModel { model } => *model == self.model,
-            Command::SetEffort { effort } => Some(*effort) == self.effort,
-            Command::SetPermissionMode { mode } => *mode == self.mode,
-            _ => false,
-        };
-        if let Some(ToKeep { key, value, .. }) = self.to_keep.take_if(counts) {
-            self.effects.push(Effect::Save { key, value });
+    /// The engine goes on with this model. It may be another one than was chosen: the one of the start, when somebody
+    /// was faster than that, or the one for a plan.
+    pub(super) fn has_taken_over(&mut self, model: &str) {
+        if let Some(ToKeep { model: Some(wanted), is_taken_over, .. }) = &mut self.to_keep {
+            *is_taken_over = is_meant(wanted, model);
         }
+        self.keep_what_counts();
     }
 
-    /// The engine has said something. When it is no to a mode, that comes instead of the mode.
-    pub(super) fn drop_refused_mode(&mut self) {
-        self.to_keep.take_if(|kept| matches!(kept.command, Command::SetPermissionMode { .. }));
+    pub(super) fn keep_what_counts(&mut self) {
+        let mode = self.mode;
+        let counts = |kept: &mut ToKeep| {
+            (kept.model.is_none() || kept.is_taken_over) && kept.mode.is_none_or(|wanted| wanted == mode)
+        };
+        let Some(ToKeep { model, effort, mode, .. }) = self.to_keep.take_if(counts) else { return };
+        let mut said = Vec::new();
+        let mut choices = Vec::new();
+        let mut keep = |key: &'static str, value: serde_json::Result<serde_json::Value>| {
+            choices.extend(value.ok().and_then(|value| Some((key, Some(value.as_str()?.to_owned())))));
+        };
+        if model.is_some() {
+            said.push(self.model_title(&self.model));
+            keep("model", Ok(self.model.clone().into()));
+        }
+        if let Some(effort) = effort {
+            said.push(match (foot::effort_name(effort), model.is_some()) {
+                (name, false) => format!("Thinking {name}"),
+                (name, true) => format!("thinking {name}"),
+            });
+            keep("effort", serde_json::to_value(effort));
+        }
+        if let Some(mode) = mode {
+            said.push(foot::mode_name(mode).to_owned());
+            keep("permissions.defaultMode", serde_json::to_value(mode));
+        }
+        self.effects.push(Effect::KeepChoice { choices, said: said.join(", ") });
+    }
+
+    /// The engine has said something. When it is no to a model or a mode, that comes instead of it.
+    pub(super) fn drop_refused(&mut self) {
+        self.to_keep = None;
     }
 
     // ---- The same for all of them ----
@@ -629,12 +693,7 @@ impl App {
         let is_high = screen.rows() >= HIGH;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
         let head = if self.is_inline || !is_high { 0 } else { self.draw_header(screen, place) };
-        let mut sheet = self.sheet(&mut page.about, page.selected, place.width);
-        if let About::Changes(files) = &page.about
-            && files.get(page.selected).is_some_and(|file| file.open == Some(true))
-        {
-            sheet.enter = "close";
-        }
+        let sheet = self.sheet(&mut page.about, page.selected, place.width);
         // The title and the keys, each with a blank row. In a very low window only the content.
         let height = bottom.saturating_sub(head);
         let around = if height >= 8 { 2 } else { 0 };
@@ -685,7 +744,7 @@ impl App {
         }
         if let About::Call(call) = &page.about {
             let shown = page.scroll..page.scroll + room;
-            for (row, cols, is_shown) in call.find.marks().filter(|(row, ..)| shown.contains(row)) {
+            for (row, cols, is_shown) in call.find.marks(shown) {
                 let paper = if is_shown { Paper::CurrentMatch } else { Paper::Match };
                 let (row, cols) = (first + row - page.scroll, place.left + cols.start..place.left + cols.end);
                 screen.highlight(cols.start, row, cols.end, paper);

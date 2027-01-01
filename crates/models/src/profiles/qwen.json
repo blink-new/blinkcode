@@ -3,7 +3,8 @@
   "match": ["qwen", "qwen2", "qwen3", "qwen4", "qwq"],
   "sources": [
     "https://huggingface.co/Qwen/Qwen4-35B-A3B (2026-12-30): thinking is kept between turns by default",
-    "https://core.blink.new/api/v1/ai/models (2026-12-30): effort words"
+    "https://core.blink.new/api/v1/ai/models (2026-12-30): effort words",
+    "https://www.alibabacloud.com/help/en/model-studio/context-cache (2026-12-30): what is found at a mark usually costs 10% and what is written there 125%, instead of 20% and 100% without marks; marks at tools are ignored; at most four count"
   ],
   "formats": ["chat", "messages", "responses"],
   "effort": { "values": ["none", "low", "high", "xhigh"] },
@@ -17,6 +18,7 @@
   "review": false,
   "tool_call_marks": ["<tool_call>", "<function="],
   "think_tags": true,
+  "chat_cache_marks": true,
   "variants": [
     {
       "match": ["qwen2", "qwen3", "qwen-3", "qwq"],

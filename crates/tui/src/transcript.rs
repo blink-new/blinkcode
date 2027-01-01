@@ -1276,6 +1276,14 @@ impl Transcript {
         })
     }
 
+    /// What was sent last, with what in it was pasted.
+    pub fn last_prompt(&self) -> Option<Words> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Prompt { text, brought, .. } => Some(Words::with(text.clone(), brought.clone())),
+            _ => None,
+        })
+    }
+
     pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
         self.items.iter().rev().filter_map(|item| match &item.body {
             Body::Prompt { text, .. } => Some((item.seq, text.as_str())),
@@ -1455,7 +1463,7 @@ impl Transcript {
             self.show(item);
             return None;
         };
-        let row = places[nth.min(places.len() - 1)][0].0;
+        let row = places.row(nth.min(places.len() - 1))?;
         self.show_row(item, row);
         Some(self.gap_before(item) + row)
     }

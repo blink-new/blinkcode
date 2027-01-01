@@ -76,6 +76,8 @@ pub struct Plain {
     meter: Meter,
     last_answer: String,
     is_done: bool,
+    /// The person knows that there is no network.
+    is_offline: bool,
     /// A list that only the program around it has.
     wants: Option<Asked>,
     /// How many commands the person ran.
@@ -227,6 +229,8 @@ impl Plain {
                     (self.meter.context, self.meter.window) = (usage.context(), *context_window);
                 }
             }
+            // Once is enough: the end of the turn says it, too.
+            EventBody::Retrying { offline: true, .. } if std::mem::replace(&mut self.is_offline, true) => {}
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
                 let count =
                     if *max_attempts > 0 { format!(", {attempt} of {max_attempts}") } else { String::new() };
@@ -297,6 +301,7 @@ impl Plain {
                 }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.is_offline = false;
                 self.meter.prompts += 1;
                 self.meter.worked_ms += duration_ms;
                 let how = match outcome {
@@ -702,6 +707,7 @@ pub fn run_plain(
                 Arrived::SetUp(notes) if !std::mem::replace(&mut knows_of_notes, true) => {
                     plain.say(notes_in_words(notes));
                 }
+                Arrived::ServerDown(Some(words)) => plain.say(text::prose(&words)),
                 _ => {}
             }
         }
