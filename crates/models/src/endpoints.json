@@ -15,7 +15,6 @@
       "reasoning_field": "reasoning",
       "conversation_field": "session_id",
       "ask_for_usage": false,
-      "late_tools": ["messages"],
       "gzip_up_to": 8000000
     }
   },
@@ -28,7 +27,7 @@
     "keys_page": "https://platform.claude.com/settings/keys",
     "key": { "env": ["ANTHROPIC_API_KEY"] },
     "key_header": "x-api-key",
-    "dialect": { "eager_tools": true, "late_tools": ["messages"] }
+    "dialect": { "eager_tools": true }
   },
   {
     "id": "openai",
@@ -39,7 +38,6 @@
     "key": { "env": ["OPENAI_API_KEY"] },
     "decisions": true,
     "dialect": {
-      "late_tools": ["responses"],
       "reasoning": "effort",
       "conversation_field": "prompt_cache_key",
       "max_tokens_field": "max_completion_tokens",
@@ -161,8 +159,7 @@
     "formats": ["messages"],
     "models_url": "",
     "key": { "env": ["ANTHROPIC_FOUNDRY_API_KEY"] },
-    "key_header": "x-api-key",
-    "dialect": { "late_tools": ["messages"] }
+    "key_header": "x-api-key"
   },
   {
     "id": "ollama",

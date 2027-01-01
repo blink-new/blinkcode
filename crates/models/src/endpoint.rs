@@ -107,8 +107,8 @@ pub struct Dialect {
     pub eager_tools: bool,
     /// The forms in which it takes tools in the middle of a conversation, the way the maker of the model wants
     /// them. **Only where somebody has seen that they arrive**: a tool that got lost on the way would be
-    /// missing without a word. Blink hands on those of Messages. It hands on those of Responses, too, but
-    /// there the call after a new tool reads nothing from the cache: docs/models.md has the numbers.
+    /// missing without a word. It costs the cache: with Claude and with GPT-6 the call after a new tool
+    /// read nothing from it. docs/models.md has the numbers. So no endpoint of ours has one of the two.
     pub late_tools: Vec<Format>,
     /// Google and Amazon want the version of the Messages form in the body.
     pub version_in_body: Option<String>,

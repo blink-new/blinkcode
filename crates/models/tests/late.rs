@@ -38,10 +38,24 @@ fn talk() -> Vec<Message> {
     ]
 }
 
-/// The bodies of a request before anything was loaded, and of one after it.
+/// The bodies of a request before anything was loaded, and of one after it. The way of the maker is switched on, as
+/// somebody can in their settings.
 async fn sent(provider: &str, model: &str, talk: Vec<Message>, replies: Vec<Reply>) -> Vec<Value> {
+    asked((provider, model), talk, replies, false).await
+}
+
+async fn asked(
+    (provider, model): (&str, &str),
+    talk: Vec<Message>,
+    replies: Vec<Reply>,
+    is_as_it_comes: bool,
+) -> Vec<Value> {
     let server = FakeModel::start(replies).await.unwrap();
-    let endpoint = Endpoint::preset(provider).unwrap().moved_to(format!("{}/v1", server.url()));
+    let mut endpoint = Endpoint::preset(provider).unwrap().moved_to(format!("{}/v1", server.url()));
+    if !is_as_it_comes {
+        let on = json!({"lateTools": true});
+        assert!(endpoint.dialect.change(on.as_object().unwrap()).is_empty());
+    }
     let endpoint = endpoint.with_key(Secret::new("sk-test-of-nobody"));
     let client = Client::new(endpoint, Net::new(Settings::default()), ClientOptions::default());
     for messages in [talk[..1].to_vec(), talk] {
@@ -99,18 +113,6 @@ async fn claude_gets_a_reference_and_a_description_that_waits() {
     );
 }
 
-/// Blink hands that on.
-#[tokio::test]
-async fn at_blink_claude_gets_the_same() {
-    let bodies = sent("blink", "anthropic/claude-haiku-5.5", talk(), answers(2)).await;
-    let [before, after] = &bodies[..] else { panic!("{bodies:?}") };
-    let tools = after["tools"].as_array().unwrap();
-    assert_eq!(names(&after["tools"]), ["Read", "ToolSearch", "mcp__git__log"]);
-    assert_eq!(tools[..2], before["tools"].as_array().unwrap()[..], "what is cached stays as it was");
-    assert_eq!(tools[2]["defer_loading"], true);
-    assert!(after["messages"][2].to_string().contains("tool_reference"), "{after}");
-}
-
 #[tokio::test]
 async fn gpt_6_gets_an_item_behind_the_result() {
     let bodies = sent("openai", "gpt-6.3-astra", talk(), answers(2)).await;
@@ -151,8 +153,8 @@ async fn kimi_gets_a_system_message_without_content() {
     assert!(messages[4].get("content").is_none(), "Kimi refuses both together");
 }
 
-/// Models that know no such thing, and servers that don't say they hand it on, get the words of
-/// the result, and the same list as before.
+/// Without that switch the words of the result are all that changes, because the maker's way costs the cache. So it is
+/// for models that know no such thing, whoever they are asked at.
 #[tokio::test]
 async fn everybody_else_reads_the_description() {
     let others = [
@@ -160,11 +162,14 @@ async fn everybody_else_reads_the_description() {
         ("openai", "gpt-5.5"),
         ("deepseek", "deepseek-v4.1-flash"),
         ("openrouter", "moonshotai/kimi-k3.1-pro"),
+        ("anthropic", "claude-opus-5-6"),
+        ("openai", "gpt-6.3-astra"),
+        ("blink", "anthropic/claude-haiku-5.5"),
         ("blink", "openai/gpt-6-luna"),
         ("blink", "moonshotai/kimi-k3.2-flash"),
     ];
     for (provider, model) in others {
-        let bodies = sent(provider, model, talk(), answers(2)).await;
+        let bodies = asked((provider, model), talk(), answers(2), true).await;
         let [before, after] = &bodies[..] else { panic!("{provider}: {bodies:?}") };
         assert_eq!(names(&after["tools"]), ["Read", "ToolSearch"], "{provider}");
         assert_eq!(after["tools"], before["tools"], "{provider}");

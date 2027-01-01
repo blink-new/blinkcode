@@ -10,7 +10,6 @@ use crate::{
     areas::{Area, Hit},
     choices,
     field::Field,
-    format,
     input::{Code, Input, Key, MouseKind},
     look::{
         frame::{Place, put_row, put_rows},
