@@ -282,7 +282,10 @@ async fn doctor_names_the_copies_and_how_to_delete_them() {
     let says = line().await.unwrap();
     let project = stage.project.path().canonicalize().unwrap();
     assert!(says.starts_with("note") && says.contains(project.to_str().unwrap()), "{says}");
-    assert!(says.contains(home.to_str().unwrap()) && says.contains("KB)"), "{says}");
+    // It is named as the settings name it. Behind a link, as every temporary folder of a Mac is, that is another path.
+    let (_, place) = says.split_once(" in ").unwrap();
+    let (place, size) = place.split_once(" (").unwrap();
+    assert!(Path::new(place).canonicalize().unwrap() == home && size.contains("KB)"), "{says}");
     let (_, way) = says.split_once(": blinkcode ").unwrap();
     let way: Vec<&str> = way.split(' ').chain(["--yes"]).collect();
 
