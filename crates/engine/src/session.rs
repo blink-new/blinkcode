@@ -316,7 +316,7 @@ impl Session {
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
         let info = shared.parts.catalog.info(&wanted.model);
-        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
+        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info, None));
         let host = AgentHost::make(Arc::clone(&shared), |host| {
             host.wanted = Mutex::new(wanted);
             host.plan_model = Mutex::new(options.plan_model);

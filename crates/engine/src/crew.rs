@@ -25,7 +25,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    EarlierAgent, Limits, SystemPrompt,
+    EarlierAgent, Limits, MayUse, SystemPrompt,
     agent::{Agent, from_program},
     envelope::CALL_TOOL,
     hooks::Moment,
@@ -794,7 +794,7 @@ impl AgentHost {
         let only_edits = has("Edit") && !has("Write") && !has(PATCH);
         // Who may use tools of servers needs the way to them.
         let has_servers = only.as_ref().is_some_and(|only| only.iter().any(|name| name.starts_with("mcp__")));
-        let may_use = move |name: &str| {
+        let may_use: MayUse = Arc::new(move |name: &str| {
             // A patch changes and makes files, so it stands for both tools that do.
             let fits = |listed: &String| {
                 let stands_for: &[&str] = if name == PATCH { &["Edit", "Write"] } else { &[] };
@@ -806,9 +806,10 @@ impl AgentHost {
                 && (only.as_ref().is_none_or(|only| only.iter().any(fits))
                     || has_servers && [SEARCH, CALL_TOOL].contains(&name))
                 && !without.iter().any(fits)
-        };
+        });
         let info = self.shared.parts.catalog.info(model);
-        let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
+        let servers = self.shared.parts.servers.as_ref();
+        let servers = servers.map(|servers| servers.for_agent(&info, Some(Arc::clone(&may_use))));
         let tools = self.tools.part(servers, may_use);
         if only_edits { tools.only_for_edits() } else { tools }
     }

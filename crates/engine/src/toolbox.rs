@@ -8,7 +8,7 @@ use blinkcode_api::Tool;
 use blinkcode_protocol::ToolSpec;
 
 use crate::{
-    ToolSource,
+    MayUse, ToolSource,
     crew::{SEARCH, defang},
     envelope::CALL_TOOL,
 };
@@ -26,8 +26,6 @@ pub(crate) struct Toolbox {
     may_use: Option<MayUse>,
 }
 
-type MayUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
-
 impl Toolbox {
     pub fn new(own: Vec<Arc<dyn Tool>>) -> Self {
         Self { own, ..Self::default() }
@@ -38,15 +36,11 @@ impl Toolbox {
     }
 
     /// The tools of an agent that gets those `may_use` lets through.
-    pub fn part(
-        &self,
-        servers: Option<Arc<dyn ToolSource>>,
-        may_use: impl Fn(&str) -> bool + Send + Sync + 'static,
-    ) -> Self {
+    pub fn part(&self, servers: Option<Arc<dyn ToolSource>>, may_use: MayUse) -> Self {
         let own = self.own.iter().filter(|tool| may_use(&tool.spec().name)).cloned().collect();
         // Who has no way to them hears nothing of them.
         let servers = servers.filter(|_| may_use(CALL_TOOL));
-        Self { own, servers, may_use: Some(Arc::new(may_use)) }
+        Self { own, servers, may_use: Some(may_use) }
     }
 
     /// For one who may change files and not make any.
@@ -92,6 +86,11 @@ impl Toolbox {
         if let Some(servers) = &self.servers {
             servers.forgotten();
         }
+    }
+
+    /// What this agent may have. `None` is everything.
+    pub fn allowed(&self) -> Option<MayUse> {
+        self.may_use.clone()
     }
 
     fn may_use(&self, name: &str) -> bool {
@@ -299,13 +298,14 @@ mod tests {
 
     #[test]
     fn an_agent_gets_a_part() {
-        let part = toolbox().part(Some(Arc::new(Server)), |name| name != "Read" && name != "mcp__git__log");
+        let part = toolbox()
+            .part(Some(Arc::new(Server)), Arc::new(|name: &str| name != "Read" && name != "mcp__git__log"));
         assert_eq!(names(&part.specs()), ["CallTool"]);
         assert!(part.take("Read").is_err() && part.take("mcp__git__log").is_err());
         assert!(part.take("mcp__git__blame").is_ok() && part.find("log").is_empty());
         let copy = part.copy();
         assert!(copy.take("mcp__git__log").is_err(), "a copy may use no more than the one it is of");
-        let without = toolbox().part(Some(Arc::new(Server)), |name| name == "Read");
+        let without = toolbox().part(Some(Arc::new(Server)), Arc::new(|name: &str| name == "Read"));
         assert!(without.take("mcp__git__blame").is_err() && without.find("blame").is_empty());
     }
 }
