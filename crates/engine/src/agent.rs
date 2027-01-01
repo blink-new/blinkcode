@@ -808,7 +808,7 @@ impl Agent {
         // Only now has the model read it. Until then the next start tells it again.
         for command in std::mem::take(&mut self.earlier) {
             let note = String::new();
-            self.host.emit(EventBody::BackgroundFinished { id: command.id, note });
+            self.host.emit(EventBody::BackgroundFinished { id: command.id, note, code: None });
         }
         for input in inputs {
             match input {

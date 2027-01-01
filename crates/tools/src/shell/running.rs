@@ -417,10 +417,11 @@ impl Driver {
         let told = {
             let facts = lock(&self.running.facts);
             self.running.phase.send_replace(Phase::Ended(code));
-            facts.host.clone().map(|host| (host, self.last_note(&facts, code)))
+            let by_itself = facts.stopped_because.is_none().then_some(code);
+            facts.host.clone().map(|host| (host, self.last_note(&facts, code), by_itself))
         };
-        if let Some((host, note)) = told {
-            host.background_event(&self.running.id, note, true);
+        if let Some((host, note, code)) = told {
+            host.background_ended(&self.running.id, note, code);
         }
     }
 

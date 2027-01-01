@@ -87,13 +87,6 @@ impl InBackground {
 const RUN: &str = "Commands";
 const ENDED: &str = "Ended";
 
-/// `shell_1 (npm test) ended with exit code 1 after 12 s. Its last lines: …`. The command can have any words in it, so
-/// the last ones of the first line count.
-fn code_in(note: &str) -> Option<i32> {
-    let (_, rest) = note.lines().next()?.rsplit_once("ended with exit code ")?;
-    rest.split(' ').next()?.parse().ok()
-}
-
 #[derive(Debug, Default)]
 pub struct Background {
     all: Vec<InBackground>,
@@ -122,9 +115,9 @@ impl Background {
                 });
             }
             // It keeps its row until somebody has seen it: whoever is about to stop this one would stop another.
-            EventBody::BackgroundFinished { id, note } => {
+            EventBody::BackgroundFinished { id, code, .. } => {
                 if let Some(known) = self.get(id) {
-                    known.ended = Some((happened, code_in(note)));
+                    known.ended = Some((happened, *code));
                     known.is_whole = known.file.is_none();
                 }
                 self.asked_at = 0;
@@ -152,6 +145,11 @@ impl Background {
 
     pub fn find(&self, id: &str) -> Option<&InBackground> {
         self.all.iter().find(|command| command.id == id)
+    }
+
+    /// It ended in an earlier run of this session, so nobody looks for it here.
+    pub fn forget(&mut self, id: &str) {
+        self.all.retain(|command| command.id != id);
     }
 
     /// How many run.
@@ -277,26 +275,5 @@ impl OneCommand {
             wrap(&Line::new(&text::exact(line), TEXT), width, &none, &none, &mut out);
         }
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_note_says_how_it_ended() {
-        for (note, code) in [
-            (
-                "shell_1 (npm test) ended with exit code 1 after 12 s. Its last lines:\nended with exit code 5 ",
-                Some(1),
-            ),
-            ("shell_1 (echo ended with exit code 7 x) ended with exit code 0 after 1 s.", Some(0)),
-            ("shell_1 (x) ended with exit code -1 after 1 s.", Some(-1)),
-            ("shell_1 (x) was stopped: it reached the time limit", None),
-            ("", None),
-        ] {
-            assert_eq!(code_in(note), code, "{note}");
-        }
     }
 }

@@ -998,7 +998,7 @@ impl App {
             away.hear(&event);
         }
         self.background.hear(&event, happened, &self.folder);
-        if let EventBody::BackgroundFinished { id, note } = &event.body {
+        if let EventBody::BackgroundFinished { id, note, .. } = &event.body {
             self.background_ended(id, note);
         }
         match event.body {

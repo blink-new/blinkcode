@@ -47,3 +47,24 @@ async fn a_server_is_listed_and_gone_after_it_was_stopped() {
         "{screen}"
     );
 }
+
+/// How a command ended is its exit code, whatever words stand in it or in what it printed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_code_says_how_a_command_ended() {
+    let stage = Stage::new([]).await;
+    let fails = "echo 'one\ntwo ended with exit code 0 '; until [ -e go ]; do sleep 0.05; done; exit 3";
+    let call = json!({"command": fails, "description": "check", "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", call)]));
+    stage.model.push(Reply::text("It runs."));
+    stage.model.push(Reply::text("I saw it."));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "check it");
+    terminal.wait_for("It runs.").unwrap();
+    stage.write("go", "");
+    terminal.wait_for("exit 3").unwrap();
+    terminal.wait_for("I saw it.").unwrap();
+    say(&terminal, "/tasks");
+    terminal.wait_for("Ended").unwrap();
+    assert!(terminal.screen().contains("✗"), "{}", terminal.screen());
+}

@@ -564,11 +564,18 @@ impl AgentHost {
         }
     }
 
-    /// Tells what a background command did, as `kind`: with a note that wakes the model, or not.
-    pub fn hear_background(&self, id: &str, note: String, ended: bool, kind: fn(String) -> Input) {
+    /// Tells what a background command did, as `kind`: with a note that wakes the model, or not. `ended` has its exit
+    /// code, when it ended by itself.
+    pub fn hear_background(
+        &self,
+        id: &str,
+        note: String,
+        ended: Option<Option<i32>>,
+        kind: fn(String) -> Input,
+    ) {
         let note = self.shared.masker.mask(&note).into_owned();
-        let was_running = ended && lock(&self.background).remove(id).is_some();
-        if ended {
+        let was_running = ended.is_some() && lock(&self.background).remove(id).is_some();
+        if ended.is_some() {
             self.end_watch(id);
         }
         if !note.is_empty() {
@@ -576,7 +583,7 @@ impl AgentHost {
         }
         // Last, so that a script that waits for it finds the note already there.
         if was_running {
-            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
+            self.emit(EventBody::BackgroundFinished { id: id.into(), note, code: ended.flatten() });
         }
     }
 
@@ -878,7 +885,11 @@ impl SessionHost for AgentHost {
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
-        self.hear_background(id, note, ended, Input::Note);
+        self.hear_background(id, note, ended.then_some(None), Input::Note);
+    }
+
+    fn background_ended(&self, id: &str, note: String, code: Option<i32>) {
+        self.hear_background(id, note, Some(code), Input::Note);
     }
 
     async fn sent_to_background(&self, call_id: &str) {

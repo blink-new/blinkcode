@@ -28,6 +28,7 @@ mod takeover;
 mod trust;
 
 use std::{
+    collections::HashSet,
     io::IsTerminal,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -397,8 +398,16 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
         (before, unread) = earlier::for_the_screen(&session_id);
-        // What an earlier program had in the background isn't ours to show or to stop.
-        before.retain(|event| !matches!(event.body, EventBody::BackgroundStarted { .. }));
+        // What an earlier program still had in the background isn't ours to show or to stop.
+        let ends = |event: &Event| match &event.body {
+            EventBody::BackgroundFinished { id, note, .. } if !note.is_empty() => Some(id.clone()),
+            _ => None,
+        };
+        let ended: HashSet<String> = before.iter().filter_map(ends).collect();
+        before.retain(|event| match &event.body {
+            EventBody::BackgroundStarted { id, .. } => ended.contains(id),
+            _ => true,
+        });
         name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());

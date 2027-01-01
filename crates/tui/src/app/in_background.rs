@@ -12,6 +12,8 @@ use crate::{
     work_list::{Row, WorkList},
 };
 
+/// What ended longer ago isn't said in the last row.
+const IS_NEWS_MS: u64 = 60_000;
 pub(super) const NOTHING_RUNS: &str = "Nothing runs in the background";
 
 impl App {
@@ -114,6 +116,11 @@ impl App {
         }
         let (how, took, style) = command.in_words();
         self.transcript_of(command.agent.as_deref()).note(&format!("{} {how} {took}", command.title), style);
+        // In a session that goes on, it is told again what ended long ago.
+        let happened = command.ended.map_or(self.now, |(at, _)| at);
+        if self.has_clock && self.now.saturating_sub(happened) > IS_NEWS_MS {
+            return self.background.forget(id);
+        }
         if is_read {
             return;
         }

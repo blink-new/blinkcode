@@ -24,11 +24,13 @@ fn starts(person: &mut Person, agent: Option<&str>, id: &str, title: &str) {
 
 /// By itself with this code, or stopped when there is none.
 fn ends(person: &mut Person, id: &str, code: &str) {
-    let note = match code {
-        "" => String::new(),
-        code => format!("{id} ({SERVER}) ended with exit code {code} after 3 s. Its last lines:\nbye"),
-    };
-    person.sees(None, json!({"type": "background_finished", "id": id, "note": note}));
+    let mut event = json!({"type": "background_finished", "id": id, "note": ""});
+    if let Ok(code) = code.parse::<i32>() {
+        // Words for the model. What the screen says comes from the code.
+        event["note"] = json!(format!("{id} ({SERVER}) is over. Its last lines:\nended with exit code 7 "));
+        event["code"] = json!(code);
+    }
+    person.sees(None, event);
 }
 
 /// What the screen wants to read now, each with what its file has.
@@ -398,4 +400,25 @@ fn who_comes_back_reads_what_ended() {
     person.waits(600_000);
     person.app.input(blinkcode_tui::Input::Focus(true));
     assert!(!person.screen().contains("While you were away"), "{}", person.screen());
+}
+
+/// In a session that goes on, what ended long ago has the same one row, and nothing else speaks of it.
+#[test]
+fn what_ended_in_an_earlier_run_has_one_row() {
+    let mut person = Person::with_agents(0);
+    person.size = (80, 24);
+    person.waits(7_200_000);
+    let old = |person: &mut Person, body: serde_json::Value| {
+        let mut event = json!({"seq": 90, "at": 3_600_000});
+        event.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        person.app.event(serde_json::from_value(event).unwrap());
+    };
+    old(&mut person, json!({"type": "background_started", "id": "shell_1", "title": "npm test"}));
+    let note = "shell_1 (npm test) ended with exit code 1 after 2 s. Its last lines:\none\ntwo";
+    old(&mut person, json!({"type": "background_finished", "id": "shell_1", "note": note, "code": 1}));
+    person.turn_ends();
+    let screen = person.screen();
+    assert!(screen.contains("npm test failed after") && !screen.contains("Its last lines"), "{screen}");
+    assert!(!screen.contains("· ctrl+t"), "{screen}");
+    assert!(person.ctrl('t').contains("Nothing runs in the background"));
 }
