@@ -16,7 +16,7 @@ mod walk;
 pub use backwards::{Backwards, Skips};
 #[cfg(test)]
 pub(crate) use db::Db;
-pub use git::{HeadMove, head_moves};
+pub use git::{HeadMove, ObjectId, branch, head_moves};
 
 use std::{
     collections::{HashMap, HashSet},

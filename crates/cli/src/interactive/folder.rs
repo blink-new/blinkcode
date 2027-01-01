@@ -13,6 +13,8 @@ use blinkcode_api::holds_a_home;
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRetention, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
+/// Read from its file: no program is started before the first frame.
+pub use blinkcode_store::branch;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
     AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Others, Price,
@@ -102,19 +104,6 @@ pub fn name(path: &Path) -> String {
         Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         None => path.display().to_string(),
     }
-}
-
-/// The Git branch, read from its file: no program is started before the first frame.
-pub fn branch(path: &Path) -> Option<String> {
-    let git = path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
-    // In a worktree `.git` is a file that names the real folder.
-    let git = match fs::read_to_string(&git) {
-        Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
-        Err(_) => git,
-    };
-    let head = fs::read_to_string(git.join("HEAD")).ok()?;
-    let head = head.trim();
-    Some(head.strip_prefix("ref: refs/heads/").map_or_else(|| head.chars().take(8).collect(), str::to_owned))
 }
 
 impl Host for Folder {
@@ -660,7 +649,7 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{ago, lately};
+    use super::{ago, branch, lately};
 
     /// 2F11
     #[test]
@@ -678,6 +667,23 @@ mod tests {
         ]);
         assert_eq!(lately(files), ["lib/new.js", "test/a/y.js", "test/a/x.js", "lib/", "test/a/"]);
         assert_eq!(lately(vec![at(1, "a.txt")]), ["a.txt"]);
+    }
+
+    /// STATE-207: this is read after every command, and a command can put a pipe there.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_the_branch_holds_up_nobody() {
+        let folder = tempfile::tempdir().unwrap();
+        let head = folder.path().join(".git/HEAD");
+        std::fs::create_dir(folder.path().join(".git")).unwrap();
+        std::fs::write(&head, "ref: refs/heads/look/one\n").unwrap();
+        assert_eq!(branch(&folder.path().join("deep/er")).as_deref(), Some("look/one"));
+        std::fs::remove_file(&head).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&head).status().unwrap().success());
+        let (answer, answered) = std::sync::mpsc::channel();
+        let path = folder.path().to_owned();
+        std::thread::spawn(move || answer.send(branch(&path)));
+        assert_eq!(answered.recv_timeout(Duration::from_secs(10)), Ok(None));
     }
 
     #[test]

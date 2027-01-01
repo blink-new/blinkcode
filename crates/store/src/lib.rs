@@ -42,8 +42,8 @@ mod store;
 pub use changes::{
     BEYOND_UNDO, Backwards, BaselineState, ChangeJournal, ChangeLimits, ChangeSource, ChangedFile,
     CommandChanges, CommandWatch, Conflict, ContentId, Encoding, FileState, Fingerprint, HeadMove, LineEnd,
-    OnConflict, ProjectCopy, RewindPlan, RewindReport, RewindScope, Skips, TextFormat, Uncovered,
-    UncoveredReason, copy_project, head_moves, open_folders,
+    ObjectId, OnConflict, ProjectCopy, RewindPlan, RewindReport, RewindScope, Skips, TextFormat, Uncovered,
+    UncoveredReason, branch, copy_project, head_moves, open_folders,
 };
 pub use error::{Result, StoreError};
 pub use export::{ExportFormat, ExportOptions};

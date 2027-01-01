@@ -1,4 +1,5 @@
-//! Which files Git knows, read from its index without running Git or writing anything.
+//! What Git knows, read from its own files without running Git or writing anything. Those files can come from anybody
+//! with a folder, and a command of the agent can write them.
 
 use std::{
     collections::HashSet,
@@ -31,33 +32,66 @@ pub(crate) fn commits_since(folder: &Path, since: u64) -> usize {
     }
 }
 
+/// The name that Git gives to a commit or a tree: 40 or 64 hex digits, and nothing else. So none that was read from a file
+/// can be an option or a path when Git gets to see it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ObjectId(String);
+
+impl ObjectId {
+    pub fn parse(text: &str) -> Option<Self> {
+        let is_name = [40, 64].contains(&text.len()) && text.bytes().all(|digit| digit.is_ascii_hexdigit());
+        is_name.then(|| Self(text.to_owned()))
+    }
+
+    /// The tree without any file, which every repository knows.
+    pub fn empty_tree() -> Self {
+        Self("4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// How HEAD went from one commit to another one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadMove {
     /// In seconds since 1970. Git keeps no finer time.
     pub at: u64,
-    /// Only zeros when there was no commit yet.
-    pub from: String,
-    to: String,
+    /// The empty tree when there was no commit yet.
+    pub from: ObjectId,
+    to: ObjectId,
     is_commit: bool,
 }
 
-/// What Git's own record says of a folder since a time, in milliseconds since 1970, the newest first.
+/// What Git's own record says of a folder since a time, in milliseconds since 1970, the newest first. What isn't a line
+/// of Git is left out.
 pub fn head_moves(folder: &Path, since: u64) -> Vec<HeadMove> {
     let record = around(folder).and_then(|(_, git)| place::read_some(&git.join("logs/HEAD"), 64 << 20).ok());
     let record = record.unwrap_or_default();
     // `<from> <to> <name> <<address>> <seconds> <zone>\t<what>`
     let entry = |line: &[u8]| {
-        let line = String::from_utf8_lossy(line).into_owned();
+        let line = String::from_utf8_lossy(line);
         let (who, what) = line.split_once('\t')?;
         let at: u64 = who.rsplit(' ').nth(1)?.parse().ok()?;
-        let mut ids = who.split(' ').map(str::to_owned);
+        let mut ids = who.split(' ').map(|id| {
+            let has_none = id.bytes().all(|digit| digit == b'0');
+            ObjectId::parse(id).map(|id| if has_none { ObjectId::empty_tree() } else { id })
+        });
         let is_commit =
             ["commit", "merge", "cherry-pick", "revert"].iter().any(|word| what.starts_with(word));
-        (at >= since / 1000).then_some(HeadMove { at, from: ids.next()?, to: ids.next()?, is_commit })
+        Some(HeadMove { at, from: ids.next()??, to: ids.next()??, is_commit })
     };
-    let lines = record.split(|byte| *byte == b'\n').rev().skip_while(|line| line.is_empty());
-    lines.map_while(entry).collect()
+    let lines = record.split(|byte| *byte == b'\n').rev();
+    lines.filter_map(entry).take_while(|went| went.at >= since / 1000).collect()
+}
+
+/// The branch of a folder, or the beginning of its commit when it is on none.
+pub fn branch(folder: &Path) -> Option<String> {
+    let (_, git) = around(folder)?;
+    let head = String::from_utf8(place::read_some(&git.join("HEAD"), 1 << 16).ok()?).ok()?;
+    let head = head.trim();
+    Some(head.strip_prefix("ref: refs/heads/").map_or_else(|| head.chars().take(8).collect(), str::to_owned))
 }
 
 /// The files Git tracks around a folder, by real path. `None` when there is no repository or
@@ -189,6 +223,20 @@ mod tests {
             assert_eq!(tracked(&dir.path().join("deep")), Some(want), "version {version}");
         }
     }
+
+    /// Nothing else can be made of it, whatever a file says.
+    #[test]
+    fn the_name_of_a_commit_is_hex_digits_and_nothing_else() {
+        let (short, long) = ("0123456789abcdefABCD".repeat(2), "0123456789abcdef".repeat(4));
+        for name in [&short, &long] {
+            assert_eq!(ObjectId::parse(name).unwrap().as_str(), name);
+        }
+        let option = format!("{:-<40}", "--output=/tmp/x");
+        for other in ["", "HEAD", &short[1..], &format!("{short}0"), &format!("{}\n", &short[1..]), &option] {
+            assert_eq!(ObjectId::parse(other), None, "{other:?}");
+        }
+    }
+
     /// A commit of the same second counts: Git keeps no finer time.
     #[test]
     fn commits_are_counted_from_a_time_until_the_branch_is_back() {
@@ -204,8 +252,13 @@ mod tests {
             ("d", "a", 400, "reset: moving to a"),
         ];
         let text = |entries: &[(&str, &str, u64, &str)]| -> String {
-            let line =
-                |(from, to, at, what): &(_, _, _, _)| format!("{from} {to} A B <a@b.c> {at} -0800\t{what}\n");
+            let line = |(from, to, at, what): &(&str, &str, _, _)| {
+                // What isn't of Git hides none of what is.
+                let (from, to) = (from.repeat(40), to.repeat(40));
+                format!(
+                    "{from} {to} A B <a@b.c> {at} -0800\t{what}\n--output=x {to} A <a> {at} -0800\tcommit: x\n"
+                )
+            };
             entries.iter().map(line).collect()
         };
         fs::write(&record, text(&entries[..4])).unwrap();
@@ -214,7 +267,9 @@ mod tests {
             assert_eq!(commits_since(&deep, since), count, "since {since}");
         }
         let moves: Vec<_> = head_moves(&deep, 101_000).into_iter().map(|went| (went.at, went.from)).collect();
-        assert_eq!(moves, [(300, "c".into()), (300, "b".into()), (200, "a".into())]);
+        let id = |digit: &str| ObjectId::parse(&digit.repeat(40)).unwrap();
+        assert_eq!(moves, [(300, id("c")), (300, id("b")), (200, id("a"))]);
+        assert_eq!(head_moves(&deep, 0).pop().unwrap().from, ObjectId::empty_tree());
         fs::write(&record, text(&entries)).unwrap();
         assert_eq!(commits_since(&deep, 101_000), 0, "the branch is back where it was");
         fs::write(&record, "nothing of Git's\n").unwrap();

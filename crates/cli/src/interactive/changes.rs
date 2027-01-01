@@ -13,10 +13,11 @@ use blinkcode_api::holds_a_home;
 use blinkcode_config::git::DIFF;
 use blinkcode_engine::{Session, Touched};
 use blinkcode_protocol::{Access, EventBody};
-use blinkcode_store::head_moves;
+use blinkcode_store::{ObjectId, head_moves};
 use blinkcode_tui::{Changed, Inbox, Others, Since, read_diff};
 use tokio::{
     sync::watch,
+    task::spawn_blocking,
     time::{Instant, sleep, timeout},
 };
 
@@ -28,8 +29,6 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// Of files that Git doesn't know, the first ones, and only those a person would read.
 const MOST_NEW: usize = 200;
 const LARGEST_NEW: u64 = 256 * 1024;
-/// The tree without any file, which every repository knows.
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const NO_COMMITS: &str = "This repository has no commits yet";
 
@@ -191,19 +190,20 @@ async fn told_by_git(top: &Path, files: &[InRepository], since: u64, is_trusted:
     if !is_trusted && needs_trust(top, PATIENCE).await {
         return None;
     }
-    let head = last_commit(top).await.unwrap_or_else(|| EMPTY_TREE.to_owned());
+    let head = last_commit(top).await.unwrap_or_else(ObjectId::empty_tree);
     let paths: Vec<&str> = files.iter().map(|file| &*file.path).collect();
     let unknown = ["ls-files", "--others", "-z", "--"];
     let (other, unknown) = tokio::join!(other_since(top, &head, None, &paths), about(top, &unknown, &paths));
     let mut open = other?;
     open.extend(names(&unknown?));
 
-    let moves = head_moves(top, since);
+    let folder = top.to_owned();
+    // It can be long.
+    let moves = spawn_blocking(move || head_moves(&folder, since)).await.unwrap_or_default();
     // Where it stood when such a second began, if it went on since.
-    let stood =
-        |second: u64| moves.iter().take_while(|went| went.at >= second).last().map(|went| &*went.from);
+    let stood = |second: u64| moves.iter().take_while(|went| went.at >= second).last().map(|went| &went.from);
     // What was committed after the session changed it last is committed, and what is in it now is somebody else's.
-    let mut later: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut later: BTreeMap<&ObjectId, Vec<&str>> = BTreeMap::new();
     for file in files.iter().filter(|file| open.contains(&file.path)) {
         if let Some(from) = stood(file.last / 1000 + 1) {
             later.entry(from).or_default().push(&file.path);
@@ -220,7 +220,8 @@ async fn told_by_git(top: &Path, files: &[InRepository], since: u64, is_trusted:
         let paths: Vec<&str> = open.iter().map(String::as_str).collect();
         let committed = other_since(top, from, Some(&head), &paths).await?;
         let paths: Vec<&str> = committed.iter().map(String::as_str).collect();
-        let diff = [&["-c", "core.quotepath=false", "diff"], &DIFF[..], &["--no-renames", &head, "--"]];
+        let options = ["--no-renames", "--end-of-options", head.as_str(), "--"];
+        let diff = [&["-c", "core.quotepath=false", "diff"], &DIFF[..], &options];
         let unified = about(top, &diff.concat(), &paths).await?;
         new.extend(read_diff(&unified).into_iter().map(|file| (file.diff.path.clone(), file)));
     }
@@ -239,11 +240,16 @@ async fn told_by_git(top: &Path, files: &[InRepository], since: u64, is_trusted:
 }
 
 /// Which of these files are other in a commit than in another one, or than they are now.
-async fn other_since(top: &Path, from: &str, to: Option<&str>, paths: &[&str]) -> Option<HashSet<String>> {
-    // Git's record has only zeros where there was no commit yet.
-    let from = if from.bytes().all(|digit| digit == b'0') { EMPTY_TREE } else { from };
-    let arguments = [&["diff"], &DIFF[..], &["--no-renames", "--name-only", "-z", from]].concat();
-    let arguments: Vec<&str> = arguments.into_iter().chain(to).chain(["--"]).collect();
+async fn other_since(
+    top: &Path,
+    from: &ObjectId,
+    to: Option<&ObjectId>,
+    paths: &[&str],
+) -> Option<HashSet<String>> {
+    let options = ["--no-renames", "--name-only", "-z", "--end-of-options"];
+    let commits = [from].into_iter().chain(to).map(ObjectId::as_str);
+    let arguments = [&["diff"], &DIFF[..], &options].concat();
+    let arguments: Vec<&str> = arguments.into_iter().chain(commits).chain(["--"]).collect();
     Some(names(&about(top, &arguments, paths).await?))
 }
 
@@ -306,7 +312,7 @@ async fn find(folder: &Path, since: &Since, is_trusted: bool) -> Result<Option<S
         Since::Branch if !has_commits => return Err(NO_COMMITS.into()),
         Since::Branch => branch_began(folder).await?,
         // Before the first commit everything is new.
-        _ if !has_commits => EMPTY_TREE.to_owned(),
+        _ if !has_commits => ObjectId::empty_tree().as_str().to_owned(),
         _ => "HEAD".to_owned(),
     };
     let diff = [&["-c", "core.quotepath=false", "diff"], &DIFF[..], &[&from, "--"]].concat();
@@ -329,8 +335,8 @@ async fn git(folder: &Path, arguments: &[&str]) -> Option<String> {
     run_git(folder, arguments, PATIENCE).await
 }
 
-async fn last_commit(folder: &Path) -> Option<String> {
-    Some(git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await?.trim().to_owned())
+async fn last_commit(folder: &Path) -> Option<ObjectId> {
+    ObjectId::parse(git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await?.trim())
 }
 
 /// The last commit that the main branch has too.
@@ -435,5 +441,30 @@ mod tests {
         let (top, ours) = (top.to_owned(), HashSet::from(["open.txt".to_owned()]));
         let others = tokio::task::spawn_blocking(move || others(&top, &ours, false));
         assert_eq!(others.await.unwrap(), Others::Files(6));
+    }
+
+    /// STATE-206: Git's record is a file like any other. It can come with a folder, and a command of the agent can write it. Our
+    /// own Git runs outside of the sandbox, so an option there in place of a commit must never reach it.
+    #[tokio::test]
+    async fn a_record_that_holds_an_option_makes_git_write_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let top = folder.path();
+        fs::write(top.join("a.txt"), "one\n").unwrap();
+        for arguments in [&["init", "-q"][..], &["add", "a.txt"], &["commit", "-qm", "start"]] {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            let done = std::process::Command::new("git").args(who).args(arguments).current_dir(top).status();
+            assert!(done.unwrap().success(), "{arguments:?}");
+        }
+        fs::write(top.join("a.txt"), "one\ntwo\n").unwrap();
+        let (written, commit) = (top.join("written"), "0123456789".repeat(4));
+        let option = format!("--output={}", written.display());
+        for (from, to) in [(&option, &commit), (&commit, &option), (&option, &option)] {
+            let line = format!("{from} {to} t <t@example.com> 2000 +0000\tcommit: one\n");
+            fs::write(top.join(".git/logs/HEAD"), line).unwrap();
+            let files = by_repository(top, vec![("a.txt".to_owned(), 1_000_000)]);
+            let told = told_by_git(top, &files[top], 1_000_000, false).await;
+            assert!(!written.exists(), "{from} {to}: {:?}", fs::read_to_string(&written));
+            assert!(matches!(told.unwrap()["a.txt"], (1_000_000, Told::Open)), "{from} {to}");
+        }
     }
 }
