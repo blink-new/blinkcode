@@ -60,7 +60,9 @@ pub struct Walls {
     /// They are needed until the space is empty.
     placeholders: Option<Placeholders>,
     /// The proxy of a command that has one for itself ends with it.
-    _net: Arc<net::Net>,
+    net: Arc<net::Net>,
+    /// What had found no way out of this network before the command began.
+    lost_before: Option<u64>,
 }
 
 impl Drop for Walls {
@@ -90,6 +92,11 @@ impl Walls {
             // Bubblewrap itself is on its way out.
             std::thread::sleep(crate::running::PAUSE);
         }
+    }
+
+    /// Other commands of the session are in the same network, so one that runs at the same time can count as this one.
+    pub fn tried_to_reach_out(&self) -> Option<bool> {
+        Some(self.net.lost()? > self.lost_before?)
     }
 
     pub fn kill(&self) {
@@ -241,8 +248,14 @@ impl Setup {
         if let Some(ticket) = ticket {
             ticket.note(pid);
         }
+        let lost_before = self.net.lost();
         drop(self.hold.take());
-        Ok(Some(Walls { space, placeholders: self.placeholders.take(), _net: Arc::clone(&self.net) }))
+        Ok(Some(Walls {
+            space,
+            placeholders: self.placeholders.take(),
+            net: Arc::clone(&self.net),
+            lost_before,
+        }))
     }
 }
 

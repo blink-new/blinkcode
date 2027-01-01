@@ -739,7 +739,7 @@ impl Questions {
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Vec<Line>> {
-        let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
+        let rule = text::exact_row(question.lasting_rule().unwrap_or("")).into_owned();
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
                 choices::Choice::new(format!("Yes, always allow {rule} in this project"), ""),
@@ -929,7 +929,7 @@ impl Permission {
         }
         let start = if named.len() == 1 { "It leads to" } else { "One leads to" };
         for place in places {
-            let line = Line::new(&format!("{start} {}", text::exact(&place.to_string_lossy())), WARN);
+            let line = Line::new(&format!("{start} {}", text::exact_row(&place.to_string_lossy())), WARN);
             wrap(&line, width, &Line::default(), &Line::new("  ", WARN), out);
         }
     }
@@ -938,7 +938,7 @@ impl Permission {
     pub fn title(&self, root: &str, width: usize, more: usize) -> Line {
         let named = |paths| name_files(self.named(paths).0, root, width);
         let mut what = match &self.access {
-            Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
+            Access::None => format!("Let it use {}?", text::exact_row(&self.call.name)),
             Access::Read { paths } => format!("Read {}?", named(paths)),
             Access::Write { paths } => {
                 format!("{} {}?", if self.is_new { "Create" } else { "Change" }, named(paths))
@@ -947,11 +947,11 @@ impl Permission {
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
             Access::Mcp(name) => {
-                format!("Use {} from {}?", text::exact(&name.tool), text::exact(&name.server))
+                format!("Use {} from {}?", text::exact_row(&name.tool), text::exact_row(&name.server))
             }
         };
         if let Some(agent) = &self.agent {
-            what = format!("{}: {what}", text::exact(&agent.name));
+            what = format!("{}: {what}", text::exact_row(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
         let waiting = match more {
@@ -1007,16 +1007,13 @@ impl Permission {
             }
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
-                let paths: Vec<_> =
-                    self.named(paths).0.iter().map(|path| path.display().to_string()).collect();
-                quoted(&paths.join("\n"), None, out);
+                quoted(&each_in_a_row(self.named(paths).0), None, out);
             }
             Access::Write { paths } => {
                 // The title says how many there are, and here is which.
                 let named = self.named(paths).0;
                 if named.len() > 1 {
-                    let paths: Vec<_> = named.iter().map(|path| path.display().to_string()).collect();
-                    quoted(&paths.join("\n"), None, out);
+                    quoted(&each_in_a_row(named), None, out);
                     out.push(Line::default());
                 }
                 match self.change() {
@@ -1046,7 +1043,7 @@ impl Permission {
         let mut diff = Diff { path: field(&arguments, "file_path")?, ..Diff::default() };
         let mut add = |old: &str, new: &str| {
             let lines = |change: Change, text: &str| {
-                text.lines().map(|line| (change, line.to_owned())).collect::<Vec<_>>()
+                text.split_inclusive('\n').map(|line| (change, line.to_owned())).collect::<Vec<_>>()
             };
             let mut hunk = Hunk { old_start: 0, new_start: 0, lines: lines(Change::Removed, old) };
             hunk.lines.extend(lines(Change::Added, new));
@@ -1061,7 +1058,7 @@ impl Permission {
         } else {
             add(&field(&arguments, "old_string")?, &field(&arguments, "new_string")?);
         }
-        Some(diff)
+        Some(diff.with_ends_settled())
     }
 
     /// A reason can quote part of a command or a path. Its own backticks must survive the quote.
@@ -1081,13 +1078,13 @@ impl Permission {
     pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
         if !self.reason.trim().is_empty() {
             let label = if self.is_risky() { "Risk" } else { "Why" };
-            let words = text::exact(self.reason.trim()).replace('\n', " ");
+            let words = text::exact_row(self.reason.trim());
             let reason =
                 if self.has_backticks() { Line::new(&words, TEXT) } else { Line::with_code(&words, TEXT) };
             frame::fact(label, TEXT.bold(), &reason, width, out);
         }
         let mut fact = |name: &str, value: &str| {
-            let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
+            let value = Line::new(&text::exact_row(value), TEXT);
             frame::fact(name, TEXT.bold(), &value, width, out);
         };
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
@@ -1128,7 +1125,14 @@ const LEAST_NAME: usize = 16;
 /// A file in the project by its place there, and any other one by its whole path.
 fn name_of(path: &Path, root: &str) -> String {
     let inside = path.strip_prefix(root).ok().filter(|rest| !root.is_empty() && rest.file_name().is_some());
-    text::exact(&inside.unwrap_or(path).to_string_lossy()).into_owned()
+    text::exact_row(&inside.unwrap_or(path).to_string_lossy()).into_owned()
+}
+
+/// A line feed in the name of one would make two of it.
+fn each_in_a_row(paths: &[PathBuf]) -> String {
+    let rows: Vec<_> =
+        paths.iter().map(|path| text::exact_row(&path.to_string_lossy()).into_owned()).collect();
+    rows.join("\n")
 }
 
 /// With its folder, because many files have the same name. The path of one outside the project is there in full or
@@ -1142,7 +1146,7 @@ fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
             let room = width.saturating_sub(LEAST_BESIDE).max(LEAST_NAME);
             let is_shown = inside.is_some() || text::width(&name) <= room;
             let last = only.file_name().filter(|_| !is_shown).map(|name| name.to_string_lossy());
-            let name = last.map_or(name, |last| text::exact(&last).into_owned());
+            let name = last.map_or(name, |last| text::exact_row(&last).into_owned());
             text::shorten_middle(&name, room).into_owned()
         }
         many => format!("{} files", many.len()),

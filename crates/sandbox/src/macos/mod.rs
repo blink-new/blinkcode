@@ -127,6 +127,11 @@ impl Walls {
         None
     }
 
+    /// Nobody counts here what the policy refused.
+    pub fn tried_to_reach_out(&self) -> Option<bool> {
+        None
+    }
+
     pub fn pause(&self, longest: Duration) {
         std::thread::sleep(crate::running::PAUSE.min(longest));
     }

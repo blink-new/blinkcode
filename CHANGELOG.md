@@ -4,6 +4,41 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+## [0.1.7] - 2027-01-01
+
+**Please update: this version gets out of your way in full access, and holds your rules in more places.**
+
+- **`git push` gets out in full access,** also at the end of a line such as `npm test && git push`.
+- **`--plain` takes what you type from the keyboard only.** For words from a pipe use `blinkcode -p`.
+- **A model you pick while an answer ends counts at once.** Before, the screen showed the old one until your next prompt.
+
+### Security
+
+- Full access asks before more removals that take your whole home folder or project.
+- Your rules count for a command that `fd` starts, as they do for `find`, and for what other commands start.
+
+### Changed
+
+- When a command fails because of the sandbox, the model reads that, and how the same command runs outside. Before, a script with a `git push` in it only said "unable to create temporary object directory" or "Couldn't connect to server", and the model looked for the mistake in the wrong place. On Linux the system itself says whether a command wanted to reach another computer, so a log that only speaks of it isn't taken for one.
+- **If you use hooks on Windows:** they and the status line now run in the Bash of Git for Windows, as in Claude Code, and in PowerShell where Git isn't installed. Before, they ran in `cmd`, where a script such as `"$CLAUDE_PROJECT_DIR"/.claude/hooks/guard.sh` failed. A line for `cmd` needs a small change: write `$HOME` for `%USERPROFILE%`, and paths with `/` or in quotes, or hand it to `cmd` with `cmd //c "…"`. Git's Bash can't start a `.cmd` file when its path and something you hand to it both have a space, so give it a path without one.
+- On Windows without Git, a hook before a call that fails in PowerShell refuses the call, as in Claude Code, because it is probably a guard written for Bash. `"onFailure": "continue"` lets it go on, and `"shell": "powershell"` says that a hook is meant for PowerShell.
+
+### Fixed
+
+- In full access `npm test && git push` reaches the server. Before, the push stayed in the sandbox and failed when something beside it ran code or changed a file. Now the whole line leaves as soon as one command in it has to. Your refusals and those of your company hold as before, and `rm -rf ~/photos; git push` still removes nothing there.
+- `--plain` takes what you type from the keyboard only. For words from a pipe use `blinkcode -p`.
+- A start is as fast as it was before 0.1.6.
+- Commits that are there stay as they are, also when you ask for a push. The line "Made with Blink Code" goes only into commits and pull requests that Blink Code writes itself.
+- A model or an effort that you choose while the last words of an answer arrive counts at once when the answer ends. Before, the screen showed the old one until your next prompt.
+- `/effort` and "default" count also when you choose them before the session has started, as on a slow computer. Before, nothing was changed and nothing was said.
+- A key typed on the first page never ends up in the prompt.
+- Characters that can't be seen are spelled out in questions and changes. Where a change turns the line ends of a file from CRLF into LF, or back, it says so.
+- On Windows `blinkcode -p` ends at once after its answer. Before, it sometimes never did.
+- On Windows, `"shell": "bash"` at a hook takes the Bash of Git, never that of WSL, and `"shell": "powershell"` takes PowerShell 7 where it is installed.
+- On Windows, `CLAUDE_CODE_GIT_BASH_PATH` names the Bash for the agent's commands, for hooks and for the status line, if yours isn't where Git puts it.
+- A hook for PowerShell can name its script with `${CLAUDE_PROJECT_DIR}`, and `/trust` shows that script and asks again when it changes.
+- A hook in PowerShell that ends with 2 stops the call, as one in Bash does.
+
 ## [0.1.6] - 2027-01-01
 
 **Please update: this version is about protection.** Your rules and the sandbox's settings mean what they do in Claude Code, and hold in more places. Some commands that ran before now ask, or stay in the sandbox: what changes is marked below.

@@ -316,6 +316,10 @@ impl RunningCommand for Running {
         alive
     }
 
+    fn tried_to_reach_out(&self) -> Option<bool> {
+        self.walls.as_ref()?.tried_to_reach_out()
+    }
+
     fn detach(mut self: Box<Self>) {
         self.stay();
     }

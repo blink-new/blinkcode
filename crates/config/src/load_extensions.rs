@@ -4,7 +4,7 @@
 //! happens the first time somebody asks: the first frame never waits for it.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -180,11 +180,7 @@ impl Extensions {
     /// The skill or command a typed or called name means, if it is on. A plugin's `p:name` is
     /// also found as `name` when nothing else has that name.
     pub fn skill(&self, name: &str) -> Option<&Skill> {
-        let name = name.trim_start_matches('/');
-        let by_folder = pick(&self.skills, name, |skill| &skill.entry);
-        // A name somebody has isn't free for others, also when that one is off.
-        let is_taken = self.skills.iter().any(|skill| key_of(&skill.entry.name) == key_of(name));
-        by_folder.or_else(|| self.called(name).next().filter(|_| !is_taken))
+        SkillNames::of(&self.skills).get(name)
     }
 
     /// All names of the skill that each name means. A rule for one of them is a rule for the skill.
@@ -198,38 +194,20 @@ impl Extensions {
             let with_plugin = bare.iter().filter_map(|name| Some(format!("{}:{name}", plugin?)));
             with_plugin.chain(bare.iter().cloned()).collect::<Vec<_>>()
         };
+        let meant = SkillNames::of(&self.skills);
         let all = self.skills.iter().flat_map(names_of);
-        all.filter_map(|name| Some((key_of(&name), names_of(self.skill(&name)?)))).collect()
-    }
-
-    /// Skills with this name in their head, the one that counts first. With and without the plugin.
-    fn called(&self, name: &str) -> impl Iterator<Item = &Skill> {
-        let key = key_of(name);
-        let mut found: Vec<&Skill> = self
-            .skills
-            .iter()
-            .filter(|skill| skill.entry.state.is_on())
-            .filter(|skill| {
-                skill.called.as_deref().is_some_and(|called| {
-                    let before = skill.entry.name.rsplit_once(':').map(|(before, _)| before);
-                    key_of(called) == key
-                        || before.is_some_and(|before| key_of(&format!("{before}:{called}")) == key)
-                })
-            })
-            .collect();
-        found.sort_by_key(|skill| std::cmp::Reverse(skill.entry.origin.level));
-        found.into_iter()
+        all.filter_map(|name| Some((key_of(&name), names_of(meant.get(&name)?)))).collect()
     }
 
     /// Two skills that say they have the same name. Their folders' names still work.
     fn say_claimed_twice(&mut self) {
         let mut problems = Vec::new();
+        let meant = SkillNames::of(&self.skills);
         let names: std::collections::BTreeSet<String> =
             self.skills.iter().filter_map(|skill| skill.called.as_deref().map(key_of)).collect();
         for name in names {
-            let claims: Vec<&Skill> = self.called(&name).collect();
-            let folder = self.skills.iter().find(|skill| key_of(&skill.entry.name) == name);
-            let counts = folder.or(claims.first().copied());
+            let claims = meant.called.get(&name).map_or(&[][..], Vec::as_slice);
+            let counts = meant.own.get(&name).or(claims.first()).copied();
             for other in claims.iter().filter(|other| counts.is_some_and(|one| !std::ptr::eq(one, **other))) {
                 let message = format!(
                     "`/{name}` starts {}. This one says it has that name too; type `/{}`.",
@@ -358,6 +336,54 @@ fn pick<'a, T>(all: &'a [T], name: &str, entry: impl Fn(&T) -> &Entry) -> Option
             && entry(item).name.split_once(':').is_some_and(|(_, own)| key_of(own) == key)
     });
     short.next().filter(|_| short.next().is_none())
+}
+
+/// Which skill each name means. Made once for all names, because looking through all skills for each
+/// of them takes longer than the whole start when there are a thousand.
+#[derive(Default)]
+struct SkillNames<'a> {
+    /// The first that has the name, on or off.
+    own: HashMap<String, &'a Skill>,
+    /// A plugin's, without the plugin. Nothing where two have it.
+    short: HashMap<String, Option<&'a Skill>>,
+    /// Those with this name in their head, the one that counts first. With and without the plugin.
+    called: HashMap<String, Vec<&'a Skill>>,
+}
+
+impl<'a> SkillNames<'a> {
+    fn of(skills: &'a [Skill]) -> Self {
+        let mut names = Self::default();
+        for skill in skills {
+            let name = &skill.entry.name;
+            names.own.entry(key_of(name)).or_insert(skill);
+            if !skill.entry.state.is_on() {
+                continue;
+            }
+            if let (Some(_), Some((_, short))) = (&skill.entry.plugin, name.split_once(':')) {
+                names.short.entry(key_of(short)).and_modify(|one| *one = None).or_insert(Some(skill));
+            }
+            if let Some(called) = &skill.called {
+                let whole = name.rsplit_once(':').map(|(before, _)| key_of(&format!("{before}:{called}")));
+                for key in whole.into_iter().chain([key_of(called)]) {
+                    names.called.entry(key).or_default().push(skill);
+                }
+            }
+        }
+        for found in names.called.values_mut() {
+            found.sort_by_key(|skill| std::cmp::Reverse(skill.entry.origin.level));
+        }
+        names
+    }
+
+    fn get(&self, name: &str) -> Option<&'a Skill> {
+        let key = key_of(name.trim_start_matches('/'));
+        // A name somebody has isn't free for others, also when that one is off.
+        if let Some(skill) = self.own.get(&key) {
+            return Some(*skill).filter(|skill| skill.entry.state.is_on());
+        }
+        let short = self.short.get(&key).copied().flatten();
+        short.or_else(|| self.called.get(&key)?.first().copied())
+    }
 }
 
 /// Names are the same in any case and any way to write an accent.

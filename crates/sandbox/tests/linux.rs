@@ -610,3 +610,31 @@ async fn nothing_of_ours_is_left_once_a_command_has_ended() {
     });
     assert!(left.is_empty(), "{} times: {left:?}", left.len());
 }
+
+/// The system counts what found no way out of the network of a session, and each command answers for what came since it
+/// began. What only speaks of it, or looks for a server of this computer, didn't try.
+#[tokio::test]
+async fn whether_a_command_wanted_to_leave_is_known() {
+    let mut ground = Ground::new();
+    for (line, tried) in [
+        ("true", false),
+        ("exec 3<>/dev/tcp/192.0.2.1/80", true),
+        ("echo Could not resolve host: example.com; exit 6", false),
+        ("exec 3<>/dev/tcp/127.0.0.1/9", false),
+        ("exec 3<>/dev/udp/192.0.2.1/53; echo x >&3", true),
+        ("exec 3<>/dev/tcp/2001:db8::1/80", true),
+        ("true", false),
+    ] {
+        let mut running = ground.start(line, ground.sandbox()).await;
+        running.wait().await.unwrap();
+        assert_eq!(running.tried_to_reach_out(), Some(tried), "{line}");
+    }
+    // Outside nobody asks.
+    let mut running = ground.start("true", Confinement::None).await;
+    running.wait().await.unwrap();
+    assert_eq!(running.tried_to_reach_out(), None);
+    ground.writable.clear();
+    let mut running = ground.start("true", ground.sandbox()).await;
+    running.wait().await.unwrap();
+    assert_eq!(running.tried_to_reach_out(), Some(false));
+}

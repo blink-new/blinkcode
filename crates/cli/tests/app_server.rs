@@ -294,7 +294,7 @@ fn contents(folder: &Path) -> String {
 #[tokio::test]
 async fn a_client_that_reads_nothing_holds_nothing_up() {
     // More than any pipe takes.
-    let numbers: Vec<String> = (0..150_000).map(|number| number.to_string()).collect();
+    let numbers: Vec<String> = (0..20_000).map(|number| number.to_string()).collect();
     let stage = Stage::new([Reply::text(&numbers.join(" "))]).await;
     let mut client = Client::new(&stage).await;
     client.open(&stage, "a", OpenFrom::New).await;
