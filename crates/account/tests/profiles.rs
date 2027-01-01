@@ -203,6 +203,19 @@ fn the_command_line_wins_then_the_variable_then_the_profile() {
     let given = KeyRequest { key: Some(format!(" {LIMITED}\n")), ..nothing() };
     assert_eq!(choose(&profiles, Some(TWO), given).unwrap().1, KeySource::CommandLine);
 
+    let printed = || KeyRequest { printed: Some(LIMITED.into()), ..nothing() };
+    let (key, source, words) = choose(&profiles, None, printed()).unwrap();
+    assert_eq!((key.as_str(), source), (LIMITED, KeySource::Helper));
+    assert_eq!(
+        words,
+        "Using the key from apiKeyHelper. It overrides the different key from the saved sign-in \"default\"."
+    );
+    assert_eq!(choose(&profiles, Some(TWO), printed()).unwrap().1, KeySource::Variable);
+    // One that can't be used is an error, and the saved sign-in doesn't pay in its place.
+    let other = KeyRequest { printed: Some("sk-ant-0123456789".into()), ..nothing() };
+    let error = choose(&profiles, None, other).unwrap_err().to_string();
+    assert!(error.starts_with("apiKeyHelper: ") && !error.contains("0123456789"), "{error}");
+
     for empty in ["", " "] {
         assert_eq!(choose(&profiles, Some(empty), nothing()).unwrap().0, ONE);
     }

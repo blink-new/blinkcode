@@ -70,9 +70,30 @@ fn the_draft_waits_behind_the_panel() {
     assert!(ready(&mut app, 4_000).contains("enter choose"));
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [Effect::SignIn]);
-    app.signed_in(Ok(Some(SignedIn::Same)));
+    app.signed_in(Ok(Some(SignedIn::Done("Acme".into()))));
     assert_eq!(app.take_commands(), [goes_on()]);
     assert!(draw(&mut app).marks("half a thought"));
+}
+
+/// 4P13: without a network the last row opens the session all the same, so it says that. Nothing was begun that one
+/// could cancel.
+#[test]
+fn without_a_network_the_last_row_says_what_comes() {
+    let offline = || {
+        let ways = vec![Answer::TryAgain, Answer::Local, Answer::Offline];
+        let mut app = App::new(Options::default());
+        app.trouble(Help { words: "This computer is offline.".into(), page: None, ways });
+        let screen = ready(&mut app, 3_000);
+        assert!(screen.contains("3   Continue without internet"), "{screen}");
+        assert!(!screen.contains("Cancel"), "{screen}");
+        app
+    };
+    for key in [Code::Escape, Code::Char('3')] {
+        let mut app = offline();
+        press(&mut app, key);
+        assert_eq!((app.take_effects(), app.take_commands()), (vec![], vec![]));
+        assert!(!draw(&mut app).contains("This computer is offline."), "{key:?}");
+    }
 }
 
 /// A key that was on its way to the prompt decides nothing.
@@ -143,7 +164,7 @@ fn a_trouble_at_the_start_keeps_what_is_written() {
     ready(&mut app, 4_000);
     press(&mut app, Code::Enter);
     assert_eq!(app.take_effects(), [Effect::SignIn]);
-    app.signed_in(Ok(Some(SignedIn::Same)));
+    app.signed_in(Ok(Some(SignedIn::Done("Acme".into()))));
     assert_eq!(app.take_commands(), []);
     assert!(draw(&mut app).marks("half a thought"));
 }

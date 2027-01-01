@@ -52,6 +52,7 @@ impl AgentHost {
             reason: format!("The swarm would change these files. {}", reasons(&asked)),
             suggested_rule: None,
             destructive,
+            by_mode: false,
         };
         // It has no turn that could be interrupted. A no ends it.
         let answered = self.shared.ask_permission(self, question, &CancellationToken::new()).await;

@@ -1854,7 +1854,7 @@ impl Source {
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, PluginError> {
-    match git::run_online(folder, args) {
+    match git::run_online(folder, args, &[]) {
         Ok(out) => Ok(String::from_utf8_lossy(&out).into_owned()),
         Err(why) => refused(why),
     }

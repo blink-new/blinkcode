@@ -14,6 +14,7 @@
 //!
 //! The state is [`Swarm`](blinkcode_protocol::Swarm), worked out from the events of the session.
 
+mod along;
 mod claim;
 mod command;
 mod copying;
@@ -31,6 +32,7 @@ mod schedule;
 mod tools;
 mod words;
 
+pub use along::{Along, bring, ignored_work};
 pub use claim::Claim;
 pub use command::run_to_end;
 pub use crew::{Crew, Done, Hire, Kept, Place, Price, Ran, Role, Words, Working};

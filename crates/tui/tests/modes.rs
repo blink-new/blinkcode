@@ -54,6 +54,9 @@ fn status_says_what_holds_commands_in_each_mode() {
         for (sandbox, says) in [(&free, usual), (&tight, strict), (&Sandbox::Missing, off)] {
             let page = one_row(&status(mode, sandbox.clone()));
             assert!(page.contains(says), "{mode} {sandbox:?}: {page}");
+            let stands = cfg!(target_os = "linux") && *sandbox != Sandbox::Missing && mode != "plan";
+            let about = "Empty folders such as .claude can stand in the project while a command runs";
+            assert_eq!(page.contains(about), stands, "{mode} {sandbox:?}: {page}");
         }
         let page = one_row(&status(mode, Sandbox::NothingRuns("This computer has none.".into())));
         assert!(
@@ -148,16 +151,21 @@ fn each_mode_has_its_own_mark_and_color() {
     }
 }
 
-/// 2A8: the short explanation survives the current-mode label, and /permissions adds the sandbox context.
+/// 2A8: the short explanation survives the current-mode label, and /permissions adds the sandbox context. Nothing says
+/// that commands ask before they read elsewhere: `cat` does, and a script that reads the same file doesn't.
 #[test]
-fn modes_explain_which_commands_ask_to_read_outside_the_project() {
+fn modes_explain_what_happens_outside_the_project() {
     for (mode, short, words) in [
         (
             "accept-edits",
-            "Edits the project, asks to read elsewhere",
-            "Commands ask to read outside the project",
+            "Edits the project, asks to edit elsewhere",
+            "Asks before it changes files elsewhere, except temporary files",
         ),
-        ("auto", "Edits the project, may read elsewhere", "Commands may read outside the project"),
+        (
+            "auto",
+            "Edits the project, may read elsewhere",
+            "Commands may read outside the project, except where keys and logins are kept",
+        ),
     ] {
         let mut person = starts_with(mode);
         person.size = (80, 24);
@@ -165,12 +173,13 @@ fn modes_explain_which_commands_ask_to_read_outside_the_project() {
         let menu = person.types("/mode ");
         assert!(menu.contains(&format!("{short}  in use")), "{menu}");
         person.press(Code::Escape);
-        person.app.show_rules(&[]);
+        person.app.show_rules(Vec::new());
         let page = one_row(&person.screen());
         assert!(
             page.contains(&format!("Edits project files and runs commands in the sandbox. {words}")),
             "{page}"
         );
+        assert!(![menu, page].iter().any(|words| words.contains("to read")), "{mode}");
     }
 }
 
@@ -183,7 +192,7 @@ fn a_mode_says_what_it_does_with_commands() {
     let with = person.types("/mode ");
     for words in [
         "Asks before edits, commands run sandboxed",
-        "Edits the project, asks to read elsewhere",
+        "Edits the project, asks to edit elsewhere",
         "Proposes a plan without making changes",
         "Edits the project, may read elsewhere",
         "Commands run sandboxed, edits need a rule",
@@ -343,6 +352,42 @@ fn a_model_and_a_level_are_kept_from_everywhere() {
     assert_eq!(saves(&mut person), Vec::<String>::new());
 }
 
+/// A slip would stay for all sessions, so a name that a provider doesn't list takes a second Enter. Where nobody
+/// knows the models of a provider, and for Blink, one is enough.
+#[test]
+fn a_name_that_the_provider_does_not_list_is_asked_about_once() {
+    let listed = |name: &str| Choice {
+        value: name.into(),
+        model: Some(Model { id: name.into(), name: name.into(), ..Model::default() }),
+        ..Choice::default()
+    };
+    let chooses = |in_use: &str, typed: &str| {
+        let mut person = starts_with("default");
+        person.sees(None, json!({"type": "model_changed", "model": in_use}));
+        person.app.set_models(["zai/glm", "work:coder", "work:small:8b"].map(listed).to_vec(), false);
+        person.types(&format!("/model {typed}"));
+        let screen = person.press(Code::Enter);
+        (person, screen)
+    };
+    for (in_use, typed) in [("coder", "/model"), ("zai/glm", "work:/model")] {
+        let (mut person, screen) = chooses(in_use, typed);
+        assert!(screen.contains("work doesn't list a model"), "{screen}");
+        assert_eq!((person.sent(), saves(&mut person)), (vec![], vec![]), "{screen}");
+        person.press(Code::Enter);
+        assert_eq!(person.sent(), [Command::SetModel { model: typed.into() }]);
+    }
+    for (in_use, typed, meant) in [
+        ("coder", "small:8b", "work:small:8b"),
+        ("zai/glm", "work:small:8b", "work:small:8b"),
+        ("coder", "blink:zai/new", "blink:zai/new"),
+        ("coder", "other:new", "other:new"),
+        ("zai/glm", "zai/new", "zai/new"),
+    ] {
+        let (mut person, screen) = chooses(in_use, typed);
+        assert_eq!(person.sent(), [Command::SetModel { model: meant.into() }], "{in_use} {typed}: {screen}");
+    }
+}
+
 /// A level that is chosen in the list of models goes with its model, in one answer.
 #[test]
 fn a_level_beside_a_model_is_kept_with_it() {
@@ -369,4 +414,36 @@ fn a_level_beside_a_model_is_kept_with_it() {
     });
     let both = vec![("model", Some("a/small".to_owned())), ("effort", Some("low".to_owned()))];
     assert_eq!(kept, Some((both, "Small, thinking low".to_owned())));
+}
+
+/// 4P47: the conversation says from where on another model answers, and nothing about one that only was chosen or
+/// failed.
+#[test]
+fn another_model_that_answers_is_named_where_it_begins() {
+    let model = Model { id: "a/small".into(), name: "Small 2".into(), ..Model::default() };
+    let mut person = starts_with("default");
+    let choice = Choice { value: "a/small".into(), model: Some(model), ..Choice::default() };
+    person.app.set_models(vec![choice], false);
+    let says = |role: &str, text: &str| json!({"type": "message_added", "message": {"role": role, "parts": [{"type": "text", "text": text}]}});
+    let changes = |model: &str| json!({"type": "model_changed", "model": model});
+    for event in [
+        says("user", "one"),
+        says("assistant", "From the big one."),
+        says("user", "two"),
+        changes("a/broken"),
+        json!({"type": "error", "kind": "bad_request", "message": "No such model"}),
+        changes("a/small"),
+        json!({"type": "text_delta", "text": "From the"}),
+        says("assistant", "From the small one."),
+        says("user", "three"),
+        says("assistant", "And again."),
+    ] {
+        person.sees(None, event);
+    }
+    let screen = person.screen();
+    let places =
+        ["From the big one.", "two", "Small 2 answers from here", "From the small one.", "And again."]
+            .map(|words| screen.find(words));
+    assert!(places.iter().all(Option::is_some) && places.is_sorted(), "{screen}");
+    assert_eq!(screen.matches("answers from here").count(), 1, "{screen}");
 }

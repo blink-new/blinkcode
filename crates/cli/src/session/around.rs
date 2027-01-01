@@ -23,6 +23,7 @@ use super::{
 };
 
 const REVIEW: &str = "review";
+const INIT: &str = "init";
 /// The moment that is over before somebody can say yes to a hook for it.
 pub const SESSION_START: &str = "SessionStart";
 
@@ -102,6 +103,13 @@ impl Around {
         Ok(SkillText { text, fork: Some(Some(REVIEW.into())), ..SkillText::default() })
     }
 
+    /// `/init` is one of our own, too.
+    fn init(asked: &str) -> SkillText {
+        let more = if asked.is_empty() { String::new() } else { format!("\nThe person adds: {asked}\n") };
+        let text = format!("<skill name=\"{INIT}\">\n{}{more}</skill>", include_str!("init.md"));
+        SkillText { text, ..SkillText::default() }
+    }
+
     /// Whether the person hears this for the first time in this session.
     fn is_first(&self, text: &str) -> bool {
         self.said.lock().unwrap_or_else(PoisonError::into_inner).insert(text.to_owned())
@@ -120,21 +128,6 @@ impl Around {
         let is_news = !self.remembers || told_hooks::is_news(data, file, &config.version_of(skill));
         is_news
             .then(|| format!("The skill {name} brings a hook that can answer permission questions · /hooks"))
-    }
-
-    /// For a name that no skill has, which may be words about the task.
-    fn no_skill(&self, name: &str) -> String {
-        let found = self.found.find_skills(name, MOST_FOUND);
-        if !found.is_empty() {
-            return format!(
-                "No skill has the name {name}. Load one of these by its name if it fits:\n- {}",
-                found.join("\n- ")
-            );
-        }
-        let skills = self.found.skills().iter();
-        let usable = skills.filter(|skill| skill.for_model && skill.entry.state != State::PersonOnly);
-        let names: Vec<&str> = usable.map(|skill| skill.entry.name.as_str()).take(MOST_NAMES).collect();
-        format!("There is no skill named {name}. There are: {}.", names.join(", "))
     }
 
     fn fill(&self, skill: &Skill, arguments: &str) -> Result<SkillText, String> {
@@ -236,11 +229,12 @@ fn author_of(skill: &Skill) -> Author {
 impl Surroundings for Around {
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>> {
         let Some(skill) = self.found.skill(name) else {
-            if by_person && name == REVIEW {
-                return Some(self.review(arguments));
-            }
-            // What a person types after a slash may be a path, or anything else.
-            return (!by_person).then(|| Err(self.no_skill(name)));
+            return match name {
+                REVIEW if by_person => Some(self.review(arguments)),
+                INIT if by_person => Some(Ok(Self::init(arguments))),
+                // What a person types after a slash may be a path, or anything else.
+                _ => None,
+            };
         };
         let name = &skill.entry.name;
         if by_person && !skill.for_person {
@@ -254,6 +248,20 @@ impl Surroundings for Around {
             used_skills::add(&self.config().paths().data, name);
         }
         Some(filled)
+    }
+
+    fn no_skill(&self, name: &str) -> String {
+        let found = self.found.find_skills(name, MOST_FOUND);
+        if !found.is_empty() {
+            return format!(
+                "No skill has the name {name}. Load one of these by its name if it fits:\n- {}",
+                found.join("\n- ")
+            );
+        }
+        let skills = self.found.skills().iter();
+        let usable = skills.filter(|skill| skill.for_model && skill.entry.state != State::PersonOnly);
+        let names: Vec<&str> = usable.map(|skill| skill.entry.name.as_str()).take(MOST_NAMES).collect();
+        format!("There is no skill named {name}. There are: {}.", names.join(", "))
     }
 
     fn touched(&self, agent_id: Option<&str>, paths: &[PathBuf]) -> Option<String> {

@@ -255,7 +255,7 @@ impl AgentHost {
             self.end_background().await;
         }
         let asked = self.waited.so_far();
-        let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
+        let mut outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
         let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
@@ -263,6 +263,7 @@ impl AgentHost {
             lock(&self.touched).ended(&self.shared.masker.mask(command), *code);
         }
         self.note_evidence(&access, &outcome, (began, took), watch).await;
+        let told = outcome.as_mut().ok().and_then(|output| output.told.take());
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         lock(&self.touched).wrote(&written, !result.is_error);
         let after = self.after_call(&ready, &result, took, &cancel).await;
@@ -271,6 +272,7 @@ impl AgentHost {
             self.tell_instructions(&touched, &mut result).await;
         }
         add_words(&mut result, before.context, after);
+        result.content.extend(told.map(|text| ToolContent::Text { text }));
         let told = result.content.len().saturating_sub(of_the_tool);
         self.finish(&id, result, took, with_told(display, told))
     }
@@ -600,7 +602,7 @@ impl AgentHost {
                 {
                     return Ok(confinement.clone());
                 }
-                _ => self.ask(ready, access, &verdict, cancel).await?,
+                _ => self.ask(ready, access, (&verdict, hook == Some(Permission::Ask)), cancel).await?,
             }
             agreed = Some(verdict);
         }
@@ -611,7 +613,7 @@ impl AgentHost {
         self: &Arc<Self>,
         ready: &Ready,
         access: &Access,
-        verdict: &Verdict,
+        (verdict, a_hook_asks): (&Verdict, bool),
         cancel: &CancellationToken,
     ) -> Result<(), ToolResult> {
         let id = &ready.call.id;
@@ -619,11 +621,11 @@ impl AgentHost {
         // may ask again, and then only the person answers.
         let same = format!("{} {}", ready.call.name, ready.call.arguments);
         let was_refused = lock(&self.shared.refused).contains(&same);
-        let (reason, suggested_rule, destructive, answered_by) = match verdict.clone() {
-            Verdict::Ask { reason, suggested_rule, destructive, answered_by, .. } => {
-                (reason, suggested_rule, destructive, answered_by)
+        let (reason, suggested_rule, destructive, answered_by, by_mode) = match verdict.clone() {
+            Verdict::Ask { reason, suggested_rule, destructive, answered_by, by_mode, .. } => {
+                (reason, suggested_rule, destructive, answered_by, by_mode)
             }
-            _ => ("A hook requires approval".into(), None, false, AnsweredBy::Hook),
+            _ => ("A hook requires approval".into(), None, false, AnsweredBy::Hook, false),
         };
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
@@ -644,6 +646,8 @@ impl AgentHost {
             let reason = "This call was already declined in this session".into();
             return Err(self.deny(ready, access, reason));
         }
+        let others = self.others_here().filter(|_| destructive);
+        let reason = others.map_or(reason.clone(), |others| format!("{reason} {others}"));
         let title = format!("{} needs approval", ready.call.name);
         let fields = json!({"notification_type": "permission_prompt", "message": reason, "title": title});
         self.hooks_aside("Notification", "permission_prompt".into(), fields);
@@ -654,6 +658,7 @@ impl AgentHost {
             reason,
             suggested_rule,
             destructive,
+            by_mode: by_mode && !a_hook_asks,
         };
         match self.shared.ask_permission(self, question, cancel).await {
             None => Err(not_run(id)),

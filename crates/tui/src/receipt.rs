@@ -20,15 +20,26 @@ pub fn hides(receipt: &Receipt) -> bool {
     receipt.checks.iter().filter(|check| check.exit_code == 0).count() > 2
 }
 
-/// When the head of the window says what changed (`is_told`), the receipt doesn't say it again.
-pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width: usize, out: &mut Vec<Line>) {
+/// What a receipt says about the files of its turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Told {
+    #[default]
+    Here,
+    /// The head of the window says it.
+    Above,
+    /// The files were taken back.
+    Undone,
+}
+
+pub fn rows(receipt: &Receipt, ms: u64, (is_open, told): (bool, Told), width: usize, out: &mut Vec<Line>) {
+    let (is_told, is_undone) = (told == Told::Above, told == Told::Undone);
     let has_words = !receipt.unproved.is_empty() || !receipt.unknown.is_empty();
     let has_proof = !receipt.checks.is_empty() || has_words || receipt.review.is_some();
     let told = Receipt { files: FileCount::default(), ..receipt.clone() };
     let rest = if is_told { &told } else { receipt };
     if !has_proof {
         // Nobody claimed a check and none ran. That is how most turns end, and nothing to warn of.
-        return out.push(files(rest, facts(receipt, ms), width));
+        return out.push(files(rest, is_undone, facts(receipt, ms), width));
     }
     let first = out.len();
     let folds = !is_open && hides(receipt);
@@ -99,7 +110,7 @@ pub fn rows(receipt: &Receipt, ms: u64, (is_open, is_told): (bool, bool), width:
         first.fill = TEXT.on(paper);
     }
     if !(is_told && facts.is_empty()) {
-        out.push(files(rest, facts, width));
+        out.push(files(rest, is_undone, facts, width));
     }
 }
 
@@ -190,7 +201,8 @@ pub fn in_short(files: &FileCount) -> String {
 }
 
 /// `3 changed, 1 deleted   +40  −2   /undo` on the left, and `facts` on the right.
-fn files(receipt: &Receipt, mut facts: Line, width: usize) -> Line {
+/// `3 changed, 1 deleted   undone` once they were taken back.
+fn files(receipt: &Receipt, is_undone: bool, mut facts: Line, width: usize) -> Line {
     let files = &receipt.files;
     let mut line = Line::default();
     let counts = [(files.changed, "changed"), (files.created, "new"), (files.deleted, "deleted")];
@@ -198,7 +210,10 @@ fn files(receipt: &Receipt, mut facts: Line, width: usize) -> Line {
         line.push(if line.is_empty() { "" } else { ", " }, TEXT);
         line.push(&format!("{} {name}", format::count(*count)), TEXT);
     }
-    if !line.is_empty() {
+    if is_undone && !line.is_empty() {
+        line = Line::new(&line.text, SOFT);
+        line.push("   undone", SOFT);
+    } else if !line.is_empty() {
         line.push(" ", TEXT);
         push_lines(&mut line, files);
         line.push(GAP, TEXT);

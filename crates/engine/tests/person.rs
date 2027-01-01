@@ -595,6 +595,31 @@ async fn an_answer_is_done_soon_after_its_reason_even_if_the_line_stays_open() {
     );
 }
 
+/// MODEL-247: whoever waits hears after some seconds whether it is the line or the model, once each.
+#[tokio::test(start_paused = true)]
+async fn a_silent_call_says_what_it_waits_for() {
+    let second = Duration::from_secs(1);
+    for (slow, expected) in [
+        ((second * 5, second * 5), vec![true, false]),
+        ((second, second * 5), vec![false]),
+        ((second, second), vec![]),
+    ] {
+        let stage = Stage::new([say("done")]);
+        *stage.model.slow.lock().unwrap() = Some(slow);
+        let events = stage.play("go").await;
+        assert_eq!(outcome(&events), TurnOutcome::Done);
+        let said: Vec<bool> = events
+            .iter()
+            .filter_map(|event| match &event.body {
+                EventBody::Waiting { provider, is_connecting } if provider == "Fake" => Some(*is_connecting),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, expected, "{slow:?}");
+        assert_eq!(count(&events, |body| matches!(body, EventBody::CallTimed { .. })), 1);
+    }
+}
+
 /// MODEL-026, MODEL-185
 #[tokio::test]
 async fn a_price_that_comes_twice_counts_once() {
@@ -839,4 +864,33 @@ async fn going_back_right_after_the_answer_is_not_refused() {
     end.send(()).unwrap();
     // These files keep nothing, so they say no themselves: it got as far as asking them.
     assert_eq!(said(wait_for(&session, "the files", is_notice).await), "There is no undo in this session.");
+}
+
+/// Nobody counts for a list that is closed, for one that was opened again, or for a session that is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn counting_ends_when_nobody_waits_for_it() {
+    let stage = Stage::new([]);
+    let session = stage.start();
+    let ended = async |count: usize| {
+        let all = async {
+            while stage.files.counts_ended.load(Ordering::SeqCst) < count {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(HANGS, all).await.expect("it still counts");
+        assert_eq!(stage.files.counts_ended.load(Ordering::SeqCst), count);
+    };
+    let begins = async |prompt: u64| {
+        session.send(Command::CountRewinds { prompts: vec![prompt] }).await;
+        let is_it = |body: &EventBody| matches!(body, EventBody::RewindCounted { to_event, .. } if *to_event == prompt);
+        wait_for(&session, "a number", is_it).await;
+    };
+    begins(1).await;
+    session.send(Command::CountRewinds { prompts: vec![] }).await;
+    ended(1).await;
+    begins(2).await;
+    begins(3).await;
+    ended(2).await;
+    session.send(Command::Shutdown).await;
+    ended(3).await;
 }

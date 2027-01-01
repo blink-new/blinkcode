@@ -3,19 +3,19 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
 
 use blinkcode_config::Config;
-use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
+use blinkcode_engine::{Claim, ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Catalog, Client, EditForm, Providers};
-use blinkcode_protocol::{Event, EventBody, model::Effort};
+use blinkcode_protocol::{Cost, Event, EventBody, Role, model::Effort};
 use blinkcode_store::SessionWriter;
 use tokio::time::timeout;
 
-use super::{BLINK, Live, other_provider, own_models};
-use crate::debug_log;
+use super::{BLINK, Live, other_provider, own_models, who_pays::WhoPays};
+use crate::{debug_log, mistakes};
 
 /// What the providers, the model's profile and the person say about each model. Its name is the one
 /// of [`Providers`].
@@ -29,6 +29,22 @@ pub struct Models {
     pub live: Arc<Live>,
     /// The providers whose prices were looked for because a limit needed them. Once is enough for a session.
     pub looked: tokio::sync::Mutex<BTreeSet<String>>,
+    pub who_pays: Arc<WhoPays>,
+    /// The one of Blink that stands in, in a session that began with another provider.
+    pub stands_in_at_blink: Arc<OnceLock<Client>>,
+}
+
+impl Models {
+    /// Whether the account pays for this model. One that stands in goes by `provider:model`, and its provider may be
+    /// known to nobody here.
+    fn is_at_blink(&self, model: &str) -> bool {
+        let named = model.split_once(':').map(|(provider, _)| provider);
+        let is_provider = |name: &&str| *name == BLINK || other_provider(&self.live.now(), name).is_some();
+        match named.filter(is_provider) {
+            Some(provider) => provider == BLINK,
+            None => self.providers.of(model).0 == BLINK,
+        }
+    }
 }
 
 /// The gateway has said which models there are, and this is none of them.
@@ -126,6 +142,30 @@ impl ModelCatalog for Models {
         }
     }
 
+    async fn look_who_pays(&self, model: &str, has_limit: bool) {
+        if !self.is_at_blink(model) || !has_limit && self.live.now().spending_limits().is_empty() {
+            return;
+        }
+        // Never a client of somebody else: its key would go to Blink.
+        if let Some(client) = self.providers.get(BLINK).or_else(|| self.stands_in_at_blink.get().cloned()) {
+            self.who_pays.look(&client).await;
+        }
+    }
+
+    fn claim(&self, model: &str, usd: f64) -> Claim {
+        if self.is_at_blink(model) { self.who_pays.claim(usd) } else { Claim::default() }
+    }
+
+    fn credits_for_a_dollar(&self, model: &str) -> Option<f64> {
+        self.who_pays.credits_for_a_dollar().filter(|_| self.is_at_blink(model))
+    }
+
+    fn learn_cost(&self, model: &str, cost: &Cost, at_price: Option<f64>) {
+        if self.is_at_blink(model) {
+            self.who_pays.learn(cost, at_price);
+        }
+    }
+
     fn learn_window(&self, model: &str, window: u64) {
         let mut learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner);
         learned.insert(model.to_owned(), window);
@@ -145,13 +185,7 @@ impl ModelCatalog for Models {
 
     fn dearest(&self, model: &str, input: u64) -> Option<Price> {
         let (_, client, model) = self.providers.of(model);
-        let known = client.model(model);
-        let rates = known.prices.as_ref()?.for_input(input);
-        Some(Price {
-            input: rates.cache_write.map_or(rates.input, |write| write.max(rates.input)),
-            cached_input: rates.cache_read.unwrap_or(rates.input),
-            output: rates.output,
-        })
+        client.dearest(model, input)
     }
 
     fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
@@ -209,6 +243,9 @@ impl SessionLog for Log {
             Err(_) => Event { seq: self.0.last_seq(), at: 0, agent_id: agent_id.map(str::to_owned), body },
         };
         debug_log::event(&event);
+        if matches!(&event.body, EventBody::MessageAdded { message } if message.role == Role::Assistant) {
+            mistakes::break_for_a_test("work");
+        }
         event
     }
 

@@ -15,7 +15,7 @@
       "reasoning_field": "reasoning",
       "conversation_field": "session_id",
       "ask_for_usage": false,
-      "gzip_up_to": 1000000
+      "gzip_up_to": 8000000
     }
   },
   {

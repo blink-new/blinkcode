@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     io::ErrorKind as IoError,
     path::{Component, Path, PathBuf},
@@ -13,10 +13,13 @@ use blinkcode_api::holds_a_home;
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRetention, short_names};
 use blinkcode_protocol::{Effort, ErrorKind};
+/// Read from its file: no program is started before the first frame.
+pub use blinkcode_store::branch;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
-    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleRow,
-    ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted, is_usual_file,
+    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Others, Price,
+    RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile,
+    Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -25,7 +28,7 @@ use ignore::WalkBuilder;
 use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
-    models, out, presence,
+    import, models, out, presence,
     session::{
         BLINK, may_be_shown,
         offered::{Offered, SoFar, offered},
@@ -103,19 +106,6 @@ pub fn name(path: &Path) -> String {
     }
 }
 
-/// The Git branch, read from its file: no program is started before the first frame.
-pub fn branch(path: &Path) -> Option<String> {
-    let git = path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
-    // In a worktree `.git` is a file that names the real folder.
-    let git = match fs::read_to_string(&git) {
-        Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
-        Err(_) => git,
-    };
-    let head = fs::read_to_string(git.join("HEAD")).ok()?;
-    let head = head.trim();
-    Some(head.strip_prefix("ref: refs/heads/").map_or_else(|| head.chars().take(8).collect(), str::to_owned))
-}
-
 impl Host for Folder {
     fn in_front(&self, is_front: bool) {
         presence::TERMINAL.set(is_front);
@@ -185,10 +175,16 @@ impl Host for Folder {
     }
 
     /// Without words the last used ones, with words those in which they were said.
-    fn sessions(&self, query: &str) -> Vec<Choice> {
+    fn sessions(&self, query: &str, everywhere: bool) -> Vec<Choice> {
         let find = || {
             let store = Store::open(Paths::from_env().ok()?.data).ok()?;
-            let project = Some(store.project(&self.path).ok()?.id);
+            let here = store.project(&self.path).ok()?.id;
+            let project = (!everywhere).then(|| here.clone());
+            let earlier = |session: &SessionSummary, said: Option<&str>| {
+                let folder = Some(&session.project).filter(|project| **project != here);
+                let folder = folder.and_then(|project| store.project_path(project));
+                earlier(session, folder, said, store.is_open(&session.id))
+            };
             if query.trim().is_empty() {
                 let page = store.list(&ListQuery { project, ..ListQuery::default() }).ok()?;
                 return Some(page.sessions.iter().map(|session| earlier(session, None)).collect());
@@ -224,6 +220,10 @@ impl Host for Folder {
 
     fn changes(&self, since: &Since) -> Result<Option<String>, String> {
         changes::of(&self.path, since, self.waiting.is_trusted())
+    }
+
+    fn others(&self, ours: &HashSet<String>) -> Others {
+        changes::others(&self.path, ours, self.waiting.is_trusted())
     }
 
     fn reviews(&self, query: &str) -> Vec<Choice> {
@@ -266,7 +266,7 @@ impl Host for Folder {
         let title = rows.iter().find(|(name, _)| name == "Session").and_then(|(_, id)| self.title_of(id));
         // The id is what one types to come back, so it stands in the command that does it.
         for (name, value) in rows.iter_mut().filter(|(name, _)| name == "Session") {
-            (*name, *value) = ("Come back".to_owned(), format!("blinkcode --resume {value}"));
+            (*name, *value) = ("Come back".to_owned(), self.args.to_come_back(value));
         }
         rows.splice(0..0, title.map(|title| ("Session".to_owned(), title)));
         rows
@@ -290,6 +290,12 @@ impl Host for Folder {
 
     fn rules(&self) -> Vec<RuleRow> {
         self.waiting.rules()
+    }
+
+    fn change_rules(&self, order: &RuleOrder) -> Result<(), RuleTrouble> {
+        self.waiting.change_rules(order)?;
+        self.waiting.saved();
+        Ok(())
     }
 
     fn settings(&self) -> Kept {
@@ -337,6 +343,10 @@ impl Host for Folder {
 
     fn sign_in(&self) -> Result<Option<SignedIn>, String> {
         self.paying.sign_in()
+    }
+
+    fn import(&self) {
+        import::in_a_session(&self.path);
     }
 
     fn accept_payer(&self) {
@@ -443,8 +453,13 @@ fn of_all<'a>(all: impl IntoIterator<Item = &'a Offered>, used: &[String]) -> Ve
             let models = one.models.iter().map(|(_, model)| model.clone()).collect();
             list.extend(of_blink(models, one.asks_behind, used));
         } else {
-            let place =
-                Place { provider: &one.provider, is_local: one.is_local, asks_behind: one.asks_behind };
+            let place = Place {
+                provider: &one.provider,
+                title: &one.title,
+                own: Some(&one.own),
+                is_local: one.is_local,
+                asks_behind: one.asks_behind,
+            };
             list.extend(one.models.iter().map(|(name, model)| choice(name, model, &place)));
         }
     }
@@ -476,7 +491,7 @@ fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
     let mut chosen: Vec<Choice> = wanted.iter().filter_map(find).cloned().collect();
     for model in chosen.iter_mut().filter_map(|choice| choice.model.as_mut()) {
         // They chose the order as well, so nothing goes before the others.
-        (model.is_known, model.good_for) = (false, String::new());
+        (model.is_known, model.is_own, model.good_for) = (false, false, String::new());
     }
     chosen
 }
@@ -486,7 +501,7 @@ const MOST_USED: usize = 3;
 
 /// First those used lately, then the recommended ones in their order, then all others, the newest first.
 fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> Vec<Choice> {
-    let blink = Place { provider: BLINK, is_local: false, asks_behind };
+    let blink = Place { provider: BLINK, title: "", own: None, is_local: false, asks_behind };
     let choice = |model: &ModelInfo| choice(&model.id, model, &blink);
     let place = |id: &str| RECOMMENDED.iter().position(|(known, _)| *known == id).unwrap_or(usize::MAX);
     // Dearer ones that answer faster, and names that move, such as `~zai/glm-latest`, stand behind the others.
@@ -523,6 +538,13 @@ fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> V
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 
+/// The name that somebody gave this session.
+pub fn given_name(id: &str) -> Option<String> {
+    let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+    let summary = store.summary(&id.parse().ok()?).ok()?;
+    summary.named.then_some(summary.title)
+}
+
 /// Whether there is a session to go on with in this folder.
 pub fn has_sessions(here: &Path) -> bool {
     let latest = || {
@@ -533,9 +555,15 @@ pub fn has_sessions(here: &Path) -> bool {
     latest().is_none_or(|latest| latest.is_some())
 }
 
-fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
+/// `2 hours ago   ~/code/orders   3 prompts`, with the folder when it is another one. One that is open in another window
+/// goes on here as a copy, so that stands in place of the time.
+fn earlier(session: &SessionSummary, folder: Option<PathBuf>, said: Option<&str>, is_open: bool) -> Choice {
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
-    let mut detail = ago(now.saturating_sub(session.used_at));
+    let mut detail =
+        if is_open { "open in another window".into() } else { ago(now.saturating_sub(session.used_at)) };
+    if let Some(folder) = folder {
+        detail.push_str(&format!("   {}", name(&folder)));
+    }
     if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
         detail.push_str(&format!("   {said}"));
     } else if session.prompts > 0 {
@@ -562,6 +590,10 @@ pub fn ago(ms: u64) -> String {
 /// Who has a model, for what is said about it.
 struct Place<'a> {
     provider: &'a str,
+    /// What the person calls it. Empty for Blink.
+    title: &'a str,
+    /// The models they wrote into the settings for it.
+    own: Option<&'a BTreeSet<String>>,
     /// It runs on this computer, where nothing has a price.
     is_local: bool,
     /// While `zeroRetention` is on: a gateway that asks the providers behind it.
@@ -615,15 +647,19 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
     };
     let is_blink = place.provider == BLINK;
     let is_elsewhere = !is_blink && !place.is_local;
+    let is_own = place.own.is_some_and(|own| own.contains(id));
     Model {
-        // Two providers have the same model, so the name of one that isn't Blink's says whose it is.
-        name: if !is_blink || model.name.is_empty() { id.to_owned() } else { model.name.clone() },
+        // Two providers have the same model, so the name of one that isn't Blink's says whose it is. The person's own
+        // stand under the name of their provider.
+        name: if !(is_blink || is_own) || model.name.is_empty() { id.to_owned() } else { model.name.clone() },
         id: id.to_owned(),
         window: model.context_window,
         price,
         efforts,
         about: about.into(),
-        host: if is_elsewhere { place.provider.to_owned() } else { String::new() },
+        host: if is_elsewhere { place.title.to_owned() } else { String::new() },
+        provider: place.title.to_owned(),
+        is_own,
         unavailable: model.unavailable.clone(),
         ..Model::default()
     }
@@ -633,7 +669,7 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{ago, lately};
+    use super::{ago, branch, lately};
 
     /// 2F11
     #[test]
@@ -651,6 +687,23 @@ mod tests {
         ]);
         assert_eq!(lately(files), ["lib/new.js", "test/a/y.js", "test/a/x.js", "lib/", "test/a/"]);
         assert_eq!(lately(vec![at(1, "a.txt")]), ["a.txt"]);
+    }
+
+    /// STATE-207: this is read after every command, and a command can put a pipe there.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_the_branch_holds_up_nobody() {
+        let folder = tempfile::tempdir().unwrap();
+        let head = folder.path().join(".git/HEAD");
+        std::fs::create_dir(folder.path().join(".git")).unwrap();
+        std::fs::write(&head, "ref: refs/heads/look/one\n").unwrap();
+        assert_eq!(branch(&folder.path().join("deep/er")).as_deref(), Some("look/one"));
+        std::fs::remove_file(&head).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&head).status().unwrap().success());
+        let (answer, answered) = std::sync::mpsc::channel();
+        let path = folder.path().to_owned();
+        std::thread::spawn(move || answer.send(branch(&path)));
+        assert_eq!(answered.recv_timeout(Duration::from_secs(10)), Ok(None));
     }
 
     #[test]

@@ -16,6 +16,8 @@ use crate::{
     },
     menu::Item,
     page::{About, Did, Page, Sheet},
+    quiet::Quiet,
+    rules_page::Step,
     server_page::{Enter, Row, ServerPage},
     servers::{self, MoreServers, ServerState},
     settings::{Configured, Kept, Settings},
@@ -94,10 +96,17 @@ impl App {
         self.effects.extend([Effect::Status, Effect::Usage { days: false }]);
     }
 
+    pub(super) fn open_doctor(&mut self) {
+        self.open_page(Page::new("What doesn't work", About::Doctor(None)));
+        self.effects.push(Effect::Status);
+    }
+
     /// What only the outside knows about the session.
     pub fn show_status(&mut self, more: Vec<(String, String)>) {
-        if let Some(About::Status(status)) = self.page.as_mut().map(|page| &mut page.about) {
-            status.more = Some(more);
+        match self.page.as_mut().map(|page| &mut page.about) {
+            Some(About::Status(status)) => status.more = Some(more),
+            Some(About::Doctor(notes)) => *notes = Some(usage_look::notes_among(more)),
+            _ => {}
         }
     }
 
@@ -120,7 +129,7 @@ impl App {
             ("Mode", foot::mode_name(self.mode)),
             ("Sandbox", &sandbox),
         ];
-        usage_look::status(status, &own, &servers::in_words(&self.servers), &self.meter, width)
+        usage_look::status(status, &own, &servers::counted(&self.servers), &self.meter, width)
     }
 
     /// The agent has to look what fills the conversation, and until then the bar is there.
@@ -169,14 +178,11 @@ impl App {
             About::Changes(changes) => {
                 let keys = changes.keys().map(|(letter, does, _)| (letter, does)).collect();
                 let mut sheet = Sheet { enter: changes.enter(marked), keys, ..Sheet::default() };
+                let say = |words: &str, rows: &mut Vec<Line>| {
+                    text::wrap(&Line::new(words, SOFT), width, &Line::default(), &Line::default(), rows);
+                };
                 if changes.files.is_empty() {
-                    text::wrap(
-                        &Line::new(&changes.says, SOFT),
-                        width,
-                        &Line::default(),
-                        &Line::default(),
-                        &mut sheet.rows,
-                    );
+                    say(&changes.says, &mut sheet.rows);
                 }
                 for file in &mut changes.files {
                     if sheet.rows.last().is_some_and(|line| !line.is_empty()) && file.open == Some(true) {
@@ -187,6 +193,19 @@ impl App {
                     if file.open == Some(true) {
                         sheet.rows.push(Line::default());
                     }
+                }
+                if !changes.beside.is_empty() {
+                    let first = sheet.rows.len();
+                    if sheet.rows.last().is_some_and(|line| !line.is_empty()) {
+                        sheet.rows.push(Line::default());
+                    }
+                    let row = changes.beside.join(GAP);
+                    if text::width(&row) <= width {
+                        say(&row, &mut sheet.rows);
+                    } else {
+                        changes.beside.iter().for_each(|words| say(words, &mut sheet.rows));
+                    }
+                    sheet.apart.extend(first..sheet.rows.len());
                 }
                 sheet
             }
@@ -225,7 +244,10 @@ impl App {
             About::Status(status) => Sheet {
                 rows: self.status_rows(status, width),
                 aside: format!("Blink Code {}", env!("CARGO_PKG_VERSION")),
-                keys: vec![('d', if status.has_details { "overview" } else { "details" })],
+                ..Sheet::default()
+            },
+            About::Doctor(notes) => Sheet {
+                rows: usage_look::doctor(notes.as_deref(), &servers::troubles(&self.servers), width),
                 ..Sheet::default()
             },
             About::Context(context) => Sheet {
@@ -246,6 +268,7 @@ impl App {
             About::Calls => self.calls_sheet(),
             About::Call(call) => self.call_sheet(call, width),
             About::Skills(filter) => self.skills_sheet(filter, width),
+            About::Rules(rules) => self.rules_sheet(rules, marked, width),
         }
     }
 
@@ -333,13 +356,14 @@ impl App {
                 self.effects.extend(page.map(Effect::Open));
             }
             (About::Skills(_), Did::Choice(at)) => self.take_skill(at),
+            (About::Rules(rules), Did::Choice(at)) if rules.adding.is_some() => {
+                self.effects.extend(rules.choose(at).map(Effect::ChangeRules));
+                page.begin();
+                page.quiet = Quiet::default();
+            }
             (About::Settings(settings), Did::Choice(at)) => {
                 let settings = settings.clone();
                 self.change_setting(at, &settings);
-            }
-            (About::Status(status), Did::Key('d', _)) => {
-                status.has_details = !status.has_details;
-                page.scroll = 0;
             }
             (About::Context(context), Did::Key('d', _)) => {
                 context.has_details = !context.has_details;
@@ -357,7 +381,9 @@ impl App {
                 | About::Planned { .. }
                 | About::Usage(_)
                 | About::Status(_)
+                | About::Doctor(_)
                 | About::Skills(_)
+                | About::Rules(_)
                 | About::Settings(_)
                 | About::Calls
                 | About::Keys
@@ -608,7 +634,7 @@ impl App {
     /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
     /// nobody would see where it goes.
     pub(super) fn page_key(&mut self, key: Key) {
-        if self.call_key(key) || self.skills_key(key) {
+        if self.call_key(key) || self.skills_key(key) || self.rules_key(key) {
             return;
         }
         let Some(page) = &mut self.page else { return };
@@ -698,7 +724,12 @@ impl App {
         let height = bottom.saturating_sub(head);
         let around = if height >= 8 { 2 } else { 0 };
         let room = height.saturating_sub(2 * around).max(1);
-        if follows {
+        // What a command came to stands at its end. Whoever looks for something begins there.
+        let is_command = |call: &Call| {
+            let tool = self.transcript.call(call.item);
+            tool.is_some_and(|tool| tool.is_own || tool.verb == "Run") && !call.find.is_on()
+        };
+        if follows || is_first && matches!(&page.about, About::Call(call) if is_command(call)) {
             page.scroll = usize::MAX;
         }
         page.fit(&sheet, room);
@@ -722,9 +753,21 @@ impl App {
                 let from = place.left + title.width() + GAP.len();
                 self.draw_skill_filter(screen, (from, end), top, filter);
             }
+            let mut is_written = false;
+            if let About::Rules(rules) = &page.about
+                && let Some(adding) = rules.adding.as_ref().filter(|adding| adding.step == Step::Words)
+            {
+                let from = place.left + title.width() + GAP.len();
+                Self::draw_rule_field(screen, (from, end), top, adding);
+                is_written = true;
+            }
             let foot = bottom.saturating_sub(1);
             match &mut page.about {
                 About::Call(call) if call.find.is_on() => self.draw_find(screen, place, foot, &mut call.find),
+                About::Rules(_) if is_written => {
+                    let keys = choices::keys_of(&[("enter", "next"), ("esc", "back")], place.width);
+                    put_row(screen, place, foot, &keys);
+                }
                 _ => {
                     let (keys, more) = page_keys(&page, &sheet, place.width);
                     put_row(screen, place, foot, &keys);
@@ -786,13 +829,14 @@ fn key_name(letter: char) -> String {
 /// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below. When that has no
 /// room beside the keys, it comes by itself.
 fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> (Line, String) {
-    let letters: Vec<(String, &str)> =
-        sheet.keys.iter().map(|(letter, does)| (key_name(*letter), *does)).collect();
+    // What starts programs or takes something away stands there once it counts.
+    let is_careful = matches!(page.about, About::Servers(_) | About::Rules(_));
+    let counts = page.quiet.is_armed() || !is_careful;
+    let letters = sheet.keys.iter().filter(|(letter, _)| counts || *letter != 'x');
+    let letters: Vec<(String, &str)> = letters.map(|(letter, does)| (key_name(*letter), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {
         keys.push(("↑↓", "move"));
-        // On the page of the servers it stands there once it counts: it can start programs.
-        let counts = page.quiet.is_armed() || !matches!(page.about, About::Servers(_));
         keys.extend((counts && !sheet.enter.is_empty()).then_some(("enter", sheet.enter)));
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));

@@ -9,24 +9,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_protocol::{Event, EventBody, report::FileCount};
+use blinkcode_protocol::{Event, EventBody};
 
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
     all_output::AllOutput,
     app::{Look, PullRequest, Sandbox},
     attach::Dropped,
-    changes::Since,
+    changes::{Changed, Others, Since},
     commands::{Choice, CustomCommand, SessionReply},
     connect::Page,
     history::Earlier,
     hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
-    rules_page::RuleRow,
+    rules_page::{RuleOrder, RuleRow, RuleTrouble},
     servers::{MoreServers, Server},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
+    unread::Unread,
     usage::News,
 };
 
@@ -35,6 +36,10 @@ const MAX_LIVE_OUTPUT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
+    /// The session couldn't start. True for want of a sign-in.
+    NoSession(bool),
+    /// Before the events of an earlier session.
+    Unread(Unread),
     Resized,
     Suspend,
     Continued,
@@ -45,6 +50,10 @@ pub enum Message {
     Gone,
     /// Who is paid for the model, or `None` when nobody is signed in.
     Payer(Option<String>),
+    /// How many credits a dollar of a price takes, when credits pay.
+    PaysIn(Option<f64>),
+    /// The name somebody gave the session.
+    Named(String),
     /// What the empty prompt can suggest.
     Idea(String),
     News(String),
@@ -111,6 +120,8 @@ pub enum Message {
     Usage(News),
     Hooks(Vec<HookRow>),
     Rules(Vec<RuleRow>),
+    /// An order about them was carried out or not, and these count now.
+    RulesChanged(RuleOrder, Vec<RuleRow>, Result<(), RuleTrouble>),
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The kinds of agents, those of the person and ours.
@@ -128,7 +139,9 @@ pub enum Message {
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
-    InFolder(Option<FileCount>),
+    Branch(Option<String>),
+    Work(Vec<Changed>, u64),
+    Others(Others),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
     /// The same, found before anybody asked.
@@ -151,7 +164,7 @@ pub enum Message {
     /// Something was kept that somebody wanted when so many notices had been there.
     Saved {
         said: String,
-        notices: u64,
+        wish: u64,
     },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
@@ -206,6 +219,16 @@ impl Inbox {
         }
     }
 
+    /// The session couldn't start, and nobody hears what is asked of it. `needs_sign_in`: that is the reason.
+    pub fn no_session(&self, needs_sign_in: bool) {
+        self.system(Message::NoSession(needs_sign_in));
+    }
+
+    /// What the events of an earlier session have only the beginning of. It goes before them.
+    pub fn unread(&self, unread: Unread) {
+        self.system(Message::Unread(unread));
+    }
+
     /// Nothing more will come: the screen may close.
     pub fn close(&self) {
         self.lock().closed = true;
@@ -215,6 +238,16 @@ impl Inbox {
     /// Who is paid for the model, such as `Blink Max` or `OpenRouter`. `None` when nobody is signed in.
     pub fn payer(&self, payer: Option<String>) {
         self.system(Message::Payer(payer));
+    }
+
+    /// How many credits a dollar of a model's price takes. `None` when Blink is paid in dollars.
+    pub fn pays_in(&self, credits_for_a_dollar: Option<f64>) {
+        self.system(Message::PaysIn(credits_for_a_dollar));
+    }
+
+    /// The name somebody gave this session.
+    pub fn named(&self, name: String) {
+        self.system(Message::Named(name));
     }
 
     /// What came with the version that runs for the first time, in a few words.
@@ -273,10 +306,14 @@ impl Inbox {
         self.system(Message::PullRequest(pull));
     }
 
-    /// What isn't committed in the folder, or that Git can't tell. Send it again after each look, also
-    /// when it is the same.
-    pub fn in_folder(&self, files: Option<FileCount>) {
-        self.system(Message::InFolder(files));
+    /// The branch of the folder, which the agent or the person may have left for another one.
+    pub fn branch(&self, branch: Option<String>) {
+        self.system(Message::Branch(branch));
+    }
+
+    /// What this session changed and nobody has committed yet, and how many files more there are.
+    pub fn work(&self, files: Vec<Changed>, more: u64) {
+        self.system(Message::Work(files, more));
     }
 
     /// What holds the commands of the agent in this session.

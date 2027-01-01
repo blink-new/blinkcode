@@ -16,6 +16,8 @@ pub struct KeyRequest {
     pub profile: Option<String>,
     /// What [`ActiveProfile::get`] says.
     pub active: Option<String>,
+    /// What the command in `apiKeyHelper` printed. Don't run it when a key before it counts.
+    pub printed: Option<String>,
 }
 
 /// Where a key came from.
@@ -24,6 +26,8 @@ pub enum KeySource {
     CommandLine,
     /// `BLINK_API_KEY`
     Variable,
+    /// `apiKeyHelper` in the settings
+    Helper,
     Profile(String),
 }
 
@@ -32,6 +36,7 @@ impl fmt::Display for KeySource {
         match self {
             Self::CommandLine => f.write_str("--api-key"),
             Self::Variable => f.write_str("BLINK_API_KEY"),
+            Self::Helper => f.write_str("apiKeyHelper"),
             Self::Profile(name) => write!(f, "the saved sign-in \"{name}\""),
         }
     }
@@ -55,6 +60,7 @@ impl ChosenKey {
         let why = match &self.source {
             KeySource::CommandLine => "Using the key from --api-key".to_owned(),
             KeySource::Variable => "Using the key from BLINK_API_KEY".to_owned(),
+            KeySource::Helper => "Using the key from apiKeyHelper".to_owned(),
             KeySource::Profile(name) => format!("Using the saved sign-in \"{name}\""),
         };
         match self.passed_over.as_slice() {
@@ -74,6 +80,9 @@ pub enum NoKey {
     SignedOut,
     #[error("No saved sign-in named \"{name}\".{}", known_names(.known))]
     UnknownProfile { name: String, known: Vec<String> },
+    /// Nobody else pays in its place: that could be another workspace.
+    #[error("`apiKeyHelper` returned no key: {0}.")]
+    Helper(String),
     #[error("{source_name}: {problem}")]
     Unusable { source_name: String, problem: PastedKeyProblem },
     #[error(transparent)]
@@ -88,6 +97,7 @@ fn known_names(names: &[String]) -> String {
 }
 
 /// The same order as the `blink` CLI: the command line, then `BLINK_API_KEY`, then the profile.
+/// What `apiKeyHelper` printed comes before the profile, and only Blink Code knows that setting.
 /// The profile is the one asked for, else the one switched to, else `default`.
 ///
 /// A profile that was named and isn't there is an error. Falling back to another one would let the
@@ -100,10 +110,13 @@ pub fn choose_key(
     let named = request.profile.as_deref().or(request.active.as_deref());
     let given = request.key.as_deref().filter(|key| !key.trim().is_empty());
     let variable = environment.get("BLINK_API_KEY");
+    let printed = request.printed.as_deref();
     let saved = profiles.get(named.unwrap_or(Profiles::DEFAULT));
 
     let mut candidates = Vec::new();
-    for (source, text) in [(KeySource::CommandLine, given), (KeySource::Variable, variable)] {
+    for (source, text) in
+        [(KeySource::CommandLine, given), (KeySource::Variable, variable), (KeySource::Helper, printed)]
+    {
         if let Some(text) = text {
             candidates.push((source, usable(text), None));
         }

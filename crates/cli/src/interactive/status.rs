@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
 use blinkcode_models::{ASKS_BEHIND, Providers, ZeroRetention};
-use blinkcode_protocol::Masker;
+use blinkcode_protocol::{EventBody, Masker};
 use serde_json::Value;
 
 use crate::{
     out,
+    provider_key::NONE_NEEDED,
     session::{Live, problems, refuses, spent_in_words, zero_retention},
 };
 
@@ -23,17 +24,22 @@ pub struct About {
     /// With `--bare` nothing of the project is read, so nothing waits.
     pub is_bare: bool,
     pub masker: Masker,
-    pub rules: Option<crate::session::Look>,
+    pub rules: Option<crate::session::Ledger>,
     pub providers: Providers,
 }
 
 /// Names and values, from the first line of the session and from the settings.
-pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
+pub fn rows(about: &About, config: &Config, timed: Option<&EventBody>) -> Vec<(String, String)> {
     let About { start, live, .. } = about;
     let text = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
+    let (_, client, _) = about.providers.of(start["model"].as_str().unwrap_or_default());
+    let source = match text("key_source").as_str() {
+        NONE_NEEDED => "needs no key".to_owned(),
+        source => source.to_owned(),
+    };
     let mut out = vec![
         ("Session".to_owned(), text("session_id")),
-        ("Sign-in".to_owned(), format!("{}, {}", text("provider"), text("key_source"))),
+        ("Sign-in".to_owned(), format!("{}, {source}", client.endpoint().title())),
     ];
     let read = Instructions::load(config, &refuses(config));
     let read = read.files().iter().filter(|file| file.state == InstructionState::Loaded);
@@ -44,11 +50,7 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
         let origin = config.origin(key).filter(|origin| origin.level != Level::BuiltIn);
         out.extend(origin.map(|origin| (name.to_owned(), format!("{}: {origin}", origin.level.name()))));
     }
-    let files = [Level::User, Level::Project, Level::ProjectLocal]
-        .into_iter()
-        .filter_map(|level| config.file_of(level))
-        .filter(|file| file.exists())
-        .map(|file| out::short(&file.display().to_string()));
+    let files = config.files_read().into_iter().map(|file| out::short(&file.display().to_string()));
     out.push(("Settings".to_owned(), files.collect::<Vec<_>>().join(", ")));
     out.push(("Rules".to_owned(), rules(config)));
     // What was spent is on `/usage`. Here it matters how much of a limit is left.
@@ -58,11 +60,17 @@ pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
     for rules in config.company_rules() {
         out.push(("Company".to_owned(), format!("{}: {}", rules.source, rules.says.join("; "))));
     }
+    if let Some(EventBody::CallTimed { id, .. }) = timed {
+        out.extend(timed.and_then(last_answer).map(|said| ("Last answer".to_owned(), said)));
+        // In a row of its own, for only the whole of it finds the call at the provider.
+        out.extend(id.clone().map(|id| ("Call".to_owned(), id)));
+    }
     let folders = &config.settings().permissions.additional_directories;
     out.push(("Additional folders".to_owned(), folders.join(", ")));
     let trust = match (config.held_back().len(), config.trust().trusted) {
         (0, true) => "This project is trusted".to_owned(),
-        (0, false) => "Nothing in this project runs on its own".to_owned(),
+        // It brings nothing that would need a yes.
+        (0, false) => String::new(),
         (held, _) => format!("{held} off until trusted · /trust"),
     };
     out.push(("Trust".to_owned(), trust));
@@ -97,5 +105,43 @@ fn rules(config: &Config) -> String {
     };
     let parts = [(Behavior::Allow, "allow"), (Behavior::Ask, "ask"), (Behavior::Deny, "deny")];
     let said: Vec<_> = parts.into_iter().filter_map(|(behavior, name)| count(behavior, name)).collect();
-    if said.is_empty() { "No custom rules".to_owned() } else { said.join(", ") }
+    said.join(", ")
+}
+
+/// `12.6s, connected after 0.4s, first word after 6.1s`
+fn last_answer(timed: &EventBody) -> Option<String> {
+    let EventBody::CallTimed { first_token_ms, duration_ms, connected_ms, .. } = timed else {
+        return None;
+    };
+    let seconds = |ms: u64| format!("{:.1}s", ms as f64 / 1_000.0);
+    let mut said = match first_token_ms {
+        Some(_) => seconds(*duration_ms),
+        None => format!("none in {}", seconds(*duration_ms)),
+    };
+    let parts = [("connected after", connected_ms), ("first word after", first_token_ms)];
+    for (what, ms) in parts.into_iter().filter_map(|(what, ms)| Some((what, (*ms)?))) {
+        said.push_str(&format!(", {what} {}", seconds(ms)));
+    }
+    Some(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_answer_is_told_in_one_line() {
+        let timed = |first: Option<u64>, connected: Option<u64>| EventBody::CallTimed {
+            model: "a/b".into(),
+            id: None,
+            first_byte_ms: first,
+            first_token_ms: first,
+            duration_ms: 12_550,
+            connections: 1,
+            connected_ms: connected,
+        };
+        let said = last_answer(&timed(Some(6_120), Some(400))).unwrap();
+        assert_eq!(said, "12.6s, connected after 0.4s, first word after 6.1s");
+        assert_eq!(last_answer(&timed(None, None)).unwrap(), "none in 12.6s");
+    }
 }

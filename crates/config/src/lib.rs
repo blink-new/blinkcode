@@ -37,6 +37,8 @@ mod loosens;
 mod managed;
 mod memory;
 mod merge;
+#[cfg(unix)]
+mod on_disk;
 mod origin;
 mod paths;
 mod plugins;
@@ -70,6 +72,8 @@ pub use keys::{SetError, Setting};
 pub use load_extensions::Extensions;
 pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
+#[cfg(unix)]
+pub use on_disk::OnDisk;
 pub use origin::{Level, Levels, Origin, Problem, Severity};
 pub use paths::{NoHome, Paths};
 pub use plugins::{Download, Fetched, LanguageServer, MarketplaceInfo, Missing, Offer, PluginError, Plugins};

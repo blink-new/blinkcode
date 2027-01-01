@@ -356,6 +356,54 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     assert!(stage.asked().last().unwrap()["messages"].to_string().contains("this run can't ask for it"));
 }
 
+/// F-0231: what a rule or a hook refuses to the session is refused to every agent, also when the
+/// rule comes while they work, and a question says which agent asks.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_has_no_more_rights_than_the_session() {
+    let write = |id: &str, name: &str| {
+        Reply::tool_calls(&[(id, "Write", json!({"file_path": name, "content": "x"}))])
+    };
+    let settings = |rules: Value| {
+        let guard = "case \"$(cat)\" in *guarded*) echo 'Not this file.' >&2; exit 2;; esac";
+        let hook = json!([{"matcher": "Write", "hooks": [{"type": "command", "command": guard}]}]);
+        json!({"permissions": rules, "hooks": {"PreToolUse": hook}}).to_string()
+    };
+    let stage = Stage::new([]).await;
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, settings(json!({}))).unwrap();
+    stage.model.push(start(&[task("c1", json!({"prompt": "Write three files."}))]));
+    stage.model.answer_to("Write three files.", write("w1", "guarded.txt"));
+    stage.model.answer_to("Not this file.", write("w2", "asked.txt"));
+    let gate = Arc::new(Barrier::new(2));
+    stage.model.answer_to("Created asked.txt", write("w3", "late.txt").waits_at(&gate));
+    stage.model.answer_to("Your rule `Edit(late.txt)` refuses ", Reply::text("Two were refused."));
+    stage.model.push(Reply::text("Done."));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
+    let args = [&args[..], &["--permission-mode", "default"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+
+    let question = talk.either(&["permission_requested"]).await;
+    assert_eq!(
+        (question["agent_id"].as_str(), &question["call"]["id"]),
+        (Some("a1"), &json!("w2")),
+        "{question}"
+    );
+    let yes = json!({"type": "permission", "request_id": question["request_id"], "decision": {"decision": "allow"}});
+    talk.say(&yes.to_string()).await;
+    stage.until_asked(4).await;
+    std::fs::write(&file, settings(json!({"deny": ["Edit(late.txt)"]}))).unwrap();
+    gate.wait().await;
+    talk.until("result").await;
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+    let there = |name: &str| stage.project.path().join(name).exists();
+    assert_eq!((there("guarded.txt"), there("asked.txt"), there("late.txt")), (false, true, false));
+}
+
 /// AGENT-039: an agent can say what it likes. What it changed, and what it could not, is told by us.
 #[tokio::test]
 async fn what_an_agent_changed_is_told_by_us() {
@@ -590,6 +638,92 @@ async fn the_person_is_heard_while_agents_work() {
     assert_eq!(ended(child).await.code, Some(0));
     let all: String = stage.asked().iter().map(last_text).collect();
     assert!(all.contains("Red ones.") && all.contains("Green ones."), "{all}");
+}
+
+/// F-0238, CC-054: more instructions reach every agent, also one with a copy of the conversation, and
+/// not the main one.
+#[tokio::test]
+async fn every_agent_gets_more_instructions_and_the_main_one_does_not() {
+    let stage = Stage::new([]).await;
+    let file = stage.write("more.md", "Spell colour with a u.\n");
+    let fork = task("c2", json!({"prompt": "Sum it up.", "subagent_type": "fork"}));
+    stage.model.push(start(&[task("c1", json!({"prompt": "Look for paint."})), fork]));
+    stage.model.answer_to("Look for paint.", Reply::text("Red."));
+    stage.model.answer_to("Sum it up.", Reply::text("All of it."));
+    stage.model.push(Reply::text("Done."));
+    let more = ["--append-agent-prompt-file", file.to_str().unwrap(), "--append-agent-prompt", "Be brief."];
+    let ended = stage.run(&[&["-p", "go"][..], &more].concat()).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let asked = stage.asked();
+    let has_both = |request: &Value| {
+        let text = request["messages"].to_string();
+        text.contains("Spell colour with a u.") && text.contains("Be brief.")
+    };
+    let of_agents: Vec<bool> = asked
+        .iter()
+        .filter(|request| matches!(last_text(request), text if text.contains("Look for paint.") || text.contains("Sum it up.")))
+        .map(has_both)
+        .collect();
+    assert_eq!(of_agents, [true, true]);
+    assert!(!has_both(&asked[0]) && !has_both(asked.last().unwrap()));
+}
+
+/// AGENT-130: one agent wants to throw away what isn't committed, while another has changed files in the
+/// same folder. The question says whose work it is.
+#[tokio::test]
+async fn a_question_that_can_cost_the_work_of_others_says_so() {
+    let stage = Stage::new([]).await;
+    let both = [task("1", json!({"prompt": "Dig."})), task("2", json!({"prompt": "Tidy up."}))];
+    stage.model.push(start(&both));
+    let write = json!({"file_path": "dug.txt", "content": "deep"});
+    stage.model.answer_to("Dig.", Reply::tool_calls(&[("0", "Write", write)]));
+    let wrote = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let discard = json!({"command": "git checkout -- ."});
+    stage.model.answer_to("Tidy up.", Reply::tool_calls(&[("0", "Bash", discard)]).waits_at(&wrote));
+    // Both are still at work when it asks.
+    let long = Reply::text("Never whole.").with_pause(std::time::Duration::from_secs(600));
+    stage.model.answer_to("Created", long);
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
+    let args = [&args[..], &["--permission-mode", "acceptEdits"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    let mut ids = std::collections::BTreeMap::new();
+    for _ in 0..2 {
+        let event = talk.until("agent_started").await;
+        ids.insert(event["task"].as_str().unwrap().to_owned(), event["id"].as_str().unwrap().to_owned());
+    }
+    talk.until_anybody("tool_finished").await;
+    wrote.wait().await;
+    let question = talk.until_anybody("permission_requested").await;
+    let reason = question["reason"].as_str().unwrap();
+    assert!(question["call"]["arguments"].as_str().unwrap().contains("git checkout -- ."), "{question}");
+    assert!(reason.contains(&format!("{} (1 file)", ids["Dig."])), "{reason}");
+    talk.say(r#"{"type":"interrupt"}"#).await;
+    talk.until("result").await;
+    talk.finish().await;
+    ended(child).await;
+}
+
+/// AGENT-017: the folder of the session is gone, so no agent begins in another one instead.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_agent_starts_where_no_folder_is() {
+    let mut stage = Stage::new([]).await;
+    stage.project = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let gate = Arc::new(Barrier::new(2));
+    stage.model.push(start(&[task("c1", json!({"prompt": "Look around."}))]).waits_at(&gate));
+    stage.model.push(Reply::text("The folder is gone."));
+    let child = stage.command(&["-p", "go", "--permission-mode", "bypass"]).spawn().unwrap();
+    stage.until_asked(1).await;
+    std::fs::remove_dir_all(stage.project.path()).unwrap();
+    gate.wait().await;
+    let ended = ended(child).await;
+    assert_eq!(ended.stdout, "The folder is gone.\n", "{}", ended.stderr);
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 2, "no agent asked a model");
+    let told = last_text(&asked[1]);
+    assert!(told.contains("no longer exists"), "{told}");
 }
 
 /// AGENT-134: the folder in which an agent works is deleted by another one. Its next command doesn't

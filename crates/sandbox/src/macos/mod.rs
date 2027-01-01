@@ -146,6 +146,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         shown: confined.shown,
         ours: confined.ours,
         at_home: confined.at_home,
+        on_path: confined.on_path,
         kept: confined.kept,
         is_placeholder: &|_| false,
         lookup: &Lookup::default(),

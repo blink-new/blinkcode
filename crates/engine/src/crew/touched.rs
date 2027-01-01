@@ -37,6 +37,12 @@ impl Touched {
         }
     }
 
+    /// How many files it changed so far, each counted once. This looks at the disk, as [`each_once`](Self::each_once).
+    pub fn changed(&self) -> usize {
+        let files: BTreeSet<_> = self.changed.iter().map(|file| real(file)).collect();
+        files.len() + self.by_commands
+    }
+
     /// `None` when nobody could say in time how many files it changed.
     pub fn ran(&mut self, changed: Option<usize>) {
         self.by_commands += changed.unwrap_or_default();

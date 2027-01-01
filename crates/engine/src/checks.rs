@@ -411,20 +411,55 @@ fn unwrapped(words: &[String]) -> Option<Vec<&str>> {
             words.remove(0);
             continue;
         }
-        if !WRAPPERS.contains(&program(first)) {
+        let wrapper = program(first);
+        if !WRAPPERS.contains(&wrapper) {
             return Some(words);
         }
         words.remove(0);
         // Their own options, a time such as `60s`, and `run` or `exec`.
-        while words.first().is_some_and(|word| {
+        while let Some(word) = words.first().copied().filter(|word| {
             word.starts_with('-')
                 || word.starts_with(|c: char| c.is_ascii_digit())
                 || matches!(*word, "run" | "exec")
         }) {
+            // `command -v pytest` only says where it is.
+            if wrapper == "command" && matches!(word, "-v" | "-V") {
+                return None;
+            }
             words.remove(0);
+            // `uv run --with pytest python app.py`
+            if matches!(word, "--with" | "--from" | "--package" | "--python" | "--directory" | "--project")
+                && !words.is_empty()
+            {
+                words.remove(0);
+            }
         }
     }
 }
+
+/// With one of these nothing is checked: it says something about itself or about what it would do.
+const ONLY_TELLS: [&str; 20] = [
+    "--version",
+    "-version",
+    "-V",
+    "-vV",
+    "--help",
+    "-h",
+    "--list",
+    "-list",
+    "--list-tests",
+    "--listTests",
+    "--collect-only",
+    "--co",
+    "--dry-run",
+    "--fixtures",
+    "--markers",
+    "--init",
+    "--showConfig",
+    "--print-config",
+    "--explain",
+    "-showBuildSettings",
+];
 
 fn checks_of(words: &[String]) -> Vec<Found> {
     let Some(words) = unwrapped(words) else { return Vec::new() };
@@ -435,10 +470,11 @@ fn checks_of(words: &[String]) -> Vec<Found> {
     {
         return rest.get(at + 1).map(|line| checks_in(line)).unwrap_or_default();
     }
-    let looks_only = |word: &&str| {
-        matches!(*word, "--version" | "--help" | "-h" | "--list" | "--collect-only" | "--co" | "--dry-run")
-    };
-    if rest.iter().any(looks_only) {
+    // `tsc -v` says its version, and `pytest -v` and `ctest -V` say more.
+    let tells = |word: &&str| ONLY_TELLS.contains(word) && (name, *word) != ("ctest", "-V");
+    let has_short =
+        matches!(name, "tsc" | "vue-tsc" | "jest" | "vitest" | "eslint" | "gcc" | "g++" | "clang");
+    if rest.iter().any(tells) || has_short && rest == ["-v"] {
         return Vec::new();
     }
     kind_of(name, rest).map(|kind| Found { kind, shown: true }).into_iter().collect()
@@ -452,13 +488,38 @@ fn program(word: &str) -> &str {
 fn kind_of(name: &str, rest: &[&str]) -> Option<Kind> {
     use Kind::{Build, Lint, Tests};
     let has = |word: &str| rest.contains(&word);
-    let plain = || rest.iter().copied().filter(|word| !word.starts_with(['-', '+']));
+    // `make -C tests` and `npm --prefix tests run build` only go there.
+    let takes_one = |word: &str| {
+        matches!(
+            word,
+            "-C" | "--prefix" | "--filter" | "-F" | "--dir" | "--cwd" | "--directory" | "--workspace"
+        ) || word == "-f" && matches!(name, "make" | "gmake" | "just")
+    };
+    let plain = || {
+        let follows = |at: usize| at > 0 && takes_one(rest[at - 1]);
+        let words = rest.iter().enumerate().filter(move |(at, _)| !follows(*at));
+        words.map(|(_, word)| *word).filter(|word| !word.starts_with(['-', '+']))
+    };
     let first = plain().next().unwrap_or_default();
+    // What stands behind these is a program itself. Its words are no names, and only a runner in it counts.
+    let is_written_here = |word: &&str| matches!(*word, "-e" | "--eval" | "-p" | "--print" | "-pe");
+    if matches!(name, "node" | "tsx" | "ts-node" | "bun" | "deno") && rest.iter().any(is_written_here) {
+        return None;
+    }
     match name {
         "pytest" | "py.test" | "tox" | "nox" | "jest" | "vitest" | "mocha" | "ava" | "rspec" | "phpunit"
         | "pest" | "ctest" | "behave" | "bats" | "cargo-nextest" => Some(Tests),
         "tsc" | "vue-tsc" | "mypy" | "pyright" | "javac" | "gcc" | "g++" | "clang" | "clang++" | "rustc" => {
             Some(Build)
+        }
+        // Of these the first word can be something else than a check.
+        "ruff" | "biome" | "golangci-lint"
+            if matches!(
+                first,
+                "rule" | "clean" | "config" | "linter" | "linters" | "version" | "help" | "init" | "cache"
+            ) =>
+        {
+            None
         }
         "eslint" | "ruff" | "flake8" | "pylint" | "golangci-lint" | "shellcheck" | "rubocop"
         | "stylelint" | "biome" | "oxlint" | "ktlint" | "swiftlint" | "actionlint" | "hadolint" => {
@@ -512,10 +573,14 @@ fn kind_of(name: &str, rest: &[&str]) -> Option<Kind> {
             if has("--test") {
                 return Some(Tests);
             }
+            // That looks only at how it is written.
+            if has("--check") || has("-c") {
+                return None;
+            }
             by_name(program(first)).filter(|kind| *kind == Tests)
         }
         "make" | "gmake" | "just" | "task" | "rake" | "mage" | "ninja" | "invoke" | "gradle" | "gradlew"
-        | "mvn" | "mvnw" | "sbt" | "lein" | "bazel" | "bazelisk" | "buck2" => {
+        | "mvn" | "mvnw" | "sbt" | "lein" => {
             if has("-n") {
                 return None;
             }
@@ -523,17 +588,19 @@ fn kind_of(name: &str, rest: &[&str]) -> Option<Kind> {
             named
                 .or_else(|| (first.is_empty() && matches!(name, "make" | "gmake" | "ninja")).then_some(Build))
         }
+        // What comes behind the first word are names, such as `bazel build //tests:all`.
         "dotnet" | "swift" | "flutter" | "dart" | "mix" | "stack" | "cabal" | "zig" | "composer"
-        | "cmake" => match first {
+        | "bazel" | "bazelisk" | "buck2" => match first {
             "analyze" => Some(Lint),
             "compile" => Some(Build),
-            _ if has("--build") => Some(Build),
             word => by_name(word),
         },
+        // Without that it only gets ready.
+        "cmake" => has("--build").then_some(Build),
         "xcodebuild" => Some(if has("test") { Tests } else { Build }),
         "playwright" | "cypress" => matches!(first, "test" | "run").then_some(Tests),
         "terraform" | "tofu" => (first == "validate").then_some(Lint),
-        "sh" | "bash" | "zsh" | "dash" => by_name(program(first)),
+        "sh" | "bash" | "zsh" | "dash" => by_name(program(first)).filter(|_| !has("-n")),
         // A script of the project, such as `./scripts/test.sh`.
         _ => by_name(name).filter(|_| name.contains('.') || name.contains('-') || name.contains('_')),
     }
@@ -725,7 +792,9 @@ fn by_name(name: &str) -> Option<Kind> {
     let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).collect();
     let any = |names: &[&str]| words.iter().any(|word| names.contains(word));
     if any(&["test", "tests", "unittest", "spec", "specs", "e2e", "verify", "integration", "testing"]) {
-        Some(Kind::Tests)
+        // `setup-test-db` and `create_tests.py` run none.
+        let prepares = ["setup", "seed", "prepare", "create", "generate", "reset", "clean", "teardown"];
+        (!any(&prepares)).then_some(Kind::Tests)
     } else if any(&["lint", "linter", "clippy", "eslint", "ruff", "stylecheck"]) {
         Some(Kind::Lint)
     } else if any(&["build", "typecheck", "types", "tsc", "compile", "check", "assemble", "all"]) {
@@ -1114,6 +1183,18 @@ mod tests {
             ("node --test", Tests),
             ("cargo test \\\n  --workspace", Tests),
             ("cargo test > out.txt 2>&1", Tests),
+            ("pytest -v", Tests),
+            ("ctest -V", Tests),
+            ("command pytest", Tests),
+            ("uv run --with pytest pytest -q", Tests),
+            ("npm --prefix web test", Tests),
+            ("pnpm --filter web build", Build),
+            ("make -C tests", Build),
+            ("make -C web test", Tests),
+            ("bazel test //shop/...", Tests),
+            ("bazel build //tests:all", Build),
+            ("cmake --build out", Build),
+            ("ruff check .", Lint),
         ] {
             assert_eq!(shows(line), [kind], "{line}");
         }
@@ -1138,6 +1219,28 @@ mod tests {
             "! cargo test",
             "make -n test",
             "vim tests/a.rs",
+            // The word stands in a program, in a name or in a question, and nothing was tested.
+            r#"node -e "console.log(require('./package.json').scripts.test)""#,
+            r#"node -p "require('./package.json').scripts.test""#,
+            r#"bun -e "console.log(pkg.scripts.test)""#,
+            r#"deno eval "console.log(a.test)""#,
+            r#"python3 -c "import json; print(json.load(open('package.json'))['scripts']['test'])""#,
+            "node --check tests/a.test.js",
+            "bash -n run_tests.sh",
+            "command -v pytest",
+            "uv run --with pytest python app.py",
+            "npm --prefix tests install",
+            "npm pkg get scripts.test",
+            "dotnet test --list-tests",
+            "npx jest --listTests",
+            "npx tsc -v",
+            "rustc --explain E0308",
+            "xcodebuild -list",
+            "cmake -B build",
+            "ruff rule F401",
+            "./scripts/setup-test-db.sh",
+            "python make/create_tests.py",
+            "npm run test:seed",
             "cargo test 'unclosed",
         ] {
             assert_eq!(checks_in(line), [], "{line}");

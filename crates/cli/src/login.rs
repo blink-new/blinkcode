@@ -11,6 +11,7 @@ use blinkcode_account::{
 
 use crate::{
     account::{self, Failure, Here},
+    blink_key::{self, Winner},
     exit::Exit,
     first, out, provider_key,
     secret_field::{Input, SecretField},
@@ -94,6 +95,7 @@ pub fn keep(here: &Here, done: &SignedIn) -> Result<(), Failure> {
     may_pay(here, done)?;
     here.profiles.save(&done.profile(None))?;
     here.active.set(None)?;
+    blink_key::signed_in(&here.config);
     Ok(())
 }
 
@@ -187,6 +189,7 @@ fn save(here: &Here, arguments: &Arguments, done: &SignedIn) -> Result<(), Failu
     let profile = done.profile(arguments.profile.as_deref());
     here.profiles.save(&profile)?;
     here.active.set(Some(profile.name.as_str()).filter(|name| *name != Profiles::DEFAULT))?;
+    blink_key::signed_in(&here.config);
 
     let to = done.workspace_name.as_deref().unwrap_or("your workspace");
     let who = done.email.as_deref().map(|email| format!(" as {email}")).unwrap_or_default();
@@ -194,8 +197,12 @@ fn save(here: &Here, arguments: &Arguments, done: &SignedIn) -> Result<(), Failu
     if profile.name != Profiles::DEFAULT {
         out::line(&format!("Blink Code uses this sign-in, \"{}\", from now on.", profile.name));
     }
-    if here.environment.get("BLINK_API_KEY").is_some() {
-        out::note("BLINK_API_KEY is set and wins over this sign-in. Unset it to use the new one.");
+    if let Some(winner) = Winner::of(&here.config) {
+        out::note(&format!(
+            "{} is set and wins over this sign-in.{}",
+            winner.name,
+            winner.way("use the new one")
+        ));
     }
     match &done.standing {
         Ok(standing) => {

@@ -5,8 +5,7 @@ name: Bench proof
 on:
   pull_request:
     paths: ["bench/**", ".github/workflows/bench-proof.yml"]
-  # Once a day for everything else: four machines for half an hour are too much for each push.
-  schedule: [{ cron: "17 9 * * *" }]
+  # By hand for everything else: four machines for half an hour are too much for each push.
   workflow_dispatch:
 
 concurrency:

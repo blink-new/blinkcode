@@ -40,6 +40,8 @@ pub struct Start<'a> {
     pub notes: Vec<Line>,
     /// So many notes about the set-up of the person wait in `/doctor`.
     pub set_up: usize,
+    /// Which servers wait for somebody, and the command that shows them.
+    pub servers: Option<String>,
     /// What other programs have for the person, and the command that shows it.
     pub others_have: Option<(&'a str, &'static str)>,
 }
@@ -292,18 +294,26 @@ impl Start<'_> {
             let mut row = Drawn::new(Line::default());
             row.push(&format!("{what} · {place}"), SOFT, Hit::Run(place));
             out.push(row);
-        } else if self.set_up > 0 {
+            return out;
+        }
+        let notes = (self.set_up > 0).then(|| notes_in_words(self.set_up));
+        for (words, command) in [(self.servers.clone(), "/mcp"), (notes, "/doctor")] {
+            let Some(words) = words else { continue };
             let mut row = Drawn::new(Line::default());
-            row.push(&notes_in_words(self.set_up), SOFT, Hit::Run("/doctor"));
+            row.push(&words, SOFT, Hit::Run(command));
             out.push(row);
         }
         out
     }
 }
 
-/// `2 setup notes · /doctor`
+pub fn things(count: usize) -> String {
+    format::plural(count, "thing", "things")
+}
+
+/// `2 things to check in your setup · /doctor`
 pub fn notes_in_words(count: usize) -> String {
-    format!("{} · /doctor", format::plural(count, "setup note", "setup notes"))
+    format!("{} to check in your setup · /doctor", things(count))
 }
 
 /// How to begin. In a narrow window the last line is missed the least.

@@ -157,9 +157,10 @@ pub fn run(
     as_stored(reading(folder), args, env, input)
 }
 
-/// The same, but it may fetch. Only for what the person wants to have, in a folder of ours.
-pub fn run_online(folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    as_stored(careful(folder), args, &[], None)
+/// The same, but it may fetch. Only for what the person wants to have, in a folder of ours or in one whose
+/// settings name no program without their yes.
+pub fn run_online(folder: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Result<Vec<u8>, String> {
+    as_stored(careful(folder), args, env, None)
 }
 
 fn as_stored(

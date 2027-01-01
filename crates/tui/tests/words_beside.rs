@@ -115,6 +115,58 @@ fn no_pause_makes_an_answer_of_a_sentence() {
     }
 }
 
+/// Nobody wonders where their sentence went: it stands where the draft was, and says what it waits for.
+#[test]
+fn what_was_sent_stands_below_the_question() {
+    for (words, asks) in ALL {
+        let mut person = writing(asks);
+        person.types("step 2");
+        person.press(Code::Enter);
+        let screen = drawn(&mut person);
+        let row = |screen: &Screen| {
+            let text = screen.text();
+            text.lines().find(|row| row.contains("please do step 2")).unwrap_or_default().trim().to_owned()
+        };
+        assert!(
+            row(&screen).starts_with("Sent  ") && row(&screen).ends_with("waits for your answer"),
+            "{words}"
+        );
+        assert_eq!(look_of(&screen, "please do step 2"), look_of(&screen, "Sent"), "{words}: it is grey");
+        // The next sentence has its own row below it.
+        let screen = person.types("and 3");
+        assert!(
+            screen.contains("please do step 2") && screen.contains("Draft       and 3"),
+            "{words}: {screen}"
+        );
+        assert!(before_cursor(&drawn(&mut person)).ends_with("and 3"), "{words}");
+    }
+    let mut person = writing(|person| person.asks(None, "r1", "make test"));
+    person.size = (40, 24);
+    person.press(Code::Enter);
+    assert!(person.screen().contains("please do"), "{}", person.screen());
+}
+
+/// What was sent takes one row more than a draft does, and in a low window none: what is asked needs them there.
+#[test]
+fn what_was_sent_takes_one_row() {
+    let used = |person: &mut Person| {
+        let screen = person.screen();
+        let first = screen.lines().position(|row| row.contains("Run this command?"));
+        let from = first.unwrap_or_else(|| panic!("{screen}"));
+        let last = screen.lines().position(|row| row.contains("Draft")).unwrap_or_else(|| panic!("{screen}"));
+        (last - from, screen)
+    };
+    for (size, more) in [((80, 24), 1), ((60, 18), 0), ((40, 14), 0)] {
+        let mut person = writing(|person| person.asks(None, "r1", "make test"));
+        person.size = size;
+        let (before, _) = used(&mut person);
+        person.press(Code::Enter);
+        let (after, screen) = used(&mut person);
+        assert!(after <= before + more, "{size:?}: {before} and then {after}\n{screen}");
+        assert!(screen.contains("make test") && screen.contains("Yes, run it once"), "{size:?}\n{screen}");
+    }
+}
+
 /// Whoever has sent words goes on writing, also when the next ones begin with a number. Everybody sees that: the cursor
 /// stands in the draft, and the row says how to answer.
 #[test]
@@ -219,12 +271,107 @@ fn words_to_one_question_say_nothing_about_the_next() {
         json!({"type": "permission_resolved", "request_id": "r1", "allowed": false, "by": "hook"}),
     );
     sent(&mut person);
+    person.waits(3_000);
     person.asks(None, "r2", "make build");
     person.screen();
     person.waits(3_000);
     person.screen();
     person.press(Code::Char('1'));
     assert_eq!(sent(&mut person), (vec![], 1));
+}
+
+/// Whoever has written a moment before a question comes is most likely still writing, and the next sentence may begin
+/// with a 2. What counts is the moment the question comes, so nothing changes under anybody's eyes later.
+#[test]
+fn a_question_that_comes_between_two_sentences_waits() {
+    for (words, asks) in ALL {
+        for (pause, sends) in [(0, true), (1_000, true), (2_500, true), (1_000, false)] {
+            let mut person = Person::with_agents(0);
+            person.types("then the rest");
+            if sends {
+                person.press(Code::Enter);
+            } else {
+                // Written and taken away again, to say it better.
+                person.ctrl('u');
+            }
+            assert_eq!(sent(&mut person).0.len(), usize::from(sends), "{words}");
+            person.waits(pause);
+            asks(&mut person);
+            for later in [900, 60_000] {
+                person.waits(later);
+                let screen = drawn(&mut person);
+                assert!(before_cursor(&screen).ends_with("Draft       "), "{words}: {}", screen.text());
+                assert!(screen.text().contains("↑↓ answer"), "{words}: {}", screen.text());
+            }
+            let screen = person.types("2 more things");
+            assert!(screen.contains("2 more things"), "{words} {pause}: {screen}");
+            assert_eq!(sent(&mut person), (vec![], 0), "{words} {pause}");
+            person.ctrl('u');
+            person.press(Code::Up);
+            person.waits(600);
+            person.screen();
+            person.press(Code::Char('1'));
+            assert_eq!(sent(&mut person), (vec![], 1), "{words} {pause}: an arrow goes to it");
+        }
+    }
+}
+
+/// Everybody else waits for the question and presses 1 as ever: who wrote a while ago, who sent the prompt that began
+/// the work, who has run a command, and who has just answered another question.
+#[test]
+fn who_waits_for_a_question_has_its_keys_at_once() {
+    let answers = |person: &mut Person, why: &str| {
+        person.screen();
+        person.waits(600);
+        let screen = person.screen();
+        assert!(!screen.contains("↑↓ answer"), "{why}: {screen}");
+        person.press(Code::Char('1'));
+        assert_eq!(sent(person), (vec![], 1), "{why}: {}", person.screen());
+    };
+    for (words, asks) in ALL {
+        let mut person = Person::with_agents(0);
+        person.types("then the rest");
+        person.press(Code::Enter);
+        person.waits(3_000);
+        sent(&mut person);
+        asks(&mut person);
+        answers(&mut person, words);
+
+        let mut person = Person::with_agents(0);
+        person.types("/status");
+        person.press(Code::Enter);
+        person.press(Code::Escape);
+        asks(&mut person);
+        person.sent();
+        answers(&mut person, words);
+
+        for pasted in [false, true] {
+            let mut person = Person::new();
+            if pasted {
+                person.app.input(Input::Paste("run the tests".to_owned()));
+            } else {
+                person.types("run the tests");
+            }
+            person.press(Code::Enter);
+            assert_eq!(sent(&mut person).0.len(), 1, "{words}");
+            person.sees(None, json!({"type": "turn_started", "turn": 1}));
+            person.waits(1_000);
+            asks(&mut person);
+            answers(&mut person, words);
+        }
+    }
+    let mut person = Person::with_agents(0);
+    person.types("then the rest");
+    person.press(Code::Enter);
+    person.asks(None, "r1", "make test");
+    person.screen();
+    person.press(Code::Up);
+    person.waits(600);
+    person.screen();
+    person.press(Code::Char('1'));
+    assert_eq!(sent(&mut person).1, 1);
+    person.asks(None, "r2", "make build");
+    answers(&mut person, "the next one");
 }
 
 /// With nothing in the prompt a question is answered as ever, and who has just begun to type gives no yes.

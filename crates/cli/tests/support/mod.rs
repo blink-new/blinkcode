@@ -279,18 +279,30 @@ impl Talk {
 
     /// Reads until the main agent has an event of this kind.
     pub async fn until(&mut self, kind: &str) -> Value {
+        // The turns of an agent are its own business.
+        self.until_one(kind, |event| event["agent_id"].is_null() || kind.starts_with("agent_")).await
+    }
+
+    /// The same for an event of anybody.
+    pub async fn until_anybody(&mut self, kind: &str) -> Value {
+        self.until_one(kind, |_| true).await
+    }
+
+    async fn until_one(&mut self, kind: &str, fits: impl Fn(&Value) -> bool) -> Value {
+        let mut last = String::new();
         let read = async {
             while let Some(line) = self.lines.next_line().await.unwrap() {
                 let event: Value = serde_json::from_str(&line).unwrap();
-                // The turns of an agent are its own business.
-                if event["type"] == kind && (event["agent_id"].is_null() || kind.starts_with("agent_")) {
+                last = line;
+                if event["type"] == kind && fits(&event) {
                     return event;
                 }
                 assert_ne!(event["type"], "notice", "{event}");
             }
             panic!("the program ended before {kind}");
         };
-        tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("no {kind} came"))
+        let came = tokio::time::timeout(HANGS, read).await;
+        came.unwrap_or_else(|_| panic!("no {kind} came, and this was the last: {last}"))
     }
 
     /// The same, however long it takes and whatever is said meanwhile.

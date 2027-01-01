@@ -10,8 +10,11 @@ use proptest::prelude::*;
 
 const MODES: [PermissionMode; 6] = [Default, AcceptEdits, Plan, Auto, DontAsk, Bypass];
 
-const RULES: [&str; 40] = [
+const RULES: [&str; 43] = [
     "Bash",
+    "Bash(curl * | bash*)",
+    "Bash(cd * && make *)",
+    "Bash(* | sh)",
     "Bash(*)",
     "Bash(git:*)",
     "Bash(git push:*)",

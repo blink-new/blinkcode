@@ -182,6 +182,21 @@ async fn a_session_from_another_folder_asks_where_to_work() {
     assert!(where_it_runs(3, None).contains("elsewhere.txt"));
 }
 
+/// On a new computer the list of models comes after everything else is ready. The level that somebody named is in the
+/// first line and in the first request all the same.
+#[tokio::test]
+async fn the_first_run_on_a_computer_knows_the_level_that_was_named() {
+    let stage = Stage::new([Reply::text("Yes.")]).await;
+    let list = json!({"data": [{"id": OTHER, "type": "language", "context_window": 200_000,
+        "supported_parameters": ["tools"], "reasoning_options": [{"type": "effort", "values": ["low", "high"]}]}]});
+    let late = std::time::Duration::from_millis(700);
+    stage.model.route("/api/v1/ai/models", Reply::json(list).with_pause(late));
+    let (first, ..) = run(&stage, &["--model", OTHER, "--effort", "high"]).await;
+    assert_eq!(has(&first).2, "high");
+    let sent = stage.asked().pop().unwrap();
+    assert!(sent.to_string().contains("\"high\""), "{sent}");
+}
+
 /// F-0500: what the model read first stays the same to the byte, also when the instructions of the
 /// project are others by now. So everything before counts as cached.
 #[tokio::test]
@@ -198,4 +213,30 @@ async fn a_resumed_session_begins_with_the_same_bytes() {
     assert!(first.to_string().contains("Use four spaces."), "{first}");
     assert_eq!(now[..before.len()], before);
     assert_eq!(first["tools"], second["tools"]);
+}
+
+/// A key brings the sessions of other folders into the list, with where they are, and one of them goes on there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_lists_the_sessions_of_all_folders() {
+    let stage = Stage::new([Reply::text("Seven."), Reply::text("Eight.")]).await;
+    run(&stage, &[]).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let there = stage.project.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let stage = Stage { project: elsewhere, ..stage };
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.type_text("/resume ").unwrap();
+    let screen = terminal.wait_for("No earlier sessions in this folder").unwrap();
+    assert!(screen.contains("ctrl+a all folders"), "{screen}");
+    terminal.press(Key::Ctrl('a')).unwrap();
+    let screen = terminal.wait_for("ctrl+a this folder").unwrap();
+    assert!(!screen.contains("No earlier sessions in this folder"), "{screen}");
+    terminal.wait_for(&there).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("1 or 2, enter is 1").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_there = |screen: &str| screen.contains("Seven.") && screen.contains(&there);
+    terminal.wait_until("the other session in its folder", is_there).unwrap();
+    assert_eq!(leave(terminal), 0);
 }

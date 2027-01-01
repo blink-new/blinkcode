@@ -30,6 +30,7 @@ fn asks(session: &SessionWriter, agent: Option<&str>, id: &str) {
         reason: "It deletes files".into(),
         suggested_rule: None,
         destructive: true,
+        by_mode: false,
     };
     let _ = session.append(agent, body).unwrap();
 }

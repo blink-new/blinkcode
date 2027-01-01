@@ -33,6 +33,8 @@ pub struct Added {
     pub file: PathBuf,
     /// Where its keys are, when somebody wrote one out. The file holds only a reference.
     pub kept: Option<Kept>,
+    /// The command line of one that is a program, without its keys.
+    pub runs: Option<String>,
 }
 
 /// Add a server. Fails when the scope already has that name.
@@ -87,13 +89,15 @@ pub async fn add_json(
             return Err(error);
         }
     };
+    let config = ServerConfig::parse(name, &entry).ok();
+    let runs = config.filter(|config| config.transport_name() == "stdio").map(|config| config.target());
     // The person has just written it, so they needn't be asked about it.
     let entry = ServerEntry { name: name.to_owned(), scope, definition: entry, file: None, approved: false };
     settings.change_choices(&mut |choices| {
         choices.refused_servers.remove(name);
         choices.approved_servers.insert(name.to_owned(), entry.fingerprint());
     })?;
-    Ok(Added { file, kept })
+    Ok(Added { file, kept, runs })
 }
 
 /// The command that adds this server for the project, with `${NAME}` for each key.

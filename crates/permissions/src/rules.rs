@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use blinkcode_config::{Behavior, Config, Level, Origin, Severity, TOOLS, with_our_name};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     Places,
-    facts::Word,
-    glob::{PathPattern, Pattern, ReadyPattern},
+    facts::{Part, Word},
+    glob::{Letter, PathPattern, Pattern, ReadyPattern},
     judge::Judged,
     paths::{self, Names},
     syntax::{Node, Piece, parse},
@@ -22,6 +23,17 @@ pub struct Rule {
     pub text: String,
     pub origin: Origin,
     pub(crate) covers: Covers,
+}
+
+impl Rule {
+    /// Whether it is about commands, or about reading or changing files.
+    pub fn is_about_files_or_commands(&self) -> bool {
+        match &self.covers {
+            Covers::Command(_) | Covers::File { .. } => true,
+            Covers::Tool(name) => ["Bash", "Read", "Edit"].iter().any(|tool| name.matches(tool, false)),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +74,41 @@ pub(crate) struct CommandRule {
     pub more: bool,
     /// For a star that isn't at the end.
     pub pattern: Option<Pattern>,
+    /// For a refusal or a question: the same, whatever the order of its options.
+    pub asks_for: Option<AsksFor>,
+    /// The command that has to stand before it, as in `curl * | bash*`.
+    pub before: Option<Box<Before>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Before {
+    pub rule: CommandRule,
+    /// It has to be in the same pipe.
+    pub is_piped: bool,
+}
+
+/// What a star right behind the name of a program stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Glued {
+    Nothing,
+    /// In a pipe `python*` is `python3`, and `sh*` no `shasum`, which many write behind `curl`.
+    Versions,
+    /// `mkfs*` is `mkfs.ext4`, and every other name that begins so:
+    /// <https://code.claude.com/docs/en/permissions#wildcard-patterns>.
+    Anything,
+}
+
+/// The words of a rule, sorted by what makes a difference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AsksFor {
+    program: String,
+    glued: Glued,
+    options: Vec<String>,
+    /// `of=/dev/*`, which has no place of its own either.
+    settings: Vec<Pattern>,
+    names: Vec<String>,
+    /// More words may follow.
+    more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +153,8 @@ pub struct RuleSet {
     pub(crate) rules: Vec<Rule>,
     problems: Vec<RuleProblem>,
     careful: bool,
+    /// It is something of the company that can't be honoured.
+    company_is_careful: bool,
 }
 
 impl RuleSet {
@@ -115,7 +164,11 @@ impl RuleSet {
 
     /// The rules of all settings files, each with its file and line.
     pub fn from_config(config: &Config) -> Self {
-        let mut set = Self { careful: config.cautious(), ..Self::default() };
+        let is_of_company = |problem: &blinkcode_config::Problem| {
+            problem.severity == Severity::Unsafe && problem.origin.level == Level::Company
+        };
+        let company_is_careful = config.problems().iter().any(is_of_company);
+        let mut set = Self { careful: config.cautious(), company_is_careful, ..Self::default() };
         for rule in config.permission_rules() {
             set.add(rule.behavior, &rule.rule, rule.origin);
         }
@@ -128,6 +181,7 @@ impl RuleSet {
     pub fn add(&mut self, behavior: Behavior, text: &str, origin: Origin) {
         let wrong = match read(text) {
             Ok(covers) => {
+                let covers = if behavior == Behavior::Allow { covers } else { meant_widely(covers, text) };
                 if let Some(name) = names_nothing(&covers) {
                     let (does, severity) = match behavior {
                         Behavior::Deny => ("refuses", Severity::Warning),
@@ -148,17 +202,21 @@ impl RuleSet {
             }
             Err(wrong) => wrong,
         };
-        let meant =
-            wrong.meant.as_deref().filter(|_| behavior != Behavior::Allow).and_then(|meant| read(meant).ok());
+        let meant = wrong
+            .meant
+            .as_deref()
+            .filter(|_| behavior != Behavior::Allow)
+            .and_then(|meant| read(meant).ok().map(|covers| meant_widely(covers, meant)));
         let instead =
             wrong.meant.as_ref().map(|meant| format!(" Did you mean `{meant}`?")).unwrap_or_default();
         let done = match (behavior, &meant) {
             (Behavior::Allow, _) => "It allows nothing until it is corrected.",
             (_, Some(_)) => "It counts as that one.",
-            (_, None) => "Every call is asked about until it is corrected.",
+            (_, None) => "Until it is corrected every call is asked about, except with full access.",
         };
         let is_unsafe = meant.is_none() && behavior != Behavior::Allow;
         self.careful |= is_unsafe;
+        self.company_is_careful |= is_unsafe && origin.level == Level::Company;
         self.problems.push(RuleProblem {
             behavior,
             text: text.to_owned(),
@@ -192,6 +250,10 @@ impl RuleSet {
     pub fn careful(&self) -> bool {
         self.careful
     }
+
+    pub(crate) fn company_is_careful(&self) -> bool {
+        self.company_is_careful
+    }
 }
 
 struct Wrong {
@@ -201,6 +263,28 @@ struct Wrong {
 
 fn wrong<T>(why: impl Into<String>, meant: Option<String>) -> Result<T, Wrong> {
     Err(Wrong { why: why.into(), meant })
+}
+
+/// Why a rule that somebody writes now isn't taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotTaken {
+    /// It can't be read, or is about nothing that is there.
+    Wrong(String),
+    /// A permission that lets anything run, or any file be changed, so nobody would be asked about anything any more.
+    TooWide,
+}
+
+/// A rule that can be written into a file of settings as it stands. What is in one already is read with more patience:
+/// there a misspelled refusal counts as the one that was meant.
+pub(crate) fn new_rule(behavior: Behavior, text: &str) -> Result<Rule, NotTaken> {
+    let covers = read(text).map_err(|wrong| {
+        let meant = wrong.meant.map(|meant| format!(" Did you mean {meant}?")).unwrap_or_default();
+        NotTaken::Wrong(format!("This rule can't be read: {}.{meant}", wrong.why))
+    })?;
+    if let Some(name) = names_nothing(&covers) {
+        return Err(NotTaken::Wrong(format!("There is no tool {name} here")));
+    }
+    Ok(Rule { behavior, text: text.trim().to_owned(), origin: Origin::default(), covers })
 }
 
 /// Names that a rule can have beside those of our tools. What two of them read, `Read` reads here.
@@ -255,6 +339,8 @@ fn read(text: &str) -> Result<Covers, Wrong> {
             words: Vec::new(),
             more: true,
             pattern: None,
+            asks_for: None,
+            before: None,
         })),
         ("Bash" | "PowerShell", Some(inside)) => command(tool, inside),
         ("Read" | "Edit", None) => Ok(Covers::File {
@@ -345,12 +431,308 @@ fn command(tool: &str, inside: &str) -> Result<Covers, Wrong> {
             words: Vec::new(),
             more,
             pattern: Some(pattern),
+            asks_for: None,
+            before: None,
         }));
     }
     let start = start.replace("\\*", "*");
     let (variables, words) =
         words(&start).unwrap_or_else(|| (Vec::new(), start.split_whitespace().map(str::to_owned).collect()));
-    Ok(Covers::Command(CommandRule { everything: false, variables, words, more, pattern: None }))
+    Ok(Covers::Command(CommandRule {
+        everything: false,
+        variables,
+        words,
+        more,
+        pattern: None,
+        asks_for: None,
+        before: None,
+    }))
+}
+
+/// A refusal or a question is for whatever does what it says, and not only for the same words. A permission isn't.
+fn meant_widely(covers: Covers, text: &str) -> Covers {
+    let Covers::Command(rule) = covers else { return covers };
+    let inside = text.split_once('(').and_then(|(_, rest)| rest.trim_end().strip_suffix(')'));
+    let Some(inside) = inside.filter(|_| !rule.everything) else { return Covers::Command(rule) };
+    let mut all: Option<CommandRule> = None;
+    let parts = parts_of(inside);
+    let is_alone = parts.len() == 1;
+    for (is_piped, part) in parts {
+        // In `git push origin :*` the colon belongs to the last word. `git push:*` is the one with more behind it.
+        let part = match part.trim().strip_suffix(" :*") {
+            Some(start) => format!("{start} :**"),
+            None => part.trim().to_owned(),
+        };
+        let Ok(Covers::Command(mut rule)) = command("Bash", &part) else {
+            return Covers::Command(rule);
+        };
+        rule.asks_for = AsksFor::read(&part, is_alone);
+        rule.before = all.take().map(|rule| Box::new(Before { rule, is_piped }));
+        all = Some(rule);
+    }
+    Covers::Command(all.unwrap_or(rule))
+}
+
+/// The commands of a rule such as `curl * | bash*`, each with whether a pipe leads to it.
+fn parts_of(text: &str) -> Vec<(bool, &str)> {
+    let mut parts = Vec::new();
+    let (mut from, mut quote, mut is_piped, mut is_escaped) = (0, None, false, false);
+    let mut letters = text.char_indices().peekable();
+    while let Some((at, c)) = letters.next() {
+        match c {
+            _ if std::mem::take(&mut is_escaped) => {}
+            '\\' if quote != Some('\'') => is_escaped = true,
+            _ if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            '\'' | '"' => quote = Some(c),
+            '|' | ';' | '&' => {
+                let is_double = letters.next_if(|(_, next)| *next == c).is_some();
+                parts.push((is_piped, &text[from..at]));
+                is_piped = c == '|' && !is_double;
+                from = at + 1 + usize::from(is_double);
+            }
+            _ => {}
+        }
+    }
+    parts.push((is_piped, &text[from..]));
+    // `2>&1` and the like: then it is one command that is written strangely.
+    if parts.iter().any(|(_, part)| part.trim().is_empty()) { vec![(false, text)] } else { parts }
+}
+
+impl AsksFor {
+    fn read(text: &str, is_alone: bool) -> Option<Self> {
+        let (start, more) = match text.strip_suffix(":*").or(text.strip_suffix(" *")) {
+            Some(start) => (start.trim_end(), true),
+            None => (text, false),
+        };
+        let bare: String = start.chars().filter(|c| !matches!(c, '"' | '\'')).collect();
+        let mut words = bare.split_whitespace();
+        let program = words.next()?;
+        let (program, glued) = match program.strip_suffix('*') {
+            Some(program) if !more && words.clone().next().is_none() => {
+                (program, if is_alone { Glued::Anything } else { Glued::Versions })
+            }
+            _ => (program, Glued::Nothing),
+        };
+        if program.is_empty() || program.contains(['*', '$', '=']) {
+            return None;
+        }
+        let (options, others): (Vec<&str>, Vec<&str>) =
+            words.partition(|word| word.starts_with('-') && word.len() > 1);
+        let (settings, names): (Vec<&str>, Vec<&str>) = others.into_iter().partition(|word| is_setting(word));
+        Some(Self {
+            program: file_name(program).to_owned(),
+            glued,
+            options: options.into_iter().map(str::to_owned).collect(),
+            settings: settings.into_iter().map(Pattern::read).collect(),
+            names: names.into_iter().map(str::to_owned).collect(),
+            more: more || glued != Glued::Nothing,
+        })
+    }
+
+    fn is_program(&self, given: &str) -> bool {
+        let fold = |text: &str| if cfg!(windows) { text.to_lowercase() } else { text.to_owned() };
+        let base = fold(file_name(given));
+        let Some(rest) = base.strip_prefix(&*fold(&self.program)) else { return false };
+        // `./mkfs-notes` is a script of somebody.
+        let is_version = rest.starts_with(|c: char| c == '.' || c.is_ascii_digit());
+        rest.is_empty()
+            || self.glued != Glued::Nothing && is_version
+            || self.glued == Glued::Anything && !given.contains('/')
+    }
+
+    fn touches(&self, command: &Judged, home: Option<&Path>) -> Applies {
+        let Some(program) = command.words.first() else { return Applies::No };
+        // `$X evil` can be anything.
+        let Some(program) = program.literal() else { return Applies::Perhaps };
+        if !self.is_program(program) {
+            return Applies::No;
+        }
+        let words: Vec<Shape> = command.words[1..].iter().map(|word| Shape::of(word, home)).collect();
+        // What is unknown can also bring the options.
+        let brings = words
+            .iter()
+            .any(|word| !word.is_known && matches!(word.text.first(), Some(Letter::Word | Letter::Anything)));
+        let spelled =
+            spell(&words.iter().filter(|word| word.is_option()).map(|word| &*word.shown).collect::<Vec<_>>());
+        let has = |option: &String| has_option(option, &spelled, &words);
+        let options = match self.options.iter().all(has) {
+            true => Applies::Yes,
+            false if brings => Applies::Perhaps,
+            false => return Applies::No,
+        };
+        let fold = cfg!(windows);
+        let setting = |wanted: &Pattern| {
+            let all = words.iter().map(|word| match () {
+                () if word.is_known && wanted.matches(&word.shown, fold) => Applies::Yes,
+                () if !word.is_known && wanted.can_match(&word.text, fold) => Applies::Perhaps,
+                () => Applies::No,
+            });
+            all.max().unwrap_or(Applies::No)
+        };
+        let settings = self.settings.iter().map(setting).min().unwrap_or(Applies::Yes);
+        let names = self.names_fit(command, &words, home);
+        let is_exact = self.more
+            || self.names.last().or(self.options.last()).is_some_and(|last| last.ends_with('*'))
+            || {
+                // `-C x` stands before the command of the program, and is no option of that.
+                let sub = command.path.get(1);
+                let from = words.iter().position(|word| Some(&word.shown) == sub).unwrap_or(0);
+                let later = words[from..].iter().filter(|word| word.is_option()).map(|word| &*word.shown);
+                let wanted: Vec<&str> = self.options.iter().map(String::as_str).collect();
+                spell(&later.collect::<Vec<_>>()).len() <= spell(&wanted).len()
+            };
+        if is_exact { options.min(settings).min(names) } else { Applies::No }
+    }
+
+    /// The names in their order. Once as they stand, and once from the command of the program on, as in
+    /// `git -C x push`.
+    fn names_fit(&self, command: &Judged, words: &[Shape], home: Option<&Path>) -> Applies {
+        let wanted = self.names.iter().map(|name| at_home(name, home)).collect::<Vec<_>>().join(" ");
+        let wanted = match (self.more, wanted.is_empty()) {
+            (true, true) => return Applies::Yes,
+            (true, false) => vec![Pattern::read(&wanted), Pattern::read(&format!("{wanted} *"))],
+            _ => vec![Pattern::read(&wanted)],
+        };
+        let plain: Vec<&Shape> = words
+            .iter()
+            .filter(|word| !word.is_option() && (self.settings.is_empty() || !is_setting(&word.shown)))
+            .collect();
+        let sub = command
+            .path
+            .get(1)
+            .and_then(|sub| plain.iter().position(|word| word.is_known && word.shown == *sub));
+        let fold = cfg!(windows);
+        let check = |words: &[&Shape]| {
+            let text = joined(words);
+            let is_known = words.iter().all(|word| word.is_known);
+            let fits = |pattern: &Pattern| {
+                // What is unknown stands for itself here, so only a star can take it.
+                let shown: String = text
+                    .iter()
+                    .map(|piece| if let Letter::Char(c) = piece { *c } else { '\u{fffd}' })
+                    .collect();
+                if pattern.matches(&shown, fold) {
+                    Applies::Yes
+                } else if !is_known && pattern.can_match(&text, fold) {
+                    Applies::Perhaps
+                } else {
+                    Applies::No
+                }
+            };
+            wanted.iter().map(fits).max().unwrap_or(Applies::No)
+        };
+        // A word nobody knows can be an option, or nothing at all.
+        let surely: Vec<&Shape> =
+            plain.iter().copied().filter(|word| word.is_known || word.text.len() > 1).collect();
+        let with_less = |from: usize| {
+            let (all, less) = (
+                check(&plain[from..]),
+                check(
+                    &surely
+                        .iter()
+                        .copied()
+                        .filter(|word| plain[from..].iter().any(|one| std::ptr::eq(*one, *word)))
+                        .collect::<Vec<_>>(),
+                ),
+            );
+            all.max(less.min(Applies::Perhaps))
+        };
+        match sub {
+            // The table knows which word is the command of the program, so nothing before it is one.
+            Some(from) if command.hidden.is_none() && plain[..from].iter().all(|word| word.stays_one()) => {
+                with_less(from)
+            }
+            Some(from) => with_less(0).max(with_less(from)),
+            None => with_less(0),
+        }
+    }
+}
+
+/// `of=/dev/sda`
+fn is_setting(word: &str) -> bool {
+    word.split_once('=')
+        .is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase()))
+}
+
+/// The home folder has one name here, and a folder ends without a `/`.
+fn at_home(name: &str, home: Option<&Path>) -> String {
+    let starts = ["$HOME", "${HOME}"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(home.map(|home| home.display().to_string()));
+    let rest = starts.into_iter().find_map(|start| {
+        let rest = name.strip_prefix(&*start)?;
+        (rest.is_empty() || rest.starts_with(['/', '*'])).then(|| format!("~{rest}"))
+    });
+    let name = rest.unwrap_or_else(|| name.to_owned());
+    match name.strip_suffix('/') {
+        Some(short) if !short.is_empty() => short.to_owned(),
+        _ => name,
+    }
+}
+
+/// A word of a command, as far as it is known.
+struct Shape {
+    shown: String,
+    text: Vec<Letter>,
+    is_known: bool,
+}
+
+impl Shape {
+    fn of(word: &Word, home: Option<&Path>) -> Self {
+        if let Some(text) = word.literal() {
+            let shown = at_home(text, home);
+            return Self { text: shown.nfc().map(Letter::Char).collect(), shown, is_known: true };
+        }
+        let mut text = Vec::new();
+        for part in &word.parts {
+            match part {
+                Part::Text(known) => text.extend(known.nfc().map(Letter::Char)),
+                Part::Unknown(unknown) if unknown.number => text.extend("0".chars().map(Letter::Char)),
+                Part::Unknown(unknown) if !unknown.splits => text.push(Letter::Word),
+                _ => text.push(Letter::Anything),
+            }
+        }
+        Self { shown: word.shown(), text, is_known: false }
+    }
+
+    fn is_option(&self) -> bool {
+        self.text.first() == Some(&Letter::Char('-')) && self.text.len() > 1
+    }
+
+    fn stays_one(&self) -> bool {
+        !self.text.contains(&Letter::Anything)
+    }
+}
+
+fn joined(words: &[&Shape]) -> Vec<Letter> {
+    let mut text = Vec::new();
+    for word in words {
+        if !text.is_empty() {
+            text.push(Letter::Char(' '));
+        }
+        text.extend_from_slice(&word.text);
+    }
+    text
+}
+
+/// Whether an option of a rule is there, under any of its names: `-rf` is `-r --force`.
+fn has_option(option: &str, spelled: &[String], words: &[Shape]) -> bool {
+    let wanted = option.trim_end_matches('*');
+    if wanted.starts_with("--") && wanted != option {
+        return words.iter().any(|word| word.shown.starts_with(wanted));
+    }
+    let all = spell(&[wanted]);
+    let has = |one: &String| {
+        spelled.contains(one)
+            || SAME.iter().any(|(a, b)| {
+                a == one && spelled.iter().any(|given| given == b)
+                    || b == one && spelled.iter().any(|given| given == a)
+            })
+    };
+    // `-X` of curl can have its value behind it, and `-D` of git is no `-d`.
+    !all.is_empty() && all.iter().all(has) || words.iter().any(|word| word.shown == wanted)
 }
 
 type Words = (Vec<(String, String)>, Vec<String>);
@@ -529,7 +911,39 @@ impl CommandRule {
 
     /// For a refusal or a question: the order of options, and how the program is named, make
     /// no difference.
-    pub(crate) fn touches(&self, command: &Judged) -> Applies {
+    pub(crate) fn touches(&self, command: &Judged, home: Option<&Path>) -> Applies {
+        let written = self.touches_as_written(command);
+        match &self.asks_for {
+            Some(asks_for) if written != Applies::Yes => {
+                // `sh -c "$X"` does with its words what it likes.
+                let can_be_all = written == Applies::Perhaps && command.uncovered.is_some();
+                asks_for.touches(command, home).max(if can_be_all { Applies::Perhaps } else { Applies::No })
+            }
+            _ => written,
+        }
+    }
+
+    /// Whether a text has the name of the program that this rule is about, as a word. One without such a name can be
+    /// about any text.
+    pub(crate) fn may_be_in(&self, text: &str) -> bool {
+        let Some(asks_for) = &self.asks_for else { return true };
+        let ends = |c: char| c.is_whitespace() || "\"'$<>=\\".contains(c);
+        text.split(ends).any(|word| {
+            let name = file_name(word);
+            let (start, rest) = match name.split_at_checked(asks_for.program.len()) {
+                Some(parts) => parts,
+                None => return false,
+            };
+            (rest.is_empty() || asks_for.glued != Glued::Nothing)
+                && if cfg!(windows) {
+                    start.eq_ignore_ascii_case(&asks_for.program)
+                } else {
+                    start == asks_for.program
+                }
+        })
+    }
+
+    fn touches_as_written(&self, command: &Judged) -> Applies {
         if self.everything {
             return Applies::Yes;
         }
@@ -548,7 +962,13 @@ impl CommandRule {
         };
         let base = program.literal().map(|program| file_name(program).to_owned());
         if let Some(pattern) = &self.pattern {
-            let shown: Vec<String> = command.words.iter().map(Word::shown).collect();
+            // `"$main"` holds no `main`. Only a rule that says `$` itself means the name.
+            let says_names = pattern.0.contains(&crate::glob::Token::Char('$'));
+            let shown = |word: &Word| match word.literal() {
+                None if !says_names => word.shown_as("\u{fffd}"),
+                _ => word.shown(),
+            };
+            let shown: Vec<String> = command.words.iter().map(shown).collect();
             let mut with_base = shown.clone();
             with_base[0] = base.unwrap_or_default();
             let fits = [&shown, &with_base].iter().any(|words| {

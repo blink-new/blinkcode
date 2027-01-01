@@ -103,26 +103,86 @@ pub struct OtherServer {
     pub problem: Option<String>,
 }
 
-/// How many are connected, and a line for each that isn't, with the reason. Empty without servers.
-pub fn in_words(servers: &[Server]) -> Vec<String> {
-    let on = servers.iter().filter(|server| server.state != ServerState::Off).count();
-    let works = servers.iter().filter(|server| server.works()).count();
-    let mut out = match (servers.len(), servers.len() - on) {
-        (0, _) => return Vec::new(),
-        (_, 0) => vec![format!("{works} of {on} connected")],
-        (_, off) => vec![format!("{works} of {on} connected, {off} off")],
+/// What one of them is called and what several are, in the order in which they are counted.
+const KINDS: [[&str; 2]; 8] = [
+    ["connected"; 2],
+    ["starts when used", "start when used"],
+    ["starting"; 2],
+    ["needs a sign-in", "need a sign-in"],
+    ["needs your trust", "need your trust"],
+    ["not allowed"; 2],
+    ["doesn't work", "don't work"],
+    ["off"; 2],
+];
+const NEEDS_SIGN_IN: usize = 3;
+const FAILED: usize = 6;
+
+/// `1 connected, 7 start when used, 4 need a sign-in, 3 don't work`. The words are those of `/mcp`.
+pub fn counted(servers: &[Server]) -> String {
+    let count = |kind: usize| servers.iter().filter(|server| server.kind() == kind).count();
+    let parts =
+        KINDS.iter().enumerate().map(|(kind, words)| (count(kind), words)).filter(|(count, _)| *count > 0);
+    parts
+        .map(|(count, [one, many])| format!("{count} {}", if count == 1 { one } else { many }))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `4 servers need a sign-in, 3 don't work · /mcp`, for the start page. Nothing while one is still starting: the
+/// row would change under the eyes.
+pub fn waiting_for_somebody(servers: &[Server]) -> Option<String> {
+    if servers.iter().any(|server| server.state == ServerState::Starting) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for kind in [NEEDS_SIGN_IN, FAILED] {
+        let count = servers.iter().filter(|server| server.kind() == kind).count();
+        let what = match (parts.is_empty(), count) {
+            (_, 0) => continue,
+            (true, count) => format::plural(count, "server", "servers"),
+            (false, count) => count.to_string(),
+        };
+        parts.push(format!("{what} {}", KINDS[kind][usize::from(count != 1)]));
+    }
+    (!parts.is_empty()).then(|| format!("{} · /mcp", parts.join(", ")))
+}
+
+/// A line for each that doesn't work, with the reason and what to do, for `/doctor`. Those that need a sign-in
+/// have one together.
+pub fn troubles(servers: &[Server]) -> Vec<String> {
+    let (sign_in, others): (Vec<&Server>, Vec<&Server>) =
+        servers.iter().partition(|server| server.state == ServerState::NeedsSignIn);
+    let names: Vec<&str> = sign_in.iter().map(|server| &*server.name).collect();
+    let sign_in = match &names[..] {
+        [] => None,
+        [one] => Some(format!("The MCP server {one} needs a sign-in · /mcp")),
+        [first @ .., last] => {
+            Some(format!("The MCP servers {} and {last} need a sign-in · /mcp", first.join(", ")))
+        }
     };
-    let reasons = servers.iter().filter_map(|server| Some(format!("{}: {}", server.name, server.trouble()?)));
-    out.extend(reasons);
-    out
+    let why = |server: &&Server| match (server.trouble()?, &server.state) {
+        (why, ServerState::Failed(_)) => Some(format!("MCP server {}: {why} · /mcp", server.name)),
+        (why, _) => Some(format!("MCP server {}: {why}", server.name)),
+    };
+    sign_in.into_iter().chain(others.iter().filter_map(why)).collect()
 }
 
 impl Server {
-    pub fn works(&self) -> bool {
-        matches!(self.state, ServerState::Works { .. } | ServerState::Ready)
+    /// Its place in [`KINDS`].
+    fn kind(&self) -> usize {
+        match self.state {
+            ServerState::Works { .. } => 0,
+            ServerState::Ready => 1,
+            ServerState::Starting => 2,
+            ServerState::NeedsSignIn => NEEDS_SIGN_IN,
+            ServerState::Held(_) => 4,
+            ServerState::Blocked(_) => 5,
+            ServerState::Failed(_) => FAILED,
+            ServerState::Off => 7,
+        }
     }
 
-    /// Why it isn't connected, in a few words, and what to do when that is known. `None` for one that is, and
+    /// Why it can't be used, in a few words, and what to do when that is known. `None` for one that can, and
     /// for one the person has switched off.
     pub fn trouble(&self) -> Option<String> {
         Some(match &self.state {
@@ -170,7 +230,7 @@ impl Server {
             ServerState::Blocked(_) => ("not allowed".to_owned(), WARN),
             ServerState::Starting => ("starting".to_owned(), SOFT),
             ServerState::Off => ("off".to_owned(), SOFT),
-            ServerState::NeedsSignIn => ("sign-in required".to_owned(), WARN),
+            ServerState::NeedsSignIn => ("needs a sign-in".to_owned(), WARN),
             ServerState::Failed(_) => ("failed".to_owned(), BAD),
             ServerState::Held(_) => ("needs your trust".to_owned(), WARN),
         }
@@ -423,17 +483,28 @@ mod tests {
             named("quiet", ServerState::Off),
         ];
         assert_eq!(
-            in_words(&all),
+            counted(&all),
+            "1 connected, 1 starts when used, 1 needs a sign-in, 1 needs your trust, 2 don't work, 1 off"
+        );
+        assert_eq!(
+            troubles(&all),
             [
-                "2 of 6 connected, 1 off",
-                "linear: needs a sign-in · /mcp",
-                "maps: uvx isn't installed",
-                "slow: no response after 30 s",
-                "team: needs your trust · /trust",
+                "The MCP server linear needs a sign-in · /mcp",
+                "MCP server maps: uvx isn't installed · /mcp",
+                "MCP server slow: no response after 30 s · /mcp",
+                "MCP server team: needs your trust · /trust",
             ]
         );
-        assert_eq!(in_words(&all[..2]), ["2 of 2 connected"]);
-        assert!(in_words(&[]).is_empty());
+        assert_eq!(
+            waiting_for_somebody(&all).as_deref(),
+            Some("1 server needs a sign-in, 2 don't work · /mcp")
+        );
+        assert_eq!((waiting_for_somebody(&all[..2]), troubles(&all[..2])), (None, Vec::new()));
+        let two =
+            [named("notion", ServerState::NeedsSignIn), all[2].clone(), named("x", ServerState::NeedsSignIn)];
+        assert_eq!(troubles(&two), ["The MCP servers notion, linear and x need a sign-in · /mcp"]);
+        let one_starts = [all[2].clone(), named("late", ServerState::Starting)];
+        assert_eq!(waiting_for_somebody(&one_starts), None);
     }
 
     /// The names stand in one column and what they do in the next, and whatever is cut has its mark.

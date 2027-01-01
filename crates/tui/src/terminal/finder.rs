@@ -1,6 +1,7 @@
 //! Finds files for the list after `@`, away from the drawing thread.
 
 use std::{
+    collections::HashSet,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -15,14 +16,14 @@ use super::inbox::{Inbox, Message};
 use crate::{
     all_output::AllOutput,
     app::RESULTS,
-    changes::Since,
+    changes::{Others, Since},
     commands::{Choice, SessionReply, SessionWish},
     fuzzy,
     hooks::HookRow,
     names,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
-    rules_page::RuleRow,
+    rules_page::{RuleOrder, RuleRow, RuleTrouble},
     servers::{MoreServers, OtherServer, ServerOrder},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
@@ -51,8 +52,9 @@ pub trait Host: Send + Sync {
         show(Vec::new(), false);
     }
 
-    /// Earlier sessions with these words in them, the last used first. Its value names a session.
-    fn sessions(&self, _query: &str) -> Vec<Choice> {
+    /// Earlier sessions with these words in them, the last used first: those of this folder, or all. Its value
+    /// names a session.
+    fn sessions(&self, _query: &str, _everywhere: bool) -> Vec<Choice> {
         Vec::new()
     }
 
@@ -115,6 +117,11 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Add one, take one away or put it back, or say why not.
+    fn change_rules(&self, _order: &RuleOrder) -> Result<(), RuleTrouble> {
+        Err(RuleTrouble::Said("There are no rules here".into()))
+    }
+
     /// The kinds of agents with what they are for: those of the person, and those that are always there.
     fn kinds(&self) -> [Vec<(String, String)>; 2] {
         Default::default()
@@ -129,6 +136,11 @@ pub trait Host: Send + Sync {
     /// What changed in the folder, as Git writes it. `None` without Git. Never asked about a turn.
     fn changes(&self, _since: &Since) -> Result<Option<String>, String> {
         Ok(None)
+    }
+
+    /// What there is beside the files of these names, which the session changed.
+    fn others(&self, _ours: &HashSet<String>) -> Others {
+        Others::Files(0)
     }
 
     /// The file with the person's own keys. Empty when there is none.
@@ -180,6 +192,10 @@ pub trait Host: Send + Sync {
     fn sign_in(&self) -> Result<Option<SignedIn>, String> {
         Err("There is no sign-in here".into())
     }
+
+    /// Show what other programs are set up with here and bring it over after a yes, in the terminal that is given back
+    /// meanwhile.
+    fn import(&self) {}
 
     /// Let the workspace pay that [`Host::sign_in`] named. Must not wait for the network.
     fn accept_payer(&self) {}

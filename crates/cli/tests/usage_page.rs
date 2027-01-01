@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -59,7 +59,9 @@ async fn usage_shows_what_is_left_in_credits() {
     assert!(!screen.contains("Read from the cache"), "{screen}");
     terminal.type_text("d").unwrap();
     let screen = terminal.wait_for("Read at the full price").unwrap();
-    assert!(screen.contains("9,000") && !screen.contains("$0.00"), "{screen}");
+    assert!(screen.contains("9,000"), "{screen}");
+    // 4P14: credits pay, so the only dollars are what one is worth.
+    assert!(screen.contains("1 credit is $0.25") && screen.matches('$').count() == 1, "{screen}");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Hello.").unwrap();
 
@@ -103,12 +105,11 @@ async fn no_two_sums_have_the_same_words() {
         terminal.wait_for("Ask first").unwrap();
         say(&terminal, "/status");
         terminal.wait_for("Acme, BLINK_API_KEY").unwrap();
-        terminal.type_text("d").unwrap();
         let screen = terminal.wait_for(words).unwrap();
         assert_eq!(leave(terminal), 0);
         screen
     };
-    let screen = details("Trust");
+    let screen = details("Come back");
     assert!(!screen.contains("today") && !screen.contains("Spent"), "{screen}");
     let file = stage.home.path().join("blinkcode/settings.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -223,6 +224,75 @@ async fn what_an_old_version_did_not_write_down_is_not_made_up() {
     assert!(screen.contains("Last 7 days: 0.1 credits, some not recorded"), "{screen}");
 }
 
+/// 4P14: whoever is quicker than the session that goes on still gets its numbers, on the screen and in plain lines.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_is_asked_for_at_once_has_what_was_used_before() {
+    let stage = Stage::new([paid_in_credits("Hello.")]).await;
+    has_plan(&stage, max());
+    stage.run(&["-p", "hi"]).await;
+    let mut plain = open(&stage, &["--plain", "--continue", "--permission-mode", "default"], &[]);
+    plain.type_text("/usage\r").unwrap();
+    let screen = plain.wait_for("This session: ").unwrap();
+    assert!(screen.contains("This session: 0.1 credits, 1 prompt"), "{screen}");
+    // While it is open here, another window gets a copy, which has used nothing itself.
+    plain.type_text("/exit\r").unwrap();
+    plain.wait_for_exit().unwrap();
+    let terminal = open(&stage, &[ASKS, &["--continue"]].concat(), &[]);
+    say(&terminal, "/usage");
+    terminal.wait_for("0.1 credits   1 prompt").unwrap();
+}
+
+/// 4P14: whoever was paid stands beside the amount, whichever provider the session began with. In a session of another
+/// one its own models go without a name before them, and Blink's have one.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_provider_has_its_own_amount_whoever_came_first() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, max());
+    // It answers as Blink does, also about credits. They are not Blink's.
+    let work = FakeModel::start([paid_in_credits("From work."), paid_in_credits("From work again.")]);
+    let work = work.await.unwrap();
+    work.route("/v1/models", Reply::json(json!({"data": [{"id": "quick", "context_length": 200_000}]})));
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let providers = json!({"providers": {"work": {"baseUrl": format!("{}/v1", work.url())}}});
+    std::fs::write(folder.join("settings.json"), providers.to_string()).unwrap();
+    let turn = |terminal: &Terminal, prompt: &str, answer: &str| {
+        say(terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    };
+    let choose = |terminal: &Terminal, command: &str| {
+        say(terminal, command);
+        terminal.wait_until("the command to be taken", is_idle).unwrap();
+    };
+
+    let terminal = open(&stage, &[ASKS, &["--model", "work:quick"]].concat(), &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    turn(&terminal, "one", "From work.");
+    say(&terminal, "/usage");
+    terminal.wait_for("This session    $0.025 at work   1 prompt").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to go", is_idle).unwrap();
+    stage.model.push(paid_in_credits("From Blink."));
+    choose(&terminal, &format!("/model blink:{MODEL}"));
+    turn(&terminal, "two", "From Blink.");
+    say(&terminal, "/usage");
+    terminal.wait_for("This session    0.1 credits and $0.025 at work   2 prompts").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    // The other way round, and both together.
+    stage.model.push(paid_in_credits("From Blink again."));
+    let terminal = open(&stage, &[ASKS, &["--model", MODEL]].concat(), &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    turn(&terminal, "three", "From Blink again.");
+    choose(&terminal, "/model work:quick");
+    turn(&terminal, "four", "From work again.");
+    say(&terminal, "/usage");
+    terminal.wait_for("This session    0.1 credits and $0.025 at work   2 prompts").unwrap();
+    terminal.wait_for("0.2 credits and $0.050 at work").unwrap();
+}
+
 /// The same for somebody who hears the screen.
 #[tokio::test(flavor = "multi_thread")]
 async fn plain_lines_have_the_same_numbers() {
@@ -298,4 +368,37 @@ async fn a_session_that_goes_on_does_not_explain_prices() {
     terminal.wait_for("Again.").unwrap();
     let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     assert!(!screen.contains("lan credits") && !screen.contains("3.33"), "{screen}");
+}
+
+/// 4P14: with nothing in the balance the credits of the plan pay, so `/model` shows credits from the start. Once an
+/// answer was paid in dollars it shows dollars.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_of_models_speaks_in_what_pays() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, max());
+    stage.has_models(&[(MODEL, 200_000), ("zai/glm-5.4", 200_000)]);
+    let left = json!({"data": {"remaining": 0, "plan_credits": 500}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(left));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Blink Pro").unwrap();
+    terminal.type_text("/model ").unwrap();
+    // $1 and $5 for a million tokens.
+    let in_credits =
+        |screen: &str| ["Credits per million", "13.33", "66.67"].iter().all(|words| screen.contains(words));
+    terminal.wait_until("prices in credits", in_credits).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let paid = json!({"prompt_tokens": 1_000, "completion_tokens": 100, "cost": 0.0015});
+    stage.model.push(Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "Hello."}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": paid}),
+    ]));
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    terminal.type_text("/model ").unwrap();
+    let in_dollars = |screen: &str| screen.contains("$ per million") && screen.contains("$5.00");
+    terminal.wait_until("prices in dollars", in_dollars).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
 }

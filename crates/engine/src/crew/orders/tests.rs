@@ -32,7 +32,7 @@ struct AllBut(&'static str);
 
 impl Permissions for AllBut {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
-        assert_eq!(request.cwd, Path::new("/copy"));
+        assert_eq!(request.cwd, Path::new(COPY));
         if request.tool == self.0 {
             return Verdict::Deny { reason: "Not part of this task.".into() };
         }
@@ -46,8 +46,11 @@ impl Permissions for AllBut {
     }
 }
 
+/// A folder that is there, because no agent starts in another one.
+const COPY: &str = env!("CARGO_MANIFEST_DIR");
+
 fn copy(purse: Option<Arc<Meter>>) -> Place {
-    Place { cwd: "/copy".into(), files: Arc::new(Copy), permissions: Arc::new(AllBut("Secret")), purse }
+    Place { cwd: COPY.into(), files: Arc::new(Copy), permissions: Arc::new(AllBut("Secret")), purse }
 }
 
 fn order(prompt: &str) -> Order {
@@ -112,10 +115,10 @@ async fn an_agent_works_in_a_place_of_its_own() {
 
     let requests = stage.requests();
     let first = requests[0].messages[0].plain_text();
-    assert!(first.contains("yours alone: /copy."), "{first}");
+    assert!(first.contains(&format!("yours alone: {COPY}.")), "{first}");
     let answers: Vec<String> = results(&requests[1]).iter().map(text_of).collect();
     // The session only asks, and the place says yes.
-    assert_eq!(answers[0], "/copy from the copy");
+    assert_eq!(answers[0], format!("{COPY} from the copy"));
     assert!(answers[1].contains("Not part of this task."), "{answers:?}");
     // The session's no is final.
     assert!(answers[2].contains("A rule forbids Never."), "{answers:?}");
@@ -124,7 +127,7 @@ async fn an_agent_works_in_a_place_of_its_own() {
         EventBody::AgentStarted { folder, .. } => folder.clone(),
         _ => None,
     };
-    assert_eq!(stage.disk.events.lock().unwrap().iter().find_map(place).as_deref(), Some("/copy"));
+    assert_eq!(stage.disk.events.lock().unwrap().iter().find_map(place).as_deref(), Some(COPY));
     // Nobody looks at the project for what happens in a copy.
     assert_eq!(stage.files.changed.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
@@ -157,7 +160,8 @@ async fn the_id_is_there_before_the_work_and_the_report_is_data() {
     assert_eq!(soon(work).await, expected("first", 0.02));
     soon(heard.notified()).await;
     let first = stage.requests()[0].messages[0].plain_text();
-    assert!(first.starts_with("What all workers begin with.") && !first.contains("/p"), "{first}");
+    let project = stage.cwd.display().to_string();
+    assert!(first.starts_with("What all workers begin with.") && !first.contains(&project), "{first}");
 
     // A note waits for the next work, and wakes nobody.
     assert!(host.shared.crew.tell(&id, Input::Aside("`Order` is done.".into())));
@@ -232,7 +236,7 @@ async fn agents_of_an_agent_share_its_place_and_its_purse() {
     let inner = stage.requests().into_iter().filter(|request| {
         request.messages[0].plain_text().contains("inner task") && request.messages.len() > 2
     });
-    assert_eq!(inner.map(|request| text_of(&results(&request)[0])).collect::<Vec<_>>(), ["/copy"]);
+    assert_eq!(inner.map(|request| text_of(&results(&request)[0])).collect::<Vec<_>>(), [COPY]);
 }
 
 /// Starts an agent, as `Task` does.

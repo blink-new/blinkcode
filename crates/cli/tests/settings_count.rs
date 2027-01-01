@@ -87,6 +87,8 @@ async fn commands_have_the_time_that_was_set() {
     let slow = json!({"command": "echo early; until [ -e go ]; do sleep 0.1; done"});
     stage.model.push(Reply::tool_calls(&[("a", "Bash", slow)]));
     stage.model.push(Reply::text("Done."));
+    // The agent may hear of the end of its command before the run is over, and answers that too.
+    stage.model.push(Reply::text("It has ended."));
     let go = async {
         stage.until_asked(2).await;
         stage.write("go", "");
@@ -139,16 +141,16 @@ async fn a_setting_without_effect_says_so() {
     let stage = Stage::new([]).await;
     set(
         &stage,
-        &json!({"screen": {"editorMode": "normal"}, "worktree": {"base": "main"}, "telemetry": {"endpoint": "https://a.example"},
+        &json!({"screen": {"editorMode": "normal"}, "language": "de", "telemetry": {"endpoint": "https://a.example"},
             "sessions": {"keepDays": 30}, "plansDirectory": "plans"}),
     );
     let terminal = open(&stage, ASKS, &[]);
-    let screen = terminal.wait_for("3 setup notes · /doctor").unwrap();
+    let screen = terminal.wait_for("3 things to check in your setup · /doctor").unwrap();
     assert!(screen.contains("sessions.keepDays"), "{screen}");
-    assert!(!screen.contains("telemetry") && !screen.contains("worktree.base"), "{screen}");
+    assert!(!screen.contains("telemetry") && !screen.contains("language"), "{screen}");
     say(&terminal, "/doctor");
     terminal.wait_for("sends no records to anybody").unwrap();
-    let screen = terminal.wait_for("worktree.base has no effect in this version").unwrap();
+    let screen = terminal.wait_for("language has no effect in this version").unwrap();
     assert!(!screen.contains('`'), "{screen}");
     assert!(!screen.contains("editorMode") && screen.contains("plansDirectory"), "{screen}");
 }

@@ -34,7 +34,7 @@ use std::{
 };
 
 use super::reached::Reached;
-use crate::{folders::number, plan::Filler};
+use crate::{folders::number, plan::Filler, spawn::check};
 
 /// Nobody has the turn for longer than it takes to make and remove a few folders.
 const LONGEST_TURN: Duration = Duration::from_secs(10);
@@ -204,36 +204,40 @@ impl Turn {
     }
 }
 
-/// Whether the system says clearly that we can make nothing in this folder. A command has no more rights than we do.
+/// Whether the system says clearly that we can't make this folder, nor anything in it. A command has no more rights
+/// than we do. The nearest folder that is there decides.
 fn is_closed(folder: &Path) -> bool {
+    let nearest = folder.ancestors().map(may_change).find(|answer| {
+        let why = answer.as_ref().err().map(io::Error::kind);
+        !matches!(why, Some(ErrorKind::NotFound | ErrorKind::NotADirectory))
+    });
+    let Some(Err(why)) = nearest else { return false };
+    matches!(why.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)
+}
+
+fn may_change(folder: &Path) -> io::Result<()> {
     // With the dot a file isn't taken for a folder.
-    let Ok(folder) = CString::new(folder.join(".").into_os_string().into_vec()) else { return false };
+    let folder = CString::new(folder.join(".").into_os_string().into_vec())?;
     let rights = libc::W_OK | libc::X_OK;
     // SAFETY: only asks, and the name outlives the call.
-    let answer = unsafe { libc::faccessat(libc::AT_FDCWD, folder.as_ptr(), rights, libc::AT_EACCESS) };
-    answer != 0
-        && matches!(
-            io::Error::last_os_error().kind(),
-            ErrorKind::PermissionDenied
-                | ErrorKind::ReadOnlyFilesystem
-                | ErrorKind::NotFound
-                | ErrorKind::NotADirectory
-        )
+    check(unsafe { libc::faccessat(libc::AT_FDCWD, folder.as_ptr(), rights, libc::AT_EACCESS) })
 }
 
 fn make(place: &Reached, filler: Filler) -> io::Result<()> {
     let place = place.path();
     match filler {
-        Filler::Folder => {
-            std::fs::DirBuilder::new().mode(0o755).create(&place)?;
+        Filler::Folder | Filler::OwnFolder => {
+            let rights = if filler == Filler::Folder { 0o755 } else { 0o700 };
+            std::fs::DirBuilder::new().mode(rights).create(&place)?;
             // Without the date only the mark says whose it is.
             let folder =
                 File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(place);
             let _ = folder.and_then(|folder| folder.set_modified(untouched()));
             Ok(())
         }
-        Filler::File(text) => {
-            let mut file = File::options().write(true).create_new(true).open(place)?;
+        Filler::File(_) | Filler::OwnFile => {
+            let (text, rights) = if let Filler::File(text) = filler { (text, 0o666) } else { ("", 0o600) };
+            let mut file = File::options().write(true).create_new(true).mode(rights).open(place)?;
             // It is there by now, so a refusal doesn't mean that nobody can make it.
             file.write_all(text.as_bytes()).map_err(io::Error::other)?;
             file.set_modified(untouched()).map_err(io::Error::other)
@@ -292,7 +296,7 @@ fn says_nothing(place: &Path) -> bool {
 }
 
 /// A project can have large files, and none of ours is one.
-const LONGEST_FILLER: u64 = 16;
+const LONGEST_FILLER: u64 = 80;
 
 /// Also says that it is in use. What has an old date in `/tmp` is cleared away one day.
 fn open_fresh(path: &Path) -> io::Result<File> {
@@ -522,13 +526,30 @@ mod tests {
         assert!(!places[0].exists() && !places[1].exists() && places[2].exists());
     }
 
+    /// Only a clear no of the system counts.
     #[test]
     fn where_nothing_can_be_made_nothing_is_needed() {
+        use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
-        std::fs::write(folder.path().join("file"), "").unwrap();
-        let places = ["gone/.git", "file/.git"].map(|name| (folder.path().join(name), Filler::Folder));
-        let held = Placeholders::turn(&folder.path().join("locks")).unwrap().hold(&places).unwrap();
-        assert!(held.places.is_empty());
+        let root = folder.path().canonicalize().unwrap();
+        for name in ["open", "closed"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("file"), "").unwrap();
+        }
+        let rights = |mode| std::fs::set_permissions(root.join("closed"), PermissionsExt::from_mode(mode));
+        rights(0o555).unwrap();
+        let hold = |name: &str| {
+            let places = [(root.join(name), Filler::Folder)];
+            Placeholders::turn(&root.join("locks")).unwrap().hold(&places)
+        };
+        for place in ["gone/.git", "gone/deeper/.git", "file/.git"] {
+            assert!(hold(&format!("open/{place}")).unwrap_err().contains("can't be protected"), "{place}");
+            // Nothing is closed to root.
+            if unsafe { libc::getuid() } != 0 {
+                assert!(hold(&format!("closed/{place}")).unwrap().places.is_empty(), "{place}");
+            }
+        }
+        rights(0o755).unwrap();
     }
 
     /// A fault of ours must not look like a place where nobody can make anything.
@@ -541,8 +562,8 @@ mod tests {
             std::fs::create_dir(root.join(name)).unwrap();
         }
         // One that could be run isn't a folder either.
-        std::fs::write(root.join("file"), "").unwrap();
-        std::fs::set_permissions(root.join("file"), PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("closed/file"), "").unwrap();
+        std::fs::set_permissions(root.join("closed/file"), PermissionsExt::from_mode(0o755)).unwrap();
         std::fs::set_permissions(root.join("closed"), PermissionsExt::from_mode(0o555)).unwrap();
         let locks = root.join("locks");
         let hold = |name: &str, kind: ErrorKind| {
@@ -558,9 +579,9 @@ mod tests {
         for kind in refusals {
             let why = hold("open", kind).unwrap_err();
             assert!(why.contains("open/.claude can't be protected"), "{kind}: {why}");
-            for name in ["gone", "file", "closed"] {
+            for name in ["closed", "closed/gone", "closed/file"] {
                 // Nothing is closed to root.
-                if name != "closed" || unsafe { libc::getuid() } != 0 {
+                if unsafe { libc::getuid() } != 0 {
                     assert!(hold(name, kind).unwrap().places.is_empty(), "{name}, {kind}");
                 }
             }
@@ -568,6 +589,7 @@ mod tests {
         assert!(hold("closed", ErrorKind::Other).is_err(), "what we don't know isn't a refusal");
         assert_eq!(std::fs::read_dir(locks.join("made")).unwrap().count(), 0);
         assert!(!root.join("open/.claude").exists());
+        std::fs::set_permissions(root.join("closed"), PermissionsExt::from_mode(0o755)).unwrap();
     }
 
     /// That our own folder refuses us says nothing about the project.

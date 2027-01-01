@@ -1,7 +1,7 @@
 //! What all tools here have in common.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Deref,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
@@ -25,13 +25,21 @@ pub struct Shared {
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
     /// Where the paths of each call led when it asked for permission.
     pub(crate) asked: Mutex<HashMap<CallOfAgent, Vec<Place>>>,
+    /// The agents that were told which folders the sandbox keeps empty.
+    pub(crate) know_kept_empty: Mutex<HashSet<Option<String>>>,
     pub(crate) shells: Arc<Shells>,
 }
 
 impl Shared {
     pub(crate) fn new(options: ToolOptions) -> Self {
         let shells = Shells::new(options.keep_running, &options.background);
-        Self { options, folders: Mutex::default(), asked: Mutex::default(), shells }
+        Self {
+            options,
+            folders: Mutex::default(),
+            asked: Mutex::default(),
+            know_kept_empty: Mutex::default(),
+            shells,
+        }
     }
 
     /// What holds for a program that runs by itself after an edit. An edit that is held to a place

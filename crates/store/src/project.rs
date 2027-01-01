@@ -4,8 +4,11 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
+#[cfg(unix)]
+use blinkcode_config::OnDisk;
 use serde::{Deserialize, Serialize};
 
 use crate::{Result, StoreError, fsio};
@@ -66,13 +69,24 @@ pub(crate) fn find(sessions: &Path, folder: &Path) -> Result<Project> {
         moved_from: known.moved_from.map(PathBuf::from),
         maybe_moved_from: Vec::new(),
     };
+    // Static programs up to 0.1.3 couldn't tell when a folder was made. Written down now, it is found after a move.
+    let complete = |id: &ProjectId, mut known: Known| {
+        if known.folder.is_none() && here.folder.is_some() {
+            known.folder.clone_from(&here.folder);
+            // The next one that looks tries it again.
+            let _ = write(sessions, id, &known);
+        }
+        known
+    };
     if let Some(known) = read(sessions, &first).filter(|known| known.path == here.path) {
+        let known = complete(&first, known);
         return Ok(found(first, known));
     }
 
     let mut maybe = Vec::new();
     for (id, known) in all(sessions) {
         if known.path == here.path {
+            let known = complete(&id, known);
             return Ok(found(id, known));
         }
         let same_folder = known.folder.is_some() && known.folder == here.folder;
@@ -127,10 +141,14 @@ pub(crate) fn path_of(sessions: &Path, id: &ProjectId) -> Option<PathBuf> {
     read(sessions, id).map(|known| known.path.into())
 }
 
-/// Whether the project with this name was last used in this very folder.
+/// Whether the project with this name was last used in this very folder. Where one of both can't tell, the path counts.
 pub(crate) fn was_at(sessions: &Path, id: &str, path: &Path) -> bool {
-    let known = read(sessions, &ProjectId(id.to_owned()));
-    known.is_some_and(|known| known.path == name_of(path) && known.folder == identity(path))
+    let is_same = |known: Known| match (known.folder, identity(path)) {
+        _ if known.path != name_of(path) => false,
+        (Some(then), Some(now)) => then == now,
+        _ => true,
+    };
+    read(sessions, &ProjectId(id.to_owned())).is_some_and(is_same)
 }
 
 /// Every folder with sessions, whether it says where its project is or not.
@@ -202,19 +220,34 @@ fn id_for(path: &Path, n: usize) -> ProjectId {
 }
 
 /// The number of a folder on its disk and the moment it was made. A number alone is used
-/// again after a folder is deleted.
+/// again after a folder is deleted. `None` where the disk doesn't keep that moment: with a zero in its place, two
+/// folders could pass for one.
+///
+/// It is written down, and other builds of the program read it. So the same folder always has the same text.
 pub(crate) fn identity(path: &Path) -> Option<String> {
-    let made = fs::metadata(path).ok()?.created().ok()?;
+    let (number, made) = number_and_birth(path)?;
     let made = made.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    #[cfg(unix)]
-    let number = u128::from(std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).ok()?));
-    #[cfg(windows)]
+    Some(format!("{number:x}-{made:x}"))
+}
+
+#[cfg(unix)]
+fn number_and_birth(path: &Path) -> Option<(u128, SystemTime)> {
+    let mut about = OnDisk::at(path).ok()?;
+    if about.is_link {
+        about = OnDisk::at(&path.canonicalize().ok()?).ok()?;
+    }
+    Some((about.number.into(), about.born?))
+}
+
+#[cfg(windows)]
+fn number_and_birth(path: &Path) -> Option<(u128, SystemTime)> {
+    let made = fs::metadata(path).ok()?.created().ok()?;
     let number = match file_id::get_file_id(path).ok()? {
         file_id::FileId::Inode { inode_number, .. } => u128::from(inode_number),
         file_id::FileId::LowRes { file_index, .. } => u128::from(file_index),
         file_id::FileId::HighRes { file_id, .. } => file_id,
     };
-    Some(format!("{number:x}-{made:x}"))
+    Some((number, made))
 }
 
 /// Where the repository comes from, read from its settings without running Git. Without the
@@ -258,6 +291,71 @@ mod tests {
         path
     }
 
+    /// Not every disk keeps when a folder was made. In CI it has to, or these tests would show nothing.
+    fn can_tell(folder: &Path) -> bool {
+        let can = identity(folder).is_some();
+        assert!(can || std::env::var_os("CI").is_none(), "this disk doesn't keep when a folder was made");
+        can
+    }
+
+    /// The text that stands in the files of everybody who has used the program.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_is_known_by_its_number_and_its_first_moment() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (place, link) = (dir.path().join("place"), dir.path().join("link"));
+        fs::create_dir(&place).unwrap();
+        std::os::unix::fs::symlink(&place, &link).unwrap();
+        let about = place.metadata().unwrap();
+        let first = identity(&place).expect("this disk keeps the time, or the test shows nothing");
+        let (number, made) = first.split_once('-').unwrap();
+        assert_eq!(u64::from_str_radix(number, 16).unwrap(), about.ino());
+        // Nobody has changed it since, so that moment is the one it was made in, down to the nanosecond.
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            i128::from_str_radix(made, 16).unwrap(),
+            i128::from(about.mtime()) * 1_000_000_000 + i128::from(about.mtime_nsec())
+        );
+        assert!(u128::from_str_radix(made, 16).unwrap() > 0);
+        assert_eq!(identity(&link).as_ref(), Some(&first));
+        fs::remove_dir(&place).unwrap();
+        // The clock for new files moves in steps. Within one, a later folder can have the same number and time.
+        let (clock, born) = (dir.path().join("clock"), OnDisk::at(&link).unwrap().born);
+        while OnDisk::at(&clock).ok().and_then(|clock| clock.born) <= born {
+            let _ = fs::remove_file(&clock);
+            fs::write(&clock, "").unwrap();
+        }
+        fs::create_dir(&place).unwrap();
+        assert_ne!(identity(&place), Some(first), "a later one in the same place");
+    }
+
+    /// Static programs up to 0.1.3 couldn't tell, and left it out.
+    #[test]
+    fn a_project_without_the_moment_is_found_by_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let app = project(dir.path(), "app", None);
+        let first = find(&sessions, &app).unwrap();
+        let known = Known { path: name_of(&first.path), folder: None, remote: None, moved_from: None };
+        write(&sessions, &first.id, &known).unwrap();
+        assert!(
+            was_at(&sessions, first.id.as_str(), &first.path),
+            "one of both can't tell, so the path counts"
+        );
+        let again = find(&sessions, &app).unwrap();
+        assert_eq!((&again.id, again.moved_from), (&first.id, None));
+        // That look wrote the moment down, so now it can move.
+        if !can_tell(&app) {
+            return;
+        }
+        assert_eq!(read(&sessions, &first.id).unwrap().folder, identity(&app));
+        let new = dir.path().join("renamed");
+        fs::rename(&app, &new).unwrap();
+        assert_eq!(find(&sessions, &new).unwrap().id, first.id);
+        assert!(!was_at(&sessions, first.id.as_str(), &first.path), "it isn't there any more");
+    }
+
     /// STATE-005, STATE-041, STATE-042: known again after a move, never confused by a name.
     #[test]
     fn a_moved_project_is_found_again() {
@@ -275,8 +373,8 @@ mod tests {
         project(dir.path(), "work/app", None);
 
         let moved = find(&sessions, &new).unwrap();
-        if identity(&new).is_none() {
-            return; // This disk can't tell.
+        if !can_tell(&new) {
+            return;
         }
         // Its old place is taken, so it can't be said to have moved from there.
         assert_eq!(moved.id, first.id);
@@ -293,7 +391,7 @@ mod tests {
         remember(&sessions, &first).unwrap();
         let new = dir.path().join("renamed");
         fs::rename(&old, &new).unwrap();
-        if identity(&new).is_none() {
+        if !can_tell(&new) {
             return;
         }
         let moved = find(&sessions, &new).unwrap();

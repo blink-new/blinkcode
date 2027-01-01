@@ -16,7 +16,7 @@ use crate::{
     ChangeJournal, ChangeLimits, ExportOptions, ForkPoint, IndexState, ListQuery, NewSession, Page, Project,
     ProjectId, Result, SearchHit, SearchQuery, SessionId, SessionReader, SessionSummary, SessionWriter,
     StoreError,
-    changes::belongs::{Histories, Root},
+    changes::belongs::{Histories, History, Root},
     export, fsio,
     index::Index,
     meta, project,
@@ -593,7 +593,13 @@ impl Store {
             project::remember(&self.sessions(), &project)?;
             Ok(project.id.as_str().to_owned())
         };
-        let history = histories.of(session.id().as_str(), &usual, here)?;
+        let (db, elsewhere) = histories.of(session.id().as_str(), &usual, here)?;
+        let store = self.clone();
+        let is_open = move |id: &str| {
+            let paths = id.parse().ok().and_then(|id| store.locate(&id).ok());
+            paths.is_some_and(|paths| Lock::is_held(&paths.lock()))
+        };
+        let history = History { db, elsewhere, is_open: Box::new(is_open) };
         ChangeJournal::open(history, session.clone(), roots, limits)
     }
 

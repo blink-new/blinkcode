@@ -1,10 +1,11 @@
 //! What was said before, when an earlier session goes on.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use blinkcode_config::Paths;
 use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, Part, Role, ToolContent, event::TurnOutcome};
-use blinkcode_store::{Record, RecordBody, SessionId, SessionReader, Store};
+use blinkcode_store::{LongText, Record, RecordBody, SessionId, SessionReader, Store};
+use blinkcode_tui::Unread;
 
 use crate::plan_credits;
 
@@ -14,17 +15,31 @@ const PIECE: usize = 2_000;
 /// session would open slowly.
 const WHOLE: usize = 200;
 
-/// The session as its file has it. What can't be read is left out: the engine has already
-/// taken the session, and this is only for the eyes.
+/// Long texts that stay in the file: the event and the part of its message, and where they are.
+type Left = HashMap<(u64, usize), LongText>;
+
+/// The session as its file has it, for somebody who gets all of it. What can't be read is left out: the engine has
+/// already taken the session, and this is only for the eyes.
 pub fn events(session_id: &str) -> Vec<Event> {
+    read(session_id, false).0
+}
+
+/// The same for the screen. Of long thoughts, and of what other agents wrote, it gets the beginning. The rest waits
+/// in the file until somebody looks at it.
+pub fn for_the_screen(session_id: &str) -> (Vec<Event>, Option<Unread>) {
+    read(session_id, true)
+}
+
+fn read(session_id: &str, leaves_some: bool) -> (Vec<Event>, Option<Unread>) {
     let read = || {
         let paths = Paths::from_env().ok()?;
         let id = session_id.parse::<SessionId>().ok()?;
         let store = Store::open(&paths.data).ok()?;
         Some((store.read(&id).ok()?, store.summary(&id).ok()?.title))
     };
-    let Some((reader, title)) = read() else { return Vec::new() };
-    let mut out = all(&reader);
+    let Some((reader, title)) = read() else { return Default::default() };
+    let mut left = Left::new();
+    let mut out = all(&reader, leaves_some.then_some(&mut left));
     leave_out_what_was_given_back(&mut out, reader.copied());
     say_where_the_copy_ends(&mut out, reader.copied(), &title);
     // The page of `/context` was asked for then. Now it would lie over the conversation.
@@ -33,19 +48,28 @@ pub fn events(session_id: &str) -> Vec<Event> {
     };
     out.retain(|event| !is_past(&event.body));
     leave_open_requests_out(&mut out);
-    end_what_was_cut_off(&mut out);
-    out
+    end_what_was_cut_off(&mut out, reader.copied());
+    let unread = (!left.is_empty()).then(|| {
+        let parts = left.keys().copied().collect();
+        Unread::new(parts, move |event, part| {
+            let Some(long) = left.get(&(event, part)) else { return Err(String::new()) };
+            reader.long_text(long, 0..long.bytes).map_err(|_| left_out(long.bytes))
+        })
+    });
+    (out, unread)
 }
 
 /// Every event of the file that this version knows, in their order.
-fn all(reader: &SessionReader) -> Vec<Event> {
+fn all(reader: &SessionReader, mut left: Option<&mut Left>) -> Vec<Event> {
     let mut out = Vec::with_capacity(reader.len());
     let mut whole = WHOLE;
     // From the end, because the newest outputs are there in full. All records at once would take as much memory again
     // as what stays of them.
     for to in (1..=reader.len()).rev().step_by(PIECE) {
         let mut records = reader.records(to.saturating_sub(PIECE)..to).unwrap_or_default();
-        records.iter_mut().for_each(|record| bring_words_back(reader, record));
+        for record in &mut records {
+            bring_words_back(reader, record, left.as_deref_mut());
+        }
         bring_outputs_back(reader, &mut records, &mut whole);
         out.extend(records.into_iter().rev().filter_map(to_event));
     }
@@ -55,17 +79,25 @@ fn all(reader: &SessionReader) -> Vec<Event> {
 
 /// The file has only the beginning of a long text in its place. What somebody said or was told is there in full,
 /// however old it is: it is read, searched and copied, a prompt can be sent again, and its last line tells whose
-/// words it holds.
-fn bring_words_back(reader: &SessionReader, record: &mut Record) {
+/// words it holds. What only few will ever look at is `left` where it is.
+fn bring_words_back(reader: &SessionReader, record: &mut Record, mut left: Option<&mut Left>) {
     let RecordBody::Known(body) = &mut record.body else { return };
     for long in &record.long {
         let text = match &mut **body {
             EventBody::MessageAdded { message } if matches!(message.role, Role::User | Role::Assistant) => {
                 let number = long.at.strip_prefix("/message/parts/").and_then(|at| at.strip_suffix("/text"));
-                match number.and_then(|at| message.parts.get_mut(at.parse::<usize>().ok()?)) {
-                    Some(Part::Text { text } | Part::Reasoning { text, .. }) => text,
+                let Some(at) = number.and_then(|at| at.parse().ok()) else { continue };
+                let is_of_an_agent = record.agent_id.is_some() && message.role == Role::Assistant;
+                let (text, is_seldom_read) = match message.parts.get_mut(at) {
+                    Some(Part::Text { text }) => (text, is_of_an_agent),
+                    Some(Part::Reasoning { text, .. }) => (text, true),
                     _ => continue,
+                };
+                if let Some(left) = left.as_deref_mut().filter(|_| is_seldom_read) {
+                    left.insert((record.seq, at), long.clone());
+                    continue;
                 }
+                text
             }
             EventBody::PlanProposed { plan, .. } if long.at == "/plan" => plan,
             EventBody::PlanAnswered { plan: Some(plan), .. } if long.at == "/plan" => plan,
@@ -187,8 +219,9 @@ fn leave_open_requests_out(events: &mut Vec<Event>) {
 }
 
 /// A program that is killed writes no end. Without one, its last turn, its agents, its loops and the
-/// person's own commands would seem to work for ever. A goal rests after any end of the program.
-fn end_what_was_cut_off(events: &mut Vec<Event>) {
+/// person's own commands would seem to work for ever. A goal rests after any end of the program. Up to `copied` it is
+/// the work of another session, which may go on with it in another window, so nobody stopped it.
+fn end_what_was_cut_off(events: &mut Vec<Event>, copied: u64) {
     let Some((seq, at)) = events.last().map(|last| (last.seq, last.at)) else { return };
     let mut agents = Vec::new();
     let mut own = Vec::new();
@@ -207,7 +240,7 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
             }
             EventBody::Unscheduled { id, .. } => loops.retain(|open| open != id),
             EventBody::TurnStarted { turn: number } if event.agent_id.is_none() => {
-                turn = Some((*number, event.at));
+                turn = Some((*number, event.at, event.seq));
             }
             EventBody::TurnFinished { .. } if event.agent_id.is_none() => turn = None,
             _ => {}
@@ -222,9 +255,9 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
         stopped: true,
     };
     let ends = agents.into_iter().map(ended);
-    let end = turn.map(|(turn, since)| EventBody::TurnFinished {
+    let end = turn.map(|(turn, since, began)| EventBody::TurnFinished {
         turn,
-        outcome: TurnOutcome::Interrupted,
+        outcome: if began <= copied { TurnOutcome::Done } else { TurnOutcome::Interrupted },
         duration_ms: at.saturating_sub(since),
     });
     let own = own.into_iter().map(|(id, since)| EventBody::OwnFinished {
@@ -318,7 +351,7 @@ mod tests {
             assert_eq!(saved.unsaved, None);
         }
         let reader = store.read(session.id()).unwrap();
-        let events = all(&reader);
+        let events = all(&reader, None);
         assert_eq!(events.len(), reader.len());
         assert!(events.is_sorted_by(|one, next| one.seq < next.seq));
         let is_whole = events.iter().filter_map(|event| match &event.body {

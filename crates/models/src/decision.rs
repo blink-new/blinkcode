@@ -8,7 +8,7 @@ use blinkcode_protocol::{Cost, Usage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::Client;
+use crate::{Client, price};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecisionRequest {
@@ -102,13 +102,7 @@ impl DecisionRequest {
         let answers = answers.collect::<Result<Vec<_>, _>>()?;
         let usage =
             Usage { input: wire.usage.input_tokens, output: wire.usage.output_tokens, ..Usage::default() };
-        let gateway = &wire.provider_metadata["gateway"];
-        // With a key of one's own the gateway's `cost` is zero, and the price is the other one.
-        let usd = ["marketCost", "cost"].iter().find_map(|name| match &gateway[*name] {
-            Value::String(text) => text.parse::<f64>().ok(),
-            value => value.as_f64(),
-        });
-        let cost = usd.filter(|usd| usd.is_finite() && *usd >= 0.0).map(Cost::reported);
+        let cost = price::named(None, Some(&wire.provider_metadata));
         Ok(Decided { answers, usage, cost })
     }
 }
@@ -173,7 +167,7 @@ mod tests {
         let decided = request().read(answer).unwrap();
         assert_eq!(decided.answers[0], Answer { name: "red".into(), yes: Some(0.25) });
         assert_eq!(decided.answers[1].yes, None);
-        assert_eq!(decided.cost, Some(Cost::reported(0.0000096)));
+        assert_eq!(decided.cost, Some(Cost::estimated(0.0000096)));
         assert_eq!(decided.usage.input, 96);
     }
 

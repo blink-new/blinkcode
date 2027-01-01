@@ -19,6 +19,16 @@ pub(crate) enum Token {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pattern(pub Vec<Token>);
 
+/// A letter of a command that is compared with a rule before it runs, or a piece that nobody knows yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Letter {
+    Char(char),
+    /// Unknown, in quotes: it stays inside its word.
+    Word,
+    /// Unknown, and it can become several words.
+    Anything,
+}
+
 impl Pattern {
     /// `\*` stands for a star itself.
     pub(crate) fn read(text: &str) -> Self {
@@ -74,6 +84,45 @@ impl Pattern {
             }
         }
         true
+    }
+
+    /// Whether a text with pieces that nobody knows yet can still become one that matches.
+    pub(crate) fn can_match(&self, text: &[Letter], fold: bool) -> bool {
+        let same = |a: char, b: char| a == b || fold && a.to_lowercase().eq(b.to_lowercase());
+        let fits = |token: &Token, c: char| match token {
+            Token::Char(wanted) => same(*wanted, c),
+            Token::Star | Token::One => true,
+            Token::Class { .. } => Self(vec![token.clone()]).matches(&c.to_string(), fold),
+        };
+        // `now[i]`: the first `i` tokens can stand for all the text so far.
+        let skip = |now: &mut Vec<bool>| {
+            for at in 0..self.0.len() {
+                now[at + 1] |= now[at] && self.0[at] == Token::Star;
+            }
+        };
+        let mut now = vec![false; self.0.len() + 1];
+        now[0] = true;
+        skip(&mut now);
+        for piece in text {
+            let mut next = vec![false; now.len()];
+            match piece {
+                Letter::Char(c) => {
+                    for (at, token) in self.0.iter().enumerate().filter(|(at, _)| now[*at]) {
+                        next[at + usize::from(*token != Token::Star)] |= fits(token, *c);
+                    }
+                }
+                Letter::Word | Letter::Anything => {
+                    next.clone_from(&now);
+                    for (at, token) in self.0.iter().enumerate() {
+                        let is_space = *token == Token::Char(' ') && *piece == Letter::Word;
+                        next[at + 1] |= next[at] && !is_space;
+                    }
+                }
+            }
+            skip(&mut next);
+            now = next;
+        }
+        now[self.0.len()]
     }
 
     /// `fold`: capital letters make no difference.

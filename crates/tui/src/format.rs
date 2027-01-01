@@ -64,6 +64,9 @@ pub fn credits(amount: f64) -> String {
     if cents == 0.0 && amount > 0.0 { "less than 0.01".to_owned() } else { cents.to_string() }
 }
 
+/// What the service counts a credit as.
+pub const CREDIT_USD: f64 = 0.25;
+
 /// `1 credit`, `0.2 credits`.
 pub fn in_credits(amount: f64) -> String {
     let number = credits(amount);
@@ -82,6 +85,36 @@ pub struct Spent {
     pub in_dollars: f64,
     /// Worth so many dollars, and nobody wrote down whether credits paid for it.
     pub unrecorded: f64,
+}
+
+/// What Blink got, and what each provider of the person's own got. Credits are Blink's, so to anybody else a call is
+/// paid in dollars.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Receivers {
+    pub blink: Spent,
+    pub others: Vec<(String, Spent)>,
+}
+
+impl Receivers {
+    /// `other`: the provider, when it isn't Blink.
+    pub fn add(&mut self, other: Option<&str>, spent: Spent) {
+        let Some(name) = other else { return self.blink.add_all(spent) };
+        match self.others.iter_mut().find(|(known, _)| known == name) {
+            Some((_, sum)) => sum.add_all(spent),
+            None => self.others.push((name.to_owned(), spent)),
+        }
+    }
+}
+
+/// Who was paid for a call, when it wasn't Blink. `first` is the provider the session began with, if it was another
+/// one. Where nobody wrote down who it was, `blink:maker/model` is Blink's, and a name without a provider belongs to
+/// the first one. Names at the Blink gateway have a slash before any colon.
+pub fn other_provider(paid: Option<&str>, model: &str, first: Option<&str>) -> Option<String> {
+    const BLINK: &str = "blink";
+    let named = model.split_once(':').map(|(name, _)| name).filter(|name| !name.contains('/'));
+    // After another provider it can also be the name of a model, as with Ollama.
+    let by_name = named.filter(|name| first.is_none() || *name == BLINK);
+    paid.or(by_name).or(first).filter(|name| *name != BLINK).map(str::to_owned)
 }
 
 /// Up to 0.1.2 a session doesn't say who paid. Our own version does, whatever it is called while it is made.
@@ -118,6 +151,19 @@ impl Spent {
             }
             None => self.has_unknown = true,
         }
+    }
+
+    /// The same for a call to another provider than Blink. It takes no credits, whatever its answers say.
+    pub fn add_of_another(&mut self, cost: Option<Cost>) {
+        self.add(cost.map(|cost| Cost { paid: None, ..cost }));
+    }
+
+    pub fn add_all(&mut self, other: Self) {
+        self.usd += other.usd;
+        self.has_unknown |= other.has_unknown;
+        self.credits += other.credits;
+        self.in_dollars += other.in_dollars;
+        self.unrecorded += other.unrecorded;
     }
 
     /// In what the person has paid with: credits, dollars, or both when each paid for other calls.

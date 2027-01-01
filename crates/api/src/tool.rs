@@ -79,6 +79,8 @@ pub struct ToolOutput {
     pub content: Vec<ToolContent>,
     /// What only the screen shows, such as a diff.
     pub display: Option<Value>,
+    /// What only the model reads, behind the rest. The person finds it where they look at what the model was told.
+    pub told: Option<String>,
     /// Tells the model that the call did not do what it was for. Not every exit code other than 0
     /// means that: `grep` says 1 for "nothing found".
     pub is_error: bool,
@@ -88,7 +90,7 @@ pub struct ToolOutput {
     /// What the shell noted before each command of the line, and twice at its end: `$?`, and then how each part of
     /// the last pipe ended. Empty when nobody asked for it, or the shell can't tell.
     pub steps: Vec<Vec<i32>>,
-    /// The command goes on after this call.
+    /// The command goes on after this call, or something that it started.
     pub goes_on: Option<GoesOn>,
 }
 
