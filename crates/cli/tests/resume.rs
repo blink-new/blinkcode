@@ -133,6 +133,7 @@ async fn a_mode_that_asks_less_comes_back_only_where_it_was_chosen() {
 #[tokio::test]
 async fn a_session_from_somebody_else_brings_no_mode() {
     let stage = stage().await;
+    let usual = has(&run(&stage, &[]).await.0).1.to_owned();
     let (_, id, _) = run(&stage, &["--permission-mode", "auto"]).await;
     let file = stage.project.path().join("sent.json");
     let name = file.to_str().unwrap();
@@ -141,7 +142,7 @@ async fn a_session_from_somebody_else_brings_no_mode() {
     assert!(text.contains(r#""permission_mode":"auto""#), "{text}");
     let brought = stage.run(&["sessions", "import", name]).await;
     let (start, ..) = run(&stage, &["--resume", brought.stdout.trim()]).await;
-    assert_eq!(has(&start).1, "default");
+    assert_eq!(has(&start).1, usual);
 }
 
 /// F-0498: a session from another folder asks where to work, commands run there, and it is asked

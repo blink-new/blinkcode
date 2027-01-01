@@ -44,6 +44,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.options.permission_mode = begins;
     draft.options.second_look = second_look.filter(|_| goes_on_in.is_none());
     (draft.options.goes_on_in, draft.handles.goes_on_in) = (goes_on_in, goes_on_in);
+    draft.handles.begins_in = begins;
     // In another folder than before the file has to say it too, or the mode chosen there would count here next time.
     let is_told = ground.goes_on.is_some() || !is_here(ground);
     if let Some(resume) = draft.options.resume.as_mut().filter(|_| is_told) {
