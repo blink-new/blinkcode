@@ -68,7 +68,7 @@ pub fn say(terminal: &Terminal, text: &str) {
 /// until all of its questions are there, or some of them get the new answers.
 pub fn until_looked(stage: &Stage, terminal: &Terminal) {
     let is_asked = |path: &str| stage.model.requests().iter().any(|one| one.path.starts_with(path));
-    let paths = ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/usage/summary"];
+    let paths = ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/v1/plan"];
     terminal.wait_until("the account to be asked", |_| paths.iter().all(|path| is_asked(path))).unwrap();
 }
 

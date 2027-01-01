@@ -118,6 +118,8 @@ const BETWEEN_MS: u64 = 300;
 const FOLLOWS_MS: u64 = 1_000;
 /// Whoever wrote so short a time before a question came is most likely still writing.
 const STILL_WRITES_MS: u64 = 3_000;
+/// A turn with nothing but an answer that took less than this says nothing about its time.
+const A_MOMENT_MS: u64 = 1_000;
 
 /// What the program knows before the first event.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -431,6 +433,7 @@ pub struct App {
     to_keep: Option<pages::ToKeep>,
     /// The level that is chosen together with a model, in one Enter.
     level_beside: Option<Effort>,
+    model_list: models::ModelList,
     /// When somebody last wrote a letter, or sent words into work that goes on. None for who waits: they have sent
     /// what began the work, or answered a question.
     typed_at: Option<u64>,
@@ -627,6 +630,11 @@ pub enum Effect {
     Usage {
         /// Also what was spent in the last days.
         days: bool,
+    },
+    /// Keep that this model is one to have at hand, or no longer.
+    Favorite {
+        model: String,
+        is_on: bool,
     },
     /// Show what is new.
     Changelog,
@@ -852,6 +860,7 @@ impl App {
             keeps_choice: false,
             to_keep: None,
             level_beside: None,
+            model_list: models::ModelList::default(),
             typed_at: None,
             stopped_at: None,
             answered_at: None,
@@ -1163,6 +1172,7 @@ impl App {
                 if let Some(agent) = self.agents.get(&id) {
                     agent.ended = Some((happened, ok, transcript::report_of(&summary).to_owned()));
                     agent.was_stopped = stopped;
+                    agent.transcript.settle_calls(stopped);
                 }
             }
             EventBody::Rewound { to_event, files, conversation, count } => {
@@ -1516,9 +1526,9 @@ impl App {
         let now = self.now;
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
-        // One with nothing but the time would say again how long it took.
+        // One with nothing but the time would say again how long a failed one took, and nobody waited for a moment.
         let says_more = |receipt: &Receipt| {
-            outcome != TurnOutcome::Failed
+            outcome != TurnOutcome::Failed && ms >= A_MOMENT_MS
                 || crate::receipt::says_more(receipt)
                 || receipt.cost.is_some() && self.look.cost
         };
@@ -1529,6 +1539,7 @@ impl App {
                 self.transcript_of(None).receipt(Receipt { cost, ..receipt }, ms, now)
             };
         }
+        self.transcript_of(None).settle_calls(outcome == TurnOutcome::Interrupted);
         self.transcript_of(None).fold_changes();
         if outcome == TurnOutcome::Failed {
             self.ask_what_helps();

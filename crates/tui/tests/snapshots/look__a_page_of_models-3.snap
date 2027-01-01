@@ -5,24 +5,24 @@ expression: "screen_after(\"receipt\", (50, 24), ask)"
         Choose a model      $ per million tokens
     ›    Type a model, its maker or its provider
         Model                     Input   Output
-    ›   DeepSeek V4.1 Flash      $0.25   $1.00
-        Claude Opus 4.8          $5.00  $25.00
-        Kimi K3.2 Flash          $0.30   $1.20
-        GLM 5.4                  $1.40   $4.40
-        Claude Opus 5.6          $4.00  $20.00
-        Claude Sonnet 5.6        $2.00  $10.00
-        GPT-6.3 Astra            $8.00  $40.00
-        Gemini 4 Neon            $3.00  $15.00
-        GPT-6 Luna               $0.056  $0.2248
+        Used lately    361 models from 41 makers
+    ›   DeepSeek V4.1 Flash        $0.3     $1.0
+        Claude Opus 4.8            $5.0    $25.0
+        Recommended
+        Claude Opus 5.6            $4.0    $20.0
+        Claude Sonnet 5.6          $2.0    $10.0
+        GPT-6.3 Astra              $8.0    $40.0
+        GPT-6 Luna                <$0.1     $0.2
+        Gemini 4 Neon              $3.0    $15.0
+        Kimi K3.2 Flash            $0.3     $1.2
+        GLM 5.4                    $1.4     $4.4
+        Anthropic
+        Claude Opus 4.8            $5.0    $25.0
+        Claude Opus 5.6            $4.0    $20.0
 
-
-
-
-
-        Type to find 352 others
         deepseek/deepseek-v4.1-flash
         In use
         Thinking   off  low  high  max
-        enter switch    esc cancel
+        ←→ maker    enter use    esc cancel
 
         DeepSeek V4.1 F…  ?  Ask first on     5%

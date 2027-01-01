@@ -92,6 +92,8 @@ pub struct Item {
     pub also: Option<String>,
     /// How well it fits, where its name doesn't say that.
     pub fits: Option<Fit>,
+    /// The head it stands under, in a list that has some. The same item can stand under two.
+    pub group: String,
 }
 
 #[derive(Debug)]
@@ -132,6 +134,7 @@ impl Item {
             wants_more: false,
             also: None,
             fits: None,
+            group: String::new(),
         }
     }
 
@@ -254,13 +257,24 @@ impl Menu {
             if down { (self.selected + HEIGHT).min(last) } else { self.selected.saturating_sub(HEIGHT) };
     }
 
+    /// So many items on or back, and no further than the ends.
+    pub fn go_by(&mut self, by: isize) {
+        self.has_moved = true;
+        self.selected = self.selected.saturating_add_signed(by).min(self.items.len().saturating_sub(1));
+    }
+
     /// New results. A mark that was moved stays on its item, wherever that is now.
     pub fn show(&mut self, items: Vec<Item>, is_new_query: bool) {
         let keeps = self.has_moved && !is_new_query;
-        let marked = self.items.get(self.selected).filter(|_| keeps).map(|item| item.id().to_owned());
+        let marked = self.items.get(self.selected).filter(|_| keeps).cloned();
         self.peak = self.peak.max(items.len());
         self.items = items;
-        self.selected = marked.and_then(|id| self.items.iter().position(|item| item.id() == id)).unwrap_or(0);
+        let place = |marked: Item| {
+            let is_it = |item: &Item| item.id() == marked.id();
+            let same = self.items.iter().position(|item| is_it(item) && item.group == marked.group);
+            same.or_else(|| self.items.iter().position(is_it))
+        };
+        self.selected = marked.and_then(place).unwrap_or(0);
         self.has_moved = keeps;
         self.is_searching = false;
     }

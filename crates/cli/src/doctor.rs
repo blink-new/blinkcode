@@ -405,7 +405,7 @@ async fn sign_in(
         }
     };
     found.add("sign-in", State::Good, format!("{} {}", chosen.explain(), chosen.key));
-    match account.standing(&chosen.key).await {
+    match account.named_standing(&chosen.key).await {
         Ok(standing) => {
             let host = account.hosts().ai("/");
             let host = host.host_str().unwrap_or_default();

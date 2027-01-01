@@ -36,4 +36,4 @@ expression: "screen_after(\"side\", (120, 36), open)"
 
           ← → move    enter open    ctrl+x stop this agent    esc back
 
-          deepseek-v4.1-flash  thinking high    ?  Ask first on    2 agents (ctrl+t)              1% of context used
+          deepseek-v4.1-flash  thinking high    ?  Ask first on    2 agents (ctrl+t)        under 1% of context used

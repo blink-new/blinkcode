@@ -22,7 +22,7 @@ use crate::{
     servers::{self, MoreServers, ServerState},
     settings::{Configured, Kept, Settings},
     transcript::Direction,
-    usage::{News, Status},
+    usage::{Known, News, Status, Usage},
 };
 
 /// The title of the page behind `?`.
@@ -71,8 +71,18 @@ impl App {
 
     /// `/usage`. What this session knows is there at once, and the rest is asked for.
     pub(super) fn show_usage(&mut self) {
-        self.open_page(Page::new("Usage", About::Usage(Box::default())));
+        let usage = Usage { is_asking: true, ..Usage::default() };
+        self.open_page(Page::new("Usage", About::Usage(Box::new(usage))));
         self.effects.push(Effect::Usage { days: true });
+    }
+
+    /// What was known the last time, before the first frame of that page.
+    pub fn knew_usage(&mut self, mut known: Known) {
+        let names = known.week.iter_mut().flat_map(|week| &mut week.models);
+        names.for_each(|(model, _)| *model = self.model_title(model));
+        if let Some(Page { about: About::Usage(usage), .. }) = &mut self.page {
+            usage.knew(known);
+        }
     }
 
     /// Something new for that page, when it is still open.
@@ -81,7 +91,7 @@ impl App {
             week.models.iter_mut().for_each(|(model, _)| *model = self.model_title(model));
         }
         match self.page.as_mut().map(|page| &mut page.about) {
-            Some(About::Usage(usage)) => usage.learn(news),
+            Some(About::Usage(usage)) => usage.learn(news, self.now),
             Some(About::Status(status)) => {
                 if let News::Account(Some(account)) = news {
                     status.workspace = account.workspace;
@@ -233,8 +243,9 @@ impl App {
                 let details = if usage.has_details { "overview" } else { "details" };
                 let mut keys = vec![('d', details)];
                 keys.extend(has_page.then_some(('a', "add money")));
+                keys.extend(usage.may_ask_again(self.now).then_some(('r', "ask again")));
                 Sheet {
-                    rows: usage_look::rows(usage, &self.meter, width),
+                    rows: usage_look::rows(usage, &self.meter, self.now, width),
                     aside: usage_look::payer(usage),
                     keys,
                     ..Sheet::default()
@@ -351,6 +362,10 @@ impl App {
             (About::Usage(usage), Did::Key('d', _)) => {
                 usage.has_details = !usage.has_details;
                 page.scroll = 0;
+            }
+            (About::Usage(usage), Did::Key('r', _)) => {
+                (usage.is_asking, usage.has_failed) = (true, false);
+                self.effects.push(Effect::Usage { days: true });
             }
             (About::Usage(usage), Did::Key('a', _)) => {
                 let page = usage.known_account().and_then(|account| account.page.clone());

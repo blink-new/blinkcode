@@ -489,11 +489,10 @@ async fn the_list_is_short_and_a_wrong_name_is_refused() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/model ").unwrap();
     // The one in use and the used ones come a moment after the list.
-    let places =
-        ["Used lately", "a/used", "glm-5.4  in use", "Recommended", "claude-opus-5.6", "find 1 other"];
-    let is_short = |screen: &str| places.iter().all(|words| screen.contains(words));
-    let list = terminal.wait_until("the short list", is_short).unwrap();
-    assert!(!list.contains("a/never"), "{list}");
+    let places = ["Used lately", "a/used", "glm-5.4  in use", "Recommended", "claude-opus-5.6", "a/never"];
+    let has_all = |screen: &str| places.iter().all(|words| screen.contains(words));
+    let list = terminal.wait_until("the whole list", has_all).unwrap();
+    assert!(list.find("Recommended") < list.find("a/never"), "it stands under its maker: {list}");
     terminal.type_text("never").unwrap();
     terminal.wait_for_marked("a/never").unwrap();
     terminal.press(blinkcode_testkit::Key::Escape).unwrap();
@@ -530,6 +529,7 @@ async fn models_from_the_settings_are_on_top_and_found_by_their_provider() {
     terminal.wait_until("their own on top", is_on_top).unwrap();
     for words in ["work", "office"] {
         terminal.type_text(words).unwrap();
+        terminal.wait_for(" found").unwrap();
         let screen = terminal.wait_for_marked("Quick one").unwrap();
         assert!(screen.contains("big") && !screen.contains("ember-1"), "{words}: {screen}");
         (0..words.len()).for_each(|_| terminal.press(blinkcode_testkit::Key::Backspace).unwrap());
@@ -559,7 +559,8 @@ async fn a_model_that_failed_was_not_used_lately() {
     terminal.type_text("/model ").unwrap();
     let is_there = |screen: &str| screen.contains("a/used") && screen.contains("glm-5.4  in use");
     let screen = terminal.wait_until("what was used", is_there).unwrap();
-    assert!(!screen.contains("a/broken") && screen.contains("find 1 other"), "{screen}");
+    let lately = screen.split("Used lately").nth(1).and_then(|rest| rest.split("Z.ai").next());
+    assert!(lately.is_some_and(|rows| rows.contains("a/used") && !rows.contains("a/broken")), "{screen}");
     terminal.press(blinkcode_testkit::Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
 }

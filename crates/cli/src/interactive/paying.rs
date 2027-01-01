@@ -26,6 +26,7 @@ use crate::{
         payer::{Payer, Trouble, is_offline, with_ways},
         who_pays::Left,
     },
+    usage::spent,
 };
 
 /// A session starts in much less. Only a question that comes before waits at all.
@@ -42,6 +43,8 @@ struct Shared {
     now: Mutex<State>,
     /// The model that the person chose in place of the one of this session.
     chosen: Mutex<Option<String>>,
+    /// What was spent in the last days, as far as somebody has read it.
+    week: Mutex<Option<shown::Week>>,
     has_started: Condvar,
     /// The model of now is one of another provider, whose troubles have nothing to do with the
     /// account. It still can be signed out of.
@@ -68,8 +71,15 @@ struct Held {
 impl Paying {
     /// `entrance` is for the pages that ask for another model.
     pub fn new(entrance: Entrance) -> Self {
-        let (now, chosen, has_started) = Default::default();
-        Self(Arc::new(Shared { entrance, now, chosen, has_started, is_elsewhere: AtomicBool::new(false) }))
+        let (now, chosen, week, has_started) = Default::default();
+        Self(Arc::new(Shared {
+            entrance,
+            now,
+            chosen,
+            week,
+            has_started,
+            is_elsewhere: AtomicBool::new(false),
+        }))
     }
 
     /// Call it on the runtime of the session. `is_on_blink` says whether the first model is one of
@@ -246,29 +256,80 @@ impl Paying {
         })
     }
 
-    /// Says once in a session that the money or a limit is nearly used up. `calls` tells of each
-    /// model call; the account is asked at most once in [`LOOK_AGAIN`].
-    pub async fn warn_once(&self, mut calls: watch::Receiver<u64>, say: impl Fn(String)) {
-        let Some(Held { payer, .. }) = self.pays_now() else { return };
+    /// Asks the account again after model calls, at most once in [`LOOK_AGAIN`], so that `/usage` has the numbers of now
+    /// in its first frame. `calls` tells of each call. Says once in a session that the money or a limit is nearly used
+    /// up.
+    pub async fn watch(&self, mut calls: watch::Receiver<u64>, say: impl Fn(String)) {
+        let mut has_warned = false;
         while calls.changed().await.is_ok() {
-            if let Some(words) = payer.warning().await {
-                return say(words);
+            if let Some(Held { payer, .. }) = self.pays_now() {
+                let (warning, ()) = tokio::join!(payer.warning(), payer.look_at_plan());
+                if let Some(words) = warning.filter(|_| !has_warned) {
+                    has_warned = true;
+                    say(words);
+                }
             }
             tokio::time::sleep(LOOK_AGAIN).await;
         }
     }
 
-    /// Who pays, and then what the account says. `other` names whoever is paid when it isn't Blink.
-    pub fn usage(&self, other: impl FnOnce() -> String, tell: &dyn Fn(News)) {
+    /// The plan, for the page that nobody has opened yet.
+    pub async fn look_at_plan(&self) {
+        let payer = match &*self.lock() {
+            State::Blink(held) => Arc::clone(&held.payer),
+            _ => return,
+        };
+        payer.look_at_plan().await;
+    }
+
+    /// Who pays and what the account said last. It waits for nobody.
+    pub fn known_usage(&self) -> Option<shown::Known> {
+        let payer = match &*self.lock() {
+            State::Blink(held) => Arc::clone(&held.payer),
+            _ => return None,
+        };
+        let (account, at) = payer.known()?;
+        let week = self.0.week.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        Some(shown::Known { payer: kind_of(&payer), account: Some(account), week, at })
+    }
+
+    /// What was spent in the last days. It is kept for the next time the page opens.
+    pub fn week(&self) -> Option<shown::Week> {
+        let week = spent::week();
+        self.0.week.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&week);
+        week
+    }
+
+    /// Who pays, and then what the account says. `other` names whoever is paid when it isn't Blink. The name of the
+    /// workspace comes last, where somebody wants it.
+    pub fn usage(&self, other: impl FnOnce() -> String, wants_name: bool, tell: &dyn Fn(News)) {
         let Some(Held { payer, runtime, .. }) = self.held() else {
             return tell(News::Payer(shown::Payer::Other(other())));
         };
-        tell(News::Payer(if payer.is_ai_only() { shown::Payer::BlinkKey } else { shown::Payer::Blink }));
-        tell(match runtime.block_on(payer.account()) {
-            Ok(account) => News::Account(Some(account)),
-            Err(Trouble::Service(error)) if is_offline(&error) => News::Offline,
-            Err(_) => News::Account(None),
-        });
+        tell(News::Payer(kind_of(&payer)));
+        // Somebody may have opened the page while the session started.
+        payer.known().into_iter().for_each(|(account, at)| tell(News::Known { account, at }));
+        let so_far = |account| tell(News::Account(Some(account)));
+        let has_answered = match runtime.block_on(payer.account(&so_far)) {
+            Ok(account) => {
+                so_far(account);
+                true
+            }
+            Err(Trouble::Service(error)) if is_offline(&error) => {
+                tell(News::Offline);
+                false
+            }
+            Err(_) => {
+                tell(News::Account(None));
+                false
+            }
+        };
+        if wants_name
+            && has_answered
+            && let Some(account) = runtime.block_on(payer.look_at_name())
+        {
+            so_far(account);
+        }
     }
 
     pub fn stop_waiting(&self) {
@@ -276,4 +337,8 @@ impl Paying {
             std::mem::take(&mut held.waits).cancel();
         }
     }
+}
+
+fn kind_of(payer: &Payer) -> shown::Payer {
+    if payer.is_ai_only() { shown::Payer::BlinkKey } else { shown::Payer::Blink }
 }

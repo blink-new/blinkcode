@@ -105,7 +105,8 @@ async fn while_the_line_hangs(asks: Asks, keys: &str) -> (bool, bool) {
         // before the line goes on.
         terminal.send(keys.as_bytes()).unwrap();
     }
-    terminal.wait_for(asks.words()).ok();
+    // Without it nothing could be answered, and that would be another fault than the one that is looked for here.
+    terminal.wait_for(asks.words()).unwrap_or_else(|why| panic!("{asks:?} {keys:?}: it never asked. {why}"));
     thread::sleep(Duration::from_millis(1_500));
     asks.state(&stage, &terminal)
 }

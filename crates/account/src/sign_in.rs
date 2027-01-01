@@ -184,7 +184,7 @@ pub struct PasteField(Arc<Flow>);
 impl Account {
     /// Checks a key with the service. Only a good one comes back, ready to be saved.
     pub async fn sign_in_with_key(&self, key: &Secret) -> Result<SignedIn, AccountError> {
-        let standing = self.standing(key).await?;
+        let standing = self.named_standing(key).await?;
         let (workspace_id, workspace_name) = standing.workspace.clone().map(|w| (w.id, w.name)).unzip();
         Ok(SignedIn { key: key.clone(), workspace_id, workspace_name, email: None, standing: Ok(standing) })
     }
@@ -377,7 +377,7 @@ impl Flow {
             answer.get(name).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned)
         };
         let key = clean_pasted_key(&text("key").unwrap_or_default()).map_err(|_| SignInError::NoKey)?;
-        let standing = self.account.standing(&key).await;
+        let standing = self.account.standing(&key, text("workspace_id").as_deref()).await;
         Ok(SignedIn {
             key,
             workspace_id: text("workspace_id"),

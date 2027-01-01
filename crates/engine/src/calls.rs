@@ -53,6 +53,8 @@ pub(crate) enum Plan {
     SameAs(usize),
     /// Not run, with the reason for the model.
     Refused(String),
+    /// Not run, because nobody can make a call of it: its form is wrong, or there is no such tool.
+    NoCall(String),
 }
 
 /// A call that was understood. What is shown, asked, recorded and run is this one input.
@@ -82,7 +84,7 @@ impl AgentHost {
             }
         }
         let mut plans = self.plan(&calls);
-        let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
+        let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_) | Plan::NoCall(_)));
         // Nobody is asked about what won't run.
         if !self.is_hurried.load(Ordering::SeqCst) {
             self.ask_about_many(&mut plans).await;
@@ -100,6 +102,7 @@ impl AgentHost {
             results[at] = Some(match &plans[at] {
                 Plan::Run(ready) => Arc::clone(self).run_one(ready.clone(), cancel.clone()).await,
                 Plan::Refused(reason) => self.refuse(&calls[at], reason),
+                Plan::NoCall(reason) => self.turn_away(&calls[at], reason),
                 Plan::SameAs(first) => self.repeat(&calls[at], results[*first].as_ref()),
             });
             at += 1;
@@ -122,7 +125,7 @@ impl AgentHost {
         let mut plans: Vec<Plan> = Vec::with_capacity(calls.len());
         for call in calls {
             let plan = match self.understand(call) {
-                Err(reason) => Plan::Refused(reason),
+                Err(reason) => Plan::NoCall(reason),
                 Ok(ready) => {
                     let earlier = plans.iter().position(|plan| {
                         matches!(plan, Plan::Run(other) if !ready.only_reads
@@ -524,7 +527,7 @@ impl AgentHost {
                     "tool_input": ready.input,
                     "tool_use_id": ready.call.id,
                 })),
-                Plan::SameAs(_) | Plan::Refused(_) => None,
+                Plan::SameAs(_) | Plan::Refused(_) | Plan::NoCall(_) => None,
             })
             .collect();
         let said = self.hooks(Moment::new("PostToolBatch", "", json!({"tool_calls": calls})), cancel).await;
@@ -692,6 +695,13 @@ impl AgentHost {
 
     pub fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
         self.finish(&call.id, ToolResult::error(&call.id, reason), Duration::ZERO, None)
+    }
+
+    /// What [`Self::understand`] could not make a call of. That is between the model and us, and it mostly tries again at
+    /// once, so the event says it.
+    pub fn turn_away(&self, call: &ToolCall, reason: &str) -> ToolResult {
+        let never_ran = json!({"never_ran": true});
+        self.finish(&call.id, ToolResult::error(&call.id, reason), Duration::ZERO, Some(never_ran))
     }
 
     fn repeat(&self, call: &ToolCall, first: Option<&ToolResult>) -> ToolResult {

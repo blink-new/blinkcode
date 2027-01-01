@@ -421,3 +421,30 @@ fn a_long_line_behind_a_command_is_looked_for_once() {
     let screen = person.screen();
     assert!(screen.contains("verbose") && !screen.contains("focus"), "the list fits the words\n{screen}");
 }
+
+/// A long paste stands in the prompt as one sign. Behind a command it goes out with its words, as it does in a prompt.
+#[test]
+fn a_long_paste_behind_a_command_goes_out_with_its_words() {
+    use blinkcode_protocol::Command;
+    let pasted = (1..=30).map(|n| format!("line {n} of a log")).collect::<Vec<_>>().join("\n");
+    for (command, before) in
+        [("/btw ", "why? "), ("/goal ", "repair this: "), ("/compact ", "keep "), ("/loop ", "5m look at ")]
+    {
+        let mut person = Person::with_agents(0);
+        person.size = (100, 30);
+        person.sees(None, message("user", "repair the cart"));
+        person.types(command);
+        person.types(before);
+        person.app.input(Input::Paste(pasted.clone()));
+        assert!(person.screen().contains("[pasted 30 lines]"), "{command}: {}", person.screen());
+        person.press(Code::Enter);
+        let words = match person.sent().remove(0) {
+            Command::Beside { question: words }
+            | Command::Goal { words }
+            | Command::Loop { words }
+            | Command::Compact { instructions: Some(words) } => words,
+            other => panic!("{command}: {other:?}"),
+        };
+        assert_eq!(words, format!("{before}{pasted}"), "{command}");
+    }
+}

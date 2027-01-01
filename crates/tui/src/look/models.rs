@@ -1,5 +1,5 @@
-//! The page to choose a model on: a line to look for one, a short list, and below it what the marked one is
-//! and what the change costs.
+//! The page to choose a model on: a line to look for one, all there are under their makers, and below the list what the
+//! marked one is and what the change costs.
 
 use blinkcode_protocol::Effort;
 
@@ -24,6 +24,20 @@ pub struct Row<'a> {
     pub value: &'a str,
     pub model: Option<&'a Model>,
     pub is_in_use: bool,
+    /// What it stands under.
+    pub head: &'a str,
+    /// It stands for the older models of this maker, which are folded.
+    pub is_older: bool,
+}
+
+/// Which part of the list is in the window. It moves only as far as the mark needs it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Scroll {
+    from: usize,
+    /// How many rows it has.
+    pub rows: usize,
+    /// The head over the marked one goes to the top, for who goes from maker to maker.
+    pub is_at_top: bool,
 }
 
 pub struct Page<'a> {
@@ -32,8 +46,12 @@ pub struct Page<'a> {
     pub filter: &'a str,
     /// In `filter`, in bytes.
     pub cursor: usize,
-    /// How many are there only for those who type.
-    pub hidden: usize,
+    /// How many models there are.
+    pub count: usize,
+    /// The heads that are no maker, the one over the favorites first.
+    pub above: &'a [&'a str],
+    /// The faster way to the marked one, or from that one back to the usual.
+    pub other_speed: Option<&'a Model>,
     /// In the conversation. Another model has to read them all.
     pub tokens: u64,
     /// The level of the marked one. `None` leaves it to the model.
@@ -61,9 +79,10 @@ struct Columns {
     prices: [usize; 2],
 }
 
-/// What stands in a row of the list.
-enum Shown<'a> {
-    Head(&'a str),
+/// What stands in a row of the list. A head is that of the row with this number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Head(usize),
     Model(usize),
     Blank,
 }
@@ -74,24 +93,15 @@ struct Cost {
     sign: &'static str,
 }
 
-fn is_own(row: &Row<'_>) -> bool {
-    row.model.is_some_and(|model| model.is_own)
-}
-
-/// What stands over the part of the list this one is in.
-fn head_of<'a>(row: &Row<'a>) -> &'a str {
-    match row.model {
-        Some(model) if model.is_own => &model.provider,
-        Some(model) if row.is_in_use || model.is_known => "Used lately",
-        None if row.is_in_use => "Used lately",
-        Some(model) if model.good_for.is_empty() => "Others",
-        _ => "Recommended",
-    }
-}
-
 impl Page<'_> {
-    /// Gives the place of the cursor.
-    pub fn draw(&self, screen: &mut Screen, place: &Place, top: usize, bottom: usize) -> (usize, usize) {
+    /// Gives the place of the cursor, and which part of the list is shown now.
+    pub fn draw(
+        &self,
+        screen: &mut Screen,
+        place: &Place,
+        (top, bottom): (usize, usize),
+        scroll: Scroll,
+    ) -> ((usize, usize), Scroll) {
         let width = place.width;
         let pad = usize::from(bottom - top >= HIGH);
         let columns = Columns {
@@ -134,11 +144,23 @@ impl Page<'_> {
         for (at, line) in panel.iter().enumerate() {
             put_row(screen, place, first + at, line);
         }
-        put_row(screen, place, keys, &choices::keys_of(KEYS, width));
-        self.draw_rows(screen, place, (labels + 1, first - 1 - pad), &columns, pad > 0);
+        put_row(screen, place, keys, &self.keys(width));
+        let scroll = self.draw_rows(screen, place, (labels + 1, first - 1), &columns, (pad > 0, scroll));
 
         let before = self.filter.get(..self.cursor).unwrap_or(self.filter);
-        (place.left + text::width(before).min(width - 1), field)
+        ((place.left + text::width(before).min(width - 1), field), scroll)
+    }
+
+    fn keys(&self, width: usize) -> Line {
+        let enter = if self.rows.get(self.selected).is_some_and(|row| row.is_older) { "open" } else { "use" };
+        let mut keys = vec![("↑↓", "move"), ("←→", "maker"), ("ctrl+f", "favorite"), ("enter", enter)];
+        keys.push(("esc", "cancel"));
+        if self.filter.is_empty() {
+            return choices::keys_without(&keys, &[0, 2, 1], width);
+        }
+        // There the arrows are for the words.
+        keys.remove(1);
+        choices::keys_without(&keys, &[0, 1], width)
     }
 
     /// How many credits a dollar takes for this one. Only Blink is ever paid in credits.
@@ -167,38 +189,40 @@ impl Page<'_> {
         format!("{what} per million tokens")
     }
 
-    /// The list up to the row `end`, which says what isn't shown.
+    /// The list from `top` up to `end`. Its first row is the head over the model below it, wherever somebody is.
     fn draw_rows(
         &self,
         screen: &mut Screen,
         place: &Place,
         (top, end): (usize, usize),
         columns: &Columns,
-        has_heads: bool,
-    ) {
-        let shown = self.shown(has_heads && self.filter.is_empty());
-        let has_heads = shown.iter().any(|row| matches!(row, Shown::Head(_)));
-        // All prices of a column have their points below each other.
-        let longest = |at: usize| {
-            let prices = self.rows.iter().filter_map(|row| self.price_of(row));
-            prices.map(|price| digits_of(price.each[at])).max().unwrap_or(2)
+        (has_gaps, scroll): (bool, Scroll),
+    ) -> Scroll {
+        let (shown, room) = (self.shown(has_gaps), end.saturating_sub(top).max(2));
+        let from = self.first_row(&shown, room, scroll);
+        let scroll = Scroll { from, rows: room - 1, is_at_top: false };
+        let Some(Shown::Head(first) | Shown::Model(first)) = shown.get(from) else {
+            let words = if self.more_come { LOADING } else { "No model fits. enter tries the name as it is" };
+            put_row(screen, place, top, &Line::new(&text::shorten(words, place.width), SOFT));
+            return scroll;
         };
-        let digits = [longest(0), longest(1)];
-        let room = end - top;
-        let marked = shown.iter().position(|row| matches!(row, Shown::Model(at) if *at == self.selected));
-        let first = (marked.unwrap_or(0) + 1).saturating_sub(room);
-        for (on, row) in (top..end).zip(&shown[first..]) {
+        let mut head = Line::new(&text::exact(self.rows[*first].head), TEXT.bold());
+        let where_it_is = self.where_it_is(&self.rows[*first]);
+        if head.width() + text::width(&where_it_is) + GAP.len() <= place.width {
+            push_to(&mut head, place.width, &where_it_is, SOFT);
+        }
+        put_row(screen, place, top, &head.shortened(place.width, SOFT));
+        for (on, row) in (top + 1..top + room).zip(&shown[from + 1..]) {
             match row {
                 Shown::Blank => {}
-                Shown::Head(words) => put_row(screen, place, on, &Line::new(words, SOFT)),
+                Shown::Head(at) => {
+                    let head = Line::new(&text::exact(self.rows[*at].head), TEXT.bold());
+                    put_row(screen, place, on, &head.shortened(place.width, SOFT));
+                }
                 Shown::Model(at) => {
                     let is_marked = *at == self.selected;
-                    put_row(
-                        screen,
-                        place,
-                        on,
-                        &self.row_of(&self.rows[*at], (is_marked, has_heads), (place.width, digits), columns),
-                    );
+                    let line = self.row_of(&self.rows[*at], is_marked, place.width, columns);
+                    put_row(screen, place, on, &line);
                     if is_marked {
                         choose(screen, place, on, signs::CHOSEN);
                     }
@@ -206,34 +230,60 @@ impl Page<'_> {
                 }
             }
         }
-        let count = |rows: &[Shown<'_>]| rows.iter().filter(|row| matches!(row, Shown::Model(_))).count();
-        let above = count(&shown[..first]);
-        let below = count(shown.get(first + room..).unwrap_or_default());
-        let mut foot = Vec::new();
-        let is_unknown = self.rows.is_empty() && !self.more_come;
-        foot.extend(is_unknown.then(|| "No model fits. enter tries the name as it is".to_owned()));
-        foot.extend((above > 0).then(|| format!("{above} more ↑")));
-        foot.extend((below > 0).then(|| format!("{below} more ↓")));
-        foot.extend((self.hidden > 0).then(|| {
-            format!("Type to find {} other{}", self.hidden, if self.hidden == 1 { "" } else { "s" })
-        }));
-        foot.extend(self.more_come.then(|| "Loading models for your account".to_owned()));
-        put_row(screen, place, end, &Line::new(&text::shorten(&foot.join(GAP), place.width), SOFT));
+        scroll
     }
 
-    fn shown(&self, has_heads: bool) -> Vec<Shown<'_>> {
-        let heads: Vec<&str> = self.rows.iter().map(head_of).collect();
-        let has_own = self.rows.iter().any(is_own);
-        // One head over all of them says nothing, and neither does one over all there are.
-        let says_something = has_own || self.hidden > 0 && heads.iter().any(|head| *head != heads[0]);
-        if !has_heads || !says_something {
-            return (0..self.rows.len()).map(Shown::Model).collect();
+    /// The row of the list that the window begins with. Where that is no head, the head over it takes its place, so the
+    /// marked one always stands below it.
+    fn first_row(&self, shown: &[Shown], room: usize, scroll: Scroll) -> usize {
+        let marked = shown.iter().position(|row| *row == Shown::Model(self.selected)).unwrap_or(0);
+        let most = shown.len().saturating_sub(room);
+        let mut from = scroll.from;
+        if scroll.is_at_top {
+            from = shown[..marked].iter().rposition(|row| matches!(row, Shown::Head(_))).unwrap_or(from);
         }
+        from = from.max((marked + 1).saturating_sub(room)).min(marked.saturating_sub(1)).min(most);
+        match shown.get(from) {
+            Some(Shown::Blank) if from < most => from + 1,
+            Some(Shown::Blank) => from.saturating_sub(1),
+            _ => from,
+        }
+    }
+
+    /// `3 of 24 makers`, or how many there are of both.
+    fn where_it_is(&self, row: &Row<'_>) -> String {
+        if self.more_come {
+            return LOADING.to_owned();
+        }
+        if !self.filter.is_empty() {
+            return format!("{} found", self.rows.len());
+        }
+        let is_of_maker =
+            |row: &Row<'_>| !row.model.is_some_and(|model| model.is_own) && !self.above.contains(&row.head);
+        let mut makers: Vec<&str> = Vec::new();
+        for row in self.rows.iter().filter(|row| is_of_maker(row)) {
+            if makers.last() != Some(&row.head) {
+                makers.push(row.head);
+            }
+        }
+        match makers.iter().position(|maker| *maker == row.head && is_of_maker(row)) {
+            Some(at) => format!("{} of {}", at + 1, format::plural(makers.len(), "maker", "makers")),
+            None => {
+                let models = format::plural(self.count, "model", "models");
+                if makers.is_empty() {
+                    return models;
+                }
+                format!("{models} from {}", format::plural(makers.len(), "maker", "makers"))
+            }
+        }
+    }
+
+    fn shown(&self, has_gaps: bool) -> Vec<Shown> {
         let mut out = Vec::new();
-        for (at, head) in heads.iter().enumerate() {
-            if at == 0 || heads[at - 1] != *head {
-                out.extend((at > 0).then_some(Shown::Blank));
-                out.push(Shown::Head(head));
+        for (at, row) in self.rows.iter().enumerate() {
+            if at == 0 || self.rows[at - 1].head != row.head {
+                out.extend((at > 0 && has_gaps).then_some(Shown::Blank));
+                out.push(Shown::Head(at));
             }
             out.push(Shown::Model(at));
         }
@@ -245,18 +295,45 @@ impl Page<'_> {
         let row = self.rows.get(self.selected);
         let model = row.and_then(|row| row.model);
         let mut about = Line::default();
-        if let Some(row) = row {
+        let speed = self.speed(model).unwrap_or_default();
+        let room = width.saturating_sub(if speed.is_empty() { 0 } else { speed.width() + GAP.len() });
+        if let Some(row) = row.filter(|row| row.is_older) {
+            about.push(&format!("Older models of {}", text::exact(row.head)), SOFT);
+        } else if let Some(row) = row {
             let window = model
                 .and_then(|model| model.window)
                 .map(|window| format!("{} context", format::count(window)));
             about.push(&text::exact(model.map_or(row.value, |model| &model.id)), TEXT);
-            for part in [window.as_deref().unwrap_or(""), model.map_or("", |model| &model.about)] {
-                if !part.is_empty() && about.width() + text::width(part) + GAP.len() <= width {
+            // In the list a price has one digit behind the point.
+            let price = self.price_of(row);
+            let price = price.map(|price| format!("{} in, {} out", price.in_full(0), price.in_full(1)));
+            let about_it = model.map_or("", |model| &*model.about);
+            for part in [window.as_deref().unwrap_or(""), price.as_deref().unwrap_or(""), about_it] {
+                if !part.is_empty() && about.width() + text::width(part) + GAP.len() <= room {
                     about.push(&format!("{GAP}{part}"), SOFT);
                 }
             }
         }
-        vec![about, row.map_or_else(Line::default, |row| self.change(row, width)), self.levels(model, width)]
+        if !speed.is_empty() && about.width() <= room {
+            about.push(&" ".repeat(width - about.width() - speed.width()), TEXT);
+            about.push_line(&speed);
+        }
+        let change = row.filter(|row| !row.is_older).map(|row| self.change(row, width));
+        vec![about.shortened(width, SOFT), change.unwrap_or_default(), self.levels(model, width)]
+    }
+
+    /// `ctrl+s fast: 2x the price`, for a model that has a faster way.
+    fn speed(&self, model: Option<&Model>) -> Option<Line> {
+        let (model, other) = (model?, self.other_speed?);
+        let words = match (model.price, other.price) {
+            _ if !model.faster_than.is_empty() => "as usual".to_owned(),
+            (Some(now), Some(then)) if now.read > 0.0 && then.read > now.read => {
+                let times = (then.read / now.read * 10.0).round() / 10.0;
+                format!("fast: {times}x the price")
+            }
+            _ => "fast".to_owned(),
+        };
+        Some(choices::keys_of(&[("ctrl+s", &words)], usize::MAX / 2))
     }
 
     /// What the change to it costs, and who gets the conversation when that isn't Blink.
@@ -272,40 +349,48 @@ impl Page<'_> {
             return Line::default();
         }
         let host = model.map_or("", |model| &model.host);
-        let mut line =
-            Line::new(if host.is_empty() { "Switching reads the " } else { "Switching sends the " }, SOFT);
-        line.push(&format!("{} tokens", format::count(self.tokens)), TEXT);
-        line.push(" of this conversation again", SOFT);
-        if !host.is_empty() {
-            line.push(", to ", SOFT);
-            line.push(&text::exact(host), TEXT);
-        }
-        if let Some(price) = model.and_then(|model| model.price) {
+        let costs = model.and_then(|model| model.price).map(|price| {
             let usd = self.tokens as f64 * price.read / 1_000_000.0;
-            line.push(": ", SOFT);
-            let costs = match self.credits_for(row) {
+            match self.credits_for(row) {
                 Some(credits) if usd * credits < 0.01 => "under 0.01 credits".to_owned(),
                 Some(credits) => format!("about {}", format::in_credits(usd * credits)),
                 None if usd < 0.01 => "under $0.01".to_owned(),
                 None => format!("about {}", format::dollars(usd)),
-            };
-            line.push(&costs, TEXT);
-        }
-        line.slice(0, text::byte_at(&line.text, width))
+            }
+        });
+        // An amount is never cut. Where there is little room fewer words say what it is for.
+        let line = |before: &str, after: &str| {
+            let mut line = Line::new(before, SOFT);
+            line.push(&format!("{} tokens", format::count(self.tokens)), TEXT);
+            line.push(after, SOFT);
+            if !host.is_empty() {
+                line.push(", to ", SOFT);
+                line.push(&text::exact(host), TEXT);
+            }
+            if let Some(costs) = &costs {
+                line.push(": ", SOFT);
+                line.push(costs, TEXT);
+            }
+            line
+        };
+        let does = if host.is_empty() { "reads" } else { "sends" };
+        let all = [
+            line(&format!("Switching {does} the "), " of this conversation again"),
+            line(&format!("Switching {does} "), " again"),
+            line("", " again"),
+        ];
+        let fits = all.iter().position(|line| line.width() <= width);
+        fits.map_or_else(Line::default, |at| all[at].clone())
     }
 
-    fn row_of(
-        &self,
-        row: &Row<'_>,
-        (is_marked, has_heads): (bool, bool),
-        (width, digits): (usize, [usize; 2]),
-        columns: &Columns,
-    ) -> Line {
+    fn row_of(&self, row: &Row<'_>, is_marked: bool, width: usize, columns: &Columns) -> Line {
         let style = if is_marked { TEXT.bold() } else { TEXT };
+        if row.is_older {
+            return Line::new(row.value, if is_marked { style } else { SOFT });
+        }
         // Without a column behind it the name may go up to the price.
         let price = self.price_of(row);
-        let first =
-            price.as_ref().map_or(0, |price| price.in_full(0).len() + digits[0] - digits_of(price.each[0]));
+        let first = price.as_ref().map_or(0, |price| in_column(price.each[0], price.sign).len());
         let room = columns.good_for.map_or(width - columns.prices[0] - first - 1, |from| from - 2);
         let name = row.model.map_or(row.value, |model| &model.name);
         let mut line = Line::new(&text::shorten(&text::exact(name), room), style);
@@ -314,8 +399,13 @@ impl Page<'_> {
             line.push(IN_USE, ACCENT);
         }
         let Some(model) = row.model else { return line };
-        // Under the name of its provider there is no need to say it again.
-        let about = if model.is_own && !has_heads { &model.provider } else { &model.good_for };
+        let is_told = self.above.first() == Some(&row.head);
+        if model.is_favorite && !is_told && line.width() + FAVORITE.len() <= room {
+            line.push(FAVORITE, SOFT);
+        }
+        // Whose key it runs on, unless the head over it says so.
+        let is_theirs = model.good_for.is_empty() && model.provider != row.head;
+        let about = if is_theirs { &model.provider } else { &model.good_for };
         if let Some(from) = columns.good_for.filter(|_| !about.is_empty()) {
             // Up to what stands to the right of it.
             let room = columns.window.map_or(columns.prices[0] + first, |end| end + LONGEST_WINDOW) + 1;
@@ -325,13 +415,8 @@ impl Page<'_> {
             push_to(&mut line, width - end, &format::count(window), style);
         }
         if let Some(price) = price {
-            for (at, (end, digits)) in columns.prices.iter().zip(digits).enumerate() {
-                push_to(
-                    &mut line,
-                    width - end - (digits - digits_of(price.each[at])),
-                    &price.in_full(at),
-                    style,
-                );
+            for (end, each) in columns.prices.iter().zip(price.each) {
+                push_to(&mut line, width - end, &in_column(each, price.sign), style);
             }
         }
         line
@@ -348,11 +433,16 @@ impl Page<'_> {
             level(OWN_LEVEL, model.is_some() && self.effort.is_none());
         }
         levels.iter().for_each(|known| level(effort_name(*known), Some(*known) == self.effort));
+        let key = choices::keys_of(&[("tab", "changes it")], width);
+        if !levels.is_empty() && line.width() + GAP.len() + key.width() <= width {
+            line.push(&" ".repeat(width - line.width() - key.width()), TEXT);
+            line.push_line(&key);
+        }
         line.slice(0, text::byte_at(&line.text, width))
     }
 }
 
-const KEYS: &[(&str, &str)] = &[("↑↓", "move"), ("tab", "thinking"), ("enter", "switch"), ("esc", "cancel")];
+const LOADING: &str = "Loading models for your account";
 
 fn labels_of(width: usize, columns: &Columns) -> Line {
     let mut line = Line::new("Model", SOFT);
@@ -369,6 +459,7 @@ fn labels_of(width: usize, columns: &Columns) -> Line {
 }
 
 const IN_USE: &str = "  in use";
+const FAVORITE: &str = "  favorite";
 /// `1.1M`, `262k`
 const LONGEST_WINDOW: usize = 4;
 
@@ -382,6 +473,16 @@ fn push_from(line: &mut Line, from: usize, words: &str, style: Style) {
 fn push_to(line: &mut Line, end: usize, words: &str, style: Style) {
     line.push(&" ".repeat(end.saturating_sub(line.width() + text::width(words))), TEXT);
     line.push(words, style);
+}
+
+/// As it stands in a column of the list: one digit behind the point is enough to compare them by.
+fn in_column(price: f64, sign: &str) -> String {
+    match price {
+        0.0 => format!("{sign}0.0"),
+        ..0.1 => format!("<{sign}0.1"),
+        // Half a digit goes up: nothing looks cheaper than it is.
+        _ => format!("{sign}{:.1}", (price * 10.0 + 1e-6).round() / 10.0),
+    }
 }
 
 /// How many digits a price has behind the point: `$0.30`, `$0.006`.
@@ -428,5 +529,18 @@ mod tests {
         {
             assert_eq!(Cost { each: [rounded(credits), 0.0], sign: "" }.in_full(0), words);
         }
+        // In the list they stand below each other.
+        for (price, words) in [
+            (3.333, "3.3"),
+            (0.25, "0.3"),
+            (266.67, "266.7"),
+            (1_066.67, "1066.7"),
+            (0.05, "<0.1"),
+            (0.1, "0.1"),
+            (0.0, "0.0"),
+        ] {
+            assert_eq!(in_column(price, ""), words);
+        }
+        assert_eq!(in_column(0.056, "$"), "<$0.1");
     }
 }

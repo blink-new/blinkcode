@@ -423,7 +423,7 @@ async fn a_limit_that_runs_out_is_said_and_a_full_one_is_not() {
             terminal.wait_for("2027-01-01").unwrap();
         } else {
             let asked = |_: &str| {
-                stage.model.requests().iter().any(|request| request.path.starts_with("/api/usage/summary"))
+                stage.model.requests().iter().any(|request| request.path.starts_with("/api/v1/plan"))
             };
             terminal.wait_until("the account to be asked", asked).unwrap();
             stage.model.push(Reply::text("Two."));

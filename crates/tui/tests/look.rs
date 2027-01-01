@@ -962,6 +962,36 @@ fn many_models() -> Vec<blinkcode_tui::Choice> {
     all
 }
 
+/// The same under their makers, in the order in which the account sends them: the newest first, and the older ones
+/// folded.
+fn models_of_makers() -> Vec<blinkcode_tui::Choice> {
+    let mut all = many_models();
+    for choice in &mut all {
+        let model = choice.model.as_mut().unwrap();
+        model.maker = match model.id.split_once('/').unwrap() {
+            ("anthropic", _) => "Anthropic".to_owned(),
+            ("openai", _) => "OpenAI".to_owned(),
+            ("google", _) => "Google".to_owned(),
+            ("deepseek", _) => "DeepSeek".to_owned(),
+            ("moonshotai", _) => "Moonshot AI".to_owned(),
+            ("zai", _) => "Z.ai".to_owned(),
+            (_, name) => {
+                let n: usize = name.trim_start_matches("other-").parse().unwrap();
+                model.is_older = n % 10 > 3;
+                format!("Maker {}", n / 10)
+            }
+        };
+        model.is_older |= ["anthropic/claude-opus-5", "anthropic/claude-opus-5.5"].contains(&&*model.id);
+    }
+    let order = ["Anthropic", "OpenAI", "Google", "DeepSeek", "Moonshot AI", "Z.ai"];
+    let place = |choice: &blinkcode_tui::Choice| {
+        let maker = &choice.model.as_ref().unwrap().maker;
+        order.iter().position(|name| name == maker).unwrap_or(order.len())
+    };
+    all.sort_by_key(place);
+    all
+}
+
 fn typed(app: &mut App, text: &str) {
     use blinkcode_tui::{Code, Input, Key};
     text.chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
@@ -977,11 +1007,11 @@ fn shown(app: &mut App, cols: usize, rows: usize) -> String {
     screen.text()
 }
 
-/// F11: a short list first, all others by typing, and enough of it in a small window.
+/// F11: all there are in one list under their makers, and enough of it in a small window.
 #[test]
 fn a_page_of_models() {
     let ask = |app: &mut App| {
-        app.set_models(many_models(), false);
+        app.set_models(models_of_makers(), false);
         typed(app, "/model ");
     };
     insta::assert_snapshot!(screen_after("receipt", (120, 36), ask));
@@ -1048,7 +1078,7 @@ fn models_of_ones_own_stand_on_top() {
         assert!(size.0 < 56 || screen.contains("At the office"), "{words}: {screen}");
     }
     let screen = screen_after("receipt", (80, 20), ask("/model "));
-    assert!(screen.contains("hard problems"), "it isn't cut where there is room: {screen}");
+    assert!(screen.contains("fast, low cost"), "it isn't cut where there is room: {screen}");
     let screen = screen_after("receipt", (120, 36), ask("/model work"));
     assert!(screen.marks("Quick one") && !screen.contains("Ember-1"), "{screen}");
 }
@@ -1072,9 +1102,10 @@ fn prices_are_in_credits_where_credits_pay() {
     let screen = screen_after("receipt", (120, 36), ask(false, Some(40.0 / 3.0)));
     assert!(screen.contains("Credits per million tokens") && !screen.contains('$'), "{screen}");
     // DeepSeek for $0.25 and $1.00.
-    assert!(screen.contains("3.33") && screen.contains("13.33"), "{screen}");
+    assert!(screen.contains("  3.3 ") && screen.contains("  13.3\n"), "{screen}");
+    assert!(screen.contains("3.33 in, 13.33 out"), "the marked one in full: {screen}");
     let screen = screen_after("receipt", (120, 36), ask(true, Some(40.0 / 3.0)));
-    for words in ["Credits or $ per million tokens", "$1.50", "$6.00", "3.33"] {
+    for words in ["Credits or $ per million tokens", "$1.5", "$6.0", "3.3"] {
         assert!(screen.contains(words), "{words}: {screen}");
     }
     let screen = screen_after("receipt", (120, 36), ask(true, None));
@@ -1094,7 +1125,7 @@ fn prices_are_in_credits_where_credits_pay() {
     assert!(screen.contains("3.33 credits in, 13.33 out") && !screen.contains('$'), "{screen}");
     for size in [(80, 24), (60, 24), (50, 24)] {
         let screen = screen_after("receipt", size, ask(false, Some(40.0 / 3.0)));
-        assert!(screen.contains("3.33") && !screen.contains('$'), "{size:?}: {screen}");
+        assert!(screen.contains("3.3") && !screen.contains('$'), "{size:?}: {screen}");
     }
 }
 
@@ -1305,4 +1336,147 @@ fn agents_side_by_side() {
         app.input(Input::Key(Key::new(Code::Char('3'))));
     };
     assert!(screen_after("side", (120, 36), opened).contains("Message Check the opening hours"));
+}
+
+/// Every model is in the one list, and ten keys go through all of it.
+#[test]
+fn all_models_are_in_one_list() {
+    use blinkcode_tui::{Code, Effect, Input, Key};
+    let open = |size: (usize, usize)| {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.input(Input::Focus(true));
+        app.set_models(models_of_makers(), false);
+        typed(&mut app, "/model ");
+        let screen = shown(&mut app, size.0, size.1);
+        (app, screen)
+    };
+    for size in [(120, 36), (80, 24), (50, 24)] {
+        let (mut app, screen) = open(size);
+        assert!(screen.contains("361 models from 41 makers") && !screen.contains("Type to find"), "{screen}");
+        // Right goes to the next head, and that stands over its models wherever they are.
+        let mut heads = Vec::new();
+        for _ in 0..60 {
+            let screen = shown(&mut app, size.0, size.1);
+            let head = screen.lines().skip_while(|row| !row.contains("Input")).nth(1).unwrap_or_default();
+            heads.push(
+                head.split("  ").find(|part| !part.trim().is_empty()).unwrap_or_default().trim().to_owned(),
+            );
+            press(&mut app, Code::Right);
+        }
+        heads.dedup();
+        assert!(
+            heads.starts_with(&["Used lately", "Recommended", "Anthropic", "OpenAI"].map(str::to_owned)),
+            "{heads:?}"
+        );
+        assert!(heads.len() > 30, "{size:?} {heads:?}");
+        // Left goes back to the first one of this maker, and then to the one before.
+        press(&mut app, Code::Home);
+        (0..2).for_each(|_| press(&mut app, Code::Right));
+        press(&mut app, Code::Down);
+        let marks = |app: &mut App, name: &str| {
+            let screen = shown(app, size.0, size.1);
+            assert!(screen.marks(name), "{size:?} {name}\n{screen}");
+        };
+        press(&mut app, Code::Left);
+        marks(&mut app, "Claude Opus 4.8");
+        press(&mut app, Code::End);
+        marks(&mut app, "+6 older");
+        // Enter opens what is folded, and takes nothing.
+        press(&mut app, Code::Enter);
+        marks(&mut app, "Other 344");
+        assert!(app.take_commands().is_empty());
+        press(&mut app, Code::End);
+        marks(&mut app, "Other 349");
+        press(&mut app, Code::PageUp);
+        assert!(!shown(&mut app, size.0, size.1).contains("Other 349 "));
+        // Typing finds what is folded, too, under its maker.
+        typed(&mut app, "opus 5.5");
+        let screen = shown(&mut app, size.0, size.1);
+        assert!(screen.contains("Anthropic") && screen.marks("Claude Opus 5.5"), "{screen}");
+        assert!(screen.contains("1 found"), "{screen}");
+    }
+    // From the recommended ones the next press shows one that doesn't stand there already.
+    let mut app = App::new(blinkcode_tui::Options::default());
+    let mut models = models_of_makers();
+    models.iter_mut().filter_map(|choice| choice.model.as_mut()).for_each(|model| model.is_older = false);
+    app.set_models(models, false);
+    typed(&mut app, "/model ");
+    shown(&mut app, 120, 36);
+    (0..2).for_each(|_| press(&mut app, Code::Right));
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.marks("Claude Opus 5.5"), "{screen}");
+    // One key marks a favorite, and it stands on top from then on, also under its maker.
+    let (mut app, _) = open((120, 36));
+    (0..2).for_each(|_| press(&mut app, Code::Right));
+    press(&mut app, Code::Down);
+    app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('f')) }));
+    let kept = Effect::Favorite { model: "anthropic/claude-opus-5.6".into(), is_on: true };
+    assert!(app.take_effects().contains(&kept));
+    press(&mut app, Code::Home);
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.contains("Favorites") && screen.marks("Claude Opus 5.6"), "{screen}");
+    assert_eq!(screen.matches("Claude Opus 5.6").count(), 2, "{screen}");
+    press(&mut app, Code::Enter);
+    let asked = blinkcode_protocol::Command::SetModel { model: "anthropic/claude-opus-5.6".into() };
+    assert!(app.take_commands().contains(&asked));
+}
+
+/// The wheel goes through the list, and no amount below it is cut in the middle.
+#[test]
+fn the_wheel_goes_through_the_models() {
+    use blinkcode_tui::{Input, Mouse, MouseKind};
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(models_of_makers(), false);
+    typed(&mut app, "/model ");
+    let first = shown(&mut app, 80, 24);
+    for _ in 0..9 {
+        app.input(Input::Mouse(Mouse { kind: MouseKind::WheelDown, col: 20, row: 10 }));
+    }
+    let after = shown(&mut app, 80, 24);
+    assert!(first.contains("Used lately") && !after.contains("Used lately"), "{after}");
+}
+
+/// A faster way to a model is no row of its own: one key puts it in the place of the usual one, with what it costs.
+#[test]
+fn a_model_that_goes_faster_has_one_row() {
+    use blinkcode_tui::{Code, Input, Key};
+    let models = || {
+        let mut all = models_of_makers();
+        let at = all.iter().position(|choice| choice.value == "openai/gpt-6.3-astra").unwrap();
+        let mut fast = all[at].clone();
+        fast.value = "openai/gpt-6.3-astra-fast".into();
+        let model = fast.model.as_mut().unwrap();
+        (model.id, model.name) = (fast.value.clone(), "GPT-6.3 Astra (Fast)".into());
+        (model.faster_than, model.good_for) = ("openai/gpt-6.3-astra".into(), String::new());
+        model.price = Some(blinkcode_tui::Price { read: 16.0, cached: 1.6, written: 80.0 });
+        all.insert(at + 1, fast);
+        all
+    };
+    let ctrl_s = Input::Key(Key { ctrl: true, ..Key::new(Code::Char('s')) });
+    for size in [(120, 36), (80, 24)] {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.set_models(models(), false);
+        typed(&mut app, "/model astra");
+        let screen = shown(&mut app, size.0, size.1);
+        assert!(screen.marks("GPT-6.3 Astra") && screen.contains("1 found"), "{screen}");
+        assert!(screen.contains("ctrl+s fast: 2x the price") && !screen.contains("(Fast)"), "{screen}");
+        app.input(ctrl_s.clone());
+        let screen = shown(&mut app, size.0, size.1);
+        assert!(screen.marks("GPT-6.3 Astra (Fast)") && screen.contains("$16.0"), "{screen}");
+        assert!(screen.contains("ctrl+s as usual") && screen.contains("1 found"), "{screen}");
+        press(&mut app, Code::Enter);
+        let asked = blinkcode_protocol::Command::SetModel { model: "openai/gpt-6.3-astra-fast".into() };
+        assert_eq!(app.take_commands(), [asked]);
+    }
+    // While it is in use, that is what its row says, in each group.
+    let options = blinkcode_tui::Options { model: "openai/gpt-6.3-astra-fast".into(), ..Default::default() };
+    let mut app = App::new(options);
+    app.set_models(models(), false);
+    typed(&mut app, "/model ");
+    let screen = shown(&mut app, 120, 50);
+    assert!(screen.marks("GPT-6.3 Astra (Fast)  in use"), "{screen}");
+    assert_eq!(screen.matches("GPT-6.3 Astra (Fast)").count(), screen.matches("GPT-6.3 Astra").count());
+    // Who looks for the fast one finds it by that word.
+    typed(&mut app, "astra fast");
+    assert!(shown(&mut app, 120, 50).contains("1 found"));
 }

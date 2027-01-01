@@ -63,7 +63,7 @@ async fn server(plan: &str, remaining: f64, plan_credits: f64) -> FakeModel {
 async fn a_ready_account_has_dollars_and_credits_apart() {
     let server = server("starter", 21.8, 74.5).await;
     let account = account(&server);
-    let standing = account.standing(&Secret::new(KEY)).await.unwrap();
+    let standing = account.named_standing(&Secret::new(KEY)).await.unwrap();
     assert_eq!(standing.credits, Some(Credits { balance: Dollars(21.8), plan_credits: PlanCredits(74.5) }));
     assert_eq!(standing.key.plan.as_deref(), Some("starter"));
     assert_eq!(standing.key.spent_this_month, Dollars(1.2));
@@ -132,12 +132,13 @@ async fn the_allowance_of_a_plan_is_read_as_far_as_it_is_said() {
 #[tokio::test]
 async fn a_missing_plan_or_money_is_said_with_its_link() {
     let free = server("free", 0.0, 10.0).await;
-    let step = account(&free).standing(&Secret::new(KEY)).await.unwrap().next_step(account(&free).hosts());
+    let step =
+        account(&free).standing(&Secret::new(KEY), None).await.unwrap().next_step(account(&free).hosts());
     assert_eq!(step.unwrap().page().unwrap().as_str(), format!("{}/pricing", free.url()));
 
     let empty = server("pro", 0.0, 0.4).await;
     let step = account(&empty)
-        .standing(&Secret::new(KEY))
+        .standing(&Secret::new(KEY), None)
         .await
         .unwrap()
         .next_step(account(&empty).hosts())
@@ -148,7 +149,7 @@ async fn a_missing_plan_or_money_is_said_with_its_link() {
     );
 
     let on_credits = server("starter", 0.0, 74.57).await;
-    let standing = account(&on_credits).standing(&Secret::new(KEY)).await.unwrap();
+    let standing = account(&on_credits).standing(&Secret::new(KEY), None).await.unwrap();
     assert_eq!(standing.next_step(account(&on_credits).hosts()), None);
     let advice = standing.advice(account(&on_credits).hosts()).unwrap();
     assert!(
@@ -167,7 +168,7 @@ async fn a_used_up_limit_goes_to_the_owner_and_not_to_the_shop() {
     let server = FakeModel::start([Reply::error(200, json!({"data": {
         "plan": "pro", "is_free_tier": false, "limit": 10, "limit_remaining": 0, "limit_resets_at": "2027-01-01T00:00:00Z"
     }}))]).await.unwrap();
-    let limited = account(&server).standing(&Secret::new("blnk_oa_1111111111111111")).await.unwrap();
+    let limited = account(&server).standing(&Secret::new("blnk_oa_1111111111111111"), None).await.unwrap();
     assert_eq!(server.requests().len(), 1, "an AI-only key can't read the balance, so we don't ask");
     let step = limited.next_step(account(&server).hosts()).unwrap();
     assert!(step.to_string().contains("2027-01-01") && step.page().is_none(), "{step}");

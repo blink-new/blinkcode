@@ -299,6 +299,17 @@ pub struct Tool {
     pub worker: Option<Worker>,
     /// All of a command that has more than one line.
     pub script: Option<String>,
+    /// Nobody could make a call of it, so it never ran.
+    pub no_call: Option<NoCall>,
+}
+
+/// What came of a call whose form was wrong. That is between the model and us as long as it goes well in the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoCall {
+    /// The model mostly sends it again at once.
+    TriesAgain,
+    /// It did, so the one before has nothing to say.
+    Settled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,7 +419,7 @@ impl Transcript {
         self.view = view;
         for item in &mut self.items {
             (item.rows, item.is_hidden, item.calls) = (None, false, None);
-            item.hide_thought(view);
+            item.hide_aside(view);
         }
         if let Some(anchor) = &mut self.anchor {
             anchor.row = 0;
@@ -680,7 +691,7 @@ impl Transcript {
         }
         self.push(Body::Thinking { text: text.to_owned(), since: now, took: None, open: None });
         let view = self.view;
-        self.live().iter_mut().for_each(|item| item.hide_thought(view));
+        self.live().iter_mut().for_each(|item| item.hide_aside(view));
     }
 
     /// The last sentence of what the model thinks right now. The row that says what goes on has it, so it has none in
@@ -709,7 +720,7 @@ impl Transcript {
             if let Body::Thinking { since, took: took @ None, .. } = &mut item.body {
                 *took = Some(now.saturating_sub(*since));
                 item.rows = None;
-                item.hide_thought(view);
+                item.hide_aside(view);
             }
         }
     }
@@ -825,7 +836,7 @@ impl Transcript {
                     settled.push(item.unwrap_or_else(|| {
                         let (text, took) = (text.clone(), Some(0));
                         let mut item = Item::new(seq, Body::Thinking { text, since: now, took, open: None });
-                        item.hide_thought(self.view);
+                        item.hide_aside(self.view);
                         item.rest = rest(at);
                         item
                     }));
@@ -852,6 +863,7 @@ impl Transcript {
             tool.script = script_of(without_cd(command, &self.folder));
         }
         tool.state = State::Running { since: now };
+        self.was_sent_again(&tool.verb, &call.id);
         let body = Body::Tool(Box::new(tool));
         match self.open_tool(&call.id) {
             Some(item) => (item.body, item.rows) = (body, None),
@@ -903,6 +915,7 @@ impl Transcript {
             is_long: true,
             worker: None,
             script: script_of(command),
+            no_call: None,
         })));
     }
 
@@ -992,10 +1005,14 @@ impl Transcript {
             let after = tool.detail.size();
             let done = (tool.state == State::Done && matches!(tool.detail, Detail::Diff(_)))
                 .then(|| (tool.verb.clone(), tool.object.clone()));
+            let again = tool.no_call.map(|_| tool.verb.clone());
             item.rows = None;
             self.output.0 = (self.output.0 + after).saturating_sub(before);
             if let Some((verb, file)) = done {
                 self.was_tried_again(&verb, &file);
+            }
+            if let Some(verb) = again {
+                self.was_sent_again(&verb, call_id);
             }
         }
         self.forget_old_output();
@@ -1013,6 +1030,49 @@ impl Transcript {
             {
                 (tool.state, tool.result, item.rows) = (State::Done, Line::new("tried again", SOFT), None);
             }
+        }
+    }
+
+    fn calls_without_a_form(&mut self) -> impl Iterator<Item = &mut Item> {
+        let of_this_turn =
+            self.items.iter_mut().rev().take_while(|item| !matches!(item.body, Body::Prompt { .. }));
+        of_this_turn
+            .filter(|item| matches!(&item.body, Body::Tool(tool) if tool.no_call == Some(NoCall::TriesAgain)))
+    }
+
+    /// A call whose form was wrong has one row at most, and none once the next one runs.
+    fn was_sent_again(&mut self, verb: &str, id: &str) {
+        let view = self.view;
+        for item in self.calls_without_a_form() {
+            // Under a name that there isn't, any other call is the next try.
+            if let Body::Tool(tool) = &mut item.body
+                && tool.call_id != id
+                && (tool.verb == verb || tool.verb == "Use")
+            {
+                (tool.no_call, item.rows) = (Some(NoCall::Settled), None);
+                item.hide_aside(view);
+            }
+        }
+    }
+
+    /// The turn is over, and what was never sent again did fail. Whoever stopped it knows why it isn't there.
+    pub fn settle_calls(&mut self, was_stopped: bool) {
+        let view = self.view;
+        for item in self.calls_without_a_form() {
+            let Body::Tool(tool) = &mut item.body else { continue };
+            tool.no_call = was_stopped.then_some(NoCall::Settled);
+            if !was_stopped {
+                let is_question = tool.verb == "Ask";
+                if is_question {
+                    tool.object = "The question".to_owned();
+                }
+                let what = if is_question { "couldn't be asked" } else { "couldn't be run" };
+                // What the model read about it is for who looks.
+                (tool.state, tool.open) = (State::Failed, Some(false));
+                tool.result = Line::new(what, BAD);
+            }
+            item.rows = None;
+            item.hide_aside(view);
         }
     }
 
@@ -1959,9 +2019,15 @@ impl Item {
         self.rest.as_ref().map_or(Cow::Borrowed(words), |rest| Cow::Owned(rest.words(self.seq, words)))
     }
 
-    /// The usual view has no row for what was thought. While it is thought, the row that says what goes on has it.
-    fn hide_thought(&mut self, view: View) {
-        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { .. });
+    /// The usual view has no row for what was thought. While it is thought, the row that says what goes on has it. Nor
+    /// has it one for a call that the model has sent again.
+    fn hide_aside(&mut self, view: View) {
+        let is_aside = match &self.body {
+            Body::Thinking { .. } => true,
+            Body::Tool(tool) => tool.no_call == Some(NoCall::Settled),
+            _ => false,
+        };
+        self.is_hidden |= view == View::Normal && is_aside;
     }
 
     /// Lay out if needed, with `all` there is to see; returns the height.
@@ -2129,6 +2195,7 @@ impl Tool {
             is_long: false,
             worker: None,
             script: None,
+            no_call: None,
         }
     }
 
@@ -2221,7 +2288,12 @@ impl Tool {
                 };
         }
         let answer = self.answer.or((self.is_declined && result.is_error).then_some("declined"));
-        if let Some(answer) = answer {
+        if display.and_then(|display| display.get("never_ran")).is_some_and(|never| never == true) {
+            let what = if self.verb == "Ask" { "asking again" } else { "trying again" };
+            (self.state, self.result) = (State::Done, Line::new(what, SOFT));
+            (self.no_call, self.detail) =
+                (Some(NoCall::TriesAgain), Detail::Output(Printed::message(&output)));
+        } else if let Some(answer) = answer {
             (self.state, self.result) = (State::Done, Line::new(answer, SOFT));
             // What the model is told isn't for the person. Their own words are.
             let words = output.split_once("They said: ").filter(|_| result.is_error).map(|(_, words)| words);
@@ -2323,6 +2395,7 @@ pub fn changes(files: Vec<Changed>) -> (String, Vec<Tool>) {
         is_long: false,
         worker: None,
         script: None,
+        no_call: None,
     };
     (format!("{count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }
