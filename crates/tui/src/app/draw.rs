@@ -39,6 +39,8 @@ const NOW_OR_LATER: &str = "enter send now    tab after this";
 /// Behind the words that a step back brought.
 /// A name in the row of keys.
 const LONGEST_TO_STOP: usize = 24;
+/// An opened paste goes back into one word.
+const FOLDS: &str = "ctrl+o fold";
 const MARKED: &str = "type to replace    → edit";
 /// Cells for what the model thinks right now.
 const LEAST_THOUGHT: usize = 16;
@@ -590,6 +592,18 @@ impl App {
             let used = self.what_may_follow().map_or(0, |hint| text::width(&hint) + 1);
             if place.left + col + used + 3 < from {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
+            }
+        }
+        // What a long one has above and below stands in the empty rows around it.
+        let below = rows.len() - count - skipped;
+        if pad > 0 && !self.draft.is_own() {
+            let fold = if self.has_opened_paste() { FOLDS } else { "" };
+            let above = if skipped > 0 { format!("{skipped} more ↑") } else { String::new() };
+            let below = if below > 0 { format!("{below} more ↓") } else { String::new() };
+            let gap = if fold.is_empty() || below.is_empty() { "" } else { "    " };
+            for (at, words) in [(first, above), (top + count, format!("{below}{gap}{fold}"))] {
+                let from = place.right.saturating_sub(2 + text::width(&words)).max(place.left);
+                screen.put(from, at, place.right, &words, SOFT.on(Paper::Field));
             }
         }
         // Both would stand at the end of a row, and the paste says it only while the cursor is beside it.

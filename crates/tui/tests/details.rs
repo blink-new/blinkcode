@@ -510,3 +510,30 @@ fn an_edit_that_was_tried_again_is_not_red() {
     assert_eq!(screen.matches("old_string").count(), 1, "the other one didn't work: {screen}");
     assert_eq!(screen.matches("failed").count(), 1, "{screen}");
 }
+
+/// 4P41: a long paste that was opened says how much of it is out of sight, and the same key folds it again.
+#[test]
+fn an_opened_paste_says_how_much_there_is_and_folds_again() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 36);
+    person.turn_ends();
+    let lines: Vec<String> = (1..=100).map(|n| format!("line {n:03}")).collect();
+    person.app.input(Input::Paste(lines.join("\n")));
+    assert!(person.screen().contains("[pasted 100 lines]"), "{}", person.screen());
+    let screen = person.ctrl('o');
+    assert!(screen.contains("line 100") && screen.contains("88 more ↑"), "{screen}");
+    assert!(screen.contains("ctrl+o fold") && !screen.contains("more ↓"), "{screen}");
+    for _ in 0..30 {
+        person.press(Code::Up);
+    }
+    let screen = person.screen();
+    assert!(screen.contains("more ↑") && screen.contains("more ↓"), "{screen}");
+    let screen = person.ctrl('o');
+    assert!(screen.contains("[pasted 100 lines]") && !screen.contains("line 100"), "{screen}");
+    // Who has changed something in it doesn't lose that.
+    person.ctrl('o');
+    let screen = person.types("x");
+    assert!(screen.contains("line 100x") && !screen.contains("ctrl+o fold"), "{screen}");
+    person.ctrl('o');
+    assert!(person.press(Code::Escape).contains("line 100x"), "{}", person.screen());
+}

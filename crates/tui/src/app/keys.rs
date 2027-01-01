@@ -504,7 +504,12 @@ impl App {
             }
             Code::Char('r') if key.ctrl => self.open_history(),
             Code::Char('o') if key.ctrl => {
-                if !self.draft.open_chip() {
+                if self.has_opened_paste() {
+                    // Read, and not changed: it folds again.
+                    (self.opened_paste, _) = (None, self.draft.undo());
+                } else if self.draft.open_chip() {
+                    self.opened_paste = Some(self.draft.words());
+                } else {
                     self.read_more();
                 }
             }

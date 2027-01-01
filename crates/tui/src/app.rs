@@ -456,6 +456,8 @@ pub struct App {
     /// The mode that was asked for last, until the engine says which one holds.
     wanted_mode: Option<PermissionMode>,
     focused_at: Option<u64>,
+    /// The prompt as it was after a paste in it was opened.
+    opened_paste: Option<Words>,
     /// What ended since the window went to the back.
     away: Option<Away>,
     /// The window is in front, or in the back. `None` until the terminal says so.
@@ -861,6 +863,7 @@ impl App {
             aside: Vec::new(),
             wanted_mode: None,
             focused_at: None,
+            opened_paste: None,
             away: None,
             is_in_front: None,
             places: Places::default(),
