@@ -796,7 +796,7 @@ impl App {
             self.last_asked[at] = Line::default();
         }
         if let Some(title) = self.last_asked.first_mut()
-            && let Some(at) = title.text.find("Waiting for you")
+            && let Some(at) = title.text.rfind("Waiting for you")
         {
             *title = title.slice(0, at);
         }
@@ -860,6 +860,8 @@ impl App {
         self.questions.has_words = !self.draft.is_blank();
         let (mut below, mut cursor) = (Vec::new(), None);
         let keyboard = self.questions.keyboard();
+        // Letters go on with the draft until the card of a secret takes them.
+        let has_card = self.questions.secret().is_some();
         if !self.draft.is_empty() || keyboard == Keyboard::NextWords {
             // What was typed meanwhile isn't lost, and isn't an answer. Its row is the one that is written in, and it
             // is as bright as the next letter is for it.
@@ -873,7 +875,7 @@ impl App {
                 row -= 1;
                 col = rows[row].line.width();
             }
-            let is_written = keyboard.is_for_words();
+            let is_written = if has_card { !self.card_gets_letters() } else { keyboard.is_for_words() };
             cursor = is_written.then_some(line.width() + col);
             line.push(&rows[row].line.text, if is_written { TEXT } else { SOFT });
             below.extend([Line::default(), line]);

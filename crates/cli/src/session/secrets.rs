@@ -11,9 +11,9 @@ use zeroize::Zeroize;
 use super::{Draft, Ground};
 use crate::headless::args::{RunArgs, SecretField};
 
-/// The screen has no hidden field yet. Until it does, the agent doesn't get the tool there, so
-/// that nothing waits for a card that never comes.
-pub const SCREEN_ASKS: bool = false;
+/// The agent of the full screen has the tool that asks for a secret, and a key in a prompt can go out as a name. With
+/// `false` the screen does neither.
+pub const SCREEN_ASKS: bool = true;
 
 /// Takes the variables that `--secret-env` names out of our own environment, so that no hook, server or
 /// other command inherits them.
