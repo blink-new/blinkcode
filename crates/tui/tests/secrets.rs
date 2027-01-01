@@ -69,6 +69,31 @@ fn the_prompt_is_empty(person: &mut Person) {
     is_nowhere(person);
 }
 
+/// 4S3: with words in the prompt the card waits as every question does. Until then the keys go on with the sentence,
+/// and after it the numbers that stand there count.
+#[test]
+fn with_words_in_the_prompt_the_card_waits_longer() {
+    let mut person = Person::new();
+    person.size = (90, 40);
+    person.types("please do ");
+    person.waits(1_900);
+    person.sees(
+        None,
+        json!({"type": "secret_requested", "request_id": "s1", "name": "STRIPE_KEY", "label": "Stripe secret key",
+            "why": "", "command": "stripe payments list", "reach": {"kind": "hosts", "list": ["api.stripe.com"]},
+            "keep": ["command"]}),
+    );
+    person.screen();
+    person.waits(1_500);
+    let screen = person.types("1 more thing");
+    assert!(screen.contains("please do 1 more thing") && !screen.contains("Nobody sees it"), "{screen}");
+    person.waits(2_000);
+    person.screen();
+    let screen = person.press(Code::Char('1'));
+    assert!(screen.contains("Nobody sees it"), "the field is open\n{screen}");
+    assert_eq!(given(&mut person), []);
+}
+
 #[test]
 fn it_is_typed_on_the_card_and_goes_to_the_session_alone() {
     let mut person = asked();

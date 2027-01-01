@@ -1826,7 +1826,8 @@ impl App {
         }
         let is_answer = match key.code {
             Code::Enter | Code::Escape | Code::Up | Code::Down | Code::PageUp | Code::PageDown => true,
-            Code::Char('1'..='9') => self.draft.is_empty(),
+            // As with every question: with words in the prompt they count after the longer pause.
+            Code::Char('1'..='9') => true,
             _ => false,
         };
         // Esc gives nothing away, so it counts at once.
