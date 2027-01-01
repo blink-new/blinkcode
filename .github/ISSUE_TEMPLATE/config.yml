@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question
+    url: https://github.com/blink-new/blinkcode/discussions/categories/q-a
+    about: How does something work? Ask here. The answer helps the next person, too.
+  - name: Idea
+    url: https://github.com/blink-new/blinkcode/discussions/categories/ideas
+    about: Not sure yet what it should look like? Talk about it first.
+  - name: Security problem
+    url: https://github.com/blink-new/blinkcode/security/advisories/new
+    about: Report it in private. Please never in an issue.

@@ -18,6 +18,8 @@ cargo run -p xtask -- ledger              # which features and edge cases a test
 
 ## Layout
 
+[docs/architecture.md](docs/architecture.md) follows one prompt through the parts.
+
 | Crate | Owns |
 |---|---|
 | `crates/protocol` | Types every other crate shares: messages, model stream events, session events, commands. No I/O |

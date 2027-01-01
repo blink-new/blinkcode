@@ -1,0 +1,17 @@
+name: Labels
+
+# `pull_request_target` has the right to label a pull request from a fork. So nothing of the pull
+# request is checked out or run here: the action reads the names of its files, and the rules from main.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  area:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0

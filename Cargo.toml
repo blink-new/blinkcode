@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# So that `cargo run` starts the program. Everything else is built with `--workspace` or `-p`.
+default-members = ["crates/cli"]
 
 [workspace.package]
 version = "0.1.5"
@@ -102,5 +104,7 @@ codegen-units = 16
 [profile.dev]
 debug = "line-tables-only"
 
+# Without the debug information of other people's crates: each test is a program of its own and would hold all of it.
 [profile.dev.package."*"]
 opt-level = 1
+debug = false

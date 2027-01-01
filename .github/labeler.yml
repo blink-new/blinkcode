@@ -1,0 +1,31 @@
+# Which files belong to which area. CONTRIBUTING.md explains the labels.
+"area: screen":
+  - changed-files: [{ any-glob-to-any-file: "crates/tui/**" }]
+"area: program":
+  - changed-files: [{ any-glob-to-any-file: "crates/cli/src/**" }]
+"area: engine":
+  - changed-files: [{ any-glob-to-any-file: ["crates/engine/**", "crates/protocol/**", "crates/api/**", "crates/swarm/**"] }]
+"area: models":
+  - changed-files: [{ any-glob-to-any-file: ["crates/models/**", "crates/net/**"] }]
+"area: tools":
+  - changed-files: [{ any-glob-to-any-file: ["crates/tools/**", "crates/lsp/**"] }]
+"area: mcp":
+  - changed-files: [{ any-glob-to-any-file: "crates/mcp/**" }]
+"area: permissions":
+  - changed-files: [{ any-glob-to-any-file: ["crates/permissions/**", "crates/judge/**"] }]
+"area: sandbox":
+  - changed-files: [{ any-glob-to-any-file: "crates/sandbox/**" }]
+"area: sessions":
+  - changed-files: [{ any-glob-to-any-file: "crates/store/**" }]
+"area: settings":
+  - changed-files: [{ any-glob-to-any-file: "crates/config/**" }]
+"area: account":
+  - changed-files: [{ any-glob-to-any-file: "crates/account/**" }]
+"area: install":
+  - changed-files: [{ any-glob-to-any-file: ["crates/update/**", "packaging/**", "scripts/npm-release.sh"] }]
+"area: benchmark":
+  - changed-files: [{ any-glob-to-any-file: "bench/**" }]
+"area: project":
+  - changed-files: [{ any-glob-to-any-file: [".github/**", "xtask/**", "scripts/dev/**", "crates/testkit/**"] }]
+documentation:
+  - changed-files: [{ any-glob-to-any-file: ["docs/**", "*.md"] }]

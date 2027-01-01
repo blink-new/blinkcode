@@ -29,6 +29,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         # Only main saves: a cache for each branch would push out the one everybody reads.
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      # GitHub leaves out a form with a mistake and tells nobody.
+      - run: |
+          pipx run check-jsonschema==0.40.0 --builtin-schema vendor.github-issue-config .github/ISSUE_TEMPLATE/config.yml
+          find .github/ISSUE_TEMPLATE -name '*.yml' ! -name config.yml -exec \
+            pipx run check-jsonschema==0.40.0 --builtin-schema vendor.github-issue-forms {} +
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Every feature and edge case has its one row, and every id a test names exists. A missing test

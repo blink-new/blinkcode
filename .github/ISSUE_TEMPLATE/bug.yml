@@ -1,22 +1,35 @@
+# `blinkcode report` opens this form and fills in `version` and `what`. Programs people have installed
+# already do it, so this file and those two ids keep their names.
 name: Bug
 description: Something doesn't work the way it should
-labels: [bug]
+labels: [bug, "state: needs triage"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        `blinkcode report` fills in most of this for you. This page is public: leave out keys, private code and names.
+        A security problem? [Report it in private](https://github.com/blink-new/blinkcode/security/advisories/new).
   - type: textarea
     id: what
     attributes: { label: What happened, description: And what you expected instead. }
     validations: { required: true }
   - type: textarea
     id: steps
-    attributes: { label: Steps to reproduce }
+    attributes:
+      label: Steps to reproduce
+      description: The prompt or the command, and what to press. If it happens only sometimes, say how often.
     validations: { required: true }
   - type: input
     id: version
     attributes: { label: Version, description: "Output of `blinkcode --version`" }
     validations: { required: true }
+  - type: dropdown
+    id: platform
+    attributes: { label: System, options: [macOS, Linux, Windows, "Windows, in WSL"] }
+    validations: { required: true }
   - type: input
     id: system
-    attributes: { label: System and terminal, placeholder: "macOS 26, Ghostty 1.3" }
+    attributes: { label: Version of the system and terminal, placeholder: "macOS 26, Ghostty 1.3" }
   - type: input
     id: model
-    attributes: { label: Model and provider }
+    attributes: { label: Model and provider, placeholder: "deepseek-v4.1-flash at OpenRouter" }

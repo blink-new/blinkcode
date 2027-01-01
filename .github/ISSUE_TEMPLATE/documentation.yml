@@ -1,0 +1,13 @@
+name: Documentation
+description: Something is wrong, missing or hard to understand
+labels: [documentation]
+body:
+  - type: input
+    id: page
+    attributes: { label: Which page, placeholder: "https://github.com/blink-new/blinkcode/blob/main/docs/start.md" }
+  - type: textarea
+    id: what
+    attributes:
+      label: What is wrong or missing
+      description: What did you look for, and what did you find? For a small mistake, a pull request is just as good.
+    validations: { required: true }
