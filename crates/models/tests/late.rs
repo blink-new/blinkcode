@@ -111,16 +111,9 @@ async fn at_blink_claude_gets_the_same() {
     assert!(after["messages"][2].to_string().contains("tool_reference"), "{after}");
 }
 
-/// At Blink, too. It refuses any other field in this item.
 #[tokio::test]
 async fn gpt_6_gets_an_item_behind_the_result() {
-    for (provider, model) in [("openai", "gpt-6.3-astra"), ("blink", "openai/gpt-6-luna")] {
-        gpt_6_gets_it_at(provider, model).await;
-    }
-}
-
-async fn gpt_6_gets_it_at(provider: &str, model: &str) {
-    let bodies = sent(provider, model, talk(), answers(2)).await;
+    let bodies = sent("openai", "gpt-6.3-astra", talk(), answers(2)).await;
     let [before, after] = &bodies[..] else { panic!("{bodies:?}") };
     assert_eq!(after["tools"], before["tools"]);
     let input = after["input"].as_array().unwrap();
@@ -167,6 +160,7 @@ async fn everybody_else_reads_the_description() {
         ("openai", "gpt-5.5"),
         ("deepseek", "deepseek-v4.1-flash"),
         ("openrouter", "moonshotai/kimi-k3.1-pro"),
+        ("blink", "openai/gpt-6-luna"),
         ("blink", "moonshotai/kimi-k3.2-flash"),
     ];
     for (provider, model) in others {

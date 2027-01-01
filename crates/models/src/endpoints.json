@@ -15,7 +15,7 @@
       "reasoning_field": "reasoning",
       "conversation_field": "session_id",
       "ask_for_usage": false,
-      "late_tools": ["messages", "responses"],
+      "late_tools": ["messages"],
       "gzip_up_to": 8000000
     }
   },
