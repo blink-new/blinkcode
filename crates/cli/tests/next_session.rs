@@ -141,7 +141,7 @@ async fn an_earlier_session_has_its_own() {
     assert_eq!(stage.asked().pop().unwrap()["model"], KIMI);
 
     say(&terminal, "/fork");
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait_for_words(&terminal, "This is a copy, called");
     wait_for_model(&terminal, "kimi-k3.2-flash");
     terminal.wait_for("Accept edits on").unwrap();
     asks(&terminal, "fourth", "Four.");
@@ -235,6 +235,34 @@ async fn from_the_shell_a_session_has_its_own_as_well() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Nobody waits for the next session before they write on. Each letter is there, in its place, wherever in the change it
+/// was pressed: while the copy is made, while the terminal goes from one to the other, and before the first frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_while_the_session_changes_is_kept() {
+    for command in ["/fork", "/clear", "/resume first"] {
+        for pause in [2, 12] {
+            let stage = stage(&["One.", "Two."]).await;
+            let terminal = open(&stage, ASKS, &[]);
+            terminal.wait_until("the session to begin", has_begun).unwrap();
+            asks(&terminal, "first", "One.");
+            say(&terminal, command);
+            // In one piece with what follows, Enter would be a line break in a paste.
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            let words: String = (10..30).map(|number| format!("{number} ")).collect();
+            for letter in words.chars() {
+                terminal.type_text(&letter.to_string()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+            }
+            let in_one = |text: &str| text.split_whitespace().collect::<String>();
+            let is_whole =
+                |screen: &str| in_one(screen).contains(&in_one(&words)) && !screen.contains(command);
+            let seen = terminal.wait_until("all that was typed", is_whole);
+            assert!(seen.is_ok(), "{command}, a letter each {pause} ms: {}", seen.unwrap_err());
+            terminal.press(Key::Ctrl('c')).unwrap();
+        }
+    }
+}
+
 /// 2F2c: another mode than the one on the screen is said, whichever of the two is the stricter one.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_mode_is_said_when_a_session_comes_back() {
@@ -257,7 +285,7 @@ async fn another_mode_is_said_when_a_session_comes_back() {
     terminal.wait_for("Accept edits on").unwrap();
     // A copy of it has the same one, so there is nothing to say.
     say(&terminal, "/fork");
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait_for_words(&terminal, "This is a copy, called");
     let screen = terminal.wait_for("Accept edits on").unwrap();
     assert!(!screen.contains("as in that session"), "{screen}");
     assert_eq!(leave(terminal), 0);
