@@ -11,7 +11,7 @@ use crate::{
     field::Field,
     fuzzy,
     input::{Code, Key},
-    look::signs,
+    look::signs::{self, GAP},
     question::Panel,
     style::{ACCENT, SOFT, TEXT},
     text::{self, Line},
@@ -54,6 +54,8 @@ enum At {
 }
 
 const FILTER: &str = "Filter  ";
+/// So much room at least for what is typed there.
+const TYPED: usize = 16;
 /// More than this nobody wants to hear one by one.
 const MOST_SAID: usize = 30;
 
@@ -290,6 +292,21 @@ impl Pick {
         out.join("\n")
     }
 
+    /// `3 of 41`, as not all of a long list can be seen.
+    fn where_it_is(&self, marked: Option<usize>) -> Option<String> {
+        let all = self.shown.len();
+        Some(match marked.filter(|place| *place < all) {
+            Some(place) => format!("{} of {all}", place + 1),
+            None if all > 0 => format!("{all} in all"),
+            None => return None,
+        })
+    }
+
+    fn how_many_chosen(&self) -> Option<String> {
+        let count = self.ticked().len();
+        (count > 0).then(|| format!("{count} chosen"))
+    }
+
     pub fn rows(&self, width: usize, height: usize) -> Panel {
         let mut body: Vec<(Line, Option<usize>)> = Vec::new();
         let widest = self.shown.iter().map(|at| text::width(&self.entries[*at].label)).max().unwrap_or(0);
@@ -356,16 +373,23 @@ impl Pick {
             panel.rows.push(line);
         }
         panel.rows.push(Line::default());
-        let count = self.ticked().len();
-        let chosen = if count == 0 { String::new() } else { format!("{count} chosen") };
         let mut line = Line::new(&text::shorten(FILTER, width), ACCENT.bold());
         let left = line.width();
-        let room = width.saturating_sub(left + chosen.len() + if count == 0 { 0 } else { 2 });
-        let (typed, cursor) = self.filter.row(room, "type to search");
+        // What was typed needs some room as well, so in a narrow window the first of the two goes.
+        let words =
+            [self.where_it_is(marked), self.how_many_chosen()].into_iter().flatten().collect::<Vec<_>>();
+        let whole = words.join(GAP);
+        let end = if left + TYPED + text::width(&whole) <= width {
+            whole
+        } else {
+            words.last().cloned().unwrap_or_default()
+        };
+        let taken = if end.is_empty() { 0 } else { text::width(&end) + 2 };
+        let (typed, cursor) = self.filter.row(width.saturating_sub(left + taken), "type to search");
         line.push_line(&typed);
-        if count > 0 && line.width() + chosen.len() < width {
-            line.push(&" ".repeat(width - line.width() - chosen.len()), TEXT);
-            line.push(&chosen, SOFT);
+        if !end.is_empty() && line.width() + text::width(&end) < width {
+            line.push(&" ".repeat(width - line.width() - text::width(&end)), TEXT);
+            line.push(&end, SOFT);
         }
         panel.cursor = Some(((left + cursor).min(width.saturating_sub(1)), panel.rows.len()));
         panel.rows.push(line);
@@ -399,6 +423,26 @@ mod tests {
 
     fn text(panel: &Panel) -> Vec<&str> {
         panel.rows.iter().map(|row| row.text.trim_end()).collect()
+    }
+
+    /// At 80x24 only some rows of a long list can be seen.
+    #[test]
+    fn a_long_list_says_how_many_there_are_and_where_one_is() {
+        let mut pick = Pick { takes_several: true, ..Pick::default() };
+        pick.set((0..41).map(|at| entry("", &format!("Model {at}"), "")).collect());
+        let last = |pick: &Pick, width| text(&pick.rows(width, 8)).last().unwrap().trim().to_owned();
+        assert!(last(&pick, 60).ends_with("  1 of 41"), "{}", last(&pick, 60));
+        for (key, place) in [(Code::PageDown, 11), (Code::PageDown, 21), (Code::PageUp, 11), (Code::Down, 12)]
+        {
+            assert_eq!(pick.key(Key::new(key)), None);
+            assert!(last(&pick, 60).ends_with(&format!("  {place} of 41")), "{key:?}: {}", last(&pick, 60));
+        }
+        assert_eq!(pick.key(Key::new(Code::Char(' '))), None);
+        assert!(last(&pick, 60).ends_with("  12 of 41   1 chosen"), "{}", last(&pick, 60));
+        // In a narrow window there is room for one of the two beside what is typed.
+        assert!(last(&pick, 40).ends_with("  1 chosen") && !last(&pick, 40).contains("41"));
+        typed(&mut pick, "4");
+        assert!(last(&pick, 60).contains(" of 5   "), "{}", last(&pick, 60));
     }
 
     #[test]
