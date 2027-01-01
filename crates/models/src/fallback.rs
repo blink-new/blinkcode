@@ -103,7 +103,7 @@ impl Fallback {
                 let (_, client, model) = self.main.of(&call.request.model);
                 (call.request.model.clone(), client.dearest(model, input))
             }
-            Some((client, name)) => (format!("{}:{name}", client.endpoint().id), client.dearest(name, input)),
+            Some((client, name)) => (self.whole_name(at), client.dearest(name, input)),
         };
         match call.purse.change_price(&model, price).await {
             Ok(most) => (call.at, call.most) = (Some(at), most),
@@ -113,6 +113,12 @@ impl Fallback {
             }
         }
         call.at.is_some()
+    }
+
+    /// The name it is paid under, with its provider, also where that is Blink.
+    fn whole_name(&self, at: usize) -> String {
+        let (client, name) = &self.others[at - 1];
+        format!("{}:{name}", client.endpoint().id)
     }
 
     /// What the person calls the model at this place.
@@ -227,9 +233,9 @@ impl ModelClient for Fallback {
         }
     }
 
-    /// A stand-in is named in a way of its own.
+    /// A stand-in goes by the name it is paid under.
     fn provider_of(&self, model: &str) -> Option<String> {
-        let stand_in = (1..=self.others.len()).find(|at| self.name(*at) == model);
+        let stand_in = (1..=self.others.len()).find(|at| self.whole_name(*at) == model);
         match stand_in {
             Some(at) => Some(self.others[at - 1].0.endpoint().id.clone()),
             None => self.main.provider_of(model),
