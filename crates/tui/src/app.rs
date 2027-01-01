@@ -334,6 +334,9 @@ pub struct App {
     refused: HashMap<Option<String>, String>,
     /// A command was run and no key pressed since, so what is said now is its answer.
     is_answering: bool,
+    /// Another session comes in a moment. What is written goes along, and what would be sent now would be lost with this
+    /// one.
+    is_leaving: bool,
     /// A key was pressed that does something only the second time.
     pressed_once: Option<Once>,
     /// What the key that is handled now does, because it is the second one.
@@ -803,6 +806,7 @@ impl App {
             said: None,
             refused: HashMap::new(),
             is_answering: false,
+            is_leaving: false,
             pressed_once: None,
             second: None,
             has_asked: false,
@@ -2144,12 +2148,14 @@ impl App {
 
     /// Leaves this session for another one, or for a new one.
     pub(crate) fn go(&mut self, session: Option<String>) {
+        self.is_leaving = true;
         self.commands.push(Command::Shutdown);
         self.effects.push(Effect::Switch(session));
     }
 
     /// What came of something about the session as a whole.
     pub fn session_replied(&mut self, reply: Result<SessionReply, String>) {
+        self.is_leaving = false;
         match reply {
             // The person began something in the meantime, and nothing takes them away from it.
             Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),

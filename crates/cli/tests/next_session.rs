@@ -263,6 +263,35 @@ async fn what_is_typed_while_the_session_changes_is_kept() {
     }
 }
 
+/// Enter that comes before the next session does. What it would have sent went to the one that was left, and was lost.
+/// It goes along, and waits for Enter there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_sent_before_the_next_session_is_there_goes_along() {
+    for command in ["/fork", "/clear", "/resume first"] {
+        for pause in [0, 15, 30, 45] {
+            let stage = stage(&["One.", "Two."]).await;
+            let terminal = open(&stage, ASKS, &[]);
+            terminal.wait_until("the session to begin", has_begun).unwrap();
+            asks(&terminal, "first", "One.");
+            say(&terminal, command);
+            let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+            wait(10);
+            terminal.type_text("my next words").unwrap();
+            wait(pause);
+            terminal.press(Key::Enter).unwrap();
+            let is_next = |screen: &str| screen.contains("my next words") && !screen.contains(command);
+            let seen = terminal.wait_until("the words in the next session", is_next);
+            assert!(seen.is_ok(), "{command}, Enter after {pause} ms: {}", seen.unwrap_err());
+            // Whether that Enter still came in time or not, the next one sends them.
+            if stage.asked().len() == 1 {
+                terminal.press(Key::Enter).unwrap();
+            }
+            terminal.wait_for("Two.").unwrap();
+            terminal.press(Key::Ctrl('c')).unwrap();
+        }
+    }
+}
+
 /// 2F2c: another mode than the one on the screen is said, whichever of the two is the stricter one.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_mode_is_said_when_a_session_comes_back() {

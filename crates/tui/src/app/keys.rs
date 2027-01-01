@@ -88,6 +88,9 @@ impl App {
             self.answered = None;
         }
         (self.pointer, self.clicked) = (None, None);
+        if self.is_leaving && key.code == Code::Enter && !key.shift && !key.alt {
+            return self.say("One moment: what you write goes along");
+        }
         // A question goes before it, and its keys are for that.
         if let Some(action) = self.rekeying.take().filter(|_| self.questions.is_empty()) {
             return self.new_key(action, key);
@@ -1078,7 +1081,10 @@ impl App {
                 self.say("Nothing to fork yet");
             }
             Asked::New => self.go(None),
-            Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
+            Asked::Session(wish) => {
+                self.is_leaving = matches!(wish, SessionWish::Open(_) | SessionWish::Fork);
+                self.effects.push(Effect::Session(wish));
+            }
             Asked::Line(words) if words.is_empty() => self.type_command("/statusline "),
             Asked::Line(words) => self.change_line(words),
             Asked::Theme(name) => match self.theme_named(&name) {

@@ -784,3 +784,21 @@ fn the_page_of_the_hooks_hides_nothing() {
     }
     assert!(!screen.contains(['\u{200b}', '\u{202e}']), "{screen}");
 }
+
+/// Another session comes in a moment. Until then Enter sends nothing, because this one ends. When it doesn't come, Enter
+/// sends as ever.
+#[test]
+fn what_is_written_while_another_session_comes_goes_there() {
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    person.types("/fork");
+    person.press(Code::Enter);
+    person.app.take_commands();
+    person.types("my next words");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("my next words") && screen.contains("goes along"), "{screen}");
+    assert_eq!(person.app.take_commands(), []);
+    person.app.session_replied(Err("There is no room on the disk".into()));
+    person.press(Code::Enter);
+    assert!(matches!(&person.app.take_commands()[..], [Command::Prompt { .. }]));
+}
