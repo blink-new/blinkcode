@@ -199,3 +199,5 @@ If Blink Code helps you, [give it a star](https://github.com/blink-new/blinkcode
 ## License
 
 [Apache-2.0](https://github.com/blink-new/blinkcode/blob/main/LICENSE). Made by [Blink](https://blink.new).
+
+<sub>Installed it as `@blinkdotnew/blinkcode`? Run `npm uninstall -g @blinkdotnew/blinkcode` first, since npm lets only one package own the command.</sub>
