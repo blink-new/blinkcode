@@ -1,7 +1,7 @@
 //! How much is left, how full the conversation is, and what it cost: bars first, numbers below them.
 
 use super::{
-    bar::{bar, percent, percents},
+    bar::{bar, in_words, percent, percents},
     signs::{GAP, POINT},
     start::things,
 };
@@ -10,20 +10,22 @@ use crate::{
     meter::Meter,
     style::{ACCENT, FAINT, SOFT, Style, TEXT},
     text::{self, Line, wrap},
-    usage::{Account, KeyLimit, Payer, Status, Usage, Week},
+    usage::{Account, Allowance, KeyLimit, Payer, Period, Status, Usage, Week},
 };
 
 /// The column that says what a row is about, with the space after it.
 const NAMES: usize = 16;
 const NARROW_NAMES: usize = 14;
+/// The same on the page of what is used, where `This month's credits` is one.
+const LONG_NAMES: usize = 22;
 /// So many models of the week have their name on the page.
 const MOST_MODELS: usize = 2;
 const OWN_PRICE: &str = "pays the provider's own price";
 const STEPS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 /// All rows of the page below its title.
-pub fn rows(usage: &Usage, meter: &Meter, width: usize) -> Vec<Line> {
-    let page = Page { usage, meter, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
+pub fn rows(usage: &Usage, meter: &Meter, now: u64, width: usize) -> Vec<Line> {
+    let page = Page { usage, meter, now, width, names: if width < 60 { NARROW_NAMES } else { LONG_NAMES } };
     let mut parts = if usage.has_details { page.details() } else { page.overview() };
     parts.push(page.address());
     let mut out = Vec::new();
@@ -51,6 +53,7 @@ pub fn payer(usage: &Usage) -> String {
 struct Page<'a> {
     usage: &'a Usage,
     meter: &'a Meter,
+    now: u64,
     width: usize,
     names: usize,
 }
@@ -73,13 +76,18 @@ impl Page<'_> {
         out
     }
 
+    /// What the credits are for, with the time they have to last when that is known.
+    fn name_of_plan(&self) -> &'static str {
+        let allowance = self.usage.known_account().and_then(|account| account.allowance.as_ref());
+        name_of(allowance, self.names < NAMES)
+    }
+
     /// Always two rows.
     fn plan(&self) -> Vec<Line> {
-        let name = "Plan credits";
-        let Some(account) = &self.usage.account else {
-            return vec![self.bar(name, 0.0, ""), self.below("Asking your account", SOFT)];
-        };
-        let Some(Account { allowance, credits_left, extra, .. }) = account else {
+        let name = self.name_of_plan();
+        let asks = || vec![self.bar(name, 0.0, ""), self.below("Asking your account", SOFT)];
+        let Some(account) = &self.usage.account else { return asks() };
+        let Some(Account { allowance, credits_left, extra, is_whole, .. }) = account else {
             let why = if self.usage.is_offline { "Offline" } else { "Your account didn't answer" };
             return vec![self.row(name, why, SOFT), Line::default()];
         };
@@ -91,16 +99,37 @@ impl Page<'_> {
                     self.row("", OWN_PRICE, SOFT),
                 ];
             }
+            if credits_left.is_none() && !is_whole {
+                return asks();
+            }
             let left = credits_left.map(|left| format!("{} left", credits(left)));
             return vec![self.row(name, &left.unwrap_or_else(|| "none".to_owned()), TEXT), Line::default()];
         };
         let left = (allowance.limit - allowance.used).max(0.0);
-        let words = [
-            (format!("{} of {} left", credits(left), credits(allowance.limit)), TEXT),
-            (allowance.new_on.as_ref().map(|day| format!(", resets {day}")).unwrap_or_default(), SOFT),
-            (extra_words(*extra).map(|extra| format!(", + {extra}")).unwrap_or_default(), SOFT),
-        ];
+        let left = format!("{} of {} left", credits(left), credits(allowance.limit));
+        let day = allowance.new_on.as_ref().map(|day| format!(", resets {day}")).unwrap_or_default();
+        let extra = extra_words(*extra).map(|extra| format!(", + {extra}")).unwrap_or_default();
+        // Old numbers say so in every window. Why there are no newer ones goes first, and then the day.
+        let [why, age] = self.how_old();
+        let alone = age.replacen(", ", GAP, 1);
+        let all = [(&*day, why + &age), (&*day, alone.clone()), ("", alone)];
+        let room = self.width.saturating_sub(self.names + text::width(&left));
+        let fits = all.iter().find(|(day, old)| text::width(day) + text::width(old) <= room);
+        let (day, old) = fits.unwrap_or(&all[1]);
+        let words = [(left, TEXT), ((*day).to_owned(), SOFT), (old.clone(), SOFT), (extra, SOFT)];
         vec![self.bar(name, allowance.used / allowance.limit, "used"), self.fitting("", &words)]
+    }
+
+    /// Why nothing newer is there, and `as of 5 min ago`. Both are empty for new numbers.
+    fn how_old(&self) -> [String; 2] {
+        let Some(age) = self.usage.age(self.now) else { return Default::default() };
+        let why = match (self.usage.has_failed, self.usage.is_offline) {
+            (true, true) => "   offline",
+            (true, false) => "   no answer now",
+            _ => "",
+        };
+        let gap = if why.is_empty() { GAP } else { ", " };
+        [why.to_owned(), format!("{gap}as of {} ago", format::ago(age))]
     }
 
     fn context(&self) -> Vec<Line> {
@@ -167,6 +196,10 @@ impl Page<'_> {
             return vec![self.row(name, "Nothing yet", SOFT)];
         };
         let most = days.iter().map(|(_, value)| *value).fold(0.0, f64::max);
+        let total = received(self.usage, spent, "");
+        // The days move together before the amount leaves their row.
+        let is_wide = self.names + days.len() * 5 + 1 + text::width(&total) <= self.width;
+        let gap = if is_wide { "  " } else { " " };
         let (mut bars, mut labels) = (Line::default(), Line::default());
         for (at, (day, value)) in days.iter().enumerate() {
             let is_today = at + 1 == days.len();
@@ -178,10 +211,9 @@ impl Page<'_> {
             let style = if is_today { ACCENT } else { SOFT };
             bars.push(&step.repeat(3), if *value > 0.0 { style } else { FAINT });
             labels.push(&format!("{day:<3}"), if is_today { TEXT } else { SOFT });
-            bars.push("  ", TEXT);
-            labels.push("  ", TEXT);
+            bars.push(gap, TEXT);
+            labels.push(gap, TEXT);
         }
-        let total = received(self.usage, spent, "");
         // An amount is never cut. Where there is no place for it beside the bars it stands before the models.
         let is_beside = self.names + bars.width() + 1 + text::width(&total) <= self.width;
         if is_beside {
@@ -273,6 +305,17 @@ impl Page<'_> {
             }
             out.push(who);
         }
+        if let Some(Some(week)) = &self.usage.week
+            && let parts = in_parts(&week.spent)
+            && parts.len() > 1
+        {
+            let row = |(name, amount): &(String, String)| {
+                columns(&[(name, SOFT)], &[(amount, TEXT)], self.width.min(48))
+            };
+            let mut cost = vec![Line::new("What the last 7 days cost", TEXT.bold())];
+            cost.extend(parts.iter().map(row));
+            out.push(cost);
+        }
         let account = self.usage.known_account();
         let has_credits = account.is_some() && may_pay_in_credits(self.usage);
         if let Some(extra) = account.and_then(|account| extra_words(account.extra)) {
@@ -357,6 +400,19 @@ fn who_paid(usage: &Usage, receivers: &Receivers) -> &'static str {
     if has_both && is_all { " from your plan" } else { "" }
 }
 
+/// `This week's credits`, or only that they are those of the plan.
+fn name_of(allowance: Option<&Allowance>, is_short: bool) -> &'static str {
+    match (allowance.and_then(|allowance| allowance.period), is_short) {
+        (Some(Period::Day), false) => "Today's credits",
+        (Some(Period::Week), false) => "This week's credits",
+        (Some(Period::Month), false) => "This month's credits",
+        (Some(Period::Day), true) => "Today",
+        (Some(Period::Week), true) => "This week",
+        (Some(Period::Month), true) => "This month",
+        (None, _) => "Plan credits",
+    }
+}
+
 /// `40 extra`, when there are any.
 fn extra_words(extra: Option<f64>) -> Option<String> {
     extra.filter(|extra| *extra > 0.0).map(|extra| format!("{} extra", credits(extra)))
@@ -373,7 +429,8 @@ fn may_pay_in_credits(usage: &Usage) -> bool {
     }
 }
 
-/// Credits for Blink, and for a provider of one's own dollars with its name.
+/// One number for what all of it cost: credits where a plan pays, and dollars for a provider of one's own, with its name.
+/// Where both were paid it is the sum in dollars. What nobody knows or wrote down is in the details.
 fn received(usage: &Usage, receivers: &Receivers, mark: &str) -> String {
     let Receivers { blink, others } = receivers;
     let (name, spent) = match &others[..] {
@@ -385,29 +442,51 @@ fn received(usage: &Usage, receivers: &Receivers, mark: &str) -> String {
             (format!("{} other providers", several.len()), sum)
         }
     };
-    let is_all = *blink == Spent::default();
-    let is_unknown = spent.usd == 0.0 && spent.has_unknown;
-    if is_all && is_unknown {
-        return in_short(usage, spent, mark);
+    if *blink == Spent::default() {
+        let amount = in_short(usage, spent, mark);
+        return if spent.usd == 0.0 && spent.has_unknown { amount } else { format!("{amount} at {name}") };
     }
-    let amount = if is_unknown { "an unknown amount".to_owned() } else { in_short(usage, spent, mark) };
-    let theirs = format!("{amount} at {name}");
-    if is_all { theirs } else { format!("{} and {theirs}", in_short(usage, *blink, mark)) }
+    let mark = if blink.has_unknown || spent.has_unknown { "over " } else { mark };
+    format!("{mark}{} in all", dollars(blink.usd + spent.usd))
 }
 
-/// Of a fraction of a cent "$0.00" would say that it was free. What nobody wrote down is said to be that.
-fn in_short(usage: &Usage, mut spent: Spent, mark: &str) -> String {
-    if spent.unrecorded > 0.0 && may_pay_in_credits(usage) {
-        spent = Spent { usd: spent.usd - spent.unrecorded, unrecorded: 0.0, ..spent };
-        let has_more = spent.credits > 0.0 || spent.in_dollars > 0.0;
-        return if has_more {
-            format!("{}, some not recorded", in_short(usage, spent, mark))
-        } else {
-            "payment not recorded".to_owned()
-        };
+/// The same for one receiver. Of a fraction of a cent "$0.00" would say that it was free.
+fn in_short(usage: &Usage, spent: Spent, mark: &str) -> String {
+    let in_dollars = spent.in_dollars + spent.unrecorded;
+    let is_of_plan = (spent.credits > 0.0 || spent.unrecorded > 0.0)
+        && may_pay_in_credits(usage)
+        && spent.credits * CREDIT_USD >= spent.in_dollars;
+    // A price that nobody knows makes it more, and what nobody wrote down is worked out from what it was worth.
+    let mark = match spent {
+        Spent { has_unknown: true, .. } => "over ",
+        _ if is_of_plan && spent.unrecorded > 0.0 => "about ",
+        _ => mark,
+    };
+    if is_of_plan {
+        return format!("{mark}{}", in_credits(spent.credits + in_dollars / CREDIT_USD));
     }
-    let is_little = spent.credits == 0.0 && spent.usd > 0.0 && spent.usd < 0.01 && !spent.has_unknown;
-    if is_little { "less than a cent".to_owned() } else { format!("{mark}{}", spent.text()) }
+    match spent.usd {
+        0.0 if spent.has_unknown => "no price".to_owned(),
+        usd if usd > 0.0 && usd < 0.01 => "less than a cent".to_owned(),
+        usd => format!("{mark}{}", dollars(usd)),
+    }
+}
+
+/// What one number is made of, when it is more than one thing.
+fn in_parts(receivers: &Receivers) -> Vec<(String, String)> {
+    let Receivers { blink, others } = receivers;
+    let mut out = Vec::new();
+    let mut add =
+        |is_any: bool, name: &str, amount: String| out.extend(is_any.then(|| (name.to_owned(), amount)));
+    add(blink.credits > 0.0, "From your plan", in_credits(blink.credits));
+    add(blink.in_dollars > 0.0, "From your balance", dollars(blink.in_dollars));
+    add(blink.unrecorded > 0.0, "Paid, not written down how", dollars(blink.unrecorded));
+    for (name, spent) in others {
+        add(spent.usd > 0.0, &format!("At {}", text::exact(name)), dollars(spent.usd));
+    }
+    let has_unknown = blink.has_unknown || others.iter().any(|(_, spent)| spent.has_unknown);
+    add(has_unknown, "Calls without a known price", "not counted".to_owned());
+    out
 }
 
 /// A balance to the cent. An amount above nothing is never shown as nothing.
@@ -454,8 +533,9 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
             Some(allowance) => {
                 let day = allowance.new_on.as_ref().map(|day| format!(", resets {day}"));
                 out.push(format!(
-                    "Plan credits: {} used, {} of {} left{}",
-                    percent(allowance.used / allowance.limit),
+                    "{}: {} used, {} of {} left{}",
+                    name_of(Some(allowance), false),
+                    in_words(allowance.used / allowance.limit),
                     credits((allowance.limit - allowance.used).max(0.0)),
                     credits(allowance.limit),
                     day.unwrap_or_default()
@@ -510,7 +590,8 @@ pub fn status(
     width: usize,
 ) -> Vec<Line> {
     let usage = Usage::default();
-    let page = Page { usage: &usage, meter, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
+    let names = if width < 60 { NARROW_NAMES } else { NAMES };
+    let page = Page { usage: &usage, meter, now: 0, width, names };
     let more = status.more.as_deref().unwrap_or_default();
     let rows_of = |name: &str, value: &str| {
         let mut out = Vec::new();
@@ -584,7 +665,7 @@ mod tests {
     use blinkcode_protocol::{Cost, PaidInCredits};
 
     use super::*;
-    use crate::usage::{Allowance, News};
+    use crate::usage::News;
 
     fn meter(context: u64) -> Meter {
         let mut meter = Meter::new(None);
@@ -629,13 +710,13 @@ mod tests {
         };
         let mut usage = Usage::default();
         for news in [News::Payer(Payer::Blink), News::Account(account), News::Week(Some(week))] {
-            usage.learn(news);
+            usage.learn(news, 0);
         }
         usage
     }
 
     fn text(usage: &Usage, meter: &Meter, width: usize) -> String {
-        let rows = rows(usage, meter, width);
+        let rows = rows(usage, meter, 0, width);
         assert!(rows.iter().all(|row| row.width() <= width), "{width}: {rows:?}");
         rows.iter().map(|row| row.text.trim_end().to_owned() + "\n").collect()
     }
@@ -653,10 +734,10 @@ mod tests {
     fn without_a_network_the_account_is_not_blamed() {
         let mut usage = usage(None);
         assert!(text(&usage, &meter(0), 88).contains("Your account didn't answer"));
-        usage.learn(News::Offline);
+        usage.learn(News::Offline, 0);
         let page = text(&usage, &meter(0), 88);
         assert!(page.contains("Offline") && !page.contains("didn't answer"), "{page}");
-        usage.learn(News::Account(Some(account())));
+        usage.learn(News::Account(Some(account())), 0);
         assert!(!text(&usage, &meter(0), 88).contains("Offline"));
     }
 
@@ -758,7 +839,7 @@ mod tests {
         meter.add(None, Some("work"), "work:quick", used, Some(Cost { paid, ..Cost::reported(0.05) }));
         let mut usage = usage(Some(account()));
         let shown = text(&usage, &meter, 88);
-        assert!(shown.contains("This session    0.8 credits and $0.050 at work   6 prompts"), "{shown}");
+        assert!(shown.contains("$0.25 in all   6 prompts"), "{shown}");
         usage.has_details = true;
         let shown = text(&usage, &meter, 88);
         assert!(shown.lines().any(|row| row.contains("work:quick") && row.ends_with("$0.050")), "{shown}");
@@ -818,7 +899,10 @@ mod tests {
         );
         let dollars = Account { allowance: None, credits_left: Some(0.0), balance: Some(20.0), ..account() };
         let shown = text(&usage(Some(dollars)), &meter(19_000), 88);
-        assert!(shown.starts_with("AI balance      $20.00\n") && !shown.contains("credits left"), "{shown}");
+        assert!(
+            shown.starts_with("AI balance            $20.00\n") && !shown.contains("credits left"),
+            "{shown}"
+        );
         assert_eq!(shown.matches("AI balance").count(), 1, "{shown}");
         let own = Usage { payer: Some(Payer::Other("anthropic, ANTHROPIC_API_KEY".into())), ..usage(None) };
         let shown = text(&own, &meter(19_000), 88);
@@ -831,6 +915,88 @@ mod tests {
             shown.contains("100% used") && shown.contains("0 of 100 left") && !shown.contains("resets"),
             "{shown}"
         );
+    }
+
+    /// What was known stays until the account has said more, with its age, and nothing moves.
+    #[test]
+    fn known_numbers_stand_there_at_once() {
+        use crate::usage::Known;
+        const MINUTE: u64 = 60_000;
+        let page = |usage: &Usage, now: u64| {
+            rows(usage, &meter(19_000), now, 88).iter().map(|row| row.text.clone() + "\n").collect::<String>()
+        };
+        let allowance = |period| Allowance {
+            limit: 214_494.0,
+            used: 91.0,
+            period: Some(period),
+            new_on: Some("Jan 4".into()),
+        };
+        let known = Account { allowance: Some(allowance(Period::Week)), extra: None, ..account() };
+        let mut usage = Usage { is_asking: true, ..Usage::default() };
+        usage.knew(Known { payer: Payer::Blink, account: Some(known.clone()), week: None, at: 0 });
+        let first = page(&usage, 5 * MINUTE);
+        assert!(first.contains("This week's credits   ▏") && first.contains("under 1% used"), "{first}");
+        assert!(first.contains("214,403 of 214,494 left, resets Jan 4   as of 5 min ago"), "{first}");
+        assert!(!usage.may_ask_again(5 * MINUTE), "it is asked already");
+        // The first answer has only the plan.
+        let part = Account { is_whole: false, ..known.clone() };
+        usage.learn(News::Account(Some(part)), 5 * MINUTE);
+        assert!(page(&usage, 5 * MINUTE).contains("as of 5 min ago"));
+        usage.learn(News::Account(Some(known.clone())), 5 * MINUTE);
+        let fresh = page(&usage, 5 * MINUTE);
+        assert!(!fresh.contains("ago") && fresh.lines().count() == first.lines().count(), "{fresh}");
+        assert!(!usage.may_ask_again(5 * MINUTE) && usage.may_ask_again(7 * MINUTE));
+        // It is asked again and says nothing.
+        for (news, words) in
+            [(News::Account(None), "   as of 3 hours ago"), (News::Offline, "   offline, as of 3 hours ago")]
+        {
+            usage.learn(news, 190 * MINUTE);
+            let late = page(&usage, 190 * MINUTE);
+            assert!(late.contains(words) && late.contains("214,403 of 214,494 left"), "{late}");
+            assert!(usage.may_ask_again(190 * MINUTE));
+        }
+        let month = Account { allowance: Some(allowance(Period::Month)), ..known };
+        let text = |width| rows(&self::usage(Some(month.clone())), &meter(0), 0, width)[0].text.clone();
+        assert!(text(88).starts_with("This month's credits  ") && text(50).starts_with("This month  "));
+    }
+
+    /// An account that has only said a part is still asked for the rest, and nothing is said to be missing.
+    #[test]
+    fn a_part_that_is_missing_is_not_none() {
+        let part = Account { is_whole: false, plan: Some("Max".into()), ..Account::default() };
+        let text = text(&usage(Some(part)), &meter(19_000), 88);
+        assert!(text.contains("Asking your account") && !text.contains("none"), "{text}");
+    }
+
+    /// One number for the week, and what it is made of for who wants to know.
+    #[test]
+    fn a_week_costs_one_number() {
+        let with = |blink: Spent, others: Vec<(String, Spent)>| {
+            let mut usage = usage(Some(account()));
+            if let Some(Some(week)) = &mut usage.week {
+                week.spent = Receivers { blink, others };
+            }
+            let shown = text(&usage, &meter(19_000), 88);
+            usage.has_details = true;
+            (shown, text(&usage, &meter(19_000), 88))
+        };
+        let blink =
+            Spent { usd: 0.643, credits: 2.52, in_dollars: 0.003, unrecorded: 0.01, has_unknown: true };
+        let (shown, details) = with(blink, Vec::new());
+        let row = shown.lines().find(|row| row.contains("Last 7 days")).unwrap_or_default();
+        assert!(row.trim_end().ends_with("2.57 credits") && !shown.contains("recorded"), "{shown}");
+        for part in [
+            "From your plan",
+            "From your balance",
+            "Paid, not written down how",
+            "Calls without a known price",
+        ] {
+            assert!(details.contains(part), "{part}: {details}");
+        }
+        let own = Spent { usd: 0.05, in_dollars: 0.05, ..Spent::default() };
+        let (shown, details) =
+            with(Spent { usd: 0.63, credits: 2.52, ..Spent::default() }, vec![("work".into(), own)]);
+        assert!(shown.contains("$0.68 in all") && details.contains("At work"), "{shown}{details}");
     }
 
     #[test]

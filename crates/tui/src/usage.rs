@@ -106,9 +106,11 @@ pub struct Usage {
     /// The outer one is `None` as long as the account hasn't answered.
     pub account: Option<Option<Account>>,
     pub is_offline: bool,
-    /// The numbers are those of an earlier answer, of this moment in milliseconds since 1970.
-    pub known_at: Option<u64>,
-    /// The account was asked and didn't answer, so the earlier numbers stay.
+    /// When the account said these numbers, in milliseconds since 1970.
+    pub said_at: Option<u64>,
+    /// It is asked now.
+    pub is_asking: bool,
+    /// It was asked and didn't answer. Earlier numbers stay.
     pub has_failed: bool,
     pub week: Option<Option<Week>>,
     pub has_details: bool,
@@ -117,26 +119,26 @@ pub struct Usage {
 }
 
 impl Usage {
-    pub fn learn(&mut self, news: News) {
+    pub fn learn(&mut self, news: News, now: u64) {
         match news {
             News::Payer(payer) => self.payer = Some(payer),
             News::Known { account, at } => {
                 if self.account.is_none() {
-                    (self.account, self.known_at) = (Some(Some(account)), Some(at));
+                    (self.account, self.said_at) = (Some(Some(account)), Some(at));
                 }
             }
             News::Account(Some(account)) => {
                 if account.is_whole {
-                    self.known_at = None;
+                    (self.said_at, self.is_asking) = (Some(now), false);
                 }
                 (self.account, self.is_offline, self.has_failed) = (Some(Some(account)), false, false);
             }
-            // Numbers with their age say more than that there are none.
-            News::Account(None) | News::Offline if self.known_account().is_some() => {
-                (self.is_offline, self.has_failed) = (news == News::Offline, true);
-            }
             News::Account(None) | News::Offline => {
-                (self.account, self.is_offline, self.has_failed) = (Some(None), news == News::Offline, true);
+                (self.is_offline, self.has_failed, self.is_asking) = (news == News::Offline, true, false);
+                // Numbers with their age say more than that there are none.
+                if self.known_account().is_none() {
+                    self.account = Some(None);
+                }
             }
             News::Week(week) => self.week = Some(week),
         }
@@ -146,9 +148,22 @@ impl Usage {
     pub fn knew(&mut self, known: Known) {
         self.payer = Some(known.payer);
         if let Some(account) = known.account {
-            (self.account, self.known_at) = (Some(Some(account)), Some(known.at));
+            (self.account, self.said_at) = (Some(Some(account)), Some(known.at));
         }
-        self.week = known.week.map(Some);
+        if let Some(week) = known.week {
+            self.week = Some(Some(week));
+        }
+    }
+
+    /// How old the numbers of the account are, from a minute on. Nobody has to know it before.
+    pub fn age(&self, now: u64) -> Option<u64> {
+        self.known_account()?;
+        self.said_at.map(|at| now.saturating_sub(at)).filter(|age| *age >= 60_000)
+    }
+
+    /// Asking again can change something.
+    pub fn may_ask_again(&self, now: u64) -> bool {
+        !self.is_asking && (self.has_failed || self.age(now).is_some())
     }
 
     pub fn known_account(&self) -> Option<&Account> {

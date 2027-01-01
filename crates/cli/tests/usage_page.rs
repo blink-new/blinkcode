@@ -265,13 +265,13 @@ async fn what_an_old_version_did_not_write_down_is_not_made_up() {
 
     has_plan(&stage, max());
     let screen = shown(&[], "Last 7 days: ");
-    assert!(screen.contains("Last 7 days: payment not recorded, test/model 100%"), "{screen}");
+    assert!(screen.contains("Last 7 days: about 2 credits, test/model 100%"), "{screen}");
     let screen = shown(&["--continue"], "Last 7 days: ");
-    assert!(screen.contains("This session: payment not recorded") && !screen.contains('$'), "{screen}");
+    assert!(screen.contains("This session: about 2 credits") && !screen.contains('$'), "{screen}");
     stage.model.push(paid_in_credits("Hello."));
     stage.run(&["-p", "hi"]).await;
     let screen = shown(&[], "Last 7 days: ");
-    assert!(screen.contains("Last 7 days: 0.1 credits, some not recorded"), "{screen}");
+    assert!(screen.contains("Last 7 days: about 2.1 credits"), "{screen}");
 }
 
 /// 4P14: whoever is quicker than the session that goes on still gets its numbers, on the screen and in plain lines.
@@ -320,14 +320,15 @@ async fn every_provider_has_its_own_amount_whoever_came_first() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     turn(&terminal, "one", "From work.");
     say(&terminal, "/usage");
-    terminal.wait_for("This session    $0.025 at work   1 prompt").unwrap();
+    terminal.wait_for("$0.025 at work   1 prompt").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the page to go", is_idle).unwrap();
     stage.model.push(paid_in_credits("From Blink."));
     choose(&terminal, &format!("/model blink:{MODEL}"));
     turn(&terminal, "two", "From Blink.");
     say(&terminal, "/usage");
-    terminal.wait_for("This session    0.1 credits and $0.025 at work   2 prompts").unwrap();
+    // One number for both, and who got what behind a key.
+    terminal.wait_for("$0.050 in all   2 prompts").unwrap();
     terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
 
@@ -339,8 +340,13 @@ async fn every_provider_has_its_own_amount_whoever_came_first() {
     choose(&terminal, "/model work:quick");
     turn(&terminal, "four", "From work again.");
     say(&terminal, "/usage");
-    terminal.wait_for("This session    0.1 credits and $0.025 at work   2 prompts").unwrap();
-    terminal.wait_for("0.2 credits and $0.050 at work").unwrap();
+    terminal.wait_for("$0.050 in all   2 prompts").unwrap();
+    terminal.wait_for("$0.10 in all").unwrap();
+    terminal.type_text("d").unwrap();
+    let details = terminal.wait_for("What the last 7 days cost").unwrap();
+    let row = |name: &str| details.lines().find(|row| row.contains(name)).unwrap_or_default().trim_end();
+    assert!(row("From your plan").ends_with("0.2 credits"), "{details}");
+    assert!(row("At work").ends_with("$0.050"), "{details}");
 }
 
 /// The same for somebody who hears the screen.

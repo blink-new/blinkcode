@@ -4,7 +4,7 @@ expression: person.screen()
 ---
         Context                                deepseek-v4
 
-        In use        █████████░░░░░░░░░░░░░░░   39% full
+        In use        ████████░░░░░░░░░░░░   39% full
                       76k of 200k, summarized at 180k
 
         Context       % of the 76k in use

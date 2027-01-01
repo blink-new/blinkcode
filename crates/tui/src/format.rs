@@ -197,6 +197,16 @@ pub fn elapsed(ms: u64) -> String {
     }
 }
 
+/// How long ago, in one unit: `5 min`, `3 hours`, `2 days`.
+pub fn ago(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    match minutes {
+        0..60 => format!("{} min", minutes.max(1)),
+        60..2_880 => plural(minutes as usize / 60, "hour", "hours"),
+        _ => plural(minutes as usize / 1_440, "day", "days"),
+    }
+}
+
 /// How long something took. Below ten seconds a tenth matters.
 pub fn took(ms: u64) -> String {
     match ms {

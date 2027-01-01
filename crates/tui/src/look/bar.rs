@@ -2,7 +2,7 @@
 
 use super::signs::GAP;
 use crate::{
-    style::{ACCENT, BAD, FAINT, TEXT, WARN},
+    style::{ACCENT, BAD, FAINT, Paper, TEXT, WARN},
     text::Line,
 };
 
@@ -12,6 +12,8 @@ const WIDEST: usize = 56;
 pub const NEARLY: f64 = 0.85;
 const FULL: &str = "█";
 const EMPTY: &str = "░";
+/// One to seven eighths of a cell.
+const PARTS: [&str; 7] = ["▏", "▎", "▍", "▌", "▋", "▊", "▉"];
 
 /// Whole percents. A little is never none, and nearly all is never all.
 pub fn percent(share: f64) -> String {
@@ -43,12 +45,17 @@ pub fn percents(shares: &[f64]) -> Vec<String> {
     whole.iter().map(|whole| format!("{whole}%")).collect()
 }
 
+/// The same in words, where there is room for them: of a little more than nothing nobody has to think that it is one.
+pub fn in_words(share: f64) -> String {
+    if share > 0.0 && share < 0.01 { "under 1%".to_owned() } else { percent(share) }
+}
+
 /// `███░░░░░   38% full` in at most `width` columns. Without a word only the bar.
 pub fn bar(share: f64, word: &str, width: usize) -> Line {
     let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
-    let words = if word.is_empty() { String::new() } else { format!("{GAP}{} {word}", percent(share)) };
+    let words = if word.is_empty() { String::new() } else { format!("{GAP}{} {word}", in_words(share)) };
     // The words of all bars on a page begin in one column.
-    let room = width.saturating_sub(GAP.len() + "100% used".len()).min(WIDEST);
+    let room = width.saturating_sub(GAP.len() + "under 1% used".len()).min(WIDEST);
     // Something is never drawn as nothing, nor nearly all as all.
     let mut filled = (share * room as f64).round() as usize;
     if share > 0.0 && share < 1.0 {
@@ -59,7 +66,14 @@ pub fn bar(share: f64, word: &str, width: usize) -> Line {
         NEARLY.. => WARN,
         _ => ACCENT,
     };
-    let mut line = Line::new(&FULL.repeat(filled), style);
+    // What fills no whole cell begins with a part of one.
+    let eighths = (share * room as f64 * 8.0).ceil() as usize;
+    let first = if filled == 1 && eighths < 8 { PARTS.get(eighths.saturating_sub(1)) } else { None };
+    let mut line = match first {
+        // The rest of that cell looks like those behind it.
+        Some(part) => Line::new(part, style.on(Paper::Panel)),
+        None => Line::new(&FULL.repeat(filled), style),
+    };
     line.push(&EMPTY.repeat(room - filled), FAINT);
     line.push(&words, if share >= NEARLY { style.bold() } else { TEXT.bold() });
     line
@@ -83,6 +97,9 @@ mod tests {
         ] {
             assert_eq!(percent(share), said, "{share}");
         }
+        // Of a fortieth of one percent nobody has to think that it is a whole one.
+        let little = bar(91.0 / 214_494.0, "used", 60).text;
+        assert!(little.starts_with("▏░") && little.ends_with("   under 1% used"), "{little}");
         for (shares, said) in [
             (&[0.974, 0.026][..], &["97%", "3%"][..]),
             (&[0.999, 0.001], &["99%", "1%"]),
@@ -97,10 +114,11 @@ mod tests {
         for width in 0..90 {
             for share in [0.0, 0.001, 0.5, 0.999, 1.0] {
                 let text = bar(share, "used", width).text;
-                assert_eq!(text.contains(FULL), share > 0.0 && width > 12, "{width} {share}: {text}");
+                let has_begun = text.starts_with(|sign: char| ('▉'..='▏').contains(&sign) || sign == '█');
+                assert_eq!(has_begun, share > 0.0 && width > 16, "{width} {share}: {text}");
                 assert_eq!(
                     text.contains(EMPTY),
-                    share < 1.0 && width > 13 || share == 0.0 && width > 12,
+                    share < 1.0 && width > 17 || share == 0.0 && width > 16,
                     "{text}"
                 );
             }

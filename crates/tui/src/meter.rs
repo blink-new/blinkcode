@@ -4,12 +4,13 @@ use blinkcode_protocol::{Cost, Event, EventBody, Usage};
 
 use crate::{
     format::{self, Receivers, Spent, records_who_paid},
-    look::bar::{NEARLY, percent},
+    look::bar::{NEARLY, in_words, percent},
     style::{BAD, SOFT, Style, TEXT, WARN},
     text::Line,
 };
 
 const SHORT: &str = " context";
+const WHOLE: &str = " of context used";
 /// With this much room the share of the context has its name.
 const WITH_NAMES: usize = 12;
 
@@ -142,7 +143,10 @@ impl Meter {
         if self.context == 0 {
             return Line::default();
         }
-        Line::new(&format!("{}{name}", percent(self.share_of_context())), self.context_style())
+        // The same words as on the page of `/usage`, where there is room for them.
+        let share = self.share_of_context();
+        let share = if name == WHOLE { in_words(share) } else { percent(share) };
+        Line::new(&format!("{share}{name}"), self.context_style())
     }
 
     /// Money is on the screen where somebody has set a limit, or wants to see it all the time.
@@ -163,7 +167,7 @@ impl Meter {
     /// The context, and what was spent of a limit. The context goes first when there is no room. `is_whole` says it in
     /// words that nobody has to know.
     pub fn line(&self, room: usize, has_cost: bool, is_whole: bool) -> Line {
-        let whole = self.used(" of context used");
+        let whole = self.used(WHOLE);
         let named = self.used(SHORT);
         let mut line = match room {
             _ if is_whole && whole.width() <= room => whole,
