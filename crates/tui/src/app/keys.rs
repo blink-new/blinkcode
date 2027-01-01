@@ -36,6 +36,9 @@ impl App {
             self.is_answering = false;
             self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
             self.take_again();
+            if !self.questions.is_armed() || !matches!(input, Input::Key(_)) {
+                self.wrote_at = self.now;
+            }
         }
         match input {
             Input::Key(key) => self.key(key),
@@ -1683,7 +1686,6 @@ impl App {
         if key.code == Code::Tab && !key.shift && !key.burst && self.questions.put_off() {
             return;
         }
-        let is_first = self.draft.is_empty();
         let answer = match key.code {
             _ if !matches!(
                 key,
@@ -1711,18 +1713,20 @@ impl App {
             Code::Enter if counts && self.questions.words().is_some() => self.questions.send_words(),
             Code::Enter if counts => self.questions.choose(),
             Code::Escape if counts => self.questions.step_back(),
-            Code::Char(digit @ '1'..='9') if counts && is_first => {
+            Code::Char(digit @ '1'..='9') if counts => {
                 let index = digit as usize - '1' as usize;
                 if self.questions.mark(index) { self.questions.choose() } else { None }
             }
-            Code::Char('y') if counts && is_first && self.questions.takes_y() => {
+            // The first letter of a word, when something stands there.
+            Code::Char('y') if counts && self.draft.is_empty() && self.questions.takes_y() => {
                 self.questions.answer(Decision::Allow)
             }
-            Code::Char('1'..='9') if is_first && self.questions.is_next_step() => {
+            Code::Char('1'..='9') if self.questions.is_next_step() => {
                 self.questions.key_pressed(self.now);
                 None
             }
             _ => {
+                self.wrote_at = self.now;
                 self.questions.key_pressed(self.now);
                 // Alt+y is also how Esc and a quick y arrive.
                 if !(key.alt || key.code == Code::Enter) {

@@ -61,7 +61,7 @@ use crate::{
     payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
-    quiet::Quiet,
+    quiet::{Quiet, WRITING_MS},
     rules_page::{self, RuleRow},
     screen::Screen,
     servers::{OtherServer, Server, ServerOrder},
@@ -357,6 +357,8 @@ pub struct App {
     to_keep: Option<pages::ToKeep>,
     /// When a letter was last put into the prompt.
     typed_at: u64,
+    /// The last key that went on with the prompt, or might have: it answered nothing.
+    wrote_at: u64,
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
@@ -694,6 +696,7 @@ impl App {
             keeps_choice: false,
             to_keep: None,
             typed_at: 0,
+            wrote_at: 0,
             shortcuts: Shortcuts::default(),
             rekeying: None,
             pull_request: None,
@@ -749,7 +752,9 @@ impl App {
 
     /// Every key from before this time has been handled.
     pub fn settle(&mut self, at: u64) {
-        self.questions.settle(at);
+        if at >= self.writes_until() {
+            self.questions.settle(at);
+        }
         if let Some(panel) = &mut self.panel {
             panel.quiet.settle(at);
         }
@@ -769,7 +774,13 @@ impl App {
     pub fn arms_at(&self) -> Option<u64> {
         let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
         let page = self.page.as_ref().and_then(|page| page.quiet.arms_at());
-        [self.questions.arms_at(), panel, page].into_iter().flatten().min()
+        let question = self.questions.arms_at().map(|at| at.max(self.writes_until()));
+        [question, panel, page].into_iter().flatten().min()
+    }
+
+    /// So long a key belongs to the sentence that stands in the prompt, and answers no question that came meanwhile.
+    fn writes_until(&self) -> u64 {
+        if self.draft.is_empty() { 0 } else { self.wrote_at + WRITING_MS }
     }
 
     pub fn event(&mut self, event: Event) {
