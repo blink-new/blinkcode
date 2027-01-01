@@ -7,7 +7,7 @@ use blinkcode_config::Paths;
 use blinkcode_protocol::{EventBody, Part, Role, Usage};
 use blinkcode_store::{SessionReader, Store};
 use blinkcode_tui::{
-    format::{Receivers, Spent as Paid, records_who_paid},
+    format::{Receivers, Spent as Paid, other_provider, records_who_paid},
     usage::Week,
 };
 use clap::ValueEnum;
@@ -44,13 +44,6 @@ struct Sum {
     usd: f64,
     /// Calls whose price nobody told. They are in the tokens and not in the dollars.
     without_price: u64,
-    /// The credits of a plan that paid for a part of `usd`, and what was paid in dollars.
-    credits: f64,
-    in_dollars: f64,
-    /// Worth so many dollars, and nobody wrote down who paid.
-    unrecorded: f64,
-    /// The balance paid a part beside the credits, and nobody told how much.
-    has_rest: bool,
 }
 
 impl Sum {
@@ -58,10 +51,6 @@ impl Sum {
         self.usage += other.usage;
         self.usd += other.usd;
         self.without_price += other.without_price;
-        self.credits += other.credits;
-        self.in_dollars += other.in_dollars;
-        self.unrecorded += other.unrecorded;
-        self.has_rest |= other.has_rest;
     }
 
     /// Equal parts that together are the whole again, to the last token.
@@ -78,22 +67,8 @@ impl Sum {
             },
             usd: self.usd / count as f64,
             without_price: part(self.without_price, at),
-            credits: self.credits / count as f64,
-            in_dollars: self.in_dollars / count as f64,
-            unrecorded: self.unrecorded / count as f64,
-            has_rest: self.has_rest,
         };
         (0..count).map(of).collect()
-    }
-
-    fn paid(&self) -> Paid {
-        Paid {
-            usd: self.usd,
-            has_unknown: self.without_price > 0 || self.has_rest,
-            credits: self.credits,
-            in_dollars: self.in_dollars,
-            unrecorded: self.unrecorded,
-        }
     }
 
     fn to_json(self) -> Value {
@@ -109,6 +84,7 @@ struct Spent {
     total: Sum,
     /// One for each [`By`].
     groups: [BTreeMap<String, Sum>; 4],
+    receivers: Receivers,
     /// Sessions that can't be read, or folders of them. Their part is missing, and that is said.
     unread: usize,
 }
@@ -162,9 +138,7 @@ pub fn week() -> Option<Week> {
     let models = spent.groups[By::Model as usize].iter();
     let mut models: Vec<_> = models.map(|(model, sum)| (model.clone(), measure(sum) / whole)).collect();
     models.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut paid = Receivers::default();
-    spent.groups[By::Model as usize].iter().for_each(|(model, sum)| paid.add(model, sum.paid()));
-    Some(Week { days: days.collect(), spent: paid, models })
+    Some(Week { days: days.collect(), spent: spent.receivers, models })
 }
 
 pub fn run(days: u32, by: Option<By>, json: bool) -> Result<Exit, Failure> {
@@ -229,10 +203,13 @@ fn read(
 ) -> Result<(), Failure> {
     // The usage of a call comes just before its answer. Each agent has calls of its own.
     let mut waiting: HashMap<Option<String>, Sum> = HashMap::new();
-    let first = reader.records(0..1)?;
-    let is_recorded = !first.iter().any(|record| {
-        matches!(record.known(), Some(EventBody::SessionStarted { version, .. }) if !records_who_paid(version))
-    });
+    let start = reader.records(0..1)?;
+    let (is_recorded, first) = match start.first().and_then(|record| record.known()) {
+        Some(EventBody::SessionStarted { version, provider, .. }) => {
+            (records_who_paid(version), provider.as_deref())
+        }
+        _ => (true, None),
+    };
     for at in 0..reader.len() {
         use blinkcode_store::EventKind::{Message, Usage as Used};
         if !matches!(reader.kind(at), Some(Message | Used)) {
@@ -244,18 +221,20 @@ fn read(
                 continue;
             }
             match record.known() {
-                Some(EventBody::UsageUpdated { model, usage, cost, .. }) => {
+                Some(EventBody::UsageUpdated { model, provider, usage, cost, .. }) => {
+                    let other = other_provider(provider.as_deref(), model, first);
                     let without_price = u64::from(cost.is_none());
                     let mut paid = Paid::default();
-                    if is_recorded {
+                    if other.is_some() {
+                        paid.add_of_another(*cost)
+                    } else if is_recorded {
                         paid.add(*cost)
                     } else {
                         paid.add_unrecorded(*cost)
                     }
-                    let Paid { usd, credits, in_dollars, unrecorded, has_unknown } = paid;
-                    let has_rest = has_unknown && cost.is_some();
+                    spent.receivers.add(other.as_deref(), paid);
                     let usage = *usage;
-                    let sum = Sum { usage, usd, without_price, credits, in_dollars, unrecorded, has_rest };
+                    let sum = Sum { usage, usd: paid.usd, without_price };
                     let time = Timestamp::from_millisecond(i64::try_from(record.at).unwrap_or(i64::MAX))?;
                     let day = time.to_zoned_datetime(zone.clone()).date().to_string();
                     spent.total.add(&sum);

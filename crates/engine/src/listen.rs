@@ -262,6 +262,7 @@ impl Call<'_> {
         let (cost, news) = reservation.settle(usage, bill.cost, price);
         self.host.emit(EventBody::UsageUpdated {
             model: model.to_owned(),
+            provider: self.host.shared.parts.model.provider_of(&answered),
             usage,
             cost,
             context_window: self.info.context_window,

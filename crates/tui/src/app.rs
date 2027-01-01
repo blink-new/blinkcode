@@ -926,16 +926,17 @@ impl App {
         // In a session that goes on, an event tells when it was. The clock only knows when it was read.
         let happened = if event.at > 0 { event.at.min(self.now) } else { self.now };
         match event.body {
-            EventBody::UsageUpdated { model, usage, cost, context_window } => {
+            EventBody::UsageUpdated { model, provider, usage, cost, context_window } => {
+                let other = self.meter.other_provider(provider.as_deref(), &model);
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
                     agent.meter.is_unrecorded = self.meter.is_unrecorded;
-                    agent.meter.add(None, &model, usage, cost);
+                    agent.meter.add(None, other.as_deref(), &model, usage, cost);
                     (agent.meter.context, agent.meter.window) = (usage.context(), context_window);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
-                self.meter.add(name.as_deref(), &model, usage, cost);
+                self.meter.add(name.as_deref(), other.as_deref(), &model, usage, cost);
                 if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;

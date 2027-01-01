@@ -96,9 +96,9 @@ pub struct Receivers {
 }
 
 impl Receivers {
-    pub fn add(&mut self, model: &str, spent: Spent) {
-        let Some(name) = own_provider(model) else { return self.blink.add_all(spent) };
-        let spent = spent.of_another();
+    /// `other`: the provider, when it isn't Blink.
+    pub fn add(&mut self, other: Option<&str>, spent: Spent) {
+        let Some(name) = other else { return self.blink.add_all(spent) };
         match self.others.iter_mut().find(|(known, _)| known == name) {
             Some((_, sum)) => sum.add_all(spent),
             None => self.others.push((name.to_owned(), spent)),
@@ -106,9 +106,15 @@ impl Receivers {
     }
 }
 
-/// `openai:gpt-6` is called with a key of one's own. Names at the Blink gateway have a slash before any colon.
-pub fn own_provider(model: &str) -> Option<&str> {
-    model.split_once(':').map(|(name, _)| name).filter(|name| !name.contains('/'))
+/// Who was paid for a call, when it wasn't Blink. `first` is the provider the session began with, if it was another
+/// one. Where nobody wrote down who it was, `blink:maker/model` is Blink's, and a name without a provider belongs to
+/// the first one. Names at the Blink gateway have a slash before any colon.
+pub fn other_provider(paid: Option<&str>, model: &str, first: Option<&str>) -> Option<String> {
+    const BLINK: &str = "blink";
+    let named = model.split_once(':').map(|(name, _)| name).filter(|name| !name.contains('/'));
+    // After another provider it can also be the name of a model, as with Ollama.
+    let by_name = named.filter(|name| first.is_none() || *name == BLINK);
+    paid.or(by_name).or(first).filter(|name| *name != BLINK).map(str::to_owned)
 }
 
 /// Up to 0.1.2 a session doesn't say who paid. Our own version does, whatever it is called while it is made.
@@ -147,9 +153,9 @@ impl Spent {
         }
     }
 
-    /// Who isn't Blink takes no credits, whatever its answers say.
-    pub fn of_another(self) -> Self {
-        Self { credits: 0.0, unrecorded: 0.0, in_dollars: self.usd, ..self }
+    /// The same for a call to another provider than Blink. It takes no credits, whatever its answers say.
+    pub fn add_of_another(&mut self, cost: Option<Cost>) {
+        self.add(cost.map(|cost| Cost { paid: None, ..cost }));
     }
 
     pub fn add_all(&mut self, other: Self) {

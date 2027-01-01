@@ -185,6 +185,10 @@ pub enum EventBody {
     /// What one model call used. The total of a session is the sum of these, over all agents.
     UsageUpdated {
         model: String,
+        /// Who was paid for it. The name of the model alone doesn't say that: one of the provider the session began with
+        /// goes without. Up to 0.1.4 nobody wrote it down.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
         usage: Usage,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<Cost>,

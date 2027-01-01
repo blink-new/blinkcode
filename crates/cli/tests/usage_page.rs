@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply, Terminal};
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -237,6 +237,57 @@ async fn a_page_that_is_asked_for_at_once_has_what_was_used_before() {
     let terminal = open(&stage, &[ASKS, &["--continue"]].concat(), &[]);
     say(&terminal, "/usage");
     terminal.wait_for("0.1 credits   1 prompt").unwrap();
+}
+
+/// 4P14: whoever was paid stands beside the amount, whichever provider the session began with. In a session of another
+/// one its own models go without a name before them, and Blink's have one.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_provider_has_its_own_amount_whoever_came_first() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, max());
+    // It answers as Blink does, also about credits. They are not Blink's.
+    let work = FakeModel::start([paid_in_credits("From work."), paid_in_credits("From work again.")]);
+    let work = work.await.unwrap();
+    work.route("/v1/models", Reply::json(json!({"data": [{"id": "quick", "context_length": 200_000}]})));
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let providers = json!({"providers": {"work": {"baseUrl": format!("{}/v1", work.url())}}});
+    std::fs::write(folder.join("settings.json"), providers.to_string()).unwrap();
+    let turn = |terminal: &Terminal, prompt: &str, answer: &str| {
+        say(terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    };
+    let choose = |terminal: &Terminal, command: &str| {
+        say(terminal, command);
+        terminal.wait_until("the command to be taken", is_idle).unwrap();
+    };
+
+    let terminal = open(&stage, &[ASKS, &["--model", "work:quick"]].concat(), &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    turn(&terminal, "one", "From work.");
+    say(&terminal, "/usage");
+    terminal.wait_for("This session    $0.025 at work   1 prompt").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to go", is_idle).unwrap();
+    stage.model.push(paid_in_credits("From Blink."));
+    choose(&terminal, &format!("/model blink:{MODEL}"));
+    turn(&terminal, "two", "From Blink.");
+    say(&terminal, "/usage");
+    terminal.wait_for("This session    0.1 credits and $0.025 at work   2 prompts").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    // The other way round, and both together.
+    stage.model.push(paid_in_credits("From Blink again."));
+    let terminal = open(&stage, &[ASKS, &["--model", MODEL]].concat(), &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    turn(&terminal, "three", "From Blink again.");
+    choose(&terminal, "/model work:quick");
+    turn(&terminal, "four", "From work again.");
+    say(&terminal, "/usage");
+    terminal.wait_for("This session    0.1 credits and $0.025 at work   2 prompts").unwrap();
+    terminal.wait_for("0.2 credits and $0.050 at work").unwrap();
 }
 
 /// The same for somebody who hears the screen.

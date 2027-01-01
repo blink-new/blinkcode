@@ -108,6 +108,10 @@ impl ModelClient for Providers {
         self.open(request).await.map_err(|refused| refused.error)
     }
 
+    fn provider_of(&self, model: &str) -> Option<String> {
+        Some(self.of(model).0)
+    }
+
     fn waits_for(&self, model: &str) -> Option<WaitsFor> {
         let (_, client, model) = self.of(model);
         client.waits_for(model)

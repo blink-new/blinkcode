@@ -1028,8 +1028,13 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
     let (task, model) = ("a".to_owned(), "m".to_owned());
     step(SwarmStep::TaskStarted { task: task.clone(), agent: "a2".into(), model, attempt: Attempt::First });
     let cost = Some(Cost::reported(0.25));
-    let paid =
-        EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 };
+    let paid = EventBody::UsageUpdated {
+        model: "m".into(),
+        provider: None,
+        usage: Usage::default(),
+        cost,
+        context_window: 1,
+    };
     assert!(session.append(Some("a2"), paid).unwrap().unsaved.is_none());
     let output = "every line of a long output\n".repeat(2_000);
     step(SwarmStep::TaskReturned { task, reason: "it failed".into(), output: output.clone() });

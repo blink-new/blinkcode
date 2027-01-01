@@ -23,6 +23,11 @@ pub trait ModelClient: Send + Sync {
         self.stream(request).await
     }
 
+    /// The id of the provider that is paid for this model. `None` when nobody can say.
+    fn provider_of(&self, _model: &str) -> Option<String> {
+        None
+    }
+
     /// What a call to this model that has no answer yet waits for. `None` when nobody can say.
     fn waits_for(&self, _model: &str) -> Option<WaitsFor> {
         None

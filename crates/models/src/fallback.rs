@@ -227,6 +227,15 @@ impl ModelClient for Fallback {
         }
     }
 
+    /// A stand-in is named in a way of its own.
+    fn provider_of(&self, model: &str) -> Option<String> {
+        let stand_in = (1..=self.others.len()).find(|at| self.name(*at) == model);
+        match stand_in {
+            Some(at) => Some(self.others[at - 1].0.endpoint().id.clone()),
+            None => self.main.provider_of(model),
+        }
+    }
+
     /// The provider of the model that was asked for: a stand-in is rarely waited for, and the line is
     /// the same.
     fn waits_for(&self, model: &str) -> Option<WaitsFor> {

@@ -5,7 +5,7 @@ use super::{
     signs::{GAP, POINT},
 };
 use crate::{
-    format::{self, CREDIT_USD, Receivers, Spent, credits, dollars, in_credits, own_provider},
+    format::{self, CREDIT_USD, Receivers, Spent, credits, dollars, in_credits},
     meter::Meter,
     style::{ACCENT, FAINT, SOFT, Style, TEXT},
     text::{self, Line, wrap},
@@ -142,7 +142,7 @@ impl Page<'_> {
         let tokens = format::count(total.input + total.output);
         let words = [
             (self.spent(), TEXT.bold()),
-            (who_paid(self.usage, &self.meter.receivers()).to_owned(), SOFT),
+            (who_paid(self.usage, &self.meter.receivers).to_owned(), SOFT),
             (format!("{GAP}{}", format::plural(prompts, "prompt", "prompts")), SOFT),
             (format!(", {}", format::elapsed(worked_ms)), SOFT),
             (format!(", {tokens} tokens"), SOFT),
@@ -153,7 +153,7 @@ impl Page<'_> {
     /// Without any price the tokens say more than "no price".
     fn spent(&self) -> String {
         let mark = if self.meter.reported || self.meter.spent.usd == 0.0 { "" } else { "about " };
-        received(self.usage, &self.meter.receivers(), mark)
+        received(self.usage, &self.meter.receivers, mark)
     }
 
     /// Always three rows.
@@ -251,10 +251,9 @@ impl Page<'_> {
             let names: Vec<_> = names.collect();
             let numbers: Vec<_> = parts
                 .iter()
-                .map(|(_, model, usage, spent)| {
-                    let spent = if own_provider(model).is_some() { spent.of_another() } else { *spent };
+                .map(|(.., usage, spent)| {
                     let (read, written) = (format::count(usage.input), format::count(usage.output));
-                    [format!("{read} in"), format!("{written} out"), in_short(self.usage, spent, "")]
+                    [format!("{read} in"), format!("{written} out"), in_short(self.usage, *spent, "")]
                 })
                 .collect();
             let widest = |words: &mut dyn Iterator<Item = &str>| words.map(text::width).max().unwrap_or(0);
@@ -373,8 +372,7 @@ fn may_pay_in_credits(usage: &Usage) -> bool {
     }
 }
 
-/// Credits for Blink, and for a provider of one's own dollars with its name. Where the title names it already, it
-/// isn't said again.
+/// Credits for Blink, and for a provider of one's own dollars with its name.
 fn received(usage: &Usage, receivers: &Receivers, mark: &str) -> String {
     let Receivers { blink, others } = receivers;
     let (name, spent) = match &others[..] {
@@ -387,10 +385,10 @@ fn received(usage: &Usage, receivers: &Receivers, mark: &str) -> String {
         }
     };
     let is_all = *blink == Spent::default();
-    if is_all && matches!(&usage.payer, Some(Payer::Other(title)) if title.starts_with(&name)) {
+    let is_unknown = spent.usd == 0.0 && spent.has_unknown;
+    if is_all && is_unknown {
         return in_short(usage, spent, mark);
     }
-    let is_unknown = spent.usd == 0.0 && spent.has_unknown;
     let amount = if is_unknown { "an unknown amount".to_owned() } else { in_short(usage, spent, mark) };
     let theirs = format!("{amount} at {name}");
     if is_all { theirs } else { format!("{} and {theirs}", in_short(usage, *blink, mark)) }
@@ -488,8 +486,8 @@ pub fn read_out(usage: &Usage, meter: &Meter) -> Vec<String> {
     let prompts = format::plural(meter.prompts, "prompt", "prompts");
     out.push(format!(
         "This session: {}{}, {prompts}, {}",
-        received(usage, &meter.receivers(), ""),
-        who_paid(usage, &meter.receivers()),
+        received(usage, &meter.receivers, ""),
+        who_paid(usage, &meter.receivers),
         format::elapsed(meter.worked_ms)
     ));
     if let Some(Some(week)) = &usage.week {
@@ -582,8 +580,8 @@ mod tests {
             ..Default::default()
         };
         let paid = Some(PaidInCredits { credits: 0.4, whole: true });
-        meter.add(None, "a/one", usage, Some(Cost { paid, ..Cost::reported(0.1) }));
-        meter.add(Some("reviewer"), "b/two", usage, Some(Cost { paid, ..Cost::reported(0.1) }));
+        meter.add(None, None, "a/one", usage, Some(Cost { paid, ..Cost::reported(0.1) }));
+        meter.add(Some("reviewer"), None, "b/two", usage, Some(Cost { paid, ..Cost::reported(0.1) }));
         meter
     }
 
@@ -719,7 +717,7 @@ mod tests {
         let mut meter = meter(19_000);
         let little = blinkcode_protocol::Usage { input: 8_100, output: 64, ..Default::default() };
         let paid = Some(PaidInCredits { credits: 0.004, whole: true });
-        meter.add(None, "c/three", little, Some(Cost { paid, ..Cost::reported(0.001) }));
+        meter.add(None, None, "c/three", little, Some(Cost { paid, ..Cost::reported(0.001) }));
         let details = Usage { has_details: true, ..usage(Some(account())) };
         let text = text(&details, &meter, 88);
         let rows: Vec<&str> =
@@ -739,25 +737,19 @@ mod tests {
         let mut meter = meter(19_000);
         let used = blinkcode_protocol::Usage { input: 1_000, output: 10, ..Default::default() };
         let paid = Some(PaidInCredits { credits: 0.2, whole: true });
-        meter.add(None, "work:quick", used, Some(Cost { paid, ..Cost::reported(0.05) }));
+        meter.add(None, Some("work"), "work:quick", used, Some(Cost { paid, ..Cost::reported(0.05) }));
         let mut usage = usage(Some(account()));
         let shown = text(&usage, &meter, 88);
         assert!(shown.contains("This session    0.8 credits and $0.050 at work   6 prompts"), "{shown}");
         usage.has_details = true;
         let shown = text(&usage, &meter, 88);
         assert!(shown.lines().any(|row| row.contains("work:quick") && row.ends_with("$0.050")), "{shown}");
-        // Alone, and named in the title.
+        // Alone.
         let mut alone = Receivers::default();
-        alone.add("work:quick", Spent { usd: 0.05, in_dollars: 0.05, ..Spent::default() });
+        alone.add(Some("work"), Spent { usd: 0.05, in_dollars: 0.05, ..Spent::default() });
         assert_eq!(received(&usage, &alone, ""), "$0.050 at work");
-        usage.payer = Some(Payer::Other("work, WORK_KEY".into()));
-        assert_eq!(received(&usage, &alone, ""), "$0.050");
-        alone.add("local:one", Spent { has_unknown: true, ..Spent::default() });
+        alone.add(Some("local"), Spent { has_unknown: true, ..Spent::default() });
         assert_eq!(received(&usage, &alone, ""), "over $0.050 at 2 other providers");
-        // A name at the gateway can have a colon, too.
-        let mut blink = Receivers::default();
-        blink.add("maker/model:free", Spent { usd: 0.1, credits: 0.4, ..Spent::default() });
-        assert_eq!(received(&usage, &blink, ""), "0.4 credits");
     }
 
     /// 4P14: the account counts in dollars, also what credits paid for. Whoever pays in credits reads credits, and
