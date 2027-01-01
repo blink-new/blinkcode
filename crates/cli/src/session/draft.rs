@@ -23,6 +23,7 @@ use super::{
     saved::undo_limits,
     servers, stand_ins, start, swarm, tools,
     walls::Held,
+    who_pays::WhoPays,
 };
 
 pub type Refuses = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -104,6 +105,7 @@ impl Draft {
                 live: Arc::clone(&ground.live),
                 learned: std::sync::Mutex::default(),
                 looked: tokio::sync::Mutex::default(),
+                who_pays: WhoPays::new(&provider.net),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {

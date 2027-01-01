@@ -46,6 +46,8 @@ use unix as system;
 #[cfg(windows)]
 use windows as system;
 
+pub use system::window;
+
 use crate::{
     Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme,
     app::{Effect, key_name},
@@ -281,6 +283,11 @@ fn restore_after_a_panic() {
         std::panic::set_hook(Box::new(move |info| {
             // The release build aborts right after this, so no destructor will ever run.
             let was_active = system::is_active();
+            // A second panic in here ends the program at once.
+            #[cfg(debug_assertions)]
+            if std::env::var("BLINKCODE_TEST_BREAKS").is_ok_and(|asked| asked.contains("giving-back")) {
+                panic!("broken on purpose");
+            }
             system::restore();
             before(info);
             if was_active {

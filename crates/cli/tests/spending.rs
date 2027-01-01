@@ -342,3 +342,35 @@ async fn a_model_without_a_price_is_said_to_be_uncounted() {
     let ended = as_employee(&company).await;
     assert_eq!((ended.code, asked(&stage).len()), (Some(0), 2), "{}", ended.stderr);
 }
+
+/// A plan's credits pay 3.33 times the provider's price, and they take over when the AI balance is empty. So a limit sets
+/// that aside before the call, and not the provider's price.
+#[tokio::test]
+async fn a_limit_sets_aside_what_credits_pay() {
+    let limit = ["-p", "go", "--model", "lab/big", "--max-budget-usd", "0.10"];
+    // $5 for a million tokens: $0.10 pay for 20,000, and only for 6,000 by credits.
+    let usage = json!({"prompt_tokens": 1_000, "completion_tokens": 10, "cost": 0.025, "credits": 0.1,
+        "paid_with": "plan_credits"});
+    let look = || {
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "g", "function":
+                {"name": "Glob", "arguments": "{\"pattern\": \"*.txt\"}"}}]}, "finish_reason": "tool_calls"}]}),
+            json!({"choices": [], "usage": usage}),
+        ])
+    };
+    for (left, first, second) in [
+        (json!({"remaining": 20.0, "plan_credits": 100}), 8_000..=8_000, 1..=4_500),
+        (json!({"remaining": 0.01, "plan_credits": 100}), 1..=6_000, 1..=4_500),
+        (json!({"remaining": 0, "plan_credits": 100}), 1..=6_000, 1..=4_500),
+        // It doesn't say who pays, and the first answer does.
+        (json!({}), 8_000..=8_000, 1..=4_500),
+    ] {
+        let stage = Stage::new([look(), Reply::text("Done.")]).await;
+        stage.has_models(&[("lab/big", 200_000)]);
+        stage.model.route("/api/v1/ai/credits", Reply::json(json!({ "data": left })));
+        let ended = stage.run(&limit).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let most = |call: usize| stage.asked()[call]["max_tokens"].as_u64().unwrap();
+        assert!(first.contains(&most(0)) && second.contains(&most(1)), "{left}: {} {}", most(0), most(1));
+    }
+}

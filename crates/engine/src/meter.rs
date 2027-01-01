@@ -8,7 +8,7 @@ use std::{
 use blinkcode_protocol::{Cost, Usage};
 use tokio::sync::Notify;
 
-use crate::{FromTill, Price, Room, Till, lock};
+use crate::{FromTill, Price, Room, Surcharge, Till, lock};
 
 /// An answer with less room than this is not worth its money: a model that thinks would hardly begin.
 const LEAST_ANSWER: u64 = 2_000;
@@ -91,6 +91,7 @@ pub(crate) struct Wish {
     pub cached: u64,
     /// The longest answer, with the thinking before it.
     pub output: u64,
+    pub surcharge: Surcharge,
 }
 
 impl Wish {
@@ -98,26 +99,39 @@ impl Wish {
         LEAST_ANSWER.min(self.output)
     }
 
+    /// The most it costs at the provider's price, in dollars.
+    pub fn at_price(&self) -> f64 {
+        self.price.map_or(0.0, |price| price_of(&price, self.input, self.cached, self.output) as f64 / 1e9)
+    }
+
+    /// What may leave the account for it.
     fn nano(&self, output: u64) -> u64 {
-        self.price.map_or(0, |price| price_of(&price, self.input, self.cached, output))
+        let least = if self.price.is_some() { nano(self.surcharge.least) } else { 0 };
+        self.taken(output).max(least)
+    }
+
+    fn taken(&self, output: u64) -> u64 {
+        let at_price = self.price.map_or(0, |price| price_of(&price, self.input, self.cached, output));
+        (at_price as f64 * self.surcharge.times).ceil() as u64
     }
 
     /// The longest answer that so much free money pays for. The one rule for every limit in dollars: of a run, a
     /// goal, a day, a month and a company. `None` when not even a useful one is paid for.
     fn answer_for(&self, free: u64) -> Option<u64> {
         let least = self.least_answer();
-        let left = free.checked_sub(self.nano(least)).map(|_| free - self.nano(0))?;
-        Some(self.output.min(share_of(self.tokens_for(left))).max(least))
+        free.checked_sub(self.nano(least))?;
+        Some(self.output.min(share_of(self.tokens_for(free))).max(least))
     }
 
-    /// Tokens of an answer that so much pays for. When they cost nothing there is no end, also with nothing left.
+    /// Tokens of an answer that so much pays for, after all that is read. When they cost nothing there is no end, also
+    /// with nothing left.
     fn tokens_for(&self, nano: u64) -> u64 {
-        let each = self.price.map_or(0.0, |price| price.output) * 1e3;
+        let each = self.price.map_or(0.0, |price| price.output) * 1e3 * self.surcharge.times;
         if each <= 0.0 {
             return u64::MAX;
         }
         // Whole ones only, and none less because of how numbers are rounded.
-        (nano as f64 / each + 1e-6) as u64
+        (nano.saturating_sub(self.taken(0)) as f64 / each + 1e-6) as u64
     }
 }
 
@@ -192,7 +206,7 @@ impl Purses {
         aside.iter_mut().for_each(|part| part.hold_only(&wish));
         let from_till = self.ask_till(wish, tell).await?;
         if let Some(usd) = from_till.as_ref().and_then(|money| money.usd()) {
-            let paid = wish.tokens_for(nano(usd).saturating_sub(wish.nano(0)));
+            let paid = wish.tokens_for(nano(usd));
             wish.output = wish.output.min(paid.max(wish.least_answer()));
             aside.iter_mut().for_each(|part| part.hold_only(&wish));
         }
@@ -417,6 +431,11 @@ pub(crate) fn share_of_reading(price: Option<Price>, usage: &Usage) -> f64 {
     of(0) / of(usage.output).max(1.0)
 }
 
+/// What a call costs at the provider's price, in dollars.
+pub(crate) fn at_price(price: Option<Price>, usage: &Usage) -> Option<f64> {
+    Some(price_of(&price?, usage.input, usage.cache_read, usage.output) as f64 / 1e9)
+}
+
 /// In billionths of a dollar: a price for a million tokens is that many thousandths of it.
 fn price_of(price: &Price, input: u64, cached: u64, output: u64) -> u64 {
     let cached = cached.min(input);
@@ -450,7 +469,7 @@ mod tests {
     /// A call with so many tokens in, and an answer of 8,000 at most.
     fn wish(input: f64, output: f64, tokens: u64, cached: u64) -> Wish {
         let price = Some(Price { input, cached_input: input / 10.0, output });
-        Wish { price, input: tokens, cached, output: 8_000 }
+        Wish { price, input: tokens, cached, output: 8_000, surcharge: Surcharge::default() }
     }
 
     fn reported(usd: f64) -> Option<Cost> {
@@ -459,6 +478,27 @@ mod tests {
 
     fn dollars_limit(usd: f64) -> Limits {
         Limits { usd: Some(usd), ..Limits::default() }
+    }
+
+    /// Credits of a plan pay 3.33 times the provider's price, and something for each call. Calls that all take the most
+    /// they may end below the limit.
+    #[tokio::test]
+    async fn a_limit_holds_for_what_leaves_the_account() {
+        let surcharge = Surcharge { times: 10.0 / 3.0, least: 0.025 };
+        for (limit, tokens) in [(0.10, 3_000), (1.0, 20_000), (1.0, 0), (0.04, 0)] {
+            let meter = Meter::new(dollars_limit(limit), Spent::default());
+            let mut calls = 0;
+            loop {
+                let wish = Wish { output: 32_000, surcharge, ..wish(1.0, 5.0, tokens, 0) };
+                let Ok(reservation) = meter.reserve(&wish).await else { break };
+                let at_price = price_of(&wish.price.unwrap(), tokens, 0, reservation.output) as f64 / 1e9;
+                let cost = (at_price * surcharge.times).max(surcharge.least);
+                reservation.settle(Usage::default(), reported(cost), None);
+                calls += 1;
+            }
+            let spent = meter.spent().usd;
+            assert!(calls > 0 && spent <= limit + 1e-8, "{calls} calls for {spent} of {limit}");
+        }
     }
 
     /// MODEL-257

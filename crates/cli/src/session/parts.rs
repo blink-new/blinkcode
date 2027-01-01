@@ -8,14 +8,14 @@ use std::{
 };
 
 use blinkcode_config::Config;
-use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
+use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog, Surcharge};
 use blinkcode_models::{Catalog, Client, EditForm, Providers};
-use blinkcode_protocol::{Event, EventBody, model::Effort};
+use blinkcode_protocol::{Cost, Event, EventBody, Role, model::Effort};
 use blinkcode_store::SessionWriter;
 use tokio::time::timeout;
 
-use super::{BLINK, Live, other_provider, own_models};
-use crate::debug_log;
+use super::{BLINK, Live, other_provider, own_models, who_pays::WhoPays};
+use crate::{debug_log, mistakes};
 
 /// What the providers, the model's profile and the person say about each model. Its name is the one
 /// of [`Providers`].
@@ -29,6 +29,7 @@ pub struct Models {
     pub live: Arc<Live>,
     /// The providers whose prices were looked for because a limit needed them. Once is enough for a session.
     pub looked: tokio::sync::Mutex<BTreeSet<String>>,
+    pub who_pays: WhoPays,
 }
 
 /// The gateway has said which models there are, and this is none of them.
@@ -119,6 +120,23 @@ impl ModelCatalog for Models {
         }
     }
 
+    async fn look_who_pays(&self, model: &str, has_limit: bool) {
+        let (provider, client, _) = self.providers.of(model);
+        if provider == BLINK && (has_limit || !self.live.now().spending_limits().is_empty()) {
+            self.who_pays.look(client.signed_in_key()).await;
+        }
+    }
+
+    fn surcharge(&self, model: &str, usd: f64) -> Surcharge {
+        if self.providers.of(model).0 == BLINK { self.who_pays.surcharge(usd) } else { Surcharge::default() }
+    }
+
+    fn learn_cost(&self, model: &str, cost: &Cost, at_price: Option<f64>) {
+        if self.providers.of(model).0 == BLINK {
+            self.who_pays.learn(cost, at_price);
+        }
+    }
+
     fn learn_window(&self, model: &str, window: u64) {
         let mut learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner);
         learned.insert(model.to_owned(), window);
@@ -202,6 +220,9 @@ impl SessionLog for Log {
             Err(_) => Event { seq: self.0.last_seq(), at: 0, agent_id: agent_id.map(str::to_owned), body },
         };
         debug_log::event(&event);
+        if matches!(&event.body, EventBody::MessageAdded { message } if message.role == Role::Assistant) {
+            mistakes::break_for_a_test("work");
+        }
         event
     }
 

@@ -218,3 +218,18 @@ async fn what_is_reviewed_is_chosen_from_a_list() {
     assert!(sent().contains("The person adds: is it right for leap years?"), "{}", sent());
     ends();
 }
+
+/// AGENT-184: a review that nobody carried out never looks like one that found nothing.
+#[tokio::test]
+async fn a_review_that_failed_is_no_clean_review() {
+    let no_money = Reply::error(402, json!({"error": {"message": "Your credits are used up"}}));
+    let cut_off = Reply::text("I looked at the first line and it");
+    let stage = repository([no_money, cut_off]).await;
+    stage.write("dates.py", BUG);
+    let ended = stage.run(&["review"]).await;
+    assert!(!matches!(ended.code, Some(0 | 11)), "{:?}: {}", ended.code, ended.stdout);
+    assert!(ended.stdout.is_empty() && ended.stderr.contains("credits are used up"), "{}", ended.stderr);
+    // One that ends without a verdict counts as one that has something to say.
+    let ended = stage.run(&["review"]).await;
+    assert_eq!(ended.code, Some(11), "{} {}", ended.stdout, ended.stderr);
+}

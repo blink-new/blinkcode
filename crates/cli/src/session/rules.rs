@@ -19,7 +19,7 @@ use serde_json::json;
 use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
-    live,
+    live, main_folder,
     saved::Left,
     usage,
     walls::{self, Closed, Held, Refused, Walls},
@@ -63,7 +63,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
     let listed = Arc::clone(&rules);
     draft.handles.rules = Some(Arc::new(move || listed.list()));
-    draft.parts.permissions = rules;
+    draft.parts.permissions = main_folder::left_alone(ground, rules);
     Ok(())
 }
 
@@ -288,6 +288,7 @@ impl Rules {
     /// The places of the settings, and those of this session.
     fn places(&self, config: &Config, places: Places) -> Places {
         let places = with_private_places(config, places).with_readable(&self.outputs);
+        let places = readable_main_folder(config).into_iter().fold(places, Places::with_readable);
         // One that was switched off since is shut. None is resolved again.
         let on: HashSet<PathBuf> = config.readable_folders(&self.found).into_iter().collect();
         let brought = self.brought.iter().filter(|folder| on.contains(*folder));
@@ -472,12 +473,30 @@ fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
 
 /// What nobody reads: the same places that the sandbox hides.
 fn with_private_places(config: &Config, places: Places) -> Places {
-    let places = places.with_private([config.paths().data.clone()]);
-    #[cfg(unix)]
-    let places = places.with_private(blinkcode_sandbox::private_places());
+    let places = places.with_private(private_places(config));
     // The same that commands may read, so that a tool doesn't refuse what `cat` shows.
     let opened = walls::readable(config, &config.project().cwd);
     opened.iter().fold(places, |places, place| places.with_legible(place))
+}
+
+fn private_places(config: &Config) -> Vec<PathBuf> {
+    #[cfg(unix)]
+    let hidden = blinkcode_sandbox::private_places();
+    #[cfg(not(unix))]
+    let hidden = Vec::new();
+    [vec![config.paths().data.clone()], hidden].concat()
+}
+
+/// In a worktree the main folder holds the same project, so it can be read, as far as a project in
+/// that place could be: where keys are kept it stays shut. `main_folder` refuses to change it.
+fn readable_main_folder(config: &Config) -> Option<PathBuf> {
+    let project = config.project();
+    let is_shut = |place: PathBuf| {
+        project.main.starts_with(&place)
+            || place.canonicalize().is_ok_and(|place| project.main.starts_with(place))
+    };
+    let is_private = private_places(config).into_iter().any(is_shut);
+    (project.main != project.root && !is_private).then(|| project.main.clone())
 }
 
 /// The same as [`Rules::refuses`] for the instructions a session begins with.

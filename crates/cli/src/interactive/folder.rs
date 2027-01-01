@@ -266,7 +266,7 @@ impl Host for Folder {
         let title = rows.iter().find(|(name, _)| name == "Session").and_then(|(_, id)| self.title_of(id));
         // The id is what one types to come back, so it stands in the command that does it.
         for (name, value) in rows.iter_mut().filter(|(name, _)| name == "Session") {
-            (*name, *value) = ("Come back".to_owned(), format!("blinkcode --resume {value}"));
+            (*name, *value) = ("Come back".to_owned(), self.args.to_come_back(value));
         }
         rows.splice(0..0, title.map(|title| ("Session".to_owned(), title)));
         rows

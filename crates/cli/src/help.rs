@@ -44,7 +44,15 @@ const GROUPS: [(&str, &[&str]); 8] = [
     ),
     (
         "Sessions",
-        &["continue_last", "resume", "fork_session", "session_id", "name", "no_session_persistence"],
+        &[
+            "continue_last",
+            "resume",
+            "fork_session",
+            "session_id",
+            "name",
+            "no_session_persistence",
+            "worktree",
+        ],
     ),
     ("Model", &["model", "fallback_model", "effort"]),
     (
@@ -70,6 +78,8 @@ const GROUPS: [(&str, &[&str]); 8] = [
             "system_prompt_file",
             "append_system_prompt",
             "append_system_prompt_file",
+            "append_agent_prompt",
+            "append_agent_prompt_file",
         ],
     ),
     ("Screen and logs", &["plain", "inline", "no_motion", "verbose", "debug", "debug_file"]),

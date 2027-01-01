@@ -150,6 +150,8 @@ pub struct Agents {
     pub own_addresses: bool,
     /// The instruction files alone, for agents whose folder is not that of the session.
     pub instructions: Option<String>,
+    /// What the person adds to the instructions of every agent, and not to those of the main one.
+    pub append: Option<String>,
 }
 
 /// Where an earlier session stopped, as its file tells it.
@@ -272,6 +274,7 @@ impl Session {
             lists,
             own_addresses: options.agents.own_addresses,
             instructions: options.agents.instructions,
+            for_agents: options.agents.append,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,
@@ -343,7 +346,11 @@ impl Session {
             *lock(&host.shared.plan) = resume.plan;
             // A new shell begins in the folder of the session, wherever the old one was.
             let begins = host.shared.cwd.display().to_string();
-            if resume.folder.is_some_and(|folder| folder != begins) {
+            if let Some(was) = resume.folder.filter(|folder| *folder != begins) {
+                host.deliver(Input::Aside(format!(
+                    "The session goes on in {begins}. Before that it was in {was}. Look at a file here before you \
+                     rely on what you saw there."
+                )));
                 host.emit(EventBody::FolderChanged { folder: begins });
             }
             host.tell_cut_off(&resume.crew);

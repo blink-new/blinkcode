@@ -35,7 +35,6 @@ use crate::{
     listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
-    meter::Wish,
     receipt::Mark,
     record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
@@ -977,12 +976,15 @@ impl Agent {
                     () = shared.parts.catalog.look_for_price(&self.using.model) => info = self.info(),
                 }
             }
-            let wish = Wish {
-                price: shared.parts.catalog.dearest(&self.using.model, input),
-                input,
-                cached: self.surely_cached(input),
-                output: longest_answer(&info, input).into(),
-            };
+            let has_limit = self.host.purses.need_a_price();
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                () = shared.parts.catalog.look_who_pays(&self.using.model, has_limit) => {}
+            }
+            let cached = self.surely_cached(input);
+            let output = longest_answer(&info, input).into();
+            let wish = self.host.wish(&self.using.model, (input, cached), output);
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),

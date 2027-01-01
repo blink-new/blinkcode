@@ -617,7 +617,8 @@ async fn a_stopped_agent_ends_whatever_it_waits_for() {
     type Waits = fn(&EventBody) -> bool;
     let (speaks, runs, asks): (Waits, Waits, Waits) = (
         |body| matches!(body, EventBody::TextDelta { text } if text == "Let me see"),
-        |body| matches!(body, EventBody::ToolStarted { .. }),
+        // That of the main agent starts it, and then it isn't there yet.
+        |body| matches!(body, EventBody::ToolStarted { call, .. } if call.name != "Task"),
         |body| matches!(body, EventBody::HookStarted { .. }),
     );
     let cases: [(&str, Vec<Script>, Vec<Hook>, Waits); 9] = [

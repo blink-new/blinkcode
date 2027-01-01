@@ -635,6 +635,8 @@ impl AgentHost {
             let reason = "This call was already declined in this session".into();
             return Err(self.deny(ready, access, reason));
         }
+        let others = self.others_here().filter(|_| destructive);
+        let reason = others.map_or(reason.clone(), |others| format!("{reason} {others}"));
         let title = format!("{} needs approval", ready.call.name);
         let fields = json!({"notification_type": "permission_prompt", "message": reason, "title": title});
         self.hooks_aside("Notification", "permission_prompt".into(), fields);
