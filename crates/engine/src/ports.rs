@@ -118,6 +118,12 @@ pub trait ModelCatalog: Send + Sync {
     /// limit in dollars, so that the next [`claim`](Self::claim) has to be right.
     async fn look_who_pays(&self, _model: &str, _has_limit: bool) {}
 
+    /// How many credits of a plan a dollar of the provider's price takes, when they pay for this model next. `None` when
+    /// dollars do, or nobody knows yet.
+    fn credits_for_a_dollar(&self, _model: &str) -> Option<f64> {
+        None
+    }
+
     /// A call cost this. Said before its claim goes. `at_price` is what it costs at the provider's price, in dollars.
     fn learn_cost(&self, _model: &str, _cost: &Cost, _at_price: Option<f64>) {}
 

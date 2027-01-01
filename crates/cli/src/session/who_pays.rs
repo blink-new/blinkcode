@@ -55,6 +55,8 @@ struct Known {
     last_times: Option<f64>,
     /// An answer has said who paid.
     is_told: bool,
+    /// What the account has said about itself, for the time before the first answer.
+    at_start: Option<Left>,
 }
 
 /// What an account had left when the session began: dollars, and credits.
@@ -89,6 +91,7 @@ impl Known {
             times: TIMES,
             last_times: None,
             is_told: false,
+            at_start: None,
         }
     }
 }
@@ -159,11 +162,16 @@ impl WhoPays {
         Claim { surcharge, held: Some(Box::new(Held { known: Arc::clone(&self.known), usd })) }
     }
 
+    /// The account has said what is left, for everybody who wants to know who pays next.
+    pub fn began_with(&self, left: Option<Left>) {
+        self.known().at_start = left;
+    }
+
     /// How many credits a dollar of a provider's price takes, when credits pay next. An answer says that best, and
     /// before the first one what was left at the start. Nothing here changes what a limit sets aside.
-    pub fn credits_for_a_dollar(&self, left: Option<Left>) -> Option<f64> {
+    pub fn credits_for_a_dollar(&self) -> Option<f64> {
         let known = self.known();
-        let pays = match left {
+        let pays = match known.at_start {
             _ if known.is_told => known.by_credits,
             Some(left) => left.balance <= 0.0 && left.credits >= 1.0,
             None => false,
@@ -223,28 +231,27 @@ mod tests {
     /// 4P14
     #[test]
     fn what_a_price_is_in_credits() {
-        let left = |balance: f64, credits: f64| Some(Left { balance, credits });
         let who = with(None, 0.0);
+        let with_left = |balance: f64, credits: f64| {
+            who.began_with(Some(Left { balance, credits }));
+            who.credits_for_a_dollar()
+        };
         let usual = TIMES / CREDIT_USD;
-        assert_eq!(who.credits_for_a_dollar(None), None, "nobody knows yet");
-        assert_eq!(who.credits_for_a_dollar(left(5.0, 100.0)), None, "the balance goes first");
-        assert_eq!(who.credits_for_a_dollar(left(0.0, 0.0)), None, "there are none");
-        assert_eq!(who.credits_for_a_dollar(left(0.0, 100.0)), Some(usual));
+        assert_eq!(who.credits_for_a_dollar(), None, "nobody knows yet");
+        assert_eq!(with_left(5.0, 100.0), None, "the balance goes first");
+        assert_eq!(with_left(0.0, 0.0), None, "there are none");
+        assert_eq!(with_left(0.0, 100.0), Some(usual));
         // Next to nothing says nothing about the rate.
         who.learn(&by_credits(0.001, 0.004), Some(0.0001));
-        assert_eq!(who.credits_for_a_dollar(left(5.0, 100.0)), Some(usual), "an answer knows better");
+        assert_eq!(with_left(5.0, 100.0), Some(usual), "an answer knows better");
         who.learn(&by_credits(0.5, 2.0), Some(0.0625));
-        assert_eq!(who.credits_for_a_dollar(None), Some(32.0));
+        assert_eq!(who.credits_for_a_dollar(), Some(32.0));
         who.learn(&by_credits(0.0625, 0.25), Some(0.03125));
-        assert_eq!(
-            who.credits_for_a_dollar(None),
-            Some(8.0),
-            "a lower one counts as well, also of a small call"
-        );
+        assert_eq!(who.credits_for_a_dollar(), Some(8.0), "a lower one counts as well, also of a small call");
         who.learn(&Cost::estimated(0.1), None);
-        assert_eq!(who.credits_for_a_dollar(None), Some(8.0), "our own guess says nothing");
+        assert_eq!(who.credits_for_a_dollar(), Some(8.0), "our own guess says nothing");
         who.learn(&Cost::reported(0.1), None);
-        assert_eq!(who.credits_for_a_dollar(None), None, "somebody has added money");
+        assert_eq!(who.credits_for_a_dollar(), None, "somebody has added money");
     }
 
     #[test]
@@ -288,11 +295,12 @@ mod tests {
     #[test]
     fn another_account_begins_anew() {
         let who = with(Some(0.0), 100.0);
+        who.began_with(Some(Left { balance: 0.0, credits: 100.0 }));
         who.learn(&by_credits(1.0, 2.0), Some(0.2));
         let on_its_way = who.claim(0.5);
-        assert!(who.credits_for_a_dollar(None).is_some() && on_its_way.surcharge != Surcharge::default());
+        assert!(who.credits_for_a_dollar().is_some() && on_its_way.surcharge != Surcharge::default());
         who.another_account();
-        assert_eq!(who.credits_for_a_dollar(None), None);
+        assert_eq!(who.credits_for_a_dollar(), None);
         assert_eq!(who.claim(0.5).surcharge, Surcharge::default(), "nobody knows yet");
         assert!(!who.known().is_asked && who.known().on_the_way == 0.5);
         drop(on_its_way);

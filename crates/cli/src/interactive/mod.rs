@@ -611,7 +611,8 @@ fn look_at_account(
         let help = paying.trouble().await;
         // The answer names the plan as well.
         paying.plan().into_iter().for_each(|plan| inbox.payer(Some(plan)));
-        inbox.pays_in(who_pays.credits_for_a_dollar(paying.left()));
+        who_pays.began_with(paying.left());
+        inbox.pays_in(who_pays.credits_for_a_dollar());
         help
     }
 }
@@ -747,7 +748,7 @@ async fn relay(
                         let paid = plan_credits::first_time(&event.body, "/usage");
                         if matches!(event.body, EventBody::UsageUpdated { .. }) {
                             called.send_modify(|count| *count += 1);
-                            inbox.pays_in(now.started.who_pays.credits_for_a_dollar(paying.left()));
+                            inbox.pays_in(now.started.who_pays.credits_for_a_dollar());
                         }
                         if now.started.facts.event(&event) {
                             now.tell.send_replace(now.started.facts.clone());

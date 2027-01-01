@@ -385,7 +385,7 @@ async fn the_list_says_that_a_gateway_itself_is_not_covered() {
 }
 
 /// F-0395: another model has read nothing yet, and one line says what that costs before anything is
-/// sent. A short talk is not worth one.
+/// sent, in what pays for it (4P14). A short talk is not worth one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_says_what_reading_everything_again_costs() {
     let long = |answer: &str| {
@@ -394,25 +394,32 @@ async fn a_change_says_what_reading_everything_again_costs() {
             json!({"choices": [], "usage": {"prompt_tokens": 60_000, "completion_tokens": 10}}),
         ])
     };
-    let stage = Stage::new([Reply::text("Short."), long("Long.")]).await;
-    let price = json!({"input": 2.0, "output": 4.0});
-    settings(&stage, &json!({"models": {"test/other": {"price": price}, "test/third": {"price": price}}}));
-    let terminal = open(&stage, &[], &[]);
-    terminal.wait_until("an empty prompt", is_idle).unwrap();
-    say(&terminal, "one");
-    terminal.wait_for("Short.").unwrap();
-    ended(&terminal);
-    choose(&terminal, "/model test/other");
-    wait_for_model(&terminal, "other");
-    say(&terminal, "two");
-    terminal.wait_for("Long.").unwrap();
-    ended(&terminal);
-    assert!(!terminal.screen().contains("reads the whole"), "{}", terminal.screen());
-    choose(&terminal, "/model test/third");
-    wait_for_words(&terminal, "about 60k tokens. That costs about $0.12.");
-    assert_eq!(asked(&stage.model).len(), 2, "said before anything is sent");
-    terminal.press(Key::Escape).unwrap();
-    assert_eq!(leave(terminal), 0);
+    for (balance, credits, costs) in [(50, 0, "$0.12"), (0, 500, "1.6 credits")] {
+        let stage = Stage::new([Reply::text("Short."), long("Long.")]).await;
+        let left = json!({"data": {"remaining": balance, "plan_credits": credits}});
+        stage.model.route("/api/v1/ai/credits", Reply::json(left));
+        let price = json!({"input": 2.0, "output": 4.0});
+        settings(
+            &stage,
+            &json!({"models": {"test/other": {"price": price}, "test/third": {"price": price}}}),
+        );
+        let terminal = open(&stage, &[], &[]);
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        say(&terminal, "one");
+        terminal.wait_for("Short.").unwrap();
+        ended(&terminal);
+        choose(&terminal, "/model test/other");
+        wait_for_model(&terminal, "other");
+        say(&terminal, "two");
+        terminal.wait_for("Long.").unwrap();
+        ended(&terminal);
+        assert!(!terminal.screen().contains("reads the whole"), "{}", terminal.screen());
+        choose(&terminal, "/model test/third");
+        wait_for_words(&terminal, &format!("about 60k tokens. That costs about {costs}."));
+        assert_eq!(asked(&stage.model).len(), 2, "said before anything is sent");
+        terminal.press(Key::Escape).unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
 }
 
 /// Without a screen the same command does the same.

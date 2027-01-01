@@ -149,6 +149,10 @@ impl ModelCatalog for Models {
         if self.is_at_blink(model) { self.who_pays.claim(usd) } else { Claim::default() }
     }
 
+    fn credits_for_a_dollar(&self, model: &str) -> Option<f64> {
+        self.who_pays.credits_for_a_dollar().filter(|_| self.is_at_blink(model))
+    }
+
     fn learn_cost(&self, model: &str, cost: &Cost, at_price: Option<f64>) {
         if self.is_at_blink(model) {
             self.who_pays.learn(cost, at_price);

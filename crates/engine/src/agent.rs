@@ -931,7 +931,15 @@ impl Agent {
         let model = &self.using.model;
         let cost = match self.info().price {
             Some(price) if price.input > 0.0 => {
-                format!("That costs about ${:.2}.", tokens as f64 * price.input / 1e6)
+                let usd = tokens as f64 * price.input / 1e6;
+                match self.host.shared.parts.catalog.credits_for_a_dollar(model).map(|credits| usd * credits)
+                {
+                    Some(credits) if credits < 0.01 => "That costs under 0.01 credits.".to_owned(),
+                    Some(credits) => {
+                        format!("That costs about {} credits.", (credits * 100.0).round() / 100.0)
+                    }
+                    None => format!("That costs about ${usd:.2}."),
+                }
             }
             Some(_) => return,
             None => "Nobody knows what it costs.".to_owned(),
