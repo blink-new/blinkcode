@@ -932,7 +932,13 @@ impl App {
     /// Returns false when it isn't a command, so it is a message.
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
-        let asked = commands::read(text);
+        let asked = match commands::read(text) {
+            // Its words stay in the prompt.
+            plan @ Asked::Plan(_) => plan,
+            // A long paste stands in the prompt as one sign, and the command gets what it stands for.
+            _ if text == self.draft.text() => commands::read(&self.draft.full_text()),
+            asked => asked,
+        };
         (self.is_answering, self.has_asked) = (true, true);
         let plans = matches!(&asked, Asked::Plan(what) if !what.is_empty());
         if self.shown_agent.is_some() && (plans || matches!(asked, Asked::Engine(_) | Asked::Redo)) {
@@ -976,6 +982,10 @@ impl App {
             Asked::Elsewhere(why) => {
                 self.answered = Some(text.to_owned());
                 self.say(&format!("{why}    enter send as a message"));
+                return true;
+            }
+            Asked::Beside(_) if self.draft.has_pictures() => {
+                self.say("/btw takes no pictures. Send it as a prompt");
                 return true;
             }
             // What stands behind it is a prompt like any other, with its pastes and pictures.
