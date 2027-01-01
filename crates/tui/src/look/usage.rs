@@ -3,7 +3,7 @@
 use super::{
     bar::{bar, percent, percents},
     signs::{GAP, POINT},
-    start::notes_in_words,
+    start::things,
 };
 use crate::{
     format::{self, Spent, credits, dollars, in_credits},
@@ -494,7 +494,7 @@ pub fn status(
         out.extend(rows_of("MCP servers", servers));
     }
     if let count @ 1.. = more.iter().filter(|(name, _)| is_note(name)).count() {
-        out.extend(rows_of("Setup", &notes_in_words(count)));
+        out.extend(rows_of("Setup", &format!("{} to check · /doctor", things(count))));
     }
     out.push(Line::default());
     out.extend(page.context());

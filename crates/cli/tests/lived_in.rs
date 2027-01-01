@@ -393,7 +393,12 @@ async fn every_page_says_the_same_about_what_does_not_work() {
     let screen = if screen.contains('•') { screen } else { terminal.wait_for("•").unwrap() };
     let text = in_one_line(&screen);
     assert!(text.contains("• MCP server gone: program isn't installed · /mcp"), "{screen}");
-    assert!(text.contains("• Hook ~/.claude/hooks/gone.sh for Stop can't run: "), "{screen}");
+    assert!(
+        text.contains(
+            "• Hook ~/.claude/hooks/gone.sh for Stop can't run, because its script isn't there · /hooks"
+        ),
+        "{screen}"
+    );
     assert_eq!(screen.matches('•').count(), 2, "each once: {screen}");
     close_the_page(&terminal);
     say(&terminal, "/mcp");
@@ -402,5 +407,5 @@ async fn every_page_says_the_same_about_what_does_not_work() {
     say(&terminal, "/status");
     let screen = terminal.wait_for("1 doesn't work").unwrap();
     assert!(!screen.contains("connected") && !screen.contains("isn't installed"), "{screen}");
-    terminal.wait_for("1 thing to check in your setup · /doctor").unwrap();
+    terminal.wait_for("1 thing to check · /doctor").unwrap();
 }

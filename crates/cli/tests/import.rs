@@ -72,7 +72,7 @@ async fn the_settings_of_opencode_come_over() {
         &shown,
         &[
             "+ model: acme:coder",
-            "+ providers.acme: providers.acme at http://127.0.0.1",
+            "+ providers.acme: at http://127.0.0.1",
             "- providers.acme: the key in the file isn't copied",
             "+ permissions, deny read *.env: permissions.deny Read(*.env)",
             "all commands but git status * are refused there",

@@ -30,7 +30,7 @@ fn status_and_doctor_share_nothing_twice() {
     run(&mut person, "/status");
     person.app.show_status(more());
     let page = person.screen();
-    for words in ["try `echo`", "2 things to check in your setup · /doctor"] {
+    for words in ["try `echo`", "2 things to check · /doctor"] {
         assert!(page.contains(words), "{words}: {page}");
     }
     assert!(!page.contains("ollama"), "{page}");

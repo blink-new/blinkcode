@@ -307,9 +307,13 @@ impl Start<'_> {
     }
 }
 
+pub fn things(count: usize) -> String {
+    format::plural(count, "thing", "things")
+}
+
 /// `2 things to check in your setup · /doctor`
 pub fn notes_in_words(count: usize) -> String {
-    format!("{} to check in your setup · /doctor", format::plural(count, "thing", "things"))
+    format!("{} to check in your setup · /doctor", things(count))
 }
 
 /// How to begin. In a narrow window the last line is missed the least.

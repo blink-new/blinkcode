@@ -84,9 +84,7 @@ impl State {
     /// It failed because it isn't there, and that was said before.
     fn is_about_a_missing_hook(&self, text: &str) -> bool {
         let is_gone = |hook: &str| {
-            self.set_up
-                .iter()
-                .any(|note| note.strip_prefix(hook).is_some_and(|rest| rest.starts_with(HOOK_GONE)))
+            self.set_up.iter().any(|note| note.strip_prefix(hook).is_some_and(|rest| rest == HOOK_GONE))
         };
         text.split_once(" failed: ").is_some_and(|(hook, _)| is_gone(hook))
     }
