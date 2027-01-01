@@ -18,7 +18,7 @@ use crate::{
     answer::Draft,
     host::AgentHost,
     lock,
-    meter::{SetAside, share_of_reading},
+    meter::{SetAside, at_price, share_of_reading},
 };
 
 /// How long to wait for the price once an answer has ended.
@@ -179,6 +179,9 @@ impl Call<'_> {
             usage.input = self.input;
         }
         let (cost, news) = reservation.settle(usage, bill.cost, self.info.price);
+        if let Some(cost) = cost.as_ref().filter(|cost| cost.reported) {
+            self.host.shared.parts.catalog.learn_cost(model, cost, at_price(self.info.price, &usage));
+        }
         self.host.emit(EventBody::UsageUpdated {
             model: model.to_owned(),
             usage,

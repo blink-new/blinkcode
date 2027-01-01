@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
+    Access, AnsweredBy, Cost, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
     ToolSpec,
     report::{FileCount, RewindPlan},
 };
@@ -107,6 +107,19 @@ pub trait ModelCatalog: Send + Sync {
     /// time. What it finds is in the next [`info`](Self::info).
     async fn look_for_price(&self, _model: &str) {}
 
+    /// Who pays can take more for a call than the provider's price. `usd` is the most that this call costs at that
+    /// price.
+    fn surcharge(&self, _model: &str, _usd: f64) -> Surcharge {
+        Surcharge::default()
+    }
+
+    /// Finds out who pays, for a short time and once in a session. `has_limit` means that somebody gave this session a
+    /// limit in dollars, so that the next [`surcharge`](Self::surcharge) has to be right.
+    async fn look_who_pays(&self, _model: &str, _has_limit: bool) {}
+
+    /// A call cost this, as who is paid has said it. `at_price` is what it costs at the provider's price, in dollars.
+    fn learn_cost(&self, _model: &str, _cost: &Cost, _at_price: Option<f64>) {}
+
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
     fn learn_window(&self, _model: &str, _window: u64) {}
@@ -148,6 +161,21 @@ impl Default for ModelInfo {
             compact_at: None,
             remind_to_check: false,
         }
+    }
+}
+
+/// How much more than the provider's price a call may take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surcharge {
+    /// So many times that price.
+    pub times: f64,
+    /// And at least so much for a call, in dollars.
+    pub least: f64,
+}
+
+impl Default for Surcharge {
+    fn default() -> Self {
+        Self { times: 1.0, least: 0.0 }
     }
 }
 

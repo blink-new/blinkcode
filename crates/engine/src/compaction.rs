@@ -22,7 +22,6 @@ use crate::{
     host::{AgentHost, Wanted},
     listen::{Call, Heard},
     lock,
-    meter::Wish,
     record::{StartText, skills_in},
     retry::{Failures, Next},
     steps,
@@ -558,12 +557,8 @@ pub(crate) async fn ask_beside(
     let mut failures = Failures::default();
     let mut without_text = 0;
     loop {
-        let wish = Wish {
-            price: host.shared.parts.catalog.dearest(&request.model, input),
-            input,
-            cached,
-            output: request.max_output_tokens.unwrap_or_else(|| longest_answer(info, input)).into(),
-        };
+        let output = request.max_output_tokens.unwrap_or_else(|| longest_answer(info, input)).into();
+        let wish = host.wish(&request.model, (input, cached), output);
         let reservation = host.set_aside(wish).await?;
         let call = Call { host, info, input, live: false };
         let most = reservation.most_output.or(request.max_output_tokens);

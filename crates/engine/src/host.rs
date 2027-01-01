@@ -26,7 +26,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict, Watch,
+    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Surcharge, Verdict, Watch,
     asides::RunLimits,
     crew::{Crew, Touched, held_to},
     hooks::HookSet,
@@ -523,6 +523,14 @@ impl AgentHost {
     pub fn record(&self, body: EventBody) -> u64 {
         lock(&self.shared.usage).take(self.id.as_deref(), &body);
         self.shared.outbox.emit(self.id.as_deref(), body)
+    }
+
+    /// What a call would like to do, at the dearest price that can apply, with what who pays takes on top.
+    pub fn wish(&self, model: &str, (input, cached): (u64, u64), output: u64) -> Wish {
+        let catalog = &self.shared.parts.catalog;
+        let price = catalog.dearest(model, input);
+        let wish = Wish { price, input, cached, output, surcharge: Surcharge::default() };
+        Wish { surcharge: catalog.surcharge(model, wish.at_price()), ..wish }
     }
 
     /// Sets money aside for a call, and says so when that has to wait.
