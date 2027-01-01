@@ -301,3 +301,66 @@ async fn a_server_is_removed_after_a_yes() {
     assert_eq!(saved(&stage)["providers"].get("llm"), None);
     assert_eq!(server.requests().len(), 0);
 }
+
+/// In the terminal's own scrollback one page takes the place of the one before, what stood above stays, and the cursor
+/// stands behind what is typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_in_the_scrollback_take_nothing_from_the_shell() {
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
+    let home = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("settings.json"), json!({"screen": {"fullScreen": false}}).to_string()).unwrap();
+    let script = "echo before one; echo before two; \"$BLINKCODE\" connect; echo after";
+    let terminal = open_shell(&stage, script, &ALONE);
+    terminal.wait_for("Where is your server?").unwrap();
+    for letter in "localhorst".chars() {
+        terminal.type_text(&letter.to_string()).unwrap();
+    }
+    for _ in 0..3 {
+        terminal.press(Key::Backspace).unwrap();
+    }
+    terminal.wait_for("›   localho ").unwrap();
+    let above = |screen: &str| {
+        let rows: Vec<&str> = screen.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+        rows.starts_with(&["before one", "before two"]) && screen.matches("Blink Code").count() == 1
+    };
+    let screen = terminal.screen();
+    assert!(above(&screen), "{screen}");
+    terminal.press(Key::Ctrl('u')).unwrap();
+    is_looked_at(&server);
+    terminal.type_text(&address(&server)).unwrap();
+    enter_until(&terminal, "Which models do you want to use?");
+    terminal.wait_until("the list below the shell's lines", above).unwrap();
+    enter_until(&terminal, "What should it be called?");
+    terminal.wait_until("the name below the shell's lines", above).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Which models do you want to use?").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Where is your server?").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("after").unwrap();
+    let screen = terminal.screen();
+    let rows: Vec<&str> = screen.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    assert_eq!(rows, ["before one", "before two", "Nothing was changed.", "after"], "{screen}");
+}
+
+/// With a screen reader each page is said once, and each letter that is typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_reader_hears_the_pages_and_answers_in_words() {
+    let (stage, server) = (Stage::new([]).await, server(&["small", "large"]).await);
+    let home = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("settings.json"), json!({"screen": {"screenReader": true}}).to_string())
+        .unwrap();
+    is_looked_at(&server);
+    let terminal = open(&stage, &["connect", server.url()], &ALONE);
+    terminal.wait_for("2. large, 33k").unwrap();
+    terminal.type_text("big").unwrap();
+    enter_until(&terminal, "Nothing fits big.");
+    terminal.type_text("1,2").unwrap();
+    enter_until(&terminal, "What should it be called?");
+    terminal.type_text("-too").unwrap();
+    enter_until(&terminal, "New sessions use local-too:small.");
+    let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    assert!(!raw.contains("\u{1b}[?1049h") && !raw.contains("\u{1b}[H"), "{raw:?}");
+}
