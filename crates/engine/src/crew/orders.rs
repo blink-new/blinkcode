@@ -65,7 +65,14 @@ impl AgentHost {
         let input = json!({"command": command});
         let access = Access::Execute { command: command.into(), cwd: cwd.into(), unconfined_reason: None };
         let mode = self.mode();
-        let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd };
+        let check = PermissionCheck {
+            tool: "Bash",
+            input: &input,
+            access: &access,
+            mode,
+            cwd,
+            agent_id: self.id.as_deref(),
+        };
         let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);
         let fields = json!({"tool_name": "Bash", "tool_input": input, "tool_use_id": "", "cwd": cwd});
         let said =

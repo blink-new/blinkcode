@@ -4,9 +4,13 @@
 
 mod support;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::is_idle};
 use serde_json::{Value, json};
-use support::*;
+use support::{person::*, *};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 
 const STREAM: [&str; 2] = ["--output-format", "stream-json"];
 
@@ -191,6 +195,29 @@ async fn an_answer_that_hangs_is_asked_for_again_without_doubling_its_words() {
     assert_eq!(last.matches("The word is").count(), 1, "{last}");
 }
 
+/// Headers from a command of the person: the command doesn't see our own key, and what it prints is
+/// hidden like any key, although it came long after the session began.
+#[tokio::test]
+#[cfg(unix)]
+async fn headers_of_a_command_are_secret_and_it_sees_none_of_ours() {
+    const TOKEN: &str = "token-from-a-command-77";
+    let stage = Stage::new([]).await;
+    let server =
+        blinkcode_testkit::FakeModel::start([Reply::text(&format!("I saw {TOKEN} there."))]).await.unwrap();
+    server.route("/v1/models", Reply::json(json!({"data": []})));
+    let seen = stage.home.path().join("seen");
+    let line = format!("env > '{}'; echo '{{\"X-Token\": \"{TOKEN}\"}}'", seen.display());
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = json!({"baseUrl": format!("{}/v1", server.url()), "headersHelper": line});
+    std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": own}}).to_string()).unwrap();
+    let ended = stage.run(&["-p", "go", "--model", "mine:small"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "I saw [hidden] there."), "{}", ended.stderr);
+    assert_eq!(server.requests().last().unwrap().header("x-token"), Some(TOKEN));
+    let environment = std::fs::read_to_string(seen).unwrap();
+    assert!(environment.contains("HOME=") && !environment.contains("BLINK_API_KEY"), "{environment}");
+}
+
 /// MODEL-034: how long an answer may be silent is a setting of its provider.
 #[tokio::test]
 async fn settings_of_a_provider_reach_its_requests() {
@@ -213,6 +240,17 @@ async fn settings_of_a_provider_reach_its_requests() {
     let retry = lines.iter().find(|line| line["type"] == "retrying").unwrap();
     assert!(retry["reason"].as_str().unwrap().contains("nothing came for 1 seconds"), "{retry}");
     assert_eq!(ended.result()["result"], "In time.");
+}
+
+/// 3N4: the terminal shows a command to type without any Markdown punctuation.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_command_to_start_ollama_is_readable_on_screen() {
+    let stage = Stage::new([]).await;
+    let terminal = person::open(&stage, &["--model", "ollama:qwen3.5"], &[("OLLAMA_HOST", "127.0.0.1:9")]);
+    terminal.wait_for("/ commands").unwrap();
+    person::say(&terminal, "hi");
+    let screen = terminal.wait_for("ollama serve").unwrap();
+    assert!(screen.contains("Ollama isn't running") && !screen.contains('`'), "{screen}");
 }
 
 /// A server on this computer that wasn't started: waiting doesn't bring it, and whoever asked has to know what
@@ -239,4 +277,36 @@ async fn a_server_here_that_was_not_started_is_named_at_once() {
     let ended = run(&["--fallback-model", MODEL]).await;
     assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "From the other one."), "{}", ended.stderr);
     assert!(!ended.stderr.contains("Trying again"), "{}", ended.stderr);
+}
+
+/// 3N6: the start page says that Ollama isn't running, before anybody has asked in vain, and no longer as soon as
+/// it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_page_says_that_a_server_here_is_not_running() {
+    let stage = Stage::new([]).await;
+    // No system gives such a port to a connection of its own, so nobody else is there meanwhile.
+    let port = 20_000 + std::process::id() % 10_000;
+    let place = format!("127.0.0.1:{port}");
+    let terminal = open(&stage, &["--model", "ollama:qwen3.5"], &[("OLLAMA_HOST", &place)]);
+    terminal
+        .wait_until("the start page with the line", |screen| {
+            is_idle(screen) && screen.contains(&format!("Ollama isn't running at http://{place}"))
+        })
+        .unwrap();
+    wait_for_words(&terminal, "Start it with ollama serve, or open the app.");
+
+    let server = TcpListener::bind(&place).await.unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = server.accept().await {
+            if stream.read(&mut [0; 4_096]).await.is_ok_and(|read| read == 0) {
+                continue;
+            }
+            let body = r#"{"data": [{"id": "qwen3.5"}]}"#;
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+            let answer = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+            stream.write_all(answer.as_bytes()).await.ok();
+        }
+    });
+    terminal.wait_until("the line to go", |screen| !screen.contains("isn't running")).unwrap();
+    assert_eq!(leave(terminal), 0);
 }

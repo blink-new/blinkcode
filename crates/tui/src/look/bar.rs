@@ -21,6 +21,28 @@ pub fn percent(share: f64) -> String {
     format!("{}%", if number < 100.0 { whole.min(99.0) } else { whole })
 }
 
+/// The same for the parts of one whole: together they are 100%. The largest remainders are rounded up, and a little
+/// is never none.
+pub fn percents(shares: &[f64]) -> Vec<String> {
+    // As above, a hair can be missing to a whole number.
+    let numbers: Vec<f64> = shares.iter().map(|share| share.max(0.0) * 100.0 + 1e-6).collect();
+    let mut whole: Vec<u64> = numbers.iter().map(|number| number.floor() as u64).collect();
+    let rest = |at: &usize| numbers[*at].fract();
+    let mut order: Vec<usize> = (0..shares.len()).collect();
+    order.sort_by(|one, other| rest(other).total_cmp(&rest(one)));
+    let all = (shares.iter().sum::<f64>() * 100.0).round() as u64;
+    let missing = all.saturating_sub(whole.iter().sum()) as usize;
+    order.iter().take(missing).for_each(|at| whole[*at] += 1);
+    let largest = (0..shares.len()).max_by(|one, other| shares[*one].total_cmp(&shares[*other]));
+    for at in 0..shares.len() {
+        if let (true, 0, Some(largest)) = (shares[at] > 0.0, whole[at], largest) {
+            whole[at] = 1;
+            whole[largest] = whole[largest].saturating_sub(1);
+        }
+    }
+    whole.iter().map(|whole| format!("{whole}%")).collect()
+}
+
 /// `███░░░░░   38% full` in at most `width` columns. Without a word only the bar.
 pub fn bar(share: f64, word: &str, width: usize) -> Line {
     let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
@@ -60,6 +82,17 @@ mod tests {
             (f64::NAN, "0%"),
         ] {
             assert_eq!(percent(share), said, "{share}");
+        }
+        for (shares, said) in [
+            (&[0.974, 0.026][..], &["97%", "3%"][..]),
+            (&[0.999, 0.001], &["99%", "1%"]),
+            (&[0.5, 0.5], &["50%", "50%"]),
+            (&[1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0], &["34%", "33%", "33%"]),
+            (&[1.0, 0.0], &["100%", "0%"]),
+            (&[1.0], &["100%"]),
+            (&[], &[]),
+        ] {
+            assert_eq!(percents(shares), said, "{shares:?}");
         }
         for width in 0..90 {
             for share in [0.0, 0.001, 0.5, 0.999, 1.0] {

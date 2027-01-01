@@ -2,10 +2,6 @@
 source: crates/tui/tests/look.rs
 expression: "screen_after(\"receipt\", (50, 24), ask)"
 ---
-
-    B   orders on main   2 files  +40 −2   /undo
-
-
         Choose a model      $ per million tokens
     ›    Type a model or its maker
         Model                     Input   Output
@@ -18,10 +14,15 @@ expression: "screen_after(\"receipt\", (50, 24), ask)"
         GPT-6.3 Astra            $8.00  $40.00
         Gemini 4 Neon            $3.00  $15.00
         GPT-6 Luna               $0.056  $0.2248
+
+
+
+
+
         Type to find 352 others
         deepseek/deepseek-v4.1-flash
         In use
         Thinking   off  low  high  max
         enter switch    esc cancel
 
-        DeepSeek V4.1 F…  ▸▸ Ask first on     5%
+        DeepSeek V4.1 F…  ?  Ask first on     5%

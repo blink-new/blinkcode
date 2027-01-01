@@ -161,7 +161,7 @@ mod unix {
         pub hidden: &'a [PathBuf],
         pub shown: &'a [PathBuf],
         pub ours: &'a [PathBuf],
-        pub at_home: &'a [(PathBuf, &'static str)],
+        pub at_home: &'a [plan::AtHome],
         pub kept: &'a [plan::Kept],
         /// Sockets of programs outside that the person opened.
         pub sockets: &'a [PathBuf],

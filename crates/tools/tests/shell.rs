@@ -56,6 +56,55 @@ async fn an_exit_code_says_how_a_command_really_ended() {
     assert_eq!(code("BashOutput", json!({"shell_id": "shell_5"})).await, (None, false));
 }
 
+/// How each step of a line ended is noted when somebody asks for it, and the command can't notice: it prints the same
+/// and ends the same, also when it looks at `$?`, `PIPESTATUS` or `$_`.
+#[tokio::test]
+async fn the_steps_of_a_line_are_noted_without_changing_it() {
+    let (plain, mut noting) = (Bench::new(), Bench::new());
+    noting.notes_steps = true;
+    for (line, steps) in [
+        ("sh -c 'echo a; exit 3' 2>&1 | tail -20", vec!["0", "0", "0 3 0", "0 3 0"]),
+        (
+            "sh -c 'exit 3' > f 2>&1; code=$?; tail -5 f; echo \"exit $code\"",
+            vec!["0", "3 3", "0 0", "0 0", "0 0", "0 0"],
+        ),
+        ("sh -c 'exit 3' | cat; echo \"${PIPESTATUS[0]}\"", vec!["0", "0", "0 3 0", "0 0", "0 0"]),
+        ("(cd / && sh -c 'exit 3') | cat; exit ${PIPESTATUS[0]}", vec!["0", "0 3 0", "3 3 0", "3 3 0"]),
+        ("mkdir -p a/b && cd $_ && basename $PWD", vec!["0", "0 0", "0 0", "0 0", "0 0"]),
+        (
+            "set -eu; false | true; echo $?; false; echo never",
+            vec!["0", "0 0", "0 0", "0 1 0", "0 0", "1 1", "1 1"],
+        ),
+        ("{ echo a; false; } > g; cat g", vec!["0", "0 0", "1 1", "0 0", "0 0"]),
+        ("exec sh -c 'exit 5'", vec![]),
+    ] {
+        let input = || json!({"command": line});
+        let (one, two) =
+            (plain.call("Bash", input()).await.unwrap(), noting.call("Bash", input()).await.unwrap());
+        let text = |bench: &Bench, output: &blinkcode_api::ToolOutput| {
+            format!("{:?}", output.content).replace(&bench.root().display().to_string(), "")
+        };
+        assert_eq!((one.exit_code, text(&plain, &one)), (two.exit_code, text(&noting, &two)), "{line}");
+        assert!(one.steps.is_empty(), "{line}");
+        // Before the first command there was only our own.
+        let noted = two.steps.iter().enumerate().map(|(at, step)| {
+            let codes = if at == 0 { &step[..1] } else { &step[..] };
+            codes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ")
+        });
+        let mut noted: Vec<_> = noted.collect();
+        // In the middle of a pipe nobody asks what came before it.
+        noted
+            .iter_mut()
+            .zip(&steps)
+            .filter(|(_, wanted)| **wanted == "0")
+            .for_each(|(step, _)| "0".clone_into(step));
+        assert_eq!(noted, steps, "{line}");
+        for bench in [&plain, &noting] {
+            bench.ok("Bash", json!({"command": format!("cd {}", bench.root().display())})).await;
+        }
+    }
+}
+
 /// CC-251, SAFE-037
 #[tokio::test]
 async fn the_folder_is_kept_and_variables_are_not() {

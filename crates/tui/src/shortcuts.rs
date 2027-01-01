@@ -11,25 +11,26 @@ use crate::{
 /// How long the next key of a shortcut of several keys may take.
 const NEXT_MS: u64 = 3_000;
 
-/// Something a key does, with the key it has at first.
-pub const ACTIONS: &[(&str, &str, &str)] = &[
-    ("commands", "ctrl+p", "Everything that can be done"),
-    ("mode", "shift+tab", "The next permission mode"),
-    ("model", "alt+p", "Another model"),
-    ("effort", "alt+t", "How long the model thinks"),
-    ("agents", "ctrl+t", "The agents"),
-    ("stop-agents", "alt+x", "Stop all agents, pressed twice"),
-    ("steps", "alt+s", "The steps of the work above the prompt, or away"),
-    ("view", "alt+o", "See more or less: normal, verbose, focus"),
-    ("read", "ctrl+o", "Read all of what is cut short, and search in it"),
-    ("editor", "ctrl+g", "Write the prompt in your own editor"),
-    ("history", "ctrl+r", "Search earlier prompts"),
-    ("background", "ctrl+b", "Leave what runs to itself, and go on"),
-    ("aside", "ctrl+s", "Put the prompt aside, and bring it back"),
-    ("new-line", "ctrl+j", "New line"),
-    ("take-back", "ctrl+_", "Take back what was typed"),
-    ("redraw", "ctrl+l", "Draw the screen again"),
-    ("pause", "ctrl+z", "Pause the program and go to the shell"),
+/// Something a key does, as the file calls it, with the key it has at first. What people read is
+/// [`crate::app::key_name`].
+pub const ACTIONS: &[(&str, &str)] = &[
+    ("commands", "ctrl+p"),
+    ("mode", "shift+tab"),
+    ("model", "alt+p"),
+    ("effort", "alt+t"),
+    ("agents", "ctrl+t"),
+    ("stop-agents", "alt+x"),
+    ("steps", "alt+s"),
+    ("view", "alt+o"),
+    ("read", "ctrl+o"),
+    ("editor", "ctrl+g"),
+    ("history", "ctrl+r"),
+    ("background", "ctrl+b"),
+    ("aside", "ctrl+s"),
+    ("new-line", "ctrl+j"),
+    ("take-back", "ctrl+_"),
+    ("redraw", "ctrl+l"),
+    ("pause", "ctrl+z"),
 ];
 
 /// They stop, leave, send and close, everywhere. Without them there would be no way out. The
@@ -130,7 +131,7 @@ impl Shortcuts {
 
     /// The keys that do this now, the person's own ones first.
     pub fn keys_of(&self, action: &str) -> String {
-        let default = ACTIONS.iter().find(|(name, ..)| *name == action).map(|(_, key, _)| *key);
+        let default = ACTIONS.iter().find(|(name, _)| *name == action).map(|(_, key)| *key);
         let own = self.own.iter().filter(|own| own.does == action).map(|own| shown(&own.keys));
         let is_free =
             |key: &&str| key_named(key).is_ok_and(|key| !self.own.iter().any(|own| own.keys[0] == key));
@@ -155,11 +156,22 @@ pub fn may_change(key: Key) -> Result<String, String> {
     Ok(name)
 }
 
+/// Whether the file has keys that can be taken out. One that nobody can read has.
+pub fn has_own(text: &str) -> Result<bool, String> {
+    is_ours(text)?;
+    Ok(!text.trim().is_empty() && entries(text).map_or(true, |entries| !entries.is_empty()))
+}
+
+/// The file of another program is never written to.
+fn is_ours(text: &str) -> Result<(), String> {
+    foreign_keys::read(text).map_or(Ok(()), |theirs| {
+        Err(format!("your keys are in the form of {}, so change them in that file", theirs.from))
+    })
+}
+
 /// The file with one more line. Another own key of the same action goes away.
 pub fn with(text: &str, key: &str, action: &str) -> Result<String, String> {
-    if let Some(theirs) = foreign_keys::read(text) {
-        return Err(format!("your keys are in the form of {}, so change them in that file", theirs.from));
-    }
+    is_ours(text)?;
     let mut entries = if text.trim().is_empty() { Vec::new() } else { entries(text)? };
     entries.retain(|(name, does)| name != key && does.as_deref() != Some(action));
     entries.push((key.to_owned(), Some(action.to_owned())));
@@ -179,9 +191,9 @@ fn line(name: &str, does: Option<&str>) -> Result<Own, String> {
         None => Target::Nothing,
         Some(command) if command.starts_with('/') => Target::Command(command.to_owned()),
         Some(action) => {
-            let known = ACTIONS.iter().find(|(name, ..)| *name == action);
-            let (_, key, _) = known.ok_or_else(|| {
-                let names: Vec<_> = ACTIONS.iter().map(|(name, ..)| *name).collect();
+            let known = ACTIONS.iter().find(|(name, _)| *name == action);
+            let (_, key) = known.ok_or_else(|| {
+                let names: Vec<_> = ACTIONS.iter().map(|(name, _)| *name).collect();
                 format!("there is no action {action}. There are {}, and any /command", names.join(", "))
             })?;
             Target::Press(key_named(key)?)
@@ -309,7 +321,7 @@ mod tests {
 
     #[test]
     fn every_action_has_a_key_and_its_name_is_read_back() {
-        for (name, default, _) in ACTIONS {
+        for (name, default) in ACTIONS {
             assert_eq!(shown(&[key(default)]), *default);
             assert_eq!(Shortcuts::default().keys_of(name), *default);
         }

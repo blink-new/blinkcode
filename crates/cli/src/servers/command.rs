@@ -121,8 +121,8 @@ struct Place {
     #[arg(short, long, value_enum, default_value_t = Where::Local)]
     scope: Where,
     /// Keep its key in a file only you can read, for a computer whose keychain can't be used
-    #[arg(long)]
-    in_file: bool,
+    #[arg(long, alias = "in-file")]
+    save_in_file: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -178,7 +178,7 @@ pub fn run(arguments: Arguments) -> Exit {
                 let server = NewServer { transport, target, env, headers, client_id, callback_port };
                 let keys = keys_for(&place, &files, keys);
                 let added = blinkcode_mcp::add(&*files, &keys, place.scope.into(), &name, &server).await;
-                say_added(&name, &added.map_err(not_added)?, place.in_file);
+                say_added(&name, &added.map_err(not_added)?, place.save_in_file);
                 Ok(Exit::Done)
             }
             Command::AddJson { place, name, json } => {
@@ -186,7 +186,7 @@ pub fn run(arguments: Arguments) -> Exit {
                     .map_err(|error| Failure::new(format!("Invalid JSON: {error}"), Exit::Usage))?;
                 let keys = keys_for(&place, &files, keys);
                 let added = blinkcode_mcp::add_json(&*files, &keys, place.scope.into(), &name, &entry).await;
-                say_added(&name, &added.map_err(not_added)?, place.in_file);
+                say_added(&name, &added.map_err(not_added)?, place.save_in_file);
                 Ok(Exit::Done)
             }
             Command::List { json } => show::list(&files, json).await,
@@ -255,12 +255,12 @@ async fn sign_out(files: &ServerFiles, name: &str) -> Result<(), Error> {
 }
 
 fn keys_for(place: &Place, files: &ServerFiles, keys: Keys) -> Keys {
-    if place.in_file { keys::in_files(&files.read().config) } else { keys }
+    if place.save_in_file { keys::in_files(&files.read().config) } else { keys }
 }
 
 fn not_added(error: Error) -> Failure {
     let more =
-        matches!(error, Error::KeyNotKept(_)).then_some("\nTo keep it in a private file, add --in-file");
+        matches!(error, Error::KeyNotKept(_)).then_some("\nTo keep it in a private file, add --save-in-file");
     let failure = refused(error);
     Failure::new(format!("{}{}", failure.words, more.unwrap_or_default()), failure.exit)
 }

@@ -107,7 +107,8 @@ impl Story {
                             }
                         }
                     }
-                    Part::Image { .. } => {}
+                    // Late tools are ours, and no other agent's file has any.
+                    Part::Image { .. } | Part::LateTools { .. } => {}
                 }
             }
         }
@@ -319,7 +320,7 @@ impl Story {
                     .iter()
                     .map(|part| match part {
                         Part::Text { text } => of_text(text),
-                        Part::Reasoning { .. } => 0,
+                        Part::Reasoning { .. } | Part::LateTools { .. } => 0,
                         Part::Image { .. } => PICTURE,
                         Part::ToolCall(call) => of_text(&call.arguments) + 10,
                         Part::ToolResult(result) => result
@@ -347,6 +348,9 @@ impl Story {
             cwd: header.cwd.clone(),
             model,
             permission_mode: PermissionMode::Default,
+            effort: None,
+            // Its model has a name that only means something there.
+            provider: Some(from.agent.to_string()),
             version: env!("CARGO_PKG_VERSION").into(),
             forked_from: None,
         };

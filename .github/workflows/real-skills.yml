@@ -1,0 +1,34 @@
+name: Real skills
+
+# 526 public skills and 151 public plugins, as they were published, through the program of this
+# checkout with a scripted model. Never on a pull request: a bad day of GitHub's must not stop other
+# work, and files of strangers never run beside anything of ours.
+on:
+  schedule: [{ cron: "47 9 * * *" }]
+  workflow_dispatch:
+
+concurrency:
+  group: real-skills-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      # Their files run as a user of their own, and there is no key here for them to find.
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: real-skills }
+      - run: scripts/dev/allow-sandbox.sh
+      - run: sudo apt-get install -y -qq python3-yaml
+      - run: scripts/real-skills/run.sh "$RUNNER_TEMP/real" "$RUNNER_TEMP/tables"
+      - if: always()
+        run: python3 -I scripts/real-skills/summary.py "$RUNNER_TEMP/tables" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: tables, path: "${{ runner.temp }}/tables" }

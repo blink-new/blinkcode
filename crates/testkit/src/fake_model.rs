@@ -233,6 +233,7 @@ struct State {
     routes: Vec<(String, Reply)>,
     /// Answers for requests whose last message holds this text.
     texts: Vec<(String, Reply)>,
+    conversations: Vec<(String, VecDeque<Reply>)>,
     requests: Vec<RecordedRequest>,
     thinks: Option<Arc<Thinks>>,
 }
@@ -297,6 +298,15 @@ impl FakeModel {
         lock(&self.state).texts.push((text.into(), reply));
     }
 
+    /// Answers a conversation that holds `text` anywhere with these replies, one after the other,
+    /// for agents that take several steps side by side.
+    pub fn answer_conversation(&self, text: &str, replies: impl IntoIterator<Item = Reply>) {
+        // As it stands in the body of a request, without the quotes around it.
+        let quoted = Value::from(text).to_string();
+        let text = quoted[1..quoted.len() - 1].to_owned();
+        lock(&self.state).conversations.push((text, replies.into_iter().collect()));
+    }
+
     pub fn requests(&self) -> Vec<RecordedRequest> {
         lock(&self.state).requests.clone()
     }
@@ -332,8 +342,11 @@ async fn serve(mut stream: TcpStream, state: &Mutex<State>) -> Result<()> {
         let to_text = last.and_then(|last| {
             state.texts.iter().find(|(text, _)| last.contains(text.as_str())).map(|(_, reply)| reply.clone())
         });
+        let all = request.body["messages"].to_string();
+        let own = state.conversations.iter_mut().find(|(text, _)| all.contains(text.as_str()));
+        let own = own.and_then(|(_, replies)| replies.pop_front());
         state.requests.push(request);
-        routed.or(to_text).or_else(|| state.replies.pop_front()).unwrap_or_else(|| {
+        routed.or(own).or(to_text).or_else(|| state.replies.pop_front()).unwrap_or_else(|| {
             Reply::error(500, json!({"error": {"message": "the fake model has no reply left"}}))
         })
     };

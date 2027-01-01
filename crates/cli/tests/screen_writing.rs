@@ -243,6 +243,7 @@ async fn a_question_mark_shows_the_keys() {
     // In columns, so that all of them are there at once.
     let keys = [
         "open your editor",
+        "clear or go back",
         "save draft",
         #[cfg(unix)]
         "pause and go to the shell",
@@ -252,6 +253,7 @@ async fn a_question_mark_shows_the_keys() {
     terminal.type_text("?").unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "/help");
+    terminal.wait_for("clear or go back").unwrap();
     terminal.wait_for("save draft").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the prompt after /help", is_idle).unwrap();
@@ -279,6 +281,21 @@ async fn a_click_places_the_cursor() {
     terminal.wait_for_marked("one two three").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Done.", "one two three");
+}
+
+/// 2K5: Ctrl+P moves up in a multiline draft and stays on the first row when pressed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_p_moves_up_in_a_multiline_prompt() {
+    let (stage, terminal) = ready([Reply::text("Done.")]).await;
+    terminal.paste("one three\ntwo").unwrap();
+    terminal.wait_for("two").unwrap();
+    terminal.press(Key::Ctrl('p')).unwrap();
+    terminal.press(Key::Ctrl('p')).unwrap();
+    terminal.type_text(" and").unwrap();
+    let screen = terminal.wait_for(" and").unwrap();
+    assert!(screen.contains("one and three"), "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Done.", &person::pasted("one and three\ntwo"));
 }
 
 /// F-0592, F-0649: one key for every command, and keys for model, effort and mode. What was
@@ -311,8 +328,9 @@ async fn a_key_changes_things_and_the_draft_waits() {
 
     alt(&terminal, 't');
     terminal.wait_for_marked("high").unwrap();
+    // This one knows low and high only, so nothing else is there as soon as the models have come.
+    terminal.wait_until("its own levels", |screen| !screen.contains("minimal")).unwrap();
     terminal.press(Key::Up).unwrap();
-    // This one knows low and high only, so nothing else is there.
     terminal.wait_for_marked("low").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("model  low").unwrap();
@@ -335,37 +353,40 @@ async fn a_key_changes_things_and_the_draft_waits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_list_of_models_grows() {
     let stage = Stage::new([]).await;
-    let gate = Arc::new(Barrier::new(2));
+    // The session asks for them and so does the list, and then there is this test.
+    let gate = Arc::new(Barrier::new(3));
     let row = json!({"id": "ours/new-one", "type": "language", "context_window": 300_000,
         "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
     stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
+    // The page may be there a moment before the models that the program knows by itself.
+    terminal.wait_for("DeepSeek V4.1 Flash").unwrap();
     let screen = terminal.wait_for("Loading models for your account").unwrap();
-    assert!(screen.contains("DeepSeek V4.1 Flash") && !screen.contains("ours/new-one"), "{screen}");
+    assert!(!screen.contains("ours/new-one"), "{screen}");
     gate.wait().await;
     terminal.type_text("new-one").unwrap();
-    let screen = terminal.wait_for_marked("ours/new-one").unwrap();
-    assert!(!screen.contains("Loading models"), "{screen}");
+    terminal.wait_for_marked("ours/new-one").unwrap();
+    // The other providers are asked as well, and may take longer.
+    terminal.wait_until("the end of the waiting", |screen| !screen.contains("Loading models")).unwrap();
 }
 
-/// CC-178: on a slow line nobody is told to wait for ever, and the account's models still come.
+/// CC-178: on a bad line nobody is told to wait for ever, and the account's models still come.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_models_of_the_account_may_come_late() {
     let stage = Stage::new([]).await;
-    let gate = Arc::new(Barrier::new(2));
     let row = json!({"id": "ours/new-one", "type": "language", "context_window": 300_000,
         "max_tokens": 8_000, "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
-    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})).waits_at(&gate));
+    stage.model.route("/api/v1/ai/models", Reply::error(503, json!("Later.")));
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     alt(&terminal, 'p');
-    terminal.wait_for("Loading models for your account").unwrap();
-    terminal.wait_until("the end of the waiting", |screen| !screen.contains("Loading models")).unwrap();
+    terminal.wait_for("Choose a model").unwrap();
     terminal.type_text("new-one").unwrap();
     terminal.wait_for("No model fits").unwrap();
-    gate.wait().await;
+    // Nobody has to come back for it: the open page asks again.
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
     terminal.wait_for_marked("ours/new-one").unwrap();
 }
 
@@ -390,9 +411,11 @@ async fn who_started_with_full_access_finds_the_way_back() {
     let stage = Stage::new([]).await;
     let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
-    for mode in ["Ask first", "Accept edits", "Plan mode", "Auto mode", "Full access", "Ask first"] {
+    for mode in
+        ["?  Ask first", "+  Accept edits", "=  Plan mode", "▸  Auto mode", "▸▸ Full access", "?  Ask first"]
+    {
         terminal.press(Key::ShiftTab).unwrap();
-        terminal.wait_for(&format!("▸▸ {mode} on")).unwrap();
+        terminal.wait_for(&format!("{mode} on")).unwrap();
     }
     terminal.type_text("/mode full").unwrap();
     terminal.wait_for(if cfg!(windows) { "Runs without approval" } else { "Doesn't ask" }).unwrap();
@@ -468,7 +491,7 @@ async fn shortcuts_of_ones_own() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for_marked("a draft").unwrap();
     terminal.press(Key::Ctrl('k')).unwrap();
-    terminal.wait_for("Next: m model").unwrap();
+    terminal.wait_for("Next: m change the model").unwrap();
     terminal.type_text("m").unwrap();
     terminal.wait_for("Choose a model").unwrap();
     terminal.wait_for("200k").unwrap();
@@ -485,17 +508,34 @@ async fn shortcuts_of_ones_own() {
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("/keys agents").unwrap();
-    terminal.wait_for_marked("agents").unwrap();
+    terminal.wait_for_marked("show agents").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Press the new key for agents").unwrap();
+    terminal.wait_for("Press the new key to show agents").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("so that there is a way out").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
-    terminal.wait_for("ctrl+b is agents from now on").unwrap();
+    terminal.wait_for("From now on ctrl+b: show agents").unwrap();
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(kept.contains(r#""ctrl+b": "agents""#) && kept.contains(r#""f6": "/usage""#), "{kept}");
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.press(Key::Escape).unwrap();
+
+    // 2K12: the way back to how it was. Nothing that somebody wrote is lost.
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/keys reset");
+    wait_for_words(&terminal, "Your keys are as they were at first. The old ones are in");
+    assert!(terminal.screen().contains("keys.old.json"), "{}", terminal.screen());
+    assert_eq!(std::fs::read_to_string(file.with_file_name("keys.old.json")).unwrap(), kept);
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("agents"));
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/keys reset");
+    wait_for_words(&terminal, "You have no keys of your own");
+    let old = std::fs::read_to_string(file.with_file_name("keys.old.json")).unwrap();
+    assert_eq!(old, kept, "pressed twice, the copy is still there");
 }
 
 /// F-0699: a link to the file of Claude Code, and OpenCode's own words. Neither is ever written to.
@@ -524,12 +564,16 @@ async fn the_key_files_of_other_agents() {
     terminal.wait_for("This session").unwrap();
     close_the_page(&terminal);
     terminal.type_text("/keys agents").unwrap();
-    terminal.wait_for_marked("agents").unwrap();
+    terminal.wait_for_marked("show agents").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Press the new key for agents").unwrap();
+    terminal.wait_for("Press the new key to show agents").unwrap();
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal.wait_for("in the form of Claude Code").unwrap();
     assert_eq!(std::fs::read_to_string(&claude).unwrap(), theirs);
+    terminal.wait_until("the answer to go", |screen| !screen.contains("in the form of")).unwrap();
+    say(&terminal, "/keys reset");
+    terminal.wait_for("in the form of Claude Code").unwrap();
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), theirs, "and neither is it put back");
 
     std::fs::remove_file(&file).unwrap();
     std::fs::write(&file, r#"{"keybinds": {"agent.cycle": "f6,ctrl+x", "leader": "ctrl+y"}}"#).unwrap();

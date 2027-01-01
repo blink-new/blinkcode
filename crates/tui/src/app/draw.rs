@@ -10,21 +10,23 @@ use crate::{
         conversation::{self, Reader},
         foot::{self, Foot},
         frame::{self, ledger, put_row, put_sign},
-        rows::step_rows,
+        rows::{TO_READ, step_rows},
         signs::{GAP, NARROW, VERBS},
         start::{self, Head, Start},
         wordmark,
     },
+    menu::{LEAST_ROWS, MOST_ROWS},
     quiet::QUIET_MS,
     receipt,
-    style::Ink,
+    style::{Ink, Style},
     transcript::one_line,
 };
 
 /// In a window with fewer rows no blank rows stand around the field.
 const LOW: usize = 20;
-/// From this height on there is a header, and air inside the field.
-pub const HIGH: usize = 24;
+/// From this height on there is a header, and air inside the field. In the 24 rows that most windows begin with they
+/// would take half of the window.
+pub const HIGH: usize = 30;
 /// Shows what the numbers at the top of the window count: what isn't committed, or without Git the last turn.
 const DIFF: &str = "/diff";
 const DIFF_TURN: &str = "/diff turn";
@@ -32,6 +34,16 @@ const DIFF_TURN: &str = "/diff turn";
 const START: usize = 14;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
+
+/// What the two keys do with a prompt while the model works.
+const NOW_OR_LATER: &str = "enter send now    tab after this";
+/// Cells for what the model thinks right now.
+const LEAST_THOUGHT: usize = 16;
+
+/// A blank row at the edge of the window, where there is room for one.
+fn air_below(screen: &Screen) -> usize {
+    usize::from(screen.rows() >= HIGH)
+}
 
 impl App {
     /// Draw the state a moment later, when an open question takes answers.
@@ -79,6 +91,7 @@ impl App {
             self.go_on_searching();
         }
         self.rest_the_clock();
+        self.keep_steady();
         let is_free = self.questions.is_empty();
         if let Some(panel) = &mut self.panel {
             // The offer stands where the conversation is, and the others where the prompt is.
@@ -87,7 +100,9 @@ impl App {
                 && !matches!(panel.what, What::Takeover(_, Some(_)));
         }
         let floor = self.own_lines_top(screen);
-        let is_page = self.draw_page(screen, &place, floor) || self.draw_models(screen, &place, floor);
+        let is_page = self.draw_page(screen, &place, floor)
+            || self.draw_server(screen, &place, floor)
+            || self.draw_models(screen, &place, floor);
         if !is_page && self.draw_start(screen, floor) {
             self.draw_own_lines(screen, &self.start_place(screen), floor);
         } else {
@@ -98,6 +113,25 @@ impl App {
         }
         self.places.areas.clone_from(&screen.areas);
         self.draw_pointer(screen);
+    }
+
+    /// One server, in place of the page it was chosen on. False when none is open.
+    fn draw_server(&mut self, screen: &mut Screen, place: &Place, floor: usize) -> bool {
+        let is_open = matches!(self.panel, Some(Panel { what: What::Server(..), .. }));
+        if !is_open || !self.questions.is_empty() {
+            return false;
+        }
+        let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= LOW));
+        let head = if self.is_inline || screen.rows() < HIGH { 0 } else { self.draw_header(screen, place) };
+        let armed = self.panel_is_armed();
+        if let Some(Panel { what: What::Server(server, scroll), selected, .. }) = &self.panel {
+            let height = bottom.saturating_sub(head);
+            let count = server.choices().0.len();
+            // In the terminal's own scrollback it takes no more rows than it needs.
+            let rows = server.rows(*selected, *scroll, armed, place.width, height, !self.is_inline);
+            frame::card(screen, place, bottom, rows, (*selected, count));
+        }
+        true
     }
 
     /// The conversation, below it whatever has the keyboard, and the last line at the foot.
@@ -119,6 +153,7 @@ impl App {
         };
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => return self.draw_asked(screen, place, bottom),
+            None if self.is_between() => return self.draw_between(screen, place, bottom),
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
                 let rows = undo::rows(plan, *selected, armed, place.width, height);
                 asks(screen, rows, *selected)
@@ -131,10 +166,6 @@ impl App {
                 let (mut rows, mark) = question.rows(*selected, armed, place.width);
                 choices::end(&mut rows, choices::keys("choose", "leave it", armed, place.width), height);
                 asks(screen, (rows, mark), *selected)
-            }
-            Some(Panel { what: What::Server(server, scroll), selected, .. }) => {
-                let rows = server.rows(*selected, *scroll, armed, place.width, height);
-                frame::card(screen, place, bottom, rows, (*selected, count))
             }
             _ if self.agent_list.is_some() => {
                 let first = if self.is_inline || screen.rows() < HIGH { 0 } else { 4 };
@@ -186,11 +217,15 @@ impl App {
         }
         let place = self.start_place(screen);
         let head = Head::largest(&place, screen.rows());
-        let notes: Vec<Line> = if self.transcript.is_empty() {
+        let mut notes: Vec<Line> = if self.transcript.is_empty() {
             Vec::new()
         } else {
             self.transcript.view(place.width, MOST_NOTES + 1).iter().map(|row| row.line.clone()).collect()
         };
+        if let Some(words) = &self.server_down {
+            let none = Line::default();
+            wrap(&Line::with_code(&text::prose(words), SOFT), place.width, &none, &none, &mut notes);
+        }
         if notes.len() > MOST_NOTES || self.transcript.is_scrolled() {
             // They matter more than a name in large letters.
             return false;
@@ -204,11 +239,11 @@ impl App {
         let field_end = usual + rows + 2;
         arranged.draw(screen, &place, rows - 1, floor, since);
         self.draw_prompt(screen, &place, field_end, true);
-        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+        if let Some(said) = self.passing() {
             // For as long as it is there, it covers what stands below the field.
             let mut rows = Vec::new();
             let none = Line::default();
-            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            wrap(&said, place.width, &none, &none, &mut rows);
             rows.truncate(floor.saturating_sub(field_end + 1));
             for row in field_end..(field_end + rows.len() + 1).min(floor) {
                 screen.paint(place.mark, row, place.right, TEXT);
@@ -247,13 +282,13 @@ impl App {
     /// `room` cells, or not at all. Then whether that is all that the last turn changed.
     fn changed(&self, room: usize) -> Option<(Line, bool)> {
         let works = self.turn.is_some();
-        let of_turn = self.transcript.changed(works)?;
+        let of_turn = self.transcript.changed(works);
         let diff = if self.in_folder.is_some() { DIFF } else { DIFF_TURN };
-        let files = self.in_folder.filter(|_| works || !self.is_counting).unwrap_or(of_turn);
+        let files = self.in_folder.filter(|_| works || !self.is_counting).or(of_turn)?;
         if files == FileCount::default() {
             return None;
         }
-        let is_all = files == of_turn;
+        let is_all = Some(files) == of_turn;
         let can_undo = !works && self.transcript.offers_undo();
         let line = |commands: &[&str], is_short: bool| {
             let mut line = receipt::total(&files, is_short);
@@ -324,8 +359,10 @@ impl App {
 
     /// On the same left edge as the line above them.
     fn draw_own_lines(&self, screen: &mut Screen, place: &Place, floor: usize) {
+        // Right below the last row of ours. That one stands at the very end of a low window.
+        let first = floor - air_below(screen);
         for (at, line) in self.own_lines.iter().enumerate().take(screen.rows() - floor) {
-            screen.put_line(place.left, floor - 1 + at, place.right, line);
+            screen.put_line(place.left, first + at, place.right, line);
         }
     }
 
@@ -348,15 +385,14 @@ impl App {
     }
 
     fn draw_foot(&self, screen: &mut Screen, place: &Place, bottom: usize, has_model: bool) -> usize {
-        // A blank row at the edge of the window, where there is room for one.
-        let air = usize::from(screen.rows() >= HIGH);
-        let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
+        let Some(row) = bottom.checked_sub(1 + air_below(screen)) else { return 0 };
         // Nothing may move under a pointer that is about to click an answer a second time. So what is said
         // under a question takes this row, and none of its own.
-        match self.said.as_ref().filter(|(_, until)| *until > self.now && !self.questions.is_empty()) {
-            Some((said, _)) => {
-                let said = text::prose(said).replace('\n', " ");
-                screen.put(place.left, row, place.right, &text::shorten(&said, place.width), SOFT);
+        // The same while something goes on: the row that says so, and how to stop it, is never covered.
+        let has_no_row = !self.questions.is_empty() || self.is_busy();
+        match self.said_now(true).filter(|_| has_no_row) {
+            Some(said) => {
+                screen.put_line(place.left, row, place.right, &said.shortened(place.width, SOFT));
             }
             None => Foot { has_model, ..self.foot() }.draw(screen, place, row),
         }
@@ -372,7 +408,12 @@ impl App {
             mode: self.mode_is_known.then_some(self.mode),
             model: self.model_title(model),
             effort: self.effort.filter(|_| agent.is_none()),
-            has_no_walls: self.sandbox == Some(false),
+            view: match self.look.view {
+                View::Normal => None,
+                View::Verbose => Some("verbose view"),
+                View::Focus => Some("focus view"),
+            },
+            has_no_walls: matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_))),
             agents: self.agents.running(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
             meter,
@@ -514,11 +555,38 @@ impl App {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
             }
         }
+        // Both would stand at the end of the first row, and the paste says it only while the cursor is beside it.
+        let mut is_taken = false;
+        if self.draft.is_beside_paste() && self.menu.is_none() {
+            let (from, at) = (place.right.saturating_sub(2 + text::width(TO_READ)), top + row - skipped);
+            if place.left + rows[row].line.width() + 3 < from {
+                let end = screen.put(from, at, place.right, TO_READ, SOFT.on(Paper::Field));
+                let key = Key { ctrl: true, ..Key::new(Code::Char('o')) };
+                screen.areas.push(Area::new(at, from..end, Hit::Key(key)));
+                is_taken = at == top;
+            }
+        }
+        let has_room = place.left + col + text::width(NOW_OR_LATER) + 5 < place.right;
+        if self.has_two_ways() && has_room && !is_taken {
+            let mut from = place.right - text::width(NOW_OR_LATER) - 2;
+            for part in NOW_OR_LATER.split_inclusive(' ') {
+                let is_key = matches!(part.trim(), "enter" | "tab");
+                let style = if is_key { ACCENT.bold() } else { SOFT };
+                from = screen.put(from, top, place.right, part, style.on(Paper::Field));
+            }
+        }
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
         let above = self.draw_pictures(screen, place, first);
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
         above
+    }
+
+    /// While it works a prompt can go out at once or wait for the end, and nothing else has the end of its first row.
+    fn has_two_ways(&self) -> bool {
+        let is_prompt = !self.draft.is_blank() && !self.draft.is_own() && !self.is_command;
+        let is_free = self.menu.is_none() && self.panel.is_none() && !self.has_covered_draft();
+        self.turn.is_some() && self.shown_agent.is_none() && is_prompt && is_free
     }
 
     /// The next key is for `/keys` and writes nothing, so there is no prompt and no cursor.
@@ -531,7 +599,7 @@ impl App {
     ) -> usize {
         let pad = usize::from(screen.rows() >= HIGH);
         let first = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
-        let mut line = Line::new(&format!("Press the new key for {action}"), TEXT);
+        let mut line = Line::new(&format!("Press the new key to {}", key_name(action)), TEXT);
         line.push("    esc cancel", SOFT);
         frame::put_in_field(screen, place, first + pad, &line);
         self.places.prompt = (first + pad, 1, place.left);
@@ -652,18 +720,20 @@ impl App {
     /// above the row `above`. So the field never moves.
     fn draw_menu(&self, screen: &mut Screen, place: &Place, above: usize, below: std::ops::Range<usize>) {
         let Some(menu) = self.menu.as_ref().filter(|_| self.list_has_keyboard()) else { return };
-        let (rows, mark) = menu.rows(place.width.saturating_sub(2));
-        // By the most it can have: it never changes sides while it gets shorter.
-        let is_below = crate::menu::MOST_ROWS + 1 < below.len();
-        // The title and the keys, each with a blank row, where there is room for them.
-        let has_room = |around: &usize| {
-            crate::menu::MOST_ROWS + 2 * around < if is_below { below.len() - 1 } else { above }
-        };
-        let around = menu.title().map(|_| 2).filter(has_room).unwrap_or(0);
+        // By the window alone: it never changes sides while it gets shorter.
+        let is_below = LEAST_ROWS + 1 < below.len();
+        let room = if is_below { below.len() - 1 } else { above };
+        // The title and the keys, each with a blank row, where there is room for them. What completes a word in a
+        // sentence has neither: there Tab and Enter mean what they mean everywhere.
+        let has_title = menu.title().is_some() && MOST_ROWS + 4 < room;
+        let around = if has_title { 2 } else { 0 };
+        let keys = if menu.is_search() { menu.rows_for_keys(room - around) } else { 0 };
+        let most = if is_below || keys > 0 { room - around - keys } else { MOST_ROWS };
+        let (rows, mark) = menu.rows(place.width.saturating_sub(2), most.min(MOST_ROWS));
         let (top, end) = if is_below {
             (below.start + 1, below.end)
         } else {
-            (above.saturating_sub(rows.len() + 2 * around + 1), above)
+            (above.saturating_sub(rows.len() + around + keys + 1), above)
         };
         let skipped = if is_below { 0 } else { rows.len().saturating_sub(above) };
         for row in top.saturating_sub(1)..end {
@@ -672,9 +742,11 @@ impl App {
         }
         if let Some(title) = menu.title().filter(|_| around > 0) {
             put_row(screen, place, top, &Line::new(&text::shorten(title, place.width), TEXT.bold()));
+        }
+        if keys > 0 {
             let choose = [("↑↓", "move"), ("enter", "choose"), ("esc", "back")];
-            let keys = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
-            put_row(screen, place, top + around + rows.len() + 1, &keys);
+            let words = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
+            put_row(screen, place, top + around + rows.len() + keys - 1, &words);
         }
         let top = top + around;
         frame::put_rows(screen, place, top, rows.get(skipped..).unwrap_or_default());
@@ -709,6 +781,34 @@ impl App {
         frame::put_rows(screen, place, top, &panel.rows);
         put_sign(screen, place, top, signs::QUESTION);
         screen.areas.extend(panel.areas.into_iter().map(|area| area.moved(place.left, top)));
+        self.last_asked = panel.rows;
+        // Once it is answered it waits for nobody, and its keys do nothing.
+        if let Some(at) = panel.keys_at {
+            self.last_asked[at] = Line::default();
+        }
+        if let Some(title) = self.last_asked.first_mut()
+            && let Some(at) = title.text.find("Waiting for you")
+        {
+            *title = title.slice(0, at);
+        }
+    }
+
+    /// One question of this step is answered, and the next one comes in a moment or not at all.
+    pub(super) fn is_between(&self) -> bool {
+        let is_new = self.answered_one.is_some_and(|at| self.now.saturating_sub(at) < BETWEEN_MS);
+        is_new && self.questions.is_empty() && self.turn.is_some()
+    }
+
+    /// The answered question stays where it is until then, pale. Without it the prompt and the conversation would
+    /// come back for a few frames between any two questions.
+    fn draw_between(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
+        let first = self.draw_header(screen, place);
+        let top = bottom.saturating_sub(self.last_asked.len());
+        self.draw_transcript(screen, place, first, top);
+        self.draw_request(screen, place, first);
+        frame::put_rows(screen, place, top, &self.last_asked);
+        put_sign(screen, place, top, signs::QUESTION);
+        screen.fade(bottom);
     }
 
     /// What the turn on the screen began with, in one row beside the face, when its first row is above the
@@ -769,10 +869,10 @@ impl App {
         // A blank row stands below it, where there is room.
         let air = usize::from(screen.rows() >= LOW);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
-        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+        if let Some(said) = self.passing().filter(|_| !self.is_busy()) {
             let none = Line::default();
             let mut rows = Vec::new();
-            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            wrap(&said, place.width, &none, &none, &mut rows);
             rows.truncate(4);
             let top = row.saturating_sub(rows.len() - 1);
             for (at, line) in rows.iter().enumerate() {
@@ -800,6 +900,8 @@ impl App {
             // Nothing is said here when nothing goes on.
             _ => return bottom,
         };
+        let steady = own.is_none().then_some(&self.steady);
+        let what = steady.and_then(|steady| steady.word()).map_or(what, str::to_owned);
         let alive = self.options.still || self.now.saturating_sub(heard) < BEAT_MS;
         put_sign(screen, place, row, if alive { signs::ALIVE } else { signs::SILENT });
 
@@ -831,6 +933,12 @@ impl App {
             end = screen.put(after, row, place.right, does, SOFT);
             screen.areas.push(Area::new(row, from..end, Hit::Key(key)));
         }
+        // Behind the clock and the keys, so that those never move while it writes. Less than this says nothing.
+        let from = end + GAP.len() + 1;
+        let room = place.right.saturating_sub(from);
+        if let Some(thought) = steady.and_then(|one| one.sentence()).filter(|_| room >= LEAST_THOUGHT) {
+            screen.put(from, row, place.right, &text::shorten_words(thought, room), SOFT.italic());
+        }
         row
     }
 
@@ -861,13 +969,31 @@ impl App {
         row - 1
     }
 
+    /// The row above the prompt says what goes on.
+    fn is_busy(&self) -> bool {
+        self.is_at_work() || self.shown_agent.is_none() && !self.own.is_empty()
+    }
+
+    fn keep_steady(&mut self) {
+        let what = match (self.agent_in_view(), &self.turn) {
+            (Some(agent), _) if agent.ended.is_none() => {
+                self.state(Some(&agent.id), agent.started, agent.heard).0
+            }
+            (None, Some(turn)) => self.doing(turn).0,
+            _ => String::new(),
+        };
+        let thought = self.transcript.thought();
+        self.steady.see(self.shown_agent.as_deref(), &what, thought, self.now);
+    }
+
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {
         if let Some(retry) = turn.retry.as_ref().filter(|retry| retry.at > self.now) {
             // Rounded up, as every countdown: at 0 it happens.
             let wait = format::elapsed((retry.at.saturating_sub(self.now) + 999).max(1_000));
             let count =
                 if retry.of > 0 { format!(", {} of {}", retry.attempt, retry.of) } else { String::new() };
-            return (format!("Trying again in {wait}{count}"), None);
+            let why = if retry.is_offline { "Offline. " } else { "" };
+            return (format!("{why}Trying again in {wait}{count}"), None);
         }
         if turn.is_stopping {
             return ("Stopping".to_owned(), Some(turn.since));
@@ -950,6 +1076,8 @@ impl App {
             place: self.reading.as_ref().and_then(|reading| reading.place),
             selected: None,
         };
+        self.transcript.at_time(self.now);
+        self.transcript.holds = !self.is_inline && (self.turn.is_some() || !self.own.is_empty());
         let rows = self.transcript.view(place.width, height);
         // It begins at the top as on a page. In the terminal's own scrollback it stands next to the prompt.
         let top = first + if self.is_inline { height - rows.len() } else { 0 };

@@ -5,7 +5,11 @@
 
 mod support;
 
-use std::path::Path;
+use std::{
+    fs::Permissions,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+};
 
 use blinkcode_api::{CommandRunner, Confinement};
 use support::{Ground, has, write};
@@ -286,6 +290,242 @@ async fn what_another_session_puts_into_the_project_is_known() {
     // One that somebody uses is theirs.
     write(&ground.project.join(".claude/settings.json"), "{}");
     assert!(!is_placeholder(".claude"));
+}
+
+/// While a command runs in the home folder, the person works on in another terminal: Git works there, and what
+/// they write into one of these files is theirs. A second command changes nothing in that.
+#[tokio::test]
+async fn the_home_folder_works_for_the_person_meanwhile() {
+    let mut ground = Ground::new();
+    let home = ground.home.clone();
+    (ground.project, ground.writable) = (home.clone(), vec![home.clone(), "/tmp".into()]);
+    ground.without("git init -q . && rm -rf .git/info").await.ok();
+    let mut server = ground.start("echo up; read end; git status --short", ground.sandbox()).await;
+    support::until(&mut server, "up").await;
+    assert!(home.join(".gitconfig").is_file() && blinkcode_sandbox::is_placeholder(&home.join(".gitconfig")));
+    ground.without("cd /tmp && git config --global --list && git status 2>&1 | grep 'not a git'").await.ok();
+    // The second one ends first, and takes nothing away that the other still needs.
+    ground.inside("git status --short").await.ok();
+    assert!(home.join(".gitconfig").exists());
+    ground.without("git config --global user.name Ada").await.ok();
+    server.write(b"\n").await.unwrap();
+    let said = support::finish(server).await.ok();
+    assert!(!said.contains(".bashrc") && !said.contains(".zshrc"), "{said}");
+    assert!(std::fs::read_to_string(home.join(".gitconfig")).unwrap().contains("Ada"), "it is theirs");
+    let left: Vec<_> = std::fs::read_dir(&home).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert!(
+        ![".bashrc", ".bash_profile", ".zshrc"].iter().any(|name| left.contains(&name.into())),
+        "{left:?}"
+    );
+    assert!(!home.join(".git/info").exists());
+}
+
+/// A command can make a `.git` above a place that is kept, and let it lead anywhere. We look at it where nothing is
+/// hidden. So a repository that the command can't write to is left alone: nothing in it is shown or made.
+#[tokio::test]
+async fn a_repository_out_of_reach_is_left_alone() {
+    let mut ground = Ground::new();
+    let secret = ground.outside.join("secret");
+    let start = "git init -q ../outside/secret && cd ../outside/secret && git config user.name Ada \
+                 && git config user.email a@b.c && git commit -q --allow-empty -m first \
+                 && git worktree add -q ../../project/file && mkdir ../../project/link \
+                 && ln -s \"$PWD/.git\" ../../project/link/.git";
+    ground.without(start).await.ok();
+    let info = secret.join(".git/info");
+    let on_disk = || (info.exists(), std::fs::read_to_string(info.join("exclude")).ok());
+    for has_list in [true, false] {
+        std::fs::remove_dir_all(&info).unwrap();
+        if has_list {
+            write(&info.join("exclude"), "SECRET\n");
+        }
+        let before = on_disk();
+        for (way, is_hidden) in [("link", true), ("file", true), ("link", false), ("file", false)] {
+            let case = format!("{way}, hidden: {is_hidden}, a list: {has_list}");
+            ground.hidden = if is_hidden { vec![secret.clone()] } else { vec![] };
+            let zsh = ground.project.join(way).join("zsh");
+            std::fs::create_dir_all(&zsh).unwrap();
+            // SAFETY: no other thread of this test runs while no command does.
+            unsafe { std::env::set_var("ZDOTDIR", &zsh) };
+            // Whoever sees an empty folder in place of a hidden one can give themselves its rights.
+            let look =
+                "cd ../outside; chmod 700 secret; cat secret/.git/info/exclude; ls -A secret/.git/info";
+            let seen = ground.inside(look).await.out;
+            let wanted = if has_list && !is_hidden { "SECRET\nexclude\n" } else { "" };
+            assert_eq!(seen, wanted, "{case}");
+
+            let mut server = ground.start("echo up; read end", ground.sandbox()).await;
+            support::until(&mut server, "up").await;
+            assert!(blinkcode_sandbox::is_placeholder(&zsh.join(".zshrc")), "{case}");
+            assert_eq!(on_disk(), before, "meanwhile: {case}");
+            server.write(b"\n").await.unwrap();
+            support::finish(server).await.ok();
+            assert_eq!(on_disk(), before, "{case}");
+        }
+        if !has_list {
+            break;
+        }
+    }
+}
+
+/// Somebody keeps their home folder in Git, and has deleted two files of it. No list makes Git leave out what it
+/// knows, so what stands in for them has to be nothing to Git. In every form that its index can have.
+#[tokio::test]
+async fn a_file_that_was_deleted_at_home_stays_deleted() {
+    let mut ground = Ground::new();
+    let home = ground.home.clone();
+    (ground.project, ground.writable) = (home.clone(), vec![home.clone(), "/tmp".into()]);
+    for form in ["true", "git update-index --index-version 4", "git update-index --split-index"] {
+        let start = format!(
+            "rm -rf .git && git init -q . && git config user.name Ada && git config user.email a@b.c \
+             && for f in .bashrc .bash_profile .zshrc notes; do echo mine > $f; done \
+             && git add .bashrc .bash_profile .zshrc notes && git commit -qm one && {form} && rm .bashrc .bash_profile"
+        );
+        ground.without(&start).await.ok();
+        let status = ground.inside("git status --short").await.ok();
+        assert_eq!(status, " D .bash_profile\n D .bashrc\n", "{form}");
+        ground.inside("git add -A && git commit -qm two").await.ok();
+        assert_eq!(ground.without("git ls-tree --name-only HEAD").await.ok(), ".zshrc\nnotes\n", "{form}");
+        ground.without("rm .zshrc").await.ok();
+        ground.inside("git commit -qam three").await.ok();
+        assert_eq!(ground.without("git ls-tree --name-only HEAD").await.ok(), "notes\n", "{form}");
+    }
+
+    // While one command runs, the person adds a file or takes it out. The next one finds the other kind there.
+    let known = "echo mine > .bashrc && git add .bashrc && rm .bashrc";
+    for (start, is_folder, change) in
+        [("true", false, "git add -f .bashrc"), (known, true, "git rm -q --cached .bashrc")]
+    {
+        ground.without(&format!("rm -rf .git && git init -q . && git add notes && {start}")).await.ok();
+        let mut server = ground.start("echo up; read end", ground.sandbox()).await;
+        support::until(&mut server, "up").await;
+        assert_eq!(home.join(".bashrc").is_dir(), is_folder, "{change}");
+        ground.without(change).await.ok();
+        assert_eq!(ground.inside("git status > /dev/null && echo fine").await.ok(), "fine\n", "{change}");
+        server.write(b"\n").await.unwrap();
+        support::finish(server).await.ok();
+        assert!(!home.join(".bashrc").exists(), "{change}");
+    }
+}
+
+/// What stands somewhere while a command runs there, and what is left of it afterwards.
+async fn meanwhile(ground: &Ground, command: &str, places: &[PathBuf]) -> (Vec<bool>, support::Done) {
+    let mut server = ground.start(&format!("echo up; read end; {command}"), ground.sandbox()).await;
+    support::until(&mut server, "up").await;
+    let stands = places.iter().map(|place| blinkcode_sandbox::is_placeholder(place)).collect();
+    server.write(b"\n").await.unwrap();
+    (stands, support::finish(server).await)
+}
+
+/// `/home/x` can lead to `/data/x`. Only a link that is new stops a command, so every place has its real path before
+/// something is made there.
+#[tokio::test]
+async fn a_home_folder_behind_a_link_stops_no_command() {
+    let mut ground = Ground::new();
+    let (home, link) = (ground.home.clone(), ground.root.join("link"));
+    symlink(&home, &link).unwrap();
+    std::fs::create_dir(home.join("work")).unwrap();
+    // SAFETY: no command runs yet.
+    unsafe { std::env::set_var("HOME", &link) };
+    for folder in ["", "work"] {
+        for (cwd, writable) in [(&link, &link), (&link, &home), (&home, &link), (&home, &home)] {
+            let case = format!("{folder:?}: {} in {}", cwd.display(), writable.display());
+            ground.project = cwd.join(folder);
+            for writable in [writable.join(folder), writable.clone()] {
+                let is_home = writable == home || writable == link;
+                ground.writable = vec![writable, "/tmp".into()];
+                let places = [".gitconfig", ".bashrc", ".ssh"].map(|name| home.join(name));
+                let (stands, done) = meanwhile(&ground, "echo x > new && rm new", &places).await;
+                done.ok();
+                assert_eq!(stands[..2], [is_home; 2], "{case}");
+                assert!(places.iter().all(|place| place.symlink_metadata().is_err()), "left: {case}");
+            }
+        }
+    }
+}
+
+/// The person names a place that is closed otherwise, and writes it as they see it.
+#[tokio::test]
+async fn an_opened_place_behind_a_link_stops_no_command() {
+    let mut ground = Ground::new();
+    let (project, link) = (ground.project.clone(), ground.root.join("link"));
+    symlink(&project, &link).unwrap();
+    for (cwd, named) in [(&link, &link), (&project, &link), (&link, &project)] {
+        let case = format!("{} in {}", named.display(), cwd.display());
+        ground.project = cwd.clone();
+        // The folders around both are missing too.
+        let opened = [named.join(".claude/skills/x/"), named.join(".vscode/tasks.json")];
+        ground.writable = [vec![named.clone(), "/tmp".into()], opened.to_vec()].concat();
+        let places = [".claude", ".claude/skills", ".claude/skills/x", ".vscode", ".vscode/tasks.json"];
+        let places = places.map(|name| project.join(name));
+        let command = "echo new > .claude/skills/x/SKILL.md && echo new > .vscode/tasks.json; echo $?; \
+                       echo new > .claude/settings.json";
+        let (stands, done) = meanwhile(&ground, command, &places).await;
+        assert!(stands[2] && stands[4], "{case}: {stands:?}");
+        assert!(done.out.ends_with("0\n") && done.code != 0, "{case}: {done:?}");
+        for file in [".claude/skills/x/SKILL.md", ".vscode/tasks.json"] {
+            assert_eq!(std::fs::read_to_string(project.join(file)).unwrap(), "new\n", "{case}: {file}");
+        }
+        std::fs::remove_dir_all(project.join(".claude")).unwrap();
+        std::fs::remove_dir_all(project.join(".vscode")).unwrap();
+    }
+
+    // A link that leads nowhere is there already, and nobody can put another in its place.
+    symlink(ground.root.join("nowhere"), write(&project.join(".claude/x"), "").with_file_name("skills"))
+        .unwrap();
+    let rights =
+        |mode| std::fs::set_permissions(project.join(".claude"), Permissions::from_mode(mode)).unwrap();
+    rights(0o555);
+    ground.project = project.clone();
+    ground.writable = vec![project.clone(), "/tmp".into(), project.join(".claude/skills/x/")];
+    let done = ground.inside("echo fine").await;
+    rights(0o755);
+    assert_eq!(done.ok(), "fine\n");
+}
+
+/// A home folder that is a worktree, and its repository lies behind a link.
+#[tokio::test]
+async fn a_repository_behind_a_link_stops_no_command() {
+    let mut ground = Ground::new();
+    let (home, link, all) = (ground.home.clone(), ground.root.join("link"), ground.outside.join("all"));
+    symlink(&ground.outside, &link).unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+    let start = "git init -q ../outside/all && cd ../outside/all && git config user.name Ada \
+                 && git config user.email a@b.c && git commit -q --allow-empty -m first \
+                 && git worktree add -q ../../home && mkdir ../../project/sub \
+                 && ln -s \"$PWD/.git\" ../../project/sub/.git";
+    ground.without(start).await.ok();
+    // Git writes real paths there. Another version or a person need not.
+    write(&home.join(".git"), &format!("gitdir: {}\n", link.join("all/.git/worktrees/home").display()));
+    write(&all.join(".git/worktrees/home/commondir"), &format!("{}\n", link.join("all/.git").display()));
+    ground.without("cd ~ && git status").await.ok();
+    let info = all.join(".git/info");
+    let list = info.join("exclude");
+    for repository in [&all, &link.join("all")] {
+        let _ = std::fs::remove_dir_all(&info);
+        let case = repository.display();
+        (ground.project, ground.writable) =
+            (home.clone(), vec![home.clone(), repository.join(".git"), "/tmp".into()]);
+        let places = [home.join(".bashrc"), list.clone()];
+        let (stands, done) = meanwhile(&ground, "git status --short", &places).await;
+        assert_eq!(done.ok(), "", "{case}");
+        assert_eq!(stands, [true; 2], "{case}");
+        assert!(!info.exists() && !places[0].exists(), "left: {case}");
+
+        // Zsh looks for its files in a folder whose `.git` is a link.
+        ground.project = ground.root.join("project");
+        ground.writable = vec![ground.project.clone(), repository.join(".git"), "/tmp".into()];
+        let zsh = ground.project.join("sub/zsh");
+        std::fs::create_dir_all(&zsh).unwrap();
+        // SAFETY: no other thread of this test runs while no command does.
+        unsafe { std::env::set_var("ZDOTDIR", &zsh) };
+        let places = [zsh.join(".zshrc"), list.clone()];
+        let (stands, done) = meanwhile(&ground, "cd sub && git status --short -uall", &places).await;
+        assert_eq!(done.ok(), "", "{case}, by a link");
+        assert_eq!(stands, [true; 2], "{case}, by a link");
+        assert!(!info.exists() && !places[0].exists(), "left: {case}, by a link");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("ZDOTDIR") };
+    }
 }
 
 /// Many at once in one program: what stood in the project is gone as soon as a command is, or it

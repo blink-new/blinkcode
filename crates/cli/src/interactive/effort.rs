@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use blinkcode_models::Client;
+use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Effort, Event, EventBody};
 use serde_json::Value;
 
@@ -12,7 +12,7 @@ pub const LOOK_AGAIN: Duration = Duration::from_millis(250);
 const MOST_LOOKS: u32 = 60;
 
 pub struct RealEffort {
-    client: Client,
+    providers: Providers,
     model: String,
     chosen: Option<Effort>,
     /// What the screen shows.
@@ -22,15 +22,20 @@ pub struct RealEffort {
 
 impl RealEffort {
     /// `start` is what the session says about itself.
-    pub fn new(client: Client, start: &Value, chosen: Option<Effort>) -> Self {
+    pub fn new(providers: Providers, start: &Value, chosen: Option<Effort>) -> Self {
         let model = start["model"].as_str().unwrap_or_default().to_owned();
         let said = serde_json::from_value(start["effort"].clone()).ok();
-        Self { client, model, chosen, said, looks: 0 }
+        Self { providers, model, chosen, said, looks: 0 }
+    }
+
+    /// The provider that has the model of this session now.
+    pub fn who_answers(&self) -> Client {
+        self.providers.of(&self.model).1
     }
 
     /// The next prompt finds a connection that is open.
     pub fn open_early(&self) {
-        self.client.open_early();
+        self.who_answers().open_early();
     }
 
     /// Whether to ask [`Self::look_again`].
@@ -63,7 +68,8 @@ impl RealEffort {
 
     /// `None` for a model without such a setting.
     fn now(&mut self) -> Option<EventBody> {
-        self.said = self.client.effort(&self.model, self.chosen).level();
+        let (_, client, model) = self.providers.of(&self.model);
+        self.said = client.effort(model, self.chosen).level();
         let effort = self.said?;
         Some(EventBody::EffortChanged { effort })
     }

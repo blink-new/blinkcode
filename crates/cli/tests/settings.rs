@@ -142,6 +142,7 @@ async fn one_order_decides_which_model_is_used() {
 #[tokio::test]
 async fn each_file_changes_a_setting_and_the_closer_one_wins() {
     let office = Office::new((0..9).map(|_| Reply::text("Hi."))).await;
+    office.stage.has_models(&["a/user", "a/project", "a/private", "a/company"].map(|model| (model, 200_000)));
     let text = |model: &str| format!("// Ours.\n{{\n  /* which */ \"model\": \"{model}\",\n}}\n");
     let shared = office.stage.project.path().join(".blinkcode/settings.json");
     let places = [
@@ -498,14 +499,24 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     let models = json!({"nickname": {"id": "big:cloud"}});
     let here = json!({"baseUrl": format!("{}/v1", office.stage.model.url()), "models": models});
     let looks_like_it = json!({"baseUrl": "http://localhost.example.com/v1"});
-    let own = json!({"providers": {"here": here, "there": looks_like_it}});
+    let elsewhere = "http://lab.example.com/v1";
+    let claimed = json!({"baseUrl": elsewhere, "keepsNothing": true});
+    let wished = json!({"baseUrl": elsewhere, "compatibility": {"zeroRetention": true}});
+    let own = json!({"providers": {
+        "here": here, "there": looks_like_it, "claimed": claimed, "wished": wished,
+        "blink": {"keepsNothing": true}, "openrouter": {"keepsNothing": true}}});
     office.put("blinkcode/settings.json", own.to_string());
     office.put("company/managed.json", r#"{"policy": {"zeroDataRetentionOnly": true, "offlineHours": 5}}"#);
-    for model in ["a/model", "there:m", "here:big-cloud", "here:nickname"] {
+    // The word of the person for a provider doesn't count here, however they put it.
+    for model in ["a/model", "claimed:m", "wished:m", "there:m", "here:big-cloud", "here:nickname"] {
         let ended = office.run(&["-p", "hi", "--model", model]).await;
         assert_eq!(ended.code, Some(2), "{model}: {}", ended.stderr);
         assert!(ended.stderr.contains("only providers that keep nothing"), "{model}: {}", ended.stderr);
     }
+    let key = [("OPENROUTER_API_KEY", Path::new("sk-or-test-0123456789"))];
+    let ended = office.run_with(&["-p", "hi", "--model", "openrouter:a/b"], &key).await;
+    assert_eq!(ended.code, Some(2), "{}", ended.stderr);
+    assert!(ended.stderr.contains("OpenRouter doesn't promise to keep nothing"), "{}", ended.stderr);
     assert!(office.stage.asked().is_empty());
     let ended = office.run(&["-p", "hi", "--model", "here:m"]).await;
     assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "from here"), "{}", ended.stderr);
@@ -519,6 +530,27 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     let asked = office.stage.asked();
     assert_eq!(asked.len(), 3, "the agent asked nobody");
     assert!(asked[2].to_string().contains("only providers that keep nothing"), "{}", asked[2]);
+
+    // The company can say it of Blink. Each request still asks the providers behind it, and Blink at
+    // another address is somebody else.
+    let vouches =
+        json!({"providers": {"blink": {"keepsNothing": true}}, "policy": {"zeroDataRetentionOnly": true}});
+    office.put("company/managed.json", vouches.to_string());
+    office.stage.model.push(Reply::text("Kept by nobody."));
+    let ended = office.run(&["-p", "hi", "--model", "a/model"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Kept by nobody."), "{}", ended.stderr);
+    assert_eq!(office.stage.asked()[3]["provider"]["zdr"], true);
+    let elsewhere = [("BLINK_APIS_URL", Path::new("https://blink.example.com"))];
+    let ended = office.run_with(&["-p", "hi", "--model", "a/model"], &elsewhere).await;
+    assert_eq!(ended.code, Some(2), "{}", ended.stderr);
+    assert!(ended.stderr.contains("Blink doesn't promise to keep nothing"), "{}", ended.stderr);
+    // Nor is it asked there for a person alone.
+    std::fs::remove_file(office.at("company/managed.json")).unwrap();
+    office.put("blinkcode/settings.json", r#"{"zeroRetention": true}"#);
+    let ended = office.run_with(&["-p", "hi", "--model", "a/model"], &elsewhere).await;
+    assert_eq!(ended.code, Some(2), "{}", ended.stderr);
+    assert!(ended.stderr.contains("`zeroRetention` is on"), "{}", ended.stderr);
+    assert_eq!(office.stage.asked().len(), 4);
 }
 
 /// F-0109: one run without the question, and nothing of it is kept.

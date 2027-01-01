@@ -186,7 +186,7 @@ impl Plan {
         let (enter, esc) =
             if self.is_writing() { ("send", "stop here") } else { ("choose", "go on planning") };
         choices::end(&mut rows, choices::keys(enter, esc, is_shown, width), height);
-        Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas }
+        Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas, keys_at: None }
     }
 
     /// The last choice is a line to write in. Column and row of the cursor, and the rows.

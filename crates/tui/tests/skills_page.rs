@@ -22,7 +22,12 @@ fn a_skill_is_found_and_put_into_the_prompt() {
                 format!("Use when somebody asks for the weekly numbers of team {n}, or shares a link to them")
             }
         };
-        blinkcode_tui::CustomCommand { name: format!("team-{n:03}"), argument: String::new(), description }
+        blinkcode_tui::CustomCommand {
+            name: format!("team-{n:03}"),
+            argument: String::new(),
+            description,
+            finds: false,
+        }
     };
     let mut person = Person::new();
     person.app.set_commands((1..=300).map(skill).collect());
@@ -53,4 +58,22 @@ fn a_skill_is_found_and_put_into_the_prompt() {
     person.types("for May");
     person.press(Code::Enter);
     assert!(format!("{:?}", person.sent()).contains("/team-291 for May"));
+}
+
+/// Somebody can be quicker than the skills are read. The page has them as soon as they are there.
+#[test]
+fn a_page_that_was_opened_early_gets_its_skills() {
+    let mut person = Person::new();
+    let early = run(&mut person, "/skills");
+    assert!(early.contains("None yet.") && !early.contains("Type to search"), "{early}");
+    let skill = |name: &str| blinkcode_tui::CustomCommand {
+        name: name.into(),
+        argument: String::new(),
+        description: "Does it".into(),
+        finds: false,
+    };
+    person.app.set_commands(vec![skill("one"), skill("two")]);
+    let page = person.screen();
+    assert!(page.contains("/one") && page.contains("/two") && !page.contains("None yet"), "{page}");
+    assert!(person.types("tw").contains("1 of 2"), "{}", person.screen());
 }

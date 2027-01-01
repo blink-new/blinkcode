@@ -85,7 +85,7 @@ async fn write_every_key(stage: &Stage, layout: &[(&str, &str)]) {
         assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
     };
     run(&["login", "--with-key"], SHARED).await;
-    run(&["login", "openai", "--with-key", "--in-file"], PROVIDER).await;
+    run(&["login", "openai", "--with-key", "--save-in-file"], PROVIDER).await;
     let header = format!("Authorization: Bearer {HEADER}");
     run(&["mcp", "add", "--scope", "user", "docs", "https://example.invalid/mcp", "-H", &header], "").await;
     run(&["-p", TYPED], "").await;

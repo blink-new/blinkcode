@@ -11,7 +11,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Memory, idle in a new session | 40 MB |
 | Memory, session of 10,000 messages | 150 MB |
 | CPU, idle | 0.1% of one core |
-| Binary, compressed download | 22 MB; the goal is 20 again with 0.1.4 |
+| Binary, compressed download | 20 MB |
 | Time our own code adds to each model call | 5 ms; the engine's part, with 4 MB of history, in [speed.rs](../crates/engine/tests/speed.rs) |
 | Open a session of 100,000 events and 1 GB of tool output | 200 ms ([load.rs](../crates/store/tests/load.rs)) |
 | Read one screen of it, anywhere | 8 ms (same) |
@@ -19,13 +19,18 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Save one event | 200 µs (same) |
 | First page of 50,000 saved sessions | 20 ms (same) |
 | Search in them, by title and text | 100 ms (same) |
+| See what the open sessions do: the first look, and one after ten of them wrote | 250 ms, 50 ms (same) |
+| The list of 50,000 sessions inside the program | 300 ms ([load.rs](../crates/cli/tests/load.rs)) |
+| Open a session of 100,000 events and 1 GB of output in the program, until its last answer is on the screen | 1.5 s, one page 100 ms, 200 MB of memory (same) |
 | Find the sessions other agents have of a project, among 5,000 | 500 ms (same) |
 | Undo `rm -rf` of 50,000 files | 2 s where the disk can clone files, 6 s elsewhere (same) |
+| The same with `blinkcode dare`, until every file is back | 6 s ([load.rs](../crates/cli/tests/load.rs)); 1.8 s on 4 cores |
 | Look at 50,000 files before and after a command that changes nothing | 600 ms (same) |
 | Save a project of 50,000 files for the first time, in the background | 20 s (same) |
 | Load a normal project: settings, policy, instructions, skills, agents | 5 ms ([load.rs](../crates/config/tests/load.rs)) |
 | Load the settings of a project with 2,000 skills | 5 ms (same) |
 | Find 2,000 skills, after the first frame | 60 ms (same) |
+| From the start to the first request with 1,000 skills | 80 ms ([load.rs](../crates/cli/tests/load.rs)) |
 | See that no settings or instructions changed, before a model call | 500 µs (same) |
 | Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
 | Start 50 MCP servers that never answer | 10 ms ([load.rs](../crates/mcp/tests/load.rs)) |

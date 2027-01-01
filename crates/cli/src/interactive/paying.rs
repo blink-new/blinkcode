@@ -1,7 +1,10 @@
 //! The screen's questions about who pays, put to the session.
 
 use std::{
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -36,6 +39,9 @@ struct Shared {
     /// The model that the person chose in place of the one of this session.
     chosen: Mutex<Option<String>>,
     has_started: Condvar,
+    /// The model of now is one of another provider, whose troubles have nothing to do with the
+    /// account. It still can be signed out of.
+    is_elsewhere: AtomicBool,
 }
 
 #[derive(Default)]
@@ -59,7 +65,7 @@ impl Paying {
     /// `entrance` is for the pages that ask for another model.
     pub fn new(entrance: Entrance) -> Self {
         let (now, chosen, has_started) = Default::default();
-        Self(Arc::new(Shared { entrance, now, chosen, has_started }))
+        Self(Arc::new(Shared { entrance, now, chosen, has_started, is_elsewhere: AtomicBool::new(false) }))
     }
 
     /// Call it on the runtime of the session.
@@ -71,7 +77,21 @@ impl Paying {
                 waits: CancellationToken::new(),
             })
         });
+        self.0.is_elsewhere.store(false, Ordering::SeqCst);
         self.0.has_started.notify_all();
+    }
+
+    /// The session goes on with another model. `payer` comes with the first one of Blink.
+    pub fn goes_on(&self, payer: Option<Payer>, is_on_blink: bool) {
+        if payer.is_some() {
+            self.hold(payer);
+        }
+        self.0.is_elsewhere.store(!is_on_blink, Ordering::SeqCst);
+    }
+
+    /// Who pays for the model of now, when that is the account.
+    fn pays_now(&self) -> Option<Held> {
+        self.held().filter(|_| !self.0.is_elsewhere.load(Ordering::SeqCst))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -152,7 +172,7 @@ impl Paying {
     }
 
     pub fn look_again(&self) -> Option<Help> {
-        let Held { payer, runtime, .. } = self.held()?;
+        let Held { payer, runtime, .. } = self.pays_now()?;
         runtime.block_on(payer.trouble())
     }
 
@@ -178,12 +198,12 @@ impl Paying {
     }
 
     pub fn help(&self, kind: ErrorKind, page: Option<String>) -> Option<Help> {
-        let Held { payer, runtime, .. } = self.held()?;
+        let Held { payer, runtime, .. } = self.pays_now()?;
         Some(runtime.block_on(payer.help(kind, page)))
     }
 
     pub fn money(&self) -> Option<Result<(), String>> {
-        let Held { payer, runtime, waits } = self.held()?;
+        let Held { payer, runtime, waits } = self.pays_now()?;
         runtime.block_on(async {
             tokio::select! {
                 () = waits.cancelled() => None,

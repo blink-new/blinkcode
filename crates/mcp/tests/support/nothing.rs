@@ -30,6 +30,7 @@ pub fn context_in(
         confinement: Confinement::None,
         files: Arc::new(Nothing),
         session,
+        notes_steps: false,
     }
 }
 
@@ -79,6 +80,10 @@ impl SessionHost for Nothing {
 
     fn find_tools(&self, _query: &str) -> Vec<ToolSpec> {
         Vec::new()
+    }
+
+    fn is_listed(&self, _: &str) -> bool {
+        false
     }
 
     fn background_started(&self, _id: &str, _title: &str) {}

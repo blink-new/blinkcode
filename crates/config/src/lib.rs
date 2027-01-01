@@ -51,7 +51,6 @@ mod shape;
 mod spending;
 mod start;
 mod text;
-#[allow(dead_code, reason = "the heads of skills will read the rest of it")]
 mod tool_names;
 mod trust;
 
@@ -68,12 +67,12 @@ pub use instructions::{
 };
 pub use jsonc::{Edit, read_json};
 pub use keys::{SetError, Setting};
-pub use load_extensions::{Extensions, unknown_tools};
+pub use load_extensions::Extensions;
 pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
 pub use origin::{Level, Levels, Origin, Problem, Severity};
 pub use paths::{NoHome, Paths};
-pub use plugins::{Download, Fetched, MarketplaceInfo, Offer, PluginError, Plugins};
+pub use plugins::{Download, Fetched, LanguageServer, MarketplaceInfo, Missing, Offer, PluginError, Plugins};
 pub use policy::{
     Customization, ExtraPolicy, McpMatch, Policies, Policy, PolicyError, PolicySource, Refused, Versions,
 };

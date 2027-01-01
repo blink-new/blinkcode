@@ -10,11 +10,8 @@ use blinkcode_tools::{EditForm, searches_of_this_person};
 use super::{Draft, Ground, Notes, company, extensions, notes, outputs};
 use crate::headless::args::RunArgs;
 
-/// Seldom wanted, so their descriptions are sent only once the model asks for them.
-const LATER: [&str; 7] =
-    [notes::NAME, "NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
-/// Finds the tools that are only named.
-const SEARCH: &str = "ToolSearch";
+/// The way to tools of servers that are not in the list.
+const FOR_SERVERS: [&str; 2] = ["ToolSearch", "CallTool"];
 
 /// Makes them of `draft.tools`, which the parts before this one have filled in.
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
@@ -32,10 +29,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     }
     draft.handles.background = draft.tools.background.clone();
     let mut options = draft.tools.clone();
-    options.edit_form = match ground.profile().edit {
-        blinkcode_models::EditForm::Replace => EditForm::Replace,
-        blinkcode_models::EditForm::Patch => EditForm::Patch,
-    };
+    // The model can change, and each gets the way of editing it was made for.
+    options.edit_form = EditForm::Every;
     options.net = provider.net.clone();
     options.search = search;
     let mut tools = blinkcode_tools::builtin(options);
@@ -45,8 +40,9 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         tools.push(Arc::new(notes::Notes::new(Arc::clone(&ground.live))));
     }
     let has_skills = !ground.found.skill_list(0, &[]).0.is_empty();
-    let has_servers = draft.handles.servers.as_ref().is_some_and(|servers| !servers.list().is_empty());
-    (draft.parts.tools, draft.parts.later_tools) =
+    // Without a server the engine leaves out the way to them, until the person adds one.
+    let has_servers = draft.parts.servers.is_some();
+    draft.parts.tools =
         choose_tools(ground.cli, config, tools, ground.attended, has_skills, has_servers, &ground.notes);
 }
 
@@ -100,9 +96,9 @@ fn person_shell(tools: &Tools, runner: impl CommandRunner + 'static) -> Option<P
     Some(PersonShell { run: find("Bash")?, kill: find("KillShell")?, commands: Arc::new(runner) })
 }
 
-/// What a session offers its model: tools sent with every request, and tools that are only
-/// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
-/// and those are all sent.
+/// What a session offers its model, all of it with every request: a list that grew later would stand
+/// before the conversation and cost all of it again. A bare name in a deny rule takes a tool away;
+/// `--tools` names the only ones to offer.
 pub fn choose_tools(
     cli: &RunArgs,
     config: &Config,
@@ -111,21 +107,17 @@ pub fn choose_tools(
     has_skills: bool,
     has_servers: bool,
     notes: &Notes,
-) -> (Tools, Tools) {
+) -> Tools {
     let denied = &config.settings().permissions.deny;
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
         (attended || name != "AskUserQuestion")
             && (has_skills || name != "Skill")
+            && (has_servers || !FOR_SERVERS.contains(&name))
             && !denied.iter().any(|rule| blinkcode_config::with_our_name(rule) == name)
     });
     let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {
-        let (later, now): (Vec<_>, Vec<_>) =
-            tools.into_iter().partition(|tool| LATER.contains(&tool.spec().name.as_str()));
-        // Without anything to find, the tool that finds is only a cost.
-        let now =
-            now.into_iter().filter(|tool| has_servers || !later.is_empty() || tool.spec().name != SEARCH);
-        return (now.collect(), later);
+        return tools;
     };
     let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
     for name in &wanted {
@@ -133,6 +125,10 @@ pub fn choose_tools(
             notes.speak_up(format!("--tools: there is no tool {name}."));
         }
     }
-    tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));
-    (tools, Vec::new())
+    // Servers are named elsewhere, and need their two.
+    tools.retain(|tool| {
+        let name = tool.spec().name.as_str();
+        FOR_SERVERS.contains(&name) || wanted.iter().any(|wanted| name.eq_ignore_ascii_case(wanted))
+    });
+    tools
 }

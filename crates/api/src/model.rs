@@ -53,6 +53,22 @@ pub enum ModelError {
 }
 
 impl ModelError {
+    /// The same, with one more sentence for the person.
+    pub fn with(mut self, more: &str) -> Self {
+        let (Self::SignIn { message }
+        | Self::Payment { message, .. }
+        | Self::RateLimited { message, .. }
+        | Self::ContextTooLong { message }
+        | Self::Refused { message, .. }
+        | Self::BadRequest { message }
+        | Self::Unavailable { message, .. }
+        | Self::Offline { message }
+        | Self::NotRunning { message }) = &mut self;
+        let end = if message.ends_with(['.', '!', '?']) { "" } else { "." };
+        message.push_str(&format!("{end} {more}"));
+        self
+    }
+
     pub fn may_retry(&self) -> bool {
         matches!(
             self,

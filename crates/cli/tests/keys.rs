@@ -70,7 +70,7 @@ async fn a_key_in_a_file_is_for_its_owner_only() {
     stage.has_openai_nowhere();
     assert_eq!(stage.run_with_stdin(&["login", "--with-key"], KEY).await.code, Some(0));
     assert_eq!(
-        stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-one").await.code,
+        stage.run_with_stdin(&["login", "openai", "--with-key", "--save-in-file"], "sk-one").await.code,
         Some(0)
     );
     let kept = [holding(stage.home.path(), KEY), holding(stage.home.path(), "sk-one")].concat();
@@ -146,7 +146,8 @@ async fn the_key_of_a_second_provider_reaches_only_that_provider() {
     let stage = Stage::new([Reply::text("from Blink")]).await;
     let other = FakeModel::start([Reply::text("from the other")]).await.unwrap();
     stage.has_openai_nowhere();
-    let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-second\n").await;
+    let saved =
+        stage.run_with_stdin(&["login", "openai", "--with-key", "--save-in-file"], "sk-second\n").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     let args = openai(&other);
     let ended = stage.run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await;

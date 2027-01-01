@@ -230,7 +230,7 @@ impl Hall {
     }
 
     fn input(&mut self, input: Input, now: u64) -> io::Result<()> {
-        let had_key = self.connect.has_key();
+        let (had_key, was_lost) = (self.connect.has_key(), self.connect.way_out().is_some());
         let picked = match input {
             Input::Mouse(mouse) => {
                 let area = self.screen.areas.iter().find(|area| area.covers(mouse.col, mouse.row));
@@ -252,7 +252,10 @@ impl Hall {
             return match (had_key, self.connect.has_key()) {
                 (false, true) => self.say(Connect::TYPING),
                 (true, false) => self.say("It is dropped."),
-                _ => Ok(()),
+                _ => match self.connect.way_out() {
+                    Some(words) if !was_lost => self.say(&format!("{words}.").replace("?.", "?")),
+                    _ => Ok(()),
+                },
             };
         }
         self.is_dirty = self.kind != Kind::Bare;

@@ -210,8 +210,7 @@ pub async fn after(shared: &Shared, context: &ToolContext, output: &mut ToolOutp
         if lock(&formatters.too_slow).contains(&formatter.command) {
             continue;
         }
-        let mode = context.session.permission_mode();
-        let Some(confinement) = (shared.options.helpers)(mode, formatter.helper) else { continue };
+        let Some(confinement) = shared.hold(context, formatter.helper) else { continue };
         let run = |text| formatters.run(&formatter, &file.path, text, &*context.commands, &confinement);
         let new = async {
             if let Some(before) = &file.before
@@ -246,7 +245,9 @@ pub async fn after(shared: &Shared, context: &ToolContext, output: &mut ToolOutp
             continue;
         }
         let shown = match shared.options.edit_form {
-            EditForm::Replace | EditForm::Patch => Diff::of(&name, &file.after, &new).short(SHORT_DIFF),
+            EditForm::Replace | EditForm::Patch | EditForm::Every => {
+                Diff::of(&name, &file.after, &new).short(SHORT_DIFF)
+            }
             EditForm::Anchors => with_anchors(&file.after, &new),
         };
         output

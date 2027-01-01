@@ -299,6 +299,7 @@ impl Ask {
             mark: (armed && !waits).then(|| place(marked)).flatten(),
             cursor: cursor.and_then(|(col, row)| Some((col, place(row)?))),
             areas,
+            keys_at: None,
         }
     }
 

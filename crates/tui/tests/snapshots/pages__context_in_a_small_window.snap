@@ -2,10 +2,6 @@
 source: crates/tui/tests/pages.rs
 expression: person.screen()
 ---
-
-    B   Blink Code   ~/code/orders
-
-
         Context                                deepseek-v4
 
         In use        █████████░░░░░░░░░░░░░░░   39% full
@@ -21,7 +17,12 @@ expression: person.screen()
         Attached        100    <1%   pictures
 
         • /compact makes about 47k tokens of room and
+          keeps a summary.
+        • Your setup adds about 19k tokens to each request
+        • Keep in AGENTS.md what is always needed. The
+          rest can be a skill, which is read when it is
+          used.
 
-        ↑↓ scroll    d every part    esc back     5 more ↓
+        d every part    esc back
 
-        deepseek-v4  ▸▸ Ask first on           39% context
+        deepseek-v4  ?  Ask first on           39% context

@@ -55,7 +55,7 @@ impl Default for Wanted {
 pub fn start_if_asked(args: &RunArgs) -> Result<(), String> {
     if args.debug.is_some() || args.debug_file.is_some() {
         let file = start(args.debug.clone().unwrap_or_default(), args.debug_file.as_deref())?;
-        out::note(&format!("What happens is written to {}", file.display()));
+        out::literal_note(&format!("What happens is written to {}", file.display()));
     }
     Ok(())
 }

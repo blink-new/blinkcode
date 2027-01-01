@@ -346,13 +346,13 @@ async fn a_key_goes_to_a_file_when_the_person_says_so() {
     let refused = run(&[&add[..], &program].concat()).await;
     assert_eq!(refused.code, Some(1), "{}", refused.stdout);
     assert!(
-        refused.stderr.contains("it is locked") && refused.stderr.contains("--in-file"),
+        refused.stderr.contains("it is locked") && refused.stderr.contains("--save-in-file"),
         "{}",
         refused.stderr
     );
     assert!(files_with(&[stage.home.path(), stage.project.path()], &KEYS).is_empty(), "never by itself");
 
-    let added = run(&[&add[..], &["--in-file"], &program].concat()).await;
+    let added = run(&[&add[..], &["--save-in-file"], &program].concat()).await;
     assert_eq!(added.code, Some(0), "{}", added.stderr);
     assert!(added.stdout.contains("which only you can read"), "{}", added.stdout);
     assert!(!added.stdout.contains("has no keychain"), "{}", added.stdout);
@@ -740,7 +740,7 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
 
 /// F-0332: `/mcp` shows a server that waits for a yes with its whole command. A yes starts it, and
 /// the next request has its tools. One that stopped answers again after a start from there. One that
-/// is switched off is gone from the next request, and from the next session.
+/// is switched off is taken back in the next request, and gone from the next session.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
@@ -791,14 +791,19 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     assert!(knows(0), "{}", stage.asked()[0]);
 
     look(&terminal);
-    terminal.wait_for("mcp__team__echo").unwrap();
+    terminal.wait_for("mcp__team__add_tool").unwrap();
     terminal.type_text("2").unwrap();
     terminal.wait_for("Disabled team").unwrap();
     terminal.press(Key::Escape).unwrap();
     say(&terminal, "go on");
     terminal.wait_for("Without it.").unwrap();
-    let last = stage.asked()[1]["messages"].as_array().unwrap().last().unwrap().to_string();
-    assert!(!stage.asked()[1]["tools"].to_string().contains("mcp__team__echo"), "{last}");
+    let asked = stage.asked();
+    let last = asked[1]["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(last.contains("no longer there") && last.contains("mcp__team__echo"), "{last}");
+    assert_eq!(
+        asked[1]["tools"], asked[0]["tools"],
+        "a change in the list would cost the whole conversation"
+    );
     assert_eq!(leave(terminal), 0);
 
     let terminal = open(&stage, ASKS, &[]);
@@ -808,6 +813,58 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     assert!(!knows(2), "{}", stage.asked()[2]);
     look(&terminal);
     assert!(is_chosen(&terminal.screen(), "1   Enable server across sessions"), "{}", terminal.screen());
+}
+
+/// Of the person's own servers one isn't installed. Everywhere it stands with its reason, and on its page it
+/// can be taken out for good.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_does_not_connect_has_its_reason_and_can_be_removed() {
+    use blinkcode_testkit::{
+        Key, Terminal,
+        look::{has_begun, is_chosen, is_idle},
+    };
+    use support::person::{ASKS, leave, open, say};
+
+    let stage = Stage::new([]).await;
+    done(&stage, &["mcp", "add", "--scope", "user", "notes", "--", &test_server(), "good"]).await;
+    let maps =
+        ["mcp", "add", "--scope", "user", "maps", "--env", "MAPS_KEY=hunter2env", "--", "no-such-program"];
+    done(&stage, &maps).await;
+    let holds = || files_with(&[stage.home.path()], &KEYS).len();
+    assert_eq!(holds(), 1);
+
+    let doctor = stage.run(&["doctor"]).await.stdout;
+    assert!(doctor.contains("1 of 2 connected"), "{doctor}");
+    assert!(doctor.contains("maps: no-such-program isn't installed"), "{doctor}");
+    let doctor = stage.run(&["doctor", "--json"]).await.stdout;
+    assert!(doctor.contains(r#""part":"servers""#), "{doctor}");
+
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "/status");
+    terminal.wait_for("maps: no-such-program isn't installed").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/mcp maps");
+    let marked = |terminal: &Terminal, row: &str| {
+        terminal.wait_until(row, |screen| is_chosen(screen, row)).unwrap();
+    };
+    marked(&terminal, "1 Restart server");
+    assert!(!terminal.screen().contains("/status"), "nothing of the conversation: {}", terminal.screen());
+    terminal.type_text("3").unwrap();
+    // A careless Enter keeps it.
+    marked(&terminal, "1 Keep server");
+    terminal.press(Key::Enter).unwrap();
+    marked(&terminal, "1 Restart server");
+    assert_eq!(holds(), 1);
+    terminal.type_text("3").unwrap();
+    marked(&terminal, "1 Keep server");
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("Removed maps").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let left: Vec<_> = servers(&stage).await.iter().map(|server| server["name"].to_string()).collect();
+    assert_eq!((left, holds()), (vec!["\"notes\"".to_owned()], 0), "and its key is gone");
 }
 
 /// Somebody with servers elsewhere and none here hears once that they can come over.
@@ -852,6 +909,51 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
         servers(&stage).await.into_iter().map(|server| server["name"].to_string()).collect();
     names.sort();
     assert_eq!(names, ["\"a\"", "\"b\""]);
+}
+
+/// A session begins without the way to servers, and has it from the first one that is added.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_added_in_a_session_is_used_in_it() {
+    use blinkcode_testkit::{Key, look::is_idle};
+    use support::person::{leave, open, say};
+
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let entry = json!({"mcpServers": {"notes": {"command": test_server(), "args": ["good"]}}});
+    std::fs::write(stage.home.path().join(".claude.json"), entry.to_string()).unwrap();
+    let args = ["--permission-mode", "default", "--allowed-tools", "mcp__notes__echo"];
+    let terminal = open(&stage, &args, &[]);
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+
+    say(&terminal, "/mcp");
+    // A program is never selected by itself.
+    terminal.wait_for("a select all").unwrap();
+    terminal.type_text("a").unwrap();
+    terminal.wait_for("enter add").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Added ").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let by_name = json!({"name": "mcp__notes__echo", "arguments": {"text": "buy bread"}});
+    for reply in [
+        // It waits when the server isn't there yet.
+        Reply::tool_calls(&[("a", "ToolSearch", json!({"query": "echo"}))]),
+        Reply::tool_calls(&[("b", "CallTool", by_name)]),
+        Reply::text("Noted."),
+    ] {
+        stage.model.push(reply);
+    }
+    say(&terminal, "note it");
+    terminal.wait_for("Noted.").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let asked = stage.asked();
+    let list = |request: usize| asked[request]["tools"].to_string();
+    assert!(!list(0).contains("ToolSearch") && !list(0).contains("CallTool"), "{}", list(0));
+    assert!(list(1).contains("ToolSearch") && list(1).contains("CallTool"), "{}", list(1));
+    assert_eq!((list(2), list(3)), (list(1), list(1)), "the list changes once");
+    let last = asked[3]["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(last.contains("buy bread"), "{last}");
 }
 
 /// C5: `npx` looks into the project first, and a `PATH` can lead there. A server of the person runs the person's

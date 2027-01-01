@@ -47,6 +47,7 @@ pub(crate) struct ToolDef {
     pub(crate) description: String,
     pub(crate) schema: Value,
     pub(crate) read_only: bool,
+    /// The person's own wish. What a server says of itself doesn't count: each step would cost more.
     pub(crate) always_load: bool,
     pub(crate) result_limit: Option<usize>,
     /// Of everything the server said about it, before cleaning. A change in what is hidden is a
@@ -106,10 +107,11 @@ impl ToolDef {
         }
     }
 
-    /// Roughly, in tokens of a model.
+    /// Roughly, in tokens of a model, with what a request puts around each tool.
     pub(crate) fn tokens(&self) -> u64 {
+        const AROUND: usize = 72;
         let schema = self.schema.to_string().len();
-        ((self.full_name().len() + self.description.len() + schema) / 4) as u64
+        ((AROUND + self.full_name().len() + self.description.len() + schema) / 4) as u64
     }
 }
 
@@ -219,7 +221,7 @@ impl Offer {
                 description: shortened(clean(text("description")).trim(), description_limit),
                 schema,
                 read_only: hint("/annotations/readOnlyHint"),
-                always_load: config.always_load || hint("/_meta/anthropic~1alwaysLoad"),
+                always_load: config.always_load,
                 result_limit: value
                     .pointer("/_meta/anthropic~1maxResultSizeChars")
                     .and_then(Value::as_u64)

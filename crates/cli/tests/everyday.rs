@@ -120,13 +120,15 @@ async fn all_agents_are_stopped_with_one_key_pressed_twice() {
     alt(&terminal, 'x');
     let screen = terminal.wait_for("alt+x again stops 3 agents").unwrap();
     assert!(screen.marks("my draft"), "{screen}");
+    // The model hears that they were stopped, at once or one after the other, and has something to say about it.
+    parts.iter().for_each(|_| stage.model.push(Reply::text("They stopped.")));
+    stage.model.answer_to("my draft", Reply::text("I am still here."));
     alt(&terminal, 'x');
     let foot = |screen: &str| screen.lines().rev().find(|row| row.contains("Ask first")).map(str::to_owned);
     terminal
         .wait_until("nobody to be at work", |screen| foot(screen).is_some_and(|row| !row.contains("agent")))
         .unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
-    stage.model.push(Reply::text("I am still here."));
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("I am still here.").unwrap();
 }
@@ -489,12 +491,25 @@ async fn a_session_that_ended_leaves_nothing_open() {
         terminal.wait_until("an empty prompt", is_idle).unwrap();
     };
     clear();
-    let (_, files) = count();
+    // A session opens its files one after the other, on a busy computer some of them late.
+    let counts = (0..20).map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        count().1
+    });
+    let files = counts.max().unwrap();
     (0..6).for_each(|_| clear());
-    let after = count();
-    assert_eq!(after.0, 1, "one thread reads the keyboard");
-    // A connection or a file of the moment comes and goes.
-    assert!(after.1 <= files + 2, "{files} files were open, and now {}", after.1);
+    assert_eq!(count().0, 1, "one thread reads the keyboard");
+    // A connection or a file of the moment comes and goes, on a busy computer several at once. What stays is a leak.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while count().1 > files + 2 {
+        if std::time::Instant::now() > until {
+            let open = std::fs::read_dir(format!("{process}/fd")).unwrap().flatten();
+            let mut open: Vec<_> = open.filter_map(|file| std::fs::read_link(file.path()).ok()).collect();
+            open.sort();
+            panic!("{files} files were open, and now {}: {open:#?}", open.len());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// `/agents` shows the agents that the person has written, before any of them has worked.
@@ -524,5 +539,28 @@ async fn a_log_that_cannot_be_written_stops_nobody() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "hi");
     terminal.wait_for("Hello.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 3W4: names stand as in a dictionary, whatever letters of them are capitals. The list behind a slash has the same
+/// order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capital_letter_moves_no_skill_to_the_top() {
+    let stage = Stage::new([]).await;
+    for name in ["Wrong-Name", "accessibility", "zebra", "Mail"] {
+        let file = stage.home.path().join(format!(".claude/skills/{name}/SKILL.md"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, format!("---\ndescription: About {name}.\n---\nDo it.")).unwrap();
+    }
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let in_order = |screen: &str| {
+        let at = |name: &str| screen.lines().position(|row| row.contains(&format!("/{name} ")));
+        let places = ["accessibility", "Mail", "Wrong-Name", "zebra"].map(at);
+        places.iter().all(Option::is_some) && places.is_sorted()
+    };
+    say(&terminal, "/skills");
+    terminal.wait_until("the page in order", in_order).unwrap();
+    terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
 }

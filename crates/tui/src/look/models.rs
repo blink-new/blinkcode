@@ -208,7 +208,7 @@ impl Page<'_> {
     fn change(&self, row: &Row<'_>, width: usize) -> Line {
         let model = row.model;
         if let Some(why) = model.and_then(|model| model.unavailable.as_ref()) {
-            return Line::new(&text::shorten(&text::prose(why), width), WARN);
+            return Line::with_code(&text::prose(why), WARN).shortened(width, WARN);
         }
         if row.is_in_use {
             return Line::new("In use", ACCENT);

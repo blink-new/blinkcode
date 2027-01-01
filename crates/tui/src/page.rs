@@ -6,6 +6,7 @@
 
 use crate::{
     app::Call,
+    changes::Since,
     composer::Composer,
     look::context::Context,
     markdown::Document,
@@ -13,7 +14,7 @@ use crate::{
     server_page::ServerPage,
     settings::Settings,
     text::Line,
-    transcript::{Direction, Tool},
+    transcript::{Detail, Direction, Tool},
     usage::{Status, Usage},
 };
 
@@ -21,8 +22,8 @@ use crate::{
 pub enum About {
     /// Words that don't change while one reads, in Markdown.
     Words(Box<Document>),
-    /// Changed files. One that is open shows its lines.
-    Changes(Vec<Tool>),
+    /// Changed files.
+    Changes(Changes),
     /// The servers that bring more tools, and those that could be added.
     Servers(ServerPage),
     /// The goal, and how far it is.
@@ -49,6 +50,38 @@ pub enum About {
     Settings(Settings),
     /// What fills the conversation.
     Context(Box<Context>),
+}
+
+/// What changed since some moment, with keys for the other moments.
+#[derive(Debug)]
+pub struct Changes {
+    pub since: Since,
+    /// One that is open shows its lines.
+    pub files: Vec<Tool>,
+    /// Why there are none.
+    pub says: String,
+}
+
+impl Changes {
+    /// The other moments one can ask for, each with its key.
+    pub fn keys(&self) -> impl Iterator<Item = (char, &'static str, Since)> {
+        let all = [
+            ('c', "last commit", Since::Commit),
+            ('b', "branch", Since::Branch),
+            ('t', "last turn", Since::Turn(None)),
+        ];
+        let here = self.since.clone();
+        all.into_iter().filter(move |(.., since)| *since != here)
+    }
+
+    /// What Enter does to this file. Nothing where there is no line to show.
+    pub fn enter(&self, at: usize) -> &'static str {
+        match self.files.get(at) {
+            Some(Tool { detail: Detail::Diff(_), open, .. }) if *open == Some(true) => "fold",
+            Some(Tool { detail: Detail::Diff(_), .. }) => "unfold",
+            _ => "",
+        }
+    }
 }
 
 /// What stands on a page of a certain width. It is made anew for every frame, so it is always true.
@@ -129,6 +162,11 @@ impl Page {
         Self::new(title, About::Words(Box::new(Document::new(markdown))))
     }
 
+    /// Lists below each other, whose columns stand in one line. What is emphasized there needs attention.
+    pub fn in_columns(title: &str, markdown: &str) -> Self {
+        Self::new(title, About::Words(Box::new(Document::in_columns(markdown))))
+    }
+
     /// The content is made for `room` rows now. Nothing below its end is shown, and of the chosen one always
     /// something.
     pub fn fit(&mut self, sheet: &Sheet, room: usize) {
@@ -137,7 +175,9 @@ impl Page {
         self.letters = sheet.keys.iter().map(|(letter, _)| *letter).collect();
         self.has_beside = !sheet.beside.is_empty();
         self.selected = self.selected.min(self.choices.saturating_sub(1));
-        let end = |at: usize| sheet.choices.get(at + 1).copied().unwrap_or(sheet.rows.len());
+        // The rows of a long list aren't in the sheet.
+        let height = self.height;
+        let end = |at: usize| sheet.choices.get(at + 1).copied().unwrap_or(height);
         if self.was_scrolled {
             self.scroll = self.scroll.min(self.height.saturating_sub(room));
             let is_above = |at: usize| end(at) <= self.scroll;

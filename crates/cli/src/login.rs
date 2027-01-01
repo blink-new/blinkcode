@@ -1,6 +1,9 @@
 //! `blinkcode login`
 
-use std::io::{self, IsTerminal, Read};
+use std::{
+    ffi::OsString,
+    io::{self, IsTerminal, Read},
+};
 
 use blinkcode_account::{
     Account, AccountError, Place, Profiles, SignInKind, SignedIn, clean_pasted_key, open_browser,
@@ -9,7 +12,7 @@ use blinkcode_account::{
 use crate::{
     account::{self, Failure, Here},
     exit::Exit,
-    out, provider_key,
+    first, out, provider_key,
     secret_field::{Input, SecretField},
 };
 
@@ -18,9 +21,12 @@ pub struct Arguments {
     /// Save the key of another provider, such as `openai`, instead of signing in to Blink
     #[arg(value_name = "PROVIDER", conflicts_with_all = ["ai_only", "profile", "no_browser"])]
     provider: Option<String>,
-    /// Save the provider key in a private file on computers without a keychain
-    #[arg(long, requires = "provider")]
-    in_file: bool,
+    /// Whatever stands behind the name of the provider: a key, or the file it is in.
+    #[arg(hide = true, conflicts_with_all = ["ai_only", "profile", "no_browser"])]
+    misplaced: Option<OsString>,
+    /// Save the provider key in a file only you can read, for a computer without a keychain
+    #[arg(long, alias = "in-file", requires = "provider")]
+    save_in_file: bool,
     /// Create an AI-only key and set its monthly limit in your browser
     #[arg(long)]
     ai_only: bool,
@@ -49,7 +55,13 @@ pub async fn again(profile: Option<String>, ai_only: bool) -> Result<Exit, Failu
 
 async fn login(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
     if let Some(provider) = &arguments.provider {
-        return provider_key::save(&here, provider, arguments.with_key, arguments.in_file).await;
+        if first::is_a_key(provider) {
+            return Err(provider_key::in_a_command("blinkcode"));
+        }
+        if let Some(given) = &arguments.misplaced {
+            return Err(provider_key::misplaced(provider, given, arguments.save_in_file));
+        }
+        return provider_key::save(&here, provider, arguments.with_key, arguments.save_in_file).await;
     }
     if let Some(name) = &arguments.profile {
         // Asked first: a new key must not be lost because its name can't be used.
@@ -93,7 +105,8 @@ pub async fn key_for_automation(
 ) -> Result<Option<SignedIn>, Failure> {
     let arguments = Arguments {
         provider: None,
-        in_file: false,
+        misplaced: None,
+        save_in_file: false,
         ai_only: true,
         limit,
         profile: None,

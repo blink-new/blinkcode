@@ -473,6 +473,27 @@ fn a_folder_that_exists_is_never_taken() {
     assert!(!error.is_empty() && project.root.join("a").exists());
 }
 
+/// AGENT-139, AGENT-172: somebody deletes a copy by hand. The same one can be made again, and
+/// so can every later one; the others stay.
+#[test]
+fn a_copy_that_was_deleted_by_hand_can_be_made_again() {
+    let project = Project::with_git(&[("a", "a\n")]);
+    let Made { home, base, .. } = project.make();
+    home.copy("x", &base).unwrap();
+    work(&home, "y", &base, &[("b", "of y\n")]);
+    fs::remove_dir_all(home.place("x").0).unwrap();
+    assert!(!home.has_copy("x"));
+    home.copy("x", &base).unwrap();
+    assert_eq!(read(&home.place("x").0, "a"), "a\n");
+    fs::remove_dir_all(home.place("x").0).unwrap();
+    home.remove_copy("x");
+    home.copy("z", &base).unwrap();
+    assert_eq!(
+        (read(&home.place("z").0, "a"), read(&home.place("y").0, "b")),
+        ("a\n".into(), "of y\n".into())
+    );
+}
+
 /// AGENT-169: removing a copy removes links, never what they lead to.
 #[cfg(unix)]
 #[test]

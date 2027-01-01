@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{ModelClient, ModelError};
 use blinkcode_models::{
-    Client, ClientOptions, DecisionRequest, Endpoint, Fallback, Format, Key, ModelInfo, Question,
+    Client, ClientOptions, DecisionRequest, Endpoint, Fallback, Format, Key, ModelInfo, Providers, Question,
 };
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
@@ -66,6 +66,7 @@ fn request(model: &str, messages: Vec<Message>) -> ModelRequest {
         temperature: None,
         max_output_tokens: None,
         output_schema: None,
+        needs_price: false,
     }
 }
 
@@ -1136,6 +1137,46 @@ async fn the_model_list_is_fetched_kept_and_not_needed() {
     assert_eq!(second.catalog().list().len(), 2, "the old list stays");
 }
 
+/// The first answer is held back until the second is in use: what it lists is older, also on disk.
+#[tokio::test]
+async fn a_slow_answer_never_replaces_a_newer_list() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let endpoint = preset("blink", &format!("http://{}", listener.local_addr().unwrap()));
+    let with_cache = || ClientOptions { cache_folder: Some(folder.path().to_owned()), ..options(&[]) };
+    let client = Client::new(endpoint.clone(), Net::new(Settings::default()), with_cache());
+    let fetch = || {
+        let client = client.clone();
+        tokio::spawn(async move { client.refresh_models().await })
+    };
+    let lists = |model: &str| {
+        let body = json!({"data": [{"id": model}]}).to_string();
+        format!("HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+    };
+    let names =
+        |client: &Client| client.catalog().list().iter().map(|model| model.id.clone()).collect::<Vec<_>>();
+    // A question has no body, so it ends with its head.
+    let asked = async || {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        stream
+    };
+    let slow = fetch();
+    let mut first = asked().await;
+    let quick = fetch();
+    let mut second = asked().await;
+    second.write_all(lists("ours/of-today").as_bytes()).await.unwrap();
+    assert_eq!(quick.await.unwrap(), Ok(1));
+    first.write_all(lists("ours/of-yesterday").as_bytes()).await.unwrap();
+    assert_eq!(slow.await.unwrap(), Ok(1));
+    assert_eq!(names(&client), ["ours/of-today"]);
+    let later = Client::new(endpoint, Net::new(Settings::default()), with_cache());
+    assert_eq!(names(&later), ["ours/of-today"], "the one on disk");
+}
+
 /// A model that was pulled in Ollama appears without any setting.
 #[tokio::test]
 async fn servers_on_this_machine_are_found_with_their_models() {
@@ -1245,7 +1286,7 @@ async fn a_chosen_model_ends_the_stand_in() {
     let main = FakeModel::start([busy(), busy(), busy(), Reply::text("mine")]).await.unwrap();
     let other = FakeModel::start([Reply::text("theirs"), Reply::text("theirs")]).await.unwrap();
     let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
-    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    let fallback = Fallback::new(Providers::new("blink", client(preset("blink", main.url()))), list);
     let ask = async |model: &str| {
         let mut stream = fallback.stream(hello(model)).await?;
         let mut answer = Answer::default();
@@ -1271,7 +1312,7 @@ async fn a_long_wait_goes_to_the_stand_in_and_a_missing_payment_does_not() {
     let main = FakeModel::start([limit, unpaid]).await.unwrap();
     let other = FakeModel::start([Reply::text("theirs")]).await.unwrap();
     let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
-    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    let fallback = Fallback::new(Providers::new("blink", client(preset("blink", main.url()))), list);
     assert!(fallback.stream(hello("m")).await.is_ok());
     assert_eq!((main.requests().len(), other.requests().len()), (1, 1));
     let next = request("m", vec![Message::user("hi"), Message::assistant("theirs"), Message::user("more")]);

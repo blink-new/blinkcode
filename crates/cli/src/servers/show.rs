@@ -11,7 +11,7 @@ use super::{ServerFiles, Servers, scope, start};
 use crate::{account::Failure, exit::Exit, out};
 
 /// Longer than any server may take to start.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(150);
 /// Somebody looks at the list meanwhile. The slower ones are said to be slow.
 const FOR_A_PERSON: Duration = Duration::from_secs(10);
 
@@ -28,7 +28,7 @@ pub async fn list(files: &Arc<ServerFiles>, as_json: bool) -> Result<Exit, Failu
         return Ok(Exit::Done);
     }
     if count == 0 {
-        out::line("There are no MCP servers. Run `blinkcode mcp add --help` to add one.");
+        out::advice("There are no MCP servers. Run `blinkcode mcp add --help` to add one.");
         return Ok(Exit::Done);
     }
     // Each as soon as it is known, so that a slow one holds up nobody.
@@ -67,7 +67,7 @@ fn show(files: &ServerFiles, server: &ServerStatus) {
         ServerState::Connecting => format!("no response after {} s", FOR_A_PERSON.as_secs()),
         _ => state(&server.state, server.tools.len()),
     };
-    out::line(&format!("{}: {how}", server.name));
+    out::advice(&format!("{}: {how}", server.name));
     out::line(&format!("  {}  ({})", target(server), whose(server.scope)));
     for file in unused(files, server) {
         out::line(&format!("  Overridden server definition: {}", file.display()));
@@ -92,9 +92,18 @@ pub async fn one(files: &Arc<ServerFiles>, name: &str, as_json: bool) -> Result<
     })
 }
 
+/// For `doctor`, which tells how each is after as long as a person waits.
+pub async fn tried_for_a_person(files: &Arc<ServerFiles>) -> Vec<ServerStatus> {
+    tried_within(&start(files), FOR_A_PERSON).await
+}
+
 /// The servers after each of them started or failed to. They are ended then.
 async fn tried(servers: &Servers) -> Vec<ServerStatus> {
-    tokio::time::timeout(PATIENCE, begin_all(&servers.mcp)).await.ok();
+    tried_within(servers, PATIENCE).await
+}
+
+async fn tried_within(servers: &Servers, limit: Duration) -> Vec<ServerStatus> {
+    tokio::time::timeout(limit, begin_all(&servers.mcp)).await.ok();
     let list = servers.list();
     servers.mcp.shutdown().await;
     list
@@ -134,7 +143,7 @@ async fn begin_all(mcp: &Mcp) {
 }
 
 fn in_full(files: &ServerFiles, server: &ServerStatus) {
-    out::line(&format!("{}: {}", server.name, state(&server.state, server.tools.len())));
+    out::advice(&format!("{}: {}", server.name, state(&server.state, server.tools.len())));
     if let ServerState::HeldBack { question } = &server.state {
         ask(question);
         return;
@@ -167,7 +176,7 @@ fn in_full(files: &ServerFiles, server: &ServerStatus) {
         out::line(&format!("  {}{off}  {}", tool.name, about.chars().take(100).collect::<String>()));
     }
     for (tool, reason) in &server.skipped_tools {
-        out::line(&format!("  Skipped {tool}: {reason}"));
+        out::advice(&format!("  Skipped {tool}: {reason}"));
     }
     if !server.last_output.is_empty() {
         out::line("Recent output:");

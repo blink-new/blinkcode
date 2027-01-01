@@ -286,13 +286,19 @@ impl Composer {
 
     /// Replace everything, as one step that can be undone.
     pub fn set(&mut self, words: &Words) {
+        self.set_as(words, self.now.is_own);
+    }
+
+    /// The same, as a command or as a prompt. In one step, so that Undo never leaves the words of the one as the
+    /// other.
+    pub fn set_as(&mut self, words: &Words, is_own: bool) {
         self.change(Last::Other);
         let mut clean = Words::default();
         for (text, is_brought) in words.pieces() {
             let text = typed(text);
             clean.push(&if is_brought { Words::brought(&text) } else { text.into() });
         }
-        self.now = State { cursor: clean.text().len(), words: clean, is_own: self.now.is_own };
+        self.now = State { cursor: clean.text().len(), words: clean, is_own };
     }
 
     /// Empty the editor. Undo and Ctrl+Y bring the text back.
@@ -408,13 +414,23 @@ impl Composer {
         }
     }
 
+    /// The characters before and behind the cursor, and where they stand.
+    fn beside_cursor(&self) -> impl Iterator<Item = (usize, char)> + use<> {
+        let (text, at) = (self.now.text(), self.now.cursor);
+        let before = text[..at].char_indices().next_back();
+        let after = text[at..].chars().next().map(|letter| (at, letter));
+        [before, after].into_iter().flatten()
+    }
+
+    /// [`Self::open_chip`] would show a paste now.
+    pub fn is_beside_paste(&self) -> bool {
+        let mut chips = self.beside_cursor().filter_map(|(_, letter)| self.chip(letter));
+        chips.next().is_some_and(|chip| matches!(chip.content, Content::Paste(_)))
+    }
+
     /// Turn the chip beside the cursor into text: a paste into all of it, an image into its path.
     pub fn open_chip(&mut self) -> bool {
-        let text = self.now.text();
-        let before = text[..self.now.cursor].char_indices().next_back();
-        let after =
-            text[self.now.cursor..].char_indices().next().map(|(_, letter)| (self.now.cursor, letter));
-        for (at, letter) in [before, after].into_iter().flatten() {
+        for (at, letter) in self.beside_cursor() {
             let text = match self.chip(letter).map(|chip| &chip.content) {
                 Some(Content::Paste(pasted)) => Words::brought(&typed(pasted)),
                 Some(Content::Image { path, .. }) => typed(path).into(),
@@ -580,11 +596,25 @@ impl Composer {
             .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8))
     }
 
+    /// Ctrl+P stays in a multiline draft, even at the top. Before the first frame only hard breaks count.
+    pub fn up_in_multiline(&mut self) -> bool {
+        let rows = self.rows(if self.width == 0 { usize::MAX } else { self.width });
+        if rows.len() == 1 {
+            return false;
+        }
+        self.move_in(&rows, false);
+        true
+    }
+
     /// Up and Down by rows of the screen. False at the first or last row: then the key means
     /// the history.
     pub fn go_row(&mut self, down: bool) -> bool {
         let rows = self.rows(self.width.max(1));
-        let (col, row) = self.place(&rows);
+        self.move_in(&rows, down)
+    }
+
+    fn move_in(&mut self, rows: &[Row], down: bool) -> bool {
+        let (col, row) = self.place(rows);
         let Some(target) =
             (if down { row.checked_add(1) } else { row.checked_sub(1) }).and_then(|at| rows.get(at))
         else {

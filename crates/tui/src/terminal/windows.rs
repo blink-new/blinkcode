@@ -139,6 +139,7 @@ impl System {
             return Vec::new();
         }
         // Nothing can be done about a terminal that is gone.
+        let _ = write_all(modes::leave_cursor());
         let _ = write_all(self.kind.leave());
         let _ = write_all(modes::LAST_QUESTION);
         let mut typed = inbox.wait_for_last_answer(Duration::from_millis(50));
@@ -234,6 +235,7 @@ unsafe extern "system" fn on_close(event: u32) -> i32 {
 pub fn restore() {
     if ACTIVE.swap(false, Ordering::SeqCst) {
         // Nothing can be done about a terminal that is gone.
+        let _ = write_all(modes::leave_cursor());
         let _ = write_all(Kind::current().leave());
         set_before();
     }

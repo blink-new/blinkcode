@@ -3,12 +3,13 @@
 //! a command comes from [`Walls`].
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
+use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
@@ -18,7 +19,9 @@ use serde_json::json;
 use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
-    live, usage,
+    live,
+    saved::Left,
+    usage,
     walls::{self, Closed, Held, Refused, Walls},
 };
 
@@ -31,13 +34,24 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     };
     let (usual, careful) = (build(false), build(true));
     let walls = if ground.live.is_careful() { &careful } else { &usual };
-    let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
-    if let Some(why) = walls.needs_questions().filter(|_| mode == PermissionMode::Bypass) {
+    let (begins, second_look) =
+        ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
+    if let Some(why) = walls.needs_questions().filter(|_| begins == PermissionMode::Bypass) {
         return Err(usage(why));
     }
-    (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
+    let goes_on_in = goes_on_in(ground, begins, walls.is_trusted());
+    let mode = goes_on_in.unwrap_or(begins);
+    draft.options.permission_mode = begins;
+    draft.options.second_look = second_look.filter(|_| goes_on_in.is_none());
+    (draft.options.goes_on_in, draft.handles.goes_on_in) = (goes_on_in, goes_on_in);
+    draft.handles.begins_in = begins;
+    // In another folder than before the file has to say it too, or the mode chosen there would count here next time.
+    let is_told = ground.goes_on.is_some() || !is_here(ground);
+    if let Some(resume) = draft.options.resume.as_mut().filter(|_| is_told) {
+        resume.mode = ground.saved.left.map(|left| left.mode);
+    }
     draft.tools.output_folder = walls.outputs().to_owned();
-    draft.tools.language_servers = walls.language_servers();
+    draft.tools.language_servers = walls.language_servers(config.language_servers(&ground.found));
     draft.tools.formatters = walls.formatters(config);
 
     let (live, found) = (Arc::clone(&ground.live), Arc::clone(&ground.found));
@@ -47,8 +61,51 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.refuses = rules.refuses();
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
+    let listed = Arc::clone(&rules);
+    draft.handles.rules = Some(Arc::new(move || listed.list()));
     draft.parts.permissions = rules;
     Ok(())
+}
+
+/// Whether the session goes on in the folder it worked in last.
+fn is_here(ground: &Ground<'_>) -> bool {
+    ground.saved.before.as_ref().is_some_and(|before| before.was_in(&ground.cwd))
+}
+
+/// The mode of a session that somebody comes back to, or goes on to, when it isn't the `usual` one of the command line
+/// or the settings. It has it before anything can run: no turn begins with more than the person left it with.
+fn goes_on_in(ground: &Ground<'_>, usual: PermissionMode, is_trusted: bool) -> Option<PermissionMode> {
+    let is_stricter = |mode: &PermissionMode| mode.is_stricter_than(usual);
+    let Some(goes_on) = ground.goes_on else {
+        // Nobody reads what a script may do by itself, so it never gets more than this start gives.
+        let left = ground.saved.left.filter(|_| ground.cli.mode().is_none())?;
+        if left.mode == PermissionMode::Bypass && usual != PermissionMode::Bypass {
+            ground.notes.speak_up(
+                "This session ran without questions before. That doesn't come back by itself: \
+                 --permission-mode bypass switches it on again.",
+            );
+        }
+        return Some(left.mode).filter(is_stricter);
+    };
+    // One that asks less was chosen for the folder in front of the person, as long as they trust it.
+    let may_ask_less = is_here(ground) && is_trusted && !ground.config.cautious();
+    let comes_back = |mode: &PermissionMode| {
+        may_ask_less || !matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Auto)
+    };
+    let mode = match ground.saved.left.filter(|_| goes_on.as_left) {
+        Some(Left { mode: PermissionMode::Bypass, .. }) => goes_on.shown.filter(is_stricter),
+        // What nobody chose there was right for that start. It never gives more than this one.
+        Some(Left { mode, was_chosen }) => {
+            Some(mode).filter(|mode| is_stricter(mode) || was_chosen && comes_back(mode))
+        }
+        None => goes_on.chosen,
+    };
+    // Full access is there while the command line or the settings give it, and is never taken along.
+    let mode = mode.filter(|mode| *mode != usual && *mode != PermissionMode::Bypass)?;
+    match ground.live.may_use_mode(mode) {
+        Ok(()) => Some(mode),
+        Err(_) => (usual == PermissionMode::Bypass).then_some(PermissionMode::Default),
+    }
 }
 
 /// The same for calls from another program, where no session of a person is: the permissions, and what
@@ -97,7 +154,53 @@ struct Now {
     made: Arc<Made>,
 }
 
+/// A rule for whoever wants to know what counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub behavior: Behavior,
+    pub rule: String,
+    /// `None`: the person said it in this session.
+    pub origin: Option<Origin>,
+    /// Why it doesn't do what it says.
+    pub problem: Option<String>,
+}
+
+/// Looks at the rules of a session.
+pub type Look = Arc<dyn Fn() -> Vec<Listed> + Send + Sync>;
+
 impl Rules {
+    /// Refusals first, then questions, then permissions: that is how they win.
+    fn list(&self) -> Vec<Listed> {
+        let config = self.live.now();
+        let read = RuleSet::from_config(&config);
+        let of_files = config.permission_rules().into_iter().map(|rule| {
+            let about_it = read.problems().iter().find(|problem| {
+                (problem.behavior, &problem.text, &problem.origin)
+                    == (rule.behavior, &rule.rule, &rule.origin)
+            });
+            let problem = about_it.map(|problem| problem.message.clone());
+            Listed { behavior: rule.behavior, rule: rule.rule, origin: Some(rule.origin), problem }
+        });
+        let waits =
+            config.held_back().iter().filter(|held| held.kind == "permissions" && held.name == "allow");
+        let waits = waits.map(|held| Listed {
+            behavior: Behavior::Allow,
+            rule: held.what.clone(),
+            origin: Some(held.origin.clone()),
+            problem: Some("off until trusted · /trust".to_owned()),
+        });
+        let problem =
+            config.policy().company_rules_only().then(|| "Only your company's rules count".to_owned());
+        let given = self.now().given.clone();
+        let given = given.into_iter().map(|rule| Listed {
+            behavior: Behavior::Allow,
+            rule,
+            origin: None,
+            problem: problem.clone(),
+        });
+        of_files.chain(waits).chain(given).collect()
+    }
+
     /// Looks through the project at once for files that rules refuse, beside whatever comes next,
     /// so that the first command doesn't wait for it.
     fn new(live: Arc<Live>, walls: Both, found: Arc<Extensions>, outputs: &Path) -> Arc<Self> {
@@ -186,8 +289,8 @@ impl Rules {
     fn places(&self, config: &Config, places: Places) -> Places {
         let places = with_private_places(config, places).with_readable(&self.outputs);
         // One that was switched off since is shut. None is resolved again.
-        let on = config.readable_folders(&self.found);
-        let brought = self.brought.iter().filter(|folder| on.contains(folder));
+        let on: HashSet<PathBuf> = config.readable_folders(&self.found).into_iter().collect();
+        let brought = self.brought.iter().filter(|folder| on.contains(*folder));
         let notes = [MemoryScope::Project, MemoryScope::User].map(|scope| config.memory(scope));
         let places = brought.fold(places, Places::with_readable);
         notes.iter().fold(places, |places, notes| places.with_open(notes.folder()))
@@ -434,7 +537,14 @@ mod tests {
         fn check(&self, tool: &str, access: &Access) -> Verdict {
             let (input, cwd) = (json!({}), self.folder.path().join("project"));
             let mode = PermissionMode::Default;
-            self.rules.check(&PermissionCheck { tool, input: &input, access, mode, cwd: &cwd })
+            self.rules.check(&PermissionCheck {
+                tool,
+                input: &input,
+                access,
+                mode,
+                cwd: &cwd,
+                agent_id: None,
+            })
         }
 
         fn command(&self, command: &str) -> Verdict {
@@ -445,6 +555,39 @@ mod tests {
 
     fn is_allowed(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Allow { .. })
+    }
+
+    /// What `/permissions` lists: refusals first, then questions, then permissions, and at the end a yes for this
+    /// session, which no file has. When only the company's rules count, that yes says so.
+    #[test]
+    fn the_rules_that_count_are_listed() {
+        let settings =
+            json!({"permissions": {"allow": ["Bash(ninja:*)"], "ask": ["Bash(git push:*)"], "deny": ["LS"]}});
+        let desk = Desk::new(without_a_sandbox(walls()), &settings);
+        desk.rules.remember("Bash(cargo run:*)", RuleScope::Session).unwrap();
+        let listed = || -> Vec<(String, bool, Option<String>)> {
+            desk.rules.list().into_iter().map(|one| (one.rule, one.origin.is_some(), one.problem)).collect()
+        };
+        let before = listed();
+        let names: Vec<(&str, bool)> =
+            before.iter().map(|(rule, in_a_file, _)| (&**rule, *in_a_file)).collect();
+        assert_eq!(
+            names,
+            [("LS", true), ("Bash(git push:*)", true), ("Bash(ninja:*)", true), ("Bash(cargo run:*)", false)]
+        );
+        assert!(
+            before[0].2.as_ref().unwrap().contains("refuses nothing") && before[3].2.is_none(),
+            "{before:?}"
+        );
+
+        desk.write("company/managed.json", r#"{"policy": {"companyRulesOnly": true}}"#);
+        let after = listed();
+        assert!(!is_allowed(&desk.command("cargo run x")));
+        let (rule, _, problem) = after.last().unwrap();
+        assert!(
+            rule == "Bash(cargo run:*)" && problem.as_ref().unwrap().contains("Only your company's"),
+            "{after:?}"
+        );
     }
 
     /// F-0095: what the person allowed for the session survives a change of the settings, and a
@@ -532,7 +675,14 @@ mod tests {
         let access = Access::Execute { command: "make".into(), cwd: cwd.clone(), unconfined_reason: None };
         let runs = || {
             let (input, mode) = (json!({}), PermissionMode::Bypass);
-            let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd: &cwd };
+            let check = PermissionCheck {
+                tool: "Bash",
+                input: &input,
+                access: &access,
+                mode,
+                cwd: &cwd,
+                agent_id: None,
+            };
             is_allowed(&desk.rules.check(&check))
         };
         assert!(runs());
@@ -592,7 +742,14 @@ mod tests {
             Access::Execute { command: "sh go.sh".into(), cwd: cwd.clone(), unconfined_reason: None };
         let facts = |mode| {
             let input = json!({});
-            let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd: &cwd };
+            let check = PermissionCheck {
+                tool: "Bash",
+                input: &input,
+                access: &access,
+                mode,
+                cwd: &cwd,
+                agent_id: None,
+            };
             let Verdict::Ask { facts, .. } = desk.rules.check(&check) else { panic!() };
             facts
         };
@@ -623,7 +780,7 @@ mod tests {
         ] {
             let input = json!({});
             let mode = PermissionMode::Plan;
-            let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd };
+            let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, agent_id: None };
             assert_eq!(desk.rules.rule_fits(rule, &check), fits, "{rule}");
         }
     }

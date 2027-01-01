@@ -84,9 +84,12 @@ impl Exit {
             TurnOutcome::Failed => match error {
                 Some(ErrorKind::SignIn) => Self::SignIn,
                 Some(ErrorKind::Payment) => Self::Payment,
-                Some(ErrorKind::RateLimited | ErrorKind::Unavailable | ErrorKind::EmptyAnswer) => {
-                    Self::Unavailable
-                }
+                Some(
+                    ErrorKind::RateLimited
+                    | ErrorKind::Unavailable
+                    | ErrorKind::Offline
+                    | ErrorKind::EmptyAnswer,
+                ) => Self::Unavailable,
                 Some(ErrorKind::Refused) => Self::Refused,
                 _ => Self::Failed,
             },

@@ -136,7 +136,13 @@ impl<'a> Check<'a> {
             (None, None) => "It is ignored.".into(),
         };
         let place = if path.is_empty() { String::new() } else { format!(" in `{path}`") };
-        let severity = if unsafe_here { Severity::Unsafe } else { Severity::Warning };
+        // A field of another tool in somebody's skill or plugin is nothing to hear at every start.
+        let is_theirs = near.is_none() && (self.loose || self.origin.level == Level::Plugin);
+        let severity = match (unsafe_here, is_theirs) {
+            (true, _) => Severity::Unsafe,
+            (false, true) => Severity::Hint,
+            (false, false) => Severity::Warning,
+        };
         self.report(severity, member.line, format!("`{shown}` isn't a setting{place}. {hint}"));
         None
     }
@@ -205,7 +211,15 @@ impl<'a> Check<'a> {
             }
             (Kind::List(_), Shape::List(item)) => {
                 let Kind::List(items) = node.kind else { return None };
-                let kept = items.into_iter().filter_map(|value| self.value(value, item, key, who)).collect();
+                let kept = items.into_iter().filter_map(|value| {
+                    // A list in a list is a mistake, and no text in brackets.
+                    if matches!((&value.kind, item), (Kind::List(_), Shape::Text)) {
+                        self.wrong(&value, key, who, "text in double quotes");
+                        return None;
+                    }
+                    self.value(value, item, key, who)
+                });
+                let kept = kept.collect();
                 return Some(Node { kind: Kind::List(kept), ..node });
             }
             // One thing where a list belongs is a list of one: `"deny": "Read(.env)"`.

@@ -318,10 +318,9 @@ fn keys(width: usize, has_alt: bool) -> Drawn {
         } else {
             ("/model", " switch model", Hit::List("/model "))
         },
-        ("esc esc", " go back", Hit::Run("/undo")),
     ];
     let wide = GAP.len() + 1;
-    for at in [4, 3, 0, 0] {
+    for at in [3, 0, 0] {
         let needs: usize = keys.iter().map(|(key, does, _)| key.len() + does.len() + wide).sum();
         if needs <= width + wide {
             break;
