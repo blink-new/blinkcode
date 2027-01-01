@@ -290,6 +290,9 @@ pub struct HooksNow {
     pub late: Vec<Hook>,
 }
 
+/// Whether an agent may have the tool of this name.
+pub type MayUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The tools of other people's servers. All agents of a session share the connections.
 #[async_trait::async_trait]
 pub trait Servers: Send + Sync {
@@ -297,8 +300,9 @@ pub trait Servers: Send + Sync {
     /// request. Gives what the person should know, such as one that doesn't answer.
     async fn ready(&self) -> Vec<String>;
 
-    /// The tools for one agent. Its model decides how many of them stand in the list whole.
-    fn for_agent(&self, model: &ModelInfo) -> Arc<dyn ToolSource>;
+    /// The tools for one agent. Its model decides how many of them stand in the list whole. It hears only of
+    /// those it `may_use`, and `None` is all of them.
+    fn for_agent(&self, model: &ModelInfo, may_use: Option<MayUse>) -> Arc<dyn ToolSource>;
 
     /// The names of those that are still starting.
     fn starting(&self) -> Vec<String> {

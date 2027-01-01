@@ -515,7 +515,8 @@ impl Agent {
         let hooks = look_at(&mut self.start_hooks).unwrap_or_default().context.into_iter().map(from_hook);
         // The toolset of the agent remembers what the model was told. This one is thrown away.
         let info = self.info();
-        let servers = self.host.shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
+        let servers = self.host.shared.parts.servers.as_ref();
+        let servers = servers.map(|servers| servers.for_agent(&info, self.host.tools.allowed()));
         let told = servers.as_ref().and_then(|servers| servers.update());
         texts.extend(hooks.chain(told).map(|note| from_program(&note)));
         let Some(servers) = servers.filter(|servers| servers.has_any()) else { return (Vec::new(), texts) };

@@ -591,6 +591,43 @@ async fn too_many_tools_are_given_by_name_and_described_when_needed() {
     assert_eq!(all.names().len(), 302);
 }
 
+/// An agent that may use one server hears nothing of the others, and has the few tools of its own in full.
+#[tokio::test]
+async fn an_agent_hears_only_of_the_servers_it_may_use() {
+    let bench = Bench::new(&["many", "good"]);
+    bench.connected("many").await;
+    bench.connected("good").await;
+    let good = |name: &str| name.starts_with("mcp__good__");
+    let tools = bench.mcp.toolset(200_000).of_those(Some(std::sync::Arc::new(good)));
+    let note = tools.update().unwrap();
+    assert!(note.contains("\"good\" says") && !note.contains("many"), "{note}");
+    assert!(!note.contains("ListMcpResources"), "nor of what it can't call: {note}");
+    let names: Vec<String> = tools.tools().iter().map(|tool| tool.spec().name.clone()).collect();
+    assert!(names.contains(&"mcp__good__echo".to_owned()), "{names:?}");
+    assert!(names.iter().all(|name| good(name)) && tools.find("tool_7").is_empty(), "{names:?}");
+}
+
+/// What the model heard about a server that doesn't work is taken back when it does.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_works_again_is_told() {
+    let bench = Bench::idle(|_| {});
+    let program = bench.server("good");
+    let gate = bench.path("gate");
+    let script = format!("test -e '{}' || exit 1; exec {} good", gate.display(), program["command"]);
+    bench.settings.set(Scope::User, "good", Some(json!({"command": "sh", "args": ["-c", script]})));
+    bench.mcp.start();
+    bench.mcp.settled(support::PATIENCE).await;
+    assert!(bench.tools.update().unwrap().contains("can't be used right now"));
+    bench.mcp.restart("good").await.unwrap_err();
+    assert_eq!(bench.tools.update(), None, "it failed once more, and that is no news");
+    std::fs::write(&gate, "").unwrap();
+    bench.mcp.restart("good").await.unwrap();
+    let note = bench.tools.update().unwrap();
+    assert!(note.contains("can be used again: good") && note.contains("mcp__good__echo"), "{note}");
+    assert_eq!(bench.tools.update(), None);
+}
+
 /// A server that wants to stand in every request gets no further than the others: `many` wishes it for its
 /// first tool. Nor does a wish that an earlier version wrote down.
 #[tokio::test]
