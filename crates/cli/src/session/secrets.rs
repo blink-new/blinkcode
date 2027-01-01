@@ -199,7 +199,9 @@ mod tests {
         assert!(!may_ask(&none, true) && may_ask(&some, true) && may_ask(&none, false));
         assert!(!can_ask(&none, true) && !can_ask(&some, true));
         let at = |secret_field| RunArgs { secret_field, ..RunArgs::default() };
-        assert!(may_ask(&at(SecretField::Shown), true) && !can_ask(&at(SecretField::Shown), true));
-        assert!(may_ask(&at(SecretField::Hidden), true) && can_ask(&at(SecretField::Hidden), true));
+        for (field, has_card) in [(SecretField::Shown, false), (SecretField::Hidden, SCREEN_ASKS)] {
+            assert_eq!(may_ask(&at(field), true), SCREEN_ASKS, "{field:?}");
+            assert_eq!(can_ask(&at(field), true), has_card, "{field:?}");
+        }
     }
 }
