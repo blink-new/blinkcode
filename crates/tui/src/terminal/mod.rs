@@ -684,10 +684,10 @@ impl Window<'_> {
                         }
                         app.signed_in(result);
                     }
-                    Effect::OtherModel { is_local } => {
-                        match self.with_the_terminal(app, |host| host.other_model(is_local))? {
+                    Effect::OtherModel(way) => {
+                        match self.with_the_terminal(app, |host| host.other_model(&way))? {
                             Ok(true) => return Ok(elsewhere(app)),
-                            Ok(false) => app.say("Nothing was changed. /login asks again"),
+                            Ok(false) => app.say("Nothing was changed"),
                             Err(why) => app.say(&why),
                         }
                     }

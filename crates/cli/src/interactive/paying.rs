@@ -11,7 +11,7 @@ use std::{
 use blinkcode_account::AccountError;
 use blinkcode_protocol::ErrorKind;
 use blinkcode_tui::{
-    Answer, Entrance, Help, SignedIn,
+    Answer, Entrance, Help, OtherWay, SignedIn,
     usage::{self as shown, News},
 };
 use tokio::{runtime::Handle, sync::watch};
@@ -153,8 +153,8 @@ impl Paying {
         self.0.chosen.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    pub fn other_model(&self, is_local: bool) -> Result<bool, String> {
-        let model = first::other_model(is_local, &self.0.entrance)?;
+    pub fn other_model(&self, way: &OtherWay) -> Result<bool, String> {
+        let model = first::other_model(way, &self.0.entrance)?;
         let has_one = model.is_some();
         model.into_iter().for_each(|model| self.choose(model));
         Ok(has_one)

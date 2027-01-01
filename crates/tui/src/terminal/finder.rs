@@ -21,7 +21,7 @@ use crate::{
     hooks::HookRow,
     names,
     own_theme::ThemeFile,
-    payer::{Help, SignedIn},
+    payer::{Help, OtherWay, SignedIn},
     rules_page::{RuleOrder, RuleRow, RuleTrouble},
     servers::{MoreServers, OtherServer, ServerOrder},
     settings::{Configured, Kept},
@@ -216,7 +216,7 @@ pub trait Host: Send + Sync {
 
     /// Let the person choose a model of another provider or one on this computer, with the terminal
     /// that is given back meanwhile. `true` when the session has to begin again with it.
-    fn other_model(&self, _is_local: bool) -> Result<bool, String> {
+    fn other_model(&self, _way: &OtherWay) -> Result<bool, String> {
         Err("There is no other model here".into())
     }
 

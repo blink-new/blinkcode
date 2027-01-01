@@ -81,7 +81,7 @@ pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use look::foot::mode_name;
 pub use names::is_usual as is_usual_file;
 pub use own_theme::ThemeFile;
-pub use payer::{Answer, Help, SignedIn};
+pub use payer::{Answer, Help, OtherWay, SignedIn};
 pub use pick::Entry;
 pub use plain::run_plain;
 pub use rules_page::{RuleDoes, RuleOrder, RulePlace, RuleRow, RuleTrouble};

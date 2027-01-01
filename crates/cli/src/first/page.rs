@@ -67,6 +67,7 @@ pub enum Answer {
     SeePlans,
     OwnKey,
     Local,
+    Server,
     /// The key in this variable.
     Variable(Variable),
     Provider(String),
@@ -149,6 +150,7 @@ pub fn ways(found: &Found) -> Page {
         first,
         way("Use my own API key", own, Answer::OwnKey),
         way("Run a model on this computer", local, Answer::Local),
+        way("Use my own server", "vLLM, LiteLLM, llama.cpp and others", Answer::Server),
     ];
     let mut page = Page::new(question, ways);
     if found.free.is_none() {

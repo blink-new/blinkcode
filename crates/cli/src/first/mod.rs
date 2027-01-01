@@ -18,7 +18,7 @@ use blinkcode_config::{Config, Edit, Level};
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
-use blinkcode_tui::Entrance;
+use blinkcode_tui::{Entrance, OtherWay};
 use serde_json::json;
 
 use crate::{
@@ -76,13 +76,17 @@ pub fn at_the_start(args: &mut RunArgs, config: &Config, entrance: &Entrance) ->
 
 /// The same from inside a session that gives its terminal back meanwhile. `None` when the person
 /// went back.
-pub fn other_model(is_local: bool, entrance: &Entrance) -> Result<Option<String>, String> {
+pub fn other_model(way: &OtherWay, entrance: &Entrance) -> Result<Option<String>, String> {
     let here = Here::find().map_err(|failure| failure.words)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
     let runtime = runtime.map_err(|error| error.to_string())?;
     let result = runtime.block_on(async {
         let mut asking = Asking::new(&here, entrance).await?;
-        if is_local { asking.local().await } else { asking.own_key(None).await }
+        match way {
+            OtherWay::OwnKey => asking.own_key(None).await,
+            OtherWay::Local => asking.local().await,
+            OtherWay::Server(address) => asking.server(address.clone()).await,
+        }
     });
     runtime.shutdown_background();
     result.map_err(|failure| failure.words)
@@ -217,6 +221,11 @@ impl<'a> Asking<'a> {
                     _ => continue,
                 },
                 Did::Chose(Answer::Local) => self.local().await,
+                Did::Chose(Answer::Server) => match self.server(None).await {
+                    // Nobody has chosen another one before, or this page wasn't there.
+                    Ok(Some(model)) if is_open => self.remember_whole(&model).map(Some),
+                    other => other,
+                },
                 Did::Chose(_) => self.own_key(None).await,
                 Did::Pasted(key) if whose(key.expose().trim()) == Whose::Blink => {
                     match self.blink_key(key.expose()).await {
@@ -445,9 +454,12 @@ impl<'a> Asking<'a> {
 
     /// New sessions begin with it. Without this the next start would ask again.
     fn remember(&self, provider: &str, model: &str) -> Result<String, Failure> {
-        let named = format!("{provider}:{model}");
+        self.remember_whole(&format!("{provider}:{model}"))
+    }
+
+    fn remember_whole(&self, named: &str) -> Result<String, Failure> {
         self.here.config.write(Level::User, &[Edit::Set(vec!["model".into()], json!(named))])?;
-        Ok(named)
+        Ok(named.to_owned())
     }
 
     // ---- On this computer ----

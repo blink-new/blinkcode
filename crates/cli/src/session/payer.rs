@@ -425,7 +425,7 @@ impl Payer {
             true if blink_key::is_of_the_company(&self.config) => &[Answer::TryAgain],
             true => &[Answer::TryAgain, Answer::SignIn],
         };
-        [first, &[Answer::OwnKey, Answer::Local]].concat()
+        [first, &[Answer::OwnKey, Answer::Local, Answer::Server]].concat()
     }
 
     fn place(&self) -> String {
@@ -508,9 +508,9 @@ fn wanted(now: &Standing) -> Option<WaitFor> {
     now.credits.map(|credits| WaitFor::MoneyAbove(credits.balance))
 }
 
-/// `first` is what Enter does. The two other ways to a model are always there.
+/// `first` is what Enter does. The other ways to a model are always there.
 pub fn with_ways(words: &str, first: Answer) -> Help {
-    Help { words: words.into(), page: None, ways: vec![first, Answer::OwnKey, Answer::Local] }
+    Help { words: words.into(), page: None, ways: vec![first, Answer::OwnKey, Answer::Local, Answer::Server] }
 }
 
 fn signed_out() -> Trouble {
@@ -544,6 +544,6 @@ mod tests {
         assert_eq!(offline.ways, [Answer::TryAgain, Answer::Local]);
         assert!(offline.words.contains("offline"), "{}", offline.words);
         let silent = out_of_reach(&error(FailureKind::Network));
-        assert_eq!(silent.ways, [Answer::TryAgain, Answer::OwnKey, Answer::Local]);
+        assert_eq!(silent.ways, [Answer::TryAgain, Answer::OwnKey, Answer::Local, Answer::Server]);
     }
 }

@@ -11,6 +11,7 @@ use crate::{
     history::Earlier,
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
+    payer::OtherWay,
     plan::Said,
     receipt,
 };
@@ -971,6 +972,7 @@ impl App {
             Asked::Skills => self.show_skills(),
             Asked::Usage => self.show_usage(),
             Asked::Login => self.effects.push(Effect::SignIn),
+            Asked::Connect(address) => self.effects.push(Effect::OtherModel(OtherWay::Server(address))),
             Asked::Logout => {
                 if self.turn.is_some() {
                     self.stop();

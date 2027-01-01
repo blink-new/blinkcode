@@ -3,7 +3,7 @@
 use blinkcode_protocol::{Command, ErrorKind};
 
 use super::{App, Effect, What};
-use crate::payer::{Answer, Help, Question, SignedIn};
+use crate::payer::{Answer, Help, OtherWay, Question, SignedIn};
 
 /// How long the program looks for new money.
 const PATIENCE_MS: u64 = 10 * 60 * 1_000;
@@ -116,8 +116,9 @@ impl App {
                 self.paying.waits = Some((self.now + PATIENCE_MS, page));
             }
             Some(Answer::Open) => self.effects.extend(page.map(Effect::Open)),
-            Some(Answer::OwnKey) => self.effects.push(Effect::OtherModel { is_local: false }),
-            Some(Answer::Local) => self.effects.push(Effect::OtherModel { is_local: true }),
+            Some(Answer::OwnKey) => self.effects.push(Effect::OtherModel(OtherWay::OwnKey)),
+            Some(Answer::Local) => self.effects.push(Effect::OtherModel(OtherWay::Local)),
+            Some(Answer::Server) => self.effects.push(Effect::OtherModel(OtherWay::Server(None))),
             Some(Answer::TryAgain) => self.effects.push(Effect::LookAgain),
             Some(Answer::Accept) => {
                 self.effects.push(Effect::AcceptPayer);
