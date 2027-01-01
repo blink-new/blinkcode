@@ -86,7 +86,11 @@ for (const [target, { name, os: system, cpu }] of Object.entries(systems)) {
 const fill = (folder) => {
   fs.cpSync(path.join(here, 'blinkcode/bin'), path.join(folder, 'bin'), { recursive: true })
   fs.chmodSync(path.join(folder, 'bin/blinkcode'), 0o755)
-  for (const file of ['README.md', 'CHANGELOG.md']) fs.copyFileSync(path.join(root, file), path.join(folder, file))
+  fs.copyFileSync(path.join(root, 'CHANGELOG.md'), path.join(folder, 'CHANGELOG.md'))
+  // npm shows this page for as long as the version is there, so its pictures come from this commit and not from main.
+  const page = fs.readFileSync(path.join(root, 'README.md'), 'utf8')
+  const pictures = `/blink-new/blinkcode/${process.env.GITHUB_SHA || 'main'}/.github/readme/`
+  fs.writeFileSync(path.join(folder, 'README.md'), page.replaceAll('/blink-new/blinkcode/main/.github/readme/', pictures))
 }
 for (const name of [MAIN, ALSO]) {
   pack(name, fill, {

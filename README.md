@@ -26,10 +26,7 @@
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-4074FF?style=flat-square" alt="Runs on macOS, Linux and Windows">
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/hero-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/hero-light.png" width="100%" alt="Blink Code in a terminal. Asked to add a dark mode toggle to the settings page, it edits one file, runs the tests, and they pass.">
-</picture>
+<img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/hero-dark.png" width="100%" alt="Blink Code in a terminal. Asked to add a dark mode toggle to the settings page, it edits one file, runs the tests, and they pass.">
 
 Blink Code is an open-source AI coding agent that runs in your terminal. It reads your codebase, edits files, runs commands and checks its own work. Use it with Claude, GPT, Gemini, DeepSeek, Kimi, GLM or a model on your own computer.
 
@@ -50,10 +47,7 @@ cd my-app
 blinkcode
 ```
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/start-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/start-light.png" width="100%" alt="The start of Blink Code: its name in large letters, the model, the folder, and a field for the first request.">
-</picture>
+<img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/start-dark.png" width="100%" alt="The start of Blink Code: its name in large letters, the model, the folder, and a field for the first request.">
 
 On the first start you choose where your models come from:
 
@@ -74,37 +68,25 @@ Then ask for something:
 
 Type `/model` and pick one. You can switch in the middle of a job.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-light.png" width="100%" alt="The list of models in Blink Code, with Claude, GPT, Gemini, DeepSeek and Kimi.">
-</picture>
+<img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-dark.png" width="100%" alt="The list of models in Blink Code, with Claude, GPT, Gemini, DeepSeek and Kimi.">
 
 ### Plan first
 
 In plan mode it reads your code and writes a plan. Nothing changes until you say yes.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-light.png" width="100%" alt="A plan of three steps for a dark mode toggle, and the question whether to go on with it.">
-</picture>
+<img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/plan-dark.png" width="100%" alt="A plan of three steps for a dark mode toggle, and the question whether to go on with it.">
 
 ### You approve what runs
 
 It asks before commands that change something. Press `shift+tab` to give it more or less freedom.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-light.png" width="100%" alt="Blink Code asks before it pushes to Git. The choices are to run it once, to stop asking for git push in this project, no, and no with what to do instead.">
-</picture>
+<img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-dark.png" width="100%" alt="Blink Code asks before it pushes to Git. The choices are to run it once, to stop asking for git push in this project, no, and no with what to do instead.">
 
 ### Connect your tools with MCP
 
 GitHub, Figma, Playwright, Sentry and any other MCP server. Type `/mcp` to see them.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-dark.png">
-  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-light.png" width="100%" alt="The MCP servers in Blink Code: Chrome DevTools, Context7, Figma, GitHub, Playwright and Sentry, all connected.">
-</picture>
+<img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-dark.png" width="100%" alt="The MCP servers in Blink Code: Chrome DevTools, Context7, Figma, GitHub, Playwright and Sentry, all connected.">
 
 ### And everything else you expect
 
