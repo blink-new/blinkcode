@@ -1164,6 +1164,36 @@ async fn single_places_are_opened_and_closed_for_commands() {
     assert!(ended.stderr.contains(told), "{}", ended.stderr);
 }
 
+/// F-0471: who closes a folder closes what is in it, under every name it has. Two parts hold this: the rules give the
+/// sandbox the real path beside the name, and the sandbox finds it by itself. So this goes red only when both are gone.
+#[tokio::test]
+async fn a_folder_that_is_closed_by_a_link_is_closed_by_its_real_path() {
+    let stage = Stage::apart().await;
+    at_home(&stage, "real/key", "SECRET\n");
+    let home = stage.home.path().canonicalize().unwrap();
+    std::os::unix::fs::symlink(home.join("real"), home.join("private")).unwrap();
+    let read = |folder: &str| format!("cat '{}'", home.join(folder).join("key").display());
+    for (places, is_closed) in
+        [(json!([]), false), (json!(["~/private/"]), true), (json!(["~/private"]), true)]
+    {
+        let settings = json!({"sandbox": {"unreadable": places}});
+        at_home(&stage, "blinkcode/settings.json", &settings.to_string());
+        let calls = [
+            // No rule of ours can read these two, so only the walls can hold them.
+            hidden(&stage, &read("real")),
+            hidden(&stage, &read("private")),
+            ("Read", json!({"file_path": home.join("real/key")})),
+            ("Read", json!({"file_path": home.join("private/key")})),
+            run("echo works"),
+        ];
+        let got = call(&stage, &calls).await;
+        for (number, text) in got[..4].iter().enumerate() {
+            assert_eq!(text.contains("SECRET"), !is_closed, "{number} with {places}: {got:#?}");
+        }
+        assert_eq!(got[4], "works\n", "with {places}: {got:#?}");
+    }
+}
+
 /// F-0471: a file with keys is a question, and here nobody can answer it. Who names the file has answered it,
 /// and who names the folder around it hasn't.
 #[tokio::test]
