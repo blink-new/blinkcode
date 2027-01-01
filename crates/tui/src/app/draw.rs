@@ -901,6 +901,16 @@ impl App {
             below.push(line);
         }
         let mut panel = self.questions.rows(place.width, height.saturating_sub(below.len()));
+        if cursor.is_some()
+            && panel.keys_at.is_none()
+            && let Some(line) = below.last_mut()
+        {
+            // No row names the keys, so how to get to the question stands in the place of the label.
+            let mut keys = choices::keys_of(&[("↑", "answer")], VERBS);
+            keys.push(&" ".repeat(VERBS.saturating_sub(keys.width())), SOFT);
+            keys.push_line(&line.slice(VERBS, line.text.len()));
+            *line = keys;
+        }
         if let Some(col) = cursor {
             panel.cursor = Some((col, panel.rows.len() + below.len() - 1));
         }
@@ -917,14 +927,19 @@ impl App {
         }
         // In a narrow window the words themselves matter more.
         let hint = if width < 60 { "" } else { "waits for your answer" };
-        let Some(sent) = self.on_its_way().last() else { return Vec::new() };
+        let (count, Some(sent)) = (self.on_its_way().count(), self.on_its_way().last()) else {
+            return Vec::new();
+        };
         let words = Words::of(&sent.parts.iter().collect::<Vec<_>>()).into_text();
         let words = if words.trim().is_empty() { "a picture" } else { &words };
         // Of a paste of megabytes only the beginning is seen.
         let end = words.char_indices().nth(1_000).map_or(words.len(), |(at, _)| at);
         let text = text::prose(&words[..end]).replace('\n', " ");
         let mut line = frame::label("Sent", SOFT);
-        line.push(&text::shorten(&text, width.saturating_sub(VERBS + hint.len() + 2)), SOFT);
+        if count > 1 {
+            line.push(&format!("{count} messages, the last: "), SOFT);
+        }
+        line.push(&text::shorten(&text, width.saturating_sub(line.width() + hint.len() + 2)), SOFT);
         line.push(&" ".repeat(width.saturating_sub(line.width() + hint.len())), SOFT);
         line.push(hint, SOFT);
         vec![Line::default(), line]

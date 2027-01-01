@@ -153,7 +153,10 @@ fn what_was_sent_takes_one_row() {
         let screen = person.screen();
         let first = screen.lines().position(|row| row.contains("Run this command?"));
         let from = first.unwrap_or_else(|| panic!("{screen}"));
-        let last = screen.lines().position(|row| row.contains("Draft")).unwrap_or_else(|| panic!("{screen}"));
+        let last = screen
+            .lines()
+            .position(|row| row.contains("Draft") || row.contains("↑ answer"))
+            .unwrap_or_else(|| panic!("{screen}"));
         (last - from, screen)
     };
     for (size, more) in [((80, 24), 1), ((60, 18), 0), ((40, 14), 0)] {
@@ -164,6 +167,62 @@ fn what_was_sent_takes_one_row() {
         let (after, screen) = used(&mut person);
         assert!(after <= before + more, "{size:?}: {before} and then {after}\n{screen}");
         assert!(screen.contains("make test") && screen.contains("Yes, run it once"), "{size:?}\n{screen}");
+    }
+}
+
+/// Of two messages none disappears from the screen: the row counts them and shows the last one.
+#[test]
+fn two_sent_messages_are_counted() {
+    for size in [(100, 40), (60, 24)] {
+        let mut person = writing(|person| person.asks(None, "r1", "make test"));
+        person.size = size;
+        person.press(Code::Enter);
+        person.types("and then this");
+        let screen = person.press(Code::Enter);
+        assert!(screen.contains("2 messages, the last: and then this"), "{size:?}\n{screen}");
+        assert!(!screen.contains("please do"), "{size:?}\n{screen}");
+    }
+}
+
+/// Who looks something up beside a question with a command of their own comes back to answer it.
+#[test]
+fn a_command_of_ones_own_leaves_the_question_its_keys() {
+    for (words, asks) in ALL {
+        let mut person = Person::with_agents(0);
+        asks(&mut person);
+        person.screen();
+        person.types("!ls lib");
+        person.press(Code::Enter);
+        assert_eq!(person.sent().len(), 1, "{words}: the command runs");
+        person.waits(600);
+        let screen = person.screen();
+        assert!(!screen.contains("↑↓ answer"), "{words}: {screen}");
+        person.press(Code::Char('1'));
+        assert_eq!(sent(&mut person), (vec![], 1), "{words}: {}", person.screen());
+    }
+}
+
+/// In the lowest window no row has room for the keys, and the draft says how to get to the question.
+#[test]
+fn the_smallest_window_says_how_to_answer() {
+    for (_, asks) in ALL {
+        let mut person = writing(asks);
+        for size in [(40, 14), (60, 20), (80, 24)] {
+            person.size = size;
+            person.screen();
+            let screen = drawn(&mut person);
+            assert!(
+                screen.text().contains("↑ answer") || screen.text().contains("↑↓ answer"),
+                "{}",
+                screen.text()
+            );
+            assert!(before_cursor(&screen).ends_with("please do "), "{}", screen.text());
+        }
+        person.size = (40, 14);
+        person.press(Code::Up);
+        person.waits(600);
+        let screen = person.screen();
+        assert!(!screen.contains("↑ answer") && screen.contains("please do"), "{screen}");
     }
 }
 

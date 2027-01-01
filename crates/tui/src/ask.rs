@@ -292,7 +292,7 @@ impl Ask {
         let waits = self.is_last_page() && self.mark() == self.questions.len() && !self.may_send;
         let enter =
             if self.is_last_page() && self.mark() == self.questions.len() { "send" } else { "choose" };
-        choices::end(
+        let keys_at = choices::end(
             &mut rows,
             keyboard.keys((enter, "no answer"), choices::LATER, armed && !waits, width),
             height,
@@ -303,7 +303,7 @@ impl Ask {
             mark: (armed && !waits).then(|| place(marked)).flatten(),
             cursor: cursor.and_then(|(col, row)| Some((col, place(row)?))),
             areas,
-            keys_at: None,
+            keys_at,
         }
     }
 

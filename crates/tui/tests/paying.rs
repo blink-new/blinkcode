@@ -88,6 +88,11 @@ fn without_a_network_the_last_row_says_what_comes() {
         assert!(!screen.contains("Cancel"), "{screen}");
         app
     };
+    // 5P7: with empty rows above it the page has its row of keys in a small window, too.
+    let mut screen = Screen::new(60, 20);
+    let mut app = offline();
+    app.draw(&mut screen);
+    assert!(screen.text().contains("enter choose"), "{}", screen.text());
     for key in [Code::Escape, Code::Char('3')] {
         let mut app = offline();
         press(&mut app, key);

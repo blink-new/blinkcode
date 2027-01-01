@@ -2077,8 +2077,10 @@ impl App {
         } else if is_answer && !self.is_confirmed(&text) {
             self.say("↑ goes to the question    enter sends this as a message");
         } else {
+            // A command of one's own is no word to the agent. Whoever looked something up with it comes back to answer.
+            let is_own = self.draft.is_own();
             self.prompt_key(key);
-            if self.draft.is_empty() {
+            if self.draft.is_empty() && !is_own {
                 self.questions.was_written_beside();
             }
         }
@@ -2237,8 +2239,10 @@ impl App {
         if key.code == Code::Enter && keyboard == Keyboard::NextWords {
             return self.say("↑ goes to the question");
         }
+        let is_own = self.draft.is_own();
         self.prompt_key(key);
-        let was_sent = key.code == Code::Enter && keyboard == Keyboard::Words && self.draft.is_empty();
+        let was_sent =
+            key.code == Code::Enter && keyboard == Keyboard::Words && self.draft.is_empty() && !is_own;
         if let Some(panel) = self.panel.as_mut().filter(|_| was_sent) {
             panel.is_written_beside = true;
         }

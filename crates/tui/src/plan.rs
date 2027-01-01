@@ -186,8 +186,9 @@ impl Plan {
         let (enter, esc) =
             if self.is_writing() { ("send", "stop here") } else { ("choose", "go on planning") };
         // A prompt while a plan waits is what somebody thinks of it.
-        choices::end(&mut rows, keyboard.keys((enter, esc), "send as feedback", is_shown, width), height);
-        Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas, keys_at: None }
+        let keys_at =
+            choices::end(&mut rows, keyboard.keys((enter, esc), "send as feedback", is_shown, width), height);
+        Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas, keys_at }
     }
 
     /// The last choice is a line to write in. Column and row of the cursor, and the rows.

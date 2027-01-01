@@ -92,7 +92,11 @@ impl Keyboard {
             Self::Lent => keys(enter, "back", armed, width),
             Self::NextWords => keys_of(&[("↑↓", "answer")], width),
             Self::Words if sends.is_empty() => keys_of(&[("↑↓", "answer")], width),
-            Self::Words => keys_of(&[("↑↓", "answer"), ("enter", sends)], width),
+            Self::Words => {
+                let both = keys_of(&[("↑↓", "answer"), ("enter", sends)], width);
+                // Where there is room for one of them, it is the one that nobody guesses.
+                if both.text.starts_with('↑') { both } else { keys_of(&[("↑↓", "answer")], width) }
+            }
         }
     }
 }
@@ -125,14 +129,16 @@ pub fn too_small(width: usize, height: usize) -> Vec<Line> {
     out
 }
 
-/// From this height on a card has a row with its keys.
+/// From this height on a card keeps a row free for its keys.
 pub const FOR_KEYS: usize = 14;
 
-/// That row at the foot of a card of `height` rows, when there is room for it.
-pub fn end(out: &mut Vec<Line>, keys: Line, height: usize) {
-    if height >= FOR_KEYS && out.len() + 2 <= height {
+/// That row at the foot of a card of `height` rows, when there is room for it, and where it is then.
+pub fn end(out: &mut Vec<Line>, keys: Line, height: usize) -> Option<usize> {
+    let has_room = out.len() + 2 <= height;
+    has_room.then(|| {
         out.extend([Line::default(), keys]);
-    }
+        out.len() - 1
+    })
 }
 
 /// Give the rows of a choice its number at the left edge, and a band while Enter takes it.
