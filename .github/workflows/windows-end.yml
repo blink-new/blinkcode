@@ -1,0 +1,46 @@
+name: windows end
+on:
+  push:
+    branches: [fix/windows-end-old-and-new]
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.code }} ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [new]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - if: matrix.code == 'old'
+        shell: bash
+        run: git checkout origin/main -- crates/cli/src/exit.rs crates/tui/src && git status --short
+      - uses: Swatinem/rust-cache@v2
+        with: { save-if: false }
+      - run: cargo build --locked -p blinkcode-mcp --examples
+      - run: cargo test --locked -p blinkcode --test tool_list --test mistakes --no-run
+      - name: The end leaves everything written and no server
+        run: cargo test --locked -p blinkcode --test tool_list the_end_leaves -- --nocapture
+      - name: Many times, several at once
+        if: always()
+        shell: bash
+        run: |
+          exe="$PWD/$(find target/debug -name 'tool_list-*.exe' | head -1)"
+          broken="$PWD/$(find target/debug -name 'mistakes-*.exe' | head -1)"
+          mkdir -p logs; root="$PWD"; cd crates/cli
+          for worker in 1 2 3 4 5 6; do
+            ( for turn in $(seq 1 60); do
+                log="$root/logs/$worker-$turn.txt"
+                "$exe" --exact many_servers_add_little_to_the_first_request --nocapture > "$log" 2>&1 && rm "$log"
+                log="$root/logs/broken-$worker-$turn.txt"
+                "$broken" --nocapture > "$log" 2>&1 && grep -q ' [1-9][0-9]* passed' "$log" && rm "$log"
+              done ) &
+          done
+          wait
+          cd "$root"; echo "RESULT ${{ matrix.code }} $(ls logs | wc -l) of 720 failed, $(grep -l 'did not end in' logs/* 2>/dev/null | wc -l) of them hung"
+          for log in $(ls logs | head -3); do echo "======== $log"; cut -c1-260 "logs/$log" | head -60; done
