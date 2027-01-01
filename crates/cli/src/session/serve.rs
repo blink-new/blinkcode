@@ -84,8 +84,7 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     let mut options = ToolOptions::new(&outputs);
     options.passes_over = passes_over;
     let all = blinkcode_tools::builtin(options);
-    let (now, later) = choose_tools(args, &config, all, false, false, false, &notes);
-    let mut tools: Vec<_> = now.into_iter().chain(later).collect();
+    let mut tools = choose_tools(args, &config, all, false, false, false, &notes);
     tools.retain(|tool| OFFERED.contains(&tool.spec().name.as_str()));
     let offered = tools
         .iter()

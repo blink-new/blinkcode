@@ -1,6 +1,6 @@
 //! How many tokens a text has, without the tokenizer of every maker.
 
-use blinkcode_protocol::{Message, ModelRequest, Part, ToolContent};
+use blinkcode_protocol::{Message, ModelRequest, Part, ToolContent, ToolSpec};
 
 /// A picture whose size nobody can read. Makers scale the largest down to about this.
 const LARGE_PICTURE: u64 = 3_200;
@@ -59,17 +59,16 @@ pub fn estimate_tokens(text: &str) -> u64 {
 /// The size of a whole request. Use the provider's own count where there is one, and this for
 /// what was added since.
 pub fn estimate_request(request: &ModelRequest) -> u64 {
-    let tools: u64 = request
-        .tools
-        .iter()
-        .map(|tool| {
-            estimate_tokens(&tool.name)
-                + estimate_tokens(&tool.description)
-                + estimate_tokens(&tool.input_schema.to_string())
-        })
-        .sum();
+    let tools: u64 = request.tools.iter().map(estimate_tool).sum();
     let messages: u64 = request.messages.iter().map(|message| estimate_message(message)).sum();
     estimate_tokens(&request.system) + tools + messages
+}
+
+/// The size of one tool in the list of a request. Four letters of its schema are about one token: the
+/// estimate for words counts each sign of JSON, and would say twice as much.
+pub fn estimate_tool(tool: &ToolSpec) -> u64 {
+    let schema = tool.input_schema.to_string().len() as u64;
+    estimate_tokens(&tool.name) + estimate_tokens(&tool.description) + schema.div_ceil(4)
 }
 
 /// The size of one message in a request.
