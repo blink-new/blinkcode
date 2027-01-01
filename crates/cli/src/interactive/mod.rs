@@ -58,7 +58,7 @@ use crate::{
         args::{RunArgs, WHICH_SESSION},
         stdin::read_pipe,
     },
-    out, plan_credits,
+    mistakes, out, plan_credits,
     servers::Servers,
     session::{Assembled, Failure, Held, Live, Request, assemble, look_for_new, payer::Payer},
 };
@@ -586,6 +586,7 @@ async fn relay(
                         | Command::Schedule { .. }
                 );
                 now.was_used |= begins_work;
+                now.say_how_to_come_back();
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -598,6 +599,7 @@ async fn relay(
                             // Nothing was said in it, so it leaves no trace.
                             tokio::spawn(takeover::end(old, true));
                             now.was_used = true;
+                            now.say_how_to_come_back();
                             now.started.session.send(prompt).await;
                         }
                     }
@@ -686,7 +688,13 @@ impl Current {
             inbox.others_have(line.what, line.place);
         }
         current.count_notes(inbox);
+        current.say_how_to_come_back();
         current
+    }
+
+    /// For the line with which the program ends when something of ours breaks.
+    fn say_how_to_come_back(&self) {
+        mistakes::goes_on_with(self.started.id.as_deref().filter(|_| self.was_used));
     }
 
     /// The start page says how many notes about the set-up there are. A conversation that goes on doesn't.

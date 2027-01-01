@@ -22,6 +22,7 @@ use tempfile::TempDir;
 
 use crate::{
     exit::Exit,
+    mistakes,
     out::{self, error, note},
     plan_credits,
     servers::Servers,
@@ -620,6 +621,9 @@ fn is_piece(body: &EventBody) -> bool {
 
 async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Printer) {
     report.take(event);
+    if matches!(event.body, EventBody::TurnStarted { .. }) && run._scratch.is_none() {
+        mistakes::goes_on_with(Some(&run.session_id));
+    }
     if run.format == OutputFormat::StreamJson {
         let is_wanted = match &event.body {
             EventBody::HookStarted { .. } | EventBody::HookFinished { .. } => run.hook_events,

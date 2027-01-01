@@ -10,12 +10,12 @@ use std::{
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Catalog, Client, Endpoint};
-use blinkcode_protocol::{Command, Event, EventBody, model::Effort};
+use blinkcode_protocol::{Command, Event, EventBody, Role, model::Effort};
 use blinkcode_store::SessionWriter;
 use tokio::{sync::OnceCell, time::timeout};
 
 use super::{Live, company, other_provider};
-use crate::debug_log;
+use crate::{debug_log, mistakes};
 
 /// What the provider, the model's profile and the person say about each model.
 pub struct Models {
@@ -178,6 +178,9 @@ impl SessionLog for Log {
             Err(_) => Event { seq: self.0.last_seq(), at: 0, agent_id: agent_id.map(str::to_owned), body },
         };
         debug_log::event(&event);
+        if matches!(&event.body, EventBody::MessageAdded { message } if message.role == Role::Assistant) {
+            mistakes::break_for_a_test("work");
+        }
         event
     }
 
