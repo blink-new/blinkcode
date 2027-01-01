@@ -201,14 +201,24 @@ impl InCopy {
     }
 }
 
-/// A no wins over a question, and a question over a yes. Of two questions the first is asked, and
-/// whoever answers it must be enough for both.
+/// A no wins over a question, and a question over a yes. Of two questions the first is asked, unless only the mode
+/// asks there, and whoever answers it must be enough for both.
 fn stricter(mut one: Verdict, other: Verdict) -> Verdict {
     match (&mut one, &other) {
         (
-            Verdict::Ask { answered_by, destructive, by_mode, .. },
-            Verdict::Ask { answered_by: there, destructive: destroys, by_mode: too, .. },
+            Verdict::Ask { reason, suggested_rule, answered_by, destructive, by_mode, .. },
+            Verdict::Ask {
+                reason: words,
+                suggested_rule: rule,
+                answered_by: there,
+                destructive: destroys,
+                by_mode: too,
+                ..
+            },
         ) => {
+            if *by_mode && !too {
+                (*reason, *suggested_rule) = (words.clone(), rule.clone());
+            }
             *answered_by = (*answered_by).max(*there);
             *destructive |= destroys;
             *by_mode &= too;
@@ -308,20 +318,30 @@ mod tests {
     /// or a hook that may answer one of the questions doesn't answer the other with it.
     #[test]
     fn of_two_questions_the_harder_one_says_who_answers() {
-        let ask = |answered_by, destructive| Verdict::Ask {
+        let asks = |answered_by, destructive, by_mode| Verdict::Ask {
             reason: format!("{answered_by:?}"),
             suggested_rule: None,
             destructive,
             answered_by,
-            by_mode: false,
+            by_mode,
             facts: json!({"for": "a judge"}),
             confinement: Confinement::None,
         };
+        let ask = |answered_by, destructive| asks(answered_by, destructive, false);
         let (easy, hard) = (AnsweredBy::Judge, AnsweredBy::Person);
         for (one, other) in [((easy, false), (hard, true)), ((hard, true), (easy, false))] {
             let both = stricter(ask(one.0, one.1), ask(other.0, other.1));
             let Verdict::Ask { reason, answered_by, destructive, .. } = both else { panic!() };
             assert_eq!((answered_by, destructive, reason), (hard, true, format!("{:?}", one.0)));
+        }
+        // That the mode asks is no news, so what else asks is told, in whatever order they come.
+        for (one, other) in
+            [((easy, true), (hard, false)), ((hard, false), (easy, true)), ((hard, true), (easy, false))]
+        {
+            let both = stricter(asks(one.0, false, one.1), asks(other.0, false, other.1));
+            let Verdict::Ask { reason, answered_by, by_mode, .. } = both else { panic!() };
+            let told = if one.1 { other.0 } else { one.0 };
+            assert_eq!((reason, answered_by, by_mode), (format!("{told:?}"), hard, false));
         }
         let no = || Verdict::Deny { reason: "no".into() };
         assert!(matches!(stricter(ask(hard, false), no()), Verdict::Deny { .. }));

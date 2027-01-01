@@ -421,6 +421,19 @@ fn only_the_mode_asks_about_an_ordinary_change() {
     assert!(!asks(rule(), AcceptEdits, "ROOT/src/main.rs"), "a rule, where the mode wouldn't");
     assert!(!asks(RuleSet::new(), Default, "OUT/x"), "a file outside");
     assert!(!asks(RuleSet::new(), Default, "ROOT/AGENTS.md"), "a file that decides what runs");
+
+    // Several files in one change: one that a rule asks about isn't hidden behind one that it says nothing about.
+    let several = |rules: RuleSet, files: [&str; 2]| {
+        let paths = files.map(|file| world.root.join(file)).to_vec();
+        call(&world.engine(rules, true), "Edit", Value::Null, Access::Write { paths })
+    };
+    assert!(several(RuleSet::new(), ["src/main.rs", "src/lib.rs"]).by_mode);
+    let rule = || RuleSet::new().with(Behavior::Ask, "Edit(src/lib.rs)");
+    for files in [["src/main.rs", "src/lib.rs"], ["src/lib.rs", "src/main.rs"]] {
+        let got = several(rule(), files);
+        assert_eq!((got.action, got.by_mode, got.answered_by), (Ask, false, AnsweredBy::Hook), "{files:?}");
+        assert!(got.reason.contains("`Edit(src/lib.rs)` asks about it"), "{files:?}: {}", got.reason);
+    }
 }
 
 /// A search through a folder doesn't show a refused file in it.

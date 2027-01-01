@@ -263,6 +263,14 @@ impl Finding {
         Self { answered_by: self.answered_by.max(answered_by), ..self }
     }
 
+    /// Two that weigh the same. The first one is told, unless only the mode asks there: that everybody knows, and what
+    /// else asks has to be read. Whoever answers has to be good enough for both.
+    fn beside(self, other: Self) -> Self {
+        let (first, second) = (self.answered_by, other.answered_by);
+        let told = if self.by_mode && !other.by_mode { other } else { self };
+        told.at_least(first).at_least(second)
+    }
+
     fn by(level: Answer, why: impl Into<String>, rule: &Rule) -> Self {
         Self { rule: Some(rule.clone()), ..Self::new(level, why) }
     }
@@ -756,7 +764,7 @@ impl<'e> View<'e> {
             let finding = Self { shows_edit: true, ..self }.file(call.mode, &file, self.tool_allowed(call));
             worst = Some(match worst {
                 Some(worst) if finding.level < worst.level => worst,
-                Some(worst) if finding.level == worst.level => worst.at_least(finding.answered_by),
+                Some(worst) if finding.level == worst.level => worst.beside(finding),
                 _ => finding,
             });
         }
@@ -1791,21 +1799,16 @@ fn names_destruction(rule: &Rule) -> bool {
     })
 }
 
-/// Several reasons to ask at once. The first one is told, and whoever may answer has to be good enough
-/// for each of them.
+/// Several reasons to ask at once.
 fn together(questions: impl Iterator<Item = Finding>) -> Option<Finding> {
-    questions.reduce(|first, next| first.at_least(next.answered_by))
+    questions.reduce(Finding::beside)
 }
 
 /// A question that stands whatever comes after it, unless that is a refusal.
 fn stricter(question: Option<Finding>, rest: Finding) -> Finding {
     match question {
-        Some(question)
-            if question.level > rest.level || question.level == rest.level && rest.level == Answer::Ask =>
-        {
-            let answered_by = if rest.level == Answer::Ask { rest.answered_by } else { AnsweredBy::Judge };
-            question.at_least(answered_by)
-        }
+        Some(question) if question.level > rest.level => question,
+        Some(question) if question.level == rest.level && rest.level == Answer::Ask => question.beside(rest),
         _ => rest,
     }
 }
