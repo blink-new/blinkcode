@@ -58,7 +58,11 @@ pub fn rows(about: &About, config: &Config, timed: Option<&EventBody>) -> Vec<(S
     for rules in config.company_rules() {
         out.push(("Company".to_owned(), format!("{}: {}", rules.source, rules.says.join("; "))));
     }
-    out.extend(timed.and_then(last_answer).map(|said| ("Last answer".to_owned(), said)));
+    if let Some(EventBody::CallTimed { id, .. }) = timed {
+        out.extend(timed.and_then(last_answer).map(|said| ("Last answer".to_owned(), said)));
+        // In a row of its own, for only the whole of it finds the call at the provider.
+        out.extend(id.clone().map(|id| ("Call".to_owned(), id)));
+    }
     let folders = &config.settings().permissions.additional_directories;
     out.push(("Additional folders".to_owned(), folders.join(", ")));
     let trust = match (config.held_back().len(), config.trust().trusted) {
@@ -101,9 +105,9 @@ fn rules(config: &Config) -> String {
     if said.is_empty() { "No custom rules".to_owned() } else { said.join(", ") }
 }
 
-/// `12.6s, connected after 0.4s, first word after 6.1s, call gen-01`
+/// `12.6s, connected after 0.4s, first word after 6.1s`
 fn last_answer(timed: &EventBody) -> Option<String> {
-    let EventBody::CallTimed { id, first_token_ms, duration_ms, connected_ms, .. } = timed else {
+    let EventBody::CallTimed { first_token_ms, duration_ms, connected_ms, .. } = timed else {
         return None;
     };
     let seconds = |ms: u64| format!("{:.1}s", ms as f64 / 1_000.0);
@@ -115,7 +119,6 @@ fn last_answer(timed: &EventBody) -> Option<String> {
     for (what, ms) in parts.into_iter().filter_map(|(what, ms)| Some((what, (*ms)?))) {
         said.push_str(&format!(", {what} {}", seconds(ms)));
     }
-    id.iter().for_each(|id| said.push_str(&format!(", call {id}")));
     Some(said)
 }
 
@@ -125,17 +128,17 @@ mod tests {
 
     #[test]
     fn a_slow_answer_is_told_in_one_line() {
-        let timed = |id: Option<&str>, first: Option<u64>, connected: Option<u64>| EventBody::CallTimed {
+        let timed = |first: Option<u64>, connected: Option<u64>| EventBody::CallTimed {
             model: "a/b".into(),
-            id: id.map(str::to_owned),
+            id: None,
             first_byte_ms: first,
             first_token_ms: first,
             duration_ms: 12_550,
             connections: 1,
             connected_ms: connected,
         };
-        let said = last_answer(&timed(Some("gen-01"), Some(6_120), Some(400))).unwrap();
-        assert_eq!(said, "12.6s, connected after 0.4s, first word after 6.1s, call gen-01");
-        assert_eq!(last_answer(&timed(None, None, None)).unwrap(), "none in 12.6s");
+        let said = last_answer(&timed(Some(6_120), Some(400))).unwrap();
+        assert_eq!(said, "12.6s, connected after 0.4s, first word after 6.1s");
+        assert_eq!(last_answer(&timed(None, None)).unwrap(), "none in 12.6s");
     }
 }

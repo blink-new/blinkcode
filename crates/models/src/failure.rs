@@ -355,15 +355,22 @@ fn looks_like_html(text: &str) -> bool {
     !text.trim().is_empty() && before_page(text).is_empty()
 }
 
-/// What stands before a web page. Nobody wants to read the page itself.
+/// What stands before a web page. Nobody wants to read the page itself. A sentence can speak of `<html>` too, so one
+/// tag alone is no page: the next one follows right behind it, or its end comes.
 fn before_page(text: &str) -> &str {
+    let small = text.to_ascii_lowercase();
     let is_page = |at: usize| {
-        let start = text.as_bytes().get(at..).unwrap_or_default();
-        ["<!doctype", "<html", "<head"].iter().any(|tag| {
-            let (name, rest) = start.split_at(tag.len().min(start.len()));
-            let ends = rest.first().is_none_or(|next| next.is_ascii_whitespace() || *next == b'>');
-            ends && name.eq_ignore_ascii_case(tag.as_bytes())
-        })
+        let rest = &small[at..];
+        let begins = |tag: &str| {
+            let after = rest.strip_prefix(tag)?;
+            after.starts_with(|next: char| next.is_whitespace() || next == '>').then_some(after)
+        };
+        let has_more = |after: &str| {
+            let inside = after.split_once('>').map_or("", |(_, inside)| inside);
+            inside.trim_start().starts_with('<') || inside.contains("</html>") || inside.contains("</head>")
+        };
+        begins("<!doctype").is_some()
+            || ["<html", "<head"].iter().any(|tag| begins(tag).is_some_and(has_more))
     };
     let page = text.match_indices('<').map(|(at, _)| at).find(|at| is_page(*at));
     page.map_or(text, |at| text[..at].trim().trim_end_matches([':', '-', ',']).trim_end())
@@ -813,6 +820,9 @@ mod tests {
             assert!(!place().failed_inside(&body).to_string().contains('<'));
         }
         // A tag in a sentence is no page.
+        let sentence = "Your prompt contains <html>, which isn't allowed. Nor is <head> or <b>";
+        let text = refused(400, json!({"error": {"message": sentence}}).to_string()).to_string();
+        assert!(text.contains(sentence), "{text}");
         let text = refused(400, json!({"error": {"message": "unexpected <head_x> in a < b"}}).to_string());
         assert!(text.to_string().contains("a < b"), "{text}");
     }

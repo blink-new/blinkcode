@@ -595,9 +595,20 @@ async fn all_stand_ins_are_asked_for_their_prices_at_once() {
 /// says it of the last one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_answer_can_be_explained_later() {
-    let stage = Stage::new([Reply::text("Here I am.")]).await;
+    // As long as those of the gateway, and another one that no honest server writes.
+    let (id, odd) = ("gen-01KDVY7Q2M8ZC4R6T9WB3XNPHJ", "x".repeat(5_000));
+    let answer = |id: &str, text: &str| {
+        Reply::chunks(vec![
+            json!({"id": id, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]}),
+        ])
+    };
+    let stage = Stage::new([answer(&odd, "First."), answer(id, "Here I am.")]).await;
     let terminal = open(&stage, &[], &[]);
+    terminal.resize(30, 80).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("First.").unwrap();
+    ended(&terminal);
     say(&terminal, "hello");
     terminal.wait_for("Here I am.").unwrap();
     ended(&terminal);
@@ -605,7 +616,7 @@ async fn a_slow_answer_can_be_explained_later() {
     terminal.wait_for("This session").unwrap();
     terminal.type_text("d").unwrap();
     terminal.wait_for("Last answer").unwrap();
-    terminal.wait_for(", call x").unwrap();
+    terminal.wait_for(id).unwrap();
     terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
 
@@ -617,8 +628,10 @@ async fn a_slow_answer_can_be_explained_later() {
         })
         .map(|line| serde_json::from_str(&line).unwrap())
         .collect();
-    let timed = lines.iter().find(|line| line["type"] == "call_timed").unwrap();
-    assert_eq!(timed["id"], "x", "{timed}");
+    let mut all = lines.iter().filter(|line| line["type"] == "call_timed");
+    let (first, timed) = (all.next().unwrap(), all.next().unwrap());
+    assert_eq!(first["id"].as_str().unwrap().len(), 200, "{first}");
+    assert_eq!(timed["id"], id, "{timed}");
     let ms = |name: &str| timed[name].as_u64().unwrap();
     assert!(ms("first_byte_ms") <= ms("first_token_ms"), "{timed}");
     assert!(ms("first_token_ms") <= ms("duration_ms"), "{timed}");
