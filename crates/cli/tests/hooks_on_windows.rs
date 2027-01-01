@@ -71,3 +71,27 @@ async fn bash_is_never_that_of_wsl() {
     let (heard_it, said) = heard("PreToolUse", hook, with_another_bash(folder.path())).await;
     assert!(heard_it.contains("this is Msys"), "{heard_it}\n{said}");
 }
+
+/// Runs a script of the project in PowerShell, and gives what the model hears of a call that it checks.
+async fn guarded_by(script: &str, line: &str) -> String {
+    let stage = Stage::new([]).await;
+    let file = stage.write("a.txt", "the content");
+    stage.write(".claude/hooks/check.ps1", script);
+    let hook = json!({"type": "command", "shell": "powershell", "command": line});
+    let settings = json!({"hooks": {"PreToolUse": [{"matcher": "Read", "hooks": [hook]}]}});
+    stage.write(".claude/settings.json", &settings.to_string());
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": file}))]));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "read", "--trust"]).await;
+    last_text(stage.asked().last().unwrap()).to_owned() + "\n" + &ended.stderr
+}
+
+/// F-0299: a script is found by the folder of the project, in each form that Claude Code's page shows.
+#[tokio::test]
+async fn a_script_for_powershell_is_found_by_its_folder() {
+    let says_no = "'{\"decision\": \"block\", \"reason\": \"not this one\"}'\r\n";
+    for folder in ["${CLAUDE_PROJECT_DIR}", "$env:CLAUDE_PROJECT_DIR"] {
+        let heard_it = guarded_by(says_no, &format!("& \"{folder}\\.claude\\hooks\\check.ps1\"")).await;
+        assert!(heard_it.contains("not this one") && !heard_it.contains("the content"), "{heard_it}");
+    }
+}

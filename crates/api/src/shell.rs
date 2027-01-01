@@ -92,7 +92,7 @@ impl ScriptShell {
                 let mut command = Command::new(shell);
                 // As Claude Code starts it. Without the policy it reads no script on most computers.
                 command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
-                command.arg(line);
+                command.arg(for_powershell(line));
                 command
             }
             Self::NoBash => return Err(io::Error::other(format!("it is for Bash, and {NO_BASH}"))),
@@ -100,6 +100,19 @@ impl ScriptShell {
         command.envs(only_from_path());
         Ok(command)
     }
+}
+
+/// `${CLAUDE_PROJECT_DIR}` is how a line names its folders in every shell, and in PowerShell a variable of the
+/// environment has another form.
+fn for_powershell(line: &str) -> String {
+    let mut line = line.to_owned();
+    for maker in ["CLAUDE", "BLINKCODE"] {
+        for place in ["PROJECT_DIR", "PLUGIN_ROOT", "PLUGIN_DATA"] {
+            let name = format!("{maker}_{place}");
+            line = line.replace(&format!("${{{name}}}"), &format!("${{env:{name}}}"));
+        }
+    }
+    line
 }
 
 /// Where to get it stands with it.
@@ -205,6 +218,15 @@ mod tests {
         }
         let refused = ScriptShell::NoBash.command("ls").unwrap_err().to_string();
         assert!(refused.contains("https://git-scm.com/download/win"), "{refused}");
+    }
+
+    /// Only the folders a hook is told, and only in the form that means them in every shell.
+    #[test]
+    fn a_line_names_its_folders_in_powershell_too() {
+        let line =
+            r#"& "${CLAUDE_PROJECT_DIR}/a.ps1" "${BLINKCODE_PLUGIN_ROOT}" ${HOME} $CLAUDE_PROJECT_DIR"#;
+        let there = r#"& "${env:CLAUDE_PROJECT_DIR}/a.ps1" "${env:BLINKCODE_PLUGIN_ROOT}" ${HOME} $CLAUDE_PROJECT_DIR"#;
+        assert_eq!(for_powershell(line), there);
     }
 
     #[test]
