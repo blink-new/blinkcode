@@ -251,6 +251,14 @@ fn a_question_speaks_about_the_whole_line() {
             "touch 'a, so nothing is changed'",
             "This command changes 'a, so nothing is changed', so this mode asks for approval",
         ),
+        (
+            "rm -rf src; rm -rf docs; rm -rf scripts; git push",
+            "`git push` needs the network, so all of this runs outside the sandbox after approval. `rm -rf src` deletes a folder and everything in it. `rm -rf docs` deletes a folder and everything in it. `rm -rf scripts` deletes a folder and everything in it.",
+        ),
+        (
+            "rm -rf src; rm -rf docs; rm -rf scripts; rm -rf bare; git push",
+            "`git push` needs the network, so all of this runs outside the sandbox after approval. `rm -rf src` deletes a folder and everything in it. `rm -rf docs` deletes a folder and everything in it. `rm -rf scripts` deletes a folder and everything in it. 1 more part of it needs approval.",
+        ),
         ("touch a && rm -rf src", "`rm -rf src` deletes a folder and everything in it. It also changes a."),
         (
             "npm test && rm -rf src",

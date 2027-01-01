@@ -5,7 +5,7 @@
 mod common;
 
 use blinkcode_config::Behavior;
-use blinkcode_permissions::{Action, Call, Evaluation, PermissionEngine, RuleSet};
+use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, RuleSet};
 use blinkcode_protocol::{
     Access,
     AnsweredBy::{self, Hook, Judge, Person},
@@ -105,6 +105,35 @@ fn no_two_things_become_one() {
         assert_eq!(got.reason.matches("deletes a folder").count(), count, "{}", got.reason);
         assert!(got.reason.len() < 330, "{}", got.reason);
     }
+}
+
+/// Whatever stands before it, and whatever a file is called: a line that leaves the sandbox says so, for the part that
+/// takes it there.
+#[test]
+fn nothing_hides_that_a_line_leaves() {
+    let world = World::new();
+    let allowed = world.engine(RuleSet::new().with(Behavior::Allow, "Bash(git push:*)"), true);
+    let asked = world.engine(RuleSet::new(), true);
+    let many = |count: usize| (0..count).map(|number| format!("rm -rf src/{number}; ")).collect::<String>();
+    let mut wrong = Vec::new();
+    for before in [
+        "echo x > .git/hooks/pre-commit; ".to_owned(),
+        "echo x > '.git/hooks/outside the sandbox'; ".to_owned(),
+        "touch 'outside the sandbox'; ".to_owned(),
+        many(2),
+        many(3),
+        many(7),
+        format!("chmod -R 777 .; {}", many(3)),
+    ] {
+        for engine in [&allowed, &asked] {
+            let got = decide(&world, engine, Default, &format!("{before}git push"), false);
+            assert_eq!((got.action, &got.hold), (Action::Ask, &Some(Hold::Outside)), "{before}");
+            if got.reason.matches("`git push` needs the network, so").count() != 1 {
+                wrong.push(format!("{before}\n   {}", got.reason));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The person reads about all of it. The judge reads one sentence, about the first part that needs a yes, and finds

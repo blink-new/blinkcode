@@ -1364,10 +1364,8 @@ impl<'e> View<'e> {
             Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook)
         });
         let careful = self.engine.careful.then(Finding::careful);
-        let unkept = (part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all)).then(|| {
-            let why = "this command runs outside the sandbox, so blocked files and folders aren't protected";
-            Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person)
-        });
+        let unkept = (part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all))
+            .then(|| Finding::new(Answer::Ask, UNKEPT).at_least(AnsweredBy::Person));
         let veiled = part.files.iter().find(|file| file.veiled);
         let veiled = veiled.filter(|_| self.rules(Behavior::Deny).any(|ready| ready.path.is_some()));
         let veiled = veiled.map(|file| {
@@ -1547,13 +1545,8 @@ impl<'e> View<'e> {
         match (file, rule) {
             (Some(finding), _) => finding,
             (None, Some(rule)) => allowed(rule),
-            (None, None) if part.why == GOES_ONLINE => Finding::new(
-                Answer::Ask,
-                "this command needs the network, so it runs outside the sandbox after approval",
-            ),
-            (None, None) => {
-                Finding::new(Answer::Ask, "this command only works outside the sandbox, so it needs approval")
-            }
+            (None, None) if part.why == GOES_ONLINE => Finding::new(Answer::Ask, NEEDS_NETWORK),
+            (None, None) => Finding::new(Answer::Ask, ONLY_OUTSIDE),
         }
     }
 
@@ -1746,6 +1739,9 @@ impl<'e> View<'e> {
 }
 
 const LEAVES: &str = "it wants to run outside the sandbox";
+const NEEDS_NETWORK: &str = "this command needs the network, so it runs outside the sandbox after approval";
+const ONLY_OUTSIDE: &str = "this command only works outside the sandbox, so it needs approval";
+const UNKEPT: &str = "this command runs outside the sandbox, so blocked files and folders aren't protected";
 const BY_MODE: &str = "so this mode asks for approval";
 const STAYS: &str = "your settings let no command run outside the sandbox (`sandbox.allowUnconfined`)";
 const PLANS_STAY: &str = "in plan mode no command runs outside the sandbox";
