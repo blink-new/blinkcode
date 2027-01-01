@@ -237,6 +237,10 @@ impl Store {
             |s: &SessionSummary| text.len() >= 4 && s.id.as_str().starts_with(&text.to_ascii_lowercase());
         let by_name = |s: &SessionSummary| s.named && s.title.to_lowercase() == text.to_lowercase();
         for project in project.map(Some).into_iter().chain([None]) {
+            if project.is_none() {
+                // With an index that can't be written now, what it knows has to do.
+                let _ = self.refresh_index();
+            }
             let mut found = Vec::new();
             for archived in [false, true] {
                 let mut query =

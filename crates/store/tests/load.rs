@@ -33,6 +33,45 @@ fn within(what: &str, took: Duration, limit: Duration) {
     assert!(took <= limit, "{what} took {took:?}, the limit is {limit:?}");
 }
 
+/// `--continue` in a folder with 10,000 sessions looks at every file, and reads only what the index lacks. Where it lacks
+/// very many, the newest file has to do.
+#[test]
+#[ignore = "a limit: needs an optimised build"]
+fn the_last_of_10_000_sessions_is_found_at_once() {
+    let place = Place::new();
+    let folder = place.start().path().parent().unwrap().to_owned();
+    let write = |number: u64| {
+        let (id, at) = (format!("s{number:05}"), 1_798_000_000_000 + number);
+        let said =
+            blinkcode_protocol::Event { seq: 1, at, agent_id: None, body: user(&format!("task {number}")) };
+        let header = format!("{{\"blinkcode_session\":1,\"id\":\"{id}\",\"created_at\":{at}}}");
+        let text = format!("{header}\n{}\n", serde_json::to_string(&said).unwrap());
+        fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+    };
+    (0..9_000).for_each(write);
+    place.store.refresh_index().unwrap();
+    let project = place.store.project(&place.project).unwrap().id;
+    let last = || {
+        // As the next start of the program.
+        let (store, start) = (Store::open(place.store.data()).unwrap(), Instant::now());
+        (store.latest(&project).unwrap().unwrap().title, start.elapsed())
+    };
+    for (what, from, to) in [
+        ("all in the index", 9_000, 9_000),
+        ("one is missing", 9_000, 9_001),
+        ("100 are missing", 9_001, 9_101),
+        ("1,000 are missing", 9_101, 10_101),
+    ] {
+        (from..to).for_each(write);
+        let (title, took) = last();
+        assert_eq!(title, format!("task {}", to - 1), "{what}");
+        within(&format!("the last of 10,000 sessions, {what}"), took, Duration::from_millis(300));
+    }
+    let start = Instant::now();
+    place.store.refresh_index().unwrap();
+    println!("the other sessions are read beside that in {:?}", start.elapsed());
+}
+
 /// STATE-023, STATE-078, STATE-178: 100,000 events and 1 GB of tool output.
 #[test]
 #[ignore = "a limit: needs an optimised build"]

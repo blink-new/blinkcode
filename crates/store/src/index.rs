@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::{Read as _, Seek, SeekFrom},
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -119,6 +120,10 @@ const NAME: &str = "index-v3";
 const EARLIER: [&str; 2] = ["index-v1", "index-v2"];
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PAGE: usize = 50;
+/// A list waits for so many sessions to be read. With more the newest files are read instead.
+const MOST_TO_CATCH_UP: usize = 100;
+/// A line without an end may be half of one. A longer one is looked at in any case.
+const LONGEST_HALF: u64 = 64 * 1024;
 /// More of one message than this is not searched.
 const MOST_TEXT: usize = 32 * 1024;
 /// A word that is in more messages than this shows the newest only.
@@ -393,6 +398,34 @@ impl Index {
         Ok(())
     }
 
+    /// Read what the files of one project have more of than the index. A program tells it a moment after it writes, and
+    /// one that was killed never did. It fails when that is too much to wait for. For all projects, and for any
+    /// number, there is [`refresh`](Self::refresh).
+    fn catch_up(&self, project: &ProjectId) -> Result<()> {
+        // Without all of them in it, lists are made from the files anyway.
+        if !self.complete()? {
+            return Ok(());
+        }
+        let covered: HashMap<String, u64> = self.ask(|db| {
+            let mut rows = db.prepare_cached("SELECT id, covered FROM sessions WHERE project = ?1")?;
+            let rows =
+                rows.query_map([project.as_str()], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?;
+            rows.collect()
+        })?;
+        let is_behind = |(paths, len, _): &(Paths, u64, SystemTime)| match covered.get(paths.id().as_str()) {
+            Some(covered) if covered == len => false,
+            // Whoever writes to it now tells the index itself, and a list is asked for with every key.
+            Some(covered) if covered < len => !Lock::is_held(&paths.lock()) && has_a_line(paths, *covered),
+            _ => true,
+        };
+        let mut behind = session_files(&self.dir, Some(project));
+        behind.retain(is_behind);
+        if behind.len() > MOST_TO_CATCH_UP {
+            return Err(StoreError::Index(format!("it lacks {} sessions", behind.len())));
+        }
+        behind.iter().try_for_each(|(paths, ..)| self.update(paths))
+    }
+
     /// One session, from here or else from its file.
     pub fn summary(&self, paths: &Paths) -> Option<SessionSummary> {
         let known = self.known(paths.id()).ok().flatten();
@@ -536,7 +569,10 @@ impl Index {
         let limit = if query.limit == 0 { PAGE } else { query.limit };
         // A list that began with the files goes on with them, or it would skip some.
         let began_with_files = query.after.as_deref().is_some_and(|after| after.starts_with("files."));
-        if began_with_files || !self.complete().unwrap_or(false) {
+        // To go on with an older session without a word is worse than to read a few files.
+        let is_behind = query.after.is_none()
+            && query.project.as_ref().is_some_and(|project| self.catch_up(project).is_err());
+        if began_with_files || is_behind || !self.complete().unwrap_or(false) {
             return Ok(self.list_files(query, limit));
         }
         let listed = self.with(|db| {
@@ -622,6 +658,8 @@ impl Index {
         let limit = if query.limit == 0 { PAGE } else { query.limit };
         let Some(mut wanted) = match_expression(&query.text) else { return Ok(Vec::new()) };
         if let Some(project) = &query.project {
+            // What can't be read into it now is missing in what is found.
+            let _ = self.catch_up(project);
             wanted = format!("scope : \"{}\" AND {wanted}", scope(project.as_str()));
         }
         let found = self.with(|db| {
@@ -728,6 +766,20 @@ fn session_files(sessions: &Path, project: Option<&ProjectId>) -> Vec<(Paths, u6
         }
     }
     all
+}
+
+/// Whether a whole line, or a very long one, stands behind this place. Half a line is what a program that was killed
+/// leaves, and nobody can read it.
+fn has_a_line(paths: &Paths, from: u64) -> bool {
+    let read = || {
+        let mut file = fsio::open_ours(&paths.log(), fsio::private_file().read(true)).ok()?;
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut next = Vec::new();
+        file.take(LONGEST_HALF).read_to_end(&mut next).ok()?;
+        Some(next.contains(&b'\n') || next.len() as u64 == LONGEST_HALF)
+    };
+    // What can't be read is for whoever reads all of it.
+    read().unwrap_or(true)
 }
 
 /// Tells one version of the names file from another. Its time is too coarse for that.
