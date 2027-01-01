@@ -31,4 +31,4 @@ There were two rounds. At low effort GPT-6 Luna thought only before its answer, 
 
 - Ids are replaced, and so is every text that is neither the answer nor a word of the protocol. Times and other numbers that aren't a place, a count of tokens or a price are 0. What a provider wants back unread says `sealed`.
 - The requests went through a small program that adds the key. By its maker's word it passes bodies on byte for byte, speaks HTTP/1.1 on both sides and may cut an answer at other places than the gateway does. Headers aren't recorded.
-- In Responses and Messages this gateway names the price only in `provider_metadata`, as a text, which is taken out here and which the client doesn't read.
+- In Responses and Messages this gateway names the price only in `provider_metadata`, as a text, which is taken out here. A test puts made-up ones into a copy.

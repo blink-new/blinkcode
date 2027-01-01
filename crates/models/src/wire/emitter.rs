@@ -38,7 +38,7 @@ pub(crate) struct Emitter {
     text_halves: Halves,
     reasoning_halves: Halves,
     usage: Option<Usage>,
-    reported: Option<f64>,
+    named: Option<Cost>,
     paid: Option<PaidInCredits>,
     notices: Vec<String>,
     finish: Option<FinishReason>,
@@ -71,7 +71,7 @@ impl Emitter {
             text_halves: Halves::default(),
             reasoning_halves: Halves::default(),
             usage: None,
-            reported: None,
+            named: None,
             paid: None,
             notices: Vec::new(),
             finish: None,
@@ -195,11 +195,9 @@ impl Emitter {
         self.usage.unwrap_or_default()
     }
 
-    /// Dollars, as the provider charges them.
-    pub fn reported_cost(&mut self, usd: f64) {
-        if usd.is_finite() && usd >= 0.0 {
-            self.reported = Some(usd);
-        }
+    /// What the provider says it cost.
+    pub fn named_cost(&mut self, cost: Cost) {
+        self.named = Some(cost);
     }
 
     /// The credits of a plan that the provider took for it.
@@ -284,7 +282,7 @@ impl Emitter {
     }
 
     pub fn has_price(&self) -> bool {
-        self.reported.is_some()
+        self.named.is_some()
     }
 
     /// The stream is over. False when it was cut off: then there is no `Finish`, but what the
@@ -294,16 +292,16 @@ impl Emitter {
             self.events.push(ModelEvent::TextDelta { text: rest.to_owned() });
         }
         if let Some(usage) = self.usage.take() {
-            let cost = match self.reported.take().filter(|_| !self.own_prices) {
-                Some(usd) => Some(Cost { paid: self.paid, ..Cost::reported(usd) }),
+            let cost = match self.named.take().filter(|_| !self.own_prices) {
+                Some(cost) => Some(Cost { paid: self.paid, ..cost }),
                 // Nobody was asked for nothing: this server doesn't count, and the engine guesses.
                 None if usage.input == 0 => None,
                 // A price of the person's own says what it is worth, and not who paid for it.
                 None => self.prices.as_ref().map(|prices| Cost { paid: self.paid, ..prices.cost(&usage) }),
             };
             self.events.push(ModelEvent::Usage { usage, cost });
-        } else if let Some(usd) = self.reported.take() {
-            let cost = Some(Cost { paid: self.paid, ..Cost::reported(usd) });
+        } else if let Some(cost) = self.named.take() {
+            let cost = Some(Cost { paid: self.paid, ..cost });
             self.events.push(ModelEvent::Usage { usage: Usage::default(), cost });
         }
         self.events.extend(self.notices.drain(..).map(|text| ModelEvent::Notice { text }));

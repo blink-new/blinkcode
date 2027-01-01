@@ -2,12 +2,14 @@
 
 mod support;
 
+use std::path::Path;
+
 use blinkcode_api::ModelError;
 use blinkcode_models::{Format, Prices, Rates, decode, decode_pieces};
-use blinkcode_protocol::{FinishReason, Message, ModelEvent, PaidInCredits, Part, Usage};
+use blinkcode_protocol::{Cost, FinishReason, Message, ModelEvent, PaidInCredits, Part, Usage};
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use support::Answer;
+use support::{Answer, recorder};
 
 type Items = Vec<Result<ModelEvent, ModelError>>;
 
@@ -263,6 +265,54 @@ fn without_a_reported_price_the_list_is_used_and_said_so() {
     let cost = answer(&decode(Format::Chat, "m", prices, &stream(&events))).cost().unwrap();
     assert!((cost.usd - 2.0).abs() < 1e-9 && !cost.reported);
     assert_eq!(answer(&chat(&events)).cost(), None, "an unknown price is not zero");
+}
+
+/// The real answers of the Vercel AI Gateway in all three forms, each with a made-up price in the places where
+/// the real one stood.
+#[test]
+fn the_price_of_a_gateway_counts_in_every_form() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/forms");
+    let base = Rates { input: 1.0, output: 2.0, ..Rates::default() };
+    let prices = || Some(Prices { base, tiers: vec![] });
+    for (name, format, _) in recorder::FORMS {
+        for turn in 1..=2 {
+            let real = std::fs::read_to_string(folder.join(format!("{name}-{turn}.sse"))).unwrap();
+            let cost_with = |cost: &str, market: &str, has_own_key: bool| {
+                let lines = real.lines().map(|line| {
+                    let Some(mut event) = line
+                        .strip_prefix("data: {")
+                        .map(|rest| serde_json::from_str::<Value>(&format!("{{{rest}")).unwrap())
+                    else {
+                        return format!("{line}\n");
+                    };
+                    let number = |text: &str| text.parse::<f64>().map_or(json!(text), |usd| json!(usd));
+                    if event["usage"].get("cost").is_some() {
+                        event["usage"]["cost"] = number(cost);
+                        event["usage"]["market_cost"] = number(market);
+                        event["usage"]["is_byok"] = json!(has_own_key);
+                    }
+                    for place in ["/provider_metadata/gateway", "/response/provider_metadata/gateway"] {
+                        if let Some(gateway) = event.pointer_mut(place) {
+                            gateway["cost"] = json!(cost);
+                            gateway["marketCost"] = json!(market);
+                        }
+                    }
+                    format!("data: {event}\n")
+                });
+                let copy: String = lines.collect();
+                answer(&decode(format, "m", prices(), copy.as_bytes())).cost().unwrap()
+            };
+            assert_eq!(cost_with("0.25", "0.2", false), Cost::reported(0.25), "{name}-{turn}");
+            assert_eq!(cost_with("0", "0.5", true), Cost::estimated(0.5), "{name}-{turn}");
+            for odd in ["?", "-1"] {
+                let listed = cost_with(odd, "0.5", false);
+                assert!(
+                    !listed.reported && listed.usd > 0.0 && listed.usd < 0.01,
+                    "{name}-{turn}: {listed:?}"
+                );
+            }
+        }
+    }
 }
 
 /// MODEL-028, MODEL-029, MODEL-030, MODEL-031

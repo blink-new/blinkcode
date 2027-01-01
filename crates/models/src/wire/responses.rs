@@ -248,7 +248,7 @@ impl Reader {
         for (place, item) in (0..).zip(response.list("output").unwrap_or_default()) {
             self.end_item(place, item, to);
         }
-        read_usage(response.at("usage"), to);
+        read_usage(response, to);
         match response.text("status") {
             Some("incomplete") => {
                 to.finish(response.text("incomplete_details.reason").unwrap_or("max_output_tokens"))
@@ -268,8 +268,8 @@ fn summary(item: &Value) -> String {
     if summary.is_empty() { texts("content") } else { summary }
 }
 
-fn read_usage(usage: Option<&Value>, to: &mut Emitter) {
-    let Some(usage) = usage else { return };
+fn read_usage(response: &Value, to: &mut Emitter) {
+    let Some(usage) = response.at("usage") else { return };
     let count = |name: &str| usage.at(name).and_then(Read::count).unwrap_or(0);
     to.usage(Usage {
         input: count("input_tokens"),
@@ -278,7 +278,7 @@ fn read_usage(usage: Option<&Value>, to: &mut Emitter) {
         output: count("output_tokens"),
         reasoning: count("output_tokens_details.reasoning_tokens"),
     });
-    read_cost(usage, to);
+    read_cost(usage, response.at("provider_metadata"), to);
 }
 
 impl Decoder for Reader {
