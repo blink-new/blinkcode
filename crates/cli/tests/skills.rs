@@ -409,7 +409,17 @@ async fn the_last_prompt_can_be_taken_back_and_brought_back() {
     let sent = stage.asked().last().unwrap().to_string();
     assert!(sent.contains("Hello.") && !sent.contains("Change it"), "{sent}");
 
+    // Nobody can be asked here, so new work doesn't go without a yes, and the words say how to give it.
     talk.say(&back(&undone["seq"])).await;
+    let refused = talk.until("notice").await["text"].to_string();
+    assert!(
+        refused.contains("1 prompt came after the step back") && refused.contains("new_work"),
+        "{refused}"
+    );
+    assert_eq!(stage.read("a.txt"), "one\n");
+    let mut yes: serde_json::Value = serde_json::from_str(&back(&undone["seq"])).unwrap();
+    yes["new_work"] = json!(true);
+    talk.say(&yes.to_string()).await;
     talk.until("rewound").await;
     assert_eq!(stage.read("a.txt"), "two\n");
     stage.model.push(Reply::text("I changed it."));

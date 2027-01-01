@@ -342,6 +342,16 @@ impl ChangeJournal {
                 .collect(),
             notes,
             is_only: false,
+            new_work: None,
+        }
+    }
+
+    /// What to say about the commits made since a time, in milliseconds since 1970: undo leaves them.
+    pub fn commits_stay(&self, since: u64) -> Option<String> {
+        match &git::commits_since(&self.core.path(""), since)[..] {
+            [] => None,
+            [one] => Some(format!("The commit made since then stays in Git: {one}")),
+            commits => Some(format!("{} commits made since then stay in Git", commits.len())),
         }
     }
 

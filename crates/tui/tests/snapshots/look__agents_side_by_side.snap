@@ -10,6 +10,7 @@ expression: "screen_after(\"side\", (120, 36), open)"
 
           Three places that don't depend on each other, so three agents look at once.
 
+
           3 agents   2 working   1 done
 
       1   Check the mail                    2   Check the prices                  3   Check the opening hours
@@ -26,7 +27,6 @@ expression: "screen_after(\"side\", (120, 36), open)"
 
       1   Check the mail   src/mail.ts
 
-            `${booking.boat} is expected on ${dayOf(booking.from)}.`,
             `Berth ${booking.berth.id}, until ${dayOf(booking.to)}.`,
           ].join("\n");
 

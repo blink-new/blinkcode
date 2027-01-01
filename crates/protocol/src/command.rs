@@ -75,6 +75,9 @@ pub enum Command {
         /// is saved first.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         overwrite: Vec<String>,
+        /// A redo may take away what the plan has as `new_work`. Without this yes it isn't made.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_work: bool,
     },
     /// Ask what a rewind would do. `RewindPlanned` answers. Without an event it means the
     /// last prompt.

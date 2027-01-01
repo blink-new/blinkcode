@@ -609,7 +609,7 @@ impl Plugins<'_> {
     }
 
     /// Those of the settings, and those that Claude Code wrote down for this person. A project can't lead
-    /// a name that the person knows to another address.
+    /// a name that the person or the company has to another address.
     fn named_marketplaces(&self) -> BTreeMap<String, String> {
         let settings = self.config.settings();
         let ours = settings.marketplaces.iter();
@@ -622,6 +622,14 @@ impl Plugins<'_> {
         {
             let known = known.iter();
             all.extend(known.filter_map(|(name, it)| Some((name.clone(), address_of(it.get("source")?)?))));
+        }
+        for name in settings.marketplaces.keys() {
+            // The strongest first, and a project is stronger than the person elsewhere.
+            let said = self.config.explain_at(&["marketplaces", name]).into_iter();
+            let mut own = said.filter(|one| !one.origin.level.is_project());
+            if let Some(address) = own.find_map(|one| address_of(one.value.get("source")?)) {
+                all.insert(name.clone(), address);
+            }
         }
         all.retain(|name, _| is_plain(name));
         all

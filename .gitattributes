@@ -1,2 +1,3 @@
 crates/account/tests/fixtures/* -text
 bench/swarm/tasks/** -text
+crates/cli/tests/recorded/** -text

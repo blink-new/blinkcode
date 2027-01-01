@@ -114,6 +114,10 @@ fn act(what: What, store: &Store, here: &Path) -> Result<Exit, Failure> {
     match what {
         What::List { words, all, archived, deleted, limit, json } => {
             let project = if all { None } else { Some(store.project(here).map_err(failed)?.id) };
+            if all || !words.is_empty() {
+                // Also those whose program was killed. The list of one folder looks for them itself.
+                let _ = store.refresh_index();
+            }
             let found = if words.is_empty() {
                 let query = ListQuery { project, archived, deleted, limit, ..ListQuery::default() };
                 store.list(&query).map_err(failed)?.sessions

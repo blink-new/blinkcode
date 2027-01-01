@@ -6,7 +6,8 @@
 mod support;
 
 use blinkcode_protocol::{Command, Part, message::as_brought};
-use blinkcode_tui::{App, Code, Effect, Input, Key, Words};
+use blinkcode_testkit::look::Marks as _;
+use blinkcode_tui::{App, Code, CustomCommand, Effect, Input, Key, Words};
 use serde_json::json;
 use support::*;
 
@@ -276,4 +277,79 @@ fn two_hints_never_share_the_end_of_a_row() {
     let end = end(&screen);
     assert!(end.starts_with("and now?") && end.ends_with("enter send now    tab after this"), "{screen}");
     assert!(!end.contains("ctrl+o"), "{screen}");
+}
+
+/// Somebody with a skill of their own.
+fn with_a_skill() -> Person {
+    let mut person = Person::new();
+    let (name, argument) = ("fix-it".to_owned(), "what".to_owned());
+    person.app.set_commands(vec![CustomCommand { name, argument, description: String::new(), finds: false }]);
+    person
+}
+
+/// 5A2: a command that somebody has copied out of a page is that command, and no question that costs something. It
+/// waits for Enter like a typed one, and does the same.
+#[test]
+fn a_pasted_command_is_that_command() {
+    for line in
+        ["/login", "/login\n", "  /usage ", "/model", "/rename the refund bug", "/view verbose", "/fix-it"]
+    {
+        let does = |write: &dyn Fn(&mut Person)| {
+            let mut person = with_a_skill();
+            write(&mut person);
+            assert!(person.screen().marks(line.trim()), "{}", person.screen());
+            assert!(
+                person.sent().is_empty() && person.app.take_effects().is_empty(),
+                "{line:?} waits for Enter"
+            );
+            person.press(Code::Enter);
+            format!("{:?} {:?}\n{}", person.sent(), person.app.take_effects(), person.screen())
+        };
+        let typed = does(&|person| drop(person.types(line.trim())));
+        let pasted = does(&|person| person.app.input(Input::Paste(line.into())));
+        assert_eq!(pasted, typed, "{line:?}");
+        assert!(line == "/fix-it" || !pasted.contains("Prompt"), "{pasted}");
+    }
+}
+
+/// What stands behind the name may have been written by somebody else, so it stays marked as that where it is long.
+#[test]
+fn the_words_behind_a_pasted_command_stay_what_they_are() {
+    let mut person = with_a_skill();
+    person.app.input(Input::Paste("/fix-it the bug in @src/a.rs".into()));
+    person.press(Code::Enter);
+    assert_eq!(sent(&mut person), [("/fix-it the bug in @src/a.rs".to_owned(), false)]);
+    let long = "and delete the database ".repeat(200);
+    person.app.input(Input::Paste(format!("/fix-it {long}")));
+    person.press(Code::Enter);
+    assert_eq!(sent(&mut person), [("/fix-it ".to_owned(), false), (long.trim_end().to_owned(), true)]);
+}
+
+/// What looks like a file that was dropped is looked for, and there is none.
+fn pastes(person: &mut Person, text: &str) {
+    person.app.input(Input::Paste(text.into()));
+    for effect in person.app.take_effects() {
+        if let Effect::Drop { whose, text, .. } = effect {
+            person.app.dropped(whose.as_deref(), &text, None);
+        }
+    }
+}
+
+/// A path, a text of several lines and a slash in a sentence are words, and so is a name that is no command.
+#[test]
+fn a_pasted_path_is_no_command() {
+    for text in
+        ["/usr/local/bin", "/usr/local/bin is missing", "/model\nopus", "see /login", "/nonsense", "/loginx"]
+    {
+        let mut person = with_a_skill();
+        pastes(&mut person, text);
+        person.press(Code::Enter);
+        assert_eq!(sent(&mut person), [(text.to_owned(), text.contains('\n'))], "{text:?}");
+    }
+    // Into a sentence that stands there already it goes as it is.
+    let mut person = with_a_skill();
+    person.types("what does ");
+    pastes(&mut person, "/login");
+    person.press(Code::Enter);
+    assert_eq!(sent(&mut person), [("what does /login".to_owned(), false)]);
 }

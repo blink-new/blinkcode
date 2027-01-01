@@ -37,7 +37,7 @@ const COLUMNS: usize = 11;
 /// The row with the keys, and the one before it.
 const KEYS: usize = 2;
 /// Two rows of the request and one of the answer, or one and two, with a blank row after each.
-pub const BEGAN: usize = 5;
+const BEGAN: usize = 5;
 /// A line across, the name, and three rows of what the marked one did.
 const LEAST_BELOW: usize = 8;
 
@@ -68,7 +68,7 @@ pub struct Side<'a> {
 }
 
 /// The rows for the newest of the marked one in this height, and whether the request stands above. That takes
-/// at most [`BEGAN`] rows, and what it leaves goes below.
+/// [`BEGAN`] rows, also while the answer is shorter: an agent that somebody is about to click may not move.
 pub fn arrange(height: usize) -> (usize, bool) {
     let spare = height.saturating_sub(COLUMNS + KEYS);
     let has_began = spare >= LEAST_BELOW + BEGAN;
@@ -78,7 +78,7 @@ pub fn arrange(height: usize) -> (usize, bool) {
 
 impl Side<'_> {
     pub fn draw(&self, screen: &mut Screen, place: &Place, first: usize, height: usize) {
-        let (mut rows, has_began) = arrange(height);
+        let (rows, has_began) = arrange(height);
         let mut top = first;
         if let Some((request, reply)) = self.began.as_ref().filter(|_| has_began) {
             let mut lines = wrapped(request, TEXT.bold(), place.width, 2);
@@ -87,8 +87,7 @@ impl Side<'_> {
             let reply = wrapped(reply, TEXT, place.width, BEGAN - 2 - lines.len());
             put_rows(screen, place, top, &lines);
             put_rows(screen, place, top + lines.len() + 1, &reply);
-            let used = lines.len() + reply.len() + 2;
-            (top, rows) = (top + used, rows + BEGAN - used);
+            top += BEGAN;
         }
         put_row(screen, place, top, &self.totals);
         let whole = place.right - place.mark;

@@ -4,6 +4,7 @@
 
 mod support;
 
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Choice, Code, CustomCommand, Model};
 use support::*;
 
@@ -228,4 +229,60 @@ fn a_list_opens_where_there_is_room() {
             );
         }
     }
+}
+
+/// 5A1: Enter behind the whole name of a command does the same whether its list is still open or not, and however the
+/// line got there.
+#[test]
+fn a_whole_command_needs_no_list() {
+    let review = CustomCommand { finds: true, ..skill(blinkcode_tui::REVIEW) };
+    for name in [
+        "model",
+        "effort",
+        "theme",
+        "mode",
+        "resume",
+        "view",
+        "keys",
+        "rename",
+        "login",
+        "permissions",
+        "review",
+    ] {
+        let line = format!("/{name}");
+        let does = |write: &dyn Fn(&mut Person)| {
+            let mut person = Person::new();
+            person.app.set_commands(vec![review.clone()]);
+            write(&mut person);
+            person.press(Code::Enter);
+            // What was said about Esc has gone.
+            person.waits(10_000);
+            let effects = format!("{:?}", person.app.take_effects());
+            (person.screen(), effects, format!("{:?}", person.sent()))
+        };
+        let typed = does(&|person| drop(person.types(&line)));
+        assert!(!typed.0.contains("lists them") && !typed.2.contains("Prompt"), "{}", typed.0);
+        let closed = does(&|person| {
+            person.types(&line);
+            person.press(Code::Escape);
+        });
+        assert_eq!(closed, typed, "{line} after esc");
+    }
+}
+
+/// The same for one that comes back with Up.
+#[test]
+fn a_command_from_the_history_needs_no_list() {
+    let mut person = Person::new();
+    person.app.set_models(Vec::new(), false);
+    person.types("/model nothing/like-it");
+    person.press(Code::Enter);
+    person.sent();
+    let screen = person.press(Code::Up);
+    assert!(screen.marks("/model nothing/like-it"), "{screen}");
+    (0.." nothing/like-it".len()).for_each(|_| drop(person.press(Code::Backspace)));
+    let screen = person.press(Code::Enter);
+    assert!(!screen.contains("lists them"), "{screen}");
+    assert!(screen.contains("Choose a model"), "its list is open\n{screen}");
+    assert!(person.sent().is_empty());
 }
