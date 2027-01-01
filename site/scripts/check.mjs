@@ -26,6 +26,8 @@ for (const name of files) {
       if (url.origin === new URL(home).origin) say(`${address} leads out of /blinkcode/`);
       continue;
     }
+    // The page for what isn't there names an address for itself, and nobody is sent to it.
+    if (name === '404.html' && url.href === `${home}404/`) continue;
     const file = target(url.pathname.slice('/blinkcode/'.length));
     if (!existsSync(file)) say(`${address} leads nowhere`);
     else if (url.hash && !ids(readFileSync(file, 'utf8')).has(decodeURIComponent(url.hash.slice(1)))) say(`${address}: no such part`);
