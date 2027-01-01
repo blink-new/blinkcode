@@ -114,6 +114,29 @@ async fn a_very_long_output_says_how_much_there_is() {
     assert!(!screen.contains("to read them") && screen.contains("ctrl+o"), "{screen}");
 }
 
+/// 4S1: a session that goes on knows a long output for what it is. Its words for the model stood there as a prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_for_the_model_never_come_back_as_a_prompt() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let terminal = begin(&stage);
+    say(&terminal, "a prompt");
+    terminal.wait_for("Hello.").unwrap();
+    turn_ends(&terminal);
+    run(&terminal, "seq 1 20000");
+    terminal.wait_for("19984 more lines").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &["--continue"], &[]);
+    let screen = terminal.wait_for("19984 more lines").unwrap();
+    assert!(!screen.contains("no order"), "words for the model\n{screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc again return").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for("Go back to before a prompt").unwrap();
+    assert!(!screen.contains("own-command"), "nobody wrote that\n{screen}");
+    terminal.press(Key::Escape).unwrap();
+}
+
 /// Line 10,000 of `seq 1 20000` is in the file only.
 fn all_of_it_is_on_the_page(terminal: &Terminal) {
     let screen = terminal.screen();

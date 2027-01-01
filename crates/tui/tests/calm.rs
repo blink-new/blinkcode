@@ -1,0 +1,191 @@
+//! Nothing on the screen moves by itself while somebody reads: not the conversation, and not the rows at the prompt.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't read its events should fail")]
+
+mod support;
+
+use blinkcode_tui::Code;
+use serde_json::json;
+use support::*;
+
+/// The row in which these words stand.
+fn row_of(screen: &str, words: &str) -> usize {
+    screen.lines().position(|row| row.contains(words)).unwrap_or_else(|| panic!("no {words:?} in\n{screen}"))
+}
+
+/// A turn that has said more than the window holds.
+fn working() -> Person {
+    let mut person = Person::new();
+    person.sees(None, json!({"type": "turn_started", "turn": 1}));
+    person.sees(None, message("user", "do it"));
+    let rows: String = (0..40).map(|n| format!("- row {n:02}\n")).collect();
+    person.sees(None, message("assistant", &rows));
+    person.screen();
+    person
+}
+
+fn starts(person: &mut Person, id: &str) {
+    let call = json!({"id": id, "name": "Bash", "arguments": "{}"});
+    let access = json!({"kind": "execute", "command": "make it", "cwd": "/work/shop"});
+    person.sees(None, json!({"type": "tool_started", "call": call, "access": access, "title": ""}));
+}
+
+fn prints(person: &mut Person, id: &str) {
+    person.sees(None, json!({"type": "tool_output_delta", "call_id": id, "text": "one\ntwo\nthree\nfour\n"}));
+}
+
+fn ends(person: &mut Person, id: &str) {
+    let result = json!({"call_id": id, "content": [{"type": "text", "text": "one\ntwo\nthree\nfour"}]});
+    person.sees(None, json!({"type": "tool_finished", "call_id": id, "result": result, "duration_ms": 80}));
+}
+
+/// 4S6: a command that is over at once is one row more. What it printed came and went, and all above it jumped.
+#[test]
+fn a_quick_command_is_one_row() {
+    let mut person = working();
+    let before = row_of(&person.screen(), "row 39");
+    starts(&mut person, "a");
+    let started = person.screen();
+    prints(&mut person, "a");
+    assert_eq!(person.screen(), started, "what it prints isn't shown yet");
+    ends(&mut person, "a");
+    let after = person.screen();
+    assert_eq!(row_of(&after, "row 39"), row_of(&started, "row 39"), "{after}");
+    assert!(before - row_of(&after, "row 39") <= 2 && !after.contains("three"), "{after}");
+}
+
+/// 4S6: one that takes longer shows what it prints. When that is folded away its rows stay empty until something
+/// comes, and nothing falls back down.
+#[test]
+fn what_is_folded_away_lets_nothing_fall() {
+    let mut person = working();
+    starts(&mut person, "a");
+    prints(&mut person, "a");
+    person.screen();
+    person.waits(1_100);
+    let shown = person.screen();
+    assert!(shown.contains("four"), "{shown}");
+    ends(&mut person, "a");
+    let after = person.screen();
+    assert!(!after.contains("four"), "{after}");
+    assert_eq!(row_of(&after, "row 39"), row_of(&shown, "row 39"), "{after}");
+    // The next call goes into the empty rows.
+    starts(&mut person, "b");
+    let next = person.screen();
+    assert_eq!(row_of(&next, "row 39"), row_of(&shown, "row 39"), "{next}");
+    // When the work is over nobody waits for more, and the last row stands at the prompt again.
+    ends(&mut person, "b");
+    person.turn_ends();
+    let over = person.screen();
+    assert!(row_of(&over, "row 39") >= row_of(&next, "row 39"), "{over}");
+}
+
+fn thinks(person: &mut Person, text: &str) -> String {
+    person.sees(None, json!({"type": "reasoning_delta", "text": text}));
+    person.screen()
+}
+
+/// The row that says what goes on.
+fn now(screen: &str) -> String {
+    let row = screen.lines().find(|row| row.contains("esc stop"));
+    row.unwrap_or_else(|| panic!("nothing says what goes on\n{screen}")).trim().to_owned()
+}
+
+/// 4S5: a thought comes in pieces, several sentences in a second. One that is finished stands there until it can have
+/// been read, and half a word never does.
+#[test]
+fn a_thought_can_be_read() {
+    let mut person = working();
+    person.size = (120, 24);
+    let mut said = Vec::new();
+    for piece in "The user asks for two lines. And. Read the file first. Then change both of them. Be "
+        .split_inclusive(' ')
+    {
+        let row = now(&thinks(&mut person, piece));
+        said.push(row.split_once("esc stop").unwrap().1.trim().to_owned());
+        person.waits(50);
+    }
+    said.dedup();
+    assert_eq!(said, ["", "The user asks for two lines."]);
+    person.waits(2_000);
+    assert!(person.screen().contains("esc stop    Then change both of them."), "{}", person.screen());
+}
+
+/// 4S8: what is said in passing covers neither what goes on nor how to stop it, and moves nothing.
+#[test]
+fn a_message_covers_nothing_while_it_works() {
+    for size in [(120, 36), (80, 24), (80, 20)] {
+        let mut person = working();
+        person.size = size;
+        let before = person.screen();
+        person.app.say("Copied the selection");
+        let screen = person.screen();
+        assert!(screen.contains("Copied the selection"), "{screen}");
+        assert_eq!(now(&screen), now(&before), "{screen}");
+        assert_eq!(row_of(&screen, "row 39"), row_of(&before, "row 39"), "{screen}");
+        person.waits(9_000);
+        assert!(!person.screen().contains("Copied"), "{}", person.screen());
+    }
+}
+
+/// 4S4: three changes in one step are three questions. Between two of them the prompt and the conversation came back
+/// for a few frames.
+#[test]
+fn one_question_follows_the_other_in_its_place() {
+    let mut person = Person::new();
+    person.sees(None, json!({"type": "turn_started", "turn": 1}));
+    person.sees(None, message("user", "do it"));
+    let call = |id: &str| json!({"type": "tool_call", "id": id, "name": "Bash", "arguments": "{}"});
+    let parts = [call("r1"), call("r2"), call("r3")];
+    person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": parts}}));
+    let asks = |person: &mut Person, id: &str| {
+        person.asks(None, id, &format!("make {id}"));
+        person.screen();
+        person.waits(600);
+        person.screen()
+    };
+    for (id, has_more) in [("r1", true), ("r2", true), ("r3", false)] {
+        let asked = asks(&mut person, id);
+        let place = row_of(&asked, &format!("make {id}"));
+        let after = person.press(Code::Char('1'));
+        assert_eq!(person.sent(), allowed(id));
+        assert_eq!(after.contains("Say more while it works"), !has_more, "{id}\n{after}");
+        if has_more {
+            assert_eq!(row_of(&after, &format!("make {id}")), place, "{after}");
+            assert!(!after.contains("enter choose"), "it takes no answer any more\n{after}");
+            // Somebody who was quicker than the question hasn't read it, and wrote nothing.
+            person.press(Code::Char('1'));
+            assert_eq!(person.sent(), []);
+        }
+        person.sees(
+            None,
+            json!({"type": "permission_resolved", "request_id": id, "allowed": true, "by": "person"}),
+        );
+        starts(&mut person, id);
+    }
+
+    // The rest of the calls may need no question. Then the prompt is there again after a moment.
+    let mut person = Person::new();
+    person.sees(None, json!({"type": "turn_started", "turn": 1}));
+    let parts = [call("r1"), call("r2")];
+    person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": parts}}));
+    asks(&mut person, "r1");
+    person.press(Code::Char('1'));
+    person.waits(300);
+    assert!(person.screen().contains("Say more while it works"), "{}", person.screen());
+}
+
+/// 4S7: in the window most terminals begin with, the conversation has all but six rows, as it has in one that is a
+/// row lower.
+#[test]
+fn a_usual_window_is_for_the_conversation() {
+    for rows in [23, 24, 29] {
+        let mut person = working();
+        person.size = (80, rows);
+        person.turn_ends();
+        let screen = person.screen();
+        let said = screen.lines().filter(|row| row.contains("• row")).count();
+        // The row of the turn that is over belongs to the conversation as well, with the one above it.
+        assert!(said + 2 >= rows - 6, "{said} of {rows}\n{screen}");
+    }
+}
