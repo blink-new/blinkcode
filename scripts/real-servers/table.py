@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Writes docs/mcp-servers.md from the results of run.sh."""
+"""Writes docs/mcp-servers.md from the results of run.sh, and prints what is different from the page before."""
 
 import json
 import pathlib
+import re
 import sys
 import tomllib
 
@@ -45,9 +46,22 @@ Of {len(rows)} servers people use, **{count['works']} work, {count['partly']} wo
 
 Each went through the whole program: its entry as its own documentation prints it in `.mcp.json`, its line for `mcp add`, its tools in the list, and one harmless call by a scripted model. We have no accounts with them, so what lies behind a sign-in is proved only with a scripted server.
 
-The list is in [servers.toml](../crates/cli/tests/real_servers/servers.toml). It runs once a day, and `scripts/real-servers/run.sh` runs it by hand, as a user who owns nothing. This page is written by `scripts/real-servers/table.py`.
+The list is in [servers.toml](../crates/cli/tests/real_servers/servers.toml). It runs once a week, and `scripts/real-servers/run.sh` runs it by hand, as a user who owns nothing. This page is written by `scripts/real-servers/table.py`.
 
 | Server | How | Version | | Why | Also proved |
 |---|---|---|---|---|---|
 """
-(top / "docs/mcp-servers.md").write_text(text + "\n".join(line for _, line in rows) + "\n")
+
+
+def states(lines):
+    """What each server did, by its name."""
+    found = (re.match(r"\| \[([^]]+)\]\([^)]*\) \| [^|]* \| [^|]* \| ([^|]*) \| (.*) \| [^|]* \|$", line) for line in lines)
+    return {one[1]: (one[2], one[3]) for one in found if one}
+
+
+page = top / "docs/mcp-servers.md"
+before = states(page.read_text().splitlines()) if page.exists() else {}
+now = states(line for _, line in rows)
+page.write_text(text + "\n".join(line for _, line in rows) + "\n")
+changed = [f"- **{name}**: {before.get(name, ('new', ''))[0]} → {word}. {why}" for name, (word, why) in now.items() if before.get(name) != (word, why)]
+print("## What changed\n\n" + ("\n".join(changed) or "Nothing: each server did what the page says.") + "\n")

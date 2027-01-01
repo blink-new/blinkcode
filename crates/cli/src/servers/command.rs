@@ -226,7 +226,14 @@ pub fn run(arguments: Arguments) -> Exit {
                 let server = NewServer { transport, target, env, headers, client_id, callback_port };
                 let keys = keys_for(&place, &files, keys);
                 let added = blinkcode_mcp::add(&*files, &keys, place.scope.into(), &name, &server).await;
-                say_added(&name, &added.map_err(not_added)?, place.save_in_file);
+                let added = added.map_err(not_added)?;
+                say_added(&name, &added, place.save_in_file);
+                // Where its command begins was a guess, so a wrong one is seen at once.
+                let is_guess = !std::env::args_os().any(|word| word == "--");
+                if let Some(runs) = added.runs.filter(|_| is_guess) {
+                    out::line(&format!("Runs: {runs}"));
+                }
+                say_how_to_try(&name);
                 Ok(Exit::Done)
             }
             Command::AddJson { place, name, json } => {
@@ -235,6 +242,7 @@ pub fn run(arguments: Arguments) -> Exit {
                 let keys = keys_for(&place, &files, keys);
                 let added = blinkcode_mcp::add_json(&*files, &keys, place.scope.into(), &name, &entry).await;
                 say_added(&name, &added.map_err(not_added)?, place.save_in_file);
+                say_how_to_try(&name);
                 Ok(Exit::Done)
             }
             Command::List { json } => show::list(&files, json).await,
@@ -313,7 +321,7 @@ fn not_added(error: Error) -> Failure {
     Failure::new(format!("{}{}", failure.words, more.unwrap_or_default()), failure.exit)
 }
 
-fn say_added(name: &str, Added { file, kept }: &Added, in_file: bool) {
+fn say_added(name: &str, Added { file, kept, .. }: &Added, in_file: bool) {
     out::line(&format!("Added {name} to {}", file.display()));
     match kept {
         Some(Kept::File(key)) if in_file => out::line(&format!(
@@ -323,6 +331,9 @@ fn say_added(name: &str, Added { file, kept }: &Added, in_file: bool) {
         Some(kept) => out::line(&keys::place(kept)),
         None => {}
     }
+}
+
+fn say_how_to_try(name: &str) {
     out::note(&format!("Run `blinkcode mcp get {name}` to test the connection"));
 }
 

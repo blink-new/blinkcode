@@ -1,5 +1,5 @@
 //! The MCP servers people really use, through the whole program with a scripted model. They are
-//! programs of strangers and need a network, so this runs once a day and never by itself: see
+//! programs of strangers and need a network, so this runs once a week and never with the other tests: see
 //! `scripts/real-servers/run.sh`. `real_servers/servers.toml` has the list and what must come out.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, reason = "only tests use this")]
@@ -217,8 +217,9 @@ impl Server {
         let asked = stage.asked();
         let last = asked.last().ok_or("the model was not asked")?;
         let messages = last["messages"].as_array().unwrap();
-        // A picture may stand in a message of its own.
-        let recent = &messages[messages.len().saturating_sub(2)..];
+        // All that came after the call: a picture may stand in a message of its own, and so does our news.
+        let call = messages.iter().rposition(|message| message["role"] == "assistant");
+        let recent = &messages[call.map_or(0, |at| at + 1)..];
         let text = recent.iter().map(text_of).collect::<Vec<_>>().join("\n");
         if !text.contains(&self.says) {
             return Err(format!("{:?} is not in: {}", self.says, text.chars().take(600).collect::<String>()));
@@ -458,7 +459,11 @@ async fn the_servers_people_use_work() {
         running.spawn(async move {
             let _place = places.acquire().await.unwrap();
             let start = Instant::now();
-            let results = server.try_all().await;
+            // One that never listens breaks off its own trial and not that of the others.
+            let tried = server.clone();
+            let results = tokio::spawn(async move { tried.try_all().await }).await;
+            let results = results
+                .unwrap_or_else(|error| Results::from([("tried", Err(format!("it broke off: {error}")))]));
             eprintln!("{} after {:.0} s", server.name, start.elapsed().as_secs_f32());
             (server, results)
         });
