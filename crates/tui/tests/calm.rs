@@ -174,3 +174,18 @@ fn one_question_follows_the_other_in_its_place() {
     person.waits(300);
     assert!(person.screen().contains("Say more while it works"), "{}", person.screen());
 }
+
+/// 4S7: in the window most terminals begin with, the conversation has all but six rows, as it has in one that is a
+/// row lower.
+#[test]
+fn a_usual_window_is_for_the_conversation() {
+    for rows in [23, 24, 29] {
+        let mut person = working();
+        person.size = (80, rows);
+        person.turn_ends();
+        let screen = person.screen();
+        let said = screen.lines().filter(|row| row.contains("• row")).count();
+        // The row of the turn that is over belongs to the conversation as well, with the one above it.
+        assert!(said + 2 >= rows - 6, "{said} of {rows}\n{screen}");
+    }
+}

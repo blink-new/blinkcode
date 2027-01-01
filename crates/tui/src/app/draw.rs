@@ -24,8 +24,9 @@ use crate::{
 
 /// In a window with fewer rows no blank rows stand around the field.
 const LOW: usize = 20;
-/// From this height on there is a header, and air inside the field.
-pub const HIGH: usize = 24;
+/// From this height on there is a header, and air inside the field. In the 24 rows that most windows begin with they
+/// would take half of the window.
+pub const HIGH: usize = 30;
 /// Shows what the numbers at the top of the window count: what isn't committed, or without Git the last turn.
 const DIFF: &str = "/diff";
 const DIFF_TURN: &str = "/diff turn";

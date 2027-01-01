@@ -136,6 +136,7 @@ fn a_review_shows_code_as_code() {
 #[test]
 fn an_earlier_prompt_goes_when_the_next_one_is_in_sight() {
     let mut person = Person::with_agents(0);
+    person.size = (90, 30);
     let long: String = (1..=40).map(|n| format!("- point {n}\n")).collect();
     person.sees(None, message("assistant", &long));
     assert!(person.screen().contains("split the work"));
