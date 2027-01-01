@@ -299,7 +299,7 @@ async fn a_session_goes_on_with_the_provider_it_had_last() {
     // With a task on the command line it would go out before anybody has read that.
     let terminal = open(&stage, &["--continue", "go on"], &[NO_WISH]);
     wait_for_words(&terminal, why);
-    wait_for_words(&terminal, "use another model with `--model`");
+    wait_for_words(&terminal, "use another model with --model");
     drop(terminal);
     assert!(stage.asked().is_empty(), "it went to somebody else");
 
