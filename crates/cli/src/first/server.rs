@@ -2,7 +2,7 @@
 
 use blinkcode_account::ProviderKeyError;
 use blinkcode_models::{
-    Endpoint, ModelInfo,
+    ModelInfo,
     look::{Asked, Kind, Seen, Trouble, look_at},
 };
 use blinkcode_net::Net;
@@ -60,6 +60,10 @@ impl Asking<'_> {
     /// `given` is an address that is known already.
     pub async fn new_server(&mut self, given: Option<String>) -> Result<Went, Failure> {
         let step = match given {
+            // Behind `/connect` in a session.
+            Some(text) if text.trim_start().starts_with("curl ") => {
+                self.of(Example::read(&text, &self.here.environment))
+            }
             Some(text) => self.at(&text),
             None => Step::Address { typed: String::new(), trouble: None },
         };
@@ -162,11 +166,7 @@ impl Asking<'_> {
                 ),
             },
         })?;
-        let at_home = |one: &&Endpoint| {
-            let own = Url::parse(&one.base_url).ok();
-            !one.is_local() && own.is_some_and(|own| own.host_str() == address.host_str())
-        };
-        if let Some(known) = Endpoint::presets().iter().find(at_home) {
+        if let Some(known) = connect::known(&address) {
             return Err(refused(if known.id == "blink" {
                 "That is Blink itself. Go back and choose Sign in with Blink.".into()
             } else {

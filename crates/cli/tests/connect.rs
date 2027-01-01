@@ -150,6 +150,31 @@ async fn a_server_without_a_list_is_asked_for_a_model_by_its_id() {
     }
 }
 
+/// A curl example can stand behind `/connect`, too, and no key of it gets into the file with the earlier prompts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_behind_the_command_is_not_remembered() {
+    let (stage, server) = (Stage::new([]).await, server(&["small", "large"]).await);
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    is_looked_at(&server);
+    let line = format!(
+        "/connect curl {}/v1/chat/completions -H 'Authorization: Bearer {KEY_OF_SERVER}' -d '{{\"model\": \"large\"}}'",
+        server.url()
+    );
+    terminal.type_text(&line).unwrap();
+    terminal.wait_for("large\"}'").unwrap();
+    enter_until(&terminal, "✓ large");
+    enter_until(&terminal, "What should it be called?");
+    enter_until(&terminal, "Try \"");
+    wait_for_model(&terminal, "large");
+    say(&terminal, "remember this");
+    terminal.wait_for("remember this").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let history = stage.home.path().join("blinkcode/data/history.jsonl");
+    let history = std::fs::read_to_string(history).unwrap();
+    assert!(history.contains("remember this") && !history.contains(KEY_OF_SERVER), "{history}");
+}
+
 /// In a session it goes on with the new model at once, and sessions after it begin as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn in_a_session_the_new_server_answers_at_once() {
@@ -510,6 +535,11 @@ async fn a_curl_example_connects_a_server_without_a_question() {
     assert!(done.stdout.contains("blinkcode --model llm:large"), "{}", done.stdout);
     assert!(!format!("{}{}{}", done.stdout, done.stderr, saved(&stage)).contains(KEY_OF_SERVER));
     assert!(keys(&stage).contains(KEY_OF_SERVER));
+
+    // One that we know needs no address, and gets no second name.
+    let openai = stage.run(&["connect", "curl", "https://api.openai.com/v1/responses", "-d", body]).await;
+    assert_eq!(openai.code, Some(2), "{}", openai.stderr);
+    assert!(openai.stderr.contains("OpenAI needs no address. Save its key: blinkcode login openai"));
 
     let mut piped = stage.command(&["connect", "-", "--name", "other"]);
     piped.env("MINE", KEY_OF_SERVER);

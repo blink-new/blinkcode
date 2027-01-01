@@ -787,7 +787,8 @@ impl App {
             return None;
         }
         self.history.retain(|past| !past.is_same(&new));
-        if new.words.text().starts_with(' ') {
+        let has_key = !new.is_own && self.is_command && commands::may_hold_a_key(new.words.text());
+        if has_key || new.words.text().starts_with(' ') {
             return None;
         }
         self.history.push(new.clone());

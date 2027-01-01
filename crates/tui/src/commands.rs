@@ -456,6 +456,11 @@ pub enum Asked {
     Unknown,
 }
 
+/// An address or an example is pasted with the key in it, and the file with the earlier prompts is plain text.
+pub fn may_hold_a_key(text: &str) -> bool {
+    matches!(read(text), Asked::Connect(Some(_)))
+}
+
 /// One of ours by its real name. Our other names give way to a command the person made.
 pub fn is_builtin(name: &str) -> bool {
     BUILTINS.iter().any(|builtin| builtin.name == name)

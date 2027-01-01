@@ -178,6 +178,13 @@ pub fn shown(text: &str) -> String {
 
 async fn without_questions(here: &Here, example: Example, arguments: &Arguments) -> Result<Exit, Failure> {
     let address = example.address.as_str();
+    if arguments.name.is_none()
+        && let Some(known) = known(&example.address)
+    {
+        let id = if known.id == "blink" { "" } else { known.id.as_str() };
+        let words = format!("{} needs no address. Save its key: blinkcode login {id}", known.title());
+        return Err(Failure::new(words.trim_end(), Exit::Usage));
+    }
     let name = arguments.name.clone().unwrap_or_else(|| name_for(&example.address, &here.config));
     may_be_called(here, &name).map_err(|words| Failure::new(words, Exit::Usage))?;
     // Before anything is sent.
@@ -309,6 +316,14 @@ pub fn place_of(kept: Kept, name: &str) -> String {
             ". This computer has no keychain, so its key isn't saved. To save it: blinkcode login {name} --save-in-file"
         ),
     }
+}
+
+/// A provider that needs no address, because we know its own.
+pub fn known(address: &Url) -> Option<&'static Endpoint> {
+    Endpoint::presets().iter().find(|one| {
+        let own = Url::parse(&one.base_url).ok();
+        !one.is_local() && own.is_some_and(|own| own.host_str() == address.host_str())
+    })
 }
 
 pub fn may_be_called(here: &Here, name: &str) -> Result<(), String> {
