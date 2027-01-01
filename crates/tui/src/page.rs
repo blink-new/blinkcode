@@ -142,7 +142,9 @@ impl Page {
         self.letters = sheet.keys.iter().map(|(letter, _)| *letter).collect();
         self.has_beside = !sheet.beside.is_empty();
         self.selected = self.selected.min(self.choices.saturating_sub(1));
-        let end = |at: usize| sheet.choices.get(at + 1).copied().unwrap_or(sheet.rows.len());
+        // The rows of a long list aren't in the sheet.
+        let height = self.height;
+        let end = |at: usize| sheet.choices.get(at + 1).copied().unwrap_or(height);
         if self.was_scrolled {
             self.scroll = self.scroll.min(self.height.saturating_sub(room));
             let is_above = |at: usize| end(at) <= self.scroll;

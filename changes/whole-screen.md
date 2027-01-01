@@ -7,3 +7,4 @@
 - The row that says what goes on is calm: a word stands for at least a second, and of what the model thinks it shows finished sentences, each long enough to be read.
 - A short message such as "Copied the selection" no longer covers what goes on and how to stop it.
 - A command that is over in less than a second no longer pushes the conversation up and lets it fall again, and nothing else does while a turn works.
+- The list of calls (`ctrl+o`, then `l`) shows the last call, which it opens with.
