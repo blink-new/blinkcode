@@ -381,6 +381,11 @@ impl Questions {
         [self.quiet.arms_at(), page].into_iter().flatten().min()
     }
 
+    /// Since when it can be read and nothing was pressed.
+    pub fn quiet_since(&self) -> Option<u64> {
+        self.quiet.since()
+    }
+
     /// Whoever looks at the terminal has seen it, for however short a time.
     pub fn was_shown(&self) -> bool {
         self.quiet.was_shown() || self.is_cut

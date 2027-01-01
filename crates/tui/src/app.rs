@@ -9,7 +9,7 @@ use std::{
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Keep, Part, PermissionMode, Receipt, RewindPlan,
-    Takeover, event::TurnOutcome, report::FileCount,
+    Role, Takeover, event::TurnOutcome, report::FileCount,
 };
 use serde::Deserialize;
 
@@ -861,8 +861,11 @@ impl App {
     }
 
     /// So long a key belongs to the sentence that stands in the prompt, and answers no question that came meanwhile.
+    /// Somebody who stopped to think goes on with it whenever they like, so the time counts from the last key and
+    /// from the moment the question could be read, whichever was later.
     fn writes_until(&self) -> u64 {
-        if self.draft.is_empty() { 0 } else { self.wrote_at + WRITING_MS }
+        let since = self.wrote_at.max(self.questions.quiet_since().unwrap_or_default());
+        if self.draft.is_empty() { 0 } else { since + WRITING_MS }
     }
 
     pub fn event(&mut self, event: Event) {

@@ -288,7 +288,8 @@ impl SecretCard {
             (true, None) => choices::keys_of(&[("↑↓", "for how long"), ("esc", "back")], width),
         };
         choices::end(&mut out, keys, height);
-        Panel { mark: self.marked.filter(|_| takes).map(|at| first + at), rows: out, cursor, areas }
+        let mark = self.marked.filter(|_| takes).map(|at| first + at);
+        Panel { rows: out, mark, cursor, areas, keys_at: None }
     }
 
     fn facts(&self, known: Option<&str>, width: usize) -> Vec<Line> {
