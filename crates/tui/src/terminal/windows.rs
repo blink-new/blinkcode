@@ -192,8 +192,13 @@ impl System {
 }
 
 fn size() -> (usize, usize) {
+    super::or_default_size(window())
+}
+
+/// Columns and rows, when there is a window.
+pub fn window() -> Option<(usize, usize)> {
     // SAFETY: the pointer is to a live value.
-    let size = unsafe {
+    unsafe {
         let mut info = std::mem::zeroed::<CONSOLE_SCREEN_BUFFER_INFO>();
         let result = GetConsoleScreenBufferInfo(handle(STD_OUTPUT_HANDLE), &raw mut info);
         (result != 0).then(|| {
@@ -202,8 +207,7 @@ fn size() -> (usize, usize) {
                 |from: i16, to: i16| usize::try_from(i32::from(to) - i32::from(from) + 1).unwrap_or(0);
             (cells(window.Left, window.Right), cells(window.Top, window.Bottom))
         })
-    };
-    super::or_default_size(size)
+    }
 }
 
 /// How wide the terminal is that plain lines go to.

@@ -20,6 +20,7 @@ mod import;
 mod interactive;
 mod login;
 mod logout;
+mod mistakes;
 mod models;
 mod out;
 mod plan_credits;
@@ -133,6 +134,7 @@ enum Command {
 
 /// `--version`, `--help` and `help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
+    mistakes::end_cleanly();
     let given: Vec<_> = std::env::args_os().skip(1).collect();
     let is_plain = given.first().is_some_and(|first| !first.to_string_lossy().starts_with('-'));
     if is_plain
@@ -172,6 +174,7 @@ fn main() -> Exit {
     if !matches!(arguments.command, Some(Command::Completion(_) | Command::Uninstall(_))) {
         company_rules::keep_fresh();
     }
+    mistakes::break_for_a_test("start");
     match arguments.command {
         None => work(arguments.run, &arguments.screen, arguments.worktree.as_deref()),
         Some(Command::Login(arguments)) => login::run(arguments),

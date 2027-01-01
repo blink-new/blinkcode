@@ -10,12 +10,12 @@ use std::{
 use blinkcode_config::Config;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Catalog, Client, EditForm, Providers};
-use blinkcode_protocol::{Event, EventBody, model::Effort};
+use blinkcode_protocol::{Event, EventBody, Role, model::Effort};
 use blinkcode_store::SessionWriter;
 use tokio::time::timeout;
 
 use super::{BLINK, Live, other_provider, own_models};
-use crate::debug_log;
+use crate::{debug_log, mistakes};
 
 /// What the providers, the model's profile and the person say about each model. Its name is the one
 /// of [`Providers`].
@@ -202,6 +202,9 @@ impl SessionLog for Log {
             Err(_) => Event { seq: self.0.last_seq(), at: 0, agent_id: agent_id.map(str::to_owned), body },
         };
         debug_log::event(&event);
+        if matches!(&event.body, EventBody::MessageAdded { message } if message.role == Role::Assistant) {
+            mistakes::break_for_a_test("work");
+        }
         event
     }
 

@@ -274,13 +274,21 @@ impl System {
 }
 
 fn size_of(output: libc::c_int) -> (usize, usize) {
+    super::or_default_size(measured(output))
+}
+
+fn measured(output: libc::c_int) -> Option<(usize, usize)> {
     // SAFETY: the pointer is to a live value of the type this request fills.
-    let size = unsafe {
+    unsafe {
         let mut size = std::mem::zeroed::<libc::winsize>();
         let result = libc::ioctl(output, libc::TIOCGWINSZ, &raw mut size);
         (result == 0).then_some((usize::from(size.ws_col), usize::from(size.ws_row)))
-    };
-    super::or_default_size(size)
+    }
+}
+
+/// Columns and rows, when there is a window.
+pub fn window() -> Option<(usize, usize)> {
+    measured(OUTPUT.load(Ordering::SeqCst))
 }
 
 /// How wide the terminal is that plain lines go to.

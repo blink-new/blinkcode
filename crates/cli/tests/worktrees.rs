@@ -794,6 +794,22 @@ async fn the_screen_goes_on_in_the_right_worktree() {
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
 }
 
+/// When something of ours breaks, the line that says how to go on leads back into the worktree.
+#[tokio::test]
+async fn after_a_mistake_of_ours_the_way_back_is_named() {
+    let shop = Shop::new().await;
+    shop.stage.model.push(Reply::text("Never read."));
+    let mut command = shop.command(&["-p", "go", "--worktree", "fix"]);
+    command.env("BLINKCODE_TEST_BREAKS", "work");
+    let ended = shop.stage.end(command, None).await;
+    assert_eq!(ended.code, Some(101), "{}", ended.stderr);
+    let back = ended.stderr.lines().find_map(|line| line.strip_prefix("To go on: blinkcode ")).unwrap();
+    assert!(back.starts_with("--worktree --resume "), "{back}");
+    shop.stage.model.push(Reply::text("Done."));
+    let ended = shop.run(&["-p", "go on"].into_iter().chain(back.split(' ')).collect::<Vec<_>>()).await;
+    assert!(ended.code == Some(0) && ended.stderr.contains("Back in the worktree fix"), "{}", ended.stderr);
+}
+
 /// AGENT-147, AGENT-148, AGENT-146: beside the repository it belongs to, never inside another one.
 #[tokio::test]
 async fn a_worktree_lies_beside_the_right_repository() {
