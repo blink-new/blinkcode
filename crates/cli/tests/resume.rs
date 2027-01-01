@@ -29,7 +29,7 @@ fn has(start: &Value) -> (&str, &str, &str) {
 async fn stage() -> Stage {
     let stage = Stage::new([]).await;
     stage.has_models(&[(MODEL, 200_000), (OTHER, 200_000)]);
-    (0..12).for_each(|_| stage.model.push(Reply::text("Yes.")));
+    (0..20).for_each(|_| stage.model.push(Reply::text("Yes.")));
     stage
 }
 
@@ -78,6 +78,9 @@ async fn a_script_gets_no_mode_that_asks_less() {
         assert_eq!(has(&again).1, comes_back, "left in {left}");
         let is_told = ended.stderr.contains("--permission-mode bypass");
         assert_eq!(is_told, left == "bypass", "{}", ended.stderr);
+        // What the command line names always counts, also where it asks less than before.
+        let (named, ..) = run(&stage, &["--resume", &id, "--permission-mode", "accept-edits"]).await;
+        assert_eq!(has(&named).1, "accept-edits", "left in {left}");
     }
 }
 
