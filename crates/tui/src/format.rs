@@ -64,6 +64,9 @@ pub fn credits(amount: f64) -> String {
     if cents == 0.0 && amount > 0.0 { "less than 0.01".to_owned() } else { cents.to_string() }
 }
 
+/// What the service counts a credit as.
+pub const CREDIT_USD: f64 = 0.25;
+
 /// `1 credit`, `0.2 credits`.
 pub fn in_credits(amount: f64) -> String {
     let number = credits(amount);
