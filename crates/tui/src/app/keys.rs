@@ -529,6 +529,9 @@ impl App {
         if matches!(key.code, Code::Char(_)) && !(key.ctrl || key.alt) {
             self.replace_marked_words();
         }
+        if matches!(key.code, Code::Backspace | Code::Delete) && self.has_marked_words() {
+            return self.replace_marked_words();
+        }
         // Any other key moves in them or changes them, and then they are a prompt like any other.
         self.is_marked = false;
         if self.begins_own(key) {

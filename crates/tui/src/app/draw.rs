@@ -584,26 +584,30 @@ impl App {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
             }
         }
-        // Both would stand at the end of the first row, and the paste says it only while the cursor is beside it.
-        let mut is_taken = false;
+        // Both would stand at the end of a row, and the paste says it only while the cursor is beside it.
+        let mut taken = None;
         if self.draft.is_beside_paste() && self.menu.is_none() {
             let (from, at) = (place.right.saturating_sub(2 + text::width(TO_READ)), top + row - skipped);
             if place.left + rows[row].line.width() + 3 < from {
                 let end = screen.put(from, at, place.right, TO_READ, SOFT.on(Paper::Field));
                 let key = Key { ctrl: true, ..Key::new(Code::Char('o')) };
                 screen.areas.push(Area::new(at, from..end, Hit::Key(key)));
-                is_taken = at == top;
+                taken = Some(at);
             }
         }
         let ways = if is_marked { MARKED } else { NOW_OR_LATER };
-        let wide = if is_marked { rows.first().map_or(0, |row| row.line.width()) } else { col };
-        let has_room = place.left + wide + text::width(ways) + 5 < place.right;
-        if (is_marked || self.has_two_ways()) && has_room && !is_taken {
+        let has_room = |wide: usize| place.left + wide + text::width(ways) + 5 < place.right;
+        let mut shown = (top..).zip(rows.iter().skip(skipped).take(count));
+        // Beside the words, and below them when they are as wide as the window.
+        let beside =
+            shown.find(|(at, row)| taken != Some(*at) && has_room(row.line.width())).map(|(at, _)| at);
+        let below = (pad > 0 && facts.is_empty() && has_room(0)).then_some(top + count);
+        if let Some(at) = beside.or(below).filter(|_| is_marked || self.has_two_ways()) {
             let mut from = place.right - text::width(ways) - 2;
             for part in ways.split_inclusive(' ') {
                 let is_key = matches!(part.trim(), "enter" | "tab" | "→");
                 let style = if is_key { ACCENT.bold() } else { SOFT };
-                from = screen.put(from, top, place.right, part, style.on(Paper::Field));
+                from = screen.put(from, at, place.right, part, style.on(Paper::Field));
             }
         }
         self.places.prompt = (top, count, place.left);
