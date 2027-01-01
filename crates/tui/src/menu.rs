@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// No list shows more items at once.
-const HEIGHT: usize = 8;
+pub const HEIGHT: usize = 8;
 /// With the row that says how many more there are.
 pub const MOST_ROWS: usize = HEIGHT + 1;
 /// In fewer rows nobody finds anything.

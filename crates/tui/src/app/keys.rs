@@ -8,9 +8,10 @@ use blinkcode_protocol::message::BROUGHT;
 use crate::{
     ask::Done,
     commands::{Asked, BUILTINS, SessionWish},
+    fuzzy::Nearness,
     history::Earlier,
     input::{Mouse, MouseKind},
-    menu::{Fit, Item, Kind, Menu},
+    menu::{Fit, HEIGHT, Item, Kind, Menu},
     plan::Said,
     receipt, search,
 };
@@ -25,8 +26,10 @@ const CLICK_MS: u64 = 300;
 const LONGEST_COMMAND: usize = 16 * 1024;
 /// How many files a list asks for.
 pub const RESULTS: usize = 50;
-/// Agents before the files, while nothing is typed behind `@`.
+/// Agents among the files, while nothing is typed behind `@`.
 const MOST_AGENTS: usize = 3;
+/// So many files stand before them, and both are in sight.
+const FILES_FIRST: usize = HEIGHT - MOST_AGENTS;
 /// Fewer letters than these begin a word in nearly every description.
 const LEAST_ABOUT: usize = 3;
 /// The level of a model for which nobody has chosen one.
@@ -1522,36 +1525,44 @@ impl App {
 
     /// Files that fit, for the list that asked. Answers to an older question are dropped.
     pub fn found(&mut self, asked: u64, files: Vec<String>, is_first: bool) {
-        let item = |file: String| Item::new(file, "").that_wants_more(true);
-        let [first, later] = self.agents_that_fit(&files);
-        let mut items: Vec<Item> = first.into_iter().chain(files.into_iter().map(item)).collect();
-        let at = items.len().min(MOST_AGENTS);
-        items.splice(at..at, later);
+        let agents = self.agents_that_fit(&files);
+        let mut items: Vec<Item> =
+            files.into_iter().map(|file| Item::new(file, "").that_wants_more(true)).collect();
+        // From the last one on, so that the places of the others stay.
+        for (at, agent) in agents.into_iter().rev() {
+            items.insert(at, agent);
+        }
         self.list_is_here(asked, Kind::File, items, is_first);
     }
 
-    /// The person's own agents, a few of them as long as nothing is typed, and ours for whoever types their name.
-    /// Those whose name begins like that stand before the files, and the others not at the top: `@` mostly means a
-    /// file. One with the very name goes before the agent, because that is what the name means then.
-    fn agents_that_fit(&self, files: &[String]) -> [Vec<Item>; 2] {
-        let Some(menu) = &self.menu else { return Default::default() };
+    /// The person's own agents, a few of them as long as nothing is typed, and ours for whoever types their name,
+    /// each with its place among the files. `@` mostly means a file, so those that fit as well stand before it, but
+    /// it stays in sight. What has the very name of a file is not the agent.
+    fn agents_that_fit(&self, files: &[String]) -> Vec<(usize, Item)> {
+        let Some(query) = self.menu.as_ref().map(|menu| &*menu.query) else { return Vec::new() };
         let [own, ours] = &self.kinds;
-        let is_file = |name: &str| files.iter().any(|file| file.strip_suffix('/').unwrap_or(file) == name);
-        let item = |(name, about): &(String, String)| {
+        let of_file = |file: &String| {
+            let file = file.trim_end_matches('/');
+            let name = file.rsplit('/').next().unwrap_or(file);
+            fuzzy::nearness(query, name).max(fuzzy::nearness(query, file))
+        };
+        let all = own.iter().chain(ours.iter().filter(|_| !query.is_empty()));
+        let free = all.filter(|(name, _)| !files.iter().any(|file| file.trim_end_matches('/') == name));
+        let near = free.filter_map(|kind| Some((fuzzy::nearness(query, &kind.0)?, kind)));
+        let mut near: Vec<_> = near.filter(|(near, _)| *near >= Nearness::Word).collect();
+        near.sort_by_key(|(near, _)| Reverse(*near));
+        if query.is_empty() {
+            near.truncate(MOST_AGENTS);
+        }
+        let row = |(near, (name, about)): (Nearness, &(String, String))| {
+            let before = files.iter().take_while(|file| of_file(file) >= Some(near)).count();
             // Its first sentence. The others are for the model, on when to use it.
             let about = text::prose(about.lines().next().unwrap_or_default());
             let about = about.split_once(". ").map_or(&*about, |(first, _)| first).trim_end_matches('.');
-            Item::new(text::exact(name), format!("agent   {about}")).that_wants_more(true)
+            let item = Item::new(text::exact(name), format!("agent   {about}")).that_wants_more(true);
+            (before.min(FILES_FIRST), item)
         };
-        let free = own.iter().filter(|(name, _)| !is_file(name));
-        if menu.query.is_empty() {
-            return [free.map(item).take(MOST_AGENTS).collect(), Vec::new()];
-        }
-        let near = |kind: &(String, String)| fuzzy::nearness(&menu.query, &kind.0);
-        let all = || free.clone().chain(ours.iter().filter(|(name, _)| !is_file(name)));
-        let begins = all().filter(|kind| near(kind) >= Some(fuzzy::Nearness::Start));
-        let has_word = all().filter(|kind| near(kind) == Some(fuzzy::Nearness::Word));
-        [begins.map(item).collect(), has_word.map(item).collect()]
+        near.into_iter().map(row).collect()
     }
 
     /// What a list asked for. A key that came before it counts now, unless somebody marked something in what was

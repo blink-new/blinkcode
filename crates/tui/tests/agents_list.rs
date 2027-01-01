@@ -173,7 +173,8 @@ fn an_agent_says_who_works_for_it() {
     assert!(row_with(&main, "critic").contains("critic · Flash 4 Turbo"), "{main}");
 }
 
-/// 2C10: `@` offers the person's own agents before the files, and ours to whoever types their name.
+/// 2C10, 4P43: `@` offers files, a few of the person's own agents below them in sight, and ours to whoever types
+/// their name.
 #[test]
 fn an_agent_is_named_like_a_file() {
     let mut person = Person::with_agents(0);
@@ -193,16 +194,25 @@ fn an_agent_is_named_like_a_file() {
     };
     let list = offers(&mut person, "@", &["src/main.rs", "README.md"]);
     let at = |list: &str, words: &str| list.lines().position(|row| row.contains(words));
-    assert!(at(&list, "reviewer") < at(&list, "src/main.rs") && at(&list, "reviewer").is_some(), "{list}");
+    assert!(at(&list, "README.md") < at(&list, "reviewer") && at(&list, "README.md").is_some(), "{list}");
     assert!(list.contains("agent   Does it well") && !list.contains("Use it often"), "{list}");
     assert!(!list.contains("tester") && !list.contains("explore"), "a few are enough: {list}");
 
-    let list = offers(&mut person, "te", &["src/test.rs"]);
+    person.press(Code::Backspace);
+    let many: Vec<String> = (10..40).map(|n| format!("src/part-{n}.rs")).collect();
+    let list = offers(&mut person, "@", &many.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(at(&list, "part-14.rs") < at(&list, "reviewer") && list.contains("planner"), "in sight: {list}");
+
+    // `@` mostly means a file, so one that begins like that stands before an agent that does.
+    let list = offers(&mut person, "te", &["src/test.rs", "src/latest.rs"]);
     assert!(list.contains("tester") && !list.contains("designer"), "{list}");
+    assert!(at(&list, "src/test.rs") < at(&list, "tester"), "{list}");
+    assert!(at(&list, "tester") < at(&list, "src/latest.rs"), "what fits best comes first: {list}");
+    let list = offers(&mut person, "ster", &["src/tester.rs"]);
+    assert!(at(&list, "Does it well") < at(&list, "src/tester.rs"), "its whole name: {list}");
     person.press(Code::Tab);
     assert!(person.screen().contains("@tester") && !person.screen().contains("Does it well"));
     assert!(offers(&mut person, "@exp", &["src/export.rs"]).contains("Finds things"));
-    // `@` mostly means a file, so only a name that begins like that stands before them.
     person.press(Code::Escape);
     let list = offers(&mut person, " @cri", &["src/critical.rs"]);
     assert!(at(&list, "src/critical.rs") < at(&list, "ui-critic") && list.contains("ui-critic"), "{list}");
