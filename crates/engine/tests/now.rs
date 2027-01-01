@@ -258,7 +258,7 @@ async fn ctrl_b_holds_back_what_comes_after() {
     let texts: Vec<String> = results.iter().map(text_of).collect();
     assert!(texts[0].contains("in the background") && !texts[1].contains("Not run"), "{texts:?}");
     assert!(texts[2].contains("Not run") && texts[2].contains("once that has ended"), "{texts:?}");
-    tool.ends.notify_waiters();
+    session.send(Command::ToBackground { id: "c4".into() }).await;
     until_turn_ends(&session).await;
     assert_eq!(tool.runs(), ["sleep 600", "./again.sh"], "the next answer counts on nothing");
 }
