@@ -854,6 +854,8 @@ impl Desk {
 
     fn rest(&mut self, (mut agent, outcome): (Agent, TurnOutcome)) {
         self.running = None;
+        // What the person chose during the last answer. No call came after it that could take it over.
+        agent.take_over_settings();
         agent.say_end();
         if self.host.has_look() {
             agent.show_filling();

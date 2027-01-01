@@ -38,6 +38,7 @@ use tokio::sync::Notify;
 pub struct Script {
     events: Vec<ModelEvent>,
     then: Then,
+    gate: Option<Arc<Notify>>,
 }
 
 #[derive(Clone)]
@@ -49,7 +50,7 @@ enum Then {
 
 /// The call fails before it answers.
 pub fn refuse(error: ModelError) -> Script {
-    Script { events: Vec::new(), then: Then::Fail(error) }
+    Script { events: Vec::new(), then: Then::Fail(error), gate: None }
 }
 
 pub fn say(text: &str) -> Script {
@@ -80,17 +81,23 @@ impl Script {
     pub fn new(events: impl IntoIterator<Item = ModelEvent>, reason: FinishReason) -> Self {
         let mut events: Vec<ModelEvent> = events.into_iter().collect();
         events.push(ModelEvent::Finish { reason });
-        Self { events, then: Then::End }.costs(0.01)
+        Self { events, then: Then::End, gate: None }.costs(0.01)
     }
 
     /// Exactly these events, without a finish reason or a price.
     pub fn raw(events: impl IntoIterator<Item = ModelEvent>) -> Self {
-        Self { events: events.into_iter().collect(), then: Then::End }
+        Self { events: events.into_iter().collect(), then: Then::End, gate: None }
     }
 
     /// The reason to end never came.
     pub fn without_end(mut self) -> Self {
         self.events.retain(|event| !matches!(event, ModelEvent::Finish { .. }));
+        self
+    }
+
+    /// All of it comes, and its end only when the gate opens.
+    pub fn ends_after(mut self, gate: &Arc<Notify>) -> Self {
+        self.gate = Some(Arc::clone(gate));
         self
     }
 
@@ -197,6 +204,7 @@ impl ModelClient for FakeModel {
         Ok(Box::pin(Playing {
             events: script.events.into(),
             then: script.then,
+            gate: script.gate.map(|gate| Box::pin(async move { gate.notified().await }) as _),
             open: Arc::clone(&self.open_streams),
         }))
     }
@@ -233,13 +241,20 @@ impl FakeModel {
 struct Playing {
     events: VecDeque<ModelEvent>,
     then: Then,
+    gate: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     open: Arc<AtomicUsize>,
 }
 
 impl futures_core::Stream for Playing {
     type Item = Result<ModelEvent, ModelError>;
 
-    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if matches!(self.events.front(), Some(ModelEvent::Finish { .. }))
+            && let Some(gate) = &mut self.gate
+        {
+            std::task::ready!(gate.as_mut().poll(context));
+            self.gate = None;
+        }
         if let Some(event) = self.events.pop_front() {
             return Poll::Ready(Some(Ok(event)));
         }
