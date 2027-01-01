@@ -3,6 +3,8 @@
 //! The tool cuts the middle out of a long output, and the screen forgets the beginning of old ones. How many lines
 //! somebody doesn't see is counted from what was printed, and never from what is left of it.
 
+use std::{cell::OnceCell, collections::VecDeque, ops::Range};
+
 use serde_json::Value;
 
 use crate::{
@@ -36,6 +38,8 @@ pub struct Printed {
     is_gone: bool,
     /// Lines at the end that the tool said, and not the command.
     notes: usize,
+    /// Where in `text` the lines stand that say what went wrong, once somebody has asked.
+    failure: OnceCell<Vec<Range<usize>>>,
 }
 
 /// The middle that never came.
@@ -87,6 +91,7 @@ impl Printed {
             saved,
             is_gone: false,
             notes,
+            failure: OnceCell::new(),
         }
     }
 
@@ -106,12 +111,14 @@ impl Printed {
         let before = self.text.len();
         keep_end(&mut self.text, MOST);
         self.begins &= self.text.len() == before;
+        self.failure.take();
     }
 
     /// Only about the last `most` bytes are kept.
     pub fn forget(&mut self, most: usize) {
         self.begins &= self.text.len() <= most;
         self.text = end_of(&self.text, most).to_owned();
+        self.failure.take();
     }
 
     /// The first lines, if they are still there.
@@ -173,16 +180,9 @@ impl Printed {
     /// At most three lines that say what went wrong: the first that names an error, with what stands right before it
     /// or behind it. Without such a one the last lines. Stack traces and blank rows say nothing at a glance.
     pub fn failure(&self) -> Vec<&str> {
-        const MOST: usize = 3;
-        let says =
-            |line: &&str| !line.trim().is_empty() && !is_trace(line) && !is_sign(line) && !is_exit_code(line);
-        let lines: Vec<&str> = self.text.lines().filter(says).collect();
-        let Some(at) = lines.iter().position(|line| names_an_error(line)) else {
-            return lines[lines.len().saturating_sub(MOST)..].to_vec();
-        };
-        // One that says where it is goes on in the next rows. Else the names of what failed stand above it.
-        let first = if has_place(lines[at]) { at } else { at.saturating_sub(MOST - 1) };
-        lines[first..].iter().copied().take(MOST).collect()
+        // Asked for with every key that opens something, and this may have been printed for minutes.
+        let places = self.failure.get_or_init(|| failure_in(&self.text));
+        places.iter().filter_map(|place| self.text.get(place.clone())).collect()
     }
 
     /// What isn't seen when only so many lines are, wherever they stand. The row says that it failed, so nobody misses
@@ -218,6 +218,46 @@ impl Printed {
     pub fn has_hole(&self) -> bool {
         self.hole.is_some()
     }
+}
+
+/// Looks for the first error in so much of the end.
+const LOOKED_AT: usize = 1024 * 1024;
+
+fn failure_in(text: &str) -> Vec<Range<usize>> {
+    const MOST: usize = 3;
+    let from = text.len().saturating_sub(LOOKED_AT);
+    let from = (from..=text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
+    // Without the rest of the line in which that begins.
+    let from = if from == 0 { 0 } else { text[from..].find('\n').map_or(from, |end| from + end + 1) };
+    let mut at = from;
+    let lines = text[from..].split('\n').map(|line| {
+        let place = at..at + line.trim_end_matches('\r').len();
+        at += line.len() + 1;
+        place
+    });
+    let says = |place: &Range<usize>| {
+        let line = &text[place.clone()];
+        !line.trim().is_empty() && !is_trace(line) && !is_sign(line) && !is_exit_code(line)
+    };
+    let mut lines = lines.filter(says);
+    let mut last: VecDeque<Range<usize>> = VecDeque::with_capacity(MOST + 1);
+    while let Some(place) = lines.next() {
+        let line = &text[place.clone()];
+        last.push_back(place);
+        if last.len() > MOST {
+            last.pop_front();
+        }
+        if names_an_error(line) {
+            // One that says where it is goes on in the next rows. Else the names of what failed stand above it.
+            if has_place(line) {
+                last.drain(..last.len() - 1);
+            }
+            let missing = MOST - last.len();
+            last.extend(lines.by_ref().take(missing));
+            break;
+        }
+    }
+    last.into()
 }
 
 /// A row of a stack trace, as Node, Java, Python, Ruby and Rust print them.

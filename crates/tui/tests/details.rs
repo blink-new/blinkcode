@@ -426,3 +426,35 @@ fn the_page_of_a_command_opens_at_its_end() {
         assert_eq!(screen.contains("row 01"), !at_end, "{screen}");
     }
 }
+
+/// 4S12: under a command that failed stands what went wrong, and not the trace at the end of its output.
+#[test]
+fn a_failed_command_shows_what_went_wrong() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 30);
+    let call = json!({"id": "c", "name": "Bash", "arguments": json!({"command": "npx mocha"}).to_string()});
+    person.sees(None, json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": ""}));
+    let text = "  20 passing (9ms)\n  1 failing\n\n  1) utils\n       should name the values:\n\n      \
+        AssertionError [ERR_ASSERTION]: The input did not match\n      at Context.<anonymous> (test/utils.js:117:12)\n\
+        \n\n[exit code 1]";
+    let result = json!({"call_id": "c", "is_error": true, "content": [{"type": "text", "text": text}]});
+    person.sees(
+        None,
+        json!({"type": "tool_finished", "call_id": "c", "result": result, "duration_ms": 20, "display": {"notes": 1}}),
+    );
+    let screen = person.screen();
+    for row in [
+        "1) utils",
+        "should name the values:",
+        "AssertionError [ERR_ASSERTION]",
+        "more lines    ctrl+o to read",
+    ] {
+        assert!(screen.contains(row), "{row}\n{screen}");
+    }
+    assert!(!screen.contains("at Context") && !screen.contains("exit code"), "{screen}");
+    let begins = screen.lines().position(|row| row.contains("npx mocha")).unwrap();
+    assert!(
+        screen.lines().nth(begins + 5).unwrap().trim().is_empty(),
+        "three rows and how many more\n{screen}"
+    );
+}
