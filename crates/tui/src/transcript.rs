@@ -3,7 +3,10 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
 use blinkcode_protocol::{
     Access, GoalMark, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
@@ -22,7 +25,8 @@ use crate::{
     markdown::Document,
     own_folder::without_cd,
     printed::{Hidden, Printed},
-    receipt, search,
+    receipt::{self, Told},
+    search,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
     text::{self, Line},
     words::Words,
@@ -95,6 +99,8 @@ pub struct Transcript {
     /// The items before this one are in the terminal's scrollback, where nothing changes.
     printed: usize,
     undone: Option<Undone>,
+    /// After each step back, the receipts whose files it left undone.
+    taken_back: Vec<(u64, BTreeSet<u64>)>,
     /// What the model was told before the first prompt, which it will stand with.
     told_before: Vec<String>,
     /// What a search has opened to show a place in it.
@@ -186,14 +192,58 @@ pub enum Body {
         ms: u64,
         since: u64,
         open: Option<bool>,
-        /// What changed stands at the top of the window.
-        is_told: bool,
+        told: Told,
     },
-    Counted {
-        count: u64,
+    WentBack {
+        back: Back,
         since: u64,
     },
     Todos(Vec<Todo>),
+}
+
+/// What a step back did to the files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Back {
+    pub restored: u64,
+    pub removed: u64,
+    /// Files of which an older session doesn't say what happened to them.
+    pub others: u64,
+    /// The conversation went back as well, or alone.
+    pub conversation: bool,
+}
+
+impl Back {
+    pub fn new(files: usize, count: Option<FileCount>, conversation: bool) -> Self {
+        match count {
+            None => Self { others: files as u64, conversation, ..Self::default() },
+            Some(FileCount { changed, created, deleted, .. }) => {
+                Self { restored: changed + created, removed: deleted, others: 0, conversation }
+            }
+        }
+    }
+
+    /// What to say when there is no number.
+    pub fn without_files(&self) -> &'static str {
+        if self.conversation { "The conversation went back" } else { "No file went back" }
+    }
+
+    /// Each number with its words, those that aren't zero.
+    pub fn parts(&self) -> impl Iterator<Item = (u64, &'static str)> {
+        let words = |one, many, count| if count == 1 { one } else { many };
+        [
+            (self.others, words(" file is back", " files are back", self.others)),
+            (self.restored, words(" file restored", " files restored", self.restored)),
+            (
+                self.removed,
+                match self.restored {
+                    0 => words(" file removed", " files removed", self.removed),
+                    _ => " removed",
+                },
+            ),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -291,8 +341,8 @@ pub struct Point {
 pub enum Moment {
     /// Everything of the turn was proved: a light runs along the line of the receipt.
     Proved { since: u64 },
-    /// Files came back: their number counts up.
-    Counted { count: u64, since: u64 },
+    /// Files came back or went: their number counts up.
+    WentBack { back: Back, since: u64 },
 }
 
 /// How long a moment takes.
@@ -407,7 +457,7 @@ impl Transcript {
         for check in &mut receipt.checks {
             check.command = without_cd(&check.command, &self.folder).to_owned();
         }
-        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None, is_told: false });
+        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now, open: None, told: Told::Here });
     }
 
     /// A model call begins: what comes now is live until its message arrives.
@@ -492,7 +542,7 @@ impl Transcript {
         };
         let mut items = self.items.split_off(from);
         // What a step said about itself is no part of what it returns to.
-        items.retain(|item| !matches!(item.body, Body::Counted { .. }));
+        items.retain(|item| !matches!(item.body, Body::WentBack { .. }));
         let is_redo = !back.is_empty();
         let prompt = items.iter().find_map(|item| match &item.body {
             Body::Prompt { text, brought, .. } if !is_redo => {
@@ -508,9 +558,32 @@ impl Transcript {
         prompt
     }
 
-    /// Files came back. Many of them are counted up in front of the person's eyes.
-    pub fn files_are_back(&mut self, count: u64, now: u64) {
-        self.add(Body::Counted { count, since: now });
+    /// The files went back to just before an event. The turns after it say that they were undone, until a redo
+    /// goes back to before that.
+    pub fn files_went_back(&mut self, event: u64, to_event: u64) {
+        let before = self.taken_back.iter().rev().find(|(at, _)| *at < to_event);
+        let mut undone = before.map(|(_, undone)| undone.clone()).unwrap_or_default();
+        let is_receipt = |item: &&Item| matches!(item.body, Body::Receipt { .. }) && item.seq >= to_event;
+        undone.extend(self.items.iter().filter(is_receipt).map(|item| item.seq));
+        self.taken_back.push((event, undone));
+    }
+
+    /// Each receipt says whether its files were taken back.
+    pub fn mark_what_is_undone(&mut self) {
+        let Some((_, undone)) = self.taken_back.last() else { return };
+        for item in &mut self.items {
+            let Body::Receipt { told, .. } = &item.body else { continue };
+            match (undone.contains(&item.seq), *told == Told::Undone) {
+                (true, false) => item.tell(Told::Undone),
+                (false, true) => item.tell(Told::Here),
+                _ => {}
+            }
+        }
+    }
+
+    /// Many files are counted up in front of the person's eyes.
+    pub fn went_back(&mut self, back: Back, now: u64) {
+        self.add(Body::WentBack { back, since: now });
     }
 
     /// The answer that was streaming broke off, and will be written again from the start.
@@ -1088,7 +1161,7 @@ impl Transcript {
     /// A moment that began at `now` or shortly before is still going on.
     pub fn has_moment(&self, now: u64) -> bool {
         self.items.iter().rev().take(4).filter_map(Item::moment).any(|moment| {
-            let (Moment::Proved { since } | Moment::Counted { since, .. }) = moment;
+            let (Moment::Proved { since } | Moment::WentBack { since, .. }) = moment;
             now.saturating_sub(since) < MOMENT_MS
         })
     }
@@ -1249,31 +1322,13 @@ impl Transcript {
         // Only the last one is told, and the one before may have been.
         let receipts = self.items.iter_mut().rev().filter(|item| item.body.files().is_some());
         for (item, tells) in receipts.zip([has_head, false]) {
-            if let Body::Receipt { is_told, .. } = &mut item.body
-                && *is_told != tells
-            {
-                (*is_told, item.rows) = (tells, None);
-            }
+            item.tell(if tells { Told::Above } else { Told::Here });
         }
     }
 
     /// The last thing is the receipt of a turn that changed files.
     pub fn offers_undo(&self) -> bool {
         self.items.last().is_some_and(|item| item.body.files().is_some())
-    }
-
-    /// The prompts of the session, each with its number, the newest first.
-    /// The same, with what changed after each of them until the next.
-    pub fn turns(&self) -> impl Iterator<Item = (u64, &str, FileCount)> {
-        let mut files = FileCount::default();
-        self.items.iter().rev().filter_map(move |item| match &item.body {
-            Body::Receipt { receipt, .. } => {
-                files = receipt.files;
-                None
-            }
-            Body::Prompt { text, .. } => Some((item.seq, text.as_str(), std::mem::take(&mut files))),
-            _ => None,
-        })
     }
 
     /// What was sent last, with what in it was pasted.
@@ -1284,11 +1339,40 @@ impl Transcript {
         })
     }
 
+    /// The prompts of the session, each with its number, the newest first.
     pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
         self.items.iter().rev().filter_map(|item| match &item.body {
             Body::Prompt { text, .. } => Some((item.seq, text.as_str())),
             _ => None,
         })
+    }
+
+    /// The first event of a turn, and the one it was over with, if it is. A turn is named by any of its prompts,
+    /// and without a number it is the last one that changed files. `None` when there is no such turn.
+    pub fn span_of_turn(&self, turn: Option<usize>) -> Option<(u64, Option<u64>)> {
+        let mut spans = Vec::new();
+        let (mut open, mut prompts, mut is_named, mut has_edits) = (None, 0, false, false);
+        for item in &self.items {
+            match &item.body {
+                Body::Prompt { .. } => {
+                    open.get_or_insert(item.seq);
+                    prompts += 1;
+                    is_named |= turn == Some(prompts);
+                }
+                Body::Tool(tool) => has_edits |= matches!(tool.detail, Detail::Diff(_)),
+                Body::Receipt { receipt, .. } => {
+                    if let Some(from) = open.take() {
+                        let is_wanted = is_named
+                            || turn.is_none() && (has_edits || receipt.files != FileCount::default());
+                        spans.push(((from, Some(item.seq)), is_wanted));
+                    }
+                    (is_named, has_edits) = (false, false);
+                }
+                _ => {}
+            }
+        }
+        spans.extend(open.map(|from| ((from, None), is_named || turn.is_none() && has_edits)));
+        spans.into_iter().rev().find_map(|(span, is_wanted)| is_wanted.then_some(span))
     }
 
     /// The edits of one turn, or of the last one that had any. `None` when there is no such turn.
@@ -1494,7 +1578,7 @@ impl Transcript {
                         Detail::Diff(diff) => diff.places(wanted),
                     }
             }
-            Body::Receipt { .. } | Body::Counted { .. } => 0,
+            Body::Receipt { .. } | Body::WentBack { .. } => 0,
             Body::Todos(todos) => todos.iter().map(|todo| count(&todo.text)).sum(),
         })
     }
@@ -1518,12 +1602,12 @@ impl Transcript {
                 };
                 ("the plan", todos.iter().map(line).collect())
             }
-            Body::Receipt { receipt, ms, .. } => {
+            Body::Receipt { receipt, ms, told, .. } => {
                 let mut rows = Vec::new();
-                receipt::rows(receipt, *ms, (true, false), 80, &mut rows);
+                receipt::rows(receipt, *ms, (true, *told), 80, &mut rows);
                 ("the receipt", rows.iter().skip(1).map(|row| format!("{}\n", row.text)).collect())
             }
-            Body::Counted { count, .. } => ("the line", rows::counted(*count).text),
+            Body::WentBack { back, .. } => ("the line", rows::went_back(back).text),
         })
     }
 
@@ -1560,7 +1644,7 @@ impl Transcript {
                 Body::Prompt { .. } => {
                     out.extend(text.lines().map(|line| format!("> {line}\n")));
                 }
-                Body::Answer(_) | Body::Note { .. } | Body::Counted { .. } | Body::Todos(_) => {
+                Body::Answer(_) | Body::Note { .. } | Body::WentBack { .. } | Body::Todos(_) => {
                     out.push_str(text)
                 }
                 Body::Thinking { .. } => continue,
@@ -1750,6 +1834,14 @@ fn fold_turn(items: &mut [Item]) {
 }
 
 impl Item {
+    fn tell(&mut self, now: Told) {
+        if let Body::Receipt { told, .. } = &mut self.body
+            && *told != now
+        {
+            (*told, self.rows) = (now, None);
+        }
+    }
+
     fn new(seq: u64, body: Body) -> Self {
         let (is_hidden, is_asked_for, is_unfolded) = (false, false, false);
         Self { seq, body, rows: None, is_hidden, is_asked_for, calls: None, is_unfolded }
@@ -1790,7 +1882,7 @@ impl Item {
             Body::Receipt { receipt, since, .. } if receipt::is_all_proved(receipt) => {
                 Some(Moment::Proved { since: *since })
             }
-            Body::Counted { count, since } => Some(Moment::Counted { count: *count, since: *since }),
+            Body::WentBack { back, since } => Some(Moment::WentBack { back: *back, since: *since }),
             _ => None,
         }
     }
@@ -1808,9 +1900,10 @@ impl Body {
         matches!(self, Self::Prompt { .. })
     }
 
-    /// Of a receipt: what the turn has changed.
+    /// Of a receipt: what the turn has changed, unless that was taken back.
     fn files(&self) -> Option<FileCount> {
         match self {
+            Self::Receipt { told: Told::Undone, .. } => None,
             Self::Receipt { receipt, .. } => {
                 Some(receipt.files).filter(|files| *files != FileCount::default())
             }

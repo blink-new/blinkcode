@@ -185,10 +185,15 @@ impl Host for Folder {
     }
 
     /// Without words the last used ones, with words those in which they were said.
-    fn sessions(&self, query: &str) -> Vec<Choice> {
+    fn sessions(&self, query: &str, everywhere: bool) -> Vec<Choice> {
         let find = || {
             let store = Store::open(Paths::from_env().ok()?.data).ok()?;
-            let project = Some(store.project(&self.path).ok()?.id);
+            let here = store.project(&self.path).ok()?.id;
+            let project = (!everywhere).then(|| here.clone());
+            let earlier = |session: &SessionSummary, said: Option<&str>| {
+                let folder = Some(&session.project).filter(|project| **project != here);
+                earlier(session, folder.and_then(|project| store.project_path(project)), said)
+            };
             if query.trim().is_empty() {
                 let page = store.list(&ListQuery { project, ..ListQuery::default() }).ok()?;
                 return Some(page.sessions.iter().map(|session| earlier(session, None)).collect());
@@ -523,6 +528,13 @@ fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> V
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 
+/// The name that somebody gave this session.
+pub fn given_name(id: &str) -> Option<String> {
+    let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+    let summary = store.summary(&id.parse().ok()?).ok()?;
+    summary.named.then_some(summary.title)
+}
+
 /// Whether there is a session to go on with in this folder.
 pub fn has_sessions(here: &Path) -> bool {
     let latest = || {
@@ -533,9 +545,13 @@ pub fn has_sessions(here: &Path) -> bool {
     latest().is_none_or(|latest| latest.is_some())
 }
 
-fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
+/// `2 hours ago   ~/code/orders   3 prompts`, with the folder when it is another one.
+fn earlier(session: &SessionSummary, folder: Option<PathBuf>, said: Option<&str>) -> Choice {
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
     let mut detail = ago(now.saturating_sub(session.used_at));
+    if let Some(folder) = folder {
+        detail.push_str(&format!("   {}", name(&folder)));
+    }
     if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
         detail.push_str(&format!("   {said}"));
     } else if session.prompts > 0 {

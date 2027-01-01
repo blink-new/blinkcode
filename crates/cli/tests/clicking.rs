@@ -100,7 +100,7 @@ async fn every_screen_can_be_clicked_through() {
     a_moment();
     assert_eq!(stage.read("a.txt"), "two\n");
     click(&terminal, "Undo files and conversation");
-    terminal.wait_for("1 file is back").unwrap();
+    terminal.wait_for("1 file restored").unwrap();
     assert_eq!(stage.read("a.txt"), "one\n");
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();

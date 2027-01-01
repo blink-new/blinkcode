@@ -17,7 +17,7 @@ use crate::{
     receipt,
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::{Body, Calls, Detail, Fold, State, Tool},
+    transcript::{Back, Body, Calls, Detail, Fold, State, Tool},
 };
 
 /// Of what a call is about so much stays, whoever works on it.
@@ -103,10 +103,10 @@ impl Body {
                 }
             }
             Self::Tool(tool) => tool.rows(width, all, out),
-            Self::Receipt { receipt, ms, open, is_told, .. } => {
-                receipt::rows(receipt, *ms, (open.unwrap_or(all), *is_told), width, out)
+            Self::Receipt { receipt, ms, open, told, .. } => {
+                receipt::rows(receipt, *ms, (open.unwrap_or(all), *told), width, out)
             }
-            Self::Counted { count, .. } => out.push(counted(*count)),
+            Self::WentBack { back, .. } => out.push(went_back(back)),
             Self::Todos(todos) => todos.iter().for_each(|todo| step_rows(todo, width, out)),
             Self::Note { text, style } => {
                 for line in text::prose(text).split('\n') {
@@ -471,10 +471,17 @@ fn output_rows(
     kept.into_iter().rev().for_each(|line| row(line, out));
 }
 
-/// `41,208 files are back`
-pub fn counted(count: u64) -> Line {
-    let mut line = Line::new(&format::thousands(count), TEXT.bold());
-    line.push(if count == 1 { " file is back" } else { " files are back" }, TEXT);
+/// `41,208 files restored, 3 removed`
+pub fn went_back(back: &Back) -> Line {
+    let mut line = Line::default();
+    for (count, words) in back.parts() {
+        line.push(if line.is_empty() { "" } else { ", " }, TEXT);
+        line.push(&format::thousands(count), TEXT.bold());
+        line.push(words, TEXT);
+    }
+    if line.is_empty() {
+        line.push(back.without_files(), TEXT);
+    }
     line.push("   /redo returns to where you were", SOFT);
     line
 }

@@ -439,10 +439,10 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
                     }
-                    Effect::FindSessions { asked, query } => {
+                    Effect::FindSessions { asked, query, everywhere } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
-                            let sessions = host.sessions(&query);
+                            let sessions = host.sessions(&query, everywhere);
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
@@ -805,6 +805,10 @@ impl Window<'_> {
                 }
                 Message::Models(models, more_come) => {
                     app.set_models(models, more_come);
+                    self.is_dirty = true;
+                }
+                Message::Named(name) => {
+                    app.set_name(&name);
                     self.is_dirty = true;
                 }
                 Message::Payer(payer) => {

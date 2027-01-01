@@ -7,9 +7,8 @@ use std::{
 
 use super::place;
 
-/// The files Git tracks around a folder, by real path. `None` when there is no repository or
-/// its index can't be read, and then nothing is claimed.
-pub(crate) fn tracked(folder: &Path) -> Option<HashSet<PathBuf>> {
+/// The repository around a folder: its files, and what Git keeps about them.
+fn around(folder: &Path) -> Option<(&Path, PathBuf)> {
     let top = folder.ancestors().find(|p| p.join(".git").exists())?;
     let mut git = top.join(".git");
     if git.is_file() {
@@ -17,6 +16,36 @@ pub(crate) fn tracked(folder: &Path) -> Option<HashSet<PathBuf>> {
         let text = String::from_utf8(place::read_some(&git, 1 << 16).ok()?).ok()?;
         git = top.join(text.strip_prefix("gitdir:")?.trim());
     }
+    Some((top, git))
+}
+
+/// How many commits were made here since a time, in milliseconds since 1970, as Git's own record of the
+/// branch says. None when the branch is back where it was.
+pub(crate) fn commits_since(folder: &Path, since: u64) -> usize {
+    let record = around(folder).and_then(|(_, git)| place::read_some(&git.join("logs/HEAD"), 64 << 20).ok());
+    let record = record.unwrap_or_default();
+    // `<from> <to> <name> <<address>> <seconds> <zone>\t<what>`
+    let entry = |line: &[u8]| {
+        let line = String::from_utf8_lossy(line).into_owned();
+        let (who, what) = line.split_once('\t')?;
+        let seconds: u64 = who.rsplit(' ').nth(1)?.parse().ok()?;
+        let mut ids = who.split(' ').map(str::to_owned);
+        let is_commit =
+            ["commit", "merge", "cherry-pick", "revert"].iter().any(|word| what.starts_with(word));
+        (seconds >= since / 1000).then_some((ids.next()?, ids.next()?, is_commit))
+    };
+    let lines = record.split(|byte| *byte == b'\n').rev().skip_while(|line| line.is_empty());
+    let entries: Vec<_> = lines.map_while(entry).collect();
+    match (entries.last(), entries.first()) {
+        (Some((from, ..)), Some((_, to, _))) if from != to => entries.iter().filter(|(.., is)| *is).count(),
+        _ => 0,
+    }
+}
+
+/// The files Git tracks around a folder, by real path. `None` when there is no repository or
+/// its index can't be read, and then nothing is claimed.
+pub(crate) fn tracked(folder: &Path) -> Option<HashSet<PathBuf>> {
+    let (top, git) = around(folder)?;
     let index = git.join("index");
     let names = names(&place::read_some(&index, u64::MAX).ok()?)?;
     Some(names.into_iter().map(|name| top.join(name)).collect())
@@ -141,5 +170,34 @@ mod tests {
             let want: HashSet<PathBuf> = names.iter().map(|n| dir.path().join(n)).collect();
             assert_eq!(tracked(&dir.path().join("deep")), Some(want), "version {version}");
         }
+    }
+    /// A commit of the same second counts: Git keeps no finer time.
+    #[test]
+    fn commits_are_counted_from_a_time_until_the_branch_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join(".git/logs/HEAD");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        assert_eq!(commits_since(dir.path(), 0), 0);
+        let entries = [
+            ("0", "a", 100, "commit (initial): start"),
+            ("a", "b", 200, "commit: one\ttab"),
+            ("b", "c", 300, "checkout: moving from main to commit"),
+            ("c", "d", 300, "commit (amend): two"),
+            ("d", "a", 400, "reset: moving to a"),
+        ];
+        let text = |entries: &[(&str, &str, u64, &str)]| -> String {
+            let line =
+                |(from, to, at, what): &(_, _, _, _)| format!("{from} {to} A B <a@b.c> {at} -0800\t{what}\n");
+            entries.iter().map(line).collect()
+        };
+        fs::write(&record, text(&entries[..4])).unwrap();
+        let deep = dir.path().join("deep/er");
+        for (since, count) in [(0, 3), (100_999, 3), (101_000, 2), (201_000, 1), (301_000, 0)] {
+            assert_eq!(commits_since(&deep, since), count, "since {since}");
+        }
+        fs::write(&record, text(&entries)).unwrap();
+        assert_eq!(commits_since(&deep, 101_000), 0, "the branch is back where it was");
+        fs::write(&record, "nothing of Git's\n").unwrap();
+        assert_eq!(commits_since(&deep, 0), 0);
     }
 }

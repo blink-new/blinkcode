@@ -3,7 +3,7 @@
 use std::{cmp::Reverse, collections::HashSet};
 
 use super::{prompts::Sent, *};
-use blinkcode_protocol::{message::BROUGHT, report::FileCount};
+use blinkcode_protocol::message::BROUGHT;
 
 use crate::{
     ask::Done,
@@ -599,7 +599,36 @@ impl App {
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;
         self.menu = Some(Menu::new(Kind::Turn, 0));
+        // The files can have changed since the last time.
+        self.rewinds.clear();
+        self.counts_asked.clear();
         self.search(String::new());
+    }
+
+    /// The prompts in the list get their numbers, so many at a time and from the first one that is in sight.
+    /// Once the list is closed nobody counts any more.
+    pub(super) fn count_what_is_shown(&mut self) {
+        const AT_ONCE: usize = 50;
+        let Some(menu) = self.menu.as_ref().filter(|menu| menu.kind == Kind::Turn) else {
+            let asked = std::mem::take(&mut self.counts_asked);
+            if asked.iter().any(|seq| !self.rewinds.contains_key(seq)) {
+                self.commands.push(Command::CountRewinds { prompts: Vec::new() });
+            }
+            return;
+        };
+        let has_none = |item: &Item| {
+            let seq = item.value.as_ref()?.parse::<u64>().ok()?;
+            (!self.rewinds.contains_key(&seq)).then_some(seq)
+        };
+        let mut in_sight = menu.shown().iter().filter_map(has_none);
+        if in_sight.all(|seq| self.counts_asked.contains(&seq)) {
+            return;
+        }
+        let mut prompts: Vec<u64> =
+            menu.items[menu.first()..].iter().filter_map(has_none).take(AT_ONCE).collect();
+        prompts.sort_unstable_by(|one, other| other.cmp(one));
+        self.counts_asked = prompts.iter().copied().collect();
+        self.commands.push(Command::CountRewinds { prompts });
     }
 
     /// The modes in the order of what may happen without a question. The one that never asks is there
@@ -1323,6 +1352,11 @@ impl App {
         }
     }
 
+    fn is_choosing_session(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument)
+            && is("resume", self.command_name())
+    }
+
     pub(super) fn search(&mut self, query: String) {
         self.look_for(query, true);
     }
@@ -1342,14 +1376,18 @@ impl App {
             self.effects.push(Effect::FindFiles { asked: self.asked, query });
             return;
         }
-        if kind == Kind::Argument && is("resume", self.command_name()) {
+        if self.is_choosing_session() {
             let is_all = query.trim().is_empty();
             if let Some(menu) = &mut self.menu {
                 menu.searches();
-                menu.nothing =
-                    Some(if is_all { "No earlier sessions in this folder" } else { "No session matches" });
+                menu.nothing = Some(match (is_all, self.everywhere) {
+                    (true, false) => "No earlier sessions in this folder",
+                    (true, true) => "No earlier sessions",
+                    (false, _) => "No session matches",
+                });
+                menu.hint = Some(if self.everywhere { "ctrl+a this folder" } else { "ctrl+a all folders" });
             }
-            self.effects.push(Effect::FindSessions { asked: self.asked, query });
+            self.effects.push(Effect::FindSessions { asked: self.asked, query, everywhere: self.everywhere });
             return;
         }
         if kind == Kind::Argument && self.finds(self.command_name()) {
@@ -1364,11 +1402,14 @@ impl App {
             Kind::Skill => self.custom_commands().collect(),
             Kind::Argument => self.arguments(),
             Kind::Turn => {
-                let prompt = |(seq, text, files): (u64, &str, FileCount)| Item {
+                let prompt = |(seq, text): (u64, &str)| Item {
                     value: Some(seq.to_string()),
-                    ..Item::new(text::prose(text).replace('\n', " "), receipt::in_short(&files))
+                    ..Item::new(
+                        text::prose(text).replace('\n', " "),
+                        self.rewinds.get(&seq).map(receipt::in_short).unwrap_or_default(),
+                    )
                 };
-                self.transcript.turns().map(prompt).collect()
+                self.transcript.prompts().map(prompt).collect()
             }
             _ => {
                 // Among prompts a command has its sign, as it was typed.
@@ -1528,6 +1569,13 @@ impl App {
             self.next_level(!key.shift);
             return true;
         }
+        if key.code == Code::Char('a') && key.ctrl && self.is_choosing_session() {
+            self.everywhere = !self.everywhere;
+            if let Some(query) = self.menu.as_ref().map(|menu| menu.query.clone()) {
+                self.look_for(query, true);
+            }
+            return true;
+        }
         let has_no_models = self.is_choosing_model() && self.models.is_empty() && self.more_models_come;
         // One of the person's own is found a moment after the list opens. Those of ours are there at once.
         let has_none = self.menu.as_ref().is_some_and(|menu| menu.count() == 0);
@@ -1625,6 +1673,7 @@ impl App {
             Kind::Turn => {
                 self.draft = self.unsent.take().unwrap_or_default();
                 let to_event = item.value.and_then(|seq| seq.parse().ok());
+                self.prompt_chosen = to_event;
                 self.commands.push(Command::PlanRewind { to_event });
             }
             Kind::File => {
@@ -1837,7 +1886,7 @@ impl App {
                 return;
             }
             self.say(match what {
-                Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
+                Some(What::Undo(..)) => "Nothing was undone. /undo asks again",
                 Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
                 Some(What::Payer(_)) => "Nothing was changed. You are asked again after the next prompt",
                 _ => "Still off. Use /trust to review.",
@@ -1870,9 +1919,13 @@ impl App {
             }
             return;
         }
+        if let (What::Undo(plan, _), Code::Char('o'), true) = (&panel.what, key.code, key.ctrl) {
+            let names = undo::names(plan);
+            return self.open_words("What goes back", &names);
+        }
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
-            What::Takeover(..) | What::Undo(_) => (count - 1, false),
+            What::Takeover(..) | What::Undo(..) => (count - 1, false),
             What::Payer(question) => (question.leaves(), false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
@@ -1938,16 +1991,17 @@ impl App {
                     self.effects.push(Effect::Server { name: server.name, order });
                 }
             }
-            (What::Undo(plan), choice) => match undo::answers(&plan).get(choice).map(|(_, act)| *act) {
-                Some(undo::Act::Go { files, conversation, overwrite }) => {
-                    let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
-                    let to_event = plan.to_event;
-                    self.uncounted = plan.ignored;
-                    self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
+            (What::Undo(plan, chosen), choice) => {
+                match undo::answers(&plan, chosen).get(choice).map(|(_, act)| *act) {
+                    Some(undo::Act::Go { files, conversation, overwrite }) => {
+                        let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
+                        let to_event = plan.to_event;
+                        self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
+                    }
+                    Some(undo::Act::Further) => self.open_prompts(),
+                    Some(undo::Act::Leave) | None => {}
                 }
-                Some(undo::Act::Further) => self.open_prompts(),
-                Some(undo::Act::Leave) | None => {}
-            },
+            }
         }
     }
 }

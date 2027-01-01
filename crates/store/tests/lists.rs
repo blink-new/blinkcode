@@ -33,7 +33,95 @@ fn found(store: &Store, text: &str) -> Vec<String> {
 }
 
 fn index_file(place: &Place) -> std::path::PathBuf {
-    place.store.data().join("sessions/index-v2.sqlite")
+    place.store.data().join("sessions/index-v3.sqlite")
+}
+
+/// A program that is killed right after a prompt has saved it, and never told the index. Another store that writes the
+/// same files stands for it here.
+#[test]
+fn the_session_used_last_is_found_when_its_program_was_killed() {
+    let place = Place::new();
+    let old = talk(&place, &place.project, &["the old one"]);
+    talk(&place, &place.project, &["the one before"]);
+    place.store.refresh_index().unwrap();
+    let project = place.store.project(&place.project).unwrap().id;
+    let latest = || place.store.latest(&project).unwrap().unwrap().id;
+    let killed = Store::open(place.dir.path().join("killed")).unwrap();
+    let file = |store: &Store, id: &SessionId| {
+        let folder = store.data().join("sessions").join(project.as_str());
+        fs::create_dir_all(&folder).unwrap();
+        folder.join(format!("{id}.jsonl"))
+    };
+
+    let session = killed.create(new_in(&place.project)).unwrap();
+    add(&session, started(&place.project));
+    add(&session, user("only this"));
+    let new = session.id().clone();
+    drop(session);
+    fs::copy(file(&killed, &new), file(&place.store, &new)).unwrap();
+    assert_eq!(latest(), new, "a new session");
+
+    fs::copy(file(&place.store, &old), file(&killed, &old)).unwrap();
+    let session = killed.resume(&old).unwrap();
+    add(&session, user("go on"));
+    drop(session);
+    for damage in ["none", "missing", "cut off"] {
+        fs::copy(file(&killed, &old), file(&place.store, &old)).unwrap();
+        let index = index_file(&place);
+        match damage {
+            "missing" => fs::remove_file(&index).unwrap(),
+            "cut off" => fs::File::options().write(true).open(&index).unwrap().set_len(5_000).unwrap(),
+            _ => {}
+        }
+        // As the next start of the program finds it.
+        let store = Store::open(place.store.data()).unwrap();
+        assert_eq!(
+            store.latest(&project).unwrap().unwrap().id,
+            old,
+            "an old one that went on, index: {damage}"
+        );
+        store.refresh_index().unwrap();
+        wait_until_ready(&store);
+    }
+}
+
+/// Half a line at the end is what a kill leaves, and a file that is shorter than it was is read anew.
+#[test]
+fn a_file_that_was_cut_is_listed_as_it_is() {
+    let place = Place::new();
+    let id = talk(&place, &place.project, &["one", "answer", "two", "answer", "three"]);
+    place.store.refresh_index().unwrap();
+    let project = place.store.project(&place.project).unwrap().id;
+    let prompts = || place.store.latest(&project).unwrap().unwrap().prompts;
+    assert_eq!(prompts(), 3);
+    let file = sessions_folder(place.store.data()).join(format!("{id}.jsonl"));
+    let whole = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{whole}{{\"seq\":9,\"at\":1")).unwrap();
+    assert_eq!(prompts(), 3);
+    let last = whole.trim_end().rfind('\n').unwrap() + 1;
+    for left in [&whole[..last], &whole[..last + 20]] {
+        fs::write(&file, left).unwrap();
+        assert_eq!(prompts(), 2);
+    }
+}
+
+/// Another window of the same folder finds what was said here a moment ago, and never the session before it.
+#[test]
+fn the_session_of_another_window_is_the_last_one_at_once() {
+    let place = Place::new();
+    talk(&place, &place.project, &["the one before"]);
+    place.store.refresh_index().unwrap();
+    let project = place.store.project(&place.project).unwrap().id;
+    let other = Store::open(place.store.data()).unwrap();
+    let mut open = Vec::new();
+    for _ in 0..2 {
+        let session = place.start();
+        add(&session, user("and now this"));
+        assert_eq!(other.latest(&project).unwrap().unwrap().id, *session.id());
+        let here = SearchQuery { text: "now this".into(), project: Some(project.clone()), limit: 0 };
+        assert_eq!(other.search(&here).unwrap()[0].session.id, *session.id());
+        open.push(session);
+    }
 }
 
 /// CC-732, CX-198, AG-032, STATE-002, STATE-031, STATE-043.
@@ -239,6 +327,31 @@ fn what_an_earlier_version_made_is_made_again() {
     assert_eq!(fs::read(&offsets).unwrap()[7], 3, "whoever goes on writes it anew");
 }
 
+/// A damaged list that another window had open couldn't go when it was put aside. It goes later, and is never read.
+#[test]
+fn what_was_put_aside_goes_later() {
+    let place = Place::new();
+    talk(&place, &place.project, &["first question"]);
+    let gone = talk(&place, &place.project, &["erase me"]);
+    let numbered = |n: usize| index_file(&place).with_extension(format!("{n}.sqlite"));
+    let leave = || {
+        for path in [index_file(&place), numbered(1)] {
+            fs::write(path, "what was said").unwrap();
+        }
+    };
+    let is_gone = || !index_file(&place).exists() && fs::read(numbered(1)).unwrap().is_empty();
+    leave();
+    fs::write(numbered(2), "").unwrap();
+    let store = Store::open(place.store.data()).unwrap();
+    store.refresh_index().unwrap();
+    assert!(is_gone());
+    leave();
+    store.erase(&gone).unwrap();
+    assert!(is_gone());
+    assert_eq!(found(&store, "question"), ["first question"]);
+    assert!(numbered(2).exists() && !numbered(3).exists());
+}
+
 /// A version reads only what it wrote itself. One that knows more kinds of events was here, and is perhaps
 /// still open: this one lists the session whole, from its file, and leaves the other's list alone.
 #[test]
@@ -251,7 +364,7 @@ fn what_a_later_version_made_is_not_read() {
     let entries = bytes.len() / 24 - 1;
     (0..entries).for_each(|entry| bytes[24 + entry * 24 + 20] = 200);
     fs::write(&offsets, &bytes).unwrap();
-    let theirs = index_file(&place).with_file_name("index-v3.sqlite");
+    let theirs = index_file(&place).with_file_name("index-v4.sqlite");
     fs::write(&theirs, "of a later version").unwrap();
     for refreshed in [false, true] {
         if refreshed {
@@ -262,6 +375,40 @@ fn what_a_later_version_made_is_not_read() {
     }
     assert_eq!(place.store.read(&id).unwrap().prompts().unwrap().len(), 2);
     assert_eq!(fs::read(&theirs).unwrap(), b"of a later version");
+}
+
+/// What a step back took away isn't counted, and doesn't name the session. A return brings it back.
+#[test]
+fn prompts_that_were_taken_back_are_not_counted() {
+    let place = Place::new();
+    let session = place.store.create(new_in(&place.project)).unwrap();
+    add(&session, started(&place.project));
+    let listed = |refreshed: bool| {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+        }
+        let one = place.store.list(&ListQuery::default()).unwrap().sessions.remove(0);
+        (one.title, one.prompts)
+    };
+    let rewound =
+        |to_event: u64| EventBody::Rewound { to_event, files: Vec::new(), conversation: true, count: None };
+    let first = add(&session, user("a wrong start"));
+    add(&session, assistant("well"));
+    add(&session, user("and more of it"));
+    assert_eq!(listed(true), ("a wrong start".into(), 2));
+    let undo = add(&session, rewound(first));
+    for refreshed in [false, true] {
+        assert_eq!(
+            listed(refreshed).1,
+            if refreshed { 0 } else { 2 },
+            "the list knows it with the next look"
+        );
+    }
+    assert_eq!(listed(true).0, "a wrong start", "it can still be found");
+    add(&session, user("the right start"));
+    assert_eq!(listed(true), ("the right start".into(), 1));
+    add(&session, rewound(undo));
+    assert_eq!(listed(true), ("a wrong start".into(), 2));
 }
 
 /// A copy says that it is one, and each has a name of its own.
@@ -493,7 +640,7 @@ fn everything(place: &Place) -> SessionId {
     add(&session, tool_finished("c1", &output));
     add(&session, results(vec![ToolResult::ok("c1", output)]));
     let oops = add(&session, user("oops, never mind"));
-    add(&session, EventBody::Rewound { to_event: oops, files: vec![], conversation: true });
+    add(&session, EventBody::Rewound { to_event: oops, files: vec![], conversation: true, count: None });
     add(&session, user("thanks"));
     session.id().clone()
 }

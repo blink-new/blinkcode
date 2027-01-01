@@ -6,6 +6,7 @@ mod support;
 
 use std::io::{Seek, Write};
 
+use blinkcode_protocol::Command;
 use blinkcode_tui::{AllOutput, Code, Effect, Input, Key, Mouse, MouseKind};
 use serde_json::{Value, json};
 use support::*;
@@ -188,9 +189,30 @@ fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
     edits(&mut person, "c2", "style.css", "red", "blue");
     edits(&mut person, "c3", "page.html", "two", "three");
     person.turn_ends();
+    // The record of the session says how the files were before the turn and after it.
+    let answers = |person: &mut Person, diff: Option<&str>| {
+        let from = person.sent().iter().find_map(|command| match command {
+            Command::DiffTurn { from, .. } => Some(*from),
+            _ => None,
+        });
+        person.sees(None, json!({"type": "turn_diffed", "from": from.unwrap(), "diff": diff}));
+        person.screen()
+    };
     person.types("/diff turn");
-    let screen = person.press(Code::Enter);
-    assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
+    person.press(Code::Enter);
+    let whole =
+        "diff --git a/page.html b/page.html\n--- a/page.html\n+++ b/page.html\n@@ -7 +7 @@\n-one\n+three\n";
+    let screen = answers(&mut person, Some(whole));
+    assert!(screen.contains("changed files: 1 file, +1 −1") && !screen.contains("two"), "{screen}");
+    person.press(Code::Escape);
+
+    // Where that has nothing, as in a copy, there are the edits. Whoever waits for long is told for what.
+    person.types("/diff turn");
+    assert!(!person.press(Code::Enter).contains("Comparing"));
+    person.waits(600);
+    assert!(person.screen().contains("Comparing the files …"), "{}", person.screen());
+    let screen = answers(&mut person, None);
+    assert!(screen.contains("changed files: 2 files, +3 −3") && !screen.contains("Comparing"), "{screen}");
     let page = &screen[screen.find("2 files").unwrap()..];
     assert_eq!(page.matches("page.html").count(), 1, "{screen}");
     let at = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words}: {screen}"));
@@ -199,7 +221,8 @@ fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
 
     // Without Git that is all there is to show, and nobody has to know another command for it.
     person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(None));
-    assert!(person.screen().contains("changed files: 2 files, +3 −3"), "{}", person.screen());
+    let screen = answers(&mut person, None);
+    assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
 }
 
 /// 2N9: and where nothing was changed yet, that is said.

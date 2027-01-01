@@ -21,7 +21,7 @@ use tokio::{
     sync::{Notify, RwLock, mpsc, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
@@ -387,6 +387,7 @@ impl Session {
             schedules,
             goal,
             goal_rests: true,
+            counting: None,
             beside: JoinSet::new(),
             own: JoinSet::new(),
         };
@@ -511,6 +512,8 @@ struct Desk {
     goal: Option<Pursuit>,
     /// It waits for the person to say that it goes on.
     goal_rests: bool,
+    /// As long as this is here, somebody waits for the numbers of `CountRewinds`.
+    counting: Option<DropGuard>,
     /// Questions beside the work that are being answered.
     beside: JoinSet<()>,
     /// Commands the person runs.
@@ -686,6 +689,29 @@ impl Desk {
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
+            Command::CountRewinds { prompts } => {
+                let is_over = CancellationToken::new();
+                self.counting = Some(is_over.clone().drop_guard());
+                let (files, shared) = (Arc::clone(&shared.parts.files), Arc::clone(shared));
+                if !prompts.is_empty() {
+                    spawn_blocking(move || {
+                        files.count_rewinds(&prompts, &mut |to_event, files| {
+                            if is_over.is_cancelled() {
+                                return false;
+                            }
+                            shared.outbox.emit(None, EventBody::RewindCounted { to_event, files });
+                            true
+                        });
+                    });
+                }
+            }
+            Command::DiffTurn { from, until } => {
+                let (files, shared) = (Arc::clone(&shared.parts.files), Arc::clone(shared));
+                spawn_blocking(move || {
+                    let (diff, more) = files.diff_between(from, until).unzip();
+                    shared.outbox.emit(None, EventBody::TurnDiffed { from, diff, more: more.unwrap_or(0) });
+                });
+            }
             Command::Swarm(order) => self.swarm.order(&self.host, order),
             // The program that starts sessions takes these before they come here.
             Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {

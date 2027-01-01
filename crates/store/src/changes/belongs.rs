@@ -40,6 +40,24 @@ impl Root {
     }
 }
 
+/// Whether a program has the session with this id open now.
+pub(crate) type IsOpen = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The history of one folder, for one session.
+pub(crate) struct History {
+    pub db: Db,
+    /// Others in which this session has changes too.
+    pub elsewhere: Vec<PathBuf>,
+    pub is_open: IsOpen,
+}
+
+#[cfg(test)]
+impl History {
+    pub fn alone(db: Db) -> Self {
+        Self { db, elsewhere: Vec::new(), is_open: Box::new(|_| true) }
+    }
+}
+
 /// The histories of a store, each in a folder of its own.
 pub(crate) struct Histories<'a> {
     /// `changes/` in the data folder.

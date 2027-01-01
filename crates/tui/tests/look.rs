@@ -644,11 +644,12 @@ mod moments {
     #[test]
     fn an_undo_counts_the_files_and_gives_the_prompt_back() {
         let files: Vec<String> = (0..41_208).map(|n| format!("\"f{n}\"")).collect();
-        let many = REWOUND.replace("\"a\",\"b\"", &files.join(","));
+        let count = r#""count":{"changed":41208,"created":0,"deleted":3,"lines_added":0,"lines_removed":0},"to_event""#;
+        let many = REWOUND.replace("\"a\",\"b\"", &files.join(",")).replace("\"to_event\"", count);
         let (_, frames) = frames(&[EARLIER, PROMPT, &many], Options::default());
         assert!(frames.len() > 20, "it counts up: {} frames", frames.len());
         let last = frames.last().unwrap();
-        assert!(last.contains("41,208 files are back") && last.contains("/redo"), "{last}");
+        assert!(last.contains("41,208 files restored, 3 removed") && last.contains("/redo"), "{last}");
         assert!(last.contains("hello") && last.marks("clean up"), "{last}");
         assert!(!frames[2].contains("41,208"), "{}", frames[2]);
     }

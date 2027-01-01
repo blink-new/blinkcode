@@ -335,6 +335,7 @@ impl Bash {
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
         let mut notes = self.moved(running, folder, context);
+        let mut goes_on = None;
         if matches!(running.phase(), Phase::LeftRunning(_))
             && running.to_background(Arc::clone(&context.session), Wake::default(), false).is_none()
         {
@@ -346,8 +347,10 @@ impl Bash {
                 running.id,
                 alone(&context.confinement)
             ));
+            // The command is over. What it left is there from its start, such as a server.
+            goes_on = Some(GoesOn { id: running.id.clone(), began_there: true });
         }
-        finished(running, code, &notes, &context.confinement)
+        ToolOutput { goes_on, ..finished(running, code, &notes, &context.confinement) }
     }
 
     fn goes_on(

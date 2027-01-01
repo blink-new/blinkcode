@@ -386,6 +386,9 @@ pub enum SessionWish {
 pub enum SessionReply {
     /// Leave this session for that one.
     Go(String),
+    /// It has this name now.
+    Named(String),
+    /// It is done, and this is what to say.
     Said(String),
 }
 

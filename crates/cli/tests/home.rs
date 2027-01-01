@@ -73,7 +73,7 @@ async fn a_home_folder_is_never_gone_through() {
     terminal
         .wait_until("the edit to go back", |_| fs::read_to_string(home.join("list.txt")).unwrap() == "one\n")
         .unwrap();
-    let is_back = |screen: &str| screen.contains("1 file is back") && screen.marks("work");
+    let is_back = |screen: &str| screen.contains("1 file restored") && screen.marks("work");
     terminal.wait_until("the prompt to be back in the input line", is_back).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();

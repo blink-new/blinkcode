@@ -154,8 +154,8 @@ impl App {
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => return self.draw_asked(screen, place, bottom),
             None if self.is_between() => return self.draw_between(screen, place, bottom),
-            Some(Panel { what: What::Undo(plan), selected, .. }) => {
-                let rows = undo::rows(plan, *selected, armed, place.width, height);
+            Some(Panel { what: What::Undo(plan, chosen), selected, .. }) => {
+                let rows = undo::rows((plan, *chosen), *selected, armed, place.width, height);
                 asks(screen, rows, *selected)
             }
             Some(Panel { what: What::Trust(question), selected, .. }) => {
@@ -194,7 +194,7 @@ impl App {
         self.draw_transcript(screen, place, first, bottom);
         self.draw_request(screen, place, first);
         self.draw_way_down(screen, place, bottom);
-        if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_), .. })) {
+        if matches!(&self.panel, Some(Panel { what: What::Undo(..) | What::Trust(_) | What::Payer(_), .. })) {
             screen.fade(bottom);
         }
         self.draw_menu(screen, place, above, above..above);
@@ -331,6 +331,12 @@ impl App {
             // Which program this is, one knows sooner than where it works.
             line =
                 start::folder(folder.rsplit(['/', '\\']).next().unwrap_or(folder), branch, room, TEXT.bold());
+        }
+        // The name of the session, where there is room for enough of it to know it by.
+        let left = room.saturating_sub(line.width() + GAP.len());
+        if !self.name.is_empty() && self.shown_agent.is_none() && left >= text::width(&self.name).min(16) {
+            line.push(GAP, TEXT);
+            line.push(&text::shorten(&self.name, left), SOFT);
         }
         put_row(screen, place, 1, &line.with_sign(signs::OURS));
         let from = place.right.saturating_sub(changed.width());

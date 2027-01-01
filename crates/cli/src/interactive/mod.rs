@@ -38,7 +38,7 @@ use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
-use blinkcode_store::SessionWriter;
+use blinkcode_store::{SessionWriter, Store};
 use blinkcode_tools::Background;
 use blinkcode_tui::{
     App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, mode_name,
@@ -325,6 +325,8 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    /// The name somebody gave it.
+    name: Option<String>,
     held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     rules: Option<crate::session::Look>,
     /// Who pays, when that is a Blink account.
@@ -387,8 +389,10 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     })
     .await?;
     let mut before = Vec::new();
+    let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
+        name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
     // The one it begins with. Another one can come later, and what is asked here is before that.
@@ -417,6 +421,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         live,
         id,
         before,
+        name,
         held_by: handles.held_by,
         rules: handles.rules,
         payer: handles.payer,
@@ -667,6 +672,10 @@ async fn relay(
         asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
         help.into_iter().for_each(|help| answered.trouble(help));
     });
+    // Lists of all folders and their search have the sessions of programs that were killed, too. Nobody waits for it, and
+    // neither does the end of the program.
+    let refresh = || Store::open(Paths::from_env().ok()?.data).ok()?.refresh_index().ok();
+    let _ = std::thread::Builder::new().name("session-index".into()).spawn(refresh);
     // While a new provider is made ready, events go on and later commands wait: the next prompt is
     // for the new model.
     let mut switching: Option<JoinHandle<Command>> = None;
@@ -839,6 +848,7 @@ struct Current {
 impl Current {
     fn show(mut started: Started, inbox: &Inbox, waiting: &Waiting) -> Self {
         let before = std::mem::take(&mut started.before);
+        started.name.take().into_iter().for_each(|name| inbox.named(name));
         let is_use = |body: &EventBody| {
             matches!(
                 body,
