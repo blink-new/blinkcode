@@ -406,6 +406,8 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         let ended: HashSet<String> = before.iter().filter_map(ends).collect();
         before.retain(|event| match &event.body {
             EventBody::BackgroundStarted { id, .. } => ended.contains(id),
+            // What it was summarising when it was closed is summarised by nobody.
+            EventBody::CompactionStarted => false,
             _ => true,
         });
         name = folder::given_name(&session_id);

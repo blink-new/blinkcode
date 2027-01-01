@@ -1010,6 +1010,11 @@ impl App {
                 (self.state(Some(&agent.id), agent.started, agent.heard), agent.heard)
             }
             (None, None, Some(turn)) => (self.doing(turn), turn.heard),
+            // Asked for between two prompts, it belongs to no turn.
+            (None, None, None) if self.waits.summarises_since().is_some() => {
+                let since = self.waits.summarises_since();
+                ((waiting::SUMMARISING.to_owned(), since), self.now)
+            }
             // Nothing is said here when nothing goes on.
             _ => return bottom,
         };

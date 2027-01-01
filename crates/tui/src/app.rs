@@ -2232,6 +2232,9 @@ impl App {
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
         }
+        if let Some(since) = self.waits.summarises_since() {
+            times.push(after(self.now + 1_000 - self.now.saturating_sub(since) % 1_000));
+        }
         if let Some((left, _)) = self.waits_for_money() {
             // The minutes that are left.
             times.push(after(self.now + (left % 60_000).max(1_000)));

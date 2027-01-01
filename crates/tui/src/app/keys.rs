@@ -313,6 +313,8 @@ impl App {
             self.stop_own();
         } else if self.turn.as_ref().is_some_and(|turn| !turn.is_stopping) {
             self.stop();
+        } else if self.turn.is_none() && self.waits.summarises_since().is_some() {
+            self.stop_summary();
         } else if !self.draft.is_empty() {
             self.draft.clear();
             self.say("Cleared    ctrl+y restore");
@@ -321,6 +323,13 @@ impl App {
         } else {
             self.leave("ctrl+c");
         }
+    }
+
+    /// It was asked for between two prompts.
+    fn stop_summary(&mut self) {
+        self.waits.end_summary();
+        self.commands.push(Command::Interrupt);
+        self.say("Stopped. The conversation is as it was");
     }
 
     fn stop(&mut self) {
@@ -473,6 +482,7 @@ impl App {
             Code::Escape if self.own.iter().any(|own| !own.is_stopping) => self.stop_own(),
             // From an agent the way back is to the main conversation, not to stop its work.
             Code::Escape if self.turn.is_some() => self.stop(),
+            Code::Escape if self.waits.summarises_since().is_some() => self.stop_summary(),
             // Between two rounds a loop is what goes on.
             Code::Escape if self.draft.is_empty() && self.goals.has_loop() => {
                 self.commands.push(Command::Interrupt);
