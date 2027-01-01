@@ -2,12 +2,12 @@
 //! they take over when the balance is empty. So whoever sets money aside for a call has to know who pays.
 
 use std::{
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use blinkcode_account::{Account, Environment, Hosts};
-use blinkcode_engine::Surcharge;
+use blinkcode_engine::{Claim, Surcharge};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Cost, Secret};
 use tokio::{sync::OnceCell, time::timeout};
@@ -27,28 +27,48 @@ const LONGEST: Duration = Duration::from_secs(3);
 pub struct WhoPays {
     account: Option<Account>,
     asked: OnceCell<()>,
-    known: Mutex<Known>,
+    known: Arc<Mutex<Known>>,
 }
 
 struct Known {
     /// What is left in dollars, as far as this session knows. `None` when the account didn't say.
     balance: Option<f64>,
     credits: f64,
+    /// What the calls that are on their way cost at most, at the provider's price.
+    on_the_way: f64,
     /// Credits paid for the last call.
     by_credits: bool,
     credit_usd: f64,
     times: f64,
 }
 
+/// The part of the balance that one call counts on.
+struct Held {
+    known: Arc<Mutex<Known>>,
+    usd: f64,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner).on_the_way -= self.usd;
+    }
+}
+
 impl WhoPays {
     pub fn new(net: &Net) -> Self {
         let hosts = Hosts::from_environment(&Environment::of_this_process()).ok();
-        let known =
-            Known { balance: None, credits: 0.0, by_credits: false, credit_usd: CREDIT_USD, times: TIMES };
+        let known = Known {
+            balance: None,
+            credits: 0.0,
+            on_the_way: 0.0,
+            by_credits: false,
+            credit_usd: CREDIT_USD,
+            times: TIMES,
+        };
         Self {
             account: hosts.map(|hosts| Account::new(net.clone(), hosts)),
             asked: OnceCell::new(),
-            known: Mutex::new(known),
+            known: Arc::new(Mutex::new(known)),
         }
     }
 
@@ -68,25 +88,35 @@ impl WhoPays {
         self.asked.get_or_init(|| ask).await;
     }
 
-    /// For a call that costs `usd` at most at the provider's price.
-    pub fn surcharge(&self, usd: f64) -> Surcharge {
-        let known = self.known();
-        let may_take_over = known.credits >= 1.0 && known.balance.is_some_and(|balance| balance < usd);
-        if !known.by_credits && !may_take_over {
-            return Surcharge::default();
-        }
-        Surcharge { times: known.times, least: LEAST_CREDITS * known.credit_usd }
+    /// For a call that costs `usd` at most at the provider's price. The balance has to pay for it and for all that are
+    /// on their way in this session, or credits may take over.
+    pub fn claim(&self, usd: f64) -> Claim {
+        let mut known = self.known();
+        known.on_the_way += usd;
+        let may_take_over = known.credits >= 1.0 && known.balance.is_some_and(|left| left < known.on_the_way);
+        let surcharge = if known.by_credits || may_take_over {
+            Surcharge { times: known.times, least: LEAST_CREDITS * known.credit_usd }
+        } else {
+            Surcharge::default()
+        };
+        Claim { surcharge, held: Some(Box::new(Held { known: Arc::clone(&self.known), usd })) }
     }
 
     pub fn learn(&self, cost: &Cost, at_price: Option<f64>) {
         let mut known = self.known();
-        known.by_credits = cost.paid.is_some();
         let Some(paid) = cost.paid else {
             known.balance = known.balance.map(|balance| balance - cost.usd);
+            // Our own guess says nothing about who paid.
+            known.by_credits &= !cost.reported;
             return;
         };
+        known.by_credits = true;
         known.credits = (known.credits - paid.credits).max(0.0);
-        if !paid.whole || paid.credits <= 0.0 {
+        if !paid.whole {
+            known.balance = known.balance.map(|_| 0.0);
+            return;
+        }
+        if paid.credits <= 0.0 {
             return;
         }
         known.credit_usd = cost.usd / paid.credits;
@@ -118,19 +148,38 @@ mod tests {
     #[test]
     fn credits_take_more_as_soon_as_they_may_pay() {
         let usual = Surcharge::default();
-        assert_eq!(with(Some(20.0), 100.0).surcharge(0.5), usual, "the balance pays");
-        assert_eq!(with(None, 0.0).surcharge(0.5), usual, "nobody knows yet");
-        assert_eq!(with(Some(0.2), 0.0).surcharge(0.5), usual, "there is nothing that could take over");
+        assert_eq!(with(Some(20.0), 100.0).claim(0.5).surcharge, usual, "the balance pays");
+        assert_eq!(with(None, 0.0).claim(0.5).surcharge, usual, "nobody knows yet");
+        assert_eq!(with(Some(0.2), 0.0).claim(0.5).surcharge, usual, "there is nothing that could take over");
         let careful = Surcharge { times: TIMES, least: 0.025 };
-        assert_eq!(with(Some(0.2), 100.0).surcharge(0.5), careful, "they may take over in this call");
+        assert_eq!(with(Some(0.2), 100.0).claim(0.5).surcharge, careful, "they may take over in this call");
         let who = with(Some(1.0), 100.0);
-        assert_eq!(who.surcharge(0.5), usual);
+        assert_eq!(who.claim(0.5).surcharge, usual);
         who.learn(&Cost::reported(0.7), Some(0.7));
-        assert_eq!(who.surcharge(0.5), careful, "0.3 are left");
+        assert_eq!(who.claim(0.5).surcharge, careful, "0.3 are left");
         who.learn(&Cost::reported(0.1), Some(0.1));
         // Somebody has filled it up.
         who.known().balance = Some(50.0);
-        assert_eq!(who.surcharge(0.5), usual);
+        assert_eq!(who.claim(0.5).surcharge, usual);
+    }
+
+    /// Five agents with $1 and calls of $0.50: the balance pays two of them, whoever comes first.
+    #[test]
+    fn calls_side_by_side_do_not_count_on_the_same_money() {
+        let who = with(Some(1.0), 100.0);
+        let mut claims: Vec<Claim> = (0..5).map(|_| who.claim(0.5)).collect();
+        let usual = |claim: &Claim| claim.surcharge == Surcharge::default();
+        assert_eq!(claims.iter().map(usual).collect::<Vec<_>>(), [true, true, false, false, false]);
+        // One is counted and cost less than it might have.
+        who.learn(&Cost::reported(0.1), Some(0.1));
+        drop(claims.remove(0));
+        assert!(!usual(&who.claim(0.5)), "four are on their way, and 0.9 are left");
+        claims.clear();
+        assert!(usual(&who.claim(0.5)));
+        // One that was cut off without a bill. Ours is a guess, and says nothing about who paid.
+        who.learn(&by_credits(0.025, 0.1), None);
+        who.learn(&Cost::estimated(0.2), Some(0.2));
+        assert!(!usual(&who.claim(0.1)), "credits paid for the last one that somebody has billed");
     }
 
     /// As the gateway has said it: 0.1 credits are $0.025. That can change, and then the answers say so.
@@ -139,14 +188,14 @@ mod tests {
         let who = with(None, 0.0);
         who.learn(&by_credits(0.025, 0.1), Some(0.000_4));
         assert_eq!(
-            who.surcharge(0.5),
+            who.claim(0.5).surcharge,
             Surcharge { times: TIMES, least: 0.025 },
             "a small call tells no rate"
         );
         who.learn(&by_credits(1.0, 2.0), Some(0.2));
-        let dearer = who.surcharge(0.5);
+        let dearer = who.claim(0.5).surcharge;
         assert!((dearer.times - 5.0).abs() < 1e-9 && (dearer.least - 0.05).abs() < 1e-9, "{dearer:?}");
         who.learn(&Cost::reported(0.1), Some(0.1));
-        assert_eq!(who.surcharge(0.5), Surcharge::default(), "the balance pays again");
+        assert_eq!(who.claim(0.5).surcharge, Surcharge::default(), "the balance pays again");
     }
 }
