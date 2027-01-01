@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Said {
-    /// In milliseconds since 1970.
-    at: u64,
-    /// Which of the three questions it has answered: for the plan, for what is left, and for the key.
-    answered: [bool; 3],
+    /// When it answered each of the three questions, in milliseconds since 1970. One that got no answer later keeps its
+    /// old numbers, and their age.
+    plan_at: Option<u64>,
+    left_at: Option<u64>,
+    key_at: Option<u64>,
     /// As it is sold: `Max 30,000`.
     plan: Option<String>,
     /// What the key says of it, such as `max`, for a service that doesn't know the question for the plan.
@@ -41,6 +42,9 @@ struct OfKey {
     new_at: Option<String>,
     spent: Option<[f64; 3]>,
 }
+
+/// An answer that came within this time is one of now.
+const A_MOMENT: u64 = 60_000;
 
 fn now() -> u64 {
     UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64)
@@ -102,22 +106,19 @@ impl Said {
         };
         if self.new_at.as_ref().is_some_and(is_over) {
             (self.allowance, self.new_at, self.credits_left) = (None, None, None);
+            (self.plan_at, self.left_at) = (None, None);
         }
         self
     }
 
+    /// How old the numbers are in general: those of the balance. The allowance has an age of its own.
     pub fn at(&self) -> u64 {
-        self.at
-    }
-
-    /// It is true now, as far as the account has answered.
-    pub fn is_fresh(&mut self) {
-        self.at = now();
+        self.left_at.or(self.plan_at).or(self.key_at).unwrap_or_default()
     }
 
     /// `None` where there is no plan, or the service doesn't know the question.
     pub fn learn_plan(&mut self, plan: Option<Plan>) {
-        self.answered[0] = true;
+        self.plan_at = Some(now());
         let plan = plan.unwrap_or_default();
         self.allowance = plan.allowance().map(|(limit, used)| (limit.0, used.0));
         self.has_weeks = plan.credits_period.map(|period| period == Every::Week);
@@ -127,13 +128,13 @@ impl Said {
     }
 
     pub fn learn_credits(&mut self, credits: Option<Credits>) {
-        self.answered[1] = true;
+        self.left_at = Some(now());
         self.credits_left = credits.map(|credits| credits.plan_credits.0);
         self.balance = credits.map(|credits| credits.balance.0);
     }
 
     pub fn learn_key(&mut self, key: &KeyInfo) {
-        self.answered[2] = true;
+        self.key_at = Some(now());
         self.plan_of_key.clone_from(&key.plan);
         self.of_key = OfKey {
             limit: key.limit.zip(key.limit_remaining).map(|(limit, left)| (limit.0, left.0)),
@@ -144,12 +145,13 @@ impl Said {
 
     /// Nothing is missing because it is still on its way.
     pub fn is_whole(&self) -> bool {
-        self.answered == [true; 3]
+        self.plan_at.is_some() && self.left_at.is_some() && self.key_at.is_some()
     }
 
     /// For the page. `page` is where money is added.
     pub fn shown(&self, page: Option<String>, is_whole: bool) -> Account {
         let OfKey { limit, new_at, spent } = &self.of_key;
+        let is_old = |at: &u64| at.saturating_add(A_MOMENT) <= now();
         Account {
             plan: self.plan.clone().or_else(|| self.plan_of_key.as_deref().map(with_capital)),
             allowance: self.allowance.map(|(limit, used)| Allowance {
@@ -165,6 +167,7 @@ impl Said {
             spent: *spent,
             page: page.filter(|_| self.balance.is_some()),
             workspace: self.name.clone(),
+            plan_at: self.plan_at.filter(is_old),
             is_whole,
         }
     }
@@ -193,6 +196,25 @@ mod tests {
         for name in ["", "../keys", "a/b", "a.b"] {
             assert!(file(name).is_none(), "{name}");
         }
+    }
+
+    /// The service didn't answer one of the questions. What it said before stays, and doesn't look new beside the others.
+    #[test]
+    fn each_answer_has_an_age_of_its_own() {
+        let long_ago = now() - 5 * A_MOMENT;
+        let mut said = Said {
+            allowance: Some((1_500.0, 570.0)),
+            plan_at: Some(long_ago),
+            left_at: Some(long_ago),
+            ..Said::default()
+        };
+        said.learn_credits(None);
+        let shown = said.shown(None, true);
+        assert_eq!((shown.plan_at, shown.allowance.unwrap().used), (Some(long_ago), 570.0));
+        assert!(said.at() > long_ago, "the balance is one of now");
+        said.learn_plan(None);
+        let shown = said.shown(None, true);
+        assert_eq!((shown.plan_at, shown.allowance), (None, None), "there is no plan any more");
     }
 
     /// Only a new service says how long the credits last. The rhythm of the subscription is another one.

@@ -103,6 +103,21 @@ async fn usage_has_numbers_before_the_account_answers() {
     terminal.wait_for("930 of 1,500 left").unwrap();
     assert_eq!(leave(terminal), 0);
 
+    // The question for the plan fails, and that isn't the answer that there is none.
+    stage.model.route("/api/v1/plan", Reply::error(503, json!({})));
+    let more = json!({"data": {"remaining": 7.5, "plan_credits": 970}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(more));
+    let asked = || stage.model.requests().iter().filter(|one| one.path == "/api/v1/plan").count();
+    let before = asked();
+    let terminal = open(&stage, ASKS, &signed_in);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/usage");
+    // Once at the start and once for the page, and each time once more.
+    let is_over = |screen: &str| screen.contains("$7.50") && asked() >= before + 4;
+    let screen = terminal.wait_until("the other answers", is_over).unwrap();
+    assert!(screen.contains("930 of 1,500 left"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+
     for path in ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/v1/plan"] {
         stage.model.route(path, silent());
     }

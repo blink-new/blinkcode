@@ -48,6 +48,8 @@ pub struct Account {
     /// Such as `Max`.
     pub plan: Option<String>,
     pub allowance: Option<Allowance>,
+    /// When the account said that, in milliseconds since 1970, if it hasn't answered this question just now.
+    pub plan_at: Option<u64>,
     /// Everything that can be spent, extra credits included.
     pub credits_left: Option<f64>,
     /// What is left beside the allowance.

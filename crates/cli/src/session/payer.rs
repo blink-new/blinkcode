@@ -281,7 +281,6 @@ impl Payer {
         }
         let said = said.get_or_insert_default();
         take(said);
-        said.is_fresh();
         said.keep(self.workspace_id().as_deref());
         Some(said.shown(self.add_money_page(), false))
     }
@@ -341,8 +340,10 @@ impl Payer {
         };
         // Without it the others still stand.
         let plan = async {
-            let plan = self.account.plan(key).await.ok().flatten();
-            learn(&|said| said.learn_plan(plan.clone()));
+            // No answer isn't the answer that there is none.
+            if let Ok(plan) = self.account.plan(key).await {
+                learn(&|said| said.learn_plan(plan.clone()));
+            }
         };
         let (info, credits, ()) = tokio::join!(info, credits, plan);
         info.and(credits)
