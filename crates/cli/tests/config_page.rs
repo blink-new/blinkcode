@@ -48,7 +48,17 @@ async fn settings_are_changed_on_one_page() {
     terminal.wait_for("Ask first").unwrap();
     say(&terminal, "/config");
     let screen = terminal.wait_for("key=value").unwrap();
-    for name in ["Model", "Thinking", "Mode", "Theme", "View", "Notifications", "Mouse", "settings.json"] {
+    for name in [
+        "Model",
+        "Thinking",
+        "Mode",
+        "Theme",
+        "View",
+        "While it works",
+        "Notifications",
+        "Mouse",
+        "settings.json",
+    ] {
         assert!(screen.contains(name), "{name} is not on it at 80x24: {screen}");
     }
 

@@ -504,14 +504,16 @@ impl App {
             let when = self.when_in_words(item.when);
             // Those that are read together say it once.
             let hint = if when == before { "" } else { &*when };
-            let mut line = frame::label(&name, SOFT);
+            // One ground from edge to edge, also where that is only the colors turned around.
+            let style = if marked == Some(at) { TEXT } else { SOFT };
+            let mut line = frame::label(&name, style);
             // Of a paste of megabytes only the beginning is seen.
             let end = item.words.char_indices().nth(1_000).map_or(item.words.len(), |(at, _)| at);
             let words = text::prose(&item.words[..end]).replace('\n', " ");
             let room = place.width.saturating_sub(VERBS + text::width(&when) + 2);
-            line.push(&text::shorten(&words, room), if marked == Some(at) { TEXT } else { SOFT });
-            line.push(&" ".repeat(place.width.saturating_sub(line.width() + text::width(hint))), SOFT);
-            line.push(hint, SOFT);
+            line.push(&text::shorten(&words, room), style);
+            line.push(&" ".repeat(place.width.saturating_sub(line.width() + text::width(hint))), style);
+            line.push(hint, style);
             screen.put_line(place.left, row, place.right, &line);
             if marked == Some(at) {
                 frame::choose(screen, place, row, signs::CHOSEN);

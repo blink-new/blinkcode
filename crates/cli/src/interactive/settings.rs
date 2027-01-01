@@ -25,12 +25,12 @@ pub fn kept(config: &Config) -> Kept {
     let has_mouse = screen.mouse != Some(false);
     let (mouse, other) = if has_mouse { ("on", "false") } else { ("off", "true") };
     let (enter, turned) = match config.settings().while_working.enter.unwrap_or_default() {
-        EnterDoes::Steer => ("the next step reads it, and tab keeps it for after this turn", "queue"),
-        EnterDoes::Queue => ("it waits for after this turn, and tab sends it for the next step", "steer"),
+        EnterDoes::Steer => ("enter: next step, tab: after this turn", "queue"),
+        EnterDoes::Queue => ("enter: after this turn, tab: next step", "steer"),
     };
     Kept {
         switches: vec![
-            Switch { name: "Enter while it works", key: ENTER, value: enter.into(), next: turned },
+            Switch { name: "While it works", key: ENTER, value: enter.into(), next: turned },
             Switch { name: "Notifications", key: "screen.notify", value: notify.into(), next },
             Switch { name: "Mouse", key: "screen.mouse", value: mouse.into(), next: other },
         ],
