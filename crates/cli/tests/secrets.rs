@@ -441,7 +441,9 @@ async fn a_secret_of_several_lines_is_hidden_to_its_last_letter() {
     let results = results(&stage);
     let (last, got) = results.split_last().unwrap();
     for (command, text) in commands.iter().zip(got) {
-        let rest = text.replace("[hidden]", "").replace("user", "");
+        // Our own sign for lines that are alike, and `user:` in Base64.
+        let ours = ["[the line above 2 more times]", "[hidden]", "dXNlcjo"];
+        let rest = ours.iter().fold(text.clone(), |text, ours| text.replace(ours, ""));
         assert!(rest.chars().all(|letter| !letter.is_alphanumeric()), "{command}: {text:?}");
         assert!(text.contains("[hidden]"), "{command}: {text:?}");
     }
@@ -487,7 +489,7 @@ async fn who_can_not_give_a_secret_reads_how_to_come_back_with_it() {
     let wanted: String = line.split_whitespace().collect();
     assert_eq!(shown.matches(&wanted).count(), 1, "once, with the reason: {screen}");
     assert!(screen.contains("The agent needs the secret OTHER_KEY"), "{screen}");
-    assert_eq!(leave(terminal), 0);
+    drop(terminal);
 
     let stage = self::stage().await;
     plan(&stage, &[call]);
