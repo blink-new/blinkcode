@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Reply, look::has_begun};
 use serde_json::json;
 use support::*;
 
@@ -544,7 +544,7 @@ async fn the_list_of_50_000_sessions_opens_at_once() {
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
     }
     let terminal = person::open(&stage, &[], &[]);
-    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
     let start = Instant::now();
     terminal.type_text("/resume ").unwrap();
     terminal.wait_for("saved task 499").unwrap();

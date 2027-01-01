@@ -300,7 +300,8 @@ pub fn fulfil(wish: &SessionWish, session: Option<&str>, here: &Path) -> Result<
                 _ => ExportFormat::Markdown,
             };
             save(&store, &id, &ExportOptions { format, ..ExportOptions::default() }, &path)?;
-            Ok(SessionReply::Said(format!("Saved to {}", path.display())))
+            // The folder is known, and with it the name would hardly fit.
+            Ok(SessionReply::Said(format!("Saved to {}", path.strip_prefix(here).unwrap_or(&path).display())))
         }
     }
 }
