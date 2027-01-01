@@ -28,6 +28,7 @@ use crate::{
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN, nobody_watches},
     envelope,
+    filling::Sent,
     fit::{fit_message, fit_specs},
     history::{History, Withheld},
     hooks::{Moment, Said},
@@ -1014,8 +1015,14 @@ impl Agent {
             request.max_output_tokens = reservation.most_output.or(request.max_output_tokens);
             let asked_for = input + request.max_output_tokens.map_or(0, u64::from);
             *lock(&self.host.last_request) = Some(request.clone());
+            let was_counted = self.history.was_counted();
+            *lock(&self.host.sent) =
+                Some(Sent { messages: self.history.messages(), used: input, was_counted });
             let call = Call { host: &self.host, info: &info, input, live: true };
-            match call.make(request, reservation, cancel).await {
+            let heard = call.make(request, reservation, cancel).await;
+            // From here on the agent itself knows more than the request did.
+            *lock(&self.host.sent) = None;
+            match heard {
                 Heard::Finished { draft, reason, usage, model } => {
                     self.say_who_answered(model);
                     self.see_where_the_window_ends(reason, usage);
@@ -1026,6 +1033,10 @@ impl Agent {
                     }
                     let answer = draft.finish(reason);
                     self.add_answer(&answer, usage);
+                    if self.host.has_look() {
+                        // Its calls can take long, and the provider has just counted.
+                        self.show_filling();
+                    }
                     return Ok(answer);
                 }
                 Heard::Interrupted(draft) => {

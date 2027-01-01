@@ -1347,6 +1347,7 @@ impl Window<'_> {
             self.wish = app.colors();
             self.mix_colors();
         }
+        app.set_depth(self.theme.depth);
         let mut frame = std::mem::take(&mut self.codes);
         match &mut self.inline {
             Some(inline) => inline.draw(app, &mut self.screen, &self.theme, self.abilities, &mut frame),

@@ -1521,6 +1521,7 @@ impl App {
     /// The models to choose from, best known first.
     pub fn set_models(&mut self, models: Vec<commands::Choice>, more_come: bool) {
         (self.models, self.more_models_come) = (models, more_come);
+        self.window_of_model();
         self.name_models();
         if self.draft.has_pictures() {
             self.warn_of_blind_model();

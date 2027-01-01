@@ -929,7 +929,7 @@ async fn whoever_could_not_start_can_go_on_from_there() {
         assert!(!screen.contains("Nobody is signed in"), "{way}: {screen}");
         // Commands are heard again, too.
         say(&terminal, "/context");
-        terminal.wait_for("In use").unwrap();
+        terminal.wait_for("Kept for the summary").unwrap();
         terminal.press(Key::Escape).unwrap();
         assert_eq!(leave(terminal), 0);
     }

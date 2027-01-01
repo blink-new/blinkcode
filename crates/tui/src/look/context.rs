@@ -1,222 +1,492 @@
-//! What fills the conversation: one bar, what it is made of, and what can be done about it.
+//! What fills the context window: a map of it, what each color is, what is in the marked part, and what can be done
+//! about it.
+
+use std::cmp::Reverse;
 
 use blinkcode_protocol::{
     ToolCall,
-    report::{ContextKind, ContextPart, ContextReport},
+    report::{ContextHint, ContextKind, ContextPart, ContextReport},
 };
 
 use super::{
-    bar::bar,
+    bar::{NEARLY, percent},
+    map::{Cells, Map, Part},
     signs::{GAP, POINT},
 };
 use crate::{
+    areas::{Area, Hit},
     format,
     meter::Meter,
-    style::{SOFT, Style, TEXT},
-    text::{self, Line, wrap},
+    page::Sheet,
+    style::{ACCENT, Paper, SOFT, TEXT, Tint, WARN},
+    text::{self, Line},
+    theme::Depth,
     transcript,
 };
 
-/// The column that says what a row is about, with the space after it.
-const NAMES: usize = 16;
-const NARROW_NAMES: usize = 14;
-/// Of each group so many are named, and none with more columns than this.
-const NAMED: usize = 3;
-const LONGEST: usize = 40;
-/// More advice than this is no advice.
-const ADVICE: usize = 3;
-/// More parts than this say nothing more.
-const PARTS: usize = 200;
 /// `9.1k`, and the longest one there is.
 const NUMBER: usize = 5;
+/// The largest map: so many squares say which share something has, and are still squares.
+const LARGE: Map = Map { cells: Cells::Large, cols: 20, rows: 10 };
+/// Of small cells more stand in a row, and fewer than these are no map.
+const MOST_COLS: usize = 24;
+const LEAST_COLS: usize = 5;
+/// From the map to the names. The ground of the marked one begins there.
+const BETWEEN: usize = 2;
+/// Below this width names are short, and below the other one the map stands over them.
+const NARROW: usize = 60;
+const TINY: usize = 42;
+/// More of the largest parts than this is a list, which is one key away.
+const LARGEST: usize = 6;
+const LEAST: usize = 3;
+/// More advice than this is no advice.
+const ADVICE: usize = 2;
+/// More parts than this say nothing more.
+const PARTS: usize = 200;
 
-/// What stands on the page. The bar is there at once, and the rest when the agent has looked.
+/// What stands on the page. The numbers of the last time are there at once, and the new ones when the agent has looked.
 #[derive(Debug, Default)]
 pub struct Context {
     pub report: Option<ContextReport>,
-    /// Every part by its name, in place of the overview.
-    pub has_details: bool,
+    /// The choice whose parts are all shown, in place of the map.
+    pub list: Option<usize>,
+    /// The agent was asked, and hasn't answered yet.
+    pub is_asked: bool,
+    /// The conversation is being summarized.
+    pub is_summarizing: bool,
+    /// Why the last summary didn't work.
+    pub why_not: Option<String>,
 }
 
-/// All rows of the page below its title. `folders` are the names of the one where the session works, and
-/// `is_busy` says that the agent looks only before its next step.
-pub fn rows(context: &Context, meter: &Meter, folders: [&str; 2], is_busy: bool, width: usize) -> Vec<Line> {
-    let page = Page { folders, width, names: if width < 60 { NARROW_NAMES } else { NAMES } };
-    let Some(report) = &context.report else {
-        let mut out = page.how_full(meter.context, meter.window, None, false);
-        let words = if is_busy { "Context appears after this step" } else { "…" };
-        out.extend([Line::default(), Line::new(words, SOFT)]);
-        return out;
+/// What `c` says before it does it.
+pub const SURE: &str = "c again summarizes the conversation. To undo it later: esc esc";
+
+/// What the page needs to know besides its report.
+pub struct Around<'a> {
+    pub meter: &'a Meter,
+    /// The names of the folder where the session works.
+    pub folders: [&'a str; 2],
+    /// The agent looks only before its next step.
+    pub is_busy: bool,
+    /// `c` was pressed once, and the next one summarizes.
+    pub is_sure: bool,
+    pub depth: Depth,
+    /// Columns and rows.
+    pub room: (usize, usize),
+}
+
+/// All of the page below its title. Choice 0 is the whole window, and the others are the kinds.
+pub fn sheet(context: &Context, marked: usize, around: &Around<'_>) -> Sheet {
+    let (width, height) = around.room;
+    let none;
+    let report = match &context.report {
+        Some(report) => report,
+        None => {
+            none = ContextReport {
+                model: String::new(),
+                window: around.meter.window,
+                summary_at: None,
+                used: around.meter.context,
+                is_estimate: false,
+                parts: Vec::new(),
+                starting: Vec::new(),
+                advice: Vec::new(),
+            };
+            &none
+        }
     };
-    if context.has_details {
-        return page.every_part(report);
+    let page = Page {
+        report,
+        is_known: context.report.is_some(),
+        folders: around.folders,
+        cells: Cells::small(around.depth),
+        width,
+    };
+    match context.list {
+        Some(choice) => Sheet { rows: page.whole_list(tint_of(choice)), ..Sheet::default() },
+        None => page.overview(context, tint_of(marked), around, height),
     }
-    let mut out = page.how_full(report.used, report.window, report.summary_at, report.is_estimate);
-    // The bar above is a share of the window, and these are shares of what is used of it.
-    let mut heading = Line::new(&format!("{:<1$}", "Context", page.names), TEXT.bold());
-    heading.push(&format!("% of the {} in use", format::count(report.used)), SOFT);
-    out.extend([Line::default(), cut(heading, width)]);
-    out.extend(groups(report).iter().map(|group| page.group(group, report.used)));
-    out.extend(page.starting(report));
-    if !report.advice.is_empty() {
-        out.push(Line::default());
-    }
-    for advice in report.advice.iter().take(ADVICE) {
-        let point = Line::new(&format!("{POINT} "), SOFT);
-        wrap(&page.advice(advice), width, &point, &Line::new("  ", SOFT), &mut out);
-    }
-    out
 }
 
-/// What belongs together for a person, the largest first.
-struct Group<'a> {
-    name: &'static str,
-    tokens: u64,
-    parts: Vec<&'a ContextPart>,
+/// The kind behind a choice. `None` is all of them.
+fn tint_of(choice: usize) -> Option<Tint> {
+    Tint::ALL.get(choice.checked_sub(1)?).copied()
 }
 
-const OURS: &str = "Blink Code";
-const SERVERS: &str = "MCP servers";
+fn name_of(tint: Tint) -> &'static str {
+    match tint {
+        Tint::Program => "Blink Code",
+        Tint::Tools => "Tools",
+        Tint::Servers => "MCP servers",
+        Tint::Instructions => "Instructions",
+        Tint::Skills => "Skills",
+        Tint::Conversation => "Conversation",
+        Tint::Results => "Tool results",
+        Tint::Pictures => "Pictures",
+    }
+}
 
-fn name_of(kind: ContextKind) -> &'static str {
+fn kind_of(kind: ContextKind) -> Tint {
     match kind {
-        ContextKind::Result => "Tool results",
-        ContextKind::Prompts | ContextKind::Answers | ContextKind::Thinking | ContextKind::Summary => {
-            "Conversation"
-        }
-        ContextKind::Attachment | ContextKind::Pictures => "Attached",
-        ContextKind::Instructions | ContextKind::Notes => "Instructions",
-        ContextKind::Skill | ContextKind::Skills => "Skills",
-        ContextKind::Server => SERVERS,
-        ContextKind::Program | ContextKind::Tool | ContextKind::Facts => OURS,
+        ContextKind::Program | ContextKind::Facts => Tint::Program,
+        ContextKind::Tool => Tint::Tools,
+        ContextKind::Server => Tint::Servers,
+        ContextKind::Instructions | ContextKind::Notes => Tint::Instructions,
+        ContextKind::Skill | ContextKind::Skills => Tint::Skills,
+        ContextKind::Prompts
+        | ContextKind::Answers
+        | ContextKind::Thinking
+        | ContextKind::Summary
+        | ContextKind::Attachment => Tint::Conversation,
+        ContextKind::Result => Tint::Results,
+        ContextKind::Pictures => Tint::Pictures,
     }
 }
 
-fn groups(report: &ContextReport) -> Vec<Group<'_>> {
-    let mut groups: Vec<Group<'_>> = Vec::new();
-    for part in &report.parts {
-        let name = name_of(part.kind);
-        match groups.iter_mut().find(|group| group.name == name) {
-            Some(group) => {
-                group.tokens += part.tokens;
-                group.parts.push(part);
-            }
-            None => groups.push(Group { name, tokens: part.tokens, parts: vec![part] }),
-        }
-    }
-    groups.sort_by_key(|group| std::cmp::Reverse(group.tokens));
-    groups
+/// One of the largest parts, as it stands in its row.
+struct Item {
+    tint: Tint,
+    /// `None` while nobody can count it.
+    tokens: Option<u64>,
+    label: String,
+    note: String,
 }
 
 struct Page<'a> {
+    report: &'a ContextReport,
+    /// The agent has looked. Until then only the meter says how much there is.
+    is_known: bool,
     folders: [&'a str; 2],
+    cells: Cells,
     width: usize,
-    names: usize,
 }
 
 impl Page<'_> {
-    /// `In use   ███░░░░░   38% full`, and the numbers below it.
-    fn how_full(&self, used: u64, window: u64, summary_at: Option<u64>, is_estimate: bool) -> Vec<Line> {
+    fn overview(&self, context: &Context, marked: Option<Tint>, around: &Around<'_>, height: usize) -> Sheet {
+        let hints = self.hints(context, around.is_sure);
+        let has_air = height >= 24;
+        let (names, width) = self.legend_widths();
+        let (_, kept) = self.left();
+        let count = Tint::ALL.len() + 1 + usize::from(kept > 0) + usize::from(has_air);
+        let map = self.map(width, count, around.depth, height);
+        let legend = Legend { rows: self.legend(marked, names, has_air), width };
+        let (drawn, areas) = map.draw(&self.shares(), marked);
+
+        let mut rows = vec![self.headline()];
+        rows.extend(has_air.then(Line::default));
+        let top = rows.len();
+        // Where there is no room beside each other, the map stands over its names.
+        let is_beside = self.width >= TINY;
+        let (from, names) = if is_beside { (map.width() + BETWEEN, top) } else { (0, top + drawn.len()) };
+        let mut sheet = Sheet { marks_itself: true, choices: vec![0], ..Sheet::default() };
+        sheet.choices.extend((0..Tint::ALL.len()).map(|at| names + at));
+        sheet.areas.push(Area::new(0, 0..self.width, Hit::Choice(0)));
+        sheet.areas.extend(areas.into_iter().map(|area| area.moved(0, top)));
+        let legend_cols = from..from + legend.width;
+        let of_kind = |at| Area::new(names + at, legend_cols.clone(), Hit::Choice(at + 1));
+        sheet.areas.extend((0..Tint::ALL.len()).map(of_kind));
+        if is_beside {
+            let mut names = legend.rows.into_iter();
+            let mut drawn = drawn.into_iter();
+            for _ in 0..map.height().max(names.len()) {
+                let mut line = drawn.next().unwrap_or_default();
+                line.push(&" ".repeat(from - line.width()), TEXT);
+                line.push_line(&names.next().unwrap_or_default());
+                rows.push(line);
+            }
+        } else {
+            rows.extend(drawn.into_iter().chain(legend.rows));
+        }
+
+        // What is below keeps its place, whatever is marked.
+        let left = height.saturating_sub(rows.len());
+        let advice = hints.len().min(ADVICE).min(left.saturating_sub(LEAST + 3));
+        // In the lowest window the mark beside the names is title enough.
+        let has_title = left > 2;
+        let above = 1 + usize::from(has_title);
+        let room = left.saturating_sub(above + if advice > 0 { advice + 1 } else { 0 }).min(LARGEST);
+        let items = self.items(marked);
+        if room > 0 {
+            rows.push(Line::default());
+            rows.extend(has_title.then(|| self.title(marked, items.len(), room, around.is_busy)));
+            let shown = items.iter().take(room).map(|item| self.row(item));
+            rows.extend(shown.chain(std::iter::repeat_with(Line::default)).take(room));
+        }
+        if items.len() > room {
+            sheet.enter = "show all";
+        }
+        if advice > 0 {
+            rows.push(Line::default());
+            rows.extend(hints.iter().take(advice).cloned().map(|hint| cut(hint, self.width)));
+        }
+        if self.can_be_summarized() && !context.is_summarizing {
+            // It has its key in the row that says how much room that makes.
+            let is_told = advice > 0 && hints.first().is_some_and(|hint| hint.text.starts_with("c "));
+            sheet.keys.push(('c', if is_told { "" } else { "summarize" }));
+        }
+        sheet.rows = rows;
+        sheet
+    }
+
+    /// `190k of 1M used   19%`
+    fn headline(&self) -> Line {
+        let ContextReport { used, window, is_estimate, .. } = *self.report;
         if window == 0 {
             // Nothing was sent yet, so nobody knows how much fits.
-            return vec![self.named("In use", &Line::new("…", SOFT))];
+            return Line::new("…", SOFT);
         }
+        let mut line = Line::new(if is_estimate { "about " } else { "" }, SOFT);
+        line.push(&format!("{} of {} used", format::count(used), format::count(window)), TEXT.bold());
         let share = (used as f64 / window as f64).min(1.0);
-        let bar = bar(share, "full", self.width.saturating_sub(self.names));
-        let numbers = [
-            ((if is_estimate { "about " } else { "" }).to_owned(), SOFT),
-            (format!("{} of {}", format::count(used), format::count(window)), TEXT),
-            (summary_at.map(|at| format!(", summarized at {}", format::count(at))).unwrap_or_default(), SOFT),
-        ];
-        vec![self.named("In use", &bar), self.fitting(Line::default(), &numbers)]
-    }
-
-    /// `Instructions     6.1k   44%   AGENTS.md 4.5k, ~/.claude/CLAUDE.md 1.6k`
-    fn group(&self, group: &Group<'_>, used: u64) -> Line {
-        let share = group.tokens as f64 * 100.0 / used.max(1) as f64;
-        let share = if share < 1.0 { "<1%".to_owned() } else { format!("{share:.0}%") };
-        let mut line = Line::new(&format!("{:>NUMBER$}", format::count(group.tokens)), TEXT);
-        line.push(&format!("{GAP}{share:>4}{GAP}"), SOFT);
-        let named = |(at, part): (usize, &&ContextPart)| {
-            let comma = if at == 0 { "" } else { ", " };
-            let tokens = if group.parts.len() == 1 {
-                String::new()
-            } else {
-                format!(" {}", format::count(part.tokens))
-            };
-            (format!("{comma}{}{tokens}", self.label(part, LONGEST)), SOFT)
-        };
-        let largest = if group.name == OURS {
-            // Nobody can do anything about each of them.
-            let tools = group.parts.iter().filter(|part| part.kind == ContextKind::Tool).count();
-            vec![(format!("instructions and {}", format::plural(tools, "tool", "tools")), SOFT)]
-        } else {
-            group.parts.iter().enumerate().take(NAMED).map(named).collect()
-        };
-        let mut row = Line::new(&format!("{:<1$}", group.name, self.names), SOFT);
-        row.push_line(&line);
-        self.fitting_behind(row, &largest)
-    }
-
-    /// `MCP servers        …          github is starting`: what nobody can count yet.
-    fn starting(&self, report: &ContextReport) -> Option<Line> {
-        let all: Vec<_> = report.uncounted().map(|name| text::exact(name)).collect();
-        let words = match &*all {
-            [] => return None,
+        line.push(&format!("{GAP}{}", percent(share)), if share >= NEARLY { WARN.bold() } else { SOFT });
+        let starting: Vec<_> = self.report.uncounted().map(|name| text::exact(name)).collect();
+        let words = match &*starting {
+            [] => String::new(),
             [one] => format!("{one} is starting"),
-            all if all.len() <= NAMED => format!("{} are starting", all.join(", ")),
+            [one, other] => format!("{one} and {other} are starting"),
             all => format!("{} servers are starting", all.len()),
         };
-        let names = self.names;
-        let row = format!("{SERVERS:<names$}{:>NUMBER$}{GAP}    {GAP}", "…");
-        let row = Line::new(&row, SOFT);
-        Some(self.fitting_behind(row, &[(words, SOFT)]))
+        if !words.is_empty() && line.width() + GAP.len() + text::width(&words) <= self.width {
+            line.push(&format!("{GAP}{words}"), SOFT);
+        }
+        cut(line, self.width)
     }
 
-    /// Every part, the largest first.
-    fn every_part(&self, report: &ContextReport) -> Vec<Line> {
-        let row = |part: &ContextPart| {
-            let mut line = Line::new(&format!("{:>NUMBER$}{GAP}", format::count(part.tokens)), TEXT);
-            line.push(&format!("{:<1$}", name_of(part.kind), self.names), SOFT);
-            line.push(&self.label(part, self.width.saturating_sub(line.width()).max(1)), TEXT);
-            cut(line, self.width)
+    fn map(&self, legend: usize, rows: usize, depth: Depth, height: usize) -> Map {
+        let has_colors = matches!(depth, Depth::Many | Depth::True);
+        let needs = LARGE.height() + 2 + 2 + LEAST + 1 + ADVICE;
+        if has_colors && LARGE.width() + BETWEEN + legend <= self.width && height >= needs {
+            return LARGE;
+        }
+        if self.width < TINY {
+            return Map { cells: self.cells, cols: self.width.div_ceil(2), rows: 2 };
+        }
+        let cols = self.width.saturating_sub(BETWEEN + legend).div_ceil(2);
+        Map { cells: self.cells, cols: cols.clamp(LEAST_COLS, MOST_COLS), rows }
+    }
+
+    fn tokens_of(&self, tint: Tint) -> u64 {
+        self.report.parts.iter().filter(|part| kind_of(part.kind) == tint).map(|part| part.tokens).sum()
+    }
+
+    /// The whole window, in the order of the map.
+    fn shares(&self) -> Vec<(Part, u64)> {
+        let (free, kept) = self.left();
+        let filled = Tint::ALL.map(|tint| (Part::Filled(tint), self.tokens_of(tint)));
+        filled.into_iter().chain([(Part::Free, free), (Part::Kept, kept)]).collect()
+    }
+
+    /// What is free, and what is kept so that there is room to write the summary.
+    fn left(&self) -> (u64, u64) {
+        let ContextReport { window, used, summary_at, .. } = *self.report;
+        let end = summary_at.unwrap_or(window).min(window);
+        let used = if self.is_known { used } else { 0 };
+        (end.saturating_sub(used), window.saturating_sub(end.max(used)))
+    }
+
+    /// Of the names, and of whole rows.
+    fn legend_widths(&self) -> (usize, usize) {
+        match self.width {
+            NARROW.. => (21, 40),
+            TINY.. => (16, 35),
+            _ => {
+                let names = self.width.saturating_sub(3 + NUMBER).min(20);
+                (names, names + 3 + NUMBER)
+            }
+        }
+    }
+
+    fn legend(&self, marked: Option<Tint>, names: usize, has_air: bool) -> Vec<Line> {
+        let (free, kept) = self.left();
+        let mut rows = Vec::new();
+        let mut row = |part: Part, name: &str, tokens: u64, is_marked: bool| {
+            let is_empty = tokens == 0;
+            let is_kind = matches!(part, Part::Filled(_));
+            let style = if is_kind && !is_empty { TEXT } else { SOFT };
+            let mut line = Line::default();
+            let is_tiny = self.width < TINY;
+            if !is_tiny {
+                line.push(if is_marked { " › " } else { "   " }, ACCENT.bold());
+            }
+            line.push_line(&if is_empty && is_kind {
+                Line::new("  ", TEXT)
+            } else {
+                self.cells.swatch(part)
+            });
+            line.push(&format!(" {:<names$}", text::shorten(name, names.saturating_sub(1))), style);
+            let number = if self.is_known { format::count(tokens) } else { "…".to_owned() };
+            let number = if is_empty && self.is_known { "–".to_owned() } else { number };
+            line.push(&format!("{number:>NUMBER$}"), style);
+            if !is_tiny {
+                let share = if is_empty || !self.is_known { String::new() } else { self.share(tokens) };
+                line.push(&format!("{share:>7} "), SOFT);
+            }
+            if is_marked {
+                line.restyle(0, line.text.len(), |style| style.on(Paper::Chosen));
+            }
+            rows.push(line);
         };
-        let names = self.names;
-        let starting = |name: &String| {
-            let row = format!("{:>NUMBER$}{GAP}{SERVERS:<names$}{} is starting", "…", text::exact(name));
-            cut(Line::new(&row, SOFT), self.width)
+        for tint in Tint::ALL {
+            row(Part::Filled(tint), name_of(tint), self.tokens_of(tint), marked == Some(tint));
+        }
+        let first_free = Tint::ALL.len();
+        row(Part::Free, "Free", free, false);
+        if kept > 0 {
+            row(Part::Kept, if names > 20 { "Kept for the summary" } else { "For the summary" }, kept, false);
+        }
+        if has_air {
+            rows.insert(first_free, Line::default());
+        }
+        rows
+    }
+
+    /// Of the whole window.
+    fn share(&self, tokens: u64) -> String {
+        let share = tokens as f64 * 100.0 / self.report.window.max(1) as f64;
+        if share < 1.0 { "<1%".to_owned() } else { format!("{share:.0}%") }
+    }
+
+    /// What a kind is made of, the largest first.
+    fn items(&self, marked: Option<Tint>) -> Vec<Item> {
+        let is_shown = |tint: Tint| marked.is_none_or(|marked| marked == tint);
+        let starting = self.report.uncounted().filter(|_| is_shown(Tint::Servers)).map(|name| Item {
+            tint: Tint::Servers,
+            tokens: None,
+            label: text::exact(name).into_owned(),
+            note: "starting".to_owned(),
+        });
+        let parts = self.report.parts.iter().filter(|part| is_shown(kind_of(part.kind))).map(|part| Item {
+            tint: kind_of(part.kind),
+            tokens: Some(part.tokens),
+            label: self.label(part),
+            note: note(part),
+        });
+        let mut items: Vec<Item> = parts.chain(starting).collect();
+        if marked.is_some() {
+            // What nobody can count yet stands above a long list, where it is seen.
+            items.sort_by_key(|item| Reverse(item.tokens.unwrap_or(u64::MAX)));
+        }
+        items
+    }
+
+    fn title(&self, marked: Option<Tint>, count: usize, room: usize, is_busy: bool) -> Line {
+        let mut line = Line::new(marked.map_or("Largest", name_of), TEXT.bold());
+        let words = match count {
+            _ if !self.is_known => if is_busy { "after this step" } else { "…" }.to_owned(),
+            0 => "none".to_owned(),
+            _ if count > room && marked.is_some() => format!("{count} in all"),
+            _ => String::new(),
         };
-        // Those stand above a long list, where they are seen.
-        let mut out: Vec<Line> = report.uncounted().map(starting).collect();
-        out.extend(report.parts.iter().take(PARTS).map(row));
-        let rest = report.parts.get(PARTS..).unwrap_or_default();
+        if !words.is_empty() {
+            line.push(&format!("{GAP}{words}"), SOFT);
+        }
+        cut(line, self.width)
+    }
+
+    /// `■   24k   Read src/checkout/discounts.rs   3 times`
+    fn row(&self, item: &Item) -> Line {
+        let mut line = self.cells.swatch(Part::Filled(item.tint));
+        let tokens = item.tokens.map_or_else(|| "…".to_owned(), format::count);
+        line.push(&format!("{tokens:>0$}{GAP}", NUMBER + 1), TEXT);
+        let note = if item.note.is_empty() { String::new() } else { format!("{GAP}{}", item.note) };
+        let left = self.width.saturating_sub(line.width());
+        // A name that is cut to nothing helps nobody.
+        let note = if text::width(&note) + 12 > left { String::new() } else { note };
+        line.push(&fitted(&item.label, left - text::width(&note)), TEXT);
+        line.push(&note, SOFT);
+        cut(line, self.width)
+    }
+
+    /// Every part of a kind, or of all of them.
+    fn whole_list(&self, tint: Option<Tint>) -> Vec<Line> {
+        let items = self.items(tint);
+        let tokens = tint.map_or(self.report.used, |tint| self.tokens_of(tint));
+        let mut heading = Line::new(tint.map_or("Everything", name_of), TEXT.bold());
+        heading.push(&format!("{GAP}{}{GAP}{}", format::count(tokens), self.share(tokens)), SOFT);
+        let mut out = vec![cut(heading, self.width), Line::default()];
+        out.extend(items.iter().take(PARTS).map(|item| self.row(item)));
+        let rest = items.get(PARTS..).unwrap_or_default();
         if !rest.is_empty() {
-            let tokens = rest.iter().map(|part| part.tokens).sum();
+            let tokens = rest.iter().filter_map(|item| item.tokens).sum();
             let words = format::plural(rest.len(), "smaller part", "smaller parts");
-            out.push(Line::new(&format!("{:>NUMBER$}{GAP}{words}", format::count(tokens)), SOFT));
+            out.push(Line::new(&format!("  {:>1$}{GAP}{words}", format::count(tokens), NUMBER + 1), SOFT));
         }
         out
     }
 
-    /// What a part is called, with the words that calls have in the conversation.
-    fn label(&self, part: &ContextPart, room: usize) -> String {
-        let name = self.near(&text::exact(&part.name).replace('\n', " "));
-        let words = match part.kind {
-            _ if name.is_empty() => part.kind.words().to_owned(),
-            ContextKind::Result => as_in_the_conversation(&name),
-            _ => name,
-        };
-        // Of a path the end says more, and of a command the beginning.
-        if words.split(' ').count() > 2 {
-            text::shorten(&words, room).into_owned()
-        } else {
-            text::shorten_middle(&words, room).into_owned()
-        }
+    fn can_be_summarized(&self) -> bool {
+        let is_said = |part: &ContextPart| matches!(part.kind, ContextKind::Answers | ContextKind::Result);
+        self.report.parts.iter().any(is_said)
     }
 
-    /// What stands between backticks is something to type.
-    fn advice(&self, advice: &str) -> Line {
-        Line::with_code(&self.near(&text::exact(advice)), SOFT)
+    /// What can be done, each with its key.
+    fn hints(&self, context: &Context, is_sure: bool) -> Vec<Line> {
+        let point = |words: String| {
+            let mut line = Line::new(&format!("{POINT} "), SOFT);
+            line.push_line(&Line::with_code(&words, SOFT));
+            line
+        };
+        let file = |name: &str| {
+            let name = self.near(&text::exact(name));
+            text::shorten_middle(name.split_once(' ').map_or(&*name, |(_, file)| file), 40).into_owned()
+        };
+        let mut hints = Vec::new();
+        if context.is_summarizing {
+            hints.push(point("Summarizing the conversation …".to_owned()));
+        } else if is_sure {
+            let mut line = Line::new("c", ACCENT.bold());
+            line.push(&SURE[1..], TEXT);
+            hints.push(line);
+        } else if let Some(why) = &context.why_not {
+            hints.push(Line::new(
+                &format!("{POINT} No summary. {}", text::prose(&why.replace('\n', " "))),
+                WARN,
+            ));
+        }
+        for hint in self.report.hints() {
+            hints.push(match hint {
+                ContextHint::Summary(_) if context.is_summarizing || is_sure => continue,
+                ContextHint::Summary(room) => {
+                    let mut line = Line::new("c ", ACCENT.bold());
+                    line.push(
+                        &format!("summarizes now and makes about {} of room", format::count(room)),
+                        SOFT,
+                    );
+                    line
+                }
+                ContextHint::Unused(ContextPart { name, tokens, .. }) => {
+                    let (name, tokens) = (text::exact(name), format::count(*tokens));
+                    point(format!("{name} takes {tokens} and wasn't used. Switch it off in `/mcp`"))
+                }
+                ContextHint::Again(ContextPart { name, tokens, count, .. }) => point(format!(
+                    "{} was read {count} times and takes {}",
+                    file(name),
+                    format::count(*tokens)
+                )),
+                ContextHint::Long(ContextPart { name, tokens, .. }) => {
+                    let name = text::shorten_middle(&self.near(&text::exact(name)), 40).into_owned();
+                    point(format!("{name} is long: {} with every request", format::count(*tokens)))
+                }
+            });
+        }
+        hints
+    }
+
+    /// What a part is called, with the words that calls have in the conversation.
+    fn label(&self, part: &ContextPart) -> String {
+        let name = self.near(&text::exact(&part.name).replace('\n', " "));
+        match part.kind {
+            ContextKind::Program => "Blink Code's instructions".to_owned(),
+            ContextKind::Facts => "Session details".to_owned(),
+            ContextKind::Skills => "Your skills".to_owned(),
+            _ if name.is_empty() => {
+                let words = part.kind.words();
+                let (first, rest) = words.split_at(words.len().min(1));
+                format!("{}{rest}", first.to_uppercase())
+            }
+            ContextKind::Result => as_in_the_conversation(&name),
+            _ => name,
+        }
     }
 
     /// Nobody needs to read the folder they are in.
@@ -229,26 +499,38 @@ impl Page<'_> {
         }
         text
     }
+}
 
-    fn named(&self, name: &str, words: &Line) -> Line {
-        let mut line = Line::new(&format!("{name:<0$}", self.names), SOFT);
-        line.push_line(words);
-        cut(line, self.width)
-    }
+/// The names beside the map, all of one width.
+struct Legend {
+    rows: Vec<Line>,
+    width: usize,
+}
 
-    fn fitting(&self, words: Line, parts: &[(String, Style)]) -> Line {
-        self.fitting_behind(self.named("", &words), parts)
-    }
-
-    /// Each part stands there whole or not at all.
-    fn fitting_behind(&self, mut line: Line, parts: &[(String, Style)]) -> Line {
-        for (part, style) in parts {
-            if line.width() + text::width(part) > self.width {
-                break;
-            }
-            line.push(part, *style);
+fn note(part: &ContextPart) -> String {
+    let count = part.count as usize;
+    match part.kind {
+        ContextKind::Server if count > 0 => {
+            let tools = format::plural(count, "tool", "tools");
+            if part.is_unused { format!("{tools}, not used") } else { tools }
         }
-        cut(line, self.width)
+        ContextKind::Result if count > 1 => format!("{count} times"),
+        // Whoever never used one asks why they cost something.
+        ContextKind::Skills if count > 0 => {
+            format!("{}, read when used", format::plural(count, "name", "names"))
+        }
+        ContextKind::Facts => "date, folder, Git, agents".to_owned(),
+        ContextKind::Pictures if count > 1 => format!("{count} of them"),
+        _ => String::new(),
+    }
+}
+
+/// Of a path the end says more, and of a command the beginning.
+fn fitted(words: &str, room: usize) -> String {
+    if words.split(' ').count() > 2 {
+        text::shorten(words, room).into_owned()
+    } else {
+        text::shorten_middle(words, room).into_owned()
     }
 }
 

@@ -31,6 +31,39 @@ pub enum Ink {
     Type,
     /// A color a command chose for its own output.
     Ansi(u8),
+    /// A cell of the context window, by what fills it. It is quiet while another one is marked.
+    Filled {
+        tint: Tint,
+        is_quiet: bool,
+    },
+    /// A cell that nothing fills.
+    Unfilled,
+}
+
+/// What fills the context window, in the order in which the model reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tint {
+    Program,
+    Tools,
+    Servers,
+    Instructions,
+    Skills,
+    Conversation,
+    Results,
+    Pictures,
+}
+
+impl Tint {
+    pub const ALL: [Self; 8] = [
+        Self::Program,
+        Self::Tools,
+        Self::Servers,
+        Self::Instructions,
+        Self::Skills,
+        Self::Conversation,
+        Self::Results,
+        Self::Pictures,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]

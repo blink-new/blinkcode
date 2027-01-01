@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::{
     app::Look,
     own_theme::OwnTheme,
-    style::{Ink, Paper, Style},
+    style::{Ink, Paper, Style, Tint},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,9 @@ struct Tones {
     string: Rgb,
     number: Rgb,
     kind: Rgb,
+    /// What fills the context window, in the order of [`Tint`]. Blink's blue is the conversation, and greys are what is
+    /// ours. Two that stand beside each other differ in lightness too.
+    filling: [Rgb; 8],
 }
 
 const ON_DARK: Tones = Tones {
@@ -52,6 +55,16 @@ const ON_DARK: Tones = Tones {
     string: Rgb(0x66, 0xdf, 0xb0),
     number: Rgb(0x85, 0xdb, 0xef),
     kind: Rgb(0x85, 0xdb, 0xef),
+    filling: [
+        Rgb(0x5d, 0x66, 0x78),
+        Rgb(0x98, 0xa2, 0xb6),
+        Rgb(0x7a, 0x63, 0xc9),
+        Rgb(0xb9, 0xa6, 0xf2),
+        Rgb(0x2f, 0x8f, 0x9a),
+        Rgb(0x4c, 0x7d, 0xff),
+        Rgb(0x8f, 0xd0, 0xf5),
+        Rgb(0xc7, 0x7b, 0xd6),
+    ],
 };
 const ON_LIGHT: Tones = Tones {
     brand: Rgb(0x29, 0x5c, 0xe8),
@@ -64,6 +77,16 @@ const ON_LIGHT: Tones = Tones {
     string: Rgb(0x00, 0x69, 0x4a),
     number: Rgb(0x00, 0x60, 0x81),
     kind: Rgb(0x00, 0x60, 0x81),
+    filling: [
+        Rgb(0x8a, 0x93, 0xa5),
+        Rgb(0x5b, 0x64, 0x75),
+        Rgb(0x9d, 0x86, 0xe0),
+        Rgb(0x5f, 0x45, 0xad),
+        Rgb(0x2f, 0x96, 0xa1),
+        Rgb(0x29, 0x5c, 0xe8),
+        Rgb(0x4d, 0x9f, 0xdb),
+        Rgb(0xa2, 0x4b, 0xb5),
+    ],
 };
 
 /// The colors of Blink itself, which no theme changes. Where nobody knows the ground, they are those of the text.
@@ -255,6 +278,9 @@ struct Inks {
     number: Rgb,
     kind: Rgb,
     brand: Rgb,
+    /// Each as it is, and quiet.
+    filling: [[Rgb; 2]; 8],
+    unfilled: Rgb,
     /// `None` is the text color.
     tag: Option<Rgb>,
 }
@@ -310,6 +336,11 @@ impl Tones {
             string: own.string.unwrap_or(ours.string),
             number: own.number.unwrap_or(ours.number),
             kind: own.kind.unwrap_or(ours.kind),
+            filling: {
+                let mut filling = ours.filling;
+                filling[Tint::Conversation as usize] = own.accent.unwrap_or(ours.brand);
+                filling
+            },
         }
     }
 }
@@ -509,6 +540,8 @@ impl Palette {
             number: middle(tones.number),
             kind: middle(tones.kind),
             brand: tones.brand,
+            filling: tones.filling.map(|color| [middle(color), Rgb(0x76, 0x76, 0x76)]),
+            unfilled: Rgb(0x76, 0x76, 0x76),
             tag: None,
         };
         Self { badges: Badges::of(&inks), inks, papers: None, ours: None }
@@ -536,6 +569,8 @@ impl Palette {
             Ink::Number => inks.number,
             Ink::Type => inks.kind,
             Ink::Brand => inks.brand,
+            Ink::Filled { tint, is_quiet } => inks.filling[tint as usize][usize::from(is_quiet)],
+            Ink::Unfilled => inks.unfilled,
             Ink::Tag => return inks.tag,
         })
     }
@@ -613,6 +648,12 @@ impl Inks {
             number: or(own.number, readable(tones.number)),
             kind: or(own.kind, readable(tones.kind)),
             brand: tones.brand,
+            filling: tones.filling.map(|color| {
+                let color =
+                    until_readable(color, text, paper, if wish.is_strong { READABLE } else { FAINTEST });
+                [color, mix(paper, color, 0.3)]
+            }),
+            unfilled: mix(paper, text, if wish.is_strong { 0.2 } else { 0.1 }),
             tag: None,
         }
     }
@@ -633,6 +674,8 @@ impl Inks {
             number: tag,
             kind: tag,
             brand: tag,
+            filling: [[tag; 2]; 8],
+            unfilled: tag,
             tag: Some(tag),
         }
     }
@@ -681,6 +724,17 @@ fn write_sixteen(style: Style, out: &mut Vec<u8>) {
         Ink::Warn | Ink::Number => b";33",
         Ink::Keyword | Ink::Rose => b";35",
         Ink::Type => b";36",
+        Ink::Unfilled => b"",
+        Ink::Filled { tint, .. } => match tint {
+            Tint::Program => b"",
+            Tint::Tools => b";33",
+            Tint::Servers => b";35",
+            Tint::Instructions => b";32",
+            Tint::Skills => b";95",
+            Tint::Conversation => b";34",
+            Tint::Results => b";36",
+            Tint::Pictures => b";31",
+        },
     };
     out.extend_from_slice(code);
     if let Ink::Ansi(index @ 0..=7) = style.ink {
@@ -891,6 +945,51 @@ mod tests {
                 assert!((blue(a) - blue(b)).abs() >= 24, "{ground:?} {a:?} {b:?}");
             }
         }
+    }
+
+    /// How different two colors look: the distance in Oklab, times 100. 2 can just be told apart side by side.
+    fn distance(a: Rgb, b: Rgb) -> f32 {
+        let lab = |color: Rgb| {
+            let [r, g, b] = [color.0, color.1, color.2].map(|value| {
+                let value = f32::from(value) / 255.0;
+                if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+            });
+            let l = (0.412_221 * r + 0.536_333 * g + 0.051_446 * b).cbrt();
+            let m = (0.211_903 * r + 0.680_700 * g + 0.107_397 * b).cbrt();
+            let s = (0.088_302 * r + 0.281_719 * g + 0.629_979 * b).cbrt();
+            [
+                0.210_454 * l + 0.793_618 * m - 0.004_072 * s,
+                1.977_998 * l - 2.428_592 * m + 0.450_594 * s,
+                0.025_904 * l + 0.782_772 * m - 0.808_676 * s,
+            ]
+        };
+        let (a, b) = (lab(a), lab(b));
+        a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt() * 100.0
+    }
+
+    /// The map of the context: each kind can be seen on the ground, and told apart from the one beside it. The quiet ones
+    /// are quieter than the marked one, and what is free is the quietest.
+    #[test]
+    fn what_fills_the_context_can_be_told_apart() {
+        for (name, text, paper) in GROUNDS {
+            let theme = Theme::new(Depth::True, Some(Ground { text, paper }));
+            let color = |tint, is_quiet| theme.colors(Style::ink(Ink::Filled { tint, is_quiet })).0;
+            let free = theme.colors(Style::ink(Ink::Unfilled)).0;
+            for tint in Tint::ALL {
+                let found = contrast(color(tint, false), paper);
+                assert!(found >= 3f32.min(contrast(text, paper) * 0.8) - 0.01, "{name}: {tint:?} {found}");
+                let quiet = contrast(color(tint, true), paper);
+                assert!(quiet < found && quiet > 1.08, "{name}: {tint:?} {quiet}");
+                assert!(contrast(free, paper) < found, "{name}: {tint:?}");
+            }
+            for pair in Tint::ALL.windows(2) {
+                let found = distance(color(pair[0], false), color(pair[1], false));
+                assert!(found >= 10.0, "{name}: {pair:?} {found}");
+            }
+        }
+        // Where there are 16 colors, the same holds for their codes.
+        let code = |tint| codes(Depth::Sixteen, Style::ink(Ink::Filled { tint, is_quiet: false }));
+        assert!(Tint::ALL.windows(2).all(|pair| code(pair[0]) != code(pair[1])));
     }
 
     #[test]

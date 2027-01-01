@@ -9,7 +9,7 @@ use crate::{
     commands::{self, Asked},
     find::Find,
     look::{
-        context,
+        context::{self, Context},
         frame::{choose, put_row},
         signs::GAP,
         usage as usage_look,
@@ -142,19 +142,65 @@ impl App {
         usage_look::status(status, &own, &servers::counted(&self.servers), &self.meter, width)
     }
 
-    /// The agent has to look what fills the conversation, and until then the bar is there.
+    /// The agent has to look what fills the conversation. Until then the numbers of the last time are there.
     pub(super) fn open_context(&mut self) {
-        self.open_page(Page::new("Context", About::Context(Box::default())));
+        let context = Context { report: self.context_known.clone(), is_asked: true, ..Context::default() };
+        self.open_page(Page::new("Context", About::Context(Box::new(context))));
         self.commands.push(Command::Context);
+    }
+
+    /// Something has happened while the page is open, so it fills in front of one's eyes. The agent answers between two
+    /// steps, and until then it isn't asked again.
+    pub(super) fn follow_context(&mut self, body: &EventBody) {
+        let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) else { return };
+        match body {
+            EventBody::Context { .. } => return,
+            EventBody::CompactionStarted => (context.is_summarizing, context.why_not) = (true, None),
+            EventBody::Compacted { .. } => (context.is_summarizing, context.why_not) = (false, None),
+            EventBody::TurnFinished { .. } => context.is_summarizing = false,
+            // That there is nothing to summarize is said in the same way as everything else.
+            EventBody::CompactionFailed { reason: why } | EventBody::Notice { text: why }
+                if context.is_summarizing =>
+            {
+                (context.is_summarizing, context.why_not) = (false, Some(why.clone()));
+            }
+            _ => {}
+        }
+        if !context.is_asked {
+            context.is_asked = true;
+            self.commands.push(Command::Context);
+        }
+    }
+
+    /// A letter that was typed by mistake summarizes nothing: it takes a second one.
+    fn summarize_from_page(&mut self) {
+        if !self.is_second(&Again::Summarize) {
+            return self.ask_again(Again::Summarize, context::SURE);
+        }
+        if let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) {
+            (context.is_summarizing, context.why_not) = (true, None);
+        }
+        self.carry_out(commands::read("/compact"));
+    }
+
+    /// From the whole list of one kind back to the map, where that one is still marked.
+    fn leave_list(&mut self) -> bool {
+        let Some(page) = &mut self.page else { return false };
+        let About::Context(context) = &mut page.about else { return false };
+        let Some(choice) = context.list.take() else { return false };
+        page.begin();
+        page.selected = choice;
+        true
     }
 
     /// It has looked. Whoever has gone on meanwhile isn't interrupted.
     pub(super) fn knows_context(&mut self, report: ContextReport) {
-        if self.meter.context == 0 {
-            // The last line of the screen says the same as the page.
-            (self.meter.context, self.meter.window) = (report.used, report.window);
-        }
+        // The last line of the screen says the same as the page, also between two answers.
+        (self.meter.context, self.meter.window) = (report.used, report.window);
+        self.meter.counted_for.clone_from(&report.model);
+        self.context_known = Some(report.clone());
         let Some(About::Context(context)) = self.page.as_mut().map(|page| &mut page.about) else { return };
+        context.is_asked = false;
         let starting = |report: &ContextReport| report.starting.clone();
         let waited_for = context.report.as_ref().map(starting).unwrap_or_default();
         let is_news = report.starting != waited_for;
@@ -178,8 +224,8 @@ impl App {
         }
     }
 
-    /// What stands on it now, in a window with room for so many columns.
-    fn sheet(&self, about: &mut About, marked: usize, width: usize) -> Sheet {
+    /// What stands on it now, in a window with room for so many columns and rows.
+    fn sheet(&self, about: &mut About, marked: usize, (width, height): (usize, usize)) -> Sheet {
         match about {
             About::Words(document) => {
                 document.height(width);
@@ -261,20 +307,18 @@ impl App {
                 rows: usage_look::doctor(notes.as_deref(), &servers::troubles(&self.servers), width),
                 ..Sheet::default()
             },
-            About::Context(context) => Sheet {
-                rows: {
+            About::Context(context) => {
+                let around = context::Around {
+                    meter: &self.meter,
                     // Names from the person's home begin with `~`, and the session knows the whole path.
-                    let folders = [&*self.options.folder, &*self.folder];
-                    context::rows(context, &self.meter, folders, self.turn.is_some(), width)
-                },
-                aside: self.model_name(),
-                keys: match &context.report {
-                    Some(_) if context.has_details => vec![('d', "overview")],
-                    Some(_) => vec![('d', "every part")],
-                    None => Vec::new(),
-                },
-                ..Sheet::default()
-            },
+                    folders: [&*self.options.folder, &*self.folder],
+                    is_busy: self.turn.is_some(),
+                    is_sure: self.waits_for_second(&Again::Summarize),
+                    depth: self.depth,
+                    room: (width, height),
+                };
+                Sheet { aside: self.model_name(), ..context::sheet(context, marked, &around) }
+            }
             About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Calls => self.calls_sheet(),
             About::Call(call) => self.call_sheet(call, width),
@@ -384,10 +428,11 @@ impl App {
                 let settings = settings.clone();
                 self.change_setting(at, &settings);
             }
-            (About::Context(context), Did::Key('d', _)) => {
-                context.has_details = !context.has_details;
-                page.scroll = 0;
+            (About::Context(context), Did::Choice(at)) => {
+                context.list = Some(at);
+                page.begin();
             }
+            (About::Context(_), Did::Key('c', _)) => self.summarize_from_page(),
             (About::Goal, Did::Key(key, _)) => {
                 let words = if key == 's' { "stop" } else { "go on" };
                 self.commands.push(Command::Goal { words: words.to_owned() });
@@ -659,7 +704,7 @@ impl App {
         let is_letter = !(key.ctrl || key.alt);
         // It was opened from a list, so there one goes on.
         let leaves = key.code == Code::Escape || key.code == Code::Char('q') && is_letter;
-        if leaves && self.leave_command() {
+        if leaves && (self.leave_command() || self.leave_list()) {
             return;
         }
         let Some(page) = &mut self.page else { return };
@@ -681,9 +726,13 @@ impl App {
             Code::Char(letter) if is_letter && page.letters.contains(&letter) => {
                 let did = Did::Key(letter, page.selected);
                 // Only what can't be taken back has to be read first. More or less detail comes at once.
-                let is_harmless =
-                    !matches!(page.about, About::Goal | About::Planned { .. } | About::InBackground(_));
-                if is_harmless || page.quiet.is_armed() && !key.repeat && !key.burst {
+                let is_harmless = !matches!(
+                    page.about,
+                    About::Goal | About::Planned { .. } | About::InBackground(_) | About::Context(_)
+                );
+                // What is asked for a second time was read already.
+                let was_read = page.quiet.is_armed() || self.second == Some(Again::Summarize);
+                if is_harmless || was_read && !key.repeat && !key.burst {
                     // A tick takes nothing away from what was read.
                     if !matches!(page.about, About::Servers(_)) {
                         page.quiet.begin_again(self.now);
@@ -691,6 +740,8 @@ impl App {
                     self.page_does(did);
                 }
             }
+            // There is nothing more behind it.
+            Code::Enter | Code::Char(' ') if matches!(page.about, About::Context(_)) && !page.has_enter => {}
             Code::Enter | Code::Char(' ') if is_letter && page.choices > 0 => {
                 let did = Did::Choice(page.selected);
                 if page.quiet.is_armed() && !key.repeat && !key.burst {
@@ -715,6 +766,8 @@ impl App {
         {
             // It is ticked at once, and what that means stands below it.
             servers.tick(at, &self.servers);
+            page.selected = at;
+        } else if matches!(page.about, About::Context(_)) && !page.has_enter {
             page.selected = at;
         } else if page.selected == at && page.quiet.is_armed() {
             page.quiet.begin_again(self.now);
@@ -748,11 +801,11 @@ impl App {
         let follows = grows && page.below() == 0;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
         let head = self.page_top(screen);
-        let sheet = self.sheet(&mut page.about, page.selected, place.width);
         // The title and the keys, each with a blank row. In a very low window only the content.
         let height = bottom.saturating_sub(head);
         let around = if height >= 8 { 2 } else { 0 };
         let room = height.saturating_sub(2 * around).max(1);
+        let sheet = self.sheet(&mut page.about, page.selected, (place.width, room));
         // What a command came to stands at its end. Whoever looks for something begins there.
         let is_command = |call: &Call| {
             let tool = self.transcript.call(call.item);
@@ -825,11 +878,16 @@ impl App {
                 screen.highlight(cols.start, row, cols.end, paper);
             }
         }
+        for area in sheet.areas.iter().filter(|area| (page.scroll..page.scroll + room).contains(&area.row)) {
+            let row = first + area.row - page.scroll;
+            screen.areas.push(Area { row, ..area.clone() }.moved(place.left, 0));
+        }
         // The one that begins above the window can reach into it.
         let above = sheet.choices.partition_point(|row| *row <= page.scroll).saturating_sub(1);
         let in_sight = |(_, row): &(usize, &usize)| **row < page.scroll + room;
-        for (at, row) in sheet.choices.iter().enumerate().skip(above).take_while(in_sight) {
-            let end = sheet.choices.get(at + 1).copied().unwrap_or(page.height);
+        let choices = if sheet.marks_itself { &[][..] } else { &sheet.choices[..] };
+        for (at, row) in choices.iter().enumerate().skip(above).take_while(in_sight) {
+            let end = choices.get(at + 1).copied().unwrap_or(page.height);
             let its_own = (*row..end).filter(|row| !sheet.apart.contains(row));
             for row in its_own.filter_map(|row| row.checked_sub(page.scroll)).filter(|row| *row < room) {
                 screen.areas.push(Area::new(first + row, place.mark..place.right, Hit::Choice(at)));
@@ -864,7 +922,8 @@ fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> (Line, String) {
     // What starts programs or takes something away stands there once it counts.
     let is_careful = matches!(page.about, About::Servers(_) | About::Rules(_) | About::InBackground(_));
     let counts = page.quiet.is_armed() || !is_careful;
-    let letters = sheet.keys.iter().filter(|(letter, _)| counts || *letter != 'x');
+    let is_named = |(letter, does): &&(char, &str)| !does.is_empty() && (counts || *letter != 'x');
+    let letters = sheet.keys.iter().filter(is_named);
     let letters: Vec<(String, &str)> = letters.map(|(letter, does)| (key_name(*letter), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {

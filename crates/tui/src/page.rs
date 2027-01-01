@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::{
     app::{Aside, Call},
+    areas::Area,
     background::OneCommand,
     changes::Since,
     composer::Composer,
@@ -119,10 +120,13 @@ pub struct Sheet {
     pub enter: &'static str,
     /// What the arrows to the left and the right lead to, when there is anything.
     pub beside: &'static str,
-    /// More keys with what they do. Each is one letter.
+    /// More keys with what they do. Each is one letter, and one without words has its own row on the page.
     pub keys: Vec<(char, &'static str)>,
     /// A time or an amount on it moves, so it is drawn again every second.
     pub moves: bool,
+    /// Its rows show which one is marked, and `areas` what a click on them chooses, counted from its first row.
+    pub marks_itself: bool,
+    pub areas: Vec<Area>,
 }
 
 /// What somebody did on a page.
@@ -154,6 +158,8 @@ pub struct Page {
     pub choices: usize,
     pub letters: Vec<char>,
     pub has_beside: bool,
+    /// Enter does something to the marked one.
+    pub has_enter: bool,
     pub moves: bool,
 }
 
@@ -171,6 +177,7 @@ impl Page {
             choices: 0,
             letters: Vec::new(),
             has_beside: false,
+            has_enter: false,
             moves: false,
         }
     }
@@ -213,6 +220,7 @@ impl Page {
         (self.choices, self.moves) = (sheet.choices.len(), sheet.moves);
         self.letters = sheet.keys.iter().map(|(letter, _)| *letter).collect();
         self.has_beside = !sheet.beside.is_empty();
+        self.has_enter = !sheet.enter.is_empty();
         self.selected = self.selected.min(self.choices.saturating_sub(1));
         // The rows of a long list aren't in the sheet.
         let height = self.height;

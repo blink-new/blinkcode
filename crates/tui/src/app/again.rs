@@ -18,6 +18,8 @@ pub(super) enum Again {
     Editor,
     /// `x` takes a rule away that protects something.
     RemoveRule(crate::rules_page::RuleRow),
+    /// `c` on the page of the context summarizes the conversation.
+    Summarize,
 }
 
 /// How long the first press counts, when nothing else is pressed.
@@ -40,6 +42,11 @@ impl App {
     /// This key is the second one for it.
     pub(super) fn is_second(&mut self, what: &Again) -> bool {
         self.second.take_if(|second| second == what).is_some()
+    }
+
+    /// The first press for it still counts.
+    pub(super) fn waits_for_second(&self, what: &Again) -> bool {
+        self.pressed_once.as_ref().is_some_and(|once| once.what == *what && self.now < once.until)
     }
 
     /// The next press does it, for as long as these words stand there. Without words it is for something that needs

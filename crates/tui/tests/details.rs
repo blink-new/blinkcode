@@ -183,7 +183,7 @@ fn a_long_name_of_a_model_loses_its_end() {
 /// `?` in a usual window: the keys that matter first, all of them at once, and the title once.
 #[test]
 fn the_keys_fit_into_a_usual_window() {
-    for (size, most) in [((80, 24), 12), ((120, 36), 8)] {
+    for (size, most) in [((80, 24), 13), ((120, 36), 9)] {
         let mut person = Person::with_agents(0);
         person.size = size;
         let page = person.types("?");

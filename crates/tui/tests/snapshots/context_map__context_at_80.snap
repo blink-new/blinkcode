@@ -1,0 +1,28 @@
+---
+source: crates/tui/tests/context_map.rs
+expression: person.screen()
+---
+          Context                                                deepseek-v4
+
+          76k of 200k used   39%
+          ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄     ■  Blink Code            1.9k    <1%
+          ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄     ■  Tools                 1.3k    <1%
+          ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄     ■  MCP servers           6.4k     3%
+          ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄     ■  Instructions           12k     6%
+          ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄     ■  Skills                 500    <1%
+          ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄     ■  Conversation          9.5k     5%
+          ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄   › ■  Tool results           44k    22%
+          ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄     ■  Pictures               100    <1%
+          ▄ ▄ ▄ ▄ ▄ ▖ ▖ ▖ ▖ ▖ ▖ ▖     ■  Free                   92k    46%
+          ▖ ▖ ▖ ▖ ▖ ▖ ▖ ▖ ▖ ▖ ▖ ▖     □  Kept for the summary   32k    16%
+
+          Tool results   4 in all
+          ■    24k   Read src/checkout/discounts.rs   3 times
+          ■    17k   Run cargo test --workspace --no-fail-fast -- --nocaptu…
+          ■   2.1k   Run git log --oneline
+
+          c summarizes now and makes about 47k of room
+
+          ↑↓ move    enter show all    esc back
+
+          deepseek-v4    ?  Ask first on (shift+tab change)      39% context

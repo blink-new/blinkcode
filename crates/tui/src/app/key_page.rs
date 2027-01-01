@@ -49,6 +49,7 @@ fn defaults(mac: bool) -> Vec<Binding> {
         ),
         key("up", "browse prompts", "down moves forward"),
         key("/", "show commands", ""),
+        key("/context", "show context use", "or click the percentage in the corner"),
         key("@", "find files", "folders work too"),
         key("!", "run a command", "outside the sandbox    tab complete    backspace exit when empty"),
         key("shift+tab", "change the mode", ""),
@@ -59,8 +60,8 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("ctrl+r", "search prompts", ""),
         key("ctrl+g", "open your editor", "ctrl+x ctrl+e does the same"),
         key("cmd+v", "paste text", ""),
-        key("ctrl+v", paste, ""),
         key("ctrl+s", "save draft", "press again at an empty prompt to restore it"),
+        key("ctrl+v", paste, ""),
         key("ctrl+b", "run in background", "press twice in tmux"),
         #[cfg(unix)]
         key("ctrl+z", "pause and go to the shell", "type fg to resume"),
