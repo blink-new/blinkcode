@@ -309,7 +309,7 @@ fn files(count: usize) -> String {
     plural(count, "file", "files").replacen(&count.to_string(), &number, 1)
 }
 
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     match bytes {
         0..1_000 => plural(bytes as usize, "byte", "bytes"),
         1_000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),

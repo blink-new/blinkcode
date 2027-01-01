@@ -7,7 +7,8 @@
 
 use std::{
     ffi::OsStr,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
@@ -16,7 +17,8 @@ use blinkcode_config::git;
 use blinkcode_protocol::report::FileCount;
 
 use crate::{
-    along::{Along, NEVER_WORK},
+    Claim,
+    along::{Along, NEVER_WORK, is_nobodys_work, names},
     copying,
 };
 
@@ -28,6 +30,13 @@ const RESULT_COPY: &str = "result";
 const AS_IT_IS: &str = "* -text !eol !filter !ident !working-tree-encoding !merge !diff\n";
 /// So much of a file with a conflict is shown.
 const LONGEST_CONFLICT: usize = 6_000;
+
+/// So many files of a copy are shown to its worker at the start, so large each and all together.
+const SHOWN: usize = 12;
+const SHOWN_FILE: u64 = 48 << 10;
+const SHOWN_BYTES: u64 = 96 << 10;
+/// A pattern that covers more files than this is a border and no reading list.
+const SHOWN_OF_A_PATTERN: usize = 6;
 
 /// The folder of one swarm.
 pub struct Home {
@@ -112,9 +121,92 @@ pub struct Delivery {
     pub conflicts: Vec<String>,
     /// Links, which can't be delivered.
     pub links: Vec<String>,
+    /// Files that stand there already as the result has them, such as after a program that was killed when
+    /// it had written them.
+    pub there: Vec<String>,
 }
 
 type Outcome<T> = Result<T, String>;
+
+/// Says that a folder is one of ours, and of which project.
+const OURS: &str = "ours";
+/// Says that the result is in the person's folder.
+const APPLIED: &str = "applied";
+
+/// The name of the folder of a swarm: the session it was started in, and which one it is there.
+pub(crate) fn name_of_home(session: &str, id: &str) -> String {
+    format!("{session}-{id}")
+}
+
+/// The session that a swarm with this folder was started in.
+fn session_of(home: &str) -> Option<String> {
+    let name = Path::new(home).file_name()?.to_str()?;
+    name.rsplit_once('-').map(|(session, _)| session.to_owned())
+}
+
+/// With less than this left on the disk, that is worth saying beside any trouble with files.
+#[cfg(unix)]
+const LITTLE_ROOM: u64 = 1 << 30;
+
+/// Git names the file that it could not write, and not that the disk is full.
+#[cfg(unix)]
+pub(crate) fn with_room(folder: &Path, why: String) -> String {
+    let about = folder.ancestors().find_map(|folder| rustix::fs::statvfs(folder).ok());
+    let free = about.map(|about| about.f_bavail * about.f_frsize);
+    match free.filter(|free| *free < LITTLE_ROOM) {
+        Some(free) => format!("{why} Only {} MB are free on this disk.", free >> 20),
+        None => why,
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn with_room(_: &Path, why: String) -> String {
+    why
+}
+
+/// A swarm that has a folder on this computer.
+pub struct Left {
+    pub folder: PathBuf,
+    /// The session it was started in. That can be gone already.
+    pub session: String,
+    /// The root of the project it worked for.
+    pub project: PathBuf,
+}
+
+impl Left {
+    /// Whether the person never got something that is in it. What can't be looked at may hold something.
+    /// Only reads, because the swarm can be at work in another program.
+    pub fn holds_work(&self) -> bool {
+        let home = Home {
+            repo: self.folder.join("repo"),
+            folder: self.folder.clone(),
+            project: self.project.clone(),
+            named: self.project.clone(),
+            inside: PathBuf::new(),
+            making: Mutex::default(),
+        };
+        home.holds_work().unwrap_or(true)
+    }
+}
+
+/// All swarms that have a folder in `homes`.
+pub fn left_in(homes: &Path) -> Vec<Left> {
+    let folders = fs::read_dir(homes).into_iter().flatten().flatten().map(|entry| entry.path());
+    let read = |folder: PathBuf| {
+        let ours = fs::read_to_string(folder.join(OURS)).ok()?;
+        let project = ours.lines().nth(1)?.into();
+        Some(Left { session: session_of(folder.to_str()?)?, project, folder })
+    };
+    folders.filter_map(read).collect()
+}
+
+/// Deletes everything of a swarm. Links are removed and never followed.
+pub fn delete_home(folder: &Path) -> Outcome<()> {
+    if !folder.join(OURS).is_file() {
+        return Err(format!("{} was not made by a swarm, so it stays.", folder.display()));
+    }
+    fs::remove_dir_all(folder).map_err(|error| format!("{} could not be deleted: {error}", folder.display()))
+}
 
 impl Home {
     /// Makes the folder, which must not exist, and takes in the project that `cwd` belongs to.
@@ -137,7 +229,8 @@ impl Home {
         let theirs = Theirs::find(&cwd)?;
         let project = theirs.as_ref().map_or_else(|| cwd.clone(), |theirs| theirs.root.clone());
         let inside = cwd.strip_prefix(&project).unwrap_or(Path::new("")).to_owned();
-        fs::write(folder.join("ours"), "A swarm of Blink Code lives here.\n")
+        // The project stands in it for whoever deletes what is saved about one.
+        fs::write(folder.join(OURS), format!("A swarm of Blink Code lives here.\n{}\n", text(&project)?))
             .map_err(|error| no_folder(folder, &error))?;
         let folder = real(folder)?;
         let repo = folder.join("repo");
@@ -221,6 +314,37 @@ impl Home {
         self.git(&["update-ref", &start_of(copy), commit]).map(drop)
     }
 
+    /// The files of a copy that a worker is shown at the start: those that are its own and there
+    /// already, then those the plan names. Nothing is said about what is left out, because the
+    /// worker can still read it.
+    pub fn to_show(&self, copy: &str, own: &[String], others: &[String]) -> Outcome<Vec<PathBuf>> {
+        let known: Vec<String> = names(&self.in_copy(copy, &["ls-files", "-z"])?).collect();
+        let mut wanted: Vec<&String> = Vec::new();
+        for (text, most) in
+            own.iter().map(|text| (text, SHOWN_OF_A_PATTERN)).chain(others.iter().map(|text| (text, 1)))
+        {
+            let Ok(claim) = Claim::parse(text) else { continue };
+            let covered: Vec<&String> =
+                known.iter().filter(|name| claim.covers(name)).take(most + 1).collect();
+            if covered.len() <= most {
+                wanted.extend(covered);
+            }
+        }
+        let (root, _) = self.place(copy);
+        let mut left = SHOWN_BYTES;
+        let mut shown: Vec<PathBuf> = Vec::new();
+        for path in wanted.into_iter().map(|name| root.join(name)) {
+            let size =
+                fs::symlink_metadata(&path).ok().filter(fs::Metadata::is_file).map(|about| about.len());
+            let Some(size) = size.filter(|size| *size <= left.min(SHOWN_FILE)) else { continue };
+            if shown.len() < SHOWN && !shown.contains(&path) && is_text(&path) {
+                left -= size;
+                shown.push(path);
+            }
+        }
+        Ok(shown)
+    }
+
     /// What stands in a copy now, as a commit on top of where it began.
     pub fn work(&self, copy: &str) -> Outcome<Work> {
         let start = self.commit_of(&start_of(copy))?;
@@ -232,6 +356,19 @@ impl Home {
         }
         let commit = self.commit(&tree, Some(&start), copy)?;
         Ok(Work { commit: Some(commit), changes })
+    }
+
+    /// Remembers a copy as it stands now, for [`back_to`](Self::back_to).
+    pub fn mark(&self, copy: &str) -> Outcome<String> {
+        self.in_copy(copy, &["add", "-A", "--", "."])?;
+        Ok(line(self.in_copy(copy, &["write-tree"])?))
+    }
+
+    /// Takes everything back that changed in a copy since `mark`. What Git ignores stays, so the next
+    /// check doesn't build everything again.
+    pub fn back_to(&self, copy: &str, mark: &str) -> Outcome<()> {
+        self.in_copy(copy, &["read-tree", "-u", "--reset", mark])?;
+        self.in_copy(copy, &["clean", "-q", "-ffd"]).map(drop)
     }
 
     /// Brings a commit onto the result, to be checked there. It counts only after [`keep`].
@@ -382,8 +519,7 @@ impl Home {
         Ok(contents)
     }
 
-    /// What has to be written into the person's folder, and what stands in the way. Writes
-    /// nothing. A file that is there already as the result has it needs nothing.
+    /// What has to be written into the person's folder, and what stands in the way. Writes nothing.
     pub fn delivery(&self, base: &str) -> Outcome<Delivery> {
         let changes = self.changes(base, &self.result()?)?;
         let mut delivery = Delivery::default();
@@ -405,14 +541,17 @@ impl Home {
             let new = change.new.as_ref().and_then(|_| contents.next());
             let path = change.path.split('/').fold(self.named.clone(), |path, name| path.join(name));
             let now = self.now(&change.path)?;
+            let is_program = change.new.is_some_and(|entry| entry.mode == Mode::Program);
             if now == Now::File(new.clone()) {
-                continue;
-            }
-            if now != Now::File(old) {
+                // The right to run it comes after its content, and could be missing.
+                if !is_program || may_run(&path) {
+                    delivery.there.push(change.path);
+                    continue;
+                }
+            } else if now != Now::File(old) {
                 delivery.conflicts.push(change.path);
                 continue;
             }
-            let is_program = change.new.is_some_and(|entry| entry.mode == Mode::Program);
             delivery.files.push(Delivered { name: change.path, path, content: new, is_program });
         }
         Ok(delivery)
@@ -459,6 +598,53 @@ impl Home {
             .collect()
     }
 
+    /// Files that a worker made and Git ignores, so they are no part of its work and don't come along with
+    /// it. Without what programs make again by themselves, and what was copied in at the start.
+    pub fn ignored(&self, copy: &str) -> Outcome<Vec<String>> {
+        let along = fs::read_to_string(self.folder.join("along")).unwrap_or_default();
+        let is_known = |name: &str| {
+            let is_part = |one: &str| one == name || one.ends_with('/') && name.starts_with(one);
+            // A folder that holds some of them is named as a whole.
+            along.lines().any(|one| is_part(one) || name.ends_with('/') && one.starts_with(name))
+        };
+        let found =
+            self.in_copy(copy, &["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"])?;
+        Ok(names(&found).filter(|name| !is_nobodys_work(name) && !is_known(name)).collect())
+    }
+
+    /// The result is in the person's folder, and the copies stay for what didn't come along.
+    pub fn mark_applied(&self) {
+        // Without it somebody is only told once too often that there is work in here.
+        fs::write(self.folder.join(APPLIED), "").ok();
+    }
+
+    /// A result that was not applied, work that didn't land, or files that Git ignores.
+    fn holds_work(&self) -> Outcome<bool> {
+        let landed = self.landed(&self.commit_of(&start_of(RESULT_COPY))?)?;
+        if !landed.is_empty() && !self.folder.join(APPLIED).exists() {
+            return Ok(true);
+        }
+        let copies = fs::read_dir(self.folder.join("copies")).map_err(|error| error.to_string())?;
+        for copy in copies.flatten().filter_map(|copy| copy.file_name().into_string().ok()) {
+            // One without a start was never finished, so nobody has worked in it.
+            if copy == RESULT_COPY || !self.has_copy(&copy) {
+                continue;
+            }
+            let has_landed = landed.iter().any(|(name, _)| *name == copy);
+            if !has_landed && self.is_changed(&copy)? || !self.ignored(&copy)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Like [`work`](Self::work), and leaves everything as it is.
+    fn is_changed(&self, copy: &str) -> Outcome<bool> {
+        let start = start_of(copy);
+        let same = self.in_copy(copy, &["diff", "--quiet", "--no-ext-diff", "--no-textconv", &start, "--"]);
+        Ok(same.is_err() || !self.in_copy(copy, &["ls-files", "-o", "--exclude-standard", "-z"])?.is_empty())
+    }
+
     /// Deletes one copy, whatever is in it. The caller has made sure that nothing is lost.
     pub fn remove_copy(&self, copy: &str) {
         let _one_at_a_time = self.one_at_a_time();
@@ -474,11 +660,7 @@ impl Home {
 
     /// Deletes everything of this swarm. Links are removed and never followed.
     pub fn remove(&self) -> Outcome<()> {
-        if !self.folder.join("ours").is_file() {
-            return Err(format!("{} was not made by a swarm, so it stays.", self.folder.display()));
-        }
-        fs::remove_dir_all(&self.folder)
-            .map_err(|error| format!("{} could not be deleted: {error}", self.folder.display()))
+        delete_home(&self.folder)
     }
 
     fn make_repo(&self, theirs: Option<&Theirs>) -> Outcome<()> {
@@ -698,6 +880,24 @@ impl Theirs {
             root,
         }))
     }
+}
+
+/// As far as its beginning tells.
+fn is_text(path: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = fs::File::open(path).and_then(|file| file.take(1_024).read_to_end(&mut start));
+    read.is_ok() && !start.contains(&0)
+}
+
+#[cfg(unix)]
+fn may_run(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(file).is_ok_and(|about| about.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn may_run(_: &Path) -> bool {
+    true
 }
 
 fn start_of(copy: &str) -> String {

@@ -20,8 +20,8 @@ use blinkcode_engine::{Agents, Limits, Price, Resume, Session, SwarmSetup};
 #[cfg(unix)]
 use blinkcode_engine::{Hook, HookAction};
 use blinkcode_protocol::{
-    Access, Command, Decision, Event, EventBody, ModelRequest, PermissionMode, Swarm, SwarmOrder, SwarmStep,
-    ToolSpec,
+    Access, Command, Decision, Effort, Event, EventBody, ModelRequest, PermissionMode, Swarm, SwarmOrder,
+    SwarmStep, ToolSpec,
     swarm::{PauseReason, SwarmOptions, SwarmPhase, TaskState},
 };
 use serde_json::{Value, json};
@@ -198,7 +198,7 @@ impl World {
     fn reviewer_finds_nothing(&self) {
         let report = json!({"findings": [], "summary": "Fine."}).to_string();
         let script = call(&[("r1", "ReportFindings", &report)]).costs(0.02);
-        self.stage.model.answer_for("You are the first to see it as a whole", [script]);
+        self.stage.model.answer_for("There is only this one look", [script]);
     }
 
     fn requests_of(&self, words: &str) -> Vec<ModelRequest> {
@@ -273,7 +273,7 @@ async fn agents_of_the_session_do_the_parts() {
 
     let (a, b) = (world.requests_of("# Your part: a\n"), world.requests_of("# Your part: b\n"));
     assert_eq!((a[0].model.as_str(), b[0].model.as_str()), ("small", "small"));
-    assert_eq!(world.requests_of("first to see it as a whole")[0].model, "main");
+    assert_eq!(world.requests_of("There is only this one look")[0].model, "main");
     // F-0251 in the engine: up to the part itself, both read the same.
     assert_eq!((&a[0].system, &a[0].tools), (&b[0].system, &b[0].tools));
     let (first_a, first_b) = (a[0].messages[0].plain_text(), b[0].messages[0].plain_text());
@@ -281,7 +281,11 @@ async fn agents_of_the_session_do_the_parts() {
     assert!(first_a[..same].ends_with("# Your part: "), "{}", &first_a[..same]);
     assert!(first_a.contains("be kind") && !first_a.contains("the person's own"), "{first_a}");
     let tools: Vec<&str> = a[0].tools.iter().map(|tool| tool.name.as_str()).collect();
-    assert_eq!(tools, ["Write", "Note"], "no worker starts agents or reads the web unless the plan says so");
+    assert_eq!(
+        tools,
+        ["Write", "Note", "Land"],
+        "no worker starts agents or reads the web unless the plan says so"
+    );
 }
 
 /// F-0245's neighbour in the engine: a file of another task is refused, and so is what a rule of
@@ -349,7 +353,10 @@ async fn a_closed_file_is_closed_in_every_copy() {
     world.worker("b", [writes("w2", "b.txt", "ok"), say("Did b.")]);
     world.reviewer_finds_nothing();
     let session = world.stage.start();
-    world.start(&session, &two_parts()).await;
+    let mut plan = two_parts();
+    // The program shows files of its own accord, and a plan is written by a model.
+    plan["tasks"][1]["reads"] = json!(["key.txt"]);
+    world.start(&session, &plan).await;
     world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
     let told = world.requests_of("# Your part: a\n").iter().flat_map(support::results).last().unwrap();
     assert!(!told.is_error, "{told:?}");
@@ -645,7 +652,7 @@ async fn the_main_agent_knows_the_state_and_no_worker_pauses() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), on_disk).await.expect("a lands");
+    tokio::time::timeout(support::HANGS, on_disk).await.expect("a lands");
     session.send(prompt_of("How is it going? The word is hunter2.")).await;
     session.idle().await;
     let main = world.requests_of("Working folder").pop().unwrap();
@@ -708,4 +715,143 @@ async fn only_a_person_starts_one_and_never_in_plan_mode() {
     .await;
     assert_eq!(world.state().unwrap().phase, SwarmPhase::Proposed);
     assert!(!world.all.path().join("homes").exists());
+}
+
+fn reader() -> Arc<dyn Tool> {
+    Arc::new(Read(ToolSpec {
+        name: "Read".into(),
+        description: "Reads a file.".into(),
+        input_schema: json!({"type": "object"}),
+    }))
+}
+
+/// Several calls in one answer.
+fn step(calls: &[(&str, Value)]) -> Script {
+    let calls: Vec<(String, &str, String)> = calls
+        .iter()
+        .enumerate()
+        .map(|(n, (tool, input))| (format!("s{n}"), *tool, input.to_string()))
+        .collect();
+    let calls: Vec<(&str, &str, &str)> =
+        calls.iter().map(|(id, tool, input)| (id.as_str(), *tool, input.as_str())).collect();
+    call(&calls).costs(0.001)
+}
+
+fn write_of(name: &str, text: &str) -> (&'static str, Value) {
+    ("Write", json!({"file_path": name, "content": text}))
+}
+
+/// A worker that knows its files and changes them right needs one request. An edit that failed beside
+/// a check that passes leaves it at work. Workers think little, and the others as the person wants.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_request_is_enough_for_a_part() {
+    let mut world = World::new(&[("a.txt", "the old a"), ("type.txt", "the type")]);
+    world.stage.more_tools.push(reader());
+    let land = |note: &str| ("Land", json!({"note": note}));
+    world.worker("a", [step(&[write_of("a.txt", "ok"), land("a gives T2")])]);
+    world.worker(
+        "b",
+        [
+            step(&[write_of("a.txt", "not mine"), write_of("b.txt", "ok"), land("")]),
+            step(&[write_of("b.txt", "ok, and whole"), land("")]),
+        ],
+    );
+    world.reviewer_finds_nothing();
+    let mut plan = two_parts();
+    plan["tasks"][0]["reads"] = json!(["type.txt"]);
+    let session = world.stage.start();
+    session.send(Command::SetEffort { effort: Effort::High }).await;
+    world.start(&session, &plan).await;
+    let (end, events) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+    assert_eq!((end.count(TaskState::Landed), end.progress[0].report.as_str()), (2, "a gives T2"));
+
+    let (a, b) = (world.requests_of("# Your part: a\n"), world.requests_of("# Your part: b\n"));
+    assert_eq!((a.len(), b.len()), (1, 2), "nobody is asked for a report");
+    let first = a[0].messages[0].plain_text();
+    for shown in ["<attached file=\"a.txt\">\nthe old a", "<attached file=\"type.txt\">\nthe type"] {
+        assert!(first.contains(shown), "{first}");
+    }
+    let told: Vec<String> = support::results(&b[1]).iter().map(support::text_of).collect();
+    assert!(told[0].contains("doesn't belong to your task") && told[2].contains("passes"), "{told:?}");
+    let lands =
+        |event: &&Event| matches!(&event.body, EventBody::ToolStarted { call, .. } if call.name == "Land");
+    assert_eq!(events.iter().filter(lands).count(), 3);
+
+    let effort = |words: &str| world.requests_of(words)[0].effort;
+    assert_eq!((a[0].effort, b[1].effort), (Some(Effort::Low), Some(Effort::Low)));
+    assert_eq!(effort("You split one large job"), Some(Effort::High));
+    assert_eq!(effort("There is only this one look"), Some(Effort::High));
+}
+
+/// The look at the whole has ten steps, and hears before the last one that it is the last.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_look_at_the_whole_comes_to_an_end() {
+    let mut world = World::new(&[("a.txt", "")]);
+    world.stage.more_tools.push(reader());
+    world.worker("a", [step(&[write_of("a.txt", "ok"), ("Land", json!({}))])]);
+    world.worker("b", [step(&[write_of("b.txt", "ok"), ("Land", json!({}))])]);
+    let looks = (0..12).map(|n| step(&[("Read", json!({"file_path": "a.txt", "offset": n}))]));
+    world.stage.model.answer_for("There is only this one look", looks);
+    let session = world.stage.start();
+    world.start(&session, &two_parts()).await;
+    let (end, _) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+    let review = end.review.unwrap();
+    assert!(review.passed && review.summary == "Nothing found in 10 steps.", "{review:?}");
+    let requests = world.requests_of("There is only this one look");
+    assert_eq!(requests.len(), 10);
+    let hears = |request: &ModelRequest| format!("{request:?}").contains("This is your last step");
+    assert_eq!(requests.iter().filter(|request| hears(request)).count(), 1);
+    assert!(hears(&requests[9]));
+}
+
+/// The program shows a worker its files of its own accord. A model wrote the plan that names them, so one
+/// that a rule asks about stays out, and nobody is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_a_rule_asks_about_is_not_shown() {
+    let mut world = World::new(&[("a.txt", "the old a"), ("type.txt", "the type")]);
+    world.stage.more_tools.push(reader());
+    world.stage.rules.asks.lock().unwrap().push("Read".into());
+    world.worker("a", [step(&[write_of("a.txt", "ok"), ("Land", json!({}))])]);
+    world.worker("b", [step(&[write_of("b.txt", "ok"), ("Land", json!({}))])]);
+    world.reviewer_finds_nothing();
+    let mut plan = two_parts();
+    plan["tasks"][0]["reads"] = json!(["type.txt"]);
+    let session = world.stage.start();
+    world.start(&session, &plan).await;
+    let (_, events) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+    let all = format!("{:?}", world.requests_of("# Your part: a\n"));
+    assert!(!all.contains("the old a") && !all.contains("the type"), "{all}");
+    assert!(!events.iter().any(|event| matches!(event.body, EventBody::PermissionRequested { .. })));
+}
+
+/// A repair belongs to no part and may change any file, except for what a rule closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_holds_for_a_repair_too() {
+    let mut world = World::new(&[("key.txt", "the key itself")]);
+    let closed = Some(world.stage.cwd.join("key.txt"));
+    world.stage.rules = Arc::new(support::Rules { closed, ..support::Rules::default() });
+    world.worker("a", [step(&[write_of("a.txt", "ok"), ("Land", json!({}))])]);
+    world.worker("b", [step(&[write_of("b.txt", "ok"), ("Land", json!({}))])]);
+    let found = json!({"summary": "Two.", "findings": [
+        {"place": "key.txt:1", "problem": "is old"}, {"place": "c.txt:1", "problem": "is missing"},
+    ]});
+    let script = call(&[("r1", "ReportFindings", &found.to_string())]).costs(0.02);
+    world.stage.model.answer_for("There is only this one look", [script]);
+    world.worker(
+        "repairs",
+        [
+            step(&[write_of("key.txt", "mine"), write_of("c.txt", "made"), ("Land", json!({}))]),
+            step(&[("Land", json!({"note": "The key stays as it is."}))]),
+        ],
+    );
+    let session = world.stage.start();
+    let mut plan = two_parts();
+    plan["check"] = json!("has c.txt made");
+    world.start(&session, &plan).await;
+    let (end, _) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+    assert_eq!((end.count(TaskState::Landed), end.progress[2].returned), (3, 0));
+    assert_eq!(end.progress[2].files.created, 1, "{:?}", end.progress[2].files);
+    let requests = world.requests_of("# Your part: repairs\n");
+    assert!(format!("{:?}", requests[1]).contains("keeps this file closed"));
+    assert!(!format!("{requests:?}").contains("the key itself"), "and it isn't shown to it either");
 }

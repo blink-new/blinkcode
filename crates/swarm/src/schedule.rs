@@ -153,8 +153,9 @@ mod tests {
     }
 
     fn land(swarm: &mut Option<Swarm>, name: &str) {
-        let (files, report) = (FileCount::default(), String::new());
-        feed(swarm, SwarmStep::TaskLanded { task: name.into(), commit: None, files, check: None, report });
+        let (files, report, steers) = (FileCount::default(), String::new(), vec![]);
+        let task = name.into();
+        feed(swarm, SwarmStep::TaskLanded { task, commit: None, files, check: None, report, steers });
     }
 
     fn send_back(swarm: &mut Option<Swarm>, name: &str) {

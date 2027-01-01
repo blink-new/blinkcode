@@ -75,8 +75,7 @@ pub fn ignored_work(project: &Path, git: impl Fn(&[&str]) -> Outcome<Vec<u8>>) -
     let mut found = Vec::new();
     let mut open: Vec<String> = names(&ignored).collect();
     while let Some(name) = open.pop() {
-        let last = last_of(&name);
-        if DEPENDENCIES.contains(&last) || fills_itself(last) || NOBODYS.contains(&last) {
+        if is_nobodys_work(&name) {
             continue;
         }
         if !name.ends_with('/') {
@@ -116,10 +115,16 @@ fn fills_itself(folder: &str) -> bool {
     NEVER_WORK.contains(&folder) || MADE_AGAIN.contains(&folder)
 }
 
+/// Dependencies, what programs fill by themselves, and what the system leaves everywhere.
+pub(crate) fn is_nobodys_work(name: &str) -> bool {
+    let last = last_of(name);
+    DEPENDENCIES.contains(&last) || fills_itself(last) || NOBODYS.contains(&last)
+}
+
 fn last_of(name: &str) -> &str {
     name.trim_end_matches('/').rsplit('/').next().unwrap_or_default()
 }
 
-fn names(list: &[u8]) -> impl Iterator<Item = String> {
+pub(crate) fn names(list: &[u8]) -> impl Iterator<Item = String> {
     split(list).filter_map(|name| std::str::from_utf8(name).ok()).map(str::to_owned)
 }

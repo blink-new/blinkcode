@@ -15,7 +15,7 @@ use crate::{
     exit::Exit,
     headless::args::{RunArgs, dollars, permission_mode},
     out,
-    session::{self, Assembled, BLINK, DEFAULT_MODEL, Failure, Request, other_provider},
+    session::{self, Assembled, BLINK, COPY_HELPS, DEFAULT_MODEL, Failure, Request, other_provider},
 };
 
 /// What the program says below its options.
@@ -32,6 +32,10 @@ pub struct Arguments {
     /// Start without showing the plan first
     #[arg(short = 'y', long)]
     yes: bool,
+
+    /// Start also when one agent would be done about as soon
+    #[arg(long)]
+    anyway: bool,
 
     /// Print the result as one JSON object
     #[arg(long)]
@@ -56,6 +60,10 @@ pub struct Arguments {
     /// The command that proves the whole, such as "cargo test"
     #[arg(long, value_name = "COMMAND", value_parser = one_line)]
     check: Option<String>,
+
+    /// Leave out the look at the whole at the end. The checks still run
+    #[arg(long, requires = "job")]
+    no_review: bool,
 
     /// Put the result into this folder. With a job, once all of it has landed
     #[arg(long, conflicts_with = "discard")]
@@ -147,6 +155,7 @@ impl Arguments {
                     lead: None,
                     worker: self.worker_model.clone(),
                     check: self.check.clone(),
+                    without_review: self.no_review,
                 },
             },
             None if self.discard => SwarmOrder::Discard { sure: self.yes },
@@ -172,7 +181,11 @@ async fn work(arguments: &Arguments) -> Exit {
     };
     let assembled = match session::assemble(request).await {
         Ok(assembled) => assembled,
-        Err(Failure { exit, message }) => return failed(arguments, exit, &message),
+        Err(Failure { exit, message }) => {
+            // A copy of a session has no swarm.
+            let open = message.strip_suffix(COPY_HELPS).map(|open| format!("{open} Leave it there first."));
+            return failed(arguments, exit, &open.unwrap_or(message));
+        }
     };
     if let Some(why) = arguments.worker_model.as_ref().and_then(|worker| of_another(worker, &assembled)) {
         assembled.session.send(Command::Shutdown).await;
@@ -223,7 +236,7 @@ struct Run<'a> {
 /// What to do after an event.
 enum Then {
     Wait,
-    Send(SwarmOrder),
+    Send(Box<SwarmOrder>),
     End(Exit),
 }
 
@@ -248,7 +261,7 @@ impl Run<'_> {
             self.take(&event);
             match self.after(&event).await {
                 Then::Wait => {}
-                Then::Send(order) => drop(session.send(Command::Swarm(order)).await),
+                Then::Send(order) => drop(session.send(Command::Swarm(*order)).await),
                 Then::End(exit) => return exit,
             }
         }
@@ -298,7 +311,7 @@ impl Run<'_> {
             SwarmStep::NoPlan { .. } if self.interrupts > 0 => Then::End(Exit::Interrupted),
             SwarmStep::NoPlan { .. } => Then::End(Exit::Failed),
             SwarmStep::Finished { .. } if self.arguments.apply && self.is_whole() => {
-                Then::Send(SwarmOrder::Apply)
+                Then::Send(Box::new(SwarmOrder::Apply))
             }
             SwarmStep::Finished { .. } => Then::End(if self.is_whole() { Exit::Done } else { Exit::Failed }),
             SwarmStep::Paused { reason, .. } => match reason {
@@ -320,11 +333,20 @@ impl Run<'_> {
 
     /// Shows the plan and asks. A script that didn't say `--yes` gets the plan and nothing more.
     async fn confirm(&self, plan: &SwarmPlan) -> Then {
-        let start = SwarmOrder::Start { plan: plan.clone() };
+        let start = Box::new(SwarmOrder::Start { plan: plan.clone() });
         let is_all = !self.arguments.yes && !stdin().is_terminal();
         // The plan is the result when nothing comes after it.
         let show = if is_all && !self.arguments.json { out::line } else { out::note };
         show(&prose(&described(plan)));
+        // Without prices there is no estimate, and no reason to advise against it.
+        let is_worth_it = plan.estimate.is_none_or(|both| both.is_sooner()) || self.arguments.anyway;
+        if self.arguments.yes && !is_worth_it {
+            out::note(
+                "Nothing was started, because one agent does this about as soon. Run it with blinkcode -p \"…\", or \
+                 add --anyway.",
+            );
+            return Then::End(Exit::Failed);
+        }
         if self.arguments.yes {
             return Then::Send(start);
         }
@@ -332,8 +354,9 @@ impl Run<'_> {
             out::note("Nothing was started. Add --yes to start such a plan without a question.");
             return Then::End(Exit::Usage);
         }
-        let question =
-            format!("Start {}, at most ${:.2}? [y/N] ", counted(plan.tasks.len(), "task"), plan.budget_usd);
+        let anyway = if is_worth_it { "" } else { " all the same" };
+        let tasks = counted(plan.tasks.len(), "task");
+        let question = format!("Start {tasks}{anyway}, at most ${:.2}? [y/N] ", plan.budget_usd);
         let answer = tokio::select! {
             answer = tokio::task::spawn_blocking(move || out::ask(&question)) => answer,
             _ = tokio::signal::ctrl_c() => {
@@ -362,6 +385,14 @@ impl Run<'_> {
         };
         out::line(&prose(&blinkcode_swarm::summary(state)));
         state.tasks().for_each(|(task, now)| out::line(&cost_line(&task.name, now)));
+        let open = state.unrepaired();
+        if !open.is_empty() {
+            out::line(&prose(&format!(
+                "\nThis is still wrong, and no agent could repair it:\n- {}\n\nThe parts that landed passed their own \
+                 checks. You can take them as they are and go on from there.",
+                open.join("\n- ")
+            )));
+        }
         if state.is_open() {
             let id = &assembled.session_id;
             let next = if state.phase == SwarmPhase::Finished { "--apply" } else { "--go-on" };
@@ -400,6 +431,7 @@ impl Run<'_> {
             "tasks": tasks,
             "check": state.and_then(|state| state.check.clone()),
             "review": state.and_then(|state| state.review.clone()),
+            "unrepaired": state.map(Swarm::unrepaired).unwrap_or_default(),
             "cost_usd": state.map_or(0.0, |state| state.usd),
             "budget_usd": state.map(|state| state.plan.budget_usd),
             "applied": self.applied,
@@ -439,13 +471,13 @@ fn described(plan: &SwarmPlan) -> String {
     if let Some(check) = &plan.check {
         text.push_str(&format!("\n  The whole: {check}\n"));
     }
-    let likely = plan.likely_usd.map_or(String::new(), |(low, high)| {
-        format!(" · perhaps ${low:.2} to ${high:.2}, which nobody has measured yet")
-    });
     text.push_str(&format!(
-        "\n  Lead {} · workers {}, {} at once{likely} · stops at ${:.2}",
+        "\n  Lead {} · workers {}, {} at once · stops at ${:.2}",
         plan.lead, plan.worker, plan.writers, plan.budget_usd
     ));
+    if let Some(both) = &plan.estimate {
+        text.push_str(&format!("\n  Roughly: {}", both.advice()));
+    }
     text
 }
 
@@ -468,13 +500,21 @@ fn told(step: &SwarmStep, state: &Swarm) -> Option<String> {
         }
         SwarmStep::TaskChecking { task } => format!("{task}: done, and is checked"),
         SwarmStep::TaskReturned { task, reason, .. } => format!("{task}: did not land, because {reason}"),
-        SwarmStep::TaskLanded { task, files, .. } => format!(
-            "{task}: landed, +{} -{} ({} of {})",
-            files.lines_added,
-            files.lines_removed,
-            state.count(TaskState::Landed),
-            state.plan.tasks.len()
-        ),
+        SwarmStep::TaskLanded { task, files, steers, .. } => {
+            let unproven = match steers.join(", ") {
+                files if files.is_empty() => String::new(),
+                files => {
+                    format!(". Its check runs with {files}, which it changed, so only the whole proves it")
+                }
+            };
+            format!(
+                "{task}: landed, +{} -{} ({} of {}){unproven}",
+                files.lines_added,
+                files.lines_removed,
+                state.count(TaskState::Landed),
+                state.plan.tasks.len()
+            )
+        }
         SwarmStep::TaskFailed { task, reason } => format!("{task}: failed. {reason}"),
         SwarmStep::TaskStopped { task } => format!("{task}: stopped"),
         SwarmStep::Noted { note } => {

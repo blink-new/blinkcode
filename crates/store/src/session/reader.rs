@@ -13,6 +13,9 @@ use super::{
 };
 use crate::{Result, StoreError, fsio};
 
+/// What a person did who took the result of a swarm, in the place of a prompt.
+pub(crate) const RESULT_TAKEN: &str = "blinkcode swarm --apply";
+
 /// The files of one session.
 #[derive(Debug, Clone)]
 pub(crate) struct Paths {
@@ -405,7 +408,7 @@ impl SessionReader {
                 for record in self.records(position..position + 1)? {
                     let text = match record.known() {
                         Some(EventBody::MessageAdded { message }) => said_by_person(message),
-                        Some(EventBody::Swarm(SwarmStep::Applying)) => Some("/swarm apply".into()),
+                        Some(EventBody::Swarm(SwarmStep::Applying)) => Some(RESULT_TAKEN.into()),
                         Some(EventBody::Goal { goal, begins: true }) => Some(goal.as_command()),
                         _ => None,
                     };

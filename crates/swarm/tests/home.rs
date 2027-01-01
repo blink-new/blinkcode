@@ -437,6 +437,65 @@ fn files_of_the_result_are_named_as_the_session_names_them() {
     }
 }
 
+/// Before copies are deleted, the person hears whether something is in them that they never got. Looking
+/// changes nothing.
+#[test]
+fn copies_with_work_that_was_never_applied_are_known() {
+    let project = Project::with_git(&[("a.txt", "one\n"), (".gitignore", "*.db\n")]);
+    let Made { home, base, .. } =
+        Home::make(&project.all.path().join("swarms/session-s1"), &project.root).unwrap();
+    let holds = || {
+        let before = everything(home.folder());
+        let left = blinkcode_swarm::left_in(home.folder().parent().unwrap());
+        let holds = left[0].holds_work();
+        assert_eq!(everything(home.folder()), before);
+        holds
+    };
+    assert!(!holds());
+    home.copy("a", &base).unwrap();
+    home.copy("b", &base).unwrap();
+    assert!(!holds(), "nobody has worked in the copies yet");
+    let (a, b) = (home.place("a").0, home.place("b").0);
+    write(&a, "a.txt", "two\n");
+    assert!(holds(), "work that didn't land");
+    let landed = home.bring(&home.work("a").unwrap().commit.unwrap()).unwrap().unwrap();
+    home.keep(&landed).unwrap();
+    assert!(holds(), "a result that was not applied");
+    home.mark_applied();
+    assert!(!holds());
+    write(&b, "new.txt", "x");
+    assert!(holds(), "a new file");
+    fs::remove_file(b.join("new.txt")).unwrap();
+    assert!(!holds());
+    write(&b, "data.db", "x");
+    assert!(holds(), "a file that Git ignores");
+}
+
+/// The program was killed when it had written a program of the result and not yet given the right to run it.
+#[cfg(unix)]
+#[test]
+fn a_program_without_the_right_to_run_has_not_arrived() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::plain(&[]);
+    let Made { home, base, .. } = project.make();
+    home.copy("a", &base).unwrap();
+    let (root, _) = home.place("a");
+    for name in ["text", "tool"] {
+        write(&root, name, "same\n");
+        write(&project.root, name, "same\n");
+    }
+    let may = |path: PathBuf, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    may(root.join("tool"), 0o755);
+    let landed = home.bring(&home.work("a").unwrap().commit.unwrap()).unwrap().unwrap();
+    home.keep(&landed).unwrap();
+    let delivery = home.delivery(&base).unwrap();
+    assert_eq!(delivery.files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["tool"]);
+    assert_eq!((delivery.there, delivery.conflicts), (vec!["text".to_owned()], vec![]));
+    may(project.root.join("tool"), 0o755);
+    let delivery = home.delivery(&base).unwrap();
+    assert_eq!((delivery.files, delivery.there), (vec![], vec!["text".to_owned(), "tool".to_owned()]));
+}
+
 #[test]
 fn numbers_and_contents_are_right() {
     let project = Project::with_git(&[("a", "1\n2\n3\n"), ("b", "x\n")]);
@@ -557,4 +616,73 @@ fn a_branch_that_moves_meanwhile_changes_nothing_here() {
     let delivery = home.delivery(&base).unwrap();
     assert_eq!(delivery.files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["a"]);
     assert!(delivery.conflicts.is_empty() && !project.root.join("dropped").exists());
+}
+
+/// Files that are there, that a person could read, and that together fit into a request. A folder is
+/// a border and no reading list.
+#[test]
+fn a_worker_is_shown_a_few_files_as_text() {
+    let project = Project::plain(&[
+        ("src/a.rs", "fn a() {}"),
+        ("src/[id].tsx", "page"),
+        ("src/deep/b.rs", "fn b() {}"),
+        ("large.txt", &"x".repeat(50_000)),
+        ("picture.png", "\u{0}PNG"),
+        ("types.rs", "struct T;"),
+    ]);
+    (0..9).for_each(|n| project.write(&format!("many/{n}.txt"), "x"));
+    (0..4).for_each(|n| project.write(&format!("big/{n}.txt"), &"x".repeat(40_000)));
+    let Made { home, base, .. } = project.make();
+    home.copy("x", &base).unwrap();
+    let shown = |own: &[&str], others: &[&str]| -> Vec<String> {
+        let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let shown = home.to_show("x", &list(own), &list(others)).unwrap();
+        let root = home.place("x").0;
+        shown
+            .iter()
+            .map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect()
+    };
+    assert_eq!(shown(&["src/a.rs", "src/new.rs"], &["types.rs", "src/a.rs"]), ["src/a.rs", "types.rs"]);
+    assert_eq!(shown(&["src/[id].tsx"], &[]), ["src/[id].tsx"]);
+    assert_eq!(shown(&["src/**"], &[]).len(), 3);
+    assert_eq!(shown(&["many/", "large.txt", "picture.png"], &["many/**", "../types.rs", ""]), [""; 0]);
+    assert_eq!(shown(&["big/**"], &["types.rs"]), ["big/0.txt", "big/1.txt", "types.rs"]);
+    #[cfg(unix)]
+    {
+        let root = home.place("x").0;
+        fs::remove_file(root.join("types.rs")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.join("types.rs")).unwrap();
+        assert_eq!(shown(&[], &["types.rs"]), [""; 0], "a link can lead anywhere");
+    }
+}
+
+/// A check may write reports, change files and delete some. The copy is as it was before, with the
+/// work of its worker in it, and what Git ignores is still there for the next check.
+#[test]
+fn a_check_in_a_copy_leaves_nothing_behind() {
+    let project = Project::with_git(&[(".gitignore", "build/\n"), ("a.txt", "one"), ("b.txt", "two")]);
+    let Made { home, base, .. } = project.make();
+    home.copy("x", &base).unwrap();
+    let (copy, _) = home.place("x");
+    write(&copy, "a.txt", "changed");
+    write(&copy, "new/c.txt", "made");
+    fs::remove_file(copy.join("b.txt")).unwrap();
+    let before = home.work("x").unwrap().changes;
+    let mark = home.mark("x").unwrap();
+    for (name, text) in [
+        ("report/index.html", "r"),
+        ("a.txt", "formatted"),
+        ("b.txt", "back"),
+        ("build/o", "o"),
+        ("d.db", ""),
+    ] {
+        write(&copy, name, text);
+    }
+    fs::remove_dir_all(copy.join("new")).unwrap();
+    home.back_to("x", &mark).unwrap();
+    assert_eq!((read(&copy, "a.txt"), read(&copy, "new/c.txt")), ("changed".into(), "made".into()));
+    assert!(!copy.join("report").exists() && !copy.join("d.db").exists() && !copy.join("b.txt").exists());
+    assert_eq!(read(&copy, "build/o"), "o");
+    assert_eq!(home.work("x").unwrap().changes, before);
 }

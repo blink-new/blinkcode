@@ -24,6 +24,7 @@ mod folder;
 mod guess;
 mod home;
 mod landing;
+mod places;
 mod plan;
 mod proof;
 mod run;
@@ -36,9 +37,12 @@ pub use claim::Claim;
 pub use command::run_to_end;
 pub use crew::{Crew, Done, Hire, Kept, Place, Price, Ran, Role, Words, Working};
 pub use files::CopyFiles;
-pub use guess::likely;
-pub use home::{Change, Conflict, Delivered, Delivery, Entry, Home, Made, Mode, Work, real};
+pub use guess::guess;
+pub use home::{
+    Change, Conflict, Delivered, Delivery, Entry, Home, Left, Made, Mode, Work, delete_home, left_in, real,
+};
+pub use places::places;
 pub use plan::{Judgement, MOST_AT_ONCE, MOST_TASKS, judge, tidy};
 pub use proof::tests_gone;
-pub use run::{REPAIRS, Settings, run, summary};
+pub use run::{Settings, in_shell, run, summary};
 pub use schedule::{LAST_START, Next, Start, attempt_after, blocked, next};

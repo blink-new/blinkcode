@@ -1,5 +1,5 @@
-//! The three tools that only agents of a swarm have. Each hands over data: a plan, a note, or
-//! what a review found. None of them starts, stops or waits for anybody.
+//! The four tools that only agents of a swarm have. Each hands over data: a plan, a note, what a
+//! review found, or that a part is done. None of them starts, stops or waits for another agent.
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Judgement, judge, tidy};
+use crate::{Crew, Home, Judgement, Place, Ran, judge, landing::on_disk, tidy, words};
 
 /// A lead that can't write a plan in this many tries never will.
 const TRIES: usize = 5;
@@ -75,6 +75,8 @@ struct Proposed {
     #[serde(default)]
     check: Option<String>,
     #[serde(default)]
+    alike: bool,
+    #[serde(default)]
     tasks: Vec<SwarmTask>,
 }
 
@@ -93,6 +95,8 @@ impl ProposePlan {
                 "name": {"type": "string", "description": "Short and unique: small letters, digits, dashes. Such as `orders`."},
                 "goal": {"type": "string", "description": "What must be true at the end, and everything the worker needs to know."},
                 "files": {"type": "array", "items": {"type": "string"}, "description": "Every file it may change, from the root of the project: `src/orders/**`, `docs/orders.md`. Empty when it only reads."},
+                "reads": {"type": "array", "items": {"type": "string"}, "description": "The few other files its worker has to see. They are shown to it at the start."},
+                "lines": {"type": "integer", "description": "About how many lines will be written or changed, tests included."},
                 "check": {"type": "string", "description": "The command that proves this part."},
                 "after": {"type": "array", "items": {"type": "string"}, "description": "Names of parts that must have landed first."},
                 "tools": names,
@@ -105,6 +109,7 @@ impl ProposePlan {
             "properties": {
                 "tasks": {"type": "array", "items": task},
                 "check": {"type": "string", "description": "The command that proves the whole."},
+                "alike": {"type": "boolean", "description": "True when the parts are the same change over and over, so that a script could make it."},
                 "one_agent": {"type": "string", "description": "In place of tasks: why one agent should do this job alone."},
             },
         });
@@ -146,8 +151,10 @@ impl Tool for ProposePlan {
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let proposed: Proposed =
-            read(input, "tasks (each with name, goal, files, check, after), check, one_agent")?;
+        let proposed: Proposed = read(
+            input,
+            "tasks (each with name, goal, files, reads, lines, check, after), check, alike, one_agent",
+        )?;
         let reason =
             proposed.one_agent.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty());
         if proposed.tasks.is_empty() {
@@ -155,7 +162,8 @@ impl Tool for ProposePlan {
             return Ok(self.finish(Proposal::OneAgent(reason), &context).await);
         }
         let check = self.frame.check.clone().or(proposed.check);
-        let mut plan = SwarmPlan { tasks: proposed.tasks, check, ..self.frame.clone() };
+        let (tasks, alike) = (proposed.tasks, proposed.alike);
+        let mut plan = SwarmPlan { tasks, check, alike, ..self.frame.clone() };
         tidy(&mut plan, &self.project);
         let mut faults = match judge(&plan) {
             Judgement::OneAgent(reason) => {
@@ -257,6 +265,98 @@ impl Tool for Note {
         // Nobody reads the board any more when the swarm has ended.
         self.board.send(SwarmNote { task: self.task.clone(), kind: noted.kind, text }).ok();
         Ok(ToolOutput::text("It is on the board."))
+    }
+}
+
+/// The end of a worker's part, in the same step as its last change: the check runs in its copy, and
+/// only when it passes is the work over. It saves the two calls in which a model would run the check
+/// and then say that it passed.
+pub(crate) struct Land {
+    spec: ToolSpec,
+    crew: Arc<dyn Crew>,
+    home: Arc<Home>,
+    copy: String,
+    place: Place,
+    check: String,
+    slot: Slot<String>,
+}
+
+#[derive(Deserialize)]
+struct Landed {
+    #[serde(default)]
+    note: String,
+}
+
+impl Land {
+    /// For the worker of `copy`, which works at `place`.
+    pub fn new(
+        crew: Arc<dyn Crew>,
+        home: Arc<Home>,
+        copy: String,
+        place: Place,
+        check: String,
+        slot: Slot<String>,
+    ) -> Self {
+        let spec = ToolSpec {
+            name: "Land".into(),
+            description:
+                "Your part is written: run your check. When it passes, your work is done and nothing more is \
+                          asked of you. Call it last, in the same step as your changes."
+                    .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "note": {"type": "string", "description": "One line, and only when whoever comes after you has to know something, or something is left undone."},
+                },
+            }),
+        };
+        Self { spec, crew, home, copy, place, check, slot }
+    }
+
+    /// What a check leaves behind is no part of the work, and would be held against it.
+    async fn check(&self, context: &ToolContext) -> Result<Ran, String> {
+        let copy = self.copy.clone();
+        let mark = on_disk(&self.home, move |home| home.mark(&copy)).await?;
+        let ran = self.crew.run(&self.check, &self.place, &context.cancel).await;
+        let copy = self.copy.clone();
+        on_disk(&self.home, move |home| home.back_to(&copy, &mark)).await?;
+        ran
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for Land {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    /// The person said yes to the check with the plan, and [`Crew::run`] asks the rules again.
+    fn access(&self, _: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+        Ok(Access::None)
+    }
+
+    fn title(&self, _: &Value) -> String {
+        self.check.clone()
+    }
+
+    fn ends_work(&self) -> bool {
+        true
+    }
+
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        let Landed { note } = read(input, "note")?;
+        let ran = self.check(&context).await;
+        let ran =
+            ran.map_err(|why| ToolError::Failed(format!("Your check `{}` can't run: {why}", self.check)))?;
+        let how = match ran.exit_code {
+            Some(0) => {
+                self.slot.put(note.trim().to_owned());
+                return Ok(ToolOutput::text(format!("`{}` passes. Your part is done.", self.check)));
+            }
+            Some(code) => format!("ended with exit code {code}"),
+            None => "was stopped, or took too long".into(),
+        };
+        Err(ToolError::Failed(words::check_failed(&self.check, &how, &ran.output)))
     }
 }
 

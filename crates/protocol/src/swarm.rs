@@ -31,9 +31,63 @@ pub struct SwarmPlan {
     pub readers: u32,
     /// The limit for everything together: planning, workers, retries and the review.
     pub budget_usd: f64,
+    /// Nobody looks at the whole at the end. The checks still run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_review: bool,
+    /// The parts are one change over and over, which a script could make.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alike: bool,
     /// A guess, from least to most. Absent when a price isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub likely_usd: Option<(f64, f64)>,
+    /// What this plan and one agent alone would take. Absent when a price isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<SwarmEstimate>,
+}
+
+/// The same job done both ways, worked out from the plan before anything starts. Rough: it is there
+/// to choose between the two, not to promise either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SwarmEstimate {
+    pub swarm_seconds: f64,
+    pub alone_seconds: f64,
+    pub swarm_usd: f64,
+    pub alone_usd: f64,
+}
+
+impl SwarmEstimate {
+    /// Clearly, and not by a little: at least a third of the time is saved.
+    pub fn is_sooner(&self) -> bool {
+        self.swarm_seconds * 3.0 <= self.alone_seconds * 2.0
+    }
+
+    /// What a person has to know to choose between a swarm and one agent.
+    pub fn advice(&self) -> String {
+        let (swarm, alone) = (in_words(self.swarm_seconds), in_words(self.alone_seconds));
+        let price = times(self.swarm_usd / self.alone_usd.max(1e-9));
+        let begin = if self.is_sooner() {
+            format!("The swarm probably takes {swarm}, and one agent alone {alone}")
+        } else {
+            format!("One agent does this about as soon: it probably takes {alone}, and the swarm {swarm}")
+        };
+        format!("{begin}. The swarm costs about {price} (${:.2} and ${:.2}).", self.swarm_usd, self.alone_usd)
+    }
+}
+
+fn times(share: f64) -> String {
+    match share {
+        share if share < 0.75 => format!("{:.0}% of the price", share * 100.0),
+        share if share < 1.5 => "the same".into(),
+        share => format!("{share:.0} times the price"),
+    }
+}
+
+fn in_words(seconds: f64) -> String {
+    match (seconds / 60.0).round() {
+        minutes if minutes < 1.0 => "less than a minute".into(),
+        1.0 => "about a minute".into(),
+        minutes => format!("about {minutes:.0} minutes"),
+    }
 }
 
 /// One part of the job, for one agent.
@@ -46,6 +100,12 @@ pub struct SwarmTask {
     /// `src/orders/**`. Without any it only reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Files of others it has to see, such as the type it uses. They are shown to it at the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    /// How many lines it will write or change, as far as the lead can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u32>,
     /// The command that proves it. Only a task that reads can do without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
@@ -80,6 +140,8 @@ pub struct SwarmOptions {
     pub worker: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub without_review: bool,
 }
 
 /// What a person asks of a swarm. No tool of a model leads here: only a front end sends these.
@@ -221,6 +283,10 @@ pub enum SwarmStep {
         /// The worker's last words.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         report: String,
+        /// Files it changed that decide what its own check runs. That check proves nothing then, and
+        /// only the one of the whole counts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        steers: Vec<String>,
     },
     TaskFailed {
         task: String,
@@ -327,6 +393,8 @@ pub struct TaskProgress {
     pub commit: Option<String>,
     pub check: Option<Check>,
     pub report: String,
+    /// Files it changed that decide what its own check runs.
+    pub steers: Vec<String>,
     /// Everybody who worked on it, together.
     pub usd: f64,
 }
@@ -356,7 +424,17 @@ pub struct Swarm {
     agents: BTreeMap<String, Option<usize>>,
 }
 
+/// The one task that is not part of the plan: it repairs what the review found.
+pub const REPAIRS: &str = "repairs";
+
 impl Swarm {
+    /// What the look or the check of the whole found and nobody could repair. Empty while somebody
+    /// may still do it.
+    pub fn unrepaired(&self) -> &[String] {
+        let is_over = |now: &TaskProgress| matches!(now.state, TaskState::Failed | TaskState::Stopped);
+        if self.progress_of(REPAIRS).is_some_and(is_over) { &self.findings } else { &[] }
+    }
+
     /// The last swarm of a session.
     pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Event>) -> Option<Self> {
         let mut swarm = None;
@@ -475,12 +553,13 @@ impl Swarm {
                 progress.returned += 1;
                 progress.problem = Some((reason.clone(), output.clone()));
             }
-            SwarmStep::TaskLanded { commit, files, check, report, .. } => {
+            SwarmStep::TaskLanded { commit, files, check, report, steers, .. } => {
                 progress.state = TaskState::Landed;
                 progress.commit.clone_from(commit);
                 progress.files = *files;
                 progress.check.clone_from(check);
                 progress.report.clone_from(report);
+                progress.steers.clone_from(steers);
             }
             SwarmStep::TaskFailed { reason, .. } => {
                 progress.state = TaskState::Failed;
@@ -585,6 +664,7 @@ mod tests {
             files: FileCount::default(),
             check: None,
             report: String::new(),
+            steers: vec![],
         })
     }
 

@@ -1045,7 +1045,7 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
     assert_eq!((swarm.home.as_str(), swarm.usd), ("/copies", 0.25));
     assert_eq!(swarm.progress[0].problem.as_ref().unwrap().1, output);
     let points: Vec<String> = reader.prompts().unwrap().into_iter().map(|point| point.text).collect();
-    assert_eq!(points, ["hello", "/swarm apply"]);
+    assert_eq!(points, ["hello", "blinkcode swarm --apply"]);
 
     let fork = place.store.fork(session.id(), ForkPoint::End, new_in(&place.project)).unwrap();
     assert_eq!(fork.reader().unwrap().replay(None).unwrap().swarm, None);

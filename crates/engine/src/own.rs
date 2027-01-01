@@ -137,6 +137,19 @@ impl AgentHost {
         });
         true
     }
+
+    /// Ends every command this agent has left running, and waits for that. Nobody hears of it as news.
+    pub(crate) async fn end_background(self: &Arc<Self>) {
+        let Some(shell) = self.shared.parts.person.clone() else { return };
+        let ids: Vec<String> = crate::lock(&self.background).keys().cloned().collect();
+        for id in ids {
+            // An agent it has started is no command, and is waited for.
+            let ended = shell.kill.run(json!({"shell_id": id}), self.context_for("")).await.is_ok();
+            if ended && crate::lock(&self.background).remove(&id).is_some() {
+                self.emit(EventBody::BackgroundFinished { id, note: String::new() });
+            }
+        }
+    }
 }
 
 fn text_of(content: Vec<ToolContent>) -> String {

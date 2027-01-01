@@ -5,7 +5,7 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use blinkcode_account::{Account, AccountError, Environment, Hosts, NoKey};
@@ -13,23 +13,27 @@ use blinkcode_config::{Config, Instructions, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
 use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::Masker;
+use blinkcode_store::Store;
+use blinkcode_swarm::{Left, left_in};
 use blinkcode_tui::ServerState;
 use blinkcode_update::{How, Name, Reach, install_method, this_version};
 use serde_json::json;
 
 use crate::{
     account::Failure,
-    auth, blink_key,
+    auth, blink_key, dare,
     exit::Exit,
     import,
     interactive::servers::view,
     out, plugin, servers,
-    session::{self, company},
+    session::{self, company, swarm_homes},
     without_blink::{self, Other},
 };
 
 /// A proxy that is there answers at once.
 const PROXY_TIME: Duration = Duration::from_secs(5);
+/// Longer than this nobody waits to know how large old copies are.
+const TIME_TO_COUNT: Duration = Duration::from_secs(2);
 
 #[derive(clap::Args)]
 pub struct Arguments {
@@ -127,6 +131,9 @@ async fn look() -> Findings {
     let mut found = Findings::default();
     let environment = Environment::of_this_process();
     let config = look_here(&mut found);
+    if let Ok(paths) = Paths::from_env() {
+        swarms(&mut found, &paths.data);
+    }
     let net = Net::new(Settings::from_env());
     proxy(&mut found, &environment, &net).await;
     let account = async {
@@ -443,6 +450,53 @@ async fn other_provider(found: &mut Findings, other: Result<Other, Failure>) {
             found.add(part, State::Problem, problem.words);
         }
     }
+}
+
+/// Copies of a project take room, and nobody sees them. A swarm keeps them until its result was taken or
+/// thrown away.
+fn swarms(found: &mut Findings, data: &Path) {
+    let left = left_in(&swarm_homes(data, None));
+    if left.is_empty() {
+        return;
+    }
+    let sessions: Vec<String> = Store::open(data).map_or_else(
+        |_| Vec::new(),
+        |store| {
+            let ids = store.projects().into_iter().flat_map(|(id, _)| store.sessions_of(&id));
+            ids.map(|id| id.to_string()).collect()
+        },
+    );
+    let until = Instant::now() + TIME_TO_COUNT;
+    for Left { folder, session, project } in left {
+        let (bytes, is_all) = size_of(&folder, until);
+        let size = format!("{}{}", if is_all { "" } else { "more than " }, dare::size(bytes));
+        let way = if sessions.contains(&session) {
+            format!("When you don't need them any more: blinkcode swarm --discard --resume {session}")
+        } else {
+            // It can be there and not be readable, and the copies can hold work.
+            "Their session wasn't found. Look what is in that folder before you delete it.".into()
+        };
+        let says = format!("A swarm has copies of {} in {} ({size}). {way}", plain(&project), plain(&folder));
+        found.add("swarms", State::Note, says);
+    }
+}
+
+/// All files below a folder, and whether there was time to look at each. Follows no link.
+fn size_of(folder: &Path, until: Instant) -> (u64, bool) {
+    let (mut bytes, mut open) = (0, vec![folder.to_owned()]);
+    while let Some(folder) = open.pop() {
+        if Instant::now() > until {
+            return (bytes, false);
+        }
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.metadata() {
+                Ok(about) if about.is_dir() => open.push(entry.path()),
+                Ok(about) => bytes += about.len(),
+                Err(_) => {}
+            }
+        }
+    }
+    (bytes, true)
 }
 
 /// Programs that are not part of ours and make it better. Nothing is started.

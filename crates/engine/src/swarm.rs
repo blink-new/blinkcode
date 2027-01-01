@@ -14,8 +14,8 @@ use blinkcode_protocol::{
     swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
-    Crew, Delivered, Done, Hire, Kept, Place as Copy, Price, Ran, Role, Settings, Words, Working, run_to_end,
-    summary,
+    Crew, Delivered, Done, Hire, Kept, Place as Copy, Price, Ran, Role, Settings, Words, Working, in_shell,
+    run_to_end, summary,
 };
 use serde_json::json;
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -32,8 +32,6 @@ use crate::{
 
 /// A check that takes longer hangs.
 const LONGEST_CHECK: Duration = Duration::from_secs(15 * 60);
-/// Model calls of one worker for one try.
-const STEPS: u32 = 100;
 /// Parts the main agent hears of by name.
 const MOST_NAMED: usize = 20;
 /// Whoever reads gets these, and whoever writes the others as well.
@@ -90,8 +88,12 @@ impl SwarmDesk {
             let worker = worker.unwrap_or_else(|| lead.clone());
             let cwd = host.shared.cwd.clone();
             let settings = Settings::new(setup.homes, self.session_id.clone(), cwd, lead, worker);
-            let team =
-                Team { host: Arc::clone(host), purse: Mutex::default(), state: Arc::clone(&self.state) };
+            let team = Team {
+                host: Arc::clone(host),
+                session_id: self.session_id.clone(),
+                purse: Mutex::default(),
+                state: Arc::clone(&self.state),
+            };
             let earlier = lock(&self.state).clone();
             let (orders, received) = mpsc::unbounded_channel();
             let run = tokio::spawn(blinkcode_swarm::run(Arc::new(team), settings, earlier, received));
@@ -134,10 +136,15 @@ impl SwarmDesk {
         let state = state.as_ref().filter(|state| state.is_open() && !state.progress.is_empty())?;
         let phase = match state.phase {
             SwarmPhase::Finished => {
-                "It is done, and its result waits: /swarm apply puts it into the project."
+                format!(
+                    "It is done, and its result waits. {}",
+                    for_the_person("take it", "--apply", &self.session_id)
+                )
             }
-            SwarmPhase::Paused => "It is paused. /swarm go on lets it go on.",
-            _ => "It is running by itself. You neither start, stop nor do its parts.",
+            SwarmPhase::Paused => {
+                format!("It is paused. {}", for_the_person("let it go on", "--go-on", &self.session_id))
+            }
+            _ => "It is running by itself. You neither start, stop nor do its parts.".into(),
         };
         let mut text = format!("The state of the person's swarm now: {}. {phase}", summary(state));
         // This stays in the conversation, so it holds what a question is likely to be about.
@@ -154,6 +161,14 @@ impl SwarmDesk {
     }
 }
 
+/// What the main agent can tell the person. No tool of its own does it, and two programs can't have one session.
+fn for_the_person(what: &str, order: &str, session: &str) -> String {
+    format!(
+        "Only the person can {what}, from their shell and after they have left this session: {}",
+        in_shell(order, session)
+    )
+}
+
 /// Tells the person, or their script, that an order isn't followed.
 fn refuse(host: &AgentHost, why: String) {
     host.emit(EventBody::Error { kind: ErrorKind::BadRequest, message: why, url: None });
@@ -161,6 +176,7 @@ fn refuse(host: &AgentHost, why: String) {
 
 struct Team {
     host: Arc<AgentHost>,
+    session_id: String,
     /// The limit of the swarm. Every call has to fit into the session's as well.
     purse: Mutex<Option<Arc<Meter>>>,
     state: Arc<Mutex<Option<Swarm>>>,
@@ -181,23 +197,31 @@ impl Team {
         })
     }
 
-    fn kind(role: Role, more: Vec<String>) -> AgentDefinition {
+    fn kind(&self, order: &mut Hire) -> AgentDefinition {
+        let role = order.role;
         let mut tools: Vec<String> = READING.map(str::to_owned).into();
         if role == Role::Worker {
             tools.extend(WRITING.map(str::to_owned));
         }
-        tools.extend(more);
+        tools.append(&mut order.more);
         let name = match role {
             Role::Lead => "lead",
             Role::Worker => "worker",
             Role::Reader => "reader",
             Role::Reviewer => "reviewer",
         };
+        // Never more than the person wants.
+        let chosen = lock(&self.host.wanted).effort;
+        // A model without this level would only say that it changes nothing, once for each worker.
+        let catalog = &self.host.shared.parts.catalog;
+        let effort = order.effort.filter(|most| catalog.effort(&order.model, Some(*most)) == Some(*most));
+        let effort = effort.map(|most| chosen.map_or(most, |chosen| chosen.min(most)));
         AgentDefinition {
             name: name.into(),
             tools: Some(tools),
+            effort,
             permission_mode: (role != Role::Worker).then_some(PermissionMode::Plan),
-            max_turns: Some(STEPS),
+            max_turns: Some(order.steps),
             ..AgentDefinition::default()
         }
     }
@@ -214,14 +238,21 @@ impl Team {
     fn working(work: crate::crew::Working) -> Working {
         Box::pin(async move {
             let done = work.await;
-            Done { outcome: done.outcome, words: done.words, error: done.error, by_person: done.by_person }
+            Done {
+                outcome: done.outcome,
+                words: done.words,
+                error: done.error,
+                needs_person: matches!(done.kind, Some(ErrorKind::Payment | ErrorKind::SignIn)),
+                by_person: done.by_person,
+            }
         })
     }
 }
 
 #[async_trait::async_trait]
 impl Crew for Team {
-    fn hire(&self, order: Hire) -> Result<(String, Working), String> {
+    fn hire(&self, mut order: Hire) -> Result<(String, Working), String> {
+        let kind = self.kind(&mut order);
         let purse = lock(&self.purse).clone();
         // The lead reads the person's own folder; everybody else has a copy.
         let place = match order.place {
@@ -232,8 +263,12 @@ impl Crew for Team {
         let opening =
             (order.role != Role::Lead).then(|| self.host.shared.instructions.clone().unwrap_or_default());
         let (id, work) = self.host.start_order(Order {
-            kind: Self::kind(order.role, order.more),
+            kind,
             prompt: order.words,
+            shows: order.shows,
+            last_word: order.last_word,
+            // The next one works where this one did, and a server would hold up everybody.
+            takes_along: true,
             title: order.title,
             model: Some(order.model),
             place: Some(place),
@@ -305,11 +340,17 @@ impl Crew for Team {
         };
         // Nobody is woken for this. It goes with the person's next message.
         match (&step, state) {
-            (SwarmStep::Finished { .. }, Some(state)) => self.host.deliver(Input::Aside(format!(
-                "The person's swarm is done: {}. Its result is not in the project yet. The person takes it with \
-                 /swarm apply.",
-                summary(&state)
-            ))),
+            (SwarmStep::Finished { .. }, Some(state)) => {
+                let open = match state.unrepaired() {
+                    [] => String::new(),
+                    open => format!(" This is still wrong, and no agent could repair it:\n- {}\n", open.join("\n- ")),
+                };
+                self.host.deliver(Input::Aside(format!(
+                    "The person's swarm is done: {}.{open} Its result is not in the project yet. {}",
+                    summary(&state),
+                    for_the_person("take it", "--apply", &self.session_id)
+                )));
+            }
             (SwarmStep::Applied { files }, _) => self.host.deliver(Input::Aside(format!(
                 "The result of the person's swarm is in the project now. These files changed: {}. Read one again \
                  before you edit it.",
@@ -350,6 +391,10 @@ impl Crew for Team {
 
     fn spent(&self) -> f64 {
         lock(&self.purse).as_ref().map_or(0.0, |purse| purse.spent().usd)
+    }
+
+    fn refusals(&self) -> u64 {
+        lock(&self.purse).as_ref().map_or(0, |purse| purse.refusals())
     }
 
     fn is_at_limit(&self) -> bool {

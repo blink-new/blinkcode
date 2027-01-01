@@ -6,13 +6,14 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 use blinkcode_api::Tool;
 use blinkcode_protocol::{
-    Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask, TurnOutcome,
+    Effort, Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask, TurnOutcome,
     report::{Check, FileCount, Review},
-    swarm::{Attempt, PauseReason, SwarmNote, SwarmOptions, SwarmPhase, TaskState},
+    swarm::{Attempt, PauseReason, REPAIRS, SwarmNote, SwarmOptions, SwarmPhase, TaskState},
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -23,22 +24,29 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Claim, Crew, Hire, Home, Judgement, LAST_START, Next, Place, Ran, Role, Words, attempt_after, blocked,
     crew::Done,
-    guess::likely,
+    guess,
+    home::{name_of_home, with_room},
     judge,
     landing::{Landing, Try, listed, on_disk},
-    next, tidy,
-    tools::{Findings, Note, Proposal, ProposePlan, ReportFindings, Slot, forbidden},
+    next,
+    places::{Pace, places},
+    tidy,
+    tools::{Findings, Land, Note, Proposal, ProposePlan, ReportFindings, Slot, forbidden},
     words,
 };
 
-/// The one task that is not part of the plan: it repairs what the review found.
-pub const REPAIRS: &str = "repairs";
 /// Copies that belong to no task.
 const RESULT: &str = "result";
 const READERS: &str = "readers";
 const REVIEW: &str = "review";
 /// So many agents may fail one after the other before it looks like trouble of all of them.
 const FAILURES: usize = 3;
+/// Agents that are stopped end their commands within this time.
+const TIME_TO_END: Duration = Duration::from_secs(10);
+/// Model calls of a lead or a worker for one try.
+const STEPS: u32 = 100;
+/// The look at the whole. What it finds it finds by then.
+const STEPS_TO_LOOK: u32 = 10;
 
 /// What holds for every swarm of a session, unless the person says otherwise.
 #[derive(Debug, Clone)]
@@ -56,9 +64,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Four that write, eight that read, three dollars.
+    /// As many that write as this computer can take, eight that read, three dollars.
     pub fn new(homes: PathBuf, session: String, cwd: PathBuf, lead: String, worker: String) -> Self {
-        Self { homes, session, cwd, lead, worker, writers: 4, readers: 8, budget_usd: 3.0 }
+        Self { homes, session, cwd, lead, worker, writers: places(), readers: 8, budget_usd: 3.0 }
     }
 }
 
@@ -86,6 +94,7 @@ pub async fn run(
         said: BTreeMap::new(),
         stopping: BTreeSet::new(),
         to_land: VecDeque::new(),
+        alone: BTreeSet::new(),
         landing: None,
         is_closing: false,
         is_starting: false,
@@ -96,6 +105,8 @@ pub async fn run(
         has_purse: false,
         heard: Arc::new(Notify::new()),
         is_warm: false,
+        landed: BTreeMap::new(),
+        pace: Pace::default(),
     };
     run.pick_up();
     loop {
@@ -136,6 +147,8 @@ struct Run {
     /// Tasks the person stopped, until their work has come to rest.
     stopping: BTreeSet<String>,
     to_land: VecDeque<(String, String)>,
+    /// Those of them whose check needs a port that was taken. They land when nobody else is at work.
+    alone: BTreeSet<String>,
     landing: Option<String>,
     /// The review or the last check runs.
     is_closing: bool,
@@ -152,6 +165,10 @@ struct Run {
     heard: Arc<Notify>,
     /// The first worker's answer has begun, so the beginning they share is in the cache.
     is_warm: bool,
+    /// Where the last worker of each task says that its part is done.
+    landed: BTreeMap<String, Slot<String>>,
+    /// Fewer places than the plan has, when a provider can't take so many.
+    pace: Pace,
 }
 
 /// What ran beside the loop, once it has ended.
@@ -161,14 +178,15 @@ enum Job {
         slot: Slot<Proposal>,
     },
     Made {
-        plan: SwarmPlan,
+        plan: Box<SwarmPlan>,
         made: Result<crate::Made, String>,
     },
     Copied {
         task: String,
         attempt: Attempt,
         begun: bool,
-        made: Result<(), String>,
+        /// With the files its worker is shown.
+        made: Result<Vec<PathBuf>, String>,
     },
     Worked {
         task: String,
@@ -250,14 +268,11 @@ impl Run {
             Some(SwarmPhase::Proposed) => self.record(SwarmStep::Dismissed),
             Some(SwarmPhase::Gone | SwarmPhase::Applied) | None => {}
             Some(_) => {
-                return self.refuse(
-                    "There is a swarm already. Take its result with /swarm apply or throw it away with \
-                     /swarm discard first.",
-                );
+                return self.refuse("There is a swarm already. Take its result or throw it away first.");
             }
         }
         if job.trim().is_empty() {
-            return self.refuse("Say what the swarm should do: /swarm <the job>.");
+            return self.refuse("Say what the swarm should do.");
         }
         // Every part is proved by a command. Without one there is nothing to plan or to pay for.
         if let Some(why) = self.crew.forbids("true") {
@@ -288,6 +303,7 @@ impl Run {
             writers: options.workers.unwrap_or(self.settings.writers),
             readers: self.settings.readers,
             budget_usd: options.budget_usd.unwrap_or(self.settings.budget_usd),
+            without_review: options.without_review,
             ..SwarmPlan::default()
         };
         if !(frame.budget_usd.is_finite() && frame.budget_usd > 0.0) {
@@ -314,8 +330,12 @@ impl Run {
         let hired = self.crew.hire(Hire {
             role: Role::Lead,
             title: "lead".into(),
-            words: words::for_lead(&frame.job, frame.check.as_deref(), &root),
+            words: words::for_lead(&frame.job, frame.check.as_deref(), &root, frame.writers),
+            shows: Vec::new(),
             model: frame.lead.clone(),
+            effort: None,
+            steps: STEPS,
+            last_word: None,
             place: None,
             tools: vec![Arc::new(tool)],
             more: Vec::new(),
@@ -345,7 +365,7 @@ impl Run {
         }
         let reason = match slot.take() {
             Some(Proposal::Plan(mut plan)) => {
-                plan.likely_usd = likely(&plan, |model| self.crew.price(model));
+                guess::guess(&mut plan, |model| self.crew.price(model));
                 return self.record(SwarmStep::Proposed { plan });
             }
             Some(Proposal::OneAgent(reason)) => reason,
@@ -373,8 +393,7 @@ impl Run {
 
     fn start(&mut self, mut plan: SwarmPlan) {
         if self.phase() != Some(SwarmPhase::Proposed) || self.is_starting {
-            return self
-                .refuse("There is no plan that waits for a start. Ask for one with /swarm <the job>.");
+            return self.refuse("There is no plan that waits for a start. Ask for one first.");
         }
         tidy(&mut plan, &self.root);
         let mut faults = match judge(&plan) {
@@ -395,11 +414,15 @@ impl Run {
         self.limit_to(plan.budget_usd);
         self.is_starting = true;
         let id = self.state.as_ref().map(|state| state.id.clone()).unwrap_or_default();
-        let folder = self.settings.homes.join(format!("{}-{id}", self.settings.session));
+        let folder = self.settings.homes.join(name_of_home(&self.settings.session, &id));
         let cwd = self.settings.cwd.clone();
         self.jobs.spawn(async move {
-            let made = tokio::task::spawn_blocking(move || Home::make(&folder, &cwd)).await;
-            Job::Made { plan, made: made.unwrap_or_else(|_| Err("The copies could not be made.".into())) }
+            let make = move || Home::make(&folder, &cwd).map_err(|why| with_room(&folder, why));
+            let made = tokio::task::spawn_blocking(make).await;
+            Job::Made {
+                plan: Box::new(plan),
+                made: made.unwrap_or_else(|_| Err("The copies could not be made.".into())),
+            }
         });
     }
 
@@ -424,9 +447,11 @@ impl Run {
         self.said.clear();
         self.stopping.clear();
         self.to_land.clear();
+        self.alone.clear();
         self.proved = None;
         self.failures = 0;
         self.is_warm = false;
+        self.landed.clear();
     }
 
     /// Starts whatever can start now. Called after everything that happens.
@@ -442,7 +467,9 @@ impl Run {
         if may_land {
             self.land_next();
         }
-        if self.phase() != Some(SwarmPhase::Running) || self.is_closing || self.home.is_none() {
+        let lands_alone = self.landing.as_ref().is_some_and(|task| self.alone.contains(task));
+        if self.phase() != Some(SwarmPhase::Running) || self.is_closing || lands_alone || self.home.is_none()
+        {
             return;
         }
         let Some(mut state) = self.state.clone() else { return };
@@ -450,6 +477,10 @@ impl Run {
             if let Some(at) = state.position(name) {
                 state.progress[at].state = TaskState::Working;
             }
+        }
+        self.pace.heard(self.crew.refusals(), state.count(TaskState::Working) as u32);
+        for places in [&mut state.plan.writers, &mut state.plan.readers] {
+            *places = self.pace.hold(*places);
         }
         match next(&state) {
             Next::Work(starts) => {
@@ -495,27 +526,34 @@ impl Run {
         self.preparing.insert(task.name.clone());
         self.jobs.spawn(async move {
             let is_shared = copy == READERS;
+            let name = task.name.clone();
             let made = on_disk(&home, move |home| {
-                if home.has_copy(&copy) {
-                    return Ok(true);
+                let was_there = home.has_copy(&copy);
+                if !was_there {
+                    let from = if is_shared { base } else { home.result()? };
+                    home.copy(&copy, &from)?;
                 }
-                let from = if copy == READERS { base } else { home.result()? };
-                home.copy(&copy, &from).map(|()| false)
+                // Whoever repairs may change all that landed, and needs what the findings name.
+                let own: &[String] = if task.name == REPAIRS { &[] } else { &task.files };
+                Ok((was_there, home.to_show(&copy, own, &task.reads)?))
             })
             .await;
-            let begun = made == Ok(true) && !is_shared;
-            Job::Copied { task: task.name, attempt, begun, made: made.map(drop) }
+            let begun = made.as_ref().is_ok_and(|(was_there, _)| *was_there) && !is_shared;
+            Job::Copied { task: name, attempt, begun, made: made.map(|(_, shows)| shows) }
         });
     }
 
-    fn copied(&mut self, name: &str, attempt: Attempt, begun: bool, made: Result<(), String>) {
+    fn copied(&mut self, name: &str, attempt: Attempt, begun: bool, made: Result<Vec<PathBuf>, String>) {
         self.preparing.remove(name);
         if self.phase() != Some(SwarmPhase::Running) {
             return;
         }
-        if let Err(why) = made {
-            return self.pause(PauseReason::Trouble, format!("There is no copy for {name}: {why}"));
-        }
+        let shows = match made {
+            Ok(shows) => shows,
+            Err(why) => {
+                return self.pause(PauseReason::Trouble, format!("There is no copy for {name}: {why}"));
+            }
+        };
         let Some((state, home)) = self.state.clone().zip(self.home.clone()) else { return };
         let Some(at) = state.position(name) else { return };
         let (task, now) = (&state.plan.tasks[at], &state.progress[at]);
@@ -544,17 +582,27 @@ impl Run {
         });
         let hired = match known {
             Some(known) => Ok(known),
-            None => self.crew.hire(Hire {
-                role: if task.writes() { Role::Worker } else { Role::Reader },
-                title: name.to_owned(),
-                words: words::for_worker(&state, task, &place, begun, now.problem.as_ref(), &said),
-                model: model.clone(),
-                place: Some(place),
-                tools: vec![Arc::new(Note::new(name.to_owned(), self.board.clone())) as Arc<dyn Tool>],
-                more: task.tools.clone(),
-                heard: (!self.is_warm).then(|| Arc::clone(&self.heard)),
-                stop: stop.clone(),
-            }),
+            None => {
+                let problem = now.problem.as_ref();
+                let is_shown = !shows.is_empty();
+                let hire = Hire {
+                    role: if task.writes() { Role::Worker } else { Role::Reader },
+                    title: name.to_owned(),
+                    words: words::for_worker(&state, task, &place, begun, is_shown, problem, &said),
+                    shows,
+                    model: model.clone(),
+                    // The plan did the thinking. Where that wasn't enough, the lead's model thinks.
+                    effort: (!is_lead).then_some(Effort::Low),
+                    steps: STEPS,
+                    last_word: None,
+                    tools: self.tools_of(&home, task, attempt, &place),
+                    place: Some(place),
+                    more: task.tools.clone(),
+                    heard: (!self.is_warm).then(|| Arc::clone(&self.heard)),
+                    stop: stop.clone(),
+                };
+                self.crew.hire(hire)
+            }
         };
         let (agent, work) = match hired {
             Ok(hired) => hired,
@@ -565,6 +613,24 @@ impl Run {
         let task = name.to_owned();
         self.record(SwarmStep::TaskStarted { task: task.clone(), agent, model: model.clone(), attempt });
         self.jobs.spawn(async move { Job::Worked { task, done: work.await } });
+    }
+
+    /// What a worker has beyond reading and writing.
+    fn tools_of(
+        &mut self,
+        home: &Arc<Home>,
+        task: &SwarmTask,
+        attempt: Attempt,
+        place: &Place,
+    ) -> Vec<Arc<dyn Tool>> {
+        let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(Note::new(task.name.clone(), self.board.clone()))];
+        if let Some(check) = task.check.clone().filter(|_| task.writes()) {
+            let slot = Slot::new();
+            self.landed.insert(task.name.clone(), slot.clone());
+            let (crew, home, copy) = (Arc::clone(&self.crew), Arc::clone(home), Self::copy_of(task, attempt));
+            tools.push(Arc::new(Land::new(crew, home, copy, place.clone(), check, slot)));
+        }
+        tools
     }
 
     fn place(home: &Home, copy: &str, files: &[String]) -> Place {
@@ -580,12 +646,15 @@ impl Run {
         }
         // Whoever comes to rest was heard, or never will be.
         self.is_warm = true;
+        self.pace.went_well(self.crew.refusals());
+        let landed = self.landed.get(&task).and_then(Slot::take);
         match done.outcome {
             // A worker at its limit of steps may have done enough. The check knows.
             TurnOutcome::Done | TurnOutcome::TurnLimit => {
                 self.failures = 0;
                 self.record(SwarmStep::TaskChecking { task: task.clone() });
-                self.to_land.push_back((task, done.words));
+                // Whoever landed gives a line at most. What it said before was for itself.
+                self.to_land.push_back((task, landed.unwrap_or(done.words)));
             }
             TurnOutcome::BudgetLimit => {
                 self.rest(task);
@@ -597,6 +666,10 @@ impl Run {
             TurnOutcome::Interrupted if self.stopping.remove(&task) || done.by_person => self.stopped(task),
             // For a pause.
             TurnOutcome::Interrupted => self.rest(task),
+            TurnOutcome::Failed if done.needs_person => {
+                self.rest(task);
+                self.pause(PauseReason::Trouble, for_the_person(done.error));
+            }
             TurnOutcome::Failed => {
                 self.failures += 1;
                 let error = done.error.unwrap_or_else(|| "nobody knows why".into());
@@ -648,17 +721,31 @@ impl Run {
             return;
         }
         let Some((state, home)) = self.state.as_ref().zip(self.home.clone()) else { return };
-        let Some((name, report)) = self.to_land.pop_front() else { return };
+        let is_quiet = self.at_work.is_empty() && self.preparing.is_empty();
+        let next = self.to_land.iter().position(|(task, _)| !self.alone.contains(task));
+        let next = next.or((is_quiet && !self.to_land.is_empty()).then_some(0));
+        let Some((name, report)) = next.and_then(|at| self.to_land.remove(at)) else { return };
+        let is_alone = self.alone.contains(&name);
         let Some(at) = state.position(&name) else { return };
         let task = state.plan.tasks[at].clone();
         let copy = Self::copy_of(&task, state.progress[at].attempt);
         let result = Self::place(&home, RESULT, &[]);
         let (crew, stop) = (Arc::clone(&self.crew), CancellationToken::new());
+        let has_whole = state.plan.check.is_some();
         self.at_work.insert(name.clone(), stop.clone());
         self.landing = Some(name.clone());
         self.proved = None;
         self.jobs.spawn(async move {
-            let attempt = Try { home: &home, crew: &*crew, task: &task, copy, result, stop: &stop };
+            let attempt = Try {
+                home: &home,
+                crew: &*crew,
+                task: &task,
+                copy,
+                result,
+                has_whole,
+                is_alone,
+                stop: &stop,
+            };
             Job::Tried { end: attempt.land().await, task: name, report }
         });
     }
@@ -666,16 +753,25 @@ impl Run {
     fn tried(&mut self, task: String, report: String, end: Landing) {
         self.at_work.remove(&task);
         self.landing = None;
+        self.alone.remove(&task);
         match end {
-            Landing::Landed { commit, files, check } => {
+            Landing::Landed { commit, files, check, steers } => {
                 if let Some(said) = self.said.remove(&task) {
                     self.crew
                         .say(format!("{task} landed before it could read your words: {}", said.join(" ")));
                 }
-                self.record(SwarmStep::TaskLanded { task, commit, files, check, report });
+                self.record(SwarmStep::TaskLanded { task, commit, files, check, report, steers });
             }
             Landing::Returned { reason, output } => self.give_back(task, reason, output),
             Landing::Stopped if self.stopping.remove(&task) => self.stopped(task),
+            Landing::PortTaken => {
+                self.crew.say(format!(
+                    "The check of {task} wanted a port that was taken. It runs once more when nobody else is at \
+                     work."
+                ));
+                self.alone.insert(task.clone());
+                self.to_land.push_back((task, report));
+            }
             // The work is in its copy, and lands when the swarm goes on.
             Landing::Stopped => self.to_land.push_front((task, report)),
             Landing::Trouble(why) => {
@@ -723,16 +819,18 @@ impl Run {
         self.at_work.remove(REVIEW);
     }
 
-    /// A task for the lead's model that may change whatever the others changed.
+    /// A task for the lead's model. It may change any file: nobody else is at work by then, and what the
+    /// look finds is often what belonged to no part.
     fn repairs(state: &Swarm) -> SwarmTask {
-        let landed = || state.tasks().filter(|(_, now)| now.commit.is_some()).map(|(task, _)| task);
-        let files: BTreeSet<String> = landed().flat_map(|task| task.files.iter().cloned()).collect();
-        let checks: BTreeSet<&str> = landed().filter_map(|task| task.check.as_deref()).collect();
+        let landed = state.tasks().filter(|(_, now)| now.commit.is_some()).map(|(task, _)| task);
+        let checks: BTreeSet<&str> = landed.filter_map(|task| task.check.as_deref()).collect();
         let all = checks.iter().map(|check| format!("({check})")).collect::<Vec<_>>().join(" && ");
         SwarmTask {
             name: REPAIRS.into(),
             goal: words::repairs(&state.findings),
-            files: files.into_iter().collect(),
+            files: vec!["**".into()],
+            // A finding begins with its place, such as `src/a.rs:7`.
+            reads: state.findings.iter().filter_map(|found| Some(found.split_once(':')?.0.into())).collect(),
             check: Some(state.plan.check.clone().unwrap_or(all)),
             ..SwarmTask::default()
         }
@@ -762,6 +860,10 @@ impl Run {
             (Err(why), _) | (_, Err(why)) => return self.pause(PauseReason::Trouble, why),
         };
         let Some((state, home)) = self.state.clone().zip(self.home.clone()) else { return };
+        if state.plan.without_review {
+            let summary = "Nobody has looked at the whole, as you wanted.".into();
+            return self.conclude(ran, false, Findings { summary, list: Vec::new() });
+        }
         let stop = self.begin_closing();
         let slot = Slot::new();
         let check = state.plan.check.clone().zip(ran.clone());
@@ -770,7 +872,11 @@ impl Run {
             role: Role::Reviewer,
             title: REVIEW.into(),
             words: words::for_reviewer(&state, &patch, check.as_ref()),
+            shows: Vec::new(),
             model: state.plan.lead.clone(),
+            effort: None,
+            steps: STEPS_TO_LOOK,
+            last_word: Some(words::LAST_LOOK.into()),
             place: Some(Self::place(&home, RESULT, &[])),
             tools: vec![Arc::new(ReportFindings::new(slot.clone(), stop.clone()))],
             more: Vec::new(),
@@ -800,11 +906,26 @@ impl Run {
             let detail = format!("{} The review isn't done.", no_money(done.error));
             return self.pause(PauseReason::Budget, detail);
         }
-        let is_reviewed = found.is_some();
-        let Findings { summary, mut list } = found.unwrap_or_else(|| {
+        if found.is_none() && done.needs_person {
+            return self.pause(PauseReason::Trouble, for_the_person(done.error));
+        }
+        // One that looked for so long and has nothing to show found nothing.
+        let is_over = done.outcome == TurnOutcome::TurnLimit;
+        let is_reviewed = found.is_some() || is_over;
+        let found = found.unwrap_or_else(|| {
+            if is_over {
+                let summary = format!("Nothing found in {STEPS_TO_LOOK} steps.");
+                return Findings { summary, list: Vec::new() };
+            }
             let why = done.error.unwrap_or_else(|| "the reviewer ended without a result".into());
             Findings { summary: format!("Nobody has reviewed it: {why}."), list: Vec::new() }
         });
+        self.conclude(ran, is_reviewed, found);
+    }
+
+    /// What was found becomes work, and so does a check of the whole that fails.
+    fn conclude(&mut self, ran: Option<Ran>, is_reviewed: bool, found: Findings) {
+        let Findings { summary, mut list } = found;
         let command = self.state.as_ref().and_then(|state| state.plan.check.clone()).unwrap_or_default();
         self.proved = ran.map(|ran| Self::check_of(&command, &ran));
         if let Some(check) = self.proved.as_ref().filter(|check| check.exit_code != 0) {
@@ -845,7 +966,7 @@ impl Run {
     async fn ended(&mut self, job: Job) {
         match job {
             Job::Planned { done, slot } => self.planned(done, slot),
-            Job::Made { plan, made } => self.made(plan, made),
+            Job::Made { plan, made } => self.made(*plan, made),
             Job::Copied { task, attempt, begun, made } => self.copied(&task, attempt, begun, made),
             Job::Worked { task, done } => self.worked(task, done),
             Job::Tried { task, report, end } => self.tried(task, report, end),
@@ -920,6 +1041,7 @@ impl Run {
             return;
         }
         self.to_land.retain(|(task, _)| task != name);
+        self.alone.remove(name);
         self.record(SwarmStep::TaskStopped { task: name.to_owned() });
     }
 
@@ -966,9 +1088,9 @@ impl Run {
         let needs_more = is_full && matches!(state.paused, Some((PauseReason::Budget, _)));
         if !limit.is_finite() || limit <= spent || needs_more && limit <= state.plan.budget_usd {
             return self.crew.refuse(format!(
-                "${spent:.2} of ${:.2} is spent. Name a higher limit to go on: /swarm go on {:.0}",
+                "${spent:.2} of ${:.2} is spent. Name a higher limit to go on: {}",
                 state.plan.budget_usd,
-                (state.plan.budget_usd * 2.0).ceil()
+                self.in_shell(&format!("--go-on --budget {:.0}", (state.plan.budget_usd * 2.0).ceil()))
             ));
         }
         if let Err(why) = self.open_home(&state).await {
@@ -1021,7 +1143,8 @@ impl Run {
             let check =
                 command.map(|command| Check { command, exit_code: 0, summary: None, duration_ms: None });
             let report = String::new();
-            self.record(SwarmStep::TaskLanded { task, commit: Some(commit), files, check, report });
+            let steers = Vec::new();
+            self.record(SwarmStep::TaskLanded { task, commit: Some(commit), files, check, report, steers });
         }
         Ok(())
     }
@@ -1032,7 +1155,7 @@ impl Run {
             return self.refuse(match state.phase {
                 SwarmPhase::Applied => "The result is in your folder already.",
                 SwarmPhase::Running | SwarmPhase::Reviewing => {
-                    "The swarm is still running. Wait for its end, or stop it with /swarm stop first."
+                    "The swarm is still running. Wait for its end, or stop it first."
                 }
                 _ => "There is no result to take.",
             });
@@ -1074,22 +1197,55 @@ impl Run {
             let reason = "Your folder changed meanwhile, so nothing was written. Try again.".into();
             return self.record(SwarmStep::NotApplied { reason, files: Vec::new() });
         }
-        let files: Vec<String> = delivery.files.iter().map(|file| file.name.clone()).collect();
+        let written = delivery.files.iter().map(|file| file.name.clone());
+        let files: Vec<String> = written.chain(delivery.there).collect();
         self.record(SwarmStep::Applying);
         if let Err(why) = self.crew.deliver(delivery.files).await {
             return self.record(SwarmStep::NotApplied { reason: why, files: Vec::new() });
         }
         self.record(SwarmStep::Applied { files });
-        let left = self.unlanded(&home).await;
-        if left.is_empty() {
-            self.remove(home).await;
-        } else {
+        let (left, ignored) = (self.unlanded(&home).await, self.ignored(&home).await);
+        if left.is_empty() && ignored.is_empty() {
+            return self.remove(home).await;
+        }
+        home.mark_applied();
+        let folder = home.folder().join("copies").display().to_string();
+        if !left.is_empty() {
+            let left = left.join(", ");
             self.crew.say(format!(
-                "Work that didn't land is kept in {}: {}. /swarm discard deletes it.",
-                home.folder().display(),
-                left.join(", ")
+                "Work that didn't land is kept in {folder}: {left}. This deletes it: {}",
+                self.in_shell("--discard")
             ));
         }
+        if !ignored.is_empty() {
+            self.crew.say(format!(
+                "Workers made files that Git ignores, so they didn't come along: {}. They are kept in {folder}. \
+                 This deletes them: {}",
+                listed(&ignored),
+                self.in_shell("--discard")
+            ));
+        }
+    }
+
+    /// Files in the copies that Git ignores and that nothing makes again, such as `a/results/report.db`.
+    async fn ignored(&self, home: &Arc<Home>) -> Vec<String> {
+        let copies = self.copies();
+        let look = move |home: &Home| {
+            let of = |copy: &String| {
+                let found =
+                    if home.has_copy(copy) { home.ignored(copy).unwrap_or_default() } else { Vec::new() };
+                found.into_iter().map(|name| format!("{copy}/{name}")).collect::<Vec<_>>()
+            };
+            Ok(copies.iter().flat_map(of).collect())
+        };
+        on_disk(home, look).await.unwrap_or_default()
+    }
+
+    /// The copies that a worker may have worked in, whatever became of the work.
+    fn copies(&self) -> Vec<String> {
+        let tasks = self.state.iter().flat_map(|state| state.tasks()).filter(|(task, _)| task.writes());
+        let tries = [Attempt::First, Attempt::Fresh, Attempt::Lead];
+        tasks.flat_map(|(task, _)| tries.map(|attempt| Self::copy_of(task, attempt))).collect()
     }
 
     /// Work in the copies of tasks that didn't land, such as `orders (3 files)`.
@@ -1135,11 +1291,18 @@ impl Run {
                 what.push(format!("the result ({landed} changes to files)"));
             }
             what.extend(self.unlanded(&home).await);
+            let ignored = self.ignored(&home).await;
+            if !ignored.is_empty() {
+                what.push(format!("files that Git ignores: {}", listed(&ignored)));
+            }
             if !what.is_empty() {
                 return self.record(SwarmStep::WouldLose { what });
             }
         }
         self.at_work.values().for_each(CancellationToken::cancel);
+        // Each ends in order and takes its commands along, so none writes into a copy that is being deleted.
+        let all_end = async { while self.jobs.join_next().await.is_some() {} };
+        tokio::time::timeout(TIME_TO_END, all_end).await.ok();
         // Dropping their work ends the agents.
         self.jobs.shutdown().await;
         self.at_work.clear();
@@ -1159,9 +1322,18 @@ impl Run {
         }
     }
 
+    fn in_shell(&self, order: &str) -> String {
+        in_shell(order, &self.settings.session)
+    }
+
     fn refuse(&self, why: &str) {
         self.crew.refuse(why.to_owned());
     }
+}
+
+/// How a person gives an order from their shell, which is the one way that works for everybody. The screen has none yet.
+pub fn in_shell(order: &str, session: &str) -> String {
+    format!("blinkcode swarm {order} --resume {session}")
 }
 
 /// Runs the check of the whole on the result, and leaves nothing of it behind.
@@ -1180,6 +1352,9 @@ async fn check_whole(
 pub fn summary(state: &Swarm) -> String {
     let landed = state.count(TaskState::Landed);
     let mut text = format!("{landed} of {} landed", state.plan.tasks.len());
+    if !state.unrepaired().is_empty() {
+        text.insert_str(0, "Not finished: ");
+    }
     let named = |wanted: TaskState| -> Vec<String> {
         state.tasks().filter(|(_, now)| now.state == wanted).map(|(task, _)| task.name.clone()).collect()
     };
@@ -1198,6 +1373,12 @@ pub fn summary(state: &Swarm) -> String {
     }
     text.push_str(&format!(" · ${:.2}", state.usd));
     text
+}
+
+/// What went wrong is nobody's fault, so nobody loses a try by it.
+fn for_the_person(error: Option<String>) -> String {
+    let error = error.unwrap_or_else(|| "Your provider wants you to do something first.".into());
+    format!("{error} Everything is kept.")
 }
 
 /// Which limit an agent met. More than one can hold: the swarm's, the session's, one for the day.

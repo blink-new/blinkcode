@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_api::Tool;
-use blinkcode_protocol::{Event, SwarmStep, TurnOutcome};
+use blinkcode_protocol::{Effort, Event, SwarmStep, TurnOutcome};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -56,6 +56,9 @@ pub trait Crew: Send + Sync + 'static {
     /// What the swarm has cost, over all of its agents.
     fn spent(&self) -> f64;
 
+    /// How often a provider has refused a call of the swarm because there were too many.
+    fn refusals(&self) -> u64;
+
     /// Whether a call didn't fit into the purse. When an agent ends for want of money and this is
     /// false, another limit stopped it, such as the session's or the one for a day.
     fn is_at_limit(&self) -> bool;
@@ -87,6 +90,9 @@ pub struct Done {
     pub words: String,
     /// Why it failed.
     pub error: Option<String>,
+    /// Only the person can help: no credit is left, or the sign-in doesn't count any more. Nobody else
+    /// would do better.
+    pub needs_person: bool,
     /// The person stopped this agent.
     pub by_person: bool,
 }
@@ -132,7 +138,15 @@ pub struct Hire {
     /// What the person sees: the name of the task.
     pub title: String,
     pub words: String,
+    /// Files put behind the words, as they are now. They count as read.
+    pub shows: Vec<PathBuf>,
     pub model: String,
+    /// How hard it thinks at most. `None` is what the person chose.
+    pub effort: Option<Effort>,
+    /// Model calls until it has to be done.
+    pub steps: u32,
+    /// What it hears before the last of them.
+    pub last_word: Option<String>,
     /// `None` is the person's own folder, which only the lead reads.
     pub place: Option<Place>,
     /// Tools of the swarm itself.

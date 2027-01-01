@@ -35,6 +35,9 @@ pub struct Left {
     pub was_chosen: bool,
 }
 
+/// The way out when a session is open elsewhere, for everybody who has that option.
+pub const COPY_HELPS: &str = " With --fork-session it goes on in a copy.";
+
 /// With `may_copy`, a session that is open elsewhere is there to read, and goes on in a copy.
 pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) -> Result<Saved, Failure> {
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
@@ -81,7 +84,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) ->
         },
     }
     .map_err(|error| match error {
-        StoreError::InUse { .. } => usage(format!("{error}. With --fork-session it goes on in a copy.")),
+        StoreError::InUse { .. } => usage(format!("{error}.{COPY_HELPS}")),
         error => failed(error),
     })?;
     let earlier = earlier.map(|_| replay(&writer)).transpose().map_err(failed)?;

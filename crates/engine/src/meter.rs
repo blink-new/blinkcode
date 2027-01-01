@@ -75,6 +75,8 @@ struct State {
     estimated: u64,
     unpriced: u64,
     in_dollars: u64,
+    /// Calls that a provider didn't take because there were too many.
+    refusals: u64,
     /// In billionths of a dollar, because ten thousand small sums must add up exactly.
     spent_nano: u64,
     reserved_nano: u64,
@@ -180,6 +182,11 @@ impl Purses {
 
     pub fn limit_round(&self, purse: Option<Arc<Meter>>) {
         *lock(&self.round) = purse;
+    }
+
+    /// A provider said that these were too many calls.
+    pub fn was_refused(&self) {
+        self.list.iter().for_each(|meter| lock(&meter.state).refusals += 1);
     }
 
     /// Whether one of them has a limit in dollars, which nobody can keep without a price.
@@ -364,6 +371,10 @@ impl Meter {
         (state.limits.usd, state.is_at_limit) = (limit, false);
         drop(state);
         self.settled.notify_waiters();
+    }
+
+    pub fn refusals(&self) -> u64 {
+        lock(&self.state).refusals
     }
 
     /// A call had no room in here, and nobody has given more since.
@@ -568,6 +579,17 @@ mod tests {
             let spent = meter.spent().usd;
             assert!(calls > 0 && spent <= limit + 1e-8, "{calls} calls for {spent} of {limit}");
         }
+    }
+
+    /// A refusal counts in every purse the call would have been paid from.
+    #[test]
+    fn a_refused_call_is_known_to_all_who_would_have_paid() {
+        let session = Meter::new(Limits::default(), Spent::default());
+        let swarm = Meter::new(Limits::default(), Spent::default());
+        let purses = Purses::of_session(&session, None);
+        purses.within(Some(Arc::clone(&swarm))).was_refused();
+        purses.was_refused();
+        assert_eq!((swarm.refusals(), session.refusals()), (1, 2));
     }
 
     /// MODEL-257

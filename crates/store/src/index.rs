@@ -20,7 +20,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavio
 
 use crate::{
     ProjectId, Result, SessionId, StoreError, database, fsio, meta, project,
-    session::{EventKind, Imported, Lock, Paths, SessionReader, said_by_person},
+    session::{EventKind, Imported, Lock, Paths, RESULT_TAKEN, SessionReader, said_by_person},
 };
 
 /// What a list shows about a session.
@@ -809,7 +809,7 @@ fn leave_out_what_was_taken_back(
     first_prompt: &mut String,
 ) {
     let Ok(mut prompts) = reader.prompts() else { return };
-    prompts.retain(|prompt| prompt.text != "/swarm apply");
+    prompts.retain(|prompt| prompt.text != RESULT_TAKEN);
     summary.prompts = prompts.len() as u64;
     if let Some(first) = prompts.first() {
         *first_prompt = meta::one_line(first.text.strip_prefix("/goal ").unwrap_or(&first.text));
