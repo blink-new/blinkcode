@@ -239,9 +239,9 @@ impl Session {
         let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier, left);
         let tools = Toolbox::new(parts.tools.clone());
         // The model learns these here, and the list of tools stays the same.
-        let lists: Vec<String> = tools.has(TASK).then(|| crew.describe()).into_iter().collect();
+        let kinds = tools.has(TASK).then(|| crew.describe());
         let for_agents = options.opening.clone();
-        let all: Vec<String> = options.opening.into_iter().chain(lists.iter().cloned()).collect();
+        let all: Vec<String> = options.opening.into_iter().chain(kinds).collect();
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
@@ -271,7 +271,6 @@ impl Session {
             opening: for_agents,
             switches: Arc::default(),
             facts: options.agents.facts,
-            lists,
             own_addresses: options.agents.own_addresses,
             instructions: options.agents.instructions,
             for_agents: options.agents.append,

@@ -87,7 +87,7 @@ impl AgentHost {
         let model = new.first().and_then(|plan| {
             let Plan::Run(ready) = plan else { return None };
             let kind = self.shared.crew.definition(ready.input["subagent_type"].as_str()).ok()?;
-            self.model_for(kind, ready.input["model"].as_str(), &ours).ok()
+            self.model_for(&kind, ready.input["model"].as_str(), &ours).ok()
         });
         let model = model.unwrap_or(ours);
         match self.shared.parts.catalog.info(&model).price {

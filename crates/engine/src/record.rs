@@ -32,10 +32,13 @@ impl Agent {
             around.forgotten(id.as_deref());
             id.is_none().then(|| around.opening(window)).flatten()
         });
-        if let Ok(Some(now)) = now.await {
-            let lists = self.host.shared.lists.iter().cloned();
-            self.opening = Some([now].into_iter().chain(lists).collect::<Vec<_>>().join("\n\n"));
+        let (now, kinds) = (now.await, self.kinds_now());
+        if let Ok(Some(now)) = now {
+            self.opening = Some([now].into_iter().chain(kinds).collect::<Vec<_>>().join("\n\n"));
+        } else if let Some(kinds) = kinds {
+            self.renew_kinds(&kinds);
         }
+        self.kinds_told = None;
         // What was said about servers is gone with the rest.
         self.host.tools.forgotten();
         self.notes.extend(self.host.tools.update());

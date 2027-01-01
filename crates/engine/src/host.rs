@@ -98,8 +98,6 @@ pub(crate) struct Shared {
     /// What the conversation of an agent begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
-    /// What we add to every beginning: kinds of agents, and tools that are only named.
-    pub lists: Vec<String>,
     /// The instruction files alone.
     pub instructions: Option<String>,
     /// More instructions for every agent.
