@@ -30,7 +30,7 @@ pub fn table(report: &ContextReport) -> String {
         let tokens = rest.iter().map(|part| part.tokens).sum();
         text.push_str(&format!("{:>9}  {} smaller parts\n", grouped(tokens), rest.len()));
     }
-    for name in &report.starting {
+    for name in report.uncounted() {
         text.push_str(&format!("\nThe MCP server {name} is still starting, so it isn't counted yet."));
     }
     for advice in &report.advice {

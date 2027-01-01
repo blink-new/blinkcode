@@ -141,6 +141,15 @@ pub struct ContextReport {
     pub advice: Vec<String>,
 }
 
+impl ContextReport {
+    /// Servers that are starting and have no number yet. One that has just got its tools can stand among both.
+    pub fn uncounted(&self) -> impl Iterator<Item = &String> {
+        let is_counted =
+            |name: &str| self.parts.iter().any(|part| part.kind == ContextKind::Server && part.name == name);
+        self.starting.iter().filter(move |name| !is_counted(name))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextPart {
     pub kind: ContextKind,
