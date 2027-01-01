@@ -1,57 +1,101 @@
-# Blink Code
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/wordmark-dark.svg">
+    <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/wordmark-light.svg" width="480" alt="Blink Code">
+  </picture>
+</p>
 
-An open-source coding agent for your terminal, written in Rust. It is made for open models, and shows what each step costs and what it changed.
+<h3 align="center">The coding agent that picks up where the last one stopped</h3>
 
-**This is an early preview.** It works, and it changes every week. Don't rely on it for something you can't undo.
+<p align="center">
+  Open source, in your terminal, with the model you choose.<br>
+  Start something new, or run <code>blinkcode</code> where Claude Code, Codex or OpenCode hit a limit.
+</p>
 
 ```sh
 npm install -g blinkcode
 blinkcode
 ```
 
-pnpm, Yarn and Bun work as well, and `npx blinkcode` starts it without installing. Nothing runs while it is installed. There are programs for macOS, Linux and Windows, each for x64 and ARM. The one for Linux needs no libraries, so it runs on Alpine and on old systems too.
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme:dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/keep-going-dark-phone.webp">
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/keep-going-light-phone.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/keep-going-dark.webp">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/keep-going-light.webp" width="100%" alt="Blink Code says: Claude Code stopped here 5 minutes ago, at its usage limit. It shows the task, the changed file and the failing test. After Enter it fixes one line, runs the tests, and all of them pass.">
+</picture>
 
-**You have it as `@blinkdotnew/blinkcode`?** That name goes on working and gets the same versions. To change to the short one, run `npm uninstall -g @blinkdotnew/blinkcode` first: npm lets only one package have the command, and says `EEXIST` otherwise.
+It reads the session the other agent saved on your computer: the task, the changed files, the failing test. Press Enter and it continues. Nothing from that session is sent before you do.
 
-## Which models
+## Undo a whole turn, deleted files too
 
-Type `blinkcode`. The first start asks where the models should come from.
+`/undo` takes back everything a turn did in your project: its edits, and the files its commands changed or deleted.
 
-- **Blink's gateway:** many models with one balance, after `blinkcode login`. It needs a paid plan. A Free account can't use models through it yet.
-- **Your own key** at Anthropic, OpenAI, OpenRouter, DeepSeek, Google, Moonshot, Z.ai and others: set the usual variable, such as `OPENROUTER_API_KEY`, and name a model: `blinkcode --model openrouter:<model>`.
-- **A model on your computer** with Ollama, LM Studio, llama.cpp or vLLM: `blinkcode --model ollama:<model>`.
-- **Any address** that speaks Chat Completions, Responses or Anthropic's Messages, in `~/.config/blinkcode/settings.json`:
+See for yourself. This deletes a copy of your project and brings it back. No account, no API key, no global install:
 
-  ```json
-  { "providers": { "work": { "baseUrl": "https://llm.example.com/v1", "protocol": "chat", "apiKeyEnv": "WORK_KEY" } } }
-  ```
+```sh
+npx blinkcode dare
+```
 
-  Then `blinkcode --model work:<model>`.
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme:dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/dare-dark-phone.webp">
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/dare-light-phone.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/dare-dark.webp">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/dare-light.webp" width="100%" alt="blinkcode dare runs rm -rf on a copy of a project: 244 files deleted. Then 244 files are back, compared byte by byte, all as before.">
+</picture>
 
-## What works today
+## Switch models in the middle of a job
 
-- Sessions in the terminal, and single runs for scripts with `blinkcode -p "…"`.
-- Reading, searching and editing files. `/diff` shows what changed, and `/undo` takes back a turn, also what its commands changed in the project.
-- Commands in a sandbox that the system enforces, on macOS and Linux. They write only in the project and in temporary folders, can't read your keys, and have no network. One that needs more asks you first. [What it covers, and what not](docs/sandbox.md).
-- **Commands on Windows, without a sandbox,** in the Bash of [Git for Windows](https://git-scm.com/download/win). Those that only read run at once. Every other one waits for your yes, unless a rule of yours allows it.
-- **Rules for what may run,** `allow`, `ask` and `deny`, written as for Claude Code: `Bash(git status:*)`, `Read(./secrets/**)`. They stand under `permissions` in `~/.config/blinkcode/settings.json` (`%APPDATA%\blinkcode` on Windows), and those in `.claude/settings.json` count too. A refusal always wins.
-- Agents that work beside the main one, goals, and `blinkcode review` for a change.
-- `AGENTS.md`, `CLAUDE.md`, skills, hooks, plugins and MCP servers, as you have them for other tools. What a project brings along runs only after your yes.
-- Tokens and dollars on the screen all the time, and a limit with `--max-budget-usd`.
-- Shortcuts of your own with `/keys`. With `--inline` the session stays in the scrollback of your terminal instead of taking the whole window.
-- No telemetry, and no update installs itself.
+Type `/model` and carry on with another one. Use your own API key, a model on your computer, or one Blink account for more than 300 models.
 
-## What doesn't work yet
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme:dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-dark-phone.webp">
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-light-phone.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-dark.webp">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/models-light.webp" width="100%" alt="The list of models in Blink Code, among them DeepSeek V4.1 Flash, Kimi K3.2 Flash, GLM 5.4, Claude Opus 5.6, Claude Sonnet 5.6, GPT-6.3 Astra, Gemini 4 Neon and GPT-6 Luna, and 318 others. Somebody types opus and switches to Claude Opus 5.6.">
+</picture>
 
-- **Windows has no sandbox.** After your yes, a command there can do whatever you can.
-- On Linux the sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) 0.5 or newer. Ubuntu also needs [three commands](scripts/dev/allow-sandbox.sh) that allow it. Without a sandbox, commands that only read run at once, and each other one waits for your yes or a rule.
-- A session stays with the provider it began with.
-- There is no list of your rules in the program. What you always allow is written to `.blinkcode/settings.local.json` in the project, and you take it back there.
-- There is no Homebrew formula and no installer. The programs for macOS are not signed with an Apple account. npm installs them without a question from the system.
-- There are no extensions for editors.
+## Your setup comes along
 
-`blinkcode doctor` says what is missing on your computer, and `blinkcode report` shows all that a bug report would hold before you send it. [What changed](CHANGELOG.md).
+`CLAUDE.md`, `AGENTS.md`, skills, hooks and permission rules work as they are. MCP servers from Claude Code, Codex, Cursor, Gemini CLI and OpenCode show up in one list, and you pick the ones you want.
 
-## License
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme:dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/setup-dark-phone.webp">
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/setup-light-phone.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/setup-dark.webp">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/setup-light.webp" width="100%" alt="MCP servers found in Claude Code, Codex, Cursor, Gemini CLI and OpenCode: context7, github, linear, playwright, sentry, notion, figma, cloudflare and stripe.">
+</picture>
 
-[Apache-2.0](LICENSE)
+## Questions
+
+**Do I need a Blink account?** No. Use your own API key or a local model and you never sign in.
+
+**Which keys work?** Anthropic, OpenAI, OpenRouter, Google, DeepSeek, Moonshot, Z.ai and more. Ollama, LM Studio, llama.cpp, vLLM and your own server work too. [How to connect them](https://github.com/blink-new/blinkcode/blob/main/docs/start.md#models)
+
+**What does it cost?** Blink Code is free. You pay your model provider, or Blink for a paid plan. Local models cost nothing. `--max-budget-usd` stops a run before it costs more than you want.
+
+**What leaves my computer?** Your prompts and whatever the agent reads to answer them. They go to your model's provider, through Blink's server only if you use a Blink account. There is no telemetry.
+
+**Will it touch my Claude Code setup?** It reads those files and never writes to them. Its own settings are in `~/.config/blinkcode`.
+
+**Is it safe to let it run?** On macOS, and on Linux with [bubblewrap](https://github.com/containers/bubblewrap), commands run in a sandbox: they can write only in your project and temporary folders, can't read the places where keys are kept, and have no network. Anything beyond that needs your approval, unless you turn on full access. [What the sandbox does and doesn't cover](https://github.com/blink-new/blinkcode/blob/main/docs/sandbox.md)
+
+**Does it run on Windows?** Yes, without the sandbox. Without one, every command that does more than read needs your approval.
+
+**How do I remove it?** `blinkcode uninstall`. It lists what it will remove and asks first.
+
+**Who makes it?** [Blink](https://blink.new). It's an early preview, with a new version every few days. See [what changed](https://github.com/blink-new/blinkcode/blob/main/CHANGELOG.md) and [what doesn't work yet](https://github.com/blink-new/blinkcode/blob/main/docs/start.md#what-doesnt-work-yet).
+
+## Get started
+
+```sh
+npm install -g blinkcode
+blinkcode
+```
+
+Runs on macOS, Linux and Windows with Node.js 16 or newer. On the first start you choose where your models come from.
+
+If it finished a job for you, a star helps the next person find it.
+
+[Getting started](https://github.com/blink-new/blinkcode/blob/main/docs/start.md) · [Models](https://github.com/blink-new/blinkcode/blob/main/docs/models.md) · [Report a bug](https://github.com/blink-new/blinkcode/issues) · [Contribute](https://github.com/blink-new/blinkcode/blob/main/CONTRIBUTING.md) · [Apache-2.0](https://github.com/blink-new/blinkcode/blob/main/LICENSE)
+
+<sub>Installed it as `@blinkdotnew/blinkcode`? Run `npm uninstall -g @blinkdotnew/blinkcode` first, because npm lets only one package own the command.</sub>
