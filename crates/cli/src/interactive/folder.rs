@@ -637,14 +637,13 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
         written: base.output,
     });
     let is_here = place.is_local && models::is_free(model);
-    let about = match (model.images, model.pdfs) {
-        _ if place.asks_behind => NOT_COVERED,
-        _ if is_here => "on this computer",
-        (Some(true), Some(true)) => "sees pictures and PDFs",
-        (Some(true), _) => "sees pictures",
-        (Some(false), _) => "sees no pictures",
-        (None, _) => "",
+    let sees = match (model.images, model.pdfs) {
+        (Some(true), Some(true)) => Some("sees pictures and PDFs"),
+        (Some(true), _) => Some("sees pictures"),
+        (Some(false), _) => Some("sees no pictures"),
+        (None, _) => None,
     };
+    let about = [place.asks_behind.then_some(NOT_COVERED), is_here.then_some("on this computer"), sees];
     let is_blink = place.provider == BLINK;
     let is_elsewhere = !is_blink && !place.is_local;
     let is_own = place.own.is_some_and(|own| own.contains(id));
@@ -656,7 +655,7 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
         window: model.context_window,
         price,
         efforts,
-        about: about.into(),
+        about: about.into_iter().flatten().map(str::to_owned).collect(),
         host: if is_elsewhere { place.title.to_owned() } else { String::new() },
         provider: place.title.to_owned(),
         is_own,

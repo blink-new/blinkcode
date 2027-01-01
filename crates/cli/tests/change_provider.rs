@@ -267,6 +267,25 @@ async fn the_list_has_the_models_of_every_provider() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// What the settings say about pictures and PDFs stands there for a model on this computer, too. In a narrow window
+/// where it runs comes first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_on_this_computer_says_what_it_sees() {
+    let stage = Stage::new([]).await;
+    let here = FakeModel::start([]).await.unwrap();
+    here.route("/v1/models", Reply::json(json!({"data": [{"id": "heron", "context_length": 64_000}]})));
+    let heron = json!({"images": true, "pdfs": true});
+    let own = json!({"baseUrl": format!("{}/v1", here.url()), "models": {"heron": heron}});
+    settings(&stage, &json!({"providers": {"desk": own}}));
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/model heron").unwrap();
+    terminal.wait_for("64k context   on this computer   sees pictures and PDFs").unwrap();
+    terminal.resize(30, 60).unwrap();
+    let is_short = |screen: &str| screen.contains("on this computer") && !screen.contains("sees pictures");
+    terminal.wait_until("the shorter line", is_short).unwrap();
+}
+
 /// One provider that is slow holds up nobody else, and the page keeps its order when it answers. What is marked
 /// stays marked, also when Blink failed and everybody is asked again.
 #[tokio::test(flavor = "multi_thread")]

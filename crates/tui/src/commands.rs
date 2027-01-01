@@ -245,8 +245,9 @@ pub struct Model {
     pub price: Option<Price>,
     /// The levels it knows, the lowest first.
     pub efforts: Vec<Effort>,
-    /// In a few words, such as what it can look at.
-    pub about: String,
+    /// Each in a few words, such as where it runs and what it can look at. Where there is no room for all, the first
+    /// ones stay.
+    pub about: Vec<String>,
     /// Who else gets what is sent to it. Empty for Blink.
     pub host: String,
     /// In a word or two. Only the recommended ones have it.

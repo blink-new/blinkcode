@@ -885,7 +885,7 @@ fn known_models() -> Vec<blinkcode_tui::Choice> {
                 window: Some(1_000_000),
                 price: Some(Price { read, cached, written }),
                 efforts: efforts.into(),
-                about: "sees pictures".into(),
+                about: vec!["sees pictures".into()],
                 unavailable: None,
                 ..Model::default()
             }),
@@ -921,7 +921,7 @@ fn many_models() -> Vec<blinkcode_tui::Choice> {
             window: Some(1_000_000),
             price: Some(Price { read, cached: read / 10.0, written }),
             efforts: vec![Off, Low, High, Max],
-            about: "sees pictures and PDFs".into(),
+            about: vec!["sees pictures and PDFs".into()],
             good_for: good_for.into(),
             is_known,
             ..Model::default()
