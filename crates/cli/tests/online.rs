@@ -433,7 +433,7 @@ async fn a_project_opens_no_host_for_every_command() {
             let ended = stage.run(args).await;
             assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
             let got = &results(&stage)[0];
-            let was_asked = got.contains("nobody is here to give it");
+            let was_asked = got.contains("this run can't ask for it");
             assert_eq!(was_asked, is_asked, "{file}, {settings}, trusted: {trust}: {got}");
             if trust && settings == &domains {
                 assert!(

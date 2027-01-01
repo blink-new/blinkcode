@@ -6,7 +6,7 @@
 use crate::check::{clean, distance};
 
 /// All tools of ours. A test of the program holds this list to what a session offers.
-pub const TOOLS: [&str; 20] = [
+pub const TOOLS: [&str; 21] = [
     "AskUserQuestion",
     "Bash",
     "BashOutput",
@@ -20,6 +20,7 @@ pub const TOOLS: [&str; 20] = [
     "Notes",
     "Read",
     "ReadMcpResource",
+    "RequestSecret",
     "Skill",
     "Task",
     "TodoWrite",
