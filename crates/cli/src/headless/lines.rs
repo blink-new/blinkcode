@@ -95,6 +95,7 @@ fn is_urgent(command: &Command) -> bool {
             | Command::Stop { .. }
             | Command::ToBackground { .. }
             | Command::Beside { .. }
+            | Command::Draft { .. }
             | Command::Permission { .. }
             | Command::Answer { .. }
             | Command::AnswerPlan { .. }

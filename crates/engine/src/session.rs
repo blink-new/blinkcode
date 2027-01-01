@@ -19,14 +19,14 @@ use blinkcode_protocol::{
 };
 use tokio::{
     sync::{Notify, RwLock, mpsc, oneshot},
-    task::{JoinHandle, JoinSet, spawn_blocking},
+    task::{AbortHandle, JoinHandle, JoinSet, spawn_blocking},
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
     RewindWish, Spent, WentBack,
-    agent::{Agent, from_program},
+    agent::{Agent, from_program, longest_answer},
     asides::RunLimits,
     compaction::ask_beside,
     crew::{Crew, TASK, ended_with_the_program},
@@ -387,6 +387,7 @@ impl Session {
             goal,
             goal_rests: true,
             counting: None,
+            drafting: None,
             beside: JoinSet::new(),
             own: JoinSet::new(),
         };
@@ -517,6 +518,8 @@ struct Desk {
     goal_rests: bool,
     /// As long as this is here, somebody waits for the numbers of `CountRewinds`.
     counting: Option<DropGuard>,
+    /// The draft that is being written. Letting go of it ends it.
+    drafting: Option<(DropGuard, AbortHandle)>,
     /// Questions beside the work that are being answered.
     beside: JoinSet<()>,
     /// Commands the person runs.
@@ -627,9 +630,11 @@ impl Desk {
                 let prompts = self.host.interrupt();
                 self.give_back(prompts);
             }
+            Command::Interrupt if self.is_drafting() => self.drafting = None,
             Command::Interrupt => self.end_loops(INTERRUPTED),
             Command::RetryNow => shared.try_now(),
             Command::Beside { question } => self.answer_beside(question),
+            Command::Draft { question } => self.draft(question),
             Command::RunOwn(command) => {
                 self.own.spawn(Arc::clone(&self.host).run_own(command));
             }
@@ -893,7 +898,7 @@ impl Desk {
                     request.messages.push(Arc::new(Message { role: Role::User, parts: parts.into() }));
                     let info = host.shared.parts.catalog.info(&request.model);
                     let size = estimate_request(&request);
-                    ask_beside(&host, &info, request, (size, 0)).await
+                    ask_beside(&host, &info, request, (size, 0), &CancellationToken::new()).await
                 }
                 None => Err("there is no conversation yet".into()),
             };
@@ -903,6 +908,47 @@ impl Desk {
             };
             host.emit(EventBody::Beside { question, answer, is_error });
         });
+    }
+
+    /// Asks the model of the session for a text that has nothing to do with the work.
+    fn draft(&mut self, question: String) {
+        self.drafting = None;
+        if question.trim().is_empty() {
+            return;
+        }
+        let (host, cancel) = (Arc::clone(&self.host), CancellationToken::new());
+        let guard = cancel.clone().drop_guard();
+        let task = self.beside.spawn(async move {
+            let Wanted { model, effort } = lock(&host.wanted).clone();
+            let info = host.shared.parts.catalog.info(&model);
+            let mut request = ModelRequest {
+                model,
+                conversation: None,
+                system: String::new(),
+                messages: vec![Arc::new(Message::user(&question))],
+                tools: Vec::new(),
+                effort,
+                temperature: None,
+                max_output_tokens: None,
+                output_schema: None,
+            };
+            let size = estimate_request(&request);
+            request.max_output_tokens = info.max_output_tokens.map(|_| longest_answer(&info, size));
+            let answer = ask_beside(&host, &info, request, (size, 0), &cancel).await;
+            if cancel.is_cancelled() {
+                return;
+            }
+            let (answer, is_error) = match answer {
+                Ok(answer) => (answer, false),
+                Err(why) => (format!("There is no answer: {why}."), true),
+            };
+            host.emit(EventBody::Drafted { question, answer, is_error });
+        });
+        self.drafting = Some((guard, task));
+    }
+
+    fn is_drafting(&self) -> bool {
+        self.drafting.as_ref().is_some_and(|(_, task)| !task.is_finished())
     }
 
     /// A prompt whose time has come starts a turn, like one the person types.

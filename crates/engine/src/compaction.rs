@@ -533,7 +533,10 @@ impl Agent {
         let host = Arc::clone(&self.host);
         let (info, input) = (info.clone(), self.context_tokens().min(info.context_window));
         let cached = if *using == self.using { self.surely_cached(input) } else { 0 };
-        let task = tokio::spawn(async move { ask_beside(&host, &info, request, (input, cached)).await });
+        // It ends when the job is dropped.
+        let never = CancellationToken::new();
+        let task =
+            tokio::spawn(async move { ask_beside(&host, &info, request, (input, cached), &never).await });
         Job { upto: self.upto(why), task }
     }
 }
@@ -548,22 +551,23 @@ pub(crate) async fn ask_beside(
     info: &ModelInfo,
     mut request: ModelRequest,
     (input, cached): (u64, u64),
+    cancel: &CancellationToken,
 ) -> Result<String, String> {
+    let interrupted = || "it was interrupted".to_owned();
     let attempts = host.shared.retry.attempts.min(SUMMARY_TRIES);
     // The work goes on without a summary, so nobody waits long for one.
     let policy = RetryPolicy { attempts, at_least: Duration::ZERO, ..host.shared.retry };
-    // It ends when the job is dropped.
-    let never = CancellationToken::new();
     let mut failures = Failures::default();
     let mut without_text = 0;
     loop {
         let output = request.max_output_tokens.unwrap_or_else(|| longest_answer(info, input)).into();
         let wish = host.wish(&request.model, (input, cached), output);
-        let reservation = host.set_aside(&request.model, wish).await?;
+        let reservation = host.set_aside(&request.model, wish);
+        let reservation = cancel.run_until_cancelled(reservation).await.ok_or_else(interrupted)??;
         let call = Call { host, info, input, live: false };
         let most = reservation.most_output.or(request.max_output_tokens);
         let asked = ModelRequest { max_output_tokens: most, ..request.clone() };
-        let error = match call.make(asked, reservation, &never).await {
+        let error = match call.make(asked, reservation, cancel).await {
             Heard::Finished { draft, reason, .. } => {
                 let answer = draft.finish(reason);
                 // A call in it is never run, also one written as text, and half a summary would lose
@@ -582,11 +586,12 @@ pub(crate) async fn ask_beside(
                 }
                 continue;
             }
-            Heard::Interrupted(_) => return Err("it was interrupted".into()),
+            Heard::Interrupted(_) => return Err(interrupted()),
             Heard::Failed { error, lasted, lost_usd, .. } => {
                 match failures.next(&policy, &error, lasted, lost_usd) {
                     Next::Wait(delay) => {
-                        tokio::time::sleep(delay).await;
+                        let wait = tokio::time::sleep(delay);
+                        cancel.run_until_cancelled(wait).await.ok_or_else(interrupted)?;
                         continue;
                     }
                     Next::GiveUp(_) => error,
