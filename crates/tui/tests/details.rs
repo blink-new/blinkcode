@@ -537,3 +537,32 @@ fn an_opened_paste_says_how_much_there_is_and_folds_again() {
     person.ctrl('o');
     assert!(person.press(Code::Escape).contains("line 100x"), "{}", person.screen());
 }
+
+/// 4P22: an earlier prompt with a long paste comes back as it was written, so Up goes on to the one before it.
+#[test]
+fn an_earlier_paste_comes_back_folded() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 36);
+    person.turn_ends();
+    person.types("the first one");
+    person.press(Code::Enter);
+    person.turn_ends();
+    person.types("look at this ");
+    let lines: Vec<String> = (1..=100).map(|n| format!("line {n:03}")).collect();
+    person.app.input(Input::Paste(lines.join("\n")));
+    person.press(Code::Enter);
+    person.turn_ends();
+    person.types("/quit");
+    person.press(Code::Enter);
+    person.press(Code::Escape);
+    person.ctrl('u');
+    let screen = person.press(Code::Up);
+    assert!(screen.marks("look at this [pasted 100 lines]"), "{screen}");
+    assert!(person.press(Code::Up).marks("the first one"), "{}", person.screen());
+    person.press(Code::Down);
+    person.sent();
+    person.press(Code::Enter);
+    let sent = format!("{:?}", person.sent());
+    assert!(sent.contains("look at this") && sent.contains("line 100"), "all of it is sent again: {sent}");
+    assert!(!person.ctrl('r').contains("/quit"), "{}", person.screen());
+}

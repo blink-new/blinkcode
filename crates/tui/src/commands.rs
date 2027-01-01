@@ -364,7 +364,7 @@ pub fn without_sandbox(mode: &str) -> Option<&'static str> {
     })
 }
 
-/// It only opens a page, so nobody looks for it among the earlier prompts.
+/// It only opens a page, or leaves, so nobody looks for it among the earlier prompts.
 pub fn only_shows(text: &str) -> bool {
     match read(text) {
         Asked::Help
@@ -382,6 +382,7 @@ pub fn only_shows(text: &str) -> bool {
         | Asked::Kinds
         | Asked::Goal
         | Asked::Planned { .. }
+        | Asked::Exit
         | Asked::Engine(Command::Context) => true,
         Asked::Config(words) | Asked::Search(words) | Asked::Plan(words) | Asked::Beside(words) => {
             words.is_empty()

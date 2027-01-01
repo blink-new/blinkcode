@@ -380,6 +380,17 @@ impl Composer {
     /// Put it where the cursor is. What is long and from elsewhere becomes one character.
     pub fn put(&mut self, words: &Words) {
         self.change(Last::Other);
+        self.insert_folded(words);
+    }
+
+    /// An earlier prompt in the place of this one, with its long pastes as short names again.
+    pub fn recall(&mut self, words: &Words) {
+        self.change(Last::Other);
+        self.now = State::default();
+        self.insert_folded(words);
+    }
+
+    fn insert_folded(&mut self, words: &Words) {
         for (text, is_brought) in words.pieces() {
             if is_brought && (text.lines().count() > PASTE_LINES || text.len() > PASTE_BYTES) {
                 self.insert_chip(Chip::paste(text));

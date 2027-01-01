@@ -898,7 +898,11 @@ impl App {
 
     /// It comes back as what it was, whatever it begins with. Nothing is sent or run.
     fn bring_back(&mut self, past: &Past) {
-        self.draft.set_as(&past.words, past.is_own);
+        if past.is_own {
+            self.draft.set_as(&past.words, true);
+        } else {
+            self.draft.recall(&past.words);
+        }
         self.is_command = !past.is_own && self.draft.text().starts_with('/');
     }
 
