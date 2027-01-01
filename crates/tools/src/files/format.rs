@@ -246,7 +246,9 @@ pub async fn after(shared: &Shared, context: &ToolContext, output: &mut ToolOutp
             continue;
         }
         let shown = match shared.options.edit_form {
-            EditForm::Replace | EditForm::Patch => Diff::of(&name, &file.after, &new).short(SHORT_DIFF),
+            EditForm::Replace | EditForm::Patch | EditForm::Every => {
+                Diff::of(&name, &file.after, &new).short(SHORT_DIFF)
+            }
             EditForm::Anchors => with_anchors(&file.after, &new),
         };
         output

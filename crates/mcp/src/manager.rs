@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, PoisonError, RwLock, atomic::AtomicU64},
     time::Duration,
 };
 
@@ -77,7 +77,8 @@ impl Options {
             environment: std::env::vars_os().map(|(name, value)| (text(name), text(value))).collect(),
             data_dir,
             results: None,
-            startup_timeout: Duration::from_secs(30),
+            // The first start of many downloads them.
+            startup_timeout: Duration::from_secs(120),
             silence_timeout: Duration::from_secs(300),
             background_after: Some(Duration::from_secs(120)),
             result_limit: 50_000,
@@ -97,7 +98,7 @@ impl Options {
 /// Dropping the last clone ends every server too, but without waiting for it.
 #[derive(Clone)]
 pub struct Mcp {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 pub(crate) struct Inner {
@@ -106,6 +107,8 @@ pub(crate) struct Inner {
     /// Where older versions kept the results of all sessions together.
     shared_results: Shelf,
     pub(crate) background_after: Option<Duration>,
+    /// How many calls went on in the background. The id a model gives a call can come twice.
+    pub(crate) in_background: AtomicU64,
     tool_search: ToolSearch,
     client_document: Option<String>,
     /// By their part in tool names.
@@ -158,6 +161,7 @@ impl Mcp {
             ),
             shared_results: Shelf::new(shared_results, options.result_limit),
             background_after: options.background_after,
+            in_background: AtomicU64::new(0),
             tool_search: options.tool_search,
             client_document: options.client_document,
             servers: RwLock::default(),
@@ -173,6 +177,11 @@ impl Mcp {
         let shared = self.inner.shared_results.clone();
         self.inner.tasks.spawn_blocking(move || shared.sweep());
         self.reload();
+    }
+
+    /// Whether a server is connecting right now.
+    pub fn is_starting(&self) -> bool {
+        *self.inner.shared.starting.borrow() > 0
     }
 
     /// Wait until no server is connecting any more, at most this long. For a headless run,

@@ -139,6 +139,7 @@ impl System {
             return Vec::new();
         }
         // Nothing can be done about a terminal that is gone.
+        let _ = write_all(modes::leave_cursor());
         let _ = write_all(self.kind.leave());
         let _ = write_all(modes::LAST_QUESTION);
         let mut typed = inbox.wait_for_last_answer(Duration::from_millis(50));
@@ -186,19 +187,28 @@ impl System {
     }
 
     pub fn size(&self) -> (usize, usize) {
-        // SAFETY: the pointer is to a live value.
-        let size = unsafe {
-            let mut info = std::mem::zeroed::<CONSOLE_SCREEN_BUFFER_INFO>();
-            let result = GetConsoleScreenBufferInfo(handle(STD_OUTPUT_HANDLE), &raw mut info);
-            (result != 0).then(|| {
-                let window = info.srWindow;
-                let cells =
-                    |from: i16, to: i16| usize::try_from(i32::from(to) - i32::from(from) + 1).unwrap_or(0);
-                (cells(window.Left, window.Right), cells(window.Top, window.Bottom))
-            })
-        };
-        super::or_default_size(size)
+        size()
     }
+}
+
+fn size() -> (usize, usize) {
+    // SAFETY: the pointer is to a live value.
+    let size = unsafe {
+        let mut info = std::mem::zeroed::<CONSOLE_SCREEN_BUFFER_INFO>();
+        let result = GetConsoleScreenBufferInfo(handle(STD_OUTPUT_HANDLE), &raw mut info);
+        (result != 0).then(|| {
+            let window = info.srWindow;
+            let cells =
+                |from: i16, to: i16| usize::try_from(i32::from(to) - i32::from(from) + 1).unwrap_or(0);
+            (cells(window.Left, window.Right), cells(window.Top, window.Bottom))
+        })
+    };
+    super::or_default_size(size)
+}
+
+/// How wide the terminal is that plain lines go to.
+pub fn columns() -> usize {
+    size().0
 }
 
 /// As in `unix.rs`.
@@ -225,6 +235,7 @@ unsafe extern "system" fn on_close(event: u32) -> i32 {
 pub fn restore() {
     if ACTIVE.swap(false, Ordering::SeqCst) {
         // Nothing can be done about a terminal that is gone.
+        let _ = write_all(modes::leave_cursor());
         let _ = write_all(Kind::current().leave());
         set_before();
     }

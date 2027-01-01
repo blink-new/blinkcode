@@ -61,13 +61,15 @@ async fn a_projects_own_file_brings_its_server_after_the_yes() {
     assert_eq!(has, [false, true, false], "and the yes was for one run");
 }
 
-/// F-0339: with a hundred tools the first request has only their names.
+/// F-0339: with three hundred tools the first request has only their names, except those of a server
+/// that is to stand there in full. `tool_list.rs` has the rest.
 #[tokio::test]
-async fn many_tools_are_named_and_loaded_when_they_are_needed() {
+async fn many_tools_are_named_and_described_when_they_are_needed() {
     let stage = Stage::new([]).await;
     stage.model.push(call("c1", "ToolSearch", json!({"query": "select:mcp__big__tool_7"})));
-    stage.model.push(call("c2", "mcp__big__tool_7", json!({"text": "x"})));
-    stage.model.push(call("c3", "mcp__big__tool_9", json!({"text": "x"})));
+    let by_name = json!({"name": "mcp__big__tool_7", "arguments": {"text": "x"}});
+    stage.model.push(call("c2", "CallTool", by_name));
+    stage.model.push(call("c3", "mcp__big__tool_9", json!({"text": "y"})));
     stage.model.push(Reply::text("Done."));
     let mut both: Value = serde_json::from_str(&servers(&[("big", "many"), ("small", "good")])).unwrap();
     both["mcpServers"]["small"]["alwaysLoad"] = json!(true);
@@ -77,11 +79,10 @@ async fn many_tools_are_named_and_loaded_when_they_are_needed() {
     let asked = stage.asked();
     let first = names(&asked[0]);
     assert!(!first.iter().any(|name| name.starts_with("mcp__big__")), "{first:?}");
-    assert!(first.contains(&"mcp__small__echo") && first.contains(&"ToolSearch"));
+    assert!(first.contains(&"mcp__small__echo") && first.contains(&"CallTool"));
     assert!(last_text(&asked[0]).contains("mcp__big__tool_7"), "the model knows the names");
-    assert_eq!(names(&asked[1])[..first.len()], first[..], "what was sent stays where it was");
-    assert_eq!(*names(&asked[1]).last().unwrap(), "mcp__big__tool_7");
-    assert!(names(&asked[3]).contains(&"mcp__big__tool_9"), "a call is enough to load one");
+    assert!(last_text(&asked[1]).contains(r#""name":"mcp__big__tool_7","description":"A tool"#));
+    assert!(asked.iter().all(|request| names(request) == first), "the list never changes");
 }
 
 /// F-0208: our own part of a request stays small, and what the person's adds is said only to
@@ -118,6 +119,81 @@ async fn a_bad_server_holds_nothing_up() {
     assert!(ended.stderr.contains("MCP server mute is starting"), "{}", ended.stderr);
     assert!(ended.stderr.contains("MCP server gone couldn't start"), "{}", ended.stderr);
     assert!(names(&stage.asked()[0]).contains(&"mcp__good__echo"));
+}
+
+/// Most servers start through `npx` or `uvx`, which takes longer than the first request waits. The
+/// model knows of them, and gets their tools when it looks for them or simply calls one.
+#[tokio::test]
+async fn the_model_waits_for_a_slow_server_when_it_needs_it() {
+    let search = call("c0", "ToolSearch", json!({"query": "echo text"}));
+    for first in [Some(search), None] {
+        let stage = Stage::new([]).await;
+        let looks = first.is_some();
+        first.into_iter().for_each(|reply| stage.model.push(reply));
+        stage.model.push(call("c1", "mcp__slow__echo", json!({"text": "buy bread"})));
+        stage.model.push(Reply::text("Noted."));
+        let mut config: Value = serde_json::from_str(&servers(&[("slow", "good")])).unwrap();
+        config["mcpServers"]["slow"]["env"] = json!({"LATE_MS": "2500"});
+        let args = ["-p", "go", "--permission-mode", "bypass", "--mcp-config", &config.to_string()];
+        let ended = stage.run(&args).await;
+        assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Noted.\n"), "{}", ended.stderr);
+        let asked = stage.asked();
+        assert!(!names(&asked[0]).contains(&"mcp__slow__echo"));
+        assert!(
+            asked[0]["messages"].to_string().contains("still starting: slow"),
+            "{}",
+            asked[0]["messages"]
+        );
+        if looks {
+            assert!(last_text(&asked[1]).contains("mcp__slow__echo"), "{}", asked[1]["messages"]);
+        }
+        assert!(asked.last().unwrap()["messages"].to_string().contains("buy bread"));
+    }
+}
+
+/// What is there already is found at once, beside a server that never answers. A test that hangs is one
+/// that waited for it.
+#[tokio::test]
+async fn a_silent_server_holds_up_nobody_who_wants_another() {
+    let stage = Stage::new([]).await;
+    stage.model.push(call("c1", "ToolSearch", json!({"query": "select:mcp__big__tool_7"})));
+    stage.model.push(call("c2", "mcp__big__tool_7", json!({"text": "x"})));
+    stage.model.push(Reply::text("Done."));
+    let args = ["-p", "go", "--permission-mode", "bypass", "--mcp-config"];
+    let config = servers(&[("big", "many"), ("mute", "silent")]);
+    let ended = stage.run(&[&args[..], &[&config]].concat()).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+    assert!(last_text(&stage.asked()[1]).contains(r#""name":"mcp__big__tool_7""#));
+}
+
+/// Waiting for a server that never comes is stopped like everything else.
+#[tokio::test]
+async fn waiting_for_a_server_can_be_stopped() {
+    for waits in [
+        call("c0", "ToolSearch", json!({"query": "echo"})),
+        call("c0", "mcp__mute__echo", json!({"text": "x"})),
+    ] {
+        let stage = Stage::new([waits]).await;
+        let config = servers(&[("mute", "silent")]);
+        let args = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--mcp-config",
+            &config,
+        ];
+        let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut talk = Talk::with(&mut child);
+        talk.say(&said("go")).await;
+        // The answer with the call is there, so it waits now or in a moment.
+        while talk.until_any("message_added").await["message"]["role"] != "assistant" {}
+        talk.say(r#"{"type":"interrupt"}"#).await;
+        assert_eq!(talk.until_any("turn_finished").await["outcome"], "interrupted");
+        assert_eq!(stage.asked().len(), 1);
+        talk.finish().await;
+    }
 }
 
 /// F-0353, F-0354: a huge result goes to a file the model can read, and a picture arrives.

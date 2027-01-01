@@ -491,10 +491,18 @@ async fn a_session_that_ended_leaves_nothing_open() {
     clear();
     let (_, files) = count();
     (0..6).for_each(|_| clear());
-    let after = count();
-    assert_eq!(after.0, 1, "one thread reads the keyboard");
-    // A connection or a file of the moment comes and goes.
-    assert!(after.1 <= files + 2, "{files} files were open, and now {}", after.1);
+    assert_eq!(count().0, 1, "one thread reads the keyboard");
+    // A connection or a file of the moment comes and goes, on a busy computer several at once. What stays is a leak.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while count().1 > files + 2 {
+        if std::time::Instant::now() > until {
+            let open = std::fs::read_dir(format!("{process}/fd")).unwrap().flatten();
+            let mut open: Vec<_> = open.filter_map(|file| std::fs::read_link(file.path()).ok()).collect();
+            open.sort();
+            panic!("{files} files were open, and now {}: {open:#?}", open.len());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// `/agents` shows the agents that the person has written, before any of them has worked.
@@ -510,6 +518,21 @@ async fn the_agents_of_the_person_are_on_a_page() {
     say(&terminal, "/agents");
     let screen = terminal.wait_for("Finds faults in a change.").unwrap();
     assert!(screen.contains("critic") && screen.contains("explore"), "{screen}");
+}
+
+/// The log of the screen is for us. When it can't be written, as after one start with `sudo`, the program works all the
+/// same.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_cannot_be_written_stops_nobody() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    // Nobody can open a folder to write into it, whoever they are.
+    std::fs::create_dir_all(stage.home.path().join("blinkcode/data/logs/screen.log")).unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(leave(terminal), 0);
 }
 
 /// 3W4: names stand as in a dictionary, whatever letters of them are capitals. The list behind a slash has the same

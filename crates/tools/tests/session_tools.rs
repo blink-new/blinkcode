@@ -4,8 +4,12 @@
 
 mod support;
 
+use std::sync::Arc;
+
 use blinkcode_api::Isolation;
+use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{Access, TodoStatus, ToolSpec};
+use blinkcode_tools::BlinkSearch;
 use serde_json::json;
 use support::Bench;
 
@@ -89,13 +93,25 @@ async fn a_skill_is_loaded_by_name() {
 async fn a_hidden_tool_is_found() {
     let bench = Bench::new();
     assert!(bench.ok("ToolSearch", json!({"query": "issues"})).await.starts_with("No tool fits"));
+    // One that takes longer than a call waits isn't one that doesn't exist.
+    bench.host.is_starting.store(true, std::sync::atomic::Ordering::Relaxed);
+    let text = bench.ok("ToolSearch", json!({"query": "issues"})).await;
+    assert!(text.contains("still starting") && text.contains("ToolSearch again"), "{text}");
     *bench.host.found.lock().unwrap() = vec![ToolSpec {
         name: "mcp__tracker__list".into(),
         description: "List issues.\nMore.".into(),
         input_schema: json!({}),
     }];
     let text = bench.ok("ToolSearch", json!({"query": "issues"})).await;
-    assert_eq!(text, "Loaded, call them now:\nmcp__tracker__list: List issues.");
+    let line = r#"{"name":"mcp__tracker__list","description":"List issues.\nMore.","arguments":{}}"#;
+    assert_eq!(text, format!("Run these with CallTool:\n{line}"));
+}
+
+/// The engine opens such a call before it comes here. One that can't be read gets help.
+#[tokio::test]
+async fn a_call_without_a_name_is_told_how() {
+    let error = Bench::new().call("CallTool", json!({"tool": "x"})).await.unwrap_err().to_string();
+    assert!(error.contains(r#"{"name": "mcp__server__tool", "arguments": {…}}"#), "{error}");
 }
 
 #[tokio::test]
@@ -129,33 +145,27 @@ fn the_tool_list_is_always_the_same() {
     assert_eq!(bench.access("TodoWrite", json!({"todos": []})).unwrap(), Access::None);
 }
 
-/// What a session sends before the first word of the person has a limit of 2,500 tokens, and
-/// these definitions get 1,700 of them. The other tools are loaded when they are needed.
+/// All built-in tools are sent from the start, because a list that grew later would cost the whole
+/// conversation again. The two for tools of servers come with the first server.
 #[test]
 fn the_tools_sent_from_the_start_keep_to_their_budget() {
-    let first = [
-        "Read",
-        "Edit",
-        "Write",
-        "Grep",
-        "Glob",
-        "Bash",
-        "TodoWrite",
-        "AskUserQuestion",
-        "Task",
-        "Skill",
-        "ToolSearch",
-    ];
-    let bench = Bench::new();
-    let sizes: Vec<(&str, u64)> = first
-        .iter()
-        .map(|name| {
+    let often =
+        ["Read", "Edit", "Write", "Grep", "Glob", "Bash", "TodoWrite", "AskUserQuestion", "Task", "Skill"];
+    let seldom = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
+    let for_servers = ["ToolSearch", "CallTool"];
+    // Without a service that searches there is no `WebSearch`.
+    let search = BlinkSearch::new(Net::new(Settings::default()), "http://127.0.0.1:9", || None);
+    let bench = Bench::with(|options| options.search = vec![Arc::new(search)]);
+    for (names, most) in [(&often[..], 1_610), (&seldom, 910), (&for_servers, 250)] {
+        let size = |name: &&str| {
             let spec = serde_json::to_string(bench.tool(name).spec()).unwrap();
-            (*name, blinkcode_models::estimate_tokens(&spec))
-        })
-        .collect();
-    let sum: u64 = sizes.iter().map(|(_, size)| size).sum();
-    assert!(sum <= 1_700, "{sum} tokens: {sizes:?}");
+            (name.to_string(), blinkcode_models::estimate_tokens(&spec))
+        };
+        let sizes: Vec<(String, u64)> = names.iter().map(size).collect();
+        let sum: u64 = sizes.iter().map(|(_, size)| size).sum();
+        println!("{sum} tokens: {sizes:?}");
+        assert!(sum <= most, "{sum} tokens: {sizes:?}");
+    }
 }
 
 /// An argument that isn't sent still works, and an error names it.

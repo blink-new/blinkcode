@@ -22,6 +22,7 @@ mod own_models;
 mod own_providers;
 mod parts;
 pub mod payer;
+mod plan_model;
 mod prompt;
 mod provider;
 mod rules;
@@ -32,6 +33,7 @@ mod settings;
 mod stand_ins;
 mod start;
 mod swarm;
+mod switch;
 mod told_hooks;
 mod tools;
 mod trial;
@@ -45,26 +47,36 @@ use std::{
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
-use blinkcode_protocol::PermissionMode;
+use blinkcode_protocol::{Masker, PermissionMode};
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
+pub use around::SESSION_START;
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 pub use extensions::moment;
-pub use facts::{needs_trust, run_git};
+pub use facts::{asks_about_a_home, needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 use live::Headline;
 pub use live::{Live, said as problems};
+pub use own_models::{may_be_shown, zero_retention};
 pub use own_providers::{complaint, other_provider};
-pub use parts::{look_for_new, may_be_there, refusal};
 use provider::connect;
-pub use rules::refuses;
+pub use rules::{Listed, Look, refuses};
 pub use servers::PATIENCE;
+pub use switch::Switch;
 pub use walls::Held;
+
+/// The name of the Blink gateway among the providers.
+pub const BLINK: &str = "blink";
+
+/// What `/review` can look at.
+pub mod reviews {
+    pub use super::changes::{Subject, base, commits, subject};
+}
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -94,12 +106,14 @@ pub struct Note {
 struct Notes {
     has_screen: bool,
     kept: Mutex<Vec<Note>>,
+    /// Every client that is made tells it the keys it uses.
+    masker: Masker,
     headline: Mutex<Option<Headline>>,
 }
 
 impl Notes {
     fn new(has_screen: bool) -> Self {
-        Self { has_screen, kept: Mutex::default(), headline: Mutex::default() }
+        Self { has_screen, kept: Mutex::default(), masker: Masker::default(), headline: Mutex::default() }
     }
 
     /// This stops the work or changes what is allowed.
@@ -143,6 +157,8 @@ pub struct Request<'a> {
     pub attended: bool,
     /// Without a screen, notes go to standard error at once.
     pub has_screen: bool,
+    /// Somebody reads what the start has to say before anything is sent to a model.
+    pub reads_first: bool,
     /// The folder to work in. Absent, the one the program is in.
     pub folder: Option<PathBuf>,
     /// For a person on our screen. A script and another program say the mode with every start.

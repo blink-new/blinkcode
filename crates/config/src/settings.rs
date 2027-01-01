@@ -18,12 +18,16 @@ settings! {
         model "model": Option<String> = Replace, Trusted;
         /// A cheaper model for titles, summaries and other small work.
         small_model "smallModel": Option<String> = Replace, Trusted;
+        /// The model that thinks in plan mode. After your yes to the plan, `model` does the work.
+        plan_model "planModel": Option<String> = Replace, Trusted;
         /// Models to try, in order, when the first one is not available.
         fallback_models "fallbackModels": Vec<String> = Replace, Trusted;
         /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max.
         effort "effort": Option<Effort> = Replace, Trusted;
         /// The most a model may think, whoever asks for more.
         max_effort "maxEffort": Option<Effort> = Replace, Person;
+        /// Send requests to models only where nothing of them is kept, as far as that can be asked for. Blink and OpenRouter count: each request asks the providers behind the gateway to keep nothing; the gateway itself isn't covered. A model on this computer needs nothing, and every other provider counts only with `keepsNothing`.
+        zero_retention "zeroRetention": bool = TrueWins, Anyone;
         /// Settings for one model, by its name.
         models "models": BTreeMap<String, ModelSettings> = Join, Trusted;
         /// The models the picker shows, in this order. Empty shows all of them.
@@ -173,6 +177,8 @@ settings! {
         models "models": IndexMap<String, ProviderModel> = Join, Person;
         /// Milliseconds to wait for the first sign of an answer. A slow computer needs more.
         start_timeout_ms "startTimeoutMs": Option<u64> = Replace, Person;
+        /// This provider keeps nothing of your requests, because your contract with it says so. For `zeroRetention`.
+        keeps_nothing "keepsNothing": Option<bool> = Replace, Person;
         /// How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1.
         parallel "parallel": Option<u64> = Replace, Person;
         /// How many milliseconds an answer may be silent before it is asked for again.
@@ -491,6 +497,9 @@ settings! {
         cost "cost": Option<bool> = Replace, Person;
         /// Use the mouse. Off leaves it to the terminal, for marking text its own way.
         mouse "mouse": Option<bool> = Replace, Person;
+        /// Rows that the mouse wheel moves for each event of the terminal. Empty is 3, and 1 in Ghostty, which sends
+        /// three events for each notch.
+        wheel_rows "wheelRows": Option<u64> = Replace, Person;
         /// Copy text when it is selected with the mouse.
         copy_on_select "copyOnSelect": Option<bool> = Replace, Person;
         /// The widest a line of an answer gets, in columns.

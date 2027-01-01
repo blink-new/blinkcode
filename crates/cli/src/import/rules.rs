@@ -390,8 +390,12 @@ mod tests {
         };
         let config =
             blinkcode_config::Config::load(blinkcode_config::Options::new(paths, folder.path())).unwrap();
-        let around =
-            Around { config: &config, level: Level::User, servers: vec!["my_db".into(), "my".into()] };
+        let around = Around {
+            config: &config,
+            level: Level::User,
+            servers: vec!["my_db".into(), "my".into()],
+            at_blink: &[],
+        };
         if rules.is_array() { from_list(rules, &around) } else { from_object(rules, &around) }
     }
 

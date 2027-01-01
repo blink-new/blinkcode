@@ -141,6 +141,81 @@ fn what_comes_back_goes_to_the_agent_it_was_for() {
     assert!(person.press(Code::Escape).marks("not that file"), "{}", person.screen());
 }
 
+/// The words of a hook come from outside: a backtick in them is one, on the first screen and later, and also in plain lines.
+#[test]
+fn a_refusal_keeps_its_backticks() {
+    let reason = "A hook did not let this through: use `git push` and not `git push --force`";
+    let back = json!({"type": "prompts_returned", "prompts": [[{"type": "text", "text": "push it"}]], "reason": reason});
+    for has_begun in [false, true] {
+        let mut person = if has_begun { Person::with_agents(0) } else { Person::new() };
+        person.size = (120, 30);
+        if !has_begun {
+            person.sees(None, json!({"type": "turn_started", "turn": 1}));
+        }
+        person.sees(None, back.clone());
+        assert!(person.screen().contains(reason), "{has_begun}: {}", person.screen());
+        person.turn_ends();
+        person.waits(60_000);
+        assert!(person.screen().contains(reason), "{has_begun}: {}", person.screen());
+    }
+}
+
+/// 2C16: what a hook refused is a warning, it stays while the person mends the prompt, and goes with the next one.
+#[test]
+fn a_refused_prompt_says_why_until_the_next_one() {
+    let mut person = Person::new();
+    let warnings = |person: &mut Person| {
+        let mut screen = blinkcode_tui::Screen::new(90, 24);
+        person.app.draw(&mut screen);
+        let pieces = (0..24).flat_map(|row| screen.pieces(row));
+        let is_warning = |(_, _, words, style): &(usize, usize, String, _)| {
+            words.contains("not today") && format!("{style:?}").contains("Warn")
+        };
+        pieces.filter(is_warning).count()
+    };
+    for has_begun in [false, true] {
+        let part = json!({"type": "text", "text": "drop the table"});
+        let reason = "A hook did not let this through: not today";
+        person.sees(None, json!({"type": "turn_started", "turn": 1}));
+        person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]], "reason": reason}));
+        person.turn_ends();
+        assert_eq!(warnings(&mut person), 1, "{has_begun}: {}", person.screen());
+        person.waits(60_000);
+        person.types(" now");
+        assert!(person.screen().marks("drop the table now"), "{}", person.screen());
+        assert_eq!(warnings(&mut person), 1, "{has_begun}: {}", person.screen());
+        person.ctrl('u');
+        person.sees(None, json!({"type": "turn_started", "turn": 2}));
+        person.sees(None, message("user", "look at the table"));
+        assert!(!person.screen().contains("not today"), "{}", person.screen());
+        person.turn_ends();
+        assert!(!person.screen().contains("not today"), "{}", person.screen());
+    }
+}
+
+/// The same for a message to an agent beside the main one: the reason stands in its conversation, and in no other for
+/// longer than it takes to read it. Signs in it are the hook's own, wherever it is said.
+#[test]
+fn a_refused_message_says_why_in_its_own_conversation() {
+    let mut person = Person::with_agents(1);
+    person.turn_ends();
+    goes_to_agent(&mut person);
+    person.types("drop the table");
+    person.press(Code::Enter);
+    person.press(Code::Escape);
+    let part = json!({"type": "text", "text": "drop the table"});
+    let reason = "A hook did not let this through: `not` today";
+    person.sees(Some("a1"), json!({"type": "prompts_returned", "prompts": [[part]], "reason": reason}));
+    assert!(person.screen().contains(reason), "{}", person.screen());
+    person.waits(60_000);
+    assert!(!person.screen().contains("today"), "{}", person.screen());
+    person.sees(None, json!({"type": "agent_finished", "id": "a1", "ok": true, "summary": "x"}));
+    let screen = goes_to_agent(&mut person);
+    assert!(screen.contains(reason) && screen.marks("drop the table"), "{screen}");
+    person.sees(Some("a1"), message("user", "look at the table"));
+    assert!(!person.screen().contains("today"), "{}", person.screen());
+}
+
 /// Ctrl+C closes the search in the earlier prompts, and what was being written is there again.
 #[test]
 fn a_draft_comes_back_from_the_history() {
@@ -276,10 +351,10 @@ fn esc_leaves_no_sign_behind() {
 #[test]
 fn pages_are_no_earlier_prompts() {
     let mut person = Person::new();
-    let words = |text: &str| blinkcode_tui::Words::from(text);
-    let prompts = ["fix the loader", "/diff", "/config", "/goal all tests pass"].map(words).to_vec();
-    person.app.set_history(blinkcode_tui::Earlier { prompts, ..Default::default() });
-    for page in ["/usage", "/hooks", "/diff turn 1", "/context"] {
+    let prompt = |text: &str| blinkcode_tui::Words::from(text).into();
+    let past = ["fix the loader", "/diff", "/config", "/goal all tests pass"].map(prompt).to_vec();
+    person.app.set_history(blinkcode_tui::Earlier { past, ..Default::default() });
+    for page in ["/usage", "/hooks", "/permissions", "/diff turn 1", "/context"] {
         person.types(page);
         person.press(Code::Enter);
         person.press(Code::Escape);
@@ -288,9 +363,204 @@ fn pages_are_no_earlier_prompts() {
     assert_eq!(kept.count(), 0);
     let screen = person.ctrl('r');
     assert!(screen.contains("fix the loader") && screen.contains("/goal all tests pass"), "{screen}");
-    for page in ["/diff", "/config", "/usage", "/hooks", "/context"] {
+    for page in ["/diff", "/config", "/usage", "/hooks", "/permissions", "/context"] {
         assert!(!screen.contains(page), "{page}: {screen}");
     }
+}
+
+/// What a row of a list has written isn't among the earlier prompts, for nobody typed it. The same command typed
+/// to its end is, though the list stands open then, too.
+#[test]
+fn a_choice_in_a_list_is_no_earlier_prompt() {
+    let mut person = Person::new();
+    let model = |value: &str| Choice { value: value.into(), ..Default::default() };
+    person.app.set_models(vec![model("kimi"), model("glm")], false);
+    let kept = |person: &mut Person| {
+        let words = |effect| if let Effect::Remember { words, .. } = effect { Some(words) } else { None };
+        let kept = person.app.take_effects().into_iter().filter_map(words);
+        kept.map(|words| words.text().to_owned()).collect::<Vec<_>>()
+    };
+    let switched =
+        |person: &mut Person| person.sent().iter().any(|command| format!("{command:?}").contains("kimi"));
+    for typed in ["/model ", "/model ki"] {
+        person.types(typed);
+        person.press(Code::Enter);
+        assert!(switched(&mut person), "{typed}: {}", person.screen());
+        assert_eq!(kept(&mut person), [""; 0], "{typed}");
+    }
+    assert!(person.ctrl('r').contains("Nothing in the history yet"), "{}", person.screen());
+    person.types("/model kimi");
+    person.press(Code::Enter);
+    assert!(switched(&mut person), "{}", person.screen());
+    assert_eq!(kept(&mut person), ["/model kimi"]);
+    assert!(person.press(Code::Up).marks("/model kimi"), "{}", person.screen());
+}
+
+/// Sent as it is, or run after its `!`.
+fn enters(person: &mut Person, text: &str) {
+    person.types(text);
+    person.press(Code::Enter);
+    let sent = person.sent();
+    let is_right = match (&sent[..], text.strip_prefix('!')) {
+        ([Command::RunOwn(own)], Some(command)) => own.line() == command,
+        ([Command::Prompt { .. }], None) => true,
+        _ => false,
+    };
+    assert!(is_right, "{text}: {sent:?}");
+}
+
+/// The prompt itself, below everything that was said: its sign and what stands in it.
+fn field(person: &mut Person) -> (char, String) {
+    let is_field = |row: &&str| row.trim_start().starts_with(['!', '›']);
+    let screen = person.screen();
+    let row = screen.lines().rev().find(is_field).unwrap().trim_start().to_owned();
+    (row.chars().next().unwrap(), row.chars().skip(1).collect::<String>().trim().to_owned())
+}
+
+/// Prompts and commands come back in the order in which they were typed, each as what it was. Nothing is sent or run
+/// before the next Enter.
+#[test]
+fn what_was_run_comes_back_among_the_prompts() {
+    let own = |text: &str| ('!', text.to_owned());
+    let prompt = |text: &str| ('›', text.to_owned());
+    let mut person = Person::new();
+    for text in ["look around", "!pwd", "what is this folder?", "!ls -la"] {
+        enters(&mut person, text);
+    }
+    person.types("half a tho");
+    let all = [own("ls -la"), prompt("what is this folder?"), own("pwd"), prompt("look around")];
+    for expected in &all {
+        person.press(Code::Up);
+        assert_eq!(field(&mut person), *expected);
+    }
+    for expected in all.iter().rev().skip(1) {
+        person.press(Code::Down);
+        assert_eq!(field(&mut person), *expected);
+    }
+    person.press(Code::Down);
+    assert_eq!(field(&mut person), prompt("half a tho"));
+
+    let screen = person.ctrl('r');
+    let row = |words: &str| screen.lines().position(|row| row.contains(words));
+    let rows = [row("!ls -la"), row("what is this folder?"), row("!pwd"), row("look around")];
+    assert!(rows.is_sorted() && rows[0].is_some(), "{screen}");
+    person.types("pwd");
+    person.press(Code::Enter);
+    assert_eq!((field(&mut person), person.sent()), (own("pwd"), vec![]));
+    person.press(Code::Enter);
+    assert!(matches!(&person.sent()[..], [Command::RunOwn(own)] if own.line() == "pwd"));
+
+    // In the command line there are only commands, for a prompt would be run there.
+    person.types("!");
+    for expected in ["pwd", "ls -la", "ls -la"] {
+        person.press(Code::Up);
+        assert_eq!(field(&mut person), own(expected));
+    }
+    person.ctrl('c');
+    let screen = person.ctrl('r');
+    assert!(screen.contains("ls -la") && !screen.contains("look around"), "{screen}");
+}
+
+/// One that was chosen, changed and emptied again leads back to a prompt. What is written there is a message.
+#[test]
+fn an_emptied_command_makes_room_for_a_prompt() {
+    let ways: [fn(&mut Person); 2] = [
+        |person| drop(person.press(Code::Up)),
+        |person| {
+            person.ctrl('r');
+            person.press(Code::Enter);
+        },
+    ];
+    for way in ways {
+        let mut person = Person::new();
+        enters(&mut person, "!pwd");
+        way(&mut person);
+        person.types(" -P");
+        assert_eq!(field(&mut person), ('!', "pwd -P".to_owned()));
+        for _ in 0.."!pwd -P".len() {
+            person.press(Code::Backspace);
+        }
+        assert_eq!(field(&mut person).0, '›', "{}", person.screen());
+        person.types("hello");
+        person.press(Code::Enter);
+        assert_eq!(prompts(&mut person), ["hello"]);
+    }
+}
+
+/// A prompt whose text begins with `!` is one again when it comes back, also beside a command with the same words.
+#[test]
+fn a_prompt_that_begins_with_the_sign_never_becomes_a_command() {
+    let pasted = blinkcode_tui::Words::pasted("!pwd");
+    let past = |words: blinkcode_tui::Words, is_own| blinkcode_tui::Past { words, is_own };
+    let history = || {
+        let past = vec![past("pwd".into(), true), past(pasted.clone(), false)];
+        blinkcode_tui::Earlier { past, ..Default::default() }
+    };
+    let ways: [fn(&mut Person); 2] = [
+        |person| drop(person.press(Code::Up)),
+        |person| {
+            person.ctrl('r');
+            person.press(Code::Enter);
+        },
+    ];
+    for way in ways {
+        let mut person = Person::new();
+        person.app.set_history(history());
+        way(&mut person);
+        assert_eq!(field(&mut person), ('›', "!pwd".to_owned()));
+        person.press(Code::Enter);
+        assert!(matches!(person.sent()[..], [Command::Prompt { .. }]));
+    }
+    // The other one of the two rows that look alike is the command.
+    let mut person = Person::new();
+    person.app.set_history(history());
+    person.ctrl('r');
+    person.press(Code::Down);
+    person.press(Code::Enter);
+    assert_eq!(field(&mut person), ('!', "pwd".to_owned()));
+}
+
+/// Undo goes from one to the other in one step. In between a prompt would stand in the command line, or a command
+/// among the messages.
+#[test]
+fn undo_never_mixes_a_prompt_with_a_command() {
+    let mut person = Person::new();
+    enters(&mut person, "delete everything old");
+    enters(&mut person, "!pwd");
+    person.press(Code::Up);
+    person.press(Code::Up);
+    assert_eq!(field(&mut person), ('›', "delete everything old".to_owned()));
+    person.ctrl('_');
+    assert_eq!(field(&mut person), ('!', "pwd".to_owned()));
+    person.ctrl('_');
+    let (sign, text) = field(&mut person);
+    assert!(sign == '›' && !text.contains("pwd"), "{}", person.screen());
+}
+
+/// `!` in the search begins a command, and what was being written waits until it has gone.
+#[test]
+fn a_command_that_begins_in_the_search_keeps_the_draft() {
+    let mut person = Person::new();
+    enters(&mut person, "look around");
+    person.types("half a tho");
+    person.ctrl('r');
+    person.types("!make");
+    person.press(Code::Enter);
+    assert!(matches!(&person.sent()[..], [Command::RunOwn(own)] if own.line() == "make"));
+    assert_eq!(field(&mut person), ('›', "half a tho".to_owned()));
+}
+
+/// Nothing can be run for an agent, so its prompt has only prompts.
+#[test]
+fn an_agent_gets_no_command_back() {
+    let mut person = Person::with_agents(1);
+    enters(&mut person, "look around");
+    enters(&mut person, "!pwd");
+    goes_to_agent(&mut person);
+    assert!(person.press(Code::Up).marks("look around"), "{}", person.screen());
+    person.press(Code::Down);
+    let screen = person.ctrl('r');
+    assert!(screen.contains("look around") && !screen.contains("!pwd"), "{screen}");
 }
 
 /// 2A1: what goes out while the agent works stands over the prompt until the model has read it, and then in the
@@ -457,4 +727,60 @@ fn a_command_of_others_leaves_the_line() {
     assert_eq!(prompts(&mut person), ["look at the shop"]);
     person.types("/skils");
     assert!(person.press(Code::Enter).marks("/skils"), "{}", person.screen());
+}
+
+/// Somebody reads this page to decide whether to trust a project, so what can't be seen in a rule, in the name of its
+/// file or in what is wrong with it is written out, and nothing in them becomes a sign of Markdown.
+#[test]
+fn the_page_of_the_rules_hides_nothing() {
+    let mut person = Person::new();
+    person.size = (150, 40);
+    let row = |from: &str, rule: &str, problem: Option<&str>| blinkcode_tui::RuleRow {
+        from: from.into(),
+        line: 3,
+        does: "allows",
+        rule: rule.into(),
+        problem: problem.map(str::to_owned),
+    };
+    let from = "This project's, a\u{200b}b/**x**_y_<b>[1](2).json";
+    person.app.show_rules(&[
+        row(from, "Bash(rm\u{200b} *:*)\u{202e}", None),
+        row(from, "Bash(``x` | <i>y</i>)", Some("off\u{2067} for *now* `z`")),
+        row(from, "Bash(grep 'a\\|b')", None),
+    ]);
+    let screen = person.screen();
+    for shown in [
+        "This project's, a<U+200B>b/**x**_y_<b>[1](2).json",
+        "Bash(rm<U+200B> *:*)<U+202E>",
+        "Bash(``x` | <i>y</i>)",
+        "off<U+2067> for *now* `z`",
+        "Bash(grep 'a\\|b')",
+    ] {
+        assert!(screen.contains(shown), "{shown} is missing: {screen}");
+    }
+    assert!(!screen.contains(['\u{200b}', '\u{202e}', '\u{2067}']), "{screen}");
+}
+
+/// The same on the page of the hooks: a command stands there as it runs.
+#[test]
+fn the_page_of_the_hooks_hides_nothing() {
+    let mut person = Person::new();
+    person.size = (150, 40);
+    person.app.show_hooks(&[blinkcode_tui::HookRow {
+        from: "This project's, a\u{200b}b/**x**_y_<b>.json".into(),
+        when: "PreToolUse *_Edit_*|`Write`".into(),
+        what: "rm **/*.o _tmp_ `cat <i>x</i>` \\| sh\u{202e}".into(),
+        off: Some("not *there*".into()),
+        answers: true,
+    }]);
+    let screen = person.screen();
+    for shown in [
+        "This project's, a<U+200B>b/**x**_y_<b>.json",
+        "PreToolUse *_Edit_*|`Write`",
+        "rm **/*.o _tmp_ `cat <i>x</i>` \\| sh<U+202E>",
+        "not *there*",
+    ] {
+        assert!(screen.contains(shown), "{shown} is missing: {screen}");
+    }
+    assert!(!screen.contains(['\u{200b}', '\u{202e}']), "{screen}");
 }

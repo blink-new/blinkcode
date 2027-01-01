@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
+use crate::{app::key_name, changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,10 +12,17 @@ pub struct CustomCommand {
     /// What may follow, such as `[file]`. Empty when nothing does.
     pub argument: String,
     pub description: String,
+    /// What can follow comes from outside, as for our review: [`crate::Effect::FindReviews`].
+    pub finds: bool,
 }
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
 pub const REVIEW: &str = "review";
+/// Behind it the commits are listed.
+pub const COMMIT: &str = "--commit ";
+
+/// After `/keys`, in place of an action.
+pub const RESET_KEYS: &str = "reset";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Builtin {
@@ -67,12 +74,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("logout", &["signout"], "", "Sign out of Blink on this computer"),
     builtin("model", &["models"], "name", "Switch models"),
     builtin("effort", &["thinking"], "level", "Change thinking effort"),
-    builtin(
-        "mode",
-        &["permissions", "allowed-tools", "approvals"],
-        "mode",
-        "Choose when Blink Code asks for approval",
-    ),
+    builtin("mode", &["approvals"], "mode", "Choose when Blink Code asks for approval"),
+    builtin("permissions", &["allowed-tools", "rules"], "", "Show the rules and what needs approval"),
     builtin("hooks", &[], "", "Show when hooks run and what they tell the model"),
     builtin("skills", &["skill-doctor"], "", "List skills and commands"),
     builtin("trust", &[], "", "Review project settings that need your trust"),
@@ -267,7 +270,7 @@ pub const LINE_PARTS: &[(&str, &str)] = &[
     ("branch", "The Git branch"),
     ("model", "The model"),
     ("effort", "Thinking effort"),
-    ("mode", "Choose when Blink Code asks for approval"),
+    ("mode", "The permission mode"),
     ("context", "Context used"),
     ("left", "Context remaining"),
     ("cost", "Session cost"),
@@ -303,15 +306,31 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
         ],
         Some("mode") => &[
             ("default", "Asks before edits, commands run sandboxed"),
-            ("accept-edits", "Edits the project, commands run sandboxed"),
+            ("accept-edits", "Edits the project, asks to read elsewhere"),
             ("plan", "Proposes a plan without making changes"),
-            ("auto", "Works in the sandbox, asks to leave it"),
+            ("auto", "Edits the project, may read elsewhere"),
             ("dont-ask", "Commands run sandboxed, edits need a rule"),
             // Shown only to who started with it. For anybody else the engine refuses it.
             ("bypass", "Doesn't ask, even to leave the sandbox"),
         ],
         _ => &[],
     }
+}
+
+/// What a mode does by itself.
+pub fn about_mode(mode: PermissionMode, has_sandbox: bool) -> String {
+    let is_it = |name: &str| mode_called(name) == Some(mode);
+    let known = choices("mode").iter().find(|(name, _)| is_it(name));
+    let (name, does) = known.copied().unwrap_or_default();
+    if !has_sandbox {
+        return without_sandbox(name).unwrap_or(does).to_owned();
+    }
+    let reads = match mode {
+        PermissionMode::AcceptEdits => "Commands ask to read outside the project",
+        PermissionMode::Auto => "Commands may read outside the project",
+        _ => return does.to_owned(),
+    };
+    format!("Edits project files and runs commands in the sandbox. {reads}")
 }
 
 /// The same about a mode where commands have no sandbox around them: then most of them ask as well.
@@ -335,6 +354,7 @@ pub fn only_shows(text: &str) -> bool {
         | Asked::Changelog
         | Asked::Usage
         | Asked::Hooks
+        | Asked::Rules
         | Asked::Changes(_)
         | Asked::Server(_)
         | Asked::Plan
@@ -378,6 +398,7 @@ pub enum Asked {
     Logout,
     Trust,
     Hooks,
+    Rules,
     /// The page of settings, or change this one: `key=value`.
     Config(String),
     Theme(String),
@@ -388,6 +409,8 @@ pub enum Asked {
     Line(String),
     /// The next key is for this action.
     Keys(&'static str),
+    /// All keys as they were at first.
+    ResetKeys,
     /// Leave this session for a new one.
     New,
     /// Something about this session that is done outside of it.
@@ -461,8 +484,9 @@ pub fn read(line: &str) -> Asked {
         "config" => Asked::Config(rest.to_owned()),
         "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),
-        "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
-            Some((name, ..)) => Asked::Keys(name),
+        "keys" if rest == RESET_KEYS => Asked::ResetKeys,
+        "keys" => match shortcuts::ACTIONS.iter().find(|(name, _)| *name == rest || key_name(name) == rest) {
+            Some((name, _)) => Asked::Keys(name),
             None => Asked::Wrong("A key for what? /keys and a space lists it".into()),
         },
         "diff" => Since::read(rest).map_or_else(
@@ -494,7 +518,8 @@ pub fn read(line: &str) -> Asked {
         "model" => Asked::Engine(Command::SetModel { model: rest.to_owned() }),
         "effort" => read_word::<Effort>(rest)
             .map_or_else(|| wrong(builtin), |effort| Asked::Engine(Command::SetEffort { effort })),
-        "mode" => mode_called(rest).map_or_else(
+        "permissions" if rest.is_empty() => Asked::Rules,
+        "mode" | "permissions" => mode_called(rest).map_or_else(
             || Asked::Wrong(format!("Which mode? {}", mode_names().collect::<Vec<_>>().join(", "))),
             |mode| Asked::Engine(Command::SetPermissionMode { mode }),
         ),

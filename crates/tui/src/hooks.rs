@@ -1,6 +1,9 @@
 //! `/hooks`: what runs beside the work, when, and by whose word.
 
-use crate::pages::cell;
+use crate::pages::literal;
+
+/// What the words of a hook to the model begin with.
+pub const FROM_A_HOOK: &str = "From a hook";
 
 /// One hook as the settings have it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,10 +45,10 @@ pub fn page(rows: &[HookRow]) -> String {
             continue;
         }
         files.push(from);
-        page.push_str(&format!("**{}**\n\n| | | |\n|---|---|---|\n", cell(from)));
+        page.push_str(&format!("**{}**\n\n| | | |\n|---|---|---|\n", literal(from)));
         for row in rows.iter().filter(|row| row.from == *from) {
-            let note = row.note().map(|note| format!("**{}**", cell(note))).unwrap_or_default();
-            page.push_str(&format!("| {} | {} | {note} |\n", cell(&row.when), cell(&row.what)));
+            let note = row.note().map(|note| format!("*{}*", literal(note))).unwrap_or_default();
+            page.push_str(&format!("| {} | {} | {note} |\n", literal(&row.when), literal(&row.what)));
         }
         page.push('\n');
     }

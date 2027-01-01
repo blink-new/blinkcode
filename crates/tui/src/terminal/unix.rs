@@ -150,7 +150,9 @@ impl System {
             let path = log.map_or(Path::new("/dev/null"), |path| path);
             let path = CString::new(path.as_os_str().as_bytes())?;
             let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC;
-            let log = check(libc::open(path.as_ptr(), flags, 0o600 as libc::c_uint))?;
+            let open = |path: &std::ffi::CStr| check(libc::open(path.as_ptr(), flags, 0o600 as libc::c_uint));
+            // The log is for us, so nobody is kept from their work without it.
+            let log = open(&path).or_else(|_| open(c"/dev/null"))?;
             let errors = check(libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3))?;
             check(libc::dup2(log, 2))?;
             libc::close(log);
@@ -267,14 +269,23 @@ impl System {
     }
 
     pub fn size(&self) -> (usize, usize) {
-        // SAFETY: the pointer is to a live value of the type this request fills.
-        let size = unsafe {
-            let mut size = std::mem::zeroed::<libc::winsize>();
-            let result = libc::ioctl(OUTPUT.load(Ordering::SeqCst), libc::TIOCGWINSZ, &raw mut size);
-            (result == 0).then_some((usize::from(size.ws_col), usize::from(size.ws_row)))
-        };
-        super::or_default_size(size)
+        size_of(OUTPUT.load(Ordering::SeqCst))
     }
+}
+
+fn size_of(output: libc::c_int) -> (usize, usize) {
+    // SAFETY: the pointer is to a live value of the type this request fills.
+    let size = unsafe {
+        let mut size = std::mem::zeroed::<libc::winsize>();
+        let result = libc::ioctl(output, libc::TIOCGWINSZ, &raw mut size);
+        (result == 0).then_some((usize::from(size.ws_col), usize::from(size.ws_row)))
+    };
+    super::or_default_size(size)
+}
+
+/// How wide the terminal is that plain lines go to.
+pub fn columns() -> usize {
+    size_of(libc::STDOUT_FILENO).0
 }
 
 /// Whoever closed it has given it back already, and then this does nothing. An error on the way leaves without that.
@@ -331,7 +342,11 @@ pub fn restore() {
 }
 
 fn write_leave() {
-    let mut bytes = Kind::current().leave();
+    write_now(modes::leave_cursor());
+    write_now(Kind::current().leave());
+}
+
+fn write_now(mut bytes: &'static [u8]) {
     let deadline = Instant::now() + Duration::from_millis(200);
     // SAFETY: the bytes are constant, and `write` may be called anywhere.
     unsafe {

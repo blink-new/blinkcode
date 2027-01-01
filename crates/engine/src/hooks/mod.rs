@@ -168,6 +168,8 @@ pub(crate) struct HookSet {
     hooks: Mutex<Arc<Vec<Hook>>>,
     /// Those of skills in use, and which agent they are for. The main agent's are for all.
     of_skills: Mutex<Vec<(Option<String>, Hook)>>,
+    /// For the start of the session, which was over when they got their yes.
+    late: Mutex<Vec<Hook>>,
     setup: Hooks,
     session_id: String,
     done_once: Mutex<HashSet<String>>,
@@ -203,6 +205,7 @@ impl HookSet {
         Self {
             hooks,
             of_skills: Mutex::default(),
+            late: Mutex::default(),
             setup,
             session_id,
             done_once: Mutex::default(),
@@ -253,6 +256,11 @@ impl HookSet {
             || lock(&self.of_skills).iter().any(|(_, hook)| hook.event == event)
     }
 
+    /// Those that should have run at the start of the session, once.
+    pub fn take_late(&self) -> Vec<Hook> {
+        std::mem::take(&mut lock(&self.late))
+    }
+
     /// The hooks for a moment. The same action in two files runs once. In two plugins the same words
     /// are two actions, because each has variables of its own.
     fn matching(&self, moment: &Moment<'_>, agent_id: Option<&str>) -> Vec<Hook> {
@@ -261,6 +269,10 @@ impl HookSet {
         let ours = of_skills.iter().filter(|(whose, _)| whose.is_none() || whose.as_deref() == agent_id);
         hooks.extend(ours.map(|(_, hook)| hook.clone()));
         drop(of_skills);
+        self.fitting(&hooks, moment)
+    }
+
+    fn fitting(&self, hooks: &[Hook], moment: &Moment<'_>) -> Vec<Hook> {
         let mut found: Vec<Hook> = Vec::new();
         for hook in hooks.iter().filter(|hook| hook.event == moment.event) {
             let fits = matches(hook.matcher.as_deref(), moment.subject)
@@ -320,8 +332,22 @@ impl AgentHost {
     /// Runs the hooks for a moment side by side and puts together what they said. Hooks in
     /// the background are started and not waited for.
     pub async fn hooks(self: &Arc<Self>, moment: Moment<'_>, cancel: &CancellationToken) -> Said {
+        self.run_hooks(self.shared.hooks.matching(&moment, self.id.as_deref()), moment, cancel).await
+    }
+
+    /// Runs those of `late` that are for this moment.
+    pub async fn late_hooks(self: &Arc<Self>, late: &[Hook], moment: Moment<'_>) -> Said {
+        let hooks = self.shared.hooks.fitting(late, &moment);
+        self.run_hooks(hooks, moment, &CancellationToken::new()).await
+    }
+
+    async fn run_hooks(
+        self: &Arc<Self>,
+        hooks: Vec<Hook>,
+        moment: Moment<'_>,
+        cancel: &CancellationToken,
+    ) -> Said {
         let set = Arc::clone(&self.shared.hooks);
-        let hooks = set.matching(&moment, self.id.as_deref());
         if hooks.is_empty() {
             return Said::default();
         }
@@ -389,6 +415,7 @@ impl AgentHost {
         let around = Arc::clone(&self.shared.parts.surroundings);
         let Ok(Some(now)) = spawn_blocking(move || around.hooks()).await else { return };
         self.shared.hooks.replace(now.list);
+        lock(&self.shared.hooks.late).extend(now.late);
         for text in now.notes {
             self.shared.outbox.emit(None, EventBody::Notice { text });
         }

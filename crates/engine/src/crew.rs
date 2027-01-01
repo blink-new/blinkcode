@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     EarlierAgent, Limits, SystemPrompt,
     agent::{Agent, from_program},
+    envelope::CALL_TOOL,
     hooks::Moment,
     host::{AgentHost, Input, Wanted},
     lock,
@@ -51,6 +52,8 @@ const NOTE: &str = include_str!("agent-note.md");
 const COPY_NOTE: &str = "From here on you are an agent with a copy of this conversation, started for one piece of side work. The other one goes on with the main work and reads only your last message. Do what follows and nothing else, don't go on with what was going on above, and report what you did or found in your last message.";
 /// The tool that starts agents.
 pub(crate) const TASK: &str = "Task";
+/// The tool that finds tools of servers.
+pub(crate) const SEARCH: &str = "ToolSearch";
 /// The tool that shows a plan.
 pub(crate) const PLAN: &str = "ExitPlanMode";
 /// What models that were trained on patches have in the place of `Edit` and `Write`.
@@ -677,12 +680,7 @@ impl AgentHost {
                 if host.tools.has("Skill") { ours.to_owned() } else { without_part(ours, "skills") }
             });
             let kinds = host.tools.has(TASK).then(|| crew.describe());
-            let all: Vec<String> = ours
-                .into_iter()
-                .chain(kinds)
-                .chain(host.tools.describe_later())
-                .chain(host.about_folder())
-                .collect();
+            let all: Vec<String> = ours.into_iter().chain(kinds).chain(host.about_folder()).collect();
             (!all.is_empty()).then(|| all.join("\n\n"))
         });
         // What it remembers begins with that already.
@@ -792,10 +790,10 @@ impl AgentHost {
             list.iter().map(|rule| rule.split('(').next().unwrap_or(rule).trim().to_owned()).collect()
         };
         let (only, without) = (kind.tools.as_deref().map(names), names(&kind.without_tools));
-        let wanted = only.clone().unwrap_or_default();
-        let has = |name: &str| wanted.iter().any(|listed| names_tool(listed, name));
+        let has = |name: &str| only.iter().flatten().any(|listed| names_tool(listed, name));
         let only_edits = has("Edit") && !has("Write") && !has(PATCH);
-        let at_once = move |name: &str| wanted.iter().any(|listed| listed == name);
+        // Who may use tools of servers needs the way to them.
+        let has_servers = only.as_ref().is_some_and(|only| only.iter().any(|name| name.starts_with("mcp__")));
         let may_use = move |name: &str| {
             // A patch changes and makes files, so it stands for both tools that do.
             let fits = |listed: &String| {
@@ -805,12 +803,13 @@ impl AgentHost {
             // Only the main agent talks with the person about plans.
             name != PLAN
                 && !(deepest && name == TASK)
-                && only.as_ref().is_none_or(|only| only.iter().any(fits))
+                && (only.as_ref().is_none_or(|only| only.iter().any(fits))
+                    || has_servers && [SEARCH, CALL_TOOL].contains(&name))
                 && !without.iter().any(fits)
         };
         let window = self.shared.parts.catalog.info(model).context_window;
         let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
-        let tools = self.tools.part(servers, may_use, at_once);
+        let tools = self.tools.part(servers, may_use);
         if only_edits { tools.only_for_edits() } else { tools }
     }
 
@@ -1021,7 +1020,7 @@ impl AgentHost {
             text.push_str(&format!(" The reason: {error}"));
             shown.push_str(&format!(" {error}"));
         }
-        let words = agent.history.last_answer();
+        let words = agent.answer();
         if words.trim().is_empty() {
             text.push_str(" It gave no report.");
             if outcome != TurnOutcome::Interrupted {

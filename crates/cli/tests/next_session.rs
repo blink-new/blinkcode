@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_chosen, is_idle},
+    look::{has_begun, is_chosen, is_idle, is_over},
 };
 use serde_json::json;
 use support::{person::*, *};
@@ -23,8 +23,8 @@ async fn stage(answers: &[&str]) -> Stage {
 
 fn asks(terminal: &Terminal, prompt: &str, answer: &str) {
     say(terminal, prompt);
-    terminal.wait_for(answer).unwrap();
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    // Until then nobody can go to another session.
+    terminal.wait_until("the turn to end", |screen| is_over(screen, answer)).unwrap();
 }
 
 /// Into another session, which begins without what was said before.

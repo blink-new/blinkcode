@@ -11,6 +11,10 @@
       "type": "string",
       "description": "A cheaper model for titles, summaries and other small work. In a project's file it counts once you trust it."
     },
+    "planModel": {
+      "type": "string",
+      "description": "The model that thinks in plan mode. After your yes to the plan, `model` does the work. In a project's file it counts once you trust it."
+    },
     "fallbackModels": {
       "type": "array",
       "items": {
@@ -41,6 +45,10 @@
         "max"
       ],
       "description": "The most a model may think, whoever asks for more. Ignored in a project's file."
+    },
+    "zeroRetention": {
+      "type": "boolean",
+      "description": "Send requests to models only where nothing of them is kept, as far as that can be asked for. Blink and OpenRouter count: each request asks the providers behind the gateway to keep nothing; the gateway itself isn't covered. A model on this computer needs nothing, and every other provider counts only with `keepsNothing`."
     },
     "models": {
       "type": "object",
@@ -298,6 +306,10 @@
             "type": "integer",
             "minimum": 0,
             "description": "Milliseconds to wait for the first sign of an answer. A slow computer needs more. Ignored in a project's file."
+          },
+          "keepsNothing": {
+            "type": "boolean",
+            "description": "This provider keeps nothing of your requests, because your contract with it says so. For `zeroRetention`. Ignored in a project's file."
           },
           "parallel": {
             "type": "integer",
@@ -1108,6 +1120,11 @@
         "mouse": {
           "type": "boolean",
           "description": "Use the mouse. Off leaves it to the terminal, for marking text its own way. Ignored in a project's file."
+        },
+        "wheelRows": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows that the mouse wheel moves for each event of the terminal. Empty is 3, and 1 in Ghostty, which sends three events for each notch. Ignored in a project's file."
         },
         "copyOnSelect": {
           "type": "boolean",

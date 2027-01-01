@@ -396,7 +396,7 @@ fn the_search_in_the_conversation_counts_every_place_and_opens_nothing_for_good(
     assert!(!before.contains("the needle"), "{before}");
     person.types("/search needle");
     let newest = person.press(Code::Enter);
-    assert!(newest.contains("1 of 3   n next   N back"), "{newest}");
+    assert!(newest.contains("1 of 3    n next    N back    c copy    esc close search"), "{newest}");
     let folded = person.types("n");
     assert!(folded.contains("2 of 3") && folded.contains("the needle"), "{folded}");
     person.types("n");
@@ -411,7 +411,30 @@ fn the_search_in_the_conversation_counts_every_place_and_opens_nothing_for_good(
     // Without words it asks for them.
     person.types("/search");
     person.press(Code::Enter);
-    assert!(person.types("hay").contains("1 of 1"));
+    assert!(person.types("hay").contains("1 of 1    ↑↓ move    esc close search"));
+}
+
+/// 2F15: what was thought is no part of the conversation any more, so nobody is told of places that can't be seen.
+#[test]
+fn the_search_counts_no_thought_that_is_over() {
+    let mut person = Person::with_agents(0);
+    person.size = (90, 40);
+    for text in ["The needle may be here", "or the needle is there"] {
+        person.sees(None, json!({"type": "reasoning_delta", "text": text}));
+        calls(&mut person, text, "Read", json!({"file_path": "map.txt"}), "a road", Value::Null);
+    }
+    let parts = json!([{"type": "text", "text": "The needle is in the hay."}]);
+    person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": parts}}));
+    person.turn_ends();
+    person.types("/search needle");
+    let found = person.press(Code::Enter);
+    assert!(found.contains("1 of 1") && !found.contains("may be here"), "{found}");
+    person.press(Code::Escape);
+    person.types("/view verbose");
+    person.press(Code::Enter);
+    person.types("/search needle");
+    let all = person.press(Code::Enter);
+    assert!(all.contains("1 of 3") && all.contains("may be here"), "{all}");
 }
 
 /// Without a call there is nothing cut short, so the same key goes through the conversation.
@@ -687,4 +710,94 @@ fn a_paste_in_a_search_is_looked_for() {
     let screen = person.screen();
     assert!(screen.contains("the first one") && !screen.contains("the second one"), "{screen}");
     assert!(person.press(Code::Escape).contains("half a tho"), "{}", person.screen());
+}
+
+/// 2A18: the page says which call of how many it is, and `l` opens the list of them, where Enter goes to another.
+#[test]
+fn a_call_is_found_in_the_list_of_all() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 30);
+    calls(&mut person, "c1", "Read", json!({"file_path": "map.txt"}), "a road", Value::Null);
+    let alone = person.ctrl('o');
+    assert!(alone.contains("a road") && !alone.contains("1 of 1") && !alone.contains("l list"), "{alone}");
+    person.press(Code::Escape);
+    calls(&mut person, "c2", "Read", json!({"file_path": "sea.txt"}), "a boat", Value::Null);
+    calls(&mut person, "c3", "Bash", json!({"command": "make"}), "all is made", Value::Null);
+    let newest = person.ctrl('o');
+    assert!(newest.contains("3 of 3") && newest.contains("←→ other calls    l list"), "{newest}");
+    assert!(person.press(Code::Left).contains("2 of 3"));
+    let list = person.press(Code::Char('l'));
+    for words in ["Calls", "map.txt", "sea.txt", "make", "enter open"] {
+        assert!(list.contains(words), "{words}: {list}");
+    }
+    person.waits(1_000);
+    person.press(Code::Up);
+    let first = person.press(Code::Enter);
+    assert!(
+        first.contains("Read map.txt") && first.contains("1 of 3") && first.contains("a road"),
+        "{first}"
+    );
+}
+
+/// The numbers follow the conversation at once: a command of the person's own that comes while the page or the list is
+/// open, and a step back that takes one away.
+#[test]
+fn the_number_of_calls_is_never_an_old_one() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 30);
+    calls(&mut person, "c1", "Read", json!({"file_path": "map.txt"}), "a road", Value::Null);
+    let before = person.last_event() + 1;
+    person.sees(None, message("user", "And now the sea."));
+    calls(&mut person, "c2", "Read", json!({"file_path": "sea.txt"}), "a boat", Value::Null);
+    assert!(person.ctrl('o').contains("2 of 2"));
+    own_begins(&mut person, "own1", "ls harbour");
+    assert!(person.screen().contains("2 of 2"), "it has printed nothing yet");
+    own_ends(&mut person, "own1", "a ship");
+    assert!(person.screen().contains("2 of 3"), "{}", person.screen());
+    let list = person.press(Code::Char('l'));
+    assert!(list.contains("ls harbour") && list.contains("sea.txt"), "{list}");
+    own_begins(&mut person, "own2", "ls beach");
+    own_ends(&mut person, "own2", "a shell");
+    let list = person.screen();
+    assert!(list.contains("ls beach"), "{list}");
+    person.sees(None, json!({"type": "rewound", "to_event": before, "files": []}));
+    let list = person.screen();
+    assert!(list.contains("map.txt") && !list.contains("sea.txt") && !list.contains("ls beach"), "{list}");
+}
+
+/// 3W3: what it thinks stands in one row, cut behind a word, and the clock and the key in it don't move meanwhile.
+#[test]
+fn a_thought_has_one_row() {
+    let thought = "Let me read it. Also note \"make two separate edits in one turn\", so use Edit with an array of edits";
+    for width in [60, 90, 120] {
+        let mut person = Person::with_agents(0);
+        person.size = (width, 40);
+        let mut places = Vec::new();
+        for piece in thought.split_inclusive(' ') {
+            person.sees(None, json!({"type": "reasoning_delta", "text": piece}));
+            let screen = person.screen();
+            assert_eq!(screen.matches("Thinking").count(), 1, "{screen}");
+            let row = screen.lines().find(|row| row.contains("Thinking")).unwrap().to_owned();
+            places.push(row.find("esc stop").unwrap());
+            if let Some((_, said)) = row.split_once("esc stop") {
+                let said = said.trim().trim_end_matches('…');
+                assert!(!said.is_empty(), "{width}\n{screen}");
+                let is_whole = |rest: &str| rest.is_empty() || rest.starts_with(' ');
+                let rest = thought.split_once(said).map_or("", |(_, rest)| rest);
+                assert!(
+                    thought.contains(said) && is_whole(rest),
+                    "{width}: {said:?} ends in a word\n{screen}"
+                );
+            }
+        }
+        places.dedup();
+        assert_eq!(places.len(), 1, "the key stays in its place at {width}: {places:?}");
+    }
+    // With all details it is there in full, and still only one row says that it thinks.
+    let mut person = Person::with_agents(0);
+    person.types("/view verbose");
+    person.press(Code::Enter);
+    person.sees(None, json!({"type": "reasoning_delta", "text": thought}));
+    let screen = person.screen();
+    assert!(screen.contains("Let me read it.") && screen.matches("Thinking").count() == 1, "{screen}");
 }

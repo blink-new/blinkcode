@@ -13,7 +13,7 @@ use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
     headless::args::RunArgs,
-    session::{Assembled, Failure, Request, assemble, look_for_new},
+    session::{Assembled, Failure, Request, assemble},
 };
 
 /// How long all sessions together may take to end. One stops its commands and hooks in 5 seconds.
@@ -105,6 +105,7 @@ async fn run(
         args: &arguments(&open),
         attended,
         has_screen: attended,
+        reads_first: false,
         folder: Some(folder),
         goes_on: None,
     };
@@ -122,6 +123,8 @@ async fn run(
     let waiting = held.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
     let mut next = Some(HostEvent::Opened(opened(&name, session_id, &start, live.news(), waiting)));
     let mut is_ending = false;
+    // While another provider is made ready, events go on and later commands wait.
+    let mut switching: Option<JoinHandle<Command>> = None;
     // Mistakes in the settings that came in while the session runs.
     let mut news = VecDeque::new();
     loop {
@@ -130,12 +133,22 @@ async fn run(
         }
         tokio::select! {
             biased;
-            command = commands.recv(), if !is_ending => {
+            ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
+                switching = None;
+                if let Some(command) = ready {
+                    session.send(command).await;
+                }
+            }
+            command = commands.recv(), if !is_ending && switching.is_none() => {
                 // Nobody holds the other end any more: the client is gone.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_ending = command == Command::Shutdown;
-                look_for_new(&handles.client, &command).await;
-                session.send(command).await;
+                if matches!(command, Command::SetModel { .. }) {
+                    let switch = handles.switch.clone();
+                    switching = Some(tokio::spawn(async move { switch.ready(command).await }));
+                } else {
+                    session.send(command).await;
+                }
             }
             // Room first and then the event, so that a slow reader holds back nothing else.
             room = events.reserve(), if next.is_some() => {

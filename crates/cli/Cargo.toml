@@ -32,7 +32,6 @@ jiff = { version = "1", default-features = false, features = ["std", "tz-fat", "
 jsonschema = { version = "0.68", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
-similar = "3.3"
 tempfile.workspace = true
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tokio.workspace = true

@@ -60,7 +60,7 @@ fn that_waits(config: &Config, held: &HeldBack) -> HookRow {
     }
 }
 
-fn whose(config: &Config, origin: &Origin) -> String {
+pub(super) fn whose(config: &Config, origin: &Origin) -> String {
     let whose = match origin.level {
         Level::User => "Yours",
         Level::Project => "This project's",

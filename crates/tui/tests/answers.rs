@@ -362,3 +362,39 @@ fn a_lasting_yes_says_all_of_what_it_allows() {
         assert_eq!(answers(&mut person).len(), 1, "{width}");
     }
 }
+
+/// 2A6: the row that says how much is hidden counts down with every page, and the keys stand below the answers in every
+/// window that isn't low.
+#[test]
+fn what_is_hidden_counts_down() {
+    let mut person = Person::new();
+    person.size = (80, 24);
+    let lines: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+    let arguments = json!({"file_path": "/work/shop/a.txt", "content": lines}).to_string();
+    person.sees(
+        None,
+        json!({"type": "permission_requested", "request_id": "r1", "reason": "",
+            "call": {"id": "c1", "name": "Write", "arguments": arguments},
+            "access": {"kind": "write", "paths": ["/work/shop/a.txt"]}}),
+    );
+    let mut screen = has_read(&mut person);
+    let hidden = |screen: &str| {
+        let row = screen.lines().find(|row| row.contains('⋯')).unwrap_or_else(|| panic!("{screen}"));
+        let words: Vec<&str> = row.split_whitespace().collect();
+        (words[1].parse::<usize>().unwrap(), row.contains("hidden"))
+    };
+    let mut before = hidden(&screen);
+    assert!(before.1 && screen.contains("PgDn") && screen.contains("enter choose"), "{screen}");
+    for _ in 0..40 {
+        person.press(Code::PageDown);
+        screen = has_read(&mut person);
+        let now = hidden(&screen);
+        if !now.1 {
+            break;
+        }
+        assert!(now.0 < before.0, "{} and then {}\n{screen}", before.0, now.0);
+        before = now;
+    }
+    assert!(!hidden(&screen).1 && screen.contains("PgUp to go back"), "{screen}");
+    assert!(screen.contains("line 27") && screen.contains("line 30"), "{screen}");
+}

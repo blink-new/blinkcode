@@ -70,12 +70,15 @@ impl Question {
         }
     }
 
-    fn words(&self) -> String {
+    fn words(&self) -> Line {
         match self {
-            Self::Help(help) => text::prose(&help.words).into_owned(),
-            Self::Other(name) => format!(
-                "This sign-in is not the one from before. From now on “{}” would pay for this session.",
-                text::exact(name)
+            Self::Help(help) => Line::with_code(&text::prose(&help.words), TEXT),
+            Self::Other(name) => Line::new(
+                &format!(
+                    "This sign-in is not the one from before. From now on “{}” would pay for this session.",
+                    text::exact(name)
+                ),
+                TEXT,
             ),
         }
     }
@@ -86,8 +89,8 @@ impl Question {
         let none = Line::default();
         let mut out = Vec::new();
         let words = self.words();
-        wrap(&Line::new(&words, TEXT), width, &none, &none, &mut out);
-        if let Some(page) = self.page().filter(|page| !words.contains(page)) {
+        wrap(&words, width, &none, &none, &mut out);
+        if let Some(page) = self.page().filter(|page| !words.text.contains(page)) {
             wrap(&Line::new(&text::exact(page), TEXT.underline()), width, &none, &none, &mut out);
         }
         out.push(none);

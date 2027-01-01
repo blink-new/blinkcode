@@ -12,6 +12,8 @@ use crate::{
 const HEIGHT: usize = 8;
 /// With the row that says how many more there are.
 pub const MOST_ROWS: usize = HEIGHT + 1;
+/// In fewer rows nobody finds anything.
+pub const LEAST_ROWS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -34,6 +36,8 @@ pub struct Item {
     pub label: String,
     pub value: Option<String>,
     pub detail: String,
+    /// Only explanations written by the app can contain code markup.
+    pub has_code: bool,
     /// More has to follow it, so choosing it doesn't send anything yet.
     pub wants_more: bool,
     /// The label together with another name that it is found by.
@@ -55,13 +59,27 @@ pub struct Menu {
     pub is_searching: bool,
     /// More items are on their way.
     grows: bool,
+    /// The most items it has had since it was opened, so that nothing around it moves while it gets shorter.
+    peak: usize,
     /// What an empty list says, where that is more than that nothing fits.
     pub nothing: Option<&'static str>,
 }
 
 impl Item {
     pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false, also: None }
+        Self {
+            label: label.into(),
+            value: None,
+            detail: detail.into(),
+            has_code: false,
+            wants_more: false,
+            also: None,
+        }
+    }
+
+    pub fn explained(mut self) -> Self {
+        self.has_code = true;
+        self
     }
 
     /// Choosing it doesn't send anything yet.
@@ -102,6 +120,7 @@ impl Menu {
             asked: 0,
             is_searching: false,
             grows: false,
+            peak: 0,
             nothing: None,
         }
     }
@@ -172,6 +191,7 @@ impl Menu {
     pub fn show(&mut self, items: Vec<Item>, is_new_query: bool) {
         let keeps = self.has_moved && !is_new_query;
         let marked = self.items.get(self.selected).filter(|_| keeps).map(|item| item.label.clone());
+        self.peak = self.peak.max(items.len());
         self.items = items;
         self.selected =
             marked.and_then(|label| self.items.iter().position(|item| item.label == label)).unwrap_or(0);
@@ -179,11 +199,25 @@ impl Menu {
         self.is_searching = false;
     }
 
+    /// Rows for its keys in `room`: all there is to choose from goes first. With `2` a blank row stands above them.
+    pub fn rows_for_keys(&self, room: usize) -> usize {
+        let is_long = self.grows || self.peak > HEIGHT;
+        let all = self.peak.clamp(1, HEIGHT) + usize::from(is_long);
+        match room.checked_sub(all) {
+            Some(left) => left.min(2),
+            // Not all of it can be seen anyway.
+            None => usize::from(room > LEAST_ROWS),
+        }
+    }
+
     /// As many rows as there is something to say, and which one is marked.
-    pub fn rows(&self, width: usize) -> (Vec<Line>, Option<usize>) {
-        let first = (self.selected + 1).saturating_sub(HEIGHT);
+    /// In a low window that is less than usual: at most `most` rows, with the one that counts.
+    pub fn rows(&self, width: usize, most: usize) -> (Vec<Line>, Option<usize>) {
+        let is_all = self.items.len() <= most && !self.grows;
+        let height = HEIGHT.min(if is_all { most } else { most.saturating_sub(1) }).max(1);
+        let first = (self.selected + 1).saturating_sub(height);
         let mut rows: Vec<Line> = Vec::new();
-        let shown = self.items.iter().enumerate().skip(first).take(HEIGHT);
+        let shown = self.items.iter().enumerate().skip(first).take(height);
         let widest =
             shown.clone().map(|(_, item)| text::width(&item.label)).max().unwrap_or(0).min(width / 2);
         for (index, item) in shown {
@@ -196,12 +230,14 @@ impl Menu {
             };
             let mut line = Line::new(&label, style);
             if !item.detail.is_empty() {
-                let detail = text::exact(&item.detail).replace('\n', " ");
+                let words = text::exact(&item.detail).replace('\n', " ");
+                let detail =
+                    if item.has_code { Line::with_code(&words, SOFT) } else { Line::new(&words, SOFT) };
                 // A long name beside it takes no words from one that fits behind its own.
-                let room = width.saturating_sub(text::width(&detail));
+                let room = width.saturating_sub(detail.width());
                 let column = if line.width() + 3 <= room { room.min(widest + 3) } else { widest + 3 };
                 line.push(&" ".repeat(column.saturating_sub(line.width())), TEXT);
-                line.push(&text::shorten(&detail, width.saturating_sub(line.width())), SOFT);
+                line.push_line(&detail.shortened(width.saturating_sub(line.width()), SOFT));
             }
             rows.push(line);
         }
@@ -211,6 +247,7 @@ impl Menu {
                 _ if self.nothing.is_some() => self.nothing.unwrap_or_default(),
                 (false, Kind::File) => "No file fits",
                 (false, Kind::Command) => "No command fits. It would be sent as a message",
+                (false, Kind::Argument) if self.grows => "Nothing that is known fits yet",
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
                 (false, Kind::History) => "Nothing like this in the history",
                 (false, Kind::Turn) => "No prompt of this session fits",
@@ -219,14 +256,14 @@ impl Menu {
             };
             rows.push(Line::new(what, SOFT));
         }
-        rows.extend((self.grows || self.items.len() > HEIGHT).then(|| self.foot(first)));
+        rows.extend((self.grows || self.items.len() > height).then(|| self.foot(first, height)));
         let mark = (!self.items.is_empty()).then(|| self.selected - first);
         (rows, mark)
     }
 
     /// `12 more ↓`, counted from the first one that is shown.
-    fn foot(&self, first: usize) -> Line {
-        let below = self.items.len().saturating_sub(first + HEIGHT);
+    fn foot(&self, first: usize, height: usize) -> Line {
+        let below = self.items.len().saturating_sub(first + height);
         let mut parts = Vec::new();
         parts.extend((first > 0).then(|| format!("{first} more ↑")));
         parts.extend((below > 0).then(|| format!("{below} more ↓")));

@@ -1,13 +1,16 @@
 //! All of one call on a page: everything it printed or changed, with a search in it.
 
+use std::ops::Range;
+
 use super::*;
 use crate::{
     all_output::AllOutput,
     choices,
     find::Find,
+    look::signs::GAP,
     menu::{Kind, Menu},
     page::{Did, Sheet},
-    transcript::{Detail, Direction, State, Tool},
+    transcript::{Detail, State, Tool},
 };
 
 /// Cells for what is looked for. The keys make room for it.
@@ -22,6 +25,20 @@ pub enum Rest {
     Here(AllOutput),
     /// The file `is gone`, or what else is wrong with it.
     Gone(String),
+}
+
+/// Where the calls stand in the conversation, and after which change of it that was so.
+#[derive(Debug, Default)]
+pub struct CallPlaces {
+    made_at: Option<u64>,
+    items: Vec<usize>,
+}
+
+impl CallPlaces {
+    /// Which of them it is, counted from 0.
+    fn number_of(&self, item: usize) -> usize {
+        self.items.partition_point(|at| *at < item)
+    }
 }
 
 /// The call that a page is about, and its rows for the width they were made for.
@@ -159,20 +176,67 @@ impl App {
     pub(super) fn call_sheet(&self, call: &mut Call, width: usize) -> Sheet {
         let Some(tool) = self.transcript.call(call.item) else { return Sheet::default() };
         call.lay(tool, width);
-        let beside = |to| self.transcript.call_beside(call.item, to).is_some();
-        Sheet {
+        let result = &tool.result.text;
+        let mut sheet = Sheet {
             rows: std::mem::take(&mut call.rows),
-            aside: tool.result.text.clone(),
-            beside: if beside(Direction::Up) || beside(Direction::Down) { "other calls" } else { "" },
+            aside: result.clone(),
             keys: vec![('/', "search"), ('c', "copy")],
             ..Sheet::default()
+        };
+        let count = self.call_places.items.len();
+        if count > 1 {
+            let at = self.call_places.number_of(call.item) + 1;
+            sheet.aside = format!("{at} of {count}{}{result}", if result.is_empty() { "" } else { GAP });
+            sheet.beside = "other calls";
+            sheet.keys.insert(0, ('l', "list"));
         }
+        sheet
+    }
+
+    /// Goes through the conversation, and only when something has happened in it since the last time.
+    pub(super) fn look_for_calls(&mut self) {
+        if self.call_places.made_at != Some(self.changes) {
+            let items = self.transcript.calls().collect();
+            self.call_places = CallPlaces { made_at: Some(self.changes), items };
+        }
+    }
+
+    /// A row for each call. There can be tens of thousands.
+    pub(super) fn calls_sheet(&self) -> Sheet {
+        let count = self.call_places.items.len();
+        Sheet { long: Some(count), choices: (0..count).collect(), enter: "open", ..Sheet::default() }
+    }
+
+    /// Of the list of calls, as in the conversation.
+    pub(super) fn rows_in_sight(&self, rows: Range<usize>, width: usize) -> impl Iterator<Item = Line> {
+        let seen = self.call_places.items.iter().skip(rows.start).take(rows.len());
+        seen.map(move |item| {
+            self.transcript.call(*item).map_or_else(Line::default, |tool| tool.row(width, false))
+        })
+    }
+
+    /// The list of all calls, with the mark on the one that was read.
+    fn open_calls(&mut self, item: usize) {
+        self.look_for_calls();
+        let mut page = Page::new("Calls", About::Calls);
+        page.selected = self.call_places.number_of(item);
+        self.page = None;
+        self.open_page(page);
+    }
+
+    /// The call in this row of the list, as it was on the screen.
+    pub(super) fn listed_call(&self, row: usize) -> Option<usize> {
+        self.call_places.items.get(row).copied()
     }
 
     pub(super) fn call_does(&mut self, did: Did) {
         let Some(Page { about: About::Call(call), .. }) = &mut self.page else { return };
         match did {
             Did::Key('/', _) => call.find.begin(),
+            Did::Key('l', _) => {
+                let item = call.item;
+                self.open_calls(item);
+            }
             Did::Key('c', _) => match &call.rest {
                 Rest::Here(all) if all.missing.is_none() => {
                     let (text, what) = (all.start.clone(), "the output".to_owned());
@@ -260,18 +324,14 @@ impl App {
 
     /// The row at the foot of the page while something is looked for.
     pub(super) fn draw_find(&self, screen: &mut Screen, place: &Place, row: usize, find: &mut Find) {
-        let mut foot = Line::new(&find.count(), SOFT);
-        let has_places = foot.text.contains(" of ") && !find.is_typing;
+        let count = find.count();
+        let has_places = count.contains(" of ") && !find.is_typing;
         let keys: &[(&str, &str)] = if has_places {
             &[("n", "next"), ("N", "back"), ("esc", "close search")]
         } else {
             &[("esc", "close search")]
         };
-        let keys = choices::keys_of(keys, place.width.saturating_sub(foot.width() + 4 + LEAST_WORDS));
-        if !foot.is_empty() && !keys.is_empty() {
-            foot.push("    ", TEXT);
-        }
-        foot.push_line(&keys);
+        let foot = foot_of_search(&count, keys, place.width);
         let from = place.right.saturating_sub(foot.width());
         let end = screen.put(place.left, row, from, "/", ACCENT.bold());
         let rows = find.query.rows(from.saturating_sub(end + 2).max(1));
@@ -282,4 +342,15 @@ impl App {
             screen.cursor = Some(((end + col).min(screen.cols() - 1), row));
         }
     }
+}
+
+/// `3 of 17    n next    N back    esc close search`, as much of it as leaves room for the words.
+pub(super) fn foot_of_search(count: &str, keys: &[(&str, &str)], width: usize) -> Line {
+    let mut foot = Line::new(count, SOFT);
+    let keys = choices::keys_of(keys, width.saturating_sub(foot.width() + 4 + LEAST_WORDS));
+    if !foot.is_empty() && !keys.is_empty() {
+        foot.push("    ", TEXT);
+    }
+    foot.push_line(&keys);
+    foot
 }

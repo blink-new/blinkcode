@@ -8,7 +8,6 @@ use crate::{
     input::{Code, Key},
     menu::{Item, Kind, Menu},
     own, text,
-    words::Words,
 };
 
 /// Earlier commands in the list of what completes one.
@@ -63,7 +62,11 @@ impl App {
         }
         self.draft.set_own(true);
         self.is_command = false;
-        self.menu = None;
+        (self.menu, self.browsing) = (None, None);
+        // Typed over an earlier prompt or in the search for one: what waited under that waits under the command now.
+        if let Some(draft) = self.unsent.take().filter(|draft| !draft.is_empty()) {
+            self.covered.get_or_insert(draft);
+        }
         true
     }
 
@@ -160,7 +163,8 @@ impl App {
         }
         let is_at_end = self.draft.cursor() == self.draft.text().len();
         let fits = |earlier: &&str| earlier.len() > text.len() && earlier.starts_with(&text);
-        let earlier = self.own_history.iter().map(Words::text).rev().filter(fits).take(EARLIER);
+        let own = self.history.iter().rev().filter(|past| past.is_own);
+        let earlier = own.map(|past| past.words.text()).filter(fits).take(EARLIER);
         let earlier: Vec<Item> = earlier
             .filter(|_| is_at_end && !text.trim().is_empty())
             .map(|command| Item::new(command, "earlier"))

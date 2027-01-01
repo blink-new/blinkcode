@@ -26,6 +26,7 @@ pub struct Bench {
     pub host: Arc<Host>,
     pub files: Arc<Files>,
     pub cancel: CancellationToken,
+    pub notes_steps: bool,
     pub confinement: Confinement,
     /// The runner of the program itself.
     pub commands: Arc<dyn CommandRunner>,
@@ -50,6 +51,7 @@ impl Bench {
             host: Arc::default(),
             files: Arc::default(),
             cancel: CancellationToken::new(),
+            notes_steps: false,
             confinement: Confinement::None,
             commands: Arc::new(SandboxRunner::new()),
             agent: None,
@@ -112,6 +114,7 @@ impl Bench {
             confinement: self.confinement.clone(),
             files: self.files.clone(),
             session: self.host.clone(),
+            notes_steps: self.notes_steps,
         }
     }
 
@@ -177,6 +180,7 @@ pub struct Host {
     pub agents: Mutex<Vec<AgentRequest>>,
     pub skills: Mutex<Vec<(String, String)>>,
     pub found: Mutex<Vec<ToolSpec>>,
+    pub is_starting: std::sync::atomic::AtomicBool,
     pub started: Mutex<Vec<(String, String)>>,
     pub events: Mutex<Vec<(String, String, bool)>>,
     pub changed: tokio::sync::Notify,
@@ -223,6 +227,10 @@ impl SessionHost for Host {
     async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError> {
         self.skills.lock().unwrap().push((name.into(), args.into()));
         Ok(ToolOutput::text("Do it like this."))
+    }
+
+    async fn wait_for_tools(&self) -> bool {
+        self.is_starting.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn find_tools(&self, _query: &str) -> Vec<ToolSpec> {

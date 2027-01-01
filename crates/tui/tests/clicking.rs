@@ -158,6 +158,22 @@ fn hints_can_be_clicked() {
     assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Edit(_))));
 }
 
+/// 2A10: what the session changed is counted also when no turn is left that says so, as after an undo.
+#[test]
+fn the_head_counts_without_a_receipt() {
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    let files = |changed: u64| {
+        serde_json::from_value(json!({"changed": changed, "created": 0, "deleted": 0, "lines_added": changed,
+            "lines_removed": 0}))
+        .unwrap()
+    };
+    person.app.set_in_folder(files(1));
+    assert!(person.screen().contains("1 file changed  +1"), "{}", person.screen());
+    person.app.set_in_folder(files(0));
+    assert!(!person.screen().contains("changed"), "{}", person.screen());
+}
+
 /// What is being written has nothing to do with a command that is clicked. It stays, and none of it
 /// gets among the earlier prompts.
 #[test]

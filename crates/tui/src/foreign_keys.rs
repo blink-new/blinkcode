@@ -99,8 +99,8 @@ pub fn read(text: &str) -> Option<Foreign> {
             continue;
         };
         if keys.is_empty() {
-            let ours = crate::shortcuts::ACTIONS.iter().find(|(action, ..)| action == ours);
-            out.entries.extend(ours.map(|(_, key, _)| ((*key).to_owned(), None)));
+            let ours = crate::shortcuts::ACTIONS.iter().find(|(action, _)| action == ours);
+            out.entries.extend(ours.map(|(_, key)| ((*key).to_owned(), None)));
         }
         let keys = keys.into_iter().map(|key| match key.split_once("<leader>") {
             Some((_, rest)) => format!("{leader} {rest}"),

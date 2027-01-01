@@ -21,6 +21,8 @@ const SIGN: usize = 3;
 pub struct Printed {
     /// All that came of it, or the end of that.
     pub text: String,
+    /// Blink Code wrote this explanation. Output from commands and servers is always literal.
+    pub is_message: bool,
     /// Lines of the whole text that came, with the sign for the middle.
     lines: usize,
     /// `text` still has the first line that was printed.
@@ -55,6 +57,10 @@ pub enum Hidden {
 }
 
 impl Printed {
+    pub fn message(words: &str) -> Self {
+        Self { is_message: true, ..Self::new(words, None) }
+    }
+
     /// `display` is what the tool told about it for the screen.
     pub fn new(output: &str, display: Option<&Value>) -> Self {
         let text = output.trim_end();
@@ -71,7 +77,17 @@ impl Printed {
             (saved["bytes"].as_u64().unwrap_or(0), saved["all"].as_bool().unwrap_or(true))
         });
         let notes = display.and_then(|display| display.get("notes")?.as_u64()).unwrap_or(0) as usize;
-        Self { text: output.to_owned(), lines, begins: true, hole, file, saved, is_gone: false, notes }
+        Self {
+            text: output.to_owned(),
+            is_message: false,
+            lines,
+            begins: true,
+            hole,
+            file,
+            saved,
+            is_gone: false,
+            notes,
+        }
     }
 
     /// The same when `count` lines were taken from its end.

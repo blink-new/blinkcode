@@ -34,7 +34,7 @@ use page::{Answer, Found, Local, Page, Variable};
 use whose::{Whose, whose};
 use window::{Did, Window};
 
-pub use whose::all as providers;
+pub use whose::{all as providers, is_a_key};
 
 /// How often a page that waits looks again.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
@@ -363,11 +363,7 @@ impl<'a> Asking<'a> {
                 return Err(Failure::new("That is a Blink key. Paste it on the first page.", Exit::Usage));
             }
             Whose::One(provider) => provider.to_owned(),
-            Whose::Several(likely) => match self.whose_is_it(likely, key.expose().len()).await? {
-                Some(provider) => provider,
-                None => return Ok(None),
-            },
-            Whose::Nobody => match self.whose_is_it(&[], key.expose().len()).await? {
+            several => match self.whose_is_it(several, key.expose().len()).await? {
                 Some(provider) => provider,
                 None => return Ok(None),
             },
@@ -391,15 +387,20 @@ impl<'a> Asking<'a> {
         }
     }
 
-    async fn whose_is_it(&mut self, likely: &[&str], length: usize) -> Result<Option<String>, Failure> {
-        let mut likely = likely;
+    /// Never tries one after the other: a key that works would be in the hands of somebody it doesn't belong to.
+    async fn whose_is_it(&mut self, whose: Whose, length: usize) -> Result<Option<String>, Failure> {
+        let (mut likely, mut first_is_it): (&[&str], _) = match whose {
+            Whose::Likely(all) => (all, true),
+            Whose::Several(all) => (all, false),
+            _ => (&[], false),
+        };
         loop {
-            match self.ask(&page::whose_key(likely, length)).await? {
+            match self.ask(&page::whose_key(likely, first_is_it, length)).await? {
                 Did::Chose(Answer::Provider(provider)) => return Ok(Some(provider)),
                 Did::Chose(Answer::OtherProvider) if likely.is_empty() => {
-                    return Err(Failure::new(provider_key::ANOTHER, Exit::Usage));
+                    return Err(Failure::new(page::UNKNOWN, Exit::Usage));
                 }
-                Did::Chose(Answer::OtherProvider) => likely = &[],
+                Did::Chose(Answer::OtherProvider) => (likely, first_is_it) = (&[], false),
                 Did::WentBack => return Ok(None),
                 _ => {}
             }

@@ -152,7 +152,7 @@ impl ServerPage {
                 Err(words) => (signs::NEEDS_YOU, words),
             };
             let first = Line::new(&format!("{} ", sign.0), sign.1);
-            wrap(&Line::new(&text::exact(words), TEXT), width, &first, &blank(2), &mut sheet.rows);
+            wrap(&Line::with_code(&text::exact(words), TEXT), width, &first, &blank(2), &mut sheet.rows);
             sheet.rows.push(Line::default());
         }
         let names = here.iter().map(|server| &server.name).chain(self.others().map(|other| &other.name));
@@ -184,7 +184,7 @@ impl ServerPage {
         }
         if sheet.choices.is_empty() && self.more.is_some() {
             let words = "No servers configured. Run `blinkcode mcp add` to add one.";
-            wrap(&Line::new(words, TEXT), width, &Line::default(), &Line::default(), &mut sheet.rows);
+            wrap(&Line::with_code(words, TEXT), width, &Line::default(), &Line::default(), &mut sheet.rows);
         }
         let ticked = self.ticks.iter().filter(|tick| **tick).count();
         sheet.enter = match self.enter(marked, here) {
@@ -229,10 +229,14 @@ impl ServerPage {
 }
 
 /// Why a server doesn't work, in a few words. The whole reason stands in its own view.
-fn in_short(why: &str) -> String {
+pub fn in_short(why: &str) -> String {
     const LONGEST: usize = 48;
-    const KNOWN: [(&str, &str); 14] = [
-        ("Check that it's installed and on PATH.", "program not found"),
+    // `Couldn't find "/home/me/bin/uvx". Check that it's installed and on PATH.`
+    if let Some((before, _)) = why.split_once("\". Check that it's installed") {
+        let program = before.rsplit(['"', '/', '\\']).next().unwrap_or_default();
+        return format!("{} isn't installed", text::shorten(program, LONGEST / 2));
+    }
+    const KNOWN: [(&str, &str); 13] = [
         ("Check your connection or verify ", "address not found"),
         ("This computer is offline", "offline"),
         ("Nothing is responding at ", "no response"),
@@ -281,26 +285,21 @@ struct Columns {
 
 impl Columns {
     /// `[first] name   middle          last`. Gives whether all of the name and the middle could be read.
-    fn row(
-        self,
-        first: (&str, Style),
-        name: (&str, Style),
-        middle: (&str, Style),
-        last: &str,
-    ) -> (Line, bool) {
+    fn row(self, first: (&str, Style), name: (&str, Style), middle: Line, last: &str) -> (Line, bool) {
         let mut line = Line::new(first.0, first.1);
         let short = text::shorten(name.0, self.name);
         line.push(&short, name.1);
         line.push(&" ".repeat((self.name + GAP).saturating_sub(text::width(&short))), TEXT);
         let last = if self.width < FOR_OWNERS { "" } else { last };
         let taken = line.width() + if last.is_empty() { 0 } else { text::width(last) + GAP };
-        let cut = text::shorten(middle.0, self.width.saturating_sub(taken));
-        line.push(&cut, middle.1);
+        let room = self.width.saturating_sub(taken);
+        let fits = middle.width() <= room;
+        line.push_line(&middle.shortened(room, SOFT));
         if !last.is_empty() {
             line.push(&" ".repeat(self.width.saturating_sub(line.width() + text::width(last))), TEXT);
             line.push(last, SOFT);
         }
-        (line, short == name.0 && cut == middle.0)
+        (line, short == name.0 && fits)
     }
 
     fn below(self, words: &str, style: Style, indent: usize, out: &mut Vec<Line>) {
@@ -318,7 +317,7 @@ impl Columns {
         let owner = if has_owner { &*server.scope } else { "" };
         let (name, state) = (plain(&server.name), plain(&state));
         let name_style = if is_marked { TEXT.bold() } else { TEXT };
-        let (line, _) = self.row(("", TEXT), (&name, name_style), (&state, style), owner);
+        let (line, _) = self.row(("", TEXT), (&name, name_style), Line::with_code(&state, style), owner);
         out.push(line);
         if is_marked && text::width(&name) > self.name {
             self.below(&name, TEXT, 0, out);
@@ -331,10 +330,15 @@ impl Columns {
         // What a suggested one does says more than its address.
         let is_suggested = other.from.is_empty();
         let about = plain(&other.about);
+        // Beside ticked ones it has to say why it isn't.
+        let explained = match &*other.why_not {
+            "" => target.clone(),
+            why => format!("{}: {target}", plain(why)),
+        };
         let middle = match &problem {
-            Some(why) => (why.as_str(), WARN),
-            None if is_suggested => (about.as_str(), SOFT),
-            None => (target.as_str(), if tick { TEXT } else { SOFT }),
+            Some(why) => Line::with_code(why, WARN),
+            None if is_suggested => Line::new(&about, SOFT),
+            None => Line::new(&explained, if tick { TEXT } else { SOFT }),
         };
         let (sign, color) = if problem.is_some() {
             ("  ".to_owned(), SOFT)
@@ -364,7 +368,8 @@ impl Columns {
         if is_marked {
             if let Some(why) = &problem {
                 if !is_whole {
-                    self.below(why, SOFT, indent, out);
+                    let pad = blank(indent);
+                    wrap(&Line::with_code(why, SOFT), self.width, &pad, &pad, out);
                 }
                 self.below(&target, SOFT, indent, out);
             }
@@ -402,6 +407,17 @@ mod tests {
         let sheet = page.sheet(here, marked, width);
         assert!(sheet.rows.iter().all(|row| row.width() <= width), "{:#?}", sheet.rows);
         sheet.rows.iter().map(|row| format!("{}\n", row.text.trim_end())).collect()
+    }
+
+    /// 3N4: instructions and errors are prose, the program that would run is literal.
+    #[test]
+    fn server_advice_and_commands_are_distinct() {
+        let empty = drawn(&page(vec![]), &[], 0, 80);
+        assert!(empty.contains("Run blinkcode mcp add to add one."), "{empty}");
+        let broken =
+            OtherServer { problem: Some("Check `PATH`".into()), ..other("broken", "echo `date`", false) };
+        let shown = drawn(&page(vec![broken]), &[], 0, 80);
+        assert!(shown.contains("Check PATH") && shown.contains("echo `date`"), "{shown}");
     }
 
     /// Whatever is ticked, by whomever, can be read in full, in a narrow window as well.
@@ -453,7 +469,7 @@ mod tests {
         for (why, short) in [
             (
                 "Couldn't find \"/home/me/bin/figma\". Check that it's installed and on PATH.",
-                "program not found",
+                "figma isn't installed",
             ),
             ("api.example.com rejected the request (HTTP 400)", "request rejected (HTTP 400)"),
             (

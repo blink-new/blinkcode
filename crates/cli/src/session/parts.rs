@@ -1,36 +1,34 @@
 //! Fits the crates of the program to what the engine asks for.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
-use blinkcode_config::{Config, ModelSettings};
+use blinkcode_config::Config;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
-use blinkcode_models::{Catalog, Client, Endpoint};
-use blinkcode_protocol::{Command, Event, EventBody, model::Effort};
+use blinkcode_models::{Catalog, Client, EditForm, Providers};
+use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
-use tokio::{sync::OnceCell, time::timeout};
+use tokio::time::timeout;
 
-use super::{Live, company, other_provider, own_models};
+use super::{BLINK, Live, other_provider, own_models};
 use crate::debug_log;
 
-/// What the provider, the model's profile and the person say about each model.
+/// What the providers, the model's profile and the person say about each model. Its name is the one
+/// of [`Providers`].
 pub struct Models {
-    pub client: Client,
-    pub settings: BTreeMap<String, ModelSettings>,
+    pub providers: Providers,
     /// Windows that turned out to be smaller than the provider or the person says.
     pub learned: Mutex<BTreeMap<String, u64>>,
     /// Somebody said for all models how full the context gets, which counts more than a profile.
     pub has_own_share: bool,
     /// What the company allows.
     pub live: Arc<Live>,
-    /// The provider of this session. It stays the same until the end.
-    pub provider: String,
-    /// Prices were looked for because a limit needed them. Once is enough for a session.
-    pub looked: OnceCell<()>,
+    /// The providers whose prices were looked for because a limit needed them. Once is enough for a session.
+    pub looked: tokio::sync::Mutex<BTreeSet<String>>,
 }
 
 /// The gateway has said which models there are, and this is none of them.
@@ -38,48 +36,11 @@ fn is_not_listed(catalog: &Catalog, model: &str) -> bool {
     catalog.age().is_some() && !catalog.list().iter().any(|known| known.id == model)
 }
 
-/// The full name of a model that this session may go on with, or why it may not. `settings` are those of the models
-/// of its provider.
-fn allowed(
-    config: &Config,
-    client: &Client,
-    of_session: &str,
-    settings: &BTreeMap<String, ModelSettings>,
-    name: &str,
-) -> Result<String, String> {
-    let (provider, model) = match name.split_once(':') {
-        Some((provider, model)) if other_provider(config, provider).is_some() => (provider, model),
-        _ => (of_session, name),
-    };
-    let model = client.full_name(model);
-    let there = if provider == of_session { client.name_there(&model) } else { &model };
-    config.policy().model(provider, there).map_err(|refused| format!("{refused}."))?;
-    if provider != of_session {
-        return Err(format!(
-            "This session is with {of_session}. For {provider}, start another one with --model {name}."
-        ));
-    }
-    let endpoint = other_provider(config, provider).unwrap_or_else(Endpoint::blink);
-    company::keeps_nothing(config, &endpoint, there)?;
-    let is_own = settings.contains_key(&model);
-    if endpoint.id == "blink" && !is_own && is_not_listed(client.catalog(), &model) {
-        let near = nearest(client.catalog(), &model);
-        let near = near.map(|near| format!(" Did you mean {near}?")).unwrap_or_default();
-        return Err(format!("There is no model {model}.{near}"));
-    }
-    Ok(model)
-}
-
-/// Why a new session can't go on with the model of the one before. `None` when it can.
-pub fn refusal(config: &Config, client: &Client, provider: &str, model: &str) -> Option<String> {
-    allowed(config, client, provider, &own_models::settings(config, provider), model).err()
-}
-
 /// The provider of this session may have a model with this name. Of the gateway we know them all, unless nobody has
 /// looked yet, and of others only those it has named.
 pub fn may_be_there(client: &Client, model: &str) -> bool {
     let catalog = client.catalog();
-    if client.endpoint().id == "blink" {
+    if client.endpoint().id == BLINK {
         return !is_not_listed(catalog, model);
     }
     catalog.list().iter().any(|known| known.id == model)
@@ -87,11 +48,16 @@ pub fn may_be_there(client: &Client, model: &str) -> bool {
 
 /// A name that isn't on the list may be a model that came out since, so the list is fetched once more before
 /// [`Models::find`] refuses it. Without an answer the old one decides.
-pub async fn look_for_new(client: &Client, command: &Command) {
-    let Command::SetModel { model } = command else { return };
-    if client.endpoint().id == "blink" && is_not_listed(client.catalog(), &client.full_name(model)) {
+pub async fn look_for_new(client: &Client, model: &str) {
+    if client.endpoint().id == BLINK && is_not_listed(client.catalog(), &client.full_name(model)) {
         timeout(LONGEST_FETCH, client.refresh_models()).await.ok();
     }
+}
+
+/// When the gateway has no such model: a word about the nearest one, or nothing.
+pub fn not_there(client: &Client, model: &str) -> Option<String> {
+    let near = || nearest(client.catalog(), model).map(|near| format!("Did you mean {near}? "));
+    is_not_listed(client.catalog(), model).then(|| near().unwrap_or_default())
 }
 
 /// Somebody waits for it.
@@ -112,17 +78,45 @@ fn nearest(catalog: &Catalog, wrong: &str) -> Option<String> {
     most.map(|model| model.id.clone()).or_else(|| catalog.similar(&wrong, 1).pop())
 }
 
+/// The full name of a model that this session may go on with, or why it may not.
+pub fn allowed(config: &Config, providers: &Providers, name: &str) -> Result<String, String> {
+    if let Some((provider, model)) = name.split_once(':')
+        && providers.get(provider).is_none()
+        && (provider == BLINK || other_provider(config, provider).is_some())
+    {
+        config.policy().model(provider, model).map_err(|refused| format!("{refused}."))?;
+        return Err(format!("{provider} was not used in this session yet. /model {name} gets it ready."));
+    }
+    let (provider, client, model) = providers.of(name);
+    let model = client.full_name(model);
+    config.policy().model(&provider, client.name_there(&model)).map_err(|refused| format!("{refused}."))?;
+    if let Some(problem) = client.retention_problem(&model) {
+        return Err(problem);
+    }
+    let is_own = || own_models::settings(config, &provider).contains_key(&model);
+    if provider == BLINK
+        && let Some(near) = not_there(&client, &model)
+        && !is_own()
+    {
+        return Err(format!("There is no model {model}. {near}").trim_end().to_owned());
+    }
+    Ok(providers.name(&provider, &model))
+}
+
 /// So long a budget waits for prices that are still on their way.
 const LONGEST_LOOK: Duration = Duration::from_secs(10);
 
 #[async_trait::async_trait]
 impl ModelCatalog for Models {
-    async fn look_for_prices(&self) {
-        let look = || async {
+    async fn look_for_price(&self, model: &str) {
+        let (provider, client, _) = self.providers.of(model);
+        // Whoever comes meanwhile waits for the same answer.
+        let mut looked = self.looked.lock().await;
+        if !looked.contains(&provider) {
             // Without an answer the budget is refused, with the reason.
-            timeout(LONGEST_LOOK, self.client.refresh_models()).await.ok();
-        };
-        self.looked.get_or_init(look).await;
+            timeout(LONGEST_LOOK, client.refresh_models()).await.ok();
+            looked.insert(provider);
+        }
     }
 
     fn learn_window(&self, model: &str, window: u64) {
@@ -131,11 +125,20 @@ impl ModelCatalog for Models {
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
-        allowed(&self.live.now(), &self.client, &self.provider, &self.settings, name)
+        if let Some(why) = self.providers.take_refusal(name) {
+            return Err(why);
+        }
+        allowed(&self.live.now(), &self.providers, name)
+    }
+
+    fn fits(&self, model: &str, tool: &str) -> bool {
+        let (_, client, model) = self.providers.of(model);
+        fits(&client, model, tool)
     }
 
     fn dearest(&self, model: &str, input: u64) -> Option<Price> {
-        let known = self.client.model(model);
+        let (_, client, model) = self.providers.of(model);
+        let known = client.model(model);
         let rates = known.prices.as_ref()?.for_input(input);
         Some(Price {
             input: rates.cache_write.map_or(rates.input, |write| write.max(rates.input)),
@@ -145,17 +148,17 @@ impl ModelCatalog for Models {
     }
 
     fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
-        self.client.effort(model, chosen).level()
+        let (_, client, model) = self.providers.of(model);
+        client.effort(model, chosen).level()
     }
 
     fn info(&self, model: &str) -> ModelInfo {
-        let known = self.client.model(model);
-        let own = self.settings.get(model);
-        let wanted = own.and_then(|own| own.max_output_tokens).or(self
-            .client
-            .profile(model)
-            .output_tokens
-            .map(u64::from));
+        let (provider, client, model) = self.providers.of(model);
+        let known = client.model(model);
+        let settings = own_models::settings(&self.live.now(), &provider);
+        let own = settings.get(model);
+        let profile = client.profile(model);
+        let wanted = own.and_then(|own| own.max_output_tokens).or(profile.output_tokens.map(u64::from));
         let most = match (wanted, known.max_output) {
             (Some(wanted), Some(most)) => Some(wanted.min(most)),
             (wanted, most) => wanted.or(most),
@@ -170,16 +173,22 @@ impl ModelCatalog for Models {
                 cached_input: prices.base.cache_read.unwrap_or(prices.base.input),
                 output: prices.base.output,
             }),
-            compact_at: own.and_then(|own| own.compact_at).or(self
-                .client
-                .profile(model)
-                .compact_at
-                .filter(|_| !self.has_own_share)),
-            remind_to_check: own
-                .and_then(|own| own.remind_to_check)
-                .unwrap_or(self.client.profile(model).remind_to_check),
+            compact_at: own
+                .and_then(|own| own.compact_at)
+                .or(profile.compact_at.filter(|_| !self.has_own_share)),
+            remind_to_check: own.and_then(|own| own.remind_to_check).unwrap_or(profile.remind_to_check),
         }
     }
+}
+
+/// GPT models are trained on patches, the others replace a piece of text. Both ways at once only
+/// invite mistakes.
+pub fn fits(client: &Client, model: &str, tool: &str) -> bool {
+    let is_for_others = match client.profile(model).edit {
+        EditForm::Patch => ["Edit", "Write"].contains(&tool),
+        EditForm::Replace => tool == "apply_patch",
+    };
+    !is_for_others
 }
 
 /// The session file.

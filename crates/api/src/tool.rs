@@ -63,6 +63,8 @@ pub struct ToolContext {
     pub confinement: Confinement,
     pub files: Arc<dyn FileJournal>,
     pub session: Arc<dyn SessionHost>,
+    /// The exit code of the line hides that of a check in it, so [`ToolOutput::steps`] is asked for.
+    pub notes_steps: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -77,6 +79,9 @@ pub struct ToolOutput {
     /// How the command ended that this call ran to its end. Set only by a tool that ran one:
     /// the receipt of a turn is made from it, and never from what the model says.
     pub exit_code: Option<i32>,
+    /// What the shell noted before each command of the line, and twice at its end: `$?`, and then how each part of
+    /// the last pipe ended. Empty when nobody asked for it, or the shell can't tell.
+    pub steps: Vec<Vec<i32>>,
     /// The command goes on after this call.
     pub goes_on: Option<GoesOn>,
 }

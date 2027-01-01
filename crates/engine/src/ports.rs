@@ -26,8 +26,6 @@ pub struct Parts {
     pub catalog: Arc<dyn ModelCatalog>,
     /// Sent with every request.
     pub tools: Vec<Arc<dyn Tool>>,
-    /// Only named at the start, and brought in when the model wants one.
-    pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
     /// For commands the person runs themselves. `None` when they can't.
     pub person: Option<PersonShell>,
@@ -51,8 +49,9 @@ pub trait Till: Send + Sync {
 /// Whether a call may be made.
 pub enum Room {
     Yes(Box<dyn FromTill>),
-    /// Calls that still run stand in the way. It is asked again a little later.
-    Wait,
+    /// Calls that still run stand in the way, with the reason in words for the person. It is asked again a little
+    /// later.
+    Wait(String),
     /// Why not, until when, and what helps, in words for the person.
     No(String),
 }
@@ -80,7 +79,6 @@ impl Parts {
             model,
             catalog,
             tools: Vec::new(),
-            later_tools: Vec::new(),
             commands,
             person: None,
             files,
@@ -105,9 +103,9 @@ pub trait ModelCatalog: Send + Sync {
         self.info(model).price
     }
 
-    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
-    /// is in the next [`info`](Self::info).
-    async fn look_for_prices(&self) {}
+    /// A limit in dollars needs the price of this model, and it isn't known. Looks for it once more, for a short
+    /// time. What it finds is in the next [`info`](Self::info).
+    async fn look_for_price(&self, _model: &str) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
@@ -117,6 +115,11 @@ pub trait ModelCatalog: Send + Sync {
     /// the company doesn't allow it. Asked for every way to a model, also during a session, so
     /// there is no default.
     fn find(&self, name: &str) -> Result<String, String>;
+
+    /// Whether this model works with a tool. Some have two for one job, each made for other models.
+    fn fits(&self, _model: &str, _tool: &str) -> bool {
+        true
+    }
 
     /// The effort this model really works at when somebody chose this one, or none.
     fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
@@ -275,6 +278,8 @@ pub struct HooksNow {
     pub list: Vec<Hook>,
     /// What the person should know, such as one that waits for their yes.
     pub notes: Vec<String>,
+    /// Those for the start of a session that got their yes only now. They run with the next prompt.
+    pub late: Vec<Hook>,
 }
 
 /// The tools of other people's servers. All agents of a session share the connections.
@@ -302,15 +307,41 @@ pub trait Servers: Send + Sync {
 }
 
 /// Tools that come and go while a session runs.
+#[async_trait::async_trait]
 pub trait ToolSource: Send + Sync {
-    /// Takes in what changed. Called between turns only. The text tells the model about it.
+    /// Takes in what changed. Called between turns, and after [`arrive`](Self::arrive). The text
+    /// tells the model about it, also which servers are still starting.
     fn update(&self) -> Option<String>;
 
-    /// Those to send with a request, new ones at the end.
+    /// Waits for servers that are still starting, as long as one may take. True when there were
+    /// any. Called when the model looks for a tool, or calls one that isn't there.
+    async fn arrive(&self) -> bool {
+        false
+    }
+
+    /// Whether one hasn't arrived yet.
+    fn is_starting(&self) -> bool {
+        false
+    }
+
+    /// Whether there is a server, or was one in this session. Before that a request has nothing about
+    /// them, and the first one a person adds changes the list once.
+    fn has_any(&self) -> bool {
+        true
+    }
+
+    /// Those that stand in the list of every request. The same from the first
+    /// [`update`](Self::update) with a server to the end, whatever comes or goes on them.
     fn tools(&self) -> Vec<Arc<dyn Tool>>;
 
-    /// Loads what fits words, or `select:name,name`, and gives it back.
+    /// Any tool there is now, listed or not, by its exact name.
+    fn take(&self, name: &str) -> Option<Arc<dyn Tool>>;
+
+    /// Those that fit words, or `select:name,name`.
     fn find(&self, query: &str) -> Vec<ToolSpec>;
+
+    /// The conversation begins anew, so what [`update`](Self::update) told is told again.
+    fn forgotten(&self) {}
 }
 
 /// A skill, ready for the model, and what it changes while it is in use.

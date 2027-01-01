@@ -13,7 +13,9 @@ use std::{
 use blinkcode_protocol::{
     Access, Event, EventBody, Message, Part, PermissionMode, Role, ToolCall, ToolResult,
 };
-use blinkcode_tui::{Abilities, App, Code, Depth, Ground, Input, Key, Options, Screen, Theme};
+use blinkcode_tui::{
+    Abilities, App, Before, Choice, Code, Depth, Ground, Input, Key, Model, Options, Screen, Theme,
+};
 
 /// Counts, so that a change that allocates more is seen where a clock would only waver.
 struct Counting;
@@ -86,10 +88,54 @@ impl Stage {
     }
 
     fn key(&mut self, code: Code) -> Duration {
+        self.press(Key::new(code))
+    }
+
+    fn press(&mut self, key: Key) -> Duration {
         let begun = Instant::now();
-        self.app.input(Input::Key(Key::new(code)));
+        self.app.input(Input::Key(key));
         self.frame();
         begun.elapsed()
+    }
+
+    /// A call begins, and when it is over it has printed something.
+    fn call(&mut self, id: &str, name: &str, arguments: &str, meanwhile: impl FnOnce(&mut Self)) {
+        let call = ToolCall { id: id.into(), name: name.into(), arguments: arguments.into() };
+        self.send(EventBody::ToolStarted { call, access: Access::None, title: String::new() });
+        meanwhile(self);
+        self.send(EventBody::ToolFinished {
+            call_id: id.into(),
+            result: ToolResult::ok(id, "It is done."),
+            duration_ms: 12,
+            display: None,
+        });
+    }
+
+    /// An agent that is asked for and works until it is done. Gives how long its start took.
+    fn agent(&mut self, number: usize) -> Duration {
+        let (id, name) = (format!("a{number}"), format!("part {number}"));
+        let mut took = Duration::ZERO;
+        let arguments = format!(r#"{{"description":"{name}","subagent_type":"explore"}}"#);
+        self.call(&format!("t{number}"), "Task", &arguments, |stage| {
+            let begun = Instant::now();
+            stage.send(EventBody::AgentStarted {
+                id: id.clone(),
+                name: name.clone(),
+                model: format!("maker/model-{}", number % 5),
+                task: name.clone(),
+                kind: Some("explore".into()),
+                folder: None,
+            });
+            took = begun.elapsed();
+            stage.send(EventBody::AgentFinished {
+                id,
+                ok: true,
+                summary: "It is done.".into(),
+                cut_off: false,
+                stopped: false,
+            });
+        });
+        took
     }
 
     fn say(&mut self, role: Role, text: String) {
@@ -162,6 +208,88 @@ fn a_session_of_100_000_events_is_as_quick_as_a_new_one() {
     within("a frame at another width", slowest(resized.collect::<Vec<_>>()), 5);
 }
 
+/// 500 agents in a conversation of 20,000 blocks: a start looks only for its own call, and the names of the models
+/// come into all rows in one pass.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_session_with_500_agents_opens_at_once() {
+    let mut stage = Stage::new();
+    let (mut starts, begun) = (Vec::new(), Instant::now());
+    for agent in 0..500 {
+        (0..13).for_each(|number| stage.exchange(agent * 13 + number, "ok"));
+        starts.push(stage.agent(agent));
+    }
+    let opened = begun.elapsed();
+    within("a session with 500 agents, opened", opened, 1_500);
+    within("the starts of all 500", starts.iter().sum(), 60);
+    within("the start of one", slowest(starts), 1);
+    stage.frame();
+    let model = |number: usize| {
+        let model = Model {
+            id: format!("maker/model-{number}"),
+            name: format!("Model {number}"),
+            ..Model::default()
+        };
+        Choice { value: model.id.clone(), model: Some(model), ..Choice::default() }
+    };
+    let models: Vec<Choice> = (0..300).rev().map(model).collect();
+    let begun = Instant::now();
+    stage.app.set_models(models, false);
+    stage.frame();
+    within("the names of 300 models arrive", begun.elapsed(), 16);
+}
+
+/// 50,000 calls: the page of one of them, the list of all, and both while the agent goes on.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_list_of_50_000_calls_moves_at_once() {
+    let mut stage = Stage::new();
+    stage.say(Role::User, "Look at everything.".into());
+    for number in 0..50_000 {
+        let command = format!(r#"{{"command":"cat part-{number}.txt"}}"#);
+        stage.call(&format!("c{number}"), "Bash", &command, |_| ());
+    }
+    stage.frame();
+    within("the page of a call opens", stage.press(Key { ctrl: true, ..Key::new(Code::Char('o')) }), 16);
+    within("the call before it", slowest((0..200).map(|_| stage.key(Code::Left))), 16);
+    let goes_on = |stage: &mut Stage, number: usize| {
+        let begun = Instant::now();
+        stage.call(&format!("d{number}"), "Bash", r#"{"command":"make"}"#, |_| ());
+        stage.frame();
+        begun.elapsed()
+    };
+    within("a call more behind the page", slowest((0..200).map(|n| goes_on(&mut stage, n))), 16);
+    within("the list of all opens", stage.key(Code::Char('l')), 16);
+    for code in [Code::Up, Code::Down, Code::PageUp, Code::PageDown, Code::Home, Code::End] {
+        within(&format!("{code:?} in the list"), slowest((0..200).map(|_| stage.key(code))), 16);
+    }
+    within("a call more behind the list", slowest((200..400).map(|n| goes_on(&mut stage, n))), 16);
+}
+
+/// 2A10: the head counts after each change, also in a folder with 5,000 changed files of which 5,000 lay there
+/// before.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn five_thousand_changed_files_are_counted_at_once() {
+    let changed = |line: &str| -> String {
+        let file = |n: usize| {
+            let name = format!("packages/part{}/src/module_{n}.rs", n % 70);
+            format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-one\n+{line}\n")
+        };
+        (0..5_000).map(file).collect()
+    };
+    let (theirs, ours) = (changed("two"), changed("three"));
+    let mut before = Before::of(&theirs);
+    let mut count = |now: &str| {
+        let begun = Instant::now();
+        (before.count(now).changed, begun.elapsed())
+    };
+    let ((none, first), (all, second)) = (count(&theirs), count(&ours));
+    assert_eq!((none, all), (0, 5_000));
+    within("5,000 files that lay there before", first, 15);
+    within("5,000 files that changed since", second, 15);
+}
+
 /// TUI-064: an answer of 2 MB, in pieces, and the last frame costs what the first did.
 #[test]
 #[ignore = "a limit: run with --release"]
@@ -186,6 +314,25 @@ fn a_long_answer_streams_at_the_same_speed_to_its_end() {
         println!("{what}: early {early:?}, late {late:?}");
         within(what, late, 5);
     }
+}
+
+/// The last sentence of a thought stands on the screen while it is thought, and some models think for a megabyte.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_long_thought_streams_at_the_same_speed_to_its_end() {
+    let mut stage = Stage::new();
+    stage.send(EventBody::TurnStarted { turn: 1 });
+    let mut times = Vec::new();
+    for number in 0..2_000 {
+        // Few sentences, so that the last one is long, and letters of several bytes.
+        let end = if number % 100 == 0 { "Dann über die Brücke. " } else { "" };
+        stage.send(EventBody::ReasoningDelta {
+            text: format!("{}{end}", "noch ein Wort für später ".repeat(20)),
+        });
+        times.push(stage.frame());
+    }
+    println!("early {:?}, late {:?}", slowest(times[..200].to_vec()), slowest(times[1_800..].to_vec()));
+    within("a frame while it thinks", slowest(times[1_800..].to_vec()), 2);
 }
 
 /// TUI-071

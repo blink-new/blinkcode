@@ -5,7 +5,7 @@ mod support;
 
 use std::{path::PathBuf, sync::Arc};
 
-use blinkcode_testkit::{FakeModel, RecordedRequest, Reply, look::is_idle};
+use blinkcode_testkit::{FakeModel, Key, RecordedRequest, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 use tokio::sync::Barrier;
@@ -217,6 +217,53 @@ async fn sessions_side_by_side_share_the_limit() {
     let after = stage.run(&["-p", "go"]).await;
     assert_eq!(after.code, Some(6), "{}", after.stderr);
     assert!(after.stderr.contains("for a month is reached: $1.20"), "{}", after.stderr);
+}
+
+/// F-0218: what a killed program held is free at once, and not ten minutes later. Five cents are left, and its call
+/// may cost nearly all of them.
+#[tokio::test]
+async fn nobody_waits_for_a_killed_program() {
+    let stage = Stage::new([says("One.", 0.95), says("never whole", 0.0).hangs_after(0)]).await;
+    settings(&stage, &json!({"budget": {"dayUsd": 1}}));
+    assert_eq!(stage.run(&["-p", "go"]).await.code, Some(0));
+    let mut killed = stage.command(&["-p", "go"]).spawn().unwrap();
+    stage.until_asked(2).await;
+    killed.kill().await.unwrap();
+    stage.model.push(says("Three.", 0.001));
+    let ended = stage.run(&["-p", "go"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Three."), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("this waits"), "{}", ended.stderr);
+}
+
+/// F-0218: while a call of another session holds the rest of the day, the screen says what this one waits for. Esc
+/// ends the waiting, and when the other one is over it goes on by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_says_that_it_waits_for_another_session() {
+    let gate = Arc::new(Barrier::new(2));
+    let stage = Stage::new([says("One.", 0.95), says("Two.", 0.001).waits_at(&gate)]).await;
+    settings(&stage, &json!({"budget": {"dayUsd": 1}}));
+    assert_eq!(stage.run(&["-p", "go"]).await.code, Some(0));
+    let other = stage.command(&["-p", "go"]).spawn().unwrap();
+    stage.until_asked(2).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let why = "Only $0.05 of today's $1.00 is left, so this waits for another session's call to end";
+    say(&terminal, "wait a bit");
+    wait_for_words(&terminal, why);
+    terminal.wait_for("Waiting for another call").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for("Stopped after").unwrap();
+    assert!(!screen.contains("Waiting for another call"), "{screen}");
+    assert_eq!(asked(&stage).len(), 2, "nothing was sent");
+
+    say(&terminal, "once more");
+    terminal.wait_for("Waiting for another call").unwrap();
+    stage.model.push(says("Three.", 0.001));
+    gate.wait().await;
+    terminal.wait_for("Three.").unwrap();
+    terminal.wait_until("the row to go", |screen| !screen.contains("Waiting for another call")).unwrap();
+    assert_eq!(leave(terminal), 0);
+    assert_eq!(ended(other).await.code, Some(0));
 }
 
 /// F-0218: a person's limit is lifted in the settings and counts at once. The company's isn't.

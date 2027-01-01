@@ -60,7 +60,7 @@ async fn update(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
         return Ok(Exit::Done);
     }
     if let Some((name, command)) = updater.how().command(&version) {
-        out::line(&format!("Blink Code was installed with {name}. To update, run `{command}`."));
+        out::advice(&format!("Blink Code was installed with {name}. To update, run `{command}`."));
         return Ok(Exit::Done);
     }
     if !arguments.yes && !agreed(&version)? {
@@ -83,7 +83,7 @@ async fn update(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
         out::over("");
     }
     installed(&done?);
-    out::line("Restore the previous version with `blinkcode update --back`");
+    out::advice("Restore the previous version with `blinkcode update --back`");
     Ok(Exit::Done)
 }
 

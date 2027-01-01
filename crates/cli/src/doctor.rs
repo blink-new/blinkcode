@@ -15,6 +15,7 @@ use blinkcode_config::{Config, Instructions, Options, Paths, Severity};
 use blinkcode_net::{Net, Settings};
 use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::Masker;
+use blinkcode_tui::ServerState;
 use blinkcode_update::{How, Name, Reach, install_method, this_version};
 use serde_json::json;
 
@@ -22,7 +23,9 @@ use crate::{
     account::Failure,
     auth,
     exit::Exit,
-    import, out, plugin, servers,
+    import,
+    interactive::servers::view,
+    out, plugin, servers,
     session::{self, company},
     without_blink::{self, Other},
 };
@@ -97,7 +100,7 @@ pub fn run(arguments: &Arguments) -> Exit {
                 State::Problem => "PROBLEM",
             };
             let says = masker.mask(says).replace('\n', "\n                    ");
-            out::line(&format!("{state:<8} {part:<10} {says}"));
+            out::advice(&format!("{state:<8} {part:<10} {says}"));
         }
     }
     if findings.has_problem() { Exit::Failed } else { Exit::Done }
@@ -128,12 +131,38 @@ async fn look() -> Findings {
     let config = look_here(&mut found);
     let net = Net::new(Settings::from_env());
     proxy(&mut found, &environment, &net).await;
-    match Hosts::from_environment(&environment) {
-        Ok(hosts) => sign_in(&mut found, &environment, config.as_ref(), &Account::new(net, hosts)).await,
-        Err(error) => found.add("network", State::Problem, error.to_string()),
+    let account = async {
+        match Hosts::from_environment(&environment) {
+            Ok(hosts) => sign_in(&mut found, &environment, config.as_ref(), &Account::new(net, hosts)).await,
+            Err(error) => found.add("network", State::Problem, error.to_string()),
+        }
+    };
+    let ((), servers) = tokio::join!(account, of_servers(config.as_ref()));
+    for (state, says) in servers {
+        found.add("servers", state, says);
     }
     helpers(&mut found);
     found
+}
+
+/// Each server is started and ended again, as a session would do it. Only then is it known what is wrong.
+async fn of_servers(config: Option<&Config>) -> Vec<(State, String)> {
+    let Some(config) = config else { return Vec::new() };
+    let root = config.project().root.clone();
+    let found = servers::show::tried_for_a_person(&servers::ServerFiles::new(config.clone())).await;
+    let found: Vec<_> = found.into_iter().map(|server| view(server, &root)).collect();
+    let mut lines = blinkcode_tui::servers_in_words(&found).into_iter();
+    let count = lines.next().map(|line| (State::Good, line));
+    let reasons = found.iter().filter_map(|server| {
+        let why = match &server.state {
+            // Here nobody can type `/mcp`.
+            ServerState::NeedsSignIn => format!("needs a sign-in · blinkcode mcp login {}", server.name),
+            ServerState::Starting => "no answer in 10 s".to_owned(),
+            _ => server.trouble()?,
+        };
+        Some((State::Note, format!("{}: {why}", server.name)))
+    });
+    count.into_iter().chain(reasons).collect()
 }
 
 fn program(found: &mut Findings) {

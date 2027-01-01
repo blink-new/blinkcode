@@ -232,7 +232,8 @@ fn markdown_message(
             Part::Reasoning { text, .. } if options.reasoning && !text.is_empty() => {
                 writeln!(to, "\n> *Thinking*\n>\n> {}", plain(text).replace('\n', "\n> "))?;
             }
-            Part::Reasoning { .. } => {}
+            // The result beside the late tools names them.
+            Part::Reasoning { .. } | Part::LateTools { .. } => {}
             Part::Image { media_type, data } => writeln!(to, "\n{}", picture(media_type, data))?,
             Part::ToolCall(call) => {
                 let arguments = match serde_json::from_str::<Value>(&call.arguments) {

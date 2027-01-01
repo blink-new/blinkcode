@@ -3,7 +3,11 @@
 #![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
 
 use blinkcode_testkit::look::Marks as _;
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use blinkcode_testkit::{
     Answers, Key, Terminal, TerminalOptions,
@@ -228,8 +232,7 @@ fn a_theme_is_seen_before_it_is_chosen() {
 }
 
 /// 2K4: a theme with a ground of its own has a cursor that can be seen on it. The terminal's own was chosen for
-/// another ground, and it comes back with that and at the end. On Windows it stays as it is.
-#[cfg(not(windows))]
+/// another ground, and it comes back with that and at the end.
 #[test]
 fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
     let mut played = play("first-start", &[], light());
@@ -237,8 +240,18 @@ fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     let last = |raw: &[u8]| {
         let raw = String::from_utf8_lossy(raw).into_owned();
-        let (own, theirs) = (raw.rfind("\x1b]12;#"), raw.rfind("\x1b]112\x1b\\"));
+        let (own, theirs) = (raw.rfind("\x1b]12;#"), raw.rfind("\x1b]112"));
         (own.map(|at| raw[at + 5..at + 12].to_owned()), own > theirs)
+    };
+    // The console of Windows stands in between and hands it on in its own time.
+    let is_back = |terminal: &Terminal, when: &str| {
+        let start = Instant::now();
+        while last(&terminal.raw_output()).1 {
+            let raw = terminal.raw_output();
+            let end = String::from_utf8_lossy(&raw[raw.len().saturating_sub(600)..]).into_owned();
+            assert!(start.elapsed() < Duration::from_secs(10), "{when} brings theirs back: {end:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     };
     assert_eq!(last(&terminal.raw_output()).0, None, "it is the person's own as long as the ground is");
     terminal.type_text("/theme ").unwrap();
@@ -251,7 +264,7 @@ fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the list to close", |screen| !screen.marks("dark")).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
-    assert!(!last(&terminal.raw_output()).1, "Esc brings theirs back");
+    is_back(terminal, "Esc");
 
     terminal.type_text("/theme dark").unwrap();
     terminal.wait_for_marked("/theme dark").unwrap();
@@ -262,7 +275,17 @@ fn the_cursor_can_be_seen_on_the_ground_of_a_theme() {
     terminal.wait_for_marked("/exit").unwrap();
     terminal.press(Key::Enter).unwrap();
     played.terminal.wait_for_exit().unwrap();
-    assert!(!last(&played.terminal.raw_output()).1, "and so does the end");
+    is_back(&played.terminal, "the end");
+
+    // Whose shell has a cursor of its own color keeps that, when nobody touched it.
+    let mut played = play("first-start", &[], light());
+    played.terminal.wait_until("an empty prompt", is_idle).unwrap();
+    played.terminal.type_text("/exit").unwrap();
+    played.terminal.wait_for_marked("/exit").unwrap();
+    played.terminal.press(Key::Enter).unwrap();
+    played.terminal.wait_for_exit().unwrap();
+    let raw = String::from_utf8_lossy(&played.terminal.raw_output()).into_owned();
+    assert!(!raw.contains("\x1b]112") && !raw.contains("\x1b]12;"), "nothing about the cursor's color");
 }
 
 /// The servers stand on a page with their state. One that is chosen shows its tools and what can be
@@ -289,7 +312,7 @@ fn a_server_is_looked_at_and_started_again() {
         terminal.wait_until("the view to take keys", is_ready).unwrap();
     };
     open("linear");
-    terminal.wait_for("mcp__linear__create_issue").unwrap();
+    terminal.wait_for("create_issue ").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for_marked("linear").unwrap();
     open("orders-db");
@@ -420,6 +443,25 @@ fn scrolling_up_stays_where_it_is() {
     terminal.wait_for("The client ignores Retry-After").unwrap();
     terminal.press(Key::PageDown).unwrap();
     terminal.wait_for("Unchecked").unwrap();
+}
+
+/// 3W1: Ghostty says its name and sends three events for a notch, others send one. Inside tmux nobody knows.
+#[test]
+fn a_notch_of_the_wheel_is_as_long_in_every_terminal() {
+    const ROW: &str = "header_secs only reads a number";
+    for (name, events) in [("kitty(0.46.2)", 1), ("ghostty 1.2.3", 3), ("tmux 3.6", 1)] {
+        let answers = light().also("\x1b[>0q", format!("\x1bP>|{name}\x1b\\"));
+        let played = play("receipt", &[], answers);
+        let terminal = &played.terminal;
+        terminal.wait_for("Unchecked").unwrap();
+        terminal.press(Key::PageUp).unwrap();
+        let place = |screen: &str| screen.lines().position(|row| row.contains(ROW));
+        let before = place(&terminal.wait_for("↓ end").unwrap()).unwrap();
+        // One after the other, as a terminal sends them.
+        (0..events).for_each(|_| terminal.send(b"\x1b[<65;20;10M").unwrap());
+        let moved = |screen: &str| place(screen).is_some_and(|now| now + 3 == before);
+        terminal.wait_until("three rows", moved).unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
 }
 
 /// TUI-259, TUI-276, TUI-260
@@ -727,37 +769,43 @@ mod leaving {
         }
     }
 
-    /// S25: the terminal is already ours when the threads begin that read and write it. When the system gives us none,
-    /// the shell gets its terminal back all the same. macOS counts no threads there, so this limit is only one on Linux.
-    #[cfg(target_os = "linux")]
+    /// S25: when the start fails after the terminal was taken, the shell gets it back all the same. Without another
+    /// open file there is no log, and without a thread nobody reads the keys. macOS counts no threads there.
     #[test]
     fn by_a_start_that_fails_halfway() {
-        let home = tempfile::tempdir().unwrap();
-        // It runs in a shell of its own, because a limit can't be raised again.
-        let script = format!(
-            "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
-             /bin/bash -c 'ulimit -u 0; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
-             echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; echo \"line=[$line]\"",
-            program().display()
-        );
-        let options = TerminalOptions {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), script],
-            cwd: home.path().into(),
-            env: environment(),
-            rows: 30,
-            cols: 100,
-        };
-        let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
-        let terminal = &played.terminal;
-        terminal.wait_for("code=").unwrap();
-        let screen = terminal.screen();
-        assert!(screen.contains("code=2"), "it is an error, and no panic\n{screen}");
-        terminal.wait_for("same settings").unwrap();
-        terminal.type_text("ls\r").unwrap();
-        terminal.wait_for("line=[ls]").unwrap();
-        let raw = raw(terminal);
-        assert!(raw.rfind("?1049l") > raw.rfind("?1049h"), "{raw:?}");
+        let limits: &[&str] =
+            if cfg!(target_os = "linux") { &["ulimit -n 5", "ulimit -u 0"] } else { &["ulimit -n 5"] };
+        for limit in limits {
+            let home = tempfile::tempdir().unwrap();
+            // In a shell of its own, because a limit can't be raised again. The two files that the start needs
+            // before that get the numbers 3 and 4, and there is no 5.
+            let script = format!(
+                "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; \
+                 /bin/bash -c 'exec 3<&- 4<&-; {limit}; exec \"$0\" \"$@\"' {} {SESSIONS}/first-start.jsonl; \
+                 echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; \
+                 echo \"line=[$line]\"",
+                program().display()
+            );
+            let options = TerminalOptions {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script],
+                cwd: home.path().into(),
+                env: environment(),
+                rows: 30,
+                cols: 100,
+            };
+            let played = Played { terminal: Terminal::start_with(options, light()).unwrap(), home };
+            let terminal = &played.terminal;
+            terminal.wait_for("code=").unwrap();
+            let screen = terminal.screen();
+            assert!(screen.contains("code=2"), "{limit}: it is an error, and no panic\n{screen}");
+            terminal.wait_for("same settings").unwrap();
+            terminal.type_text("ls\r").unwrap();
+            terminal.wait_for("line=[ls]").unwrap();
+            let raw = raw(terminal);
+            let (taken, given) = (raw.rfind("?1049h"), raw.rfind("?1049l"));
+            assert!(taken.is_some() && given > taken, "{limit}: it was taken, and given back: {raw:?}");
+        }
     }
 
     /// TUI-307: after SIGKILL nothing can clean up, so the next start does.

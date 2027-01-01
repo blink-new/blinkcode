@@ -3,10 +3,10 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use blinkcode_protocol::{
-    Access, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
+    Access, GoalMark, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
     message::{OWN_COMMAND, PROGRAM_MARKS},
     report::FileCount,
@@ -14,6 +14,7 @@ use blinkcode_protocol::{
 use serde_json::Value;
 
 use crate::{
+    agents::Worker,
     changes::Changed,
     diff::Diff,
     find, format,
@@ -31,6 +32,8 @@ use crate::{
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
+/// So much of the end of a thought is looked at for its last sentence.
+const LAST_OF_THOUGHT: usize = 4 * 1024;
 /// Changed lines up to which a change stays open when its turn is over.
 const STAY_OPEN: usize = 20;
 /// Changed lines that stay of all changes of a turn: the beginnings of three large ones, or a few small ones.
@@ -90,6 +93,10 @@ pub struct Transcript {
     told_before: Vec<String>,
     /// What a search has opened to show a place in it.
     peeked: Option<Peeked>,
+    /// There is a goal: the line with which an agent ends its answer is for the program.
+    pub hides_mark: bool,
+    /// The begin of a last line that may become one.
+    held: String,
 }
 
 /// How an item was before a search opened it.
@@ -211,6 +218,8 @@ pub struct Tool {
     pub fold: Fold,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
+    /// Of a call that started an agent: who works there.
+    pub worker: Option<Worker>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +408,10 @@ impl Transcript {
 
     pub fn text_delta(&mut self, text: &str, now: u64) {
         self.end_thinking(now);
+        let text = &self.without_mark(text);
+        if text.is_empty() {
+            return;
+        }
         if let Some(Item { body: Body::Answer(document), rows, .. }) = self.live().last_mut() {
             document.push(text);
             *rows = None;
@@ -407,6 +420,18 @@ impl Transcript {
         let mut document = Document::default();
         document.push(text);
         self.push(Body::Answer(document));
+    }
+
+    /// Text that comes, but for a last line that may be a mark. The whole message brings that back if it is none.
+    fn without_mark(&mut self, text: &str) -> String {
+        let mut text = std::mem::take(&mut self.held) + text;
+        if self.hides_mark {
+            let last = text.rfind('\n').map_or(0, |at| at + 1);
+            if GoalMark::may_become(&text[last..]) {
+                self.held = text.split_off(last);
+            }
+        }
+        text
     }
 
     pub fn set_folder(&mut self, folder: &str) {
@@ -543,6 +568,22 @@ impl Transcript {
             return;
         }
         self.push(Body::Thinking { text: text.to_owned(), since: now, took: None, open: None });
+        let view = self.view;
+        self.live().iter_mut().for_each(|item| item.hide_thought(view));
+    }
+
+    /// The last sentence of what the model thinks right now. The row that says what goes on has it, so it has none in
+    /// the conversation.
+    pub fn thought(&self) -> Option<String> {
+        let item =
+            self.items[self.live_from..].last().filter(|item| item.is_hidden && self.view == View::Normal)?;
+        let Body::Thinking { text, took: None, .. } = &item.body else { return None };
+        // Asked for with every frame, and some models think for hundreds of KB.
+        let from = text.len().saturating_sub(LAST_OF_THOUGHT);
+        let from = (from..text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
+        let text = text::prose(&text[from..]);
+        let last = text.trim().rsplit(". ").next().unwrap_or_default();
+        Some(last.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|last| !last.is_empty())
     }
 
     fn end_thinking(&mut self, now: u64) {
@@ -621,6 +662,7 @@ impl Transcript {
                 return;
             }
             Role::Assistant => {
+                self.held.clear();
                 self.settle(message, now);
                 if message.plain_text().trim().is_empty() && message.tool_calls().next().is_none() {
                     self.push(Body::Note { text: "The model returned no answer".to_owned(), style: SOFT });
@@ -633,7 +675,7 @@ impl Transcript {
 
     fn settle(&mut self, message: &Message, now: u64) {
         self.end_thinking(now);
-        let seq = self.seq;
+        let (seq, hides_mark) = (self.seq, self.hides_mark);
         let mut live = self.items.split_off(self.live_from);
         let mut take = |matches: &dyn Fn(&Body) -> bool| {
             let at = live.iter().position(|item| matches(&item.body))?;
@@ -643,6 +685,11 @@ impl Transcript {
         for part in &message.parts {
             match part {
                 Part::Text { text } if !text.trim().is_empty() => {
+                    let (mark, words) = GoalMark::split(text);
+                    let text = if hides_mark && mark.is_some() { words } else { text };
+                    if text.is_empty() {
+                        continue;
+                    }
                     let item = take(&|body| matches!(body, Body::Answer(_)));
                     settled.push(match item {
                         Some(Item { body: Body::Answer(mut document), rows, .. })
@@ -719,6 +766,7 @@ impl Transcript {
             open: None,
             fold: Fold::Not,
             is_own: true,
+            worker: None,
         })));
     }
 
@@ -1078,6 +1126,11 @@ impl Transcript {
         }
     }
 
+    /// Where all of them stand.
+    pub fn calls(&self) -> impl Iterator<Item = usize> {
+        (0..self.items.len()).filter(|item| self.call(*item).is_some())
+    }
+
     pub fn call_beside(&self, from: usize, to: Direction) -> Option<usize> {
         let is_one = |index: &usize| self.call(*index).is_some();
         match to {
@@ -1166,6 +1219,14 @@ impl Transcript {
                 None
             }
             Body::Prompt { text, .. } => Some((item.seq, text.as_str(), std::mem::take(&mut files))),
+            _ => None,
+        })
+    }
+
+    /// What was sent last, with what in it was pasted.
+    pub fn last_prompt(&self) -> Option<Words> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Prompt { text, brought, .. } => Some(Words::with(text.clone(), brought.clone())),
             _ => None,
         })
     }
@@ -1359,7 +1420,8 @@ impl Transcript {
         self.places(item, wanted) > 0
     }
 
-    /// How often this stands in an item, also where the item doesn't show it.
+    /// How often this stands in an item, also where the item doesn't show it. A thought that is over is no part of the
+    /// conversation, unless the view has it.
     pub fn places(&self, item: usize, wanted: &str) -> usize {
         let count = |text: &str| search::count(text, wanted);
         self.items.get(item).map_or(0, |item| match &item.body {
@@ -1368,6 +1430,7 @@ impl Transcript {
                 let is_shown = self.view == View::Verbose;
                 count(text) + told.iter().filter(|_| is_shown).map(|told| count(told)).sum::<usize>()
             }
+            Body::Thinking { .. } if item.is_hidden && self.view == View::Normal => 0,
             Body::Thinking { text, .. } | Body::Note { text, .. } => count(text),
             Body::Answer(document) => count(document.source()),
             Body::Tool(tool) => {
@@ -1472,12 +1535,35 @@ impl Transcript {
         })
     }
 
-    /// When the main agent asked for a helper with this name, as the number of the event.
-    pub fn asked_for_agent(&self, name: &str) -> Option<u64> {
-        self.items.iter().rev().find_map(|item| match &item.body {
-            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => Some(item.seq),
-            _ => None,
-        })
+    /// An agent has begun. The row of the call that asked for one with this name says who works on it. Of several with
+    /// one name each is taken once, in their order. Gives the number of the event that the call came with.
+    pub fn agent_began(&mut self, name: &str, worker: Worker) -> Option<u64> {
+        let asks = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.verb == "Agent" && tool.object == name);
+        let is_free = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.is_running() && tool.worker.is_none());
+        // Those that were asked for together stand near the end.
+        let near = self.items.len().saturating_sub(256);
+        let next = self.items[near..].iter().position(|item| asks(item) && is_free(item)).map(|at| near + at);
+        let at = next.or_else(|| self.items.iter().rposition(asks))?;
+        let item = &mut self.items[at];
+        if let Body::Tool(tool) = &mut item.body
+            && tool.worker.is_none()
+        {
+            (tool.worker, item.rows) = (Some(worker), None);
+        }
+        Some(item.seq)
+    }
+
+    /// The names of the models are known now, by what requests call them.
+    pub fn name_models(&mut self, titles: &HashMap<String, String>) {
+        for item in &mut self.items {
+            if let Body::Tool(tool) = &mut item.body
+                && let Some(worker) = &mut tool.worker
+                && let Some(title) = titles.get(&worker.model).filter(|title| **title != worker.title)
+            {
+                worker.title.clone_from(title);
+                item.rows = None;
+            }
+        }
     }
 
     /// The last answer with text, and whether it is complete.
@@ -1616,9 +1702,9 @@ impl Item {
         Self { seq, body, rows: None, is_hidden, is_asked_for, calls: None, is_unfolded }
     }
 
-    /// What was thought is over when the next step comes, so the usual view leaves it out from then on.
+    /// The usual view has no row for what was thought. While it is thought, the row that says what goes on has it.
     fn hide_thought(&mut self, view: View) {
-        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { took: Some(_), .. });
+        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { .. });
     }
 
     /// Lay out if needed, with `all` there is to see; returns the height.
@@ -1759,6 +1845,7 @@ impl Tool {
             open: None,
             fold: Fold::Not,
             is_own: false,
+            worker: None,
         }
     }
 
@@ -1837,7 +1924,13 @@ impl Tool {
             self.result = diff.summary();
             self.detail = Detail::Diff(diff);
         } else if !output.trim().is_empty() {
-            self.detail = Detail::output(&output, display);
+            // Shell output carries display data even on failure. Agents and MCP servers supply their own text.
+            self.detail =
+                if result.is_error && display.is_none() && !matches!(self.verb.as_str(), "Agent" | "Use") {
+                    Detail::Output(Printed::message(&output))
+                } else {
+                    Detail::output(&output, display)
+                };
         }
         let answer = self.answer.or((self.is_declined && result.is_error).then_some("declined"));
         if let Some(answer) = answer {
@@ -1849,7 +1942,7 @@ impl Tool {
             }
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
-            self.detail = Detail::output(reason, None);
+            self.detail = Detail::Output(Printed::message(reason));
         } else if display.and_then(|display| display.get("stopped")).is_some_and(|stopped| stopped == true) {
             // Somebody wanted that, so nothing went wrong.
             (self.state, self.result) = (State::Done, stopped(has_begun.then_some(ms)));
@@ -1930,6 +2023,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         open: Some(is_open),
         fold: Fold::Not,
         is_own: false,
+        worker: None,
     };
     (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }
@@ -1983,6 +2077,33 @@ mod tests {
 
     fn text(transcript: &mut Transcript) -> String {
         transcript.view(60, 100).iter().map(|row| format!("{}\n", row.line.text.trim_end())).collect()
+    }
+
+    /// While there is a goal, the line with which an agent ends its answer never comes to the screen, not even the
+    /// begin of it. Without one everything stands there as it is.
+    #[test]
+    fn the_mark_of_a_goal_is_not_shown() {
+        for (answer, shown, other) in [
+            ("All pass.\n\n**GOAL: reached**", "All pass.", "GOAL"),
+            ("Go on:\nG is the last letter\nG", "G is the last letter", "GOAL"),
+        ] {
+            let mut transcript = Transcript { hides_mark: true, ..Transcript::default() };
+            for letter in answer.chars() {
+                transcript.text_delta(&letter.to_string(), 0);
+                let screen = text(&mut transcript);
+                assert!(!screen.contains("**") && !screen.contains(other), "{screen}");
+            }
+            transcript.message(&Message::assistant(answer), 1);
+            let screen = text(&mut transcript);
+            assert!(screen.contains(shown) && !screen.contains(other), "{screen}");
+            assert_eq!(screen.trim_end().ends_with('G'), answer.ends_with('G'), "{screen}");
+        }
+        let mut transcript = Transcript { hides_mark: true, ..Transcript::default() };
+        transcript.message(&Message::assistant("GOAL: open"), 0);
+        assert_eq!(text(&mut transcript).trim(), "");
+        transcript.hides_mark = false;
+        transcript.message(&Message::assistant("GOAL: open"), 0);
+        assert_eq!(text(&mut transcript).trim(), "GOAL: open");
     }
 
     /// TUI-069
@@ -2148,10 +2269,33 @@ mod tests {
         let mut transcript = Transcript::default();
         let call =
             ToolCall { id: "c".into(), name: "Bash".into(), arguments: r#"{"command":"make"}"#.into() };
-        transcript.refused(&call, "A rule of your company forbids make");
+        transcript.refused(&call, "A rule of your company forbids `make`");
         transcript.tool_finished("c", &ToolResult::error("c", "denied"), 0, None);
         let shown = text(&mut transcript);
-        assert!(shown.contains("not allowed") && shown.contains("A rule of your company"), "{shown}");
+        assert!(
+            shown.contains("not allowed") && shown.contains("A rule of your company forbids make"),
+            "{shown}"
+        );
+    }
+
+    /// 3N4: the preview and the full page agree, including when the command itself failed.
+    #[test]
+    fn tool_errors_show_code_but_output_is_literal() {
+        for (name, display, shown) in [
+            ("Write", None, "Use p4 edit main.rs"),
+            ("Bash", Some(serde_json::json!({"exit_code": 1})), "Use `p4 edit main.rs`"),
+            ("mcp__local__test", None, "Use `p4 edit main.rs`"),
+        ] {
+            let call = ToolCall { id: "c".into(), name: name.into(), arguments: "{}".into() };
+            let mut tool = Tool::new(&call, "", "");
+            tool.finish(&ToolResult::error("c", "Use `p4 edit main.rs`"), 0, display.as_ref());
+            let (mut preview, mut full) = (Vec::new(), Vec::new());
+            tool.rows(80, false, &mut preview);
+            tool.whole(80, &crate::app::Rest::NotAsked, &mut full);
+            for lines in [preview, full] {
+                assert!(lines.iter().any(|line| line.text.contains(shown)), "{name}: {lines:?}");
+            }
+        }
     }
 
     /// TUI-094

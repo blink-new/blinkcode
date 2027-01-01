@@ -153,6 +153,43 @@ async fn what_the_person_stops_is_stopped_and_not_failed() {
     assert!(row(&screen).contains("stopped after") && !screen.contains("failed"), "{screen}");
 }
 
+/// After `!` the page of a call counts it at once, and after `/clear` it knows nothing of the session before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_counts_its_own_calls() {
+    let stage = Stage::new([]).await;
+    let terminal = begin(&stage);
+    let runs = |words: &str| {
+        // More than fits under its row, so ctrl+o opens its page.
+        run(&terminal, &format!("seq 1 40 | sed 's/^/{words} /'"));
+        terminal.wait_for(&format!("{words} 40")).unwrap();
+        terminal.wait_until("nothing to stop", |screen| !screen.contains("esc stop")).unwrap();
+    };
+    let page = |shows: &str| {
+        terminal.press(Key::Ctrl('o')).unwrap();
+        let screen = terminal.wait_for(shows).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("the prompt again", is_idle).unwrap();
+        screen
+    };
+    runs("one apple");
+    runs("two pears");
+    page("2 of 2");
+    runs("three plums");
+    page("3 of 3");
+    say(&terminal, "/clear");
+    terminal.wait_until("a new session", |screen| !screen.contains("plums") && has_begun(screen)).unwrap();
+    runs("four figs");
+    let screen = page("four figs 1\n");
+    assert!(!screen.contains(" of ") && !screen.contains("l list"), "{screen}");
+    runs("five dates");
+    page("2 of 2");
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("l list").unwrap();
+    terminal.type_text("l").unwrap();
+    let list = terminal.wait_for("enter open").unwrap();
+    assert!(list.contains("four figs") && list.contains("five dates") && !list.contains("plums"), "{list}");
+}
+
 /// A session with nothing but a command is a session: the way out names it, `--continue` opens it, and
 /// `/resume` has it.
 #[tokio::test(flavor = "multi_thread")]
@@ -235,7 +272,7 @@ async fn undo_knows_what_a_command_writes_after_its_time() {
     assert!(is_there("Remove", "early.txt") && is_there("Keep", "late.txt"), "{screen}");
 }
 
-/// F-0587: a sign of its own, a history of its own, and the way back.
+/// F-0587: a sign of its own, only commands before it, and the way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
     let stage = Stage::new([Reply::text("Hello.")]).await;
@@ -255,6 +292,9 @@ async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
     terminal.wait_for("Run a command outside the sandbox").unwrap();
     terminal.press(Key::Backspace).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
+    // Here both come back, each as what it was.
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_until("the last command", |screen| last_line(screen, "! echo one")).unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.wait_until("the last prompt", |screen| last_line(screen, "› a prompt")).unwrap();
     // The session had begun, so what the command printed went to the model by itself.

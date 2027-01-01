@@ -14,7 +14,7 @@ use blinkcode_protocol::{Event, EventBody, report::FileCount};
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
     all_output::AllOutput,
-    app::{Look, PullRequest},
+    app::{Look, PullRequest, Sandbox},
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand, SessionReply},
@@ -23,6 +23,7 @@ use crate::{
     hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
+    rules_page::RuleRow,
     servers::{MoreServers, Server},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
@@ -75,6 +76,8 @@ pub enum Message {
     Look(Look),
     StatusLine(String),
     Commands(Vec<CustomCommand>),
+    /// The same for the list behind `@`.
+    Agents([Vec<(String, String)>; 2]),
     Servers(Vec<Server>),
     MoreServers(MoreServers),
     /// What came of an order about servers.
@@ -107,6 +110,7 @@ pub enum Message {
     /// For the page of `/usage`.
     Usage(News),
     Hooks(Vec<HookRow>),
+    Rules(Vec<RuleRow>),
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The kinds of agents, those of the person and ours.
@@ -114,11 +118,13 @@ pub enum Message {
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?
-    Sandbox(bool),
+    Sandbox(Sandbox),
     /// So many notes about the set-up of the person wait in `/doctor`.
     SetUp(usize),
     /// What other programs have for the person, and the command that shows it.
     Elsewhere(String, &'static str),
+    /// The server on this computer that has the model isn't running, and this is what to do.
+    ServerDown(Option<String>),
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
@@ -247,6 +253,11 @@ impl Inbox {
         self.system(Message::Commands(commands));
     }
 
+    /// The kinds of agents, those of the person and ours, for the list after `@`.
+    pub fn agents(&self, kinds: [Vec<(String, String)>; 2]) {
+        self.system(Message::Agents(kinds));
+    }
+
     /// What the person's own status command printed, colors and links included.
     pub fn status_line(&self, text: String) {
         self.system(Message::StatusLine(text));
@@ -268,9 +279,9 @@ impl Inbox {
         self.system(Message::InFolder(files));
     }
 
-    /// Whether commands run inside a sandbox in this session.
-    pub fn sandbox(&self, holds: bool) {
-        self.system(Message::Sandbox(holds));
+    /// What holds the commands of the agent in this session.
+    pub fn sandbox(&self, sandbox: Sandbox) {
+        self.system(Message::Sandbox(sandbox));
     }
 
     /// How many notes about the set-up of the person `/doctor` has, for the start page.
@@ -281,6 +292,11 @@ impl Inbox {
     /// The very first start says this in the place of that number.
     pub fn others_have(&self, what: String, place: &'static str) {
         self.system(Message::Elsewhere(what, place));
+    }
+
+    /// The server on this computer that has the model isn't running. `None` when it runs again.
+    pub fn server_down(&self, words: Option<String>) {
+        self.system(Message::ServerDown(words));
     }
 
     /// Nothing will answer in this session, and this is why and what helps.

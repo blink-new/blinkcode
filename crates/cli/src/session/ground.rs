@@ -7,18 +7,19 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Paths};
+use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Level, Paths};
 use blinkcode_models::Profile;
 
 use super::{
-    Failure, GoesOn, Live, Notes, Request,
+    BLINK, Failure, GoesOn, Live, Notes, Request, other_provider, own_models, own_providers,
+    parts::{look_for_new, not_there},
     provider::{Provider, connect},
     saved::{Saved, open_session},
     settings::{Loaded, load, load_config},
     trial::Trial,
     usage,
 };
-use crate::headless::args::RunArgs;
+use crate::{exit::Exit, headless::args::RunArgs};
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -54,7 +55,7 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen, folder, goes_on } = request;
+        let Request { args: cli, attended, has_screen, reads_first, folder, goes_on } = request;
         let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
         let cwd = folder.map_or_else(std::env::current_dir, Ok);
@@ -67,7 +68,7 @@ impl<'a> Ground<'a> {
         if let Some(mode) = cli.mode() {
             config.may_use_mode(mode).map_err(usage)?;
         }
-        let provider = who_answers(cli, &config, &notes).await?;
+        let provider = who_answers(cli, &config, reads_first, &notes).await?;
         let saved = open_session(cli, &config.paths().data, cwd.clone())?;
         let waits = [config.held_back(), found.held_back(), instructions.held_back()].concat();
         let outputs = saved.writer.output_folder();
@@ -104,11 +105,104 @@ impl<'a> Ground<'a> {
     }
 }
 
-async fn who_answers(cli: &RunArgs, config: &Config, notes: &Notes) -> Result<Provider, Failure> {
+/// Somebody chose a model for all sessions, and by now it or its provider is gone. A wish for this session, and one
+/// of the project or the company, fails with its reason instead.
+struct Gone {
+    /// `anthropic isn't connected any more`
+    what: String,
+    /// For whoever has to do something about it.
+    help: String,
+    exit: Exit,
+    /// Blink, when it only has no such model.
+    blink: Option<Provider>,
+}
+
+enum Asked {
+    Answers(Provider),
+    Gone(Gone),
+}
+
+/// `reads_first` means that somebody reads what is said here before anything goes out. Only then the usual model
+/// takes the place of one that is gone: a model can be chosen so that the code goes nowhere else.
+async fn connect_to_model(
+    cli: &RunArgs,
+    config: &Config,
+    reads_first: bool,
+    notes: &Notes,
+) -> Result<Provider, Failure> {
+    let named = config.settings().model.as_deref().unwrap_or(DEFAULT_MODEL);
+    if config.origin("model").is_none_or(|origin| origin.level != Level::User) {
+        return connect(cli, config, named, notes).await;
+    }
+    let gone = match ask_chosen(cli, config, named, notes).await? {
+        Asked::Answers(provider) => return Ok(provider),
+        Asked::Gone(gone) => gone,
+    };
+    let failure = |gone: &Gone| Failure {
+        exit: gone.exit,
+        message: format!("{}, and your settings name {named}. {}", gone.what, gone.help),
+    };
+    if !reads_first {
+        return Err(failure(&gone));
+    }
+    let said = format!("{}, so this session uses {DEFAULT_MODEL}", gone.what);
+    let provider = match gone.blink {
+        Some(blink) => Provider { model: DEFAULT_MODEL.into(), ..blink },
+        // Without any sign-in, the key of what was chosen is what is missing.
+        None => connect(cli, config, DEFAULT_MODEL, notes).await.map_err(|_| failure(&gone))?,
+    };
+    notes.speak_up(said);
+    Ok(Provider { is_stand_in: true, ..provider })
+}
+
+async fn ask_chosen(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Asked, Failure> {
+    let other = named.split_once(':').map(|(name, _)| name);
+    let other = other.filter(|name| *name != BLINK && !name.contains('/'));
+    let gone = |name: &str, help: String, exit| {
+        let what = format!("{name} isn't connected any more");
+        Ok(Asked::Gone(Gone { what, help, exit, blink: None }))
+    };
+    if let Some(name) = other
+        && other_provider(config, name).is_none()
+        && own_providers::complaint(config, name).is_none()
+    {
+        let help = format!("Set up `providers.{name}` again, or use another model with `--model`.");
+        return gone(name, help, Exit::Usage);
+    }
+    let provider = match (connect(cli, config, named, notes).await, other) {
+        (Err(failure), Some(name)) if failure.exit == Exit::SignIn => {
+            return gone(name, failure.message, Exit::SignIn);
+        }
+        (done, _) => done?,
+    };
+    look_for_new(&provider.client, &provider.model).await;
+    let is_own = own_models::settings(config, &provider.name).contains_key(&provider.model);
+    if provider.name != BLINK || is_own {
+        return Ok(Asked::Answers(provider));
+    }
+    Ok(match not_there(&provider.client, &provider.model) {
+        None => Asked::Answers(provider),
+        Some(near) => Asked::Gone(Gone {
+            what: format!("Blink doesn't have {} any more", provider.model),
+            help: format!("{near}Use another model with `--model`."),
+            exit: Exit::Usage,
+            blink: Some(provider),
+        }),
+    })
+}
+
+async fn who_answers(
+    cli: &RunArgs,
+    config: &Config,
+    reads_first: bool,
+    notes: &Notes,
+) -> Result<Provider, Failure> {
     let settings = config.settings();
-    let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
-    let provider = connect(cli, config, &named, notes).await?;
+    let provider = connect_to_model(cli, config, reads_first, notes).await?;
     config.policy().model(&provider.name, provider.client.name_there(&provider.model)).map_err(usage)?;
+    if let Some(problem) = provider.client.retention_problem(&provider.model) {
+        return Err(usage(problem));
+    }
     let client = &provider.client;
     // While the rest of the session gets ready and the person still types.
     client.open_early();

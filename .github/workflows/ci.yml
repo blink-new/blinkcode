@@ -197,3 +197,14 @@ jobs:
       - run: cargo nextest run --locked --no-fail-fast -p blinkcode-tui --test live
         env:
           BLINKCODE_PLAY: ${{ github.workspace }}/target/release/blinkcode-play
+      # The largest of the packages, built and packed as `publish.yml` does it. `pack.mjs` warns, and refuses above the limit.
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools libdeflate-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked -p blinkcode --target x86_64-unknown-linux-musl
+          mkdir -p programs/x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/blinkcode programs/x86_64-unknown-linux-musl/
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - shell: bash
+        run: node packaging/npm/pack.mjs programs packed --only-there --tight | tee -a "$GITHUB_STEP_SUMMARY"

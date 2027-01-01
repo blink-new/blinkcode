@@ -296,6 +296,9 @@ pub struct Receipt {
     pub checks: Vec<Check>,
     /// What the answer claims, or the task asks for, that no command proved.
     pub unproved: Vec<String>,
+    /// What was checked, but by a command that hides how that ended. In words for the person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
     /// Why a review that was begun came to no end. Without one the receipt says nothing about it.

@@ -30,9 +30,45 @@ pub struct Prompt {
     confirmed_message: Option<String>,
     answered: Option<String>,
     given_back: Option<Words>,
+    again: Option<Words>,
 }
 
 impl App {
+    /// The turn ended because there is no network. What was asked stands in the empty line again. Where somebody
+    /// has written something else since, that goes on with it as well.
+    pub(super) fn offer_again(&mut self) {
+        let asked = self.transcript_of(None).last_prompt();
+        let is_back = self.in_main_prompt(|app| {
+            let is_free = app.draft.is_empty() && !app.draft.is_own() && app.sent.is_empty();
+            let Some(asked) = asked.filter(|_| is_free && app.covered.is_none() && app.unsent.is_none())
+            else {
+                return false;
+            };
+            app.draft.set(&asked);
+            app.given_back = Some(app.draft.words());
+            app.again = app.given_back.clone();
+            true
+        });
+        let how = if is_back {
+            "Press Enter to send your message again."
+        } else {
+            "Your next message takes the last one along."
+        };
+        self.transcript_of(None).note(&format!("This computer is offline. {how}"), WARN);
+    }
+
+    /// It is in the conversation already, so nothing new is sent when nobody has changed it.
+    pub(super) fn sends_again(&mut self) -> bool {
+        let is_same = self.again.take().is_some_and(|words| words == self.draft.words());
+        if is_same && self.turn.is_none() && self.shown_agent.is_none() {
+            self.given_back = None;
+            self.draft.clear();
+            self.commands.push(Command::Prompt { parts: Vec::new() });
+            return true;
+        }
+        false
+    }
+
     /// Put another prompt on the screen. Gives the one that was there.
     pub(super) fn change_prompt(&mut self, next: Prompt) -> Prompt {
         Prompt {
@@ -47,6 +83,7 @@ impl App {
             confirmed_message: replace(&mut self.confirmed_message, next.confirmed_message),
             answered: replace(&mut self.answered, next.answered),
             given_back: replace(&mut self.given_back, next.given_back),
+            again: replace(&mut self.again, next.again),
         }
     }
 
@@ -90,12 +127,17 @@ impl App {
         !self.queue.is_empty() || !self.parked.1.queue.is_empty()
     }
 
-    /// What stands over the prompt until the model has read it.
-    pub(super) fn on_its_way(&self) -> impl Iterator<Item = &Sent> {
-        let is_at_work = match &self.shown_agent {
+    /// Whether the agent on the screen works.
+    pub(super) fn is_at_work(&self) -> bool {
+        match &self.shown_agent {
             Some(id) => self.agents.find(id).is_some_and(|agent| agent.ended.is_none()),
             None => self.turn.is_some(),
-        };
+        }
+    }
+
+    /// What stands over the prompt until the model has read it.
+    pub(super) fn on_its_way(&self) -> impl Iterator<Item = &Sent> {
+        let is_at_work = self.is_at_work();
         self.sent.iter().filter(move |sent| sent.waits && is_at_work)
     }
 

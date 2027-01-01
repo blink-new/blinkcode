@@ -46,7 +46,7 @@ impl Till for CashDesk {
         }
         match self.0.spending.set_aside(&limits, least_usd, takes) {
             Found::Yes(aside) => money(Some(aside)),
-            Found::Wait => Room::Wait,
+            Found::Wait(why) => Room::Wait(why),
             Found::No(why) => Room::No(why),
         }
     }

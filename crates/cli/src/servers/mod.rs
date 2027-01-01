@@ -4,7 +4,7 @@ pub mod command;
 mod import;
 pub mod keys;
 mod live;
-mod show;
+pub mod show;
 mod sign_in;
 
 use std::{
@@ -108,7 +108,7 @@ impl ServerFiles {
         let server =
             read.servers.iter().find(|server| server.name == name && server.entry.command.is_some())?;
         Some(match (read.config.own_folder_of(server), &server.entry.cwd) {
-            (Some(own), _) => format!("{} (its own folder, configurable with `cwd`)", own.display()),
+            (Some(own), _) => format!("{} (its own folder)", own.display()),
             (None, Some(cwd)) => read.config.project().root.join(cwd).display().to_string(),
             (None, None) => read.config.project().root.display().to_string(),
         })

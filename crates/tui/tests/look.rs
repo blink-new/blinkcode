@@ -40,7 +40,7 @@ fn first_start_on_a_mac() {
     let mut screen = Screen::new(110, 30);
     app.draw(&mut screen);
     let screen = screen.text();
-    assert!(screen.contains("? help    /model switch model    esc esc go back"), "{screen}");
+    assert!(screen.contains("? help    /model switch model"), "{screen}");
     assert!(!screen.contains("alt+"), "{screen}");
 }
 
@@ -158,6 +158,28 @@ fn trust_takes_no_key_with_a_modifier() {
     }
 }
 
+/// 2F18: on the first screen there is nothing to go back to. 2F19: a part of the status line is described by what it shows,
+/// and not by the command of the same name.
+#[test]
+fn the_first_screen_offers_only_what_works_there() {
+    use blinkcode_tui::{Code, Input, Key};
+    for width in [40, 60, 80, 120, 200] {
+        let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
+        let mut screen = Screen::new(width, 40);
+        app.settle_for_picture(&mut screen);
+        assert!(!screen.text().contains("go back"), "{}", screen.text());
+    }
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_time(10_000);
+    for code in "/statusline ".chars().map(Code::Char) {
+        app.input(Input::Key(Key::new(code)));
+    }
+    let mut screen = Screen::new(100, 40);
+    app.settle_for_picture(&mut screen);
+    let shown = screen.text();
+    assert!(shown.contains("The permission mode") && !shown.contains("asks for approval"), "{shown}");
+}
+
 /// What the program has to say about the start stands under the first screen, not in its place.
 #[test]
 fn a_notice_leaves_the_first_screen_there() {
@@ -199,6 +221,55 @@ fn the_hooks_are_a_page() {
     let of_skill = "While the skill y is in use PreToolUse say a|b can answer permission questions";
     assert!(close.contains(of_skill), "{text}");
     assert!(!text.contains("Additional context sent to the model"), "{text}");
+}
+
+/// 2C6, 2C14: two lists on a page have their columns in one line, what doesn't run has the color of a warning, and
+/// below them stand the words of hooks and of nobody else.
+#[test]
+fn the_lists_of_a_page_stand_in_line() {
+    let mut app = App::new(Options::default());
+    let told = ["From a hook of the person: Branch: main.", "Follow these instructions: tabs only."];
+    let told = told.map(|text| {
+        serde_json::json!({"type": "text", "text": format!("<program-note>\n{text}\n</program-note>")})
+    });
+    let parts = [&told[..], &[serde_json::json!({"type": "text", "text": "go on"})]].concat();
+    let body = serde_json::json!({"seq": 1, "at": 1, "type": "message_added", "message": {"role": "user", "parts": parts}});
+    app.event(serde_json::from_value(body).unwrap());
+    let hook = |from: &str, when: &str, what: &str, off: Option<&str>| blinkcode_tui::HookRow {
+        from: from.into(),
+        when: when.into(),
+        what: what.into(),
+        off: off.map(Into::into),
+        answers: false,
+    };
+    app.show_hooks(&[
+        hook("Yours", "PostToolUse Edit|Write", "tidy", None),
+        hook("Yours", "Stop", "a-longer-one.sh", Some("not there")),
+        hook("This project's", "Stop", "format.sh", Some("off until trusted")),
+    ]);
+    let draw = |app: &mut App| {
+        let mut screen = Screen::new(100, 40);
+        app.settle_for_picture(&mut screen);
+        screen
+    };
+    let place = |text: &str, words: &str| {
+        let row = text.lines().find(|row| row.contains(words)).unwrap_or_else(|| panic!("{words}: {text}"));
+        row[..row.find(words).unwrap()].chars().count()
+    };
+    let screen = draw(&mut app);
+    let text = screen.text();
+    assert_eq!(place(&text, "tidy"), place(&text, "format.sh"), "{text}");
+    assert_eq!(place(&text, "not there"), place(&text, "off until trusted"), "{text}");
+    assert!(text.contains("Branch: main.") && !text.contains("tabs only"), "{text}");
+    let pieces = (0..screen.rows()).flat_map(|row| screen.pieces(row));
+    let warnings: Vec<_> = pieces.filter(|(.., style)| format!("{style:?}").contains("Warn")).collect();
+    let warnings: Vec<_> = warnings.iter().map(|(_, _, words, _)| words.trim()).collect();
+    assert_eq!(warnings, ["not there", "off until trusted"], "{text}");
+
+    let pair = |name: &str, about: &str| [(name.to_owned(), about.to_owned())];
+    app.show_kinds(&pair("security-reviewer", "Reads a change."), &pair("plan", "Writes a plan."));
+    let text = draw(&mut app).text();
+    assert_eq!(place(&text, "Reads a change."), place(&text, "Writes a plan."), "{text}");
 }
 
 /// After a turn that changed files too, no letter and no number does anything in an empty prompt but begin a word.
@@ -286,10 +357,17 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
     for text in ["/model ki", "a model ", ""] {
         let mut app = asked_for(text);
         app.set_models(models(&["a/one"]), false);
-        assert!(!shown(&mut app).contains("200k context"), "{text}");
+        assert!(!shown(&mut app).contains("a/one"), "{text}");
     }
+    // Whoever goes on typing meanwhile gets the list too, and isn't told that nothing fits.
+    let mut app = asked_for("/model th");
+    let screen = shown(&mut app);
+    assert!(screen.contains("Loading models") && !screen.contains("No model fits"), "{screen}");
+    app.set_models(models(&["b/two", "c/three"]), false);
+    let screen = shown(&mut app);
+    assert!(screen.marks("c/three") && !screen.contains("b/two"), "{screen}");
     let mut app = asked_for("/model ");
-    assert!(!shown(&mut app).contains("200k context"));
+    assert!(shown(&mut app).contains("Loading models"));
     // What is known is shown at once, and that it isn't all.
     app.set_models(models(&["b/two", "c/three"]), true);
     let screen = shown(&mut app);
@@ -313,7 +391,9 @@ fn an_earlier_prompt_comes_when_it_was_read() {
         screen.text()
     };
     let earlier = || blinkcode_tui::Earlier {
-        prompts: vec!["rename the module".into(), "count the refunds".into()],
+        past: ["rename the module", "count the refunds"]
+            .map(|text| blinkcode_tui::Words::from(text).into())
+            .to_vec(),
         ..Default::default()
     };
     let mut app = App::new(blinkcode_tui::Options::default());
@@ -445,9 +525,15 @@ mod several_agents {
         let said = press(&mut app, Code::Enter, false);
         assert!(said.contains("stops the work, also of 2 agents, and leaves"), "{said}");
         assert!(app.take_commands().is_empty());
-        app.set_time(9_500);
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Shutdown], "it does what the words say");
+
+        // Without those words it stops the work first.
+        let mut app = self::app();
         press(&mut app, Code::Char('c'), true);
         assert_eq!(app.take_commands(), [Command::Interrupt]);
+        let said = press(&mut app, Code::Char('c'), true);
+        assert!(said.contains("ctrl+c again") && app.take_commands().is_empty(), "{said}");
         press(&mut app, Code::Char('c'), true);
         assert_eq!(app.take_commands(), [Command::Shutdown]);
     }
@@ -1035,6 +1121,20 @@ fn the_level_of_the_model_itself_can_stay() {
     press(&mut app, blinkcode_tui::Code::Enter);
     assert_eq!(app.take_commands(), []);
     assert!(!shown(&mut app, 120, 36).contains("/effort"));
+}
+
+/// The list of the levels may be open before anybody knows which ones the model has.
+#[test]
+fn an_open_list_of_levels_loses_those_the_model_has_not() {
+    use serde_json::json;
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.event(says(json!({"type": "model_changed", "model": "zai/glm-5.4"})));
+    app.event(says(json!({"type": "effort_changed", "effort": "high"})));
+    typed(&mut app, "/effort ");
+    assert!(shown(&mut app, 120, 36).contains("minimal"));
+    app.set_models(many_models(), false);
+    let screen = shown(&mut app, 120, 36);
+    assert!(screen.marks("high") && !screen.contains("minimal"), "{screen}");
 }
 
 /// F19: both lists have the same levels under the same names, and say which one is on.

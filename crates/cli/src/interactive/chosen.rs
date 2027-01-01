@@ -1,12 +1,11 @@
 //! What the person has set for a session: its model, how long that thinks, and what it may do without asking. A new
 //! session goes on with it, and an earlier one has its own.
 
-use blinkcode_models::Client;
 use blinkcode_protocol::{Command, Effort, Event, EventBody, PermissionMode};
 
 use crate::{
     headless::args::RunArgs,
-    session::{Live, may_be_there, refusal},
+    session::{Live, Switch},
 };
 
 /// Where the choices for a session come from.
@@ -43,7 +42,7 @@ impl Chosen {
     }
 
     /// Those of an earlier session. The provider may be another one by now, and then its model stays away.
-    pub fn of(before: &[Event], client: &Client) -> Self {
+    pub fn of(before: &[Event], switch: &Switch) -> Self {
         let mut chosen = Self::default();
         // What has no number isn't from its file: the start says with it what holds now.
         for event in before.iter().filter(|event| event.seq > 0) {
@@ -53,7 +52,7 @@ impl Chosen {
             }
             chosen.event(event);
         }
-        chosen.model = chosen.model.filter(|model| may_be_there(client, model));
+        chosen.model = chosen.model.filter(|model| switch.may_have(model));
         // It was given for that session, when it was started.
         chosen.mode = chosen.mode.filter(|mode| *mode != PermissionMode::Bypass);
         chosen
@@ -83,12 +82,13 @@ impl Chosen {
 
     /// Takes out what this session may not have, and says why. It is no choice from then on, so it is said once and not
     /// at every session that follows.
-    pub fn take_refused(&mut self, live: &Live, client: &Client, provider: &str) -> Vec<String> {
+    pub async fn take_refused(&mut self, live: &Live, switch: &Switch) -> Vec<String> {
         let mut said = Vec::new();
-        let refused = |model: &String| refusal(&live.now(), client, provider, model);
-        if let Some(why) = self.model.as_ref().and_then(refused) {
-            self.model = None;
-            said.push(format!("The model stays as it was. {why}"));
+        if let Some(model) = self.model.take() {
+            match switch.take_along(&model).await {
+                Ok(model) => self.model = Some(model),
+                Err(why) => said.push(format!("The model stays as it was. {why}")),
+            }
         }
         if let Some(Err(why)) = self.mode.map(|mode| live.may_use_mode(mode)) {
             self.mode = None;

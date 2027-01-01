@@ -55,20 +55,25 @@ async fn a_long_call_goes_on_in_the_background() {
     let slow = bench.tool("mcp__good__wait_for");
     let sign = bench.path("sign");
     let notes = Arc::new(Notes::default());
-    let context = context_in(bench.cancel.clone(), mpsc::unbounded_channel().0, notes.clone());
-    let output = slow.run(json!({"file": sign}), context).await.unwrap();
-    assert!(text(&output.content).contains("in the background as mcp_call_1"));
-    assert_eq!(
-        *notes.started.lock().unwrap(),
-        [("mcp_call_1".into(), format!("good › wait_for {}", sign.display()))]
-    );
+    // Both calls have the same id, as two agents can make them with a model that counts from zero.
+    let other = bench.path("other");
+    for (number, file) in [(1, &sign), (2, &other)] {
+        let context = context_in(bench.cancel.clone(), mpsc::unbounded_channel().0, notes.clone());
+        let output = slow.run(json!({"file": file}), context).await.unwrap();
+        assert!(text(&output.content).contains(&format!("in the background as mcp_{number}.")));
+        let started = notes.started.lock().unwrap().pop().unwrap();
+        assert_eq!(started, (format!("mcp_{number}"), format!("good › wait_for {}", file.display())));
+    }
     // The person interrupts the turn. The call is no longer part of it.
     bench.cancel.cancel();
     assert!(notes.ended.lock().unwrap().is_empty());
     std::fs::write(&sign, "").unwrap();
     support::until("the call is done", || !notes.ended.lock().unwrap().is_empty()).await;
     let (id, note, ended) = notes.ended.lock().unwrap()[0].clone();
-    assert!(id == "mcp_call_1" && ended && note.ends_with("done"), "{note}");
+    assert!(id == "mcp_1" && ended && note.ends_with("done"), "{note}");
+    std::fs::write(&other, "").unwrap();
+    support::until("the other is done too", || notes.ended.lock().unwrap().len() == 2).await;
+    assert_eq!(notes.ended.lock().unwrap()[1].0, "mcp_2");
 }
 
 /// CC-809, CX-195: the server does the work as a job and is asked how far it is.

@@ -17,7 +17,10 @@ mod own_line;
 mod paying;
 mod preview;
 mod pull_request;
-mod servers;
+mod reviews;
+mod rules_page;
+mod server_here;
+pub mod servers;
 mod settings;
 mod status;
 mod takeover;
@@ -32,12 +35,13 @@ use std::{
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
-use blinkcode_models::Client;
+use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
 use blinkcode_tui::{
-    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Setup, Words, end_by, mode_name, run_plain,
+    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, mode_name,
+    run_plain,
 };
 use chosen::{Chosen, Source};
 use clap::Args;
@@ -45,10 +49,14 @@ use effort::RealEffort;
 use folder::Folder;
 use paying::Paying;
 use serde_json::Value;
+use server_here::ServerHere;
 use servers::Desk;
 use takeover::Takeover;
 use tempfile::TempDir;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::{
+    sync::{Notify, mpsc, watch},
+    task::JoinHandle,
+};
 use trust::Waiting;
 
 use crate::{
@@ -60,7 +68,7 @@ use crate::{
     },
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, GoesOn, Held, Live, Request, assemble, look_for_new, payer::Payer},
+    session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -264,7 +272,7 @@ fn one_session(
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
         news::once(&paths.data).into_iter().for_each(|news| inbox.news(news));
     }
-    setup.host = Arc::new(Folder::new(here, waiting.clone(), paying.clone()));
+    setup.host = Arc::new(Folder::new(here, waiting.clone(), paying.clone(), args.clone()));
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     // Without words, the prompt that waits in the session goes out again.
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
@@ -286,6 +294,7 @@ struct Started {
     id: Option<String>,
     before: Vec<Event>,
     held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
+    rules: Option<crate::session::Look>,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
     /// What the project would run, and may not yet.
@@ -300,6 +309,9 @@ struct Started {
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
     effort: RealEffort,
+    providers: Providers,
+    has_stand_in: bool,
+    switch: Switch,
     /// What the person's own status line is told.
     facts: own_line::Facts,
     config: Config,
@@ -313,16 +325,26 @@ struct Started {
     _scratch: Option<TempDir>,
 }
 
-async fn start(args: &RunArgs, goes_on: GoesOn) -> Result<Started, Failure> {
+/// With a task, that goes out before the person has read anything.
+async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Started, Failure> {
     let Assembled { session, session_id, start, scratch, config, model, live, held, skills, kinds, handles } =
-        assemble(Request { args, attended: true, has_screen: true, folder: None, goes_on: Some(goes_on) })
-            .await?;
+        assemble(Request {
+            args,
+            attended: true,
+            has_screen: true,
+            reads_first: !has_task,
+            folder: None,
+            goes_on: Some(goes_on),
+        })
+        .await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
-    let effort = RealEffort::new(handles.client.clone(), &start, handles.effort);
+    // The one it begins with. Another one can come later, and what is asked here is before that.
+    let (_, client, _) = handles.providers.of(&model);
+    let effort = RealEffort::new(handles.providers.clone(), &start, handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -342,23 +364,42 @@ async fn start(args: &RunArgs, goes_on: GoesOn) -> Result<Started, Failure> {
         id,
         before,
         held_by: handles.held_by,
+        rules: handles.rules,
         payer: handles.payer,
         held,
         commands: commands::of(skills),
         effort,
+        providers: handles.providers,
+        has_stand_in: handles.has_stand_in,
+        switch: handles.switch,
         start,
         goes_on_in: handles.goes_on_in,
         kinds,
         is_bare: args.bare,
         facts,
         config,
-        client: handles.client,
+        client,
         model,
         servers: handles.servers,
         background: handles.background,
         writer: handles.writer,
         _scratch: scratch,
     })
+}
+
+/// What this command would send to a model, as it was typed.
+fn goes_out(command: &Command) -> Option<Vec<Part>> {
+    let (name, words) = match command {
+        Command::Prompt { parts } => return Some(parts.clone()),
+        Command::Goal { words } => ("goal", words),
+        Command::Loop { words } => ("loop", words),
+        Command::Schedule { words } => ("schedule", words),
+        Command::Compact { instructions } => {
+            ("compact", instructions.as_ref().unwrap_or(const { &String::new() }))
+        }
+        _ => return None,
+    };
+    Some(vec![Part::Text { text: format!("/{name} {words}").trim_end().to_owned() }])
 }
 
 /// Something the person should know, beside what the session says.
@@ -515,10 +556,10 @@ async fn relay(
     // The command line goes before the session it opens, and not before those that come later.
     let as_left = !(is_its_own && shown.is_none() && args.mode().is_some());
     let goes_on = GoesOn { as_left, chosen: background.chosen().mode(), shown };
-    let mut now = match start(&args, goes_on).await {
+    let mut now = match start(&args, has_task, goes_on).await {
         Ok(mut started) => {
             if is_its_own {
-                let chosen = Chosen::of(&started.before, &started.client);
+                let chosen = Chosen::of(&started.before, &started.switch);
                 *background.chosen() = if shown.is_none() { chosen.without(&args) } else { chosen };
             }
             inbox.payer(Some(started.client.endpoint().title().to_owned()));
@@ -539,11 +580,12 @@ async fn relay(
         }
     };
     background.is_now(&now.started);
-    let provider = now.started.start["provider"].as_str().unwrap_or_default();
-    let refused = background.chosen().take_refused(&now.started.live, &now.started.client, provider);
+    let mut chosen = background.chosen().clone();
+    let refused = chosen.take_refused(&now.started.live, &now.started.switch).await;
     refused.into_iter().for_each(|why| inbox.send(notice(why)));
-    background.chosen().goes_on_in(now.started.goes_on_in);
-    let chosen = background.chosen().clone();
+    paying.goes_on(now.started.switch.new_payer(), now.started.switch.is_on_blink());
+    chosen.goes_on_in(now.started.goes_on_in);
+    *background.chosen() = chosen.clone();
     if is_its_own {
         // Nobody should find out by a file that was changed.
         let begins = serde_json::from_value(now.started.start["permission_mode"].clone()).unwrap_or_default();
@@ -564,15 +606,30 @@ async fn relay(
         asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
         help.into_iter().for_each(|help| answered.trouble(help));
     });
+    // While a new provider is made ready, events go on and later commands wait: the next prompt is
+    // for the new model.
+    let mut switching: Option<JoinHandle<Command>> = None;
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
+    let mut server_here = ServerHere::default();
+    server_here.look(now.started.effort.who_answers(), inbox.clone());
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
+    // Given while the session started, so before the person could read that another model answers.
+    let mut unread = if now.started.has_stand_in { commands.len() } else { 0 };
     loop {
         tokio::select! {
             () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
+            ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
+                switching = None;
+                if let Some(command) = ready {
+                    let switch = &now.started.switch;
+                    paying.goes_on(switch.new_payer(), switch.is_on_blink());
+                    now.started.session.send(command).await;
+                }
+            }
             _ = look_again.tick(), if now.started.effort.may_change() => {
                 if let Some(event) = now.started.effort.look_again() {
                     if now.started.facts.event(&event) {
@@ -585,6 +642,9 @@ async fn relay(
                 Some(event) => {
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
                     background.chosen().event(&event);
+                    if event.agent_id.is_none() && matches!(event.body, EventBody::ModelChanged { .. }) {
+                        server_here.look(now.started.effort.who_answers(), inbox.clone());
+                    }
                     for event in now.started.effort.of(event).into_iter().flatten() {
                         let paid = plan_credits::first_time(&event.body, "/usage");
                         if matches!(event.body, EventBody::UsageUpdated { .. }) {
@@ -608,10 +668,20 @@ async fn relay(
                 None => break,
             },
             card = takeover.found() => inbox.send(card),
-            command = commands.recv(), if !is_leaving => {
+            command = commands.recv(), if !is_leaving && switching.is_none() => {
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
+                // Whoever chooses a model knows which one it is.
+                unread = if matches!(command, Command::SetModel { .. }) { 0 } else { unread };
+                if unread > 0 {
+                    unread -= 1;
+                    if let Some(parts) = goes_out(&command) {
+                        let body = EventBody::PromptsReturned { prompts: vec![parts], reason: None };
+                        inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+                        continue;
+                    }
+                }
                 let begins_work = matches!(
                     command,
                     Command::Prompt { .. }
@@ -636,6 +706,7 @@ async fn relay(
                             // What the person has chosen until now comes along, before anything runs.
                             let chosen = background.chosen().clone();
                             for command in chosen.commands() {
+                                let command = now.started.switch.ready(command).await;
                                 now.started.session.send(command).await;
                             }
                             now.started.session.send(prompt).await;
@@ -643,12 +714,15 @@ async fn relay(
                     }
                     Command::ShowTakeover { id } => takeover.show(&id, &inbox).await,
                     Command::DeclineTakeover { id } => takeover.decline(&id, &inbox),
+                    Command::SetModel { .. } => {
+                        let switch = now.started.switch.clone();
+                        switching = Some(tokio::spawn(async move { switch.ready(command).await }));
+                    }
                     command => {
                         // Work in this session, also a command of the person's own, isn't left behind.
                         if begins_work || matches!(command, Command::RunOwn(_)) {
                             takeover.too_late();
                         }
-                        look_for_new(&now.started.client, &command).await;
                         now.started.session.send(command).await;
                     }
                 }
@@ -699,25 +773,40 @@ impl Current {
         let about = status::About {
             start: started.start.clone(),
             live: Arc::clone(&started.live),
-            kinds: std::mem::take(&mut started.kinds),
+            kinds: started.kinds.clone(),
             is_bare: started.is_bare,
             masker: started.session.masker(),
+            rules: started.rules.clone(),
+            providers: started.providers.clone(),
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
+        inbox.agents(std::mem::take(&mut started.kinds));
         if let Some(held_by) = started.held_by.take() {
             let inbox = inbox.clone();
             // Whatever the mode is now: another one is one key away.
-            tokio::task::spawn_blocking(move || inbox.sandbox(held_by() == Held::Sandbox));
+            tokio::task::spawn_blocking(move || {
+                inbox.sandbox(match held_by() {
+                    Held::Sandbox { may_leave } => Sandbox::Holds { may_leave },
+                    Held::Outside(_) => Sandbox::Missing,
+                    Held::NoneRuns(why) => Sandbox::NothingRuns(why),
+                });
+            });
         }
         let (tell, told) = watch::channel(started.facts.clone());
         let folder = started.facts.folder().to_owned();
         tokio::spawn(pull_request::keep(folder.clone(), told.clone(), inbox.clone()));
         let (changed, rings) = watch::channel(());
-        tokio::spawn(changes::keep(folder, rings, inbox.clone()));
-        if was_used {
-            changed.send_replace(());
-        }
+        let (session, counts, waits) = (Arc::clone(&started.session), inbox.clone(), waiting.clone());
+        let root = started.config.project().root.clone();
+        tokio::spawn(async move {
+            let ours = match was_used {
+                true => Some(session.changed_files().await.iter().map(|name| root.join(name)).collect()),
+                false => None,
+            };
+            drop(session);
+            changes::keep(folder, ours, rings, counts, waits).await;
+        });
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
         let mut current =
             Self { started, was_used, notes: 0, tell, changed, changing: changes::Changing::default() };

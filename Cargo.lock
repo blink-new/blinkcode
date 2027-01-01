@@ -296,7 +296,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
- "similar 3.3.0",
  "tar",
  "tempfile",
  "tokio",
@@ -518,6 +517,7 @@ name = "blinkcode-protocol"
 version = "0.1.3"
 dependencies = [
  "aho-corasick",
+ "icu_properties",
  "serde",
  "serde_json",
 ]

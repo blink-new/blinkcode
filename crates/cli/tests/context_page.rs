@@ -4,7 +4,8 @@
 
 mod support;
 
-use blinkcode_models::estimate_tokens;
+use blinkcode_models::{estimate_tokens, estimate_tool};
+use blinkcode_protocol::ToolSpec;
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -61,8 +62,13 @@ async fn before_the_first_word_the_context_is_what_would_be_sent() {
         .iter()
         .map(|message| estimate_tokens(&text_of(message)))
         .sum();
-    let tools: u64 =
-        request["tools"].as_array().unwrap().iter().map(|tool| estimate_tokens(&tool.to_string())).sum();
+    let size = |tool: &Value| {
+        let tool = &tool["function"];
+        let text = |key: &str| tool[key].as_str().unwrap().to_owned();
+        let (name, description) = (text("name"), text("description"));
+        estimate_tool(&ToolSpec { name, description, input_schema: tool["parameters"].clone() })
+    };
+    let tools: u64 = request["tools"].as_array().unwrap().iter().map(size).sum();
     let sent = texts + tools;
     assert!(sum.abs_diff(sent) < sent / 10, "{sum} on the page, {sent} in the request: {report}");
 

@@ -10,7 +10,7 @@ use crate::{
     input::{Code, Key},
     meter::Meter,
     screen::Screen,
-    style::{BAD, GOOD, ROSE, SOFT, Style, TEXT},
+    style::{ACCENT, BAD, GOOD, Ink, ROSE, SOFT, Style, TEXT},
     text::{self, Line},
 };
 
@@ -29,6 +29,8 @@ pub struct Foot<'a> {
     pub mode: Option<PermissionMode>,
     pub model: String,
     pub effort: Option<Effort>,
+    /// How much is shown of the work, when that isn't the usual.
+    pub view: Option<&'static str>,
     /// Nothing holds the commands. That they are held is the usual thing, and not worth a word.
     pub has_no_walls: bool,
     /// How many agents are at work.
@@ -45,6 +47,9 @@ pub struct Foot<'a> {
     pub can_change: bool,
 }
 
+/// The row, and what a click on its parts does.
+type Left = (Line, Vec<(std::ops::Range<usize>, Hit)>);
+
 impl Foot<'_> {
     /// Under the text, so that the column of the signs stays free.
     pub fn draw(&self, screen: &mut Screen, place: &Place, row: usize) {
@@ -52,7 +57,7 @@ impl Foot<'_> {
         for (cols, hit) in areas {
             screen.areas.push(Area::new(row, place.left + cols.start..place.left + cols.end, hit));
         }
-        let right = self.meter(place.width, place.width.saturating_sub(left.width() + GAP.len()));
+        let right = self.meter(place.width, place.width.saturating_sub(left.width() + 2));
         let end = screen.put_line(place.left, row, place.right, &left);
         let start = (place.right.saturating_sub(right.width())).max(end + 1);
         screen.put_line(start, row, place.right, &right);
@@ -67,19 +72,30 @@ impl Foot<'_> {
         }
     }
 
-    /// Everything but the meter, and what a click on each part does.
-    fn left(&self, width: usize) -> (Line, Vec<(std::ops::Range<usize>, Hit)>) {
+    /// Everything but the meter, and what a click on each part does. It stands closer together when only that leaves
+    /// room for how long the model thinks.
+    fn left(&self, width: usize) -> Left {
+        let (left, has_effort) = self.arranged(width, width < TIGHT);
+        if has_effort || width < TIGHT {
+            return left;
+        }
+        let (close, has_effort) = self.arranged(width, true);
+        if has_effort { close } else { left }
+    }
+
+    /// Whether how long the model thinks has found a place, or needs none.
+    fn arranged(&self, width: usize, is_tight: bool) -> (Left, bool) {
         let list = |command| self.can_change.then_some(Hit::List(command));
         let next_mode = Key { shift: true, ..Key::new(Code::Tab) };
-        let is_tight = width < TIGHT;
         let wide = if is_tight { 2 } else { GAP.len() + 1 };
+        let before_meter = if is_tight && width >= TIGHT { 2 } else { GAP.len() };
         // An amount that is cut off is a wrong amount, so all others make room for it.
         let meter = self.meter(width, if width < ROOM_FOR_ALL { 0 } else { BRIEF });
-        let mut room = width.saturating_sub(meter.width() + GAP.len());
-        let mode = self.mode.map(|mode| format!("▸▸ {} on", mode_name(mode)));
+        let mut room = width.saturating_sub(meter.width() + before_meter);
+        let mode = self.mode.map(mode_label);
         // Every name begins with what it is, so one that is too long loses its end, and takes no room from the rest:
         // how many are at work, and how full the window is.
-        let beside_mode = room.saturating_sub(mode.as_ref().map_or(0, |mode| text::width(mode) + wide));
+        let beside_mode = room.saturating_sub(mode.as_ref().map_or(0, |(name, _)| text::width(name) + wide));
         let model = text::exact(&self.model);
         let is_whole = text::width(&model) <= beside_mode && width >= ROOM_FOR_ALL;
         let agents = self.agents().map_or(0, |(agents, _)| text::width(&agents) + wide);
@@ -101,7 +117,7 @@ impl Foot<'_> {
                 self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_beside(effort), SOFT)),
                 list("/effort "),
             ),
-            (0, wide, mode.zip(self.mode.map(mode_style)), list("/mode ")),
+            (0, wide, mode, list("/mode ")),
             (
                 3,
                 1,
@@ -111,16 +127,17 @@ impl Foot<'_> {
                 Some(Hit::Key(next_mode)),
             ),
             (4, wide, words("No sandbox", SOFT).filter(|_| self.has_no_walls), None),
+            (8, wide, self.view.and_then(|view| words(view, SOFT)), list("/view ")),
             (5, wide, self.agents(), Some(Hit::Agents)),
             (7, 1, words("(ctrl+t)", SOFT).filter(|_| self.agents > 0), Some(Hit::Agents)),
             (6, wide, self.pull_request.map(in_short), address),
         ];
-        let mut fits = [false; 8];
+        let mut fits = [false; 9];
         for matters in 0..parts.len() {
             for (at, (_, gap, part, _)) in parts.iter().enumerate().filter(|(_, part)| part.0 == matters) {
                 let needs = part.as_ref().map_or(usize::MAX, |(words, _)| text::width(words) + gap);
                 // How long it thinks says nothing without who does, and a key nothing without what it is for.
-                if needs <= room && (at != 1 || fits[0]) && (at != 3 || fits[2]) && (at != 6 || fits[5]) {
+                if needs <= room && (at != 1 || fits[0]) && (at != 3 || fits[2]) && (at != 7 || fits[6]) {
                     (fits[at], room) = (true, room - needs);
                 }
             }
@@ -133,7 +150,8 @@ impl Foot<'_> {
             line.push(&words, style);
             areas.extend(hit.map(|hit| (from..line.width(), hit)));
         }
-        (line, areas)
+        let has_effort = fits[1] || self.effort.is_none() || !self.has_model;
+        ((line, areas), has_effort)
     }
 
     fn agents(&self) -> Option<(String, Style)> {
@@ -152,9 +170,17 @@ pub fn in_short(pull: &PullRequest) -> (String, Style) {
     (format!("#{}{how}", pull.number), style)
 }
 
-/// The person has chosen it, so it is no alarm. The one that asks nothing is seen all the same.
-fn mode_style(mode: PermissionMode) -> Style {
-    if mode == PermissionMode::Bypass { ROSE } else { SOFT }
+/// The mark works without color. Two cells keep all six names on the same edge.
+fn mode_label(mode: PermissionMode) -> (String, Style) {
+    let (mark, style) = match mode {
+        PermissionMode::Default => ("?", SOFT),
+        PermissionMode::AcceptEdits => ("+", GOOD),
+        PermissionMode::Plan => ("=", Style::ink(Ink::Type)),
+        PermissionMode::Auto => ("▸", ACCENT),
+        PermissionMode::DontAsk => ("✓", TEXT),
+        PermissionMode::Bypass => ("▸▸", ROSE),
+    };
+    (format!("{mark:<2} {} on", mode_name(mode)), style)
 }
 
 /// The names that people know.

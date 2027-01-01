@@ -180,8 +180,7 @@ enabled = false
     assert_eq!(names, ["maps", "notes", "off", "tides"]);
     let again = import("--dry-run", &home).await;
     let of_servers: Vec<&String> = again.iter().filter(|line| line.contains("MCP server")).collect();
-    assert_eq!(of_servers.len(), 4, "{again:#?}");
-    assert!(of_servers.iter().all(|line| line.starts_with("  = ")), "{again:#?}");
+    assert_eq!(of_servers, ["  = 4 MCP servers: there already"], "{again:#?}");
 }
 
 /// F-0083: a project's file can't choose where keys go or which programs run, and what the person
@@ -439,6 +438,41 @@ vim_mode_default = true
     let requests = stage.model.requests();
     let request = requests.iter().find(|request| request.method == "POST").unwrap();
     assert_eq!(request.body["reasoning"]["effort"], "low");
+}
+
+/// 3F4: a model that Blink has comes over as that, for whoever is signed in. A key is only spoken of when nobody
+/// has the model. Claude Code needs no import, and one line says so.
+#[tokio::test]
+async fn a_model_of_the_account_and_a_word_about_claude_code() {
+    let stage = Stage::new([]).await;
+    put(&stage, ".codex/config.toml", "model = \"gpt-6.3-astra\"\nmodel_context_window = 200000\n");
+    put(
+        &stage,
+        ".config/opencode/opencode.json",
+        r#"{"small_model": "openrouter/moonshotai/kimi-k3.2-flash"}"#,
+    );
+    let shown = stage.run(&["import", "--dry-run"]).await;
+    assert!(!shown.stdout.contains("Claude Code"), "{}", shown.stdout);
+
+    std::fs::create_dir_all(stage.home.path().join(".claude/skills")).unwrap();
+    let mut command = stage.command(&["import", "--dry-run"]);
+    command.env_remove("BLINK_API_KEY");
+    let signed_out = stage.end(command, None).await;
+    assert_says(&signed_out, &["gpt-6.3-astra needs a key for openai, and there is none here"]);
+
+    let done = stage.run(&["import", "--yes"]).await;
+    assert_says(
+        &done,
+        &[
+            "Claude Code: its instructions, skills, agents, hooks and rules already work here",
+            "+ model: model openai/gpt-6.3-astra",
+            "+ small_model: smallModel moonshotai/kimi-k3.2-flash",
+        ],
+    );
+    assert!(!done.stdout.contains("needs a key"), "{}", done.stdout);
+    let ours = settings(&stage);
+    assert_eq!(ours["model"], "openai/gpt-6.3-astra");
+    assert_eq!(ours["models"]["openai/gpt-6.3-astra"]["contextWindow"], 200_000);
 }
 
 /// F-0083: a file with a mistake is named, nothing of it comes over, and the others do. It is the
