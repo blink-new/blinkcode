@@ -507,6 +507,42 @@ async fn the_list_is_short_and_a_wrong_name_is_refused() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// 4P5: the two models somebody wrote into the settings for their own provider are on top of the list, and found by
+/// its name, though it lists many more.
+#[tokio::test(flavor = "multi_thread")]
+async fn models_from_the_settings_are_on_top_and_found_by_their_provider() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 200_000), ("fireworks/ember-1", 200_000), ("zai/glm-5.4", 200_000)]);
+    let office = FakeModel::start([Reply::text("From the office.")]).await.unwrap();
+    let listed: Vec<Value> = (0..30).map(|n| json!({"id": format!("lab/{n}")})).collect();
+    office.route("/v1/models", Reply::json(json!({ "data": listed })));
+    let models = json!({"quick": {"id": "org/quick-v2", "name": "Quick one"}, "big": {}});
+    let work = json!({"name": "At the office", "baseUrl": format!("{}/v1", office.url()),
+        "apiKeyEnv": "WORK_KEY", "models": models});
+    settings(&stage, &json!({"providers": {"work": work}}));
+    let terminal = open(&stage, &[], &[("WORK_KEY", "sk-of-work")]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/model ").unwrap();
+    let is_on_top = |screen: &str| {
+        let places = ["At the office", "Quick one", "big", "glm-5.4"].map(|words| screen.find(words));
+        places.iter().all(Option::is_some) && places.is_sorted()
+    };
+    terminal.wait_until("their own on top", is_on_top).unwrap();
+    for words in ["work", "office"] {
+        terminal.type_text(words).unwrap();
+        let screen = terminal.wait_for_marked("Quick one").unwrap();
+        assert!(screen.contains("big") && !screen.contains("ember-1"), "{words}: {screen}");
+        (0..words.len()).for_each(|_| terminal.press(blinkcode_testkit::Key::Backspace).unwrap());
+    }
+    terminal.type_text("quick").unwrap();
+    terminal.wait_for_marked("Quick one").unwrap();
+    terminal.press(blinkcode_testkit::Key::Enter).unwrap();
+    wait_for_model(&terminal, "Quick one");
+    say(&terminal, "go");
+    terminal.wait_for("From the office.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// A model that came out since the list was fetched works at once: the list is fetched again before a name is
 /// refused. Without a new list the old one decides.
 #[tokio::test(flavor = "multi_thread")]

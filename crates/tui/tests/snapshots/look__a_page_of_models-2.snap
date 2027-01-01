@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: "screen_after(\"receipt\", (80, 24), ask)"
 ---
           Choose a model                                $ per million tokens
-      ›    Type a model or its maker
+      ›    Type a model, its maker or its provider
           Model                              Good for        Input    Output
       ›   DeepSeek V4.1 Flash  in use        low cost       $0.25    $1.00
           Claude Opus 4.8                                   $5.00   $25.00

@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     io::ErrorKind as IoError,
     path::{Component, Path, PathBuf},
@@ -455,8 +455,13 @@ fn of_all<'a>(all: impl IntoIterator<Item = &'a Offered>, used: &[String]) -> Ve
             let models = one.models.iter().map(|(_, model)| model.clone()).collect();
             list.extend(of_blink(models, one.asks_behind, used));
         } else {
-            let place =
-                Place { provider: &one.provider, is_local: one.is_local, asks_behind: one.asks_behind };
+            let place = Place {
+                provider: &one.provider,
+                title: &one.title,
+                own: Some(&one.own),
+                is_local: one.is_local,
+                asks_behind: one.asks_behind,
+            };
             list.extend(one.models.iter().map(|(name, model)| choice(name, model, &place)));
         }
     }
@@ -488,7 +493,7 @@ fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
     let mut chosen: Vec<Choice> = wanted.iter().filter_map(find).cloned().collect();
     for model in chosen.iter_mut().filter_map(|choice| choice.model.as_mut()) {
         // They chose the order as well, so nothing goes before the others.
-        (model.is_known, model.good_for) = (false, String::new());
+        (model.is_known, model.is_own, model.good_for) = (false, false, String::new());
     }
     chosen
 }
@@ -498,7 +503,7 @@ const MOST_USED: usize = 3;
 
 /// First those used lately, then the recommended ones in their order, then all others, the newest first.
 fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> Vec<Choice> {
-    let blink = Place { provider: BLINK, is_local: false, asks_behind };
+    let blink = Place { provider: BLINK, title: "", own: None, is_local: false, asks_behind };
     let choice = |model: &ModelInfo| choice(&model.id, model, &blink);
     let place = |id: &str| RECOMMENDED.iter().position(|(known, _)| *known == id).unwrap_or(usize::MAX);
     // Dearer ones that answer faster, and names that move, such as `~zai/glm-latest`, stand behind the others.
@@ -585,6 +590,10 @@ pub fn ago(ms: u64) -> String {
 /// Who has a model, for what is said about it.
 struct Place<'a> {
     provider: &'a str,
+    /// What the person calls it. Empty for Blink.
+    title: &'a str,
+    /// The models they wrote into the settings for it.
+    own: Option<&'a BTreeSet<String>>,
     /// It runs on this computer, where nothing has a price.
     is_local: bool,
     /// While `zeroRetention` is on: a gateway that asks the providers behind it.
@@ -638,15 +647,19 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
     };
     let is_blink = place.provider == BLINK;
     let is_elsewhere = !is_blink && !place.is_local;
+    let is_own = place.own.is_some_and(|own| own.contains(id));
     Model {
-        // Two providers have the same model, so the name of one that isn't Blink's says whose it is.
-        name: if !is_blink || model.name.is_empty() { id.to_owned() } else { model.name.clone() },
+        // Two providers have the same model, so the name of one that isn't Blink's says whose it is. The person's own
+        // stand under the name of their provider.
+        name: if !(is_blink || is_own) || model.name.is_empty() { id.to_owned() } else { model.name.clone() },
         id: id.to_owned(),
         window: model.context_window,
         price,
         efforts,
         about: about.into(),
-        host: if is_elsewhere { place.provider.to_owned() } else { String::new() },
+        host: if is_elsewhere { place.title.to_owned() } else { String::new() },
+        provider: place.title.to_owned(),
+        is_own,
         unavailable: model.unavailable.clone(),
         ..Model::default()
     }

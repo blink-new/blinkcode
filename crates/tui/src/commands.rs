@@ -252,6 +252,10 @@ pub struct Model {
     pub good_for: String,
     /// It was used in one of the last sessions.
     pub is_known: bool,
+    /// What the person calls its provider. Empty for Blink.
+    pub provider: String,
+    /// They wrote it into the settings themselves, for a provider of their own.
+    pub is_own: bool,
     /// Why it can't be used right now.
     pub unavailable: Option<String>,
 }

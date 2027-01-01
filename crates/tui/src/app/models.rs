@@ -86,27 +86,30 @@ impl App {
         self.level = round[(at + step) % round.len()];
     }
 
-    /// Those to show, by their place in `all`. Without words the ones used lately and the recommended ones;
-    /// with words every one that has them all, in the order of the whole list: the best known first, then the
+    /// Those to show, by their place in `all`. Without words the person's own, then the ones used lately and the
+    /// recommended ones; with words every one that has them all. There the person's own go first as well, then those
+    /// with a word that begins like that, and each in the order of the whole list: the best known first, then the
     /// newest.
     pub(super) fn models_that_fit(&self, query: &str, all: &[Item]) -> Vec<usize> {
         let model = |item: &Item| self.model_known_as(&item.label);
+        let is_own = |item: &Item| model(item).is_some_and(|model| model.is_own);
         if query.trim().is_empty() {
             let is_known = |item: &Item| {
                 self.is_in_use("model", &item.label) || model(item).is_some_and(|model| model.is_known)
             };
-            let is_first =
-                |item: &Item| is_known(item) || model(item).is_some_and(|m| !m.good_for.is_empty());
-            let mut first: Vec<usize> = (0..all.len()).filter(|at| is_first(&all[*at])).collect();
-            first.sort_by_key(|at| !is_known(&all[*at]));
+            let is_recommended = |item: &Item| model(item).is_some_and(|model| !model.good_for.is_empty());
+            let is_first = |item: &Item| is_own(item) || is_known(item) || is_recommended(item);
             // Nobody knows which are good among those of a server of one's own.
-            let has_recommended = all.iter().any(|item| model(item).is_some_and(|m| !m.good_for.is_empty()));
-            return if has_recommended { first } else { (0..all.len()).collect() };
+            let has_recommended = all.iter().any(is_recommended);
+            let mut first: Vec<usize> =
+                (0..all.len()).filter(|at| !has_recommended || is_first(&all[*at])).collect();
+            first.sort_by_key(|at| (!is_own(&all[*at]), has_recommended && !is_known(&all[*at])));
+            return first;
         }
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let sought = |item: &Item| {
-            let name = model(item).map_or("", |model| &model.name);
-            format!("{} {name}", item.sought()).to_lowercase()
+            let (name, provider) = model(item).map_or(("", ""), |model| (&model.name, &model.provider));
+            format!("{} {name} {provider}", item.sought()).to_lowercase()
         };
         let of = |fits: &dyn Fn(&str, &str) -> bool| -> Vec<usize> {
             let has_all = |item: &Item| {
@@ -115,8 +118,17 @@ impl App {
             };
             (0..all.len()).filter(|at| has_all(&all[*at])).collect()
         };
-        let found = of(&|word, sought| sought.contains(word));
+        let mut found = of(&|word, sought| sought.contains(word));
         if !found.is_empty() {
+            // "work" stands in "fireworks", too, and nobody means that.
+            let begins = |word: &String, sought: &str| {
+                sought.match_indices(word).any(|(at, _)| !sought[..at].ends_with(char::is_alphanumeric))
+            };
+            found.sort_by_cached_key(|at| {
+                let item = &all[*at];
+                let sought = sought(item);
+                (!is_own(item), !words.iter().all(|word| begins(word, &sought)))
+            });
             return found;
         }
         // A letter may be wrong, missing or in the wrong place. Letters that only happen to stand somewhere in

@@ -8,7 +8,7 @@ expression: "screen_after(\"receipt\", (120, 36), ask)"
 
           Choose a model                                                                        $ per million tokens
 
-      ›    Type a model or its maker
+      ›    Type a model, its maker or its provider
 
           Model                                   Good for                     Context           Input        Output
           Used lately

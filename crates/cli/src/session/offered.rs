@@ -19,6 +19,10 @@ const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
 
 pub struct Offered {
     pub provider: String,
+    /// What the person calls it, or its maker.
+    pub title: String,
+    /// Those the person wrote into the settings, by the names in `models`.
+    pub own: BTreeSet<String>,
     /// What `--model` takes, and what is known about it.
     pub models: Vec<(String, ModelInfo)>,
     /// They run on this computer, where nothing has a price.
@@ -84,6 +88,8 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         Err(failure) if failure.exit == Exit::SignIn => return None,
         Err(failure) => {
             return Some(Offered {
+                title: provider.clone(),
+                own: BTreeSet::new(),
                 provider,
                 models: Vec::new(),
                 is_local: false,
@@ -138,5 +144,7 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
     }
     let models = known.into_iter().map(|model| (format!("{prefix}{}", model.id), model)).collect();
     let asks_behind = client.wants_zero_retention();
-    Some(Offered { provider, models, is_local, asks_behind, problem })
+    let own = own.iter().flat_map(|own| own.models.keys()).map(|name| format!("{prefix}{name}")).collect();
+    let title = client.endpoint().title().to_owned();
+    Some(Offered { provider, title, own, models, is_local, asks_behind, problem })
 }

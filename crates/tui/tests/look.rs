@@ -983,6 +983,61 @@ fn a_page_of_models() {
     assert!(screen.marks("DeepSeek V4.1 Flash 1214") && screen.contains("In use"), "{screen}");
 }
 
+/// Two that somebody wrote into their settings for a provider of their own, which lists many more.
+fn models_of_ones_own() -> Vec<blinkcode_tui::Choice> {
+    use blinkcode_tui::{Choice, Model};
+    let model = |id: &str, name: &str, provider: &str, is_own: bool| Choice {
+        value: id.into(),
+        model: Some(Model {
+            name: name.into(),
+            id: id.into(),
+            provider: provider.into(),
+            is_own,
+            ..Model::default()
+        }),
+        ..Choice::default()
+    };
+    let mut all = many_models();
+    all.push(model("fireworks/ember-1", "Ember-1", "", false));
+    all.extend(
+        (0..40).map(|n| model(&format!("work:b/{n}"), &format!("work:b/{n}"), "At the office", false)),
+    );
+    all.push(model("work:quick", "Quick one", "At the office", true));
+    all.push(model("work:big", "big", "At the office", true));
+    all
+}
+
+/// 4P5: what somebody wrote into the settings stands on top, under the name they gave the provider, and is found by
+/// that name too.
+#[test]
+fn models_of_ones_own_stand_on_top() {
+    let ask = |words: &'static str| {
+        move |app: &mut App| {
+            app.set_models(models_of_ones_own(), false);
+            typed(app, words);
+        }
+    };
+    insta::assert_snapshot!(screen_after("receipt", (120, 36), ask("/model ")));
+    for (words, size) in [
+        ("/model ", (80, 20)),
+        ("/model work", (120, 36)),
+        ("/model office", (80, 24)),
+        ("/model at the", (50, 24)),
+    ] {
+        let screen = screen_after("receipt", size, ask(words));
+        let [quick, big] = ["Quick one", "big"].map(|name| screen.find(name));
+        assert!(quick.is_some() && quick < big, "{words}: {screen}");
+        let others = ["work:b/0", "Ember-1", "DeepSeek V4.1 Flash  "].map(|name| screen.find(name));
+        assert!(others.into_iter().flatten().all(|at| Some(at) > big), "{words}: {screen}");
+        // Without a head over them the row says whose they are, where there is room.
+        assert!(size.0 < 56 || screen.contains("At the office"), "{words}: {screen}");
+    }
+    let screen = screen_after("receipt", (80, 20), ask("/model "));
+    assert!(screen.contains("hard problems"), "it isn't cut where there is room: {screen}");
+    let screen = screen_after("receipt", (120, 36), ask("/model work"));
+    assert!(screen.marks("Quick one") && !screen.contains("Ember-1"), "{screen}");
+}
+
 /// F11: the best known first, then the newest, whatever is short to write. Words in any order.
 #[test]
 fn a_model_is_found_by_the_words_of_its_name() {

@@ -66,6 +66,21 @@ enum Shown<'a> {
     Blank,
 }
 
+fn is_own(row: &Row<'_>) -> bool {
+    row.model.is_some_and(|model| model.is_own)
+}
+
+/// What stands over the part of the list this one is in.
+fn head_of<'a>(row: &Row<'a>) -> &'a str {
+    match row.model {
+        Some(model) if model.is_own => &model.provider,
+        Some(model) if row.is_in_use || model.is_known => "Used lately",
+        None if row.is_in_use => "Used lately",
+        Some(model) if model.good_for.is_empty() => "Others",
+        _ => "Recommended",
+    }
+}
+
 impl Page<'_> {
     /// Gives the place of the cursor.
     pub fn draw(&self, screen: &mut Screen, place: &Place, top: usize, bottom: usize) -> (usize, usize) {
@@ -96,7 +111,7 @@ impl Page<'_> {
                 place.left + 1,
                 field,
                 place.right,
-                "Type a model or its maker",
+                "Type a model, its maker or its provider",
                 SOFT.on(Paper::Field),
             );
         }
@@ -128,6 +143,7 @@ impl Page<'_> {
         has_heads: bool,
     ) {
         let shown = self.shown(has_heads && self.filter.is_empty());
+        let has_heads = shown.iter().any(|row| matches!(row, Shown::Head(_)));
         // All prices of a column have their points below each other.
         let longest = |price: fn(&Price) -> f64| {
             let prices = self.rows.iter().filter_map(|row| row.model?.price.as_ref());
@@ -147,7 +163,7 @@ impl Page<'_> {
                         screen,
                         place,
                         on,
-                        &row_of(&self.rows[*at], is_marked, (place.width, digits), columns),
+                        &row_of(&self.rows[*at], (is_marked, has_heads), (place.width, digits), columns),
                     );
                     if is_marked {
                         choose(screen, place, on, signs::CHOSEN);
@@ -172,16 +188,21 @@ impl Page<'_> {
     }
 
     fn shown(&self, has_heads: bool) -> Vec<Shown<'_>> {
-        let is_known = |row: &Row<'_>| row.is_in_use || row.model.is_some_and(|model| model.is_known);
-        let known = self.rows.iter().take_while(|row| is_known(row)).count();
-        let models = |from: usize, to: usize| (from..to).map(Shown::Model);
-        if !has_heads || self.hidden == 0 || known == 0 || known == self.rows.len() {
-            return models(0, self.rows.len()).collect();
+        let heads: Vec<&str> = self.rows.iter().map(head_of).collect();
+        let has_own = self.rows.iter().any(is_own);
+        // One head over all of them says nothing, and neither does one over all there are.
+        let says_something = has_own || self.hidden > 0 && heads.iter().any(|head| *head != heads[0]);
+        if !has_heads || !says_something {
+            return (0..self.rows.len()).map(Shown::Model).collect();
         }
-        let mut out = vec![Shown::Head("Used lately")];
-        out.extend(models(0, known));
-        out.extend([Shown::Blank, Shown::Head("Recommended")]);
-        out.extend(models(known, self.rows.len()));
+        let mut out = Vec::new();
+        for (at, head) in heads.iter().enumerate() {
+            if at == 0 || heads[at - 1] != *head {
+                out.extend((at > 0).then_some(Shown::Blank));
+                out.push(Shown::Head(head));
+            }
+            out.push(Shown::Model(at));
+        }
         out
     }
 
@@ -272,8 +293,15 @@ fn labels_of(width: usize, columns: &Columns) -> Line {
 }
 
 const IN_USE: &str = "  in use";
+/// `1.1M`, `262k`
+const LONGEST_WINDOW: usize = 4;
 
-fn row_of(row: &Row<'_>, is_marked: bool, (width, digits): (usize, [usize; 2]), columns: &Columns) -> Line {
+fn row_of(
+    row: &Row<'_>,
+    (is_marked, has_heads): (bool, bool),
+    (width, digits): (usize, [usize; 2]),
+    columns: &Columns,
+) -> Line {
     let style = if is_marked { TEXT.bold() } else { TEXT };
     // Without a column behind it the name may go up to the price.
     let price = row
@@ -288,8 +316,12 @@ fn row_of(row: &Row<'_>, is_marked: bool, (width, digits): (usize, [usize; 2]), 
         line.push(IN_USE, ACCENT);
     }
     let Some(model) = row.model else { return line };
-    if let Some(from) = columns.good_for.filter(|_| !model.good_for.is_empty()) {
-        push_from(&mut line, from, &model.good_for, SOFT);
+    // Under the name of its provider there is no need to say it again.
+    let about = if model.is_own && !has_heads { &model.provider } else { &model.good_for };
+    if let Some(from) = columns.good_for.filter(|_| !about.is_empty()) {
+        // Up to what stands to the right of it.
+        let room = columns.window.map_or(columns.prices[0] + price, |end| end + LONGEST_WINDOW) + 1;
+        push_from(&mut line, from, &text::shorten(about, width.saturating_sub(from + room)), SOFT);
     }
     if let Some((end, window)) = columns.window.zip(model.window) {
         push_to(&mut line, width - end, &format::count(window), style);
