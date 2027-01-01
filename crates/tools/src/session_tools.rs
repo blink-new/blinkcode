@@ -282,7 +282,7 @@ impl Task {
         Self {
             spec: spec(
                 "Task",
-                "Give separate work to a subagent. It knows only `prompt`. Several calls in one answer run side by side.",
+                "Give separate work to a subagent. It knows only `prompt`. Several in one answer run side by side.",
                 json!({
                     "description": {"type": "string"},
                     "prompt": {"type": "string"},
