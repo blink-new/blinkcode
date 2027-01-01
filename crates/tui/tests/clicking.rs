@@ -162,6 +162,7 @@ fn hints_can_be_clicked() {
 #[test]
 fn the_head_counts_without_a_receipt() {
     let mut person = Person::with_agents(0);
+    person.size = (90, 30);
     person.turn_ends();
     let files = |changed: u64| {
         serde_json::from_value(json!({"changed": changed, "created": 0, "deleted": 0, "lines_added": changed,
