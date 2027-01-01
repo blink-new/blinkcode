@@ -13,6 +13,9 @@ pub enum Command {
     },
     /// Stop the running turn. What was done stays done and is recorded.
     Interrupt,
+    /// Go on without this window, in a process of its own, with the next step of the turn. Only the
+    /// program that shows the session can do that.
+    GoToBackground,
     /// What stands behind `/loop`: a prompt that comes again and again, with how often in front
     /// (`5m check the build`) or without, or `stop`. `for 2h` and `max $3` before the prompt
     /// change when it ends.

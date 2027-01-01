@@ -55,6 +55,17 @@ impl Drop for Held {
     }
 }
 
+/// What an account has to pay with.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Left {
+    /// Dollars. They pay first.
+    pub balance: f64,
+    pub credits: f64,
+    /// What a credit counts in dollars.
+    pub credit_usd: f64,
+}
+
 impl WhoPays {
     pub fn new(net: &Net) -> Self {
         let hosts = Hosts::from_environment(&Environment::of_this_process()).ok();
@@ -92,6 +103,19 @@ impl WhoPays {
             }
         };
         self.asked.get_or_init(|| ask).await;
+    }
+
+    /// As far as this session knows. `None` when the account didn't say.
+    #[cfg(unix)]
+    pub fn left(&self) -> Option<Left> {
+        let Known { balance, credits, credit_usd, .. } = *self.known();
+        Some(Left { balance: balance?, credits, credit_usd })
+    }
+
+    /// What a credit counts in dollars, by the last answer that said so.
+    #[cfg(unix)]
+    pub fn credit_usd(&self) -> f64 {
+        self.known().credit_usd
     }
 
     /// For a call that costs `usd` at most at the provider's price. The balance has to pay for it and for all that are

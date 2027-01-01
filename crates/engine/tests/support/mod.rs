@@ -20,9 +20,9 @@ use blinkcode_api::{
     ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput, WaitsFor,
 };
 use blinkcode_engine::{
-    Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan, MayUse,
-    ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume,
-    RetryPolicy, ReviewOptions, Servers, Session, SessionLog, SessionOptions, StartHook, Started,
+    Agents, Author, CommandLine, Compaction, Does, Files, HandedOver, HookCommand, Hooks, Lending, Limits,
+    Loan, MayUse, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price,
+    Resume, RetryPolicy, ReviewOptions, Servers, Session, SessionLog, SessionOptions, StartHook, Started,
     Surroundings, SwarmSetup, ToolSource, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
@@ -763,6 +763,7 @@ pub struct Stage {
     pub goes_on_in: Option<PermissionMode>,
     pub plan_model: Option<String>,
     pub resume: Option<Resume>,
+    pub handed: Option<HandedOver>,
     pub compaction: Compaction,
     pub hooks: Hooks,
     pub cwd: PathBuf,
@@ -815,6 +816,7 @@ impl Stage {
             goes_on_in: None,
             plan_model: None,
             resume: None,
+            handed: None,
             compaction: Compaction::default(),
             hooks: Hooks::default(),
             cwd: std::env::temp_dir(),
@@ -893,6 +895,8 @@ impl Stage {
                 masker: Masker::new([Secret::new("blnk_ak_SECRETSECRET")]),
                 version: "0".into(),
                 resume: self.resume.clone(),
+                handed: self.handed.clone(),
+                waits_for_word: false,
                 hooks: self.hooks.clone(),
                 agents: self.agents.clone(),
                 swarm: self.swarm.clone(),

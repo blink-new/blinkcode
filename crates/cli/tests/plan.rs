@@ -221,10 +221,10 @@ async fn a_plan_is_changed_in_the_editor_and_found_again() {
     assert_eq!(leave(terminal), 0);
 }
 
-/// The program is killed while the plan waits, so its file has no end. Nobody listens to a yes any
-/// more and nothing works any more, and that is how the session comes back.
+/// AGENT-267: the program is killed while the plan waits, so its file has no end. The next one shows the plan
+/// again, for the same call, and its yes counts.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_plan_nobody_answered_is_not_asked_about_again() {
+async fn a_plan_nobody_answered_is_asked_about_again() {
     let stage = Stage::new([propose("p1", "1. Change it."), Reply::text("Where were we?")]).await;
     let id = "0198f0a0-0000-7000-8000-000000000002";
     let terminal = open(&stage, &["--permission-mode", "plan", "--session-id", id], &[]);
@@ -240,13 +240,13 @@ async fn a_plan_nobody_answered_is_not_asked_about_again() {
 
     let terminal = open(&stage, &["--permission-mode", "plan", "--resume", id], &[]);
     terminal.wait_for_marked("change it").unwrap();
-    let screen = terminal.wait_until("an empty prompt", is_idle).unwrap();
-    assert!(!screen.contains("Yes, and ask"), "{screen}");
-    assert!(screen.contains("1. Change it.") && screen.contains("not approved"), "{screen}");
-    say(&terminal, "hello");
+    takes_a_yes(&terminal);
+    assert!(!terminal.screen().contains("not approved"), "it is asked again: {}", terminal.screen());
+    assert_eq!(stage.asked().len(), 1, "to ask again costs nothing");
+    terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Where were we?").unwrap();
-    let told = result_in(stage.asked().last().unwrap());
-    assert!(told.contains("Nothing was run") && !told.contains("partly run"), "{told}");
+    let sent = stage.asked()[1]["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(sent["tool_call_id"], "p1", "the answer to the same call");
     assert_eq!(leave(terminal), 0);
 }
 

@@ -6,6 +6,8 @@ mod acp;
 mod agents;
 mod app_server;
 mod auth;
+#[cfg(unix)]
+mod background;
 mod blink_key;
 mod company_rules;
 mod completion;
@@ -51,6 +53,7 @@ use std::path::PathBuf;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use exit::Exit;
 use headless::args::RunArgs;
+use interactive::Left;
 
 /// The first releases are an early preview, and say so.
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (early preview)");
@@ -72,6 +75,12 @@ struct Arguments {
     /// `#12` starts from a pull request
     #[arg(short = 'w', long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
     worktree: Option<String>,
+    /// Work on the task in the background, also when this terminal is closed. `--resume` with the
+    /// id it prints looks in
+    #[arg(long, visible_alias = "bg", conflicts_with_all = ["print", "output_format", "input_format", "attended",
+        "output_schema", "output_last_message", "include_partial_messages", "include_hook_events",
+        "replay_user_messages", "no_session_persistence", "verbose", "plain", "inline"])]
+    background: bool,
     /// Work in this folder instead of the one you are in
     #[arg(short = 'C', long = "cd", value_name = "FOLDER", global = true)]
     folder: Option<PathBuf>,
@@ -131,6 +140,10 @@ enum Command {
     /// Show the version
     #[command(hide = true)]
     Version,
+    /// The process of a session in the background. We start it ourselves
+    #[cfg(unix)]
+    #[command(name = background::COMMAND, hide = true)]
+    BackgroundSession,
 }
 
 /// `--version`, `--help` and `help` end inside `parse`: before a runtime, a file or a socket is opened.
@@ -163,6 +176,10 @@ fn main() -> Exit {
         out::line(&format!("blinkcode {VERSION}"));
         return Exit::Done;
     }
+    #[cfg(unix)]
+    if matches!(arguments.command, Some(Command::BackgroundSession)) {
+        return in_background();
+    }
     arguments.screen.word_waits = typos::is_one_word(&given);
     if let Some(folder) = &arguments.folder
         && let Err(error) = std::env::set_current_dir(folder)
@@ -179,6 +196,7 @@ fn main() -> Exit {
     }
     mistakes::break_for_a_test("start");
     match arguments.command {
+        None if arguments.background => to_background(&arguments.run, given),
         None => work(arguments.run, &arguments.screen, arguments.worktree.as_deref()),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
@@ -204,23 +222,104 @@ fn main() -> Exit {
         Some(Command::Worktree(arguments)) => worktree::command::run(arguments),
         // It has answered above, before anything was read.
         Some(Command::Version) => Exit::Done,
+        #[cfg(unix)]
+        Some(Command::BackgroundSession) => Exit::Usage,
     }
 }
 
-/// A session with or without the screen.
-fn work(mut run: RunArgs, screen: &interactive::ScreenArgs, worktree: Option<&str>) -> Exit {
-    let has_screen = !run.print;
-    let entered = match worktree.map(|name| worktree::enter(&mut run, name)).transpose() {
-        Ok(entered) => entered,
+#[cfg(unix)]
+fn to_background(run: &RunArgs, given: Vec<std::ffi::OsString>) -> Exit {
+    background::start(run, given)
+}
+
+#[cfg(not(unix))]
+fn to_background(_: &RunArgs, _: Vec<std::ffi::OsString>) -> Exit {
+    out::error("Sessions in the background don't work on Windows yet.");
+    Exit::Usage
+}
+
+/// What [`to_background`] starts. Whoever did hears of a failure through the pipes.
+#[cfg(unix)]
+fn in_background() -> Exit {
+    let (options, task, handed) = match background::orders() {
+        Ok(orders) => orders,
         Err(failure) => {
             out::error(&failure.message);
             return failure.exit;
         }
     };
-    let _held = entered.is_none().then(worktree::hold_here);
-    let exit = if has_screen { interactive::run(run, screen) } else { headless::main(run) };
-    if let Some(worktree) = entered {
-        worktree.leave(has_screen);
+    // They were read once already, in the folder we are in now.
+    let arguments = Arguments::parse_from(std::iter::once("blinkcode".into()).chain(options));
+    let mut run = arguments.run;
+    if let Err(problem) = debug_log::start_if_asked(&run) {
+        out::error(&format!("--debug: {problem}"));
+        return Exit::Usage;
     }
-    exit
+    if let Some(handed) = handed {
+        handed.go_on(&mut run);
+    }
+    in_folder(&run, arguments.worktree.as_deref(), false, |run| Left::Exit(background::keep(run, &task)))
+}
+
+/// A session with or without the screen.
+fn work(run: RunArgs, screen: &interactive::ScreenArgs, worktree: Option<&str>) -> Exit {
+    let has_screen = !run.print;
+    in_folder(&run, worktree, has_screen, |run| {
+        if has_screen { interactive::run(run, screen) } else { Left::Exit(headless::main(run)) }
+    })
+}
+
+/// In the worktree, if one is wanted, and out of it again. A session that goes on in the background
+/// leaves both to the next process, and comes back here when that one doesn't start.
+fn in_folder(
+    given: &RunArgs,
+    worktree: Option<&str>,
+    has_screen: bool,
+    mut work: impl FnMut(RunArgs) -> Left,
+) -> Exit {
+    let mut given = given.clone();
+    loop {
+        let mut run = given.clone();
+        let entered = match worktree.map(|name| worktree::enter(&mut run, name)).transpose() {
+            Ok(entered) => entered,
+            Err(failure) => {
+                out::error(&failure.message);
+                return failure.exit;
+            }
+        };
+        let held = entered.is_none().then(worktree::hold_here);
+        let handed = match work(run) {
+            Left::Exit(exit) => {
+                if let Some(worktree) = entered {
+                    worktree.leave(has_screen);
+                }
+                return exit;
+            }
+            Left::ToBackground(handed) => handed,
+        };
+        if let Some(worktree) = entered {
+            worktree.let_go();
+        }
+        drop(held);
+        match go_on_in_background(&handed) {
+            Ok(()) => return Exit::Done,
+            Err(failure) => {
+                handed.go_on(&mut given);
+                given.began = vec![format!(
+                    "It couldn't go to the background, so it goes on here. {}",
+                    failure.message
+                )];
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn go_on_in_background(handed: &session::Handed) -> Result<(), session::Failure> {
+    background::go_on(std::env::args_os().skip(1).collect(), handed.clone())
+}
+
+#[cfg(not(unix))]
+fn go_on_in_background(_: &session::Handed) -> Result<(), session::Failure> {
+    Err(session::Failure::usage("That doesn't work on Windows yet."))
 }

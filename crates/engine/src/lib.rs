@@ -29,6 +29,7 @@ mod envelope;
 mod filling;
 mod fit;
 mod goal;
+mod hand_over;
 mod history;
 mod hooks;
 mod host;
@@ -62,6 +63,7 @@ pub use blinkcode_api::Price;
 pub use change::NOT_SHOWN;
 pub use compaction::Compaction;
 pub use crew::{AgentDefinition, CrewLimits};
+pub use hand_over::HandedOver;
 pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
@@ -73,7 +75,7 @@ pub use ports::{
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use review::{ReviewOptions, ReviewWhen};
-pub use session::{Agents, EarlierAgent, EarlierCommand, Resume, Session, SessionOptions};
+pub use session::{Agents, EarlierAgent, EarlierCommand, Resume, Session, SessionOptions, WaitingCalls};
 pub use swarm::SwarmSetup;
 
 /// Locks without caring whether another thread panicked: the data is still whole, because

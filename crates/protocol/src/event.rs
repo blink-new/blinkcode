@@ -124,6 +124,9 @@ pub enum EventBody {
     QuestionAnswered {
         request_id: String,
         answers: Vec<String>,
+        /// Which connection the answer came over, when it wasn't the session's own window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// In plan mode: this is what the agent wants to do. Nothing happens before the answer.
     PlanProposed {
@@ -137,6 +140,20 @@ pub enum EventBody {
         /// The plan that counts, when the person changed it before their yes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<String>,
+        /// As in `QuestionAnswered`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// A program connected to this session, which runs without a window of its own. Its process
+    /// and its file are what the system says, and not what it says of itself.
+    ScreenJoined {
+        process: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        program: Option<String>,
+    },
+    /// Its connection ended. The session goes on.
+    ScreenLeft {
+        process: u32,
     },
     /// A prompt that will come by itself is new, or has a new time.
     Scheduled {

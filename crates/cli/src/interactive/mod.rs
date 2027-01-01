@@ -6,9 +6,12 @@
 mod changes;
 mod chosen;
 mod commands;
+#[cfg(unix)]
+mod connected;
 pub mod earlier;
 mod effort;
 mod folder;
+mod going_on;
 mod hooks;
 mod ideas;
 pub mod look;
@@ -46,9 +49,12 @@ use blinkcode_tui::{
 };
 use chosen::{Chosen, Source};
 use clap::Args;
+#[cfg(unix)]
+pub use earlier::{recorded, spent_by};
 use effort::RealEffort;
 use folder::Folder;
 pub use folder::{ago, branch};
+use going_on::GoingOn;
 use paying::Paying;
 use serde_json::Value;
 use server_here::ServerHere;
@@ -70,7 +76,7 @@ use crate::{
     },
     mistakes, out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
+    session::{Assembled, Failure, GoesOn, Handed, Held, Live, Request, Switch, assemble, payer::Payer},
     sessions, worktree,
 };
 
@@ -99,15 +105,15 @@ pub struct ScreenArgs {
     pub word_waits: bool,
 }
 
-pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
+pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Left {
     let chooses = args.wants_the_list();
     if chooses && (args.fork_session || !std::io::stdout().is_terminal()) {
         out::error(WHICH_SESSION);
-        return Exit::Usage;
+        return Left::Exit(Exit::Usage);
     }
     if !std::io::stdout().is_terminal() {
         out::error("The screen needs a terminal. For a script, use `blinkcode -p \"your task\"`.");
-        return Exit::Usage;
+        return Left::Exit(Exit::Usage);
     }
     // Read before the first frame, which needs the colors. A mistake in the settings is reported
     // with the session.
@@ -122,7 +128,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             Ok(()) => None,
             Err(why) => {
                 out::error(&why);
-                return Exit::Usage;
+                return Left::Exit(Exit::Usage);
             }
         },
         None if args.continue_last && !folder::has_sessions(&here) => {
@@ -132,7 +138,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     };
     if let Some(why) = missing {
         out::error(&format!("{why}. Run `blinkcode` to start a new session."));
-        return Exit::Usage;
+        return Left::Exit(Exit::Usage);
     }
     let config = look::load(&here).ok();
     let mut setup = Setup::from_environment();
@@ -152,7 +158,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     if let Some(config) = &config
         && let Some(exit) = first::at_the_start(&mut args, config, &wanted.entrance)
     {
-        return exit;
+        return Left::Exit(exit);
     }
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
@@ -166,7 +172,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     if chooses && wanted.entrance.plain {
         // Plain lines have no list to choose from.
         out::error(WHICH_SESSION);
-        return Exit::Usage;
+        return Left::Exit(Exit::Usage);
     }
     let mut chooses = chooses;
     let begins_with_earlier = args.resume.is_some() || args.continue_last;
@@ -195,12 +201,13 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             chosen: std::mem::take(&mut chosen),
         };
         match one_session(&args, screen, &wanted, begins) {
-            Next::Leave(exit) => return exit,
+            Next::Leave(exit) => return Left::Exit(exit),
+            Next::Background(handed) => return Left::ToBackground(handed),
             Next::Elsewhere { session, model, draft, waits_for_answer, look, chosen: before } => {
                 wanted.entrance.look = look;
                 chosen = Source::Before(before);
                 args.model = model.or(args.model);
-                (args.prompt, args.session_id, args.name) = (None, None, None);
+                (args.prompt, args.session_id, args.name, args.handed) = (None, None, None, None);
                 // A copy in which nothing was said is gone, and the one it was made of opens again.
                 if session.is_some() {
                     args.resume = session;
@@ -217,15 +224,24 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
                 args.began.clear();
+                args.handed = None;
                 (args.continue_last, args.fork_session) = (false, false);
             }
         }
     }
 }
 
+/// How the person left the screen.
+pub enum Left {
+    Exit(Exit),
+    /// The session goes on without them.
+    ToBackground(Box<Handed>),
+}
+
 /// What comes after a session.
 enum Next {
     Leave(Exit),
+    Background(Box<Handed>),
     /// That one, or a new one.
     Session {
         session: Option<String>,
@@ -359,6 +375,8 @@ struct Started {
     writer: SessionWriter,
     /// A copy that goes again when nothing was done in it.
     is_copy: bool,
+    /// What the person has allowed so far until the session ends.
+    given: Box<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -368,6 +386,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     let Assembled {
         session,
         session_id,
+        last_event,
         start,
         scratch,
         config,
@@ -391,7 +410,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     let mut before = Vec::new();
     let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
-        before = earlier::events(&session_id);
+        before = earlier::events(&session_id, last_event);
         name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
@@ -444,6 +463,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         background: handles.background,
         writer: handles.writer,
         is_copy: handles.is_copy,
+        given: handles.given,
         _scratch: scratch,
     })
 }
@@ -526,8 +546,10 @@ fn show(
     if let Some(background) = background.take() {
         runtime.block_on(background.over());
     }
-    runtime.shutdown_background();
-    let Over { exit, again, cut_off } = over.ok().and_then(Result::ok).unwrap_or_default();
+    // The next process can have the session only when nothing here holds it any more.
+    runtime.shutdown_timeout(GOODBYE);
+    let Over { exit, again, cut_off, in_background, handed } =
+        over.ok().and_then(Result::ok).unwrap_or_default();
     match cut_off {
         0 => {}
         1 => out::note(
@@ -537,8 +559,15 @@ fn show(
             "{many} agents were still at work and have been stopped. What they did stays, and they can go on later."
         )),
     }
+    if let Some(handed) = handed {
+        return Next::Background(Box::new(handed));
+    }
     if let Some(id) = again.as_ref().filter(|_| matches!(ended, Ok(Ended::Left | Ended::Signal(_)))) {
-        out::note(&format!("To go on: {}", args.to_come_back(id)));
+        out::note(&if in_background {
+            format!("It goes on in the background. To look in again: blinkcode --resume {id}")
+        } else {
+            format!("To go on: {}", args.to_come_back(id))
+        });
     }
     Next::Leave(match ended {
         Ok(Ended::Switched { session, draft, look, mode }) => {
@@ -567,11 +596,15 @@ struct Over {
     again: Option<String>,
     /// Agents that were at work and end with the session.
     cut_off: usize,
+    /// It goes on without this window.
+    in_background: bool,
+    /// The next process gets this, and goes on with it.
+    handed: Option<Handed>,
 }
 
 impl Default for Over {
     fn default() -> Self {
-        Self { exit: Exit::Done, again: None, cut_off: 0 }
+        Self { exit: Exit::Done, again: None, cut_off: 0, in_background: false, handed: None }
     }
 }
 
@@ -617,7 +650,15 @@ async fn relay(
     // The command line goes before the session it opens, and not before those that come later.
     let as_left = !(is_its_own && shown.is_none() && args.mode().is_some());
     let goes_on = GoesOn { as_left, chosen: background.chosen().mode(), shown };
-    let mut now = match start(&args, has_task, goes_on).await {
+    #[cfg(unix)]
+    let started = match connected::Connected::to(&args, &waiting).await {
+        Ok(Some(connected)) => return connected.follow(inbox, commands).await,
+        Ok(None) => start(&args, has_task, goes_on).await,
+        Err(failure) => Err(failure),
+    };
+    #[cfg(not(unix))]
+    let started = start(&args, has_task, goes_on).await;
+    let mut now = match started {
         Ok(mut started) => {
             if is_its_own {
                 let chosen = Chosen::of(&started.before, &started.switch);
@@ -684,6 +725,7 @@ async fn relay(
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
     let mut server_here = ServerHere::default();
     server_here.look(now.started.effort.who_answers(), inbox.clone());
+    let mut leaving = GoingOn::default();
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
@@ -712,6 +754,7 @@ async fn relay(
                 Some(event) => {
                     waiting.event(&event);
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
+                    leaving.follow(&event);
                     background.chosen().event(&event);
                     if event.agent_id.is_none() && matches!(event.body, EventBody::ModelChanged { .. }) {
                         server_here.look(now.started.effort.who_answers(), inbox.clone());
@@ -794,6 +837,9 @@ async fn relay(
                         let switch = now.started.switch.clone();
                         switching = Some(tokio::spawn(async move { switch.ready(command).await }));
                     }
+                    Command::GoToBackground => {
+                        inbox.send(notice(leaving.ask(&now.started)));
+                    }
                     command => {
                         // Work in this session, also a command of the person's own, isn't left behind.
                         if begins_work || matches!(command, Command::RunOwn(_)) {
@@ -808,11 +854,12 @@ async fn relay(
     inbox.close();
     // The program would end before this does, and leave a session nobody asked for.
     takeover.withdraw().await;
+    let handed = leaving.handed(&now.started).await;
     let Started { id, is_copy, writer, .. } = now.started;
-    if is_copy {
+    if is_copy && handed.is_none() {
         tokio::task::spawn_blocking(move || writer.discard()).await.ok();
     }
-    Over { exit: Exit::Done, again: id.filter(|_| now.was_used && !is_copy), cut_off }
+    Over { again: id.filter(|_| now.was_used && !is_copy), cut_off, handed, ..Over::default() }
 }
 
 /// After these alone nobody misses the session. A new one is on the other side: it counts as work.
@@ -823,6 +870,7 @@ fn changes_nothing(command: &Command) -> bool {
             | Command::Interrupt
             | Command::Usage
             | Command::Context
+            | Command::GoToBackground
             | Command::SetModel { .. }
             | Command::SetEffort { .. }
             | Command::SetPermissionMode { .. }

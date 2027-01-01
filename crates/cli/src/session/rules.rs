@@ -64,6 +64,11 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
     draft.handles.rules = Some(Ledger(Arc::clone(&rules)));
+    for rule in ground.cli.handed.iter().flat_map(|handed| &handed.rules) {
+        rules.remember(rule, RuleScope::Session).map_err(usage)?;
+    }
+    let given = Arc::clone(&rules);
+    draft.handles.given = Box::new(move || given.now().given.clone());
     draft.parts.permissions = main_folder::left_alone(ground, rules);
     Ok(())
 }

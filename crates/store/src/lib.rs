@@ -54,6 +54,6 @@ pub use project::{Project, ProjectId};
 pub use session::{
     AgentLeft, Appended, BrokenLine, CommandLeft, EventKind, ForkPoint, LongText, NewSession, OutputFile,
     Prompt, Record, RecordBody, Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter,
-    Spent,
+    Spent, Waiting,
 };
 pub use store::{CleanReport, CleanRules, Fork, Store};

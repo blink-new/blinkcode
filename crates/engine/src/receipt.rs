@@ -12,6 +12,7 @@ use blinkcode_protocol::{
     Cost, PaidInCredits, Receipt, Usage,
     report::{Check, FileCount, Review},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     checks::{
@@ -29,8 +30,8 @@ const MOST_CHECKS: usize = 8;
 #[derive(Default)]
 pub(crate) struct Evidence(Mutex<State>);
 
-#[derive(Default)]
-struct State {
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct State {
     /// Counts up with everything that is noted, so that "before" and "after" are clear also
     /// for calls that run side by side.
     now: u64,
@@ -44,6 +45,7 @@ struct State {
     got_on: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Checked {
     command: String,
     exit_code: i32,
@@ -77,7 +79,7 @@ impl Standing {
 }
 
 /// Where a turn began.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Mark {
     pub now: u64,
     pub event: u64,
@@ -91,6 +93,15 @@ impl Mark {
 }
 
 impl Evidence {
+    /// As it was in the process that had the session before.
+    pub fn from_state(state: State) -> Self {
+        Self(Mutex::new(state))
+    }
+
+    pub fn state(&self) -> State {
+        lock(&self.0).clone()
+    }
+
     /// The moment something begins.
     pub fn now(&self) -> u64 {
         let mut state = lock(&self.0);

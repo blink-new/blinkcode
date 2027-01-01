@@ -43,7 +43,7 @@ use schema::{CORRECTIONS, Schema};
 /// A prompt that came once, as planned, is no news.
 const ON_TIME: &str = "its time has come";
 /// How long a run waits for background commands that say nothing.
-const BACKGROUND: Duration = Duration::from_secs(10 * 60);
+pub const BACKGROUND: Duration = Duration::from_secs(10 * 60);
 
 /// Runs the task of the command line on a runtime of its own and says how it ended.
 pub fn main(args: RunArgs) -> Exit {
@@ -283,15 +283,7 @@ async fn drive(
                 // They have only begun to start, and what they add is asked for. A screen shows them later.
                 servers.mcp.settled(session::PATIENCE).await;
             }
-            let command = match command {
-                Some(command) => command,
-                None => Command::Prompt {
-                    parts: std::iter::once(task + &schema.unwrap_or_default())
-                        .chain(attached)
-                        .map(|text| Part::Text { text })
-                        .collect(),
-                },
-            };
+            let command = command.unwrap_or_else(|| prompt_of(task + &schema.unwrap_or_default(), attached));
             session.send(command).await;
         }
         Input::Lines => lines = Lines::read(),
@@ -384,6 +376,12 @@ async fn drive(
     }
 }
 
+/// The words of the person, and the files that go with them.
+pub fn prompt_of(task: String, attached: Option<String>) -> Command {
+    let texts = std::iter::once(task).chain(attached);
+    Command::Prompt { parts: texts.map(|text| Part::Text { text }).collect() }
+}
+
 async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer) {
     if run.echo && order.line["type"] == "user" {
         let mut line = order.line;
@@ -395,7 +393,7 @@ async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer)
 }
 
 /// `-f` and `-i` name files as `@` does in a prompt, and one that isn't there ends the run.
-fn attached(args: &RunArgs) -> Result<Option<String>, Failure> {
+pub fn attached(args: &RunArgs) -> Result<Option<String>, Failure> {
     let files: Vec<&PathBuf> = args.file.iter().chain(&args.image).collect();
     if let Some(missing) = files.iter().find(|file| !file.exists()) {
         return Err(Failure::usage(format!("There is no file {} to attach.", missing.display())));
@@ -448,7 +446,7 @@ fn planned(schedule: &Schedule) -> String {
 }
 
 /// Commands that are no prompt.
-fn own_command(task: &str) -> Option<Command> {
+pub fn own_command(task: &str) -> Option<Command> {
     let task = task.trim();
     let (name, rest) = task.split_once(char::is_whitespace).unwrap_or((task, ""));
     match (name, rest.trim()) {
@@ -470,7 +468,7 @@ fn prompt(text: String) -> Command {
 
 /// What is known about the run so far.
 #[derive(Default)]
-struct Report {
+pub struct Report {
     /// The last words of the main agent.
     answer: String,
     structured: Option<Value>,
@@ -485,18 +483,18 @@ struct Report {
     receipt: Option<Receipt>,
     models: BTreeMap<String, (Usage, Option<Cost>)>,
     /// Commands the model sent to the background. The run waits for them.
-    background: BTreeSet<String>,
+    pub background: BTreeSet<String>,
     /// Those whose time was up. They end with the run.
-    late: BTreeMap<String, String>,
+    pub late: BTreeMap<String, String>,
     /// What goes on when this run is over.
     left: Vec<LeftRunning>,
     /// Agents at work.
-    agents: usize,
-    in_turn: bool,
+    pub agents: usize,
+    pub in_turn: bool,
     /// Prompts that will come by themselves.
-    schedules: BTreeSet<String>,
+    pub schedules: BTreeSet<String>,
     /// Questions that wait for an answer.
-    questions: usize,
+    pub questions: usize,
     /// The result of the last turn was printed already.
     is_told: bool,
 }
@@ -537,7 +535,7 @@ impl Report {
         }
     }
 
-    fn take(&mut self, event: &Event) {
+    pub fn take(&mut self, event: &Event) {
         match &event.body {
             EventBody::PermissionRequested { .. }
             | EventBody::QuestionAsked { .. }
@@ -615,7 +613,7 @@ impl Report {
         self.receipt.as_ref().and_then(|receipt| receipt.review.as_ref()).is_some_and(|review| !review.passed)
     }
 
-    fn exit(&self) -> Exit {
+    pub fn exit(&self) -> Exit {
         let kind = self.error.as_ref().map(|(kind, ..)| *kind);
         self.outcome.map_or(Exit::Done, |outcome| Exit::of_turn(outcome, kind))
     }

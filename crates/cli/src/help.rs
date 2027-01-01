@@ -52,6 +52,7 @@ const GROUPS: [(&str, &[&str]); 8] = [
             "name",
             "no_session_persistence",
             "worktree",
+            "background",
         ],
     ),
     ("Model", &["model", "fallback_model", "effort"]),

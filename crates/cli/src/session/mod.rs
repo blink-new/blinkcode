@@ -15,6 +15,7 @@ mod extensions;
 mod facts;
 mod files;
 mod ground;
+mod handed;
 mod live;
 mod main_folder;
 mod notes;
@@ -65,6 +66,7 @@ pub use extensions::moment;
 pub use facts::{asks_about_a_home, needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
+pub use handed::Handed;
 use live::Headline;
 pub use live::{Live, said as problems};
 pub use own_models::{may_be_shown, zero_retention};
@@ -75,6 +77,8 @@ pub use servers::PATIENCE;
 pub use swarm::homes as swarm_homes;
 pub use switch::Switch;
 pub use walls::Held;
+#[cfg(unix)]
+pub use who_pays::{Left, WhoPays};
 
 /// The name of the Blink gateway among the providers.
 pub const BLINK: &str = "blink";
@@ -195,6 +199,8 @@ pub struct GoesOn {
 pub struct Assembled {
     pub session: Session,
     pub session_id: String,
+    /// The number of the last event in its file before it began.
+    pub last_event: u64,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
     /// Temporary files. They are deleted when this is dropped.
@@ -223,6 +229,17 @@ pub fn settings_at(cli: &RunArgs, folder: &Path) -> Result<Config, Failure> {
     settings::load_config(cli, paths, folder.to_owned(), &Notes::new(true))
 }
 
+/// The id of the session that `--resume` or `--continue` mean, to go on with itself and not with a
+/// copy.
+#[cfg(unix)]
+pub fn wanted_session(cli: &RunArgs, data: &Path, folder: &Path) -> Result<Option<String>, Failure> {
+    if cli.fork_session || cli.resume.is_none() && !cli.continue_last {
+        return Ok(None);
+    }
+    let store = blinkcode_store::Store::open(data).map_err(failed)?;
+    Ok(saved::earlier_one(cli, &store, folder)?.map(|id| id.to_string()))
+}
+
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
 pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
@@ -230,6 +247,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     let mut draft = Draft::new(&ground)?;
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
+    let last_event = ground.saved.writer.last_seq();
     let Draft { parts, options, start, handles, .. } = draft;
     let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
     notes.give_to(&live);
@@ -238,6 +256,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         swarm: options.resume.as_ref().and_then(|resume| resume.swarm.clone()),
         session: Session::start(parts, options),
         session_id,
+        last_event,
         start,
         scratch: saved.scratch,
         config,

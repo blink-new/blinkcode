@@ -4,6 +4,8 @@ use std::collections::HashSet;
 
 use blinkcode_config::Paths;
 use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, Part, Role, ToolContent, event::TurnOutcome};
+#[cfg(unix)]
+use blinkcode_store::StoreError;
 use blinkcode_store::{Record, RecordBody, SessionId, SessionReader, Store};
 
 use crate::plan_credits;
@@ -14,17 +16,26 @@ const PIECE: usize = 2_000;
 /// session would open slowly.
 const WHOLE: usize = 200;
 
-/// The session as its file has it. What can't be read is left out: the engine has already
-/// taken the session, and this is only for the eyes.
-pub fn events(session_id: &str) -> Vec<Event> {
+/// The session as its file has it up to the event `upto`, which its last program wrote. What can't be read is
+/// left out: the engine has already taken the session, and this is only for the eyes.
+pub fn events(session_id: &str, upto: u64) -> Vec<Event> {
+    let (mut out, copied) = so_far(session_id, upto);
+    leave_open_requests_out(&mut out, copied);
+    end_what_was_cut_off(&mut out);
+    out
+}
+
+/// The same while another program works in it: what is open there can be answered, and goes on. With the number
+/// of the last event that was copied from another session.
+pub fn so_far(session_id: &str, upto: u64) -> (Vec<Event>, u64) {
     let read = || {
         let paths = Paths::from_env().ok()?;
         let id = session_id.parse::<SessionId>().ok()?;
         let store = Store::open(&paths.data).ok()?;
         Some((store.read(&id).ok()?, store.summary(&id).ok()?.title))
     };
-    let Some((reader, title)) = read() else { return Vec::new() };
-    let mut out = all(&reader);
+    let Some((reader, title)) = read() else { return (Vec::new(), 0) };
+    let mut out = all(&reader, upto);
     leave_out_what_was_given_back(&mut out, reader.copied());
     say_where_the_copy_ends(&mut out, reader.copied(), &title);
     // The page of `/context` was asked for then. Now it would lie over the conversation.
@@ -32,19 +43,57 @@ pub fn events(session_id: &str) -> Vec<Event> {
         matches!(body, EventBody::Context { .. }) || plan_credits::is_old_explanation(body)
     };
     out.retain(|event| !is_past(&event.body));
-    leave_open_requests_out(&mut out);
-    end_what_was_cut_off(&mut out);
-    out
+    (out, reader.copied())
 }
 
-/// Every event of the file that this version knows, in their order.
-fn all(reader: &SessionReader) -> Vec<Event> {
+/// The number of the last event in its file.
+#[cfg(unix)]
+pub fn last_seq(session_id: &str) -> u64 {
+    let read = || Store::open(&Paths::from_env().ok()?.data).ok()?.read(&session_id.parse().ok()?).ok();
+    read().map_or(0, |reader| reader.last_seq())
+}
+
+/// What a session has cost so far, in dollars.
+#[cfg(unix)]
+pub fn spent_by(session_id: &str) -> f64 {
+    let read = || {
+        let paths = Paths::from_env().ok()?;
+        let reader = Store::open(&paths.data).ok()?.read(&session_id.parse().ok()?).ok()?;
+        Some(reader.replay(None).ok()?.spent.values().map(|of_model| of_model.usd).sum())
+    };
+    read().unwrap_or(0.0)
+}
+
+/// What the file holds after one event and up to another, as it is, or why it can't be read.
+#[cfg(unix)]
+pub fn recorded(session_id: &str, after: u64, upto: u64) -> Result<Vec<Event>, String> {
+    let paths = Paths::from_env().map_err(|error| error.to_string())?;
+    let words = |error: StoreError| error.to_string();
+    let id = session_id.parse::<SessionId>().map_err(words)?;
+    let reader = Store::open(&paths.data).and_then(|store| store.read(&id)).map_err(words)?;
+    let first = reader.position(after).map_or(0, |position| position + 1);
+    let mut records = Vec::new();
+    for from in (first..reader.len()).step_by(PIECE) {
+        records.extend(reader.records(from..(from + PIECE).min(reader.len())).map_err(words)?);
+        if records.last().is_some_and(|record| record.seq >= upto) {
+            break;
+        }
+    }
+    records.retain(|record| record.seq > after && record.seq <= upto);
+    records.iter_mut().for_each(|record| bring_words_back(&reader, record));
+    bring_outputs_back(&reader, &mut records, &mut { WHOLE });
+    Ok(records.into_iter().filter_map(to_event).collect())
+}
+
+/// Every event of the file that this version knows, in their order, up to the event `upto`.
+fn all(reader: &SessionReader, upto: u64) -> Vec<Event> {
     let mut out = Vec::with_capacity(reader.len());
     let mut whole = WHOLE;
     // From the end, because the newest outputs are there in full. All records at once would take as much memory again
     // as what stays of them.
     for to in (1..=reader.len()).rev().step_by(PIECE) {
         let mut records = reader.records(to.saturating_sub(PIECE)..to).unwrap_or_default();
+        records.retain(|record| record.seq <= upto);
         records.iter_mut().for_each(|record| bring_words_back(reader, record));
         bring_outputs_back(reader, &mut records, &mut whole);
         out.extend(records.into_iter().rev().filter_map(to_event));
@@ -156,14 +205,18 @@ fn say_where_the_copy_ends(events: &mut Vec<Event>, last: u64, title: &str) {
     events.splice(end..end, [start, note]);
 }
 
-/// The program ended while something waited for the person. Nobody listens to an answer now. A plan can still be
-/// read, so it stays, as one that nobody approved.
-fn leave_open_requests_out(events: &mut Vec<Event>) {
+/// The program ended while something waited for the person. Nobody listens to an answer now. What was open at
+/// the very end is asked again. An earlier plan can still be read, so it stays, as one that nobody approved.
+fn leave_open_requests_out(events: &mut Vec<Event>, copied: u64) {
     let mut answered = HashSet::new();
+    let mut is_last_turn = true;
     let mut kept = Vec::with_capacity(events.len());
     // From the end, because each start of the program counts its requests from the beginning.
     for event in std::mem::take(events).into_iter().rev() {
         match &event.body {
+            EventBody::TurnStarted { .. } | EventBody::TurnFinished { .. } if event.agent_id.is_none() => {
+                is_last_turn = false;
+            }
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. }
             | EventBody::PlanAnswered { request_id, .. } => drop(answered.insert(request_id.clone())),
@@ -174,8 +227,11 @@ fn leave_open_requests_out(events: &mut Vec<Event>) {
                 continue;
             }
             EventBody::PlanProposed { request_id, .. } if !answered.remove(request_id) => {
+                if is_last_turn && event.agent_id.is_none() && event.seq > copied {
+                    continue;
+                }
                 let (request_id, agent_id) = (request_id.clone(), event.agent_id.clone());
-                let body = EventBody::PlanAnswered { request_id, approved: false, plan: None };
+                let body = EventBody::PlanAnswered { request_id, approved: false, plan: None, by: None };
                 kept.push(Event { seq: event.seq, at: event.at, agent_id, body });
             }
             _ => {}
@@ -270,33 +326,42 @@ mod tests {
 
     use super::*;
 
-    /// Killed twice while something waited, with the same numbers of requests: what has no answer of its own is open.
+    /// Killed three times while something waited, with the same numbers of requests: what has no answer of its own is
+    /// open. The last one is asked again, so it isn't shown twice. In a copy it isn't asked.
     #[test]
     fn what_waited_in_an_earlier_run_is_not_open_for_ever() {
         let bodies = [
             json!({"type": "plan_proposed", "request_id": "1", "plan": "first"}),
+            json!({"type": "turn_started", "turn": 2}),
             json!({"type": "plan_proposed", "request_id": "1", "plan": "second"}),
             json!({"type": "plan_answered", "request_id": "1", "approved": true}),
             json!({"type": "question_asked", "request_id": "2", "questions": []}),
             json!({"type": "question_asked", "request_id": "2", "questions": []}),
             json!({"type": "question_answered", "request_id": "2", "answers": []}),
+            json!({"type": "turn_started", "turn": 3}),
+            json!({"type": "plan_proposed", "request_id": "1", "plan": "third"}),
         ];
-        let mut events: Vec<Event> = bodies
+        let events: Vec<Event> = bodies
             .into_iter()
             .map(|body| Event { seq: 1, at: 1, agent_id: None, body: serde_json::from_value(body).unwrap() })
             .collect();
-        leave_open_requests_out(&mut events);
-        let left: Vec<String> = events
-            .iter()
-            .map(|event| match &event.body {
+        let left = |copied: u64| -> Vec<String> {
+            let mut events = events.clone();
+            leave_open_requests_out(&mut events, copied);
+            let word = |event: &Event| match &event.body {
                 EventBody::PlanProposed { plan, .. } => plan.clone(),
                 EventBody::PlanAnswered { approved, .. } => format!("approved: {approved}"),
                 EventBody::QuestionAsked { .. } => "asked".into(),
                 EventBody::QuestionAnswered { .. } => "answered".into(),
+                EventBody::TurnStarted { .. } => "turn".into(),
                 other => panic!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(left, ["first", "approved: false", "second", "approved: true", "asked", "answered"]);
+            };
+            events.iter().map(word).collect()
+        };
+        let before =
+            ["first", "approved: false", "turn", "second", "approved: true", "asked", "answered", "turn"];
+        assert_eq!(left(0), before);
+        assert_eq!(left(1), [&before[..], &["third", "approved: false"]].concat());
     }
 
     /// It is read from the end and a piece at a time, which nobody may see: every event is there, in its order, and the
@@ -318,7 +383,7 @@ mod tests {
             assert_eq!(saved.unsaved, None);
         }
         let reader = store.read(session.id()).unwrap();
-        let events = all(&reader);
+        let events = all(&reader, reader.last_seq());
         assert_eq!(events.len(), reader.len());
         assert!(events.is_sorted_by(|one, next| one.seq < next.seq));
         let is_whole = events.iter().filter_map(|event| match &event.body {

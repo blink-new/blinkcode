@@ -87,7 +87,8 @@ fn greet(line: &str) -> Result<HostEvent, Failure> {
             "This version of Blink Code speaks version {HOST_VERSION} of these messages, not {version}."
         )));
     }
-    Ok(HostEvent::Hello { version: HOST_VERSION, program: env!("CARGO_PKG_VERSION").into() })
+    let program = env!("CARGO_PKG_VERSION").into();
+    Ok(HostEvent::Hello { version: HOST_VERSION, program, can: Vec::new(), may_spend_usd: None })
 }
 
 /// Which session a line is about, and whether it could be followed.
@@ -103,6 +104,10 @@ fn follow(host: &mut Host, line: &str) -> (Option<String>, Result<(), Failure>) 
         Ok(HostCommand::Close { session }) => {
             let done = host.close(&session);
             (Some(session), done)
+        }
+        Ok(HostCommand::Attach { session, .. } | HostCommand::Leave { session }) => {
+            let why = "Only the socket of a session in the background knows `attach` and `leave`, and says so in `can`.";
+            (Some(session), Err(Failure::usage(why)))
         }
     }
 }

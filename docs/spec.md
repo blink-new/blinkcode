@@ -94,6 +94,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
 | `lsp` | New errors after an edit, from the language servers a person has | `api` |
 | `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
+| `background` | Sessions without a window: the socket and who may come in, starting without a terminal, several readers of one session | `protocol` |
 | `swarm` | What a swarm may do next, its copies of the project, joining and proving their work | `protocol`, `config` |
 | `engine` | The loop, subagents, compaction, hooks, budgets, and the agents of a swarm | all of the above |
 | `tui` | The screen | `protocol` |
@@ -103,7 +104,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **On a bad line** the connection to the provider is opened when the session starts and when the person comes back to the terminal, with a question for the front page and without a key. When a first connection isn't ready after 0.6 s, a second one is opened beside it. The one that is ready first carries the request and the other never becomes a connection, so a request goes out once. The same happens when a request stands still for 2 s before all of it was sent: whoever has its end carries it. A connection that says nothing gets a ping after 10 s and has 10 s to answer: whoever gives up sooner asks, and pays, twice, because what was sent before a line stood still arrives after it. The session file keeps for each call the provider's id, the first byte, the first word and the whole time (`call_timed`), and `/status` shows them for the last one.
 
-**One process.** No background server starts by itself. One engine runs many sessions and agents as tasks.
+**One process.** No background server starts by itself, and none always runs. One engine runs many sessions and agents as tasks. A session that the person sends to the background has a process of its own, which ends with its work.
 
 **Queues are bounded.** Text that arrives faster than it can be drawn is merged, never dropped. A slow reader gets a fresh snapshot instead of a growing queue.
 
@@ -385,6 +386,28 @@ They are named before the command runs and on the undo screen. Nothing can take 
 **A review** (`blinkcode review`, or `/review` in a session) hands what isn't committed, a branch, a commit or a pull request to a fresh agent that can't change files. It gets the difference and, where there is one, what the author said it is for. Git and `gh` only read, and programs a repository names in its own configuration don't run before the folder is trusted. Findings end the run with exit code 11. Nothing is posted. In a session the report is an answer like any other, so the next prompt can speak of it. There `/review` lists what can be reviewed, each with its files and lines, and Enter on one is the yes; words behind the command are for the reviewer, and it starts at once.
 
 **`/context`** takes the next request apart: our instructions, each tool, each server, each instruction file, and each tool call with its result. The parts add up to the count of the provider. Before the first prompt nothing was sent and nobody has counted, so it takes the request that would go out now, says "about", and names the servers that are still starting. Looking changes nothing about that request. On the screen it is a page: one bar for how full the conversation is, what fills it in at most seven groups with the largest things by name, and what can be done about it. `d` lists every part.
+
+## Sessions in the background
+
+`blinkcode --background "…"` starts a session that goes on when the terminal is closed. It prints the id, and `blinkcode --resume <id>` looks in while it runs, from any folder, and opens the session file afterwards. `blinkcode agents` lists it with what it waits for. Several screens can look at the same time. Leaving ends only the window. This works on macOS and Linux so far.
+
+**`/background` in a session** does the same with one that is on the screen, also in the middle of a turn. The step at work comes to its end, the window closes, and another process goes on with the next step. What was typed and not read yet, "always allow" until the end of the session, loops, a goal, and what the receipt knows so far go along, so the turn has one receipt for all of it. Commands and agents that run beside the turn belong to the window and end with it; they are named first. Two processes never have a session at once: the next one starts when this one has let go of it. When it doesn't start, the session goes on here.
+
+- **Limits are said before the first request:** what the person or the settings give, or else 8 hours of work and the AI balance with half of the credits that the plan has left, $10 at most, and $3 when the account doesn't say what is left. It is said in what really pays: "at most 40 of your 120 credits". When the answers say that a credit counts less than we thought, the limit gets smaller with it, and it never grows. Time in which it waits for the person doesn't count, and neither does time in which the computer sleeps: it goes on when that wakes. A model without a known price isn't started, because nobody would read that its limit can't be kept.
+- **Each has a limit of its own.** So before one starts it says how many others are at work in the background, and what all of them may still spend together with it.
+- **`blinkcode agents stop <id>` stops one** from any shell, with the commands it runs. It can be resumed. Esc on a screen that looks in stops its turn, and a goal or a loop with it.
+- **It ends by itself** when its work is done and nobody looks. When it has a question it waits 24 hours (`background.waitHours`) by the clock on the wall, then ends in order. A question, and the end of the work, come as a notification of the system when nobody looks (`screen.notify`). It names the folder and nothing else. Every end can be gone on with.
+- **The task, and nothing else about the session, passes through a pipe** to the new process. It isn't among its arguments, where every program on the computer could read it.
+
+**The wire is that of `app-server`,** so there is only one: the messages of [host.rs](../crates/protocol/src/host.rs) over a socket, with two more. `attach` joins a session that runs, because joining changes nothing about it and `open` would. `after` in it names the last event the client knows. Everything recorded since then comes first, then the answers that are on their way, joined, then all that happens, each event once. `leave` ends the reading, and so does a connection that breaks. `close` ends the session. A reader that doesn't keep up is let go after 4,096 events and joins again with `after`; it holds up neither the session nor anybody else.
+
+**Whoever is connected can say yes to everything the session asks.** So:
+
+- The socket lies in our data folder, which is closed to everybody else and hidden from every command in the sandbox. The system names the user and the process on the other side; what the client says of itself counts for nothing.
+- **A process that a command of a session has started is refused,** also outside the sandbox: a `blinkcode` that runs a session is among its parents. One that cuts itself loose from its parents isn't seen that way. So a command that starts `blinkcode` to go into a session (`attach`, `--resume`, `--continue`) is asked about in every mode, and only the person can answer: no rule, no hook and no model. A program that hides what it starts gets past that question, but not past the one for leaving the sandbox. Whoever the system can't place is refused too, such as a program in another container.
+- **Every other program of the same person can connect and answer,** as with tmux or an SSH agent. What it says counts as the person's own words, also for the judge of the mode `auto`; the event of its joining says which program it was.
+- An answer counts only for the question it names, while that question is open. Modes, models, settings and saved rules can't be changed over the wire, and a plan can't be approved into `bypass`.
+- Everybody who joins or leaves is an event that all see and the session file keeps, with the process and its program. An answer that came over a connection names it.
 
 ## The screen
 

@@ -60,6 +60,9 @@ pub struct Handles {
     pub servers: Option<crate::servers::Servers>,
     /// Who pays, when that is a Blink account.
     pub payer: Option<Payer>,
+    /// For a session in the background.
+    #[cfg(unix)]
+    pub who_pays: Arc<WhoPays>,
     /// What the command line or the settings give. It can go to this one, whatever it goes on in.
     pub begins_in: PermissionMode,
     /// The mode it has from its first moment, when that isn't the one of the command line or the settings.
@@ -74,6 +77,8 @@ pub struct Handles {
     pub writer: SessionWriter,
     /// It is a copy, only because the session itself is open in another program.
     pub is_copy: bool,
+    /// What the person has allowed so far until the session ends.
+    pub given: Box<dyn Fn() -> Vec<String> + Send + Sync>,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -103,6 +108,7 @@ impl Draft {
         let limits = undo_limits(&ground.config);
         let journal = saved.store.journal(&saved.writer, ground.roots.clone(), limits).map_err(failed)?;
         let stands_in_at_blink = Arc::default();
+        let who_pays = Arc::new(WhoPays::new(&provider.net));
         let parts = Parts::new(
             Arc::new(providers.clone()),
             Arc::new(Models {
@@ -111,7 +117,7 @@ impl Draft {
                 live: Arc::clone(&ground.live),
                 learned: std::sync::Mutex::default(),
                 looked: tokio::sync::Mutex::default(),
-                who_pays: WhoPays::new(&provider.net),
+                who_pays: Arc::clone(&who_pays),
                 stands_in_at_blink: Arc::clone(&stands_in_at_blink),
             }),
             Arc::new(ground.trial.runner()),
@@ -148,6 +154,8 @@ impl Draft {
         options.masker = ground.notes.masker.clone();
         options.version = env!("CARGO_PKG_VERSION").into();
         options.resume = saved.resume.clone();
+        options.handed = ground.cli.handed.as_ref().map(|handed| handed.at_work.clone());
+        options.waits_for_word = ground.cli.waits_for_word;
         options.review = review(ground);
         options.reviewer = settings.review.model.clone();
         let switch = Switch {
@@ -174,6 +182,8 @@ impl Draft {
                 effort,
                 servers: None,
                 payer: None,
+                #[cfg(unix)]
+                who_pays,
                 begins_in: PermissionMode::Default,
                 goes_on_in: None,
                 held_by: None,
@@ -181,6 +191,7 @@ impl Draft {
                 background,
                 writer: saved.writer.clone(),
                 is_copy: saved.is_copy,
+                given: Box::new(Vec::new),
             },
         })
     }

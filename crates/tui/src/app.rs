@@ -1023,7 +1023,7 @@ impl App {
                 self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Plan", "not approved");
                 self.proposed = Some(plan);
             }
-            EventBody::PlanAnswered { request_id, approved, plan } => {
+            EventBody::PlanAnswered { request_id, approved, plan, .. } => {
                 self.withdraw(&request_id);
                 let proposed = self.proposed.take();
                 let note = match (approved, self.mode) {

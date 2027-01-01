@@ -53,6 +53,7 @@ impl AgentHost {
             suggested_rule: None,
             destructive,
             by_mode: false,
+            only_person: false,
         };
         // It has no turn that could be interrupted. A no ends it.
         let answered = self.shared.ask_permission(self, question, &CancellationToken::new()).await;

@@ -9,12 +9,13 @@ use std::{
 };
 
 use blinkcode_api::{Confinement, ModelError, ToolOutput};
-use blinkcode_engine::Resume;
+use blinkcode_engine::{Resume, WaitingCalls};
 use blinkcode_protocol::{
-    Command, Decision, ErrorKind, Event, EventBody, FinishReason, Message, ModelEvent, PermissionMode, Role,
-    RuleScope, TurnOutcome,
+    Command, Decision, ErrorKind, Event, EventBody, FinishReason, Message, ModelEvent, Part, PermissionMode,
+    Role, RuleScope, ToolCall, ToolContent, ToolResult, TurnOutcome,
     schedule::{Schedule, When},
 };
+use serde_json::json;
 use support::*;
 use tokio::sync::Notify;
 
@@ -887,4 +888,80 @@ async fn counting_ends_when_nobody_waits_for_it() {
     ended(2).await;
     session.send(Command::Shutdown).await;
     ended(3).await;
+}
+
+/// AGENT-267: the program ended while a question was open. Whoever goes on with the session is asked
+/// again at once, and the answer goes to the same call. What had run beside it doesn't run again.
+#[tokio::test]
+async fn an_open_question_is_asked_again_for_the_same_call() {
+    let made = ["a", "b", "c"].map(|id| ToolCall {
+        id: id.into(),
+        name: if id == "b" { "Bash" } else { "Read" }.into(),
+        arguments: json!({ "path": id }).to_string(),
+    });
+    let result = |id: &str, text: &str| ToolResult {
+        call_id: id.into(),
+        content: vec![ToolContent::Text { text: text.into() }],
+        is_error: false,
+    };
+    let answered = made.each_ref().map(|call| Part::ToolResult(result(&call.id, "Not run")));
+    let resume = Resume {
+        messages: vec![
+            Message::user("go"),
+            Message { role: Role::Assistant, parts: made.clone().map(Part::ToolCall).into() },
+            Message { role: Role::Tool, parts: answered.into() },
+        ],
+        waiting: Some(WaitingCalls {
+            calls: made[1..].to_vec(),
+            asked: vec!["b".into()],
+            results: vec![result("a", "found")],
+        }),
+        turn: 1,
+        ..Resume::default()
+    };
+    let stage = || {
+        let tools = [FakeTool::echo("Read").reads(), FakeTool::echo("Bash")];
+        let mut stage = Stage::new([say("done")]).asks_about("Bash");
+        stage.resume = Some(resume.clone());
+        tools.into_iter().fold(stage, Stage::with)
+    };
+    let attended = stage();
+    let session = attended.start();
+    let question = wait_for(&session, "the question", is_question).await;
+    assert!(attended.requests().is_empty(), "to ask again costs nothing");
+    answer(&session, request_id(&question), Decision::Allow).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    let sent = results(&attended.requests()[0]);
+    let ids: Vec<&str> = sent.iter().map(|result| result.call_id.as_str()).collect();
+    assert_eq!((ids, text_of(&sent[0]).as_str()), (vec!["a", "b", "c"], "found"));
+    assert_eq!((attended.tools[0].count(), attended.tools[1].count()), (1, 1), "the first ran before");
+
+    // A freer mode is no answer to it, neither now nor while it is open. What nobody was asked about goes by the mode.
+    {
+        let mut freer = stage();
+        freer.mode = PermissionMode::Bypass;
+        let session = freer.start();
+        let question = wait_for(&session, "the question", is_question).await;
+        let EventBody::PermissionRequested { reason, .. } = &question.body else { panic!("{question:?}") };
+        assert_eq!(reason, "It waited for your answer when the program ended");
+        session.send(Command::SetPermissionMode { mode: PermissionMode::Plan }).await;
+        session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
+        session.send(Command::Usage).await;
+        wait_for(&session, "what was sent before", |body| matches!(body, EventBody::Usage { .. })).await;
+        assert_eq!((freer.tools[1].count(), freer.requests().len()), (0, 0));
+        answer(&session, request_id(&question), Decision::Allow).await;
+        assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+        assert_eq!((freer.tools[0].count(), freer.tools[1].count()), (1, 1));
+    }
+
+    // With nobody there nothing starts by itself, and the model reads that it never ran.
+    let mut alone = stage();
+    alone.attended = false;
+    let session = alone.start();
+    session.idle().await;
+    assert!(alone.requests().is_empty());
+    session.send(prompt_of("go on")).await;
+    until_turn_ends(&session).await;
+    assert!(format!("{:?}", alone.requests()[0].messages).contains("Not run"));
+    assert_eq!((alone.tools[0].count(), alone.tools[1].count()), (0, 0));
 }

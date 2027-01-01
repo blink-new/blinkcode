@@ -43,6 +43,18 @@ pub enum HostCommand {
     Send { session: String, command: Command },
     /// End a session: what runs is stopped, and `closed` is the last word about it.
     Close { session: String },
+    /// Join a session that runs already, in the background for example. Only a program that says so
+    /// in its `hello` can do that. Everything recorded after the event `after` comes first, then
+    /// the answers that are on their way, joined, and then the rest as it happens.
+    Attach {
+        session: String,
+        /// The id of the session, whole.
+        id: String,
+        #[serde(default)]
+        after: u64,
+    },
+    /// Read no more of a session that was joined. It goes on, also when the connection breaks.
+    Leave { session: String },
 }
 
 /// A field with a typing mistake is an error, because it could be the one that protects something.
@@ -107,6 +119,12 @@ pub enum HostEvent {
         version: u32,
         /// The version of Blink Code.
         program: String,
+        /// What not every program of this version can do: `attach`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        can: Vec<String>,
+        /// What the session in the background behind this connection may still spend.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_spend_usd: Option<f64>,
     },
     Opened(Opened),
     Event {
@@ -172,6 +190,8 @@ mod tests {
             open,
             json!({"type": "send", "session": "a", "command": {"type": "interrupt"}}),
             json!({"type": "close", "session": "a"}),
+            json!({"type": "attach", "session": "a", "id": "0198", "after": 41}),
+            json!({"type": "leave", "session": "a"}),
         ];
         for line in lines {
             let command: HostCommand = serde_json::from_value(line.clone()).unwrap();
@@ -179,6 +199,7 @@ mod tests {
         }
         let events = [
             json!({"type": "hello", "version": 1, "program": "0.1.0"}),
+            json!({"type": "hello", "version": 1, "program": "0.1.0", "can": ["attach"], "may_spend_usd": 7.5}),
             json!({"type": "opened", "session": "a", "id": "0198", "model": "m", "permission_mode": "default", "modes": ["default", "plan"], "tools": ["Read"]}),
             json!({"type": "event", "session": "a", "event": {"seq": 1, "at": 2, "type": "turn_started", "turn": 1}}),
             json!({"type": "idle", "session": "a"}),

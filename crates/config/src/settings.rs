@@ -94,6 +94,8 @@ settings! {
         review "review": ReviewSettings = Join, Anyone;
         /// How saved sessions are kept.
         sessions "sessions": Sessions = Join, Person;
+        /// Sessions that go on without a window.
+        background "background": BackgroundSettings = Join, Person;
         /// How Git worktrees are made.
         worktree "worktree": Worktree = Join, Trusted;
 
@@ -435,6 +437,12 @@ settings! {
         at_percent "atPercent": Option<u64> = Replace, Anyone;
         /// What a summary should keep.
         instructions "instructions": Option<String> = Replace, Anyone;
+    }
+
+    /// Sessions that go on without a window.
+    pub struct BackgroundSettings {
+        /// How many hours one waits for your answer before it ends. Without it that is 24.
+        wait_hours "waitHours": Option<f64> = Replace, Person;
     }
 
     /// Limits and defaults for agents started by the agent.

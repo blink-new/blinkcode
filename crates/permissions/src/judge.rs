@@ -1995,6 +1995,9 @@ impl Judge<'_> {
         if let Some(why) = found.filter(|_| !only_tries) {
             judged.destroys = Some(why.into());
         }
+        if let Some(why) = joins_a_session(path.first().unwrap_or(&""), words) {
+            judged.always = Some(why.into());
+        }
         // The disk, the home folder and whole projects are asked about in every mode.
         let whole = matches!(
             path.first(),
@@ -2306,6 +2309,53 @@ fn program_name(program: &str) -> Option<String> {
     ["/bin", "/usr/bin", "/sbin", "/usr/sbin", "/usr/local/bin", "/opt/homebrew/bin"]
         .contains(&folder)
         .then(|| name.to_owned())
+}
+
+/// Why the person has to know that it starts this program: it goes into a session, which may be running. Whoever is in one can say yes in
+/// the person's place, and stop it. With `-p` it never goes into one that runs. One in the
+/// background goes on without the session that started it. What another program starts is looked for in its words.
+fn joins_a_session(program: &str, words: &[Word]) -> Option<&'static str> {
+    const GOES_IN: &str =
+        "it goes into a session of yours, where it could answer questions in your place or stop the work";
+    const GOES_ON: &str =
+        "it starts a session that goes on without this one, with money of its own, and esc doesn't stop it";
+    // `blinkcode@latest` is how `npx` is told a version.
+    let is_ours = |name: &str| {
+        let name = name.rsplit(['/', '\\']).next().and_then(|name| name.split('@').next());
+        matches!(name, Some("blinkcode" | "blinkcode.exe"))
+    };
+    let mut said: Vec<&str> = words.iter().map(Word::start).collect();
+    if !is_ours(program) {
+        if !starts_anything(program) && !matches!(program, "tmux" | "npm" | "pnpm" | "yarn" | "bun") {
+            return None;
+        }
+        let of_a_name = |c: char| c.is_alphanumeric() || "-_./\\=@".contains(c);
+        let parts =
+            said.iter().flat_map(|text| text.split(|c| !of_a_name(c))).filter(|part| !part.is_empty());
+        // `npm exec blinkcode -- --resume x`: what stands behind the first `--` is ours.
+        let ours = parts.skip_while(|part| !is_ours(part)).skip(1).enumerate();
+        said = ours.filter(|(at, part)| *at > 0 || *part != "--").map(|(_, part)| part).collect();
+    }
+    let mut joins =
+        said.first() == Some(&"attach") || said.first() == Some(&"agents") && said.contains(&"stop");
+    let mut goes_on = false;
+    for word in said.iter().take_while(|word| **word != "--") {
+        if let Some(name) = word.strip_prefix("--") {
+            if name == "print" {
+                return None;
+            }
+            let name = name.split('=').next();
+            joins |= matches!(name, Some("resume" | "continue"));
+            goes_on |= matches!(name, Some("background" | "bg"));
+        } else if let Some(letters) = word.strip_prefix('-') {
+            // What stands behind another letter can be its value, as in `-mgpt`.
+            if letters.trim_start_matches('c').starts_with('p') {
+                return None;
+            }
+            joins |= letters.contains(['r', 'c']);
+        }
+    }
+    if joins { Some(GOES_IN) } else { goes_on.then_some(GOES_ON) }
 }
 
 /// Programs that run what they are given. A rule for one would allow everything.

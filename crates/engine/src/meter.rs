@@ -7,6 +7,7 @@ use std::{
 
 use blinkcode_api::{Price, Purse};
 use blinkcode_protocol::{Cost, Usage};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::{Claim, FromTill, Room, Surcharge, Till, host::AgentHost, lock};
@@ -39,7 +40,7 @@ pub struct Limits {
 }
 
 /// What a session has used so far.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Spent {
     pub usage: Usage,
     pub usd: f64,
@@ -53,7 +54,7 @@ pub struct Spent {
 }
 
 /// What the meter shows at one moment, to tell what came in between.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Reading {
     pub spent: Spent,
     /// Calls whose price we worked out ourselves, and calls without any.
@@ -369,6 +370,12 @@ impl Meter {
         (state.limits.usd, state.is_at_limit) = (limit, false);
         drop(state);
         self.settled.notify_waiters();
+    }
+
+    /// One that is lower already stays.
+    pub fn lower_usd(&self, limit: f64) {
+        let mut state = lock(&self.state);
+        state.limits.usd = Some(state.limits.usd.map_or(limit, |now| now.min(limit)));
     }
 
     /// A call had no room in here, and nobody has given more since.

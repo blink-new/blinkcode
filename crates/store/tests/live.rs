@@ -100,7 +100,7 @@ fn another_window_sees_what_every_session_does() {
     add(&builds, plan);
     let now = list.look(50).unwrap();
     assert!(matches!(now[0].waits_for.as_slice(), [WaitsFor::Plan { .. }]) && now[0].since.is_some());
-    add(&builds, EventBody::PlanAnswered { request_id: "p1".into(), approved: true, plan: None });
+    add(&builds, EventBody::PlanAnswered { request_id: "p1".into(), approved: true, plan: None, by: None });
     let now = list.look(50).unwrap();
     assert!(now.iter().all(|one| one.waits_for.is_empty()));
 

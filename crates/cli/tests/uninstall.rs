@@ -197,6 +197,24 @@ fn an_open_session_is_never_deleted() {
     assert!(removed.status.success(), "{}", err(&removed));
 }
 
+/// A session in the background would go on without its program, and nobody could stop it. What a killed one left
+/// stands in nobody's way.
+#[cfg(unix)]
+#[test]
+fn a_session_in_the_background_is_stopped_first() {
+    let computer = Computer::new(false);
+    let run = computer.data().join("run");
+    fs::create_dir(&run).unwrap();
+    let door = std::os::unix::net::UnixListener::bind(run.join("one")).unwrap();
+    let refused = computer.run(&["--yes"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(err(&refused).contains("`blinkcode agents stop <id>` stops it"), "{}", err(&refused));
+    assert!(computer.program().exists());
+    drop(door);
+    let removed = computer.run(&["--yes", "--data"]);
+    assert!(removed.status.success() && !run.exists(), "{}", err(&removed));
+}
+
 /// STATE-138
 #[test]
 fn what_is_left_works_without_the_rest() {

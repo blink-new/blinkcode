@@ -29,7 +29,7 @@ pub struct Models {
     pub live: Arc<Live>,
     /// The providers whose prices were looked for because a limit needed them. Once is enough for a session.
     pub looked: tokio::sync::Mutex<BTreeSet<String>>,
-    pub who_pays: WhoPays,
+    pub who_pays: Arc<WhoPays>,
     /// The one of Blink that stands in, in a session that began with another provider.
     pub stands_in_at_blink: Arc<OnceLock<Client>>,
 }

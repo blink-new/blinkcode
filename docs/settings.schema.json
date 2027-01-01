@@ -1054,6 +1054,18 @@
       "additionalProperties": false,
       "description": "How saved sessions are kept. Ignored in a project's file."
     },
+    "background": {
+      "type": "object",
+      "properties": {
+        "waitHours": {
+          "type": "number",
+          "minimum": 0,
+          "description": "How many hours one waits for your answer before it ends. Without it that is 24. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Sessions that go on without a window. Ignored in a project's file."
+    },
     "worktree": {
       "type": "object",
       "properties": {

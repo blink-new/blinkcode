@@ -147,6 +147,65 @@ fn what_waited_for_the_person_ran_nothing() {
     }
 }
 
+/// AGENT-267: which calls can be made again after the program stopped at a question. One that had
+/// begun is none of them, unless all it does is ask.
+#[test]
+fn what_waited_for_the_person_can_be_asked_again() {
+    use blinkcode_protocol::ToolCall;
+    let ask = |id: &str, call: &ToolCall| EventBody::PermissionRequested {
+        request_id: id.into(),
+        call: call.clone(),
+        access: blinkcode_protocol::Access::None,
+        reason: "why".into(),
+        suggested_rule: None,
+        destructive: false,
+        by_mode: false,
+    };
+    let place = Place::new();
+    let session = place.start();
+    let made = [call("a", "ls"), call("b", "make"), call("c", "rm x"), call("d", "ls y")];
+    add(&session, EventBody::TurnStarted { turn: 1 });
+    add(&session, user("go"));
+    add(&session, calls(&made));
+    let waiting = || session.reader().unwrap().replay(None).unwrap().waiting;
+    assert_eq!(waiting(), None, "nothing was asked");
+    add(&session, tool_started(&made[0]));
+    add(&session, tool_finished("a", "files"));
+    add(&session, tool_started(&made[1]));
+    add(&session, ask("1", &made[2]));
+    let open = waiting().unwrap();
+    assert_eq!((&open.calls[..], &open.asked[..]), (&made[2..], &["c".to_owned()][..]));
+    let ids: Vec<&str> = open.results.iter().map(|result| result.call_id.as_str()).collect();
+    assert_eq!(
+        (ids, open.results[1].is_error),
+        (vec!["a", "b"], true),
+        "nobody knows how far the second came"
+    );
+    add(
+        &session,
+        EventBody::PermissionResolved { request_id: "1".into(), allowed: true, by: "person".into() },
+    );
+    assert_eq!(waiting(), None, "it was answered, and may have begun");
+
+    let session = place.start();
+    let question = ToolCall { name: "AskUserQuestion".into(), ..call("q", "") };
+    add(&session, user("go"));
+    // Some models count their calls from the start in every answer.
+    let earlier = call("q", "ls");
+    add(&session, calls(std::slice::from_ref(&earlier)));
+    add(&session, tool_started(&earlier));
+    add(&session, tool_finished("q", "files"));
+    add(&session, results(vec![ToolResult::ok("q", "files")]));
+    add(&session, calls(std::slice::from_ref(&question)));
+    add(&session, tool_started(&question));
+    add(&session, EventBody::QuestionAsked { request_id: "1".into(), questions: vec![] });
+    let waiting = || session.reader().unwrap().replay(None).unwrap().waiting;
+    assert_eq!(waiting().unwrap().calls, [question]);
+    let outcome = blinkcode_protocol::TurnOutcome::Interrupted;
+    add(&session, EventBody::TurnFinished { turn: 1, outcome, duration_ms: 1 });
+    assert_eq!(waiting(), None, "the person stopped it");
+}
+
 /// Some models count the ids of their calls from the start in every answer. A call that was cut off never gets the
 /// result of an earlier one with its id.
 #[test]
@@ -227,7 +286,7 @@ fn the_list_and_the_plan_outlive_a_summary() {
     let list = |text: &str| vec![Todo { text: text.into(), status: TodoStatus::Pending }];
     let propose = |id: &str, plan: &str, approved| {
         add(&session, EventBody::PlanProposed { request_id: id.into(), plan: plan.into() });
-        add(&session, EventBody::PlanAnswered { request_id: id.into(), approved, plan: None });
+        add(&session, EventBody::PlanAnswered { request_id: id.into(), approved, plan: None, by: None });
     };
     add(&session, user("first"));
     add(&session, EventBody::TodosChanged { todos: list("one") });
@@ -258,7 +317,7 @@ fn the_list_and_the_plan_outlive_a_summary() {
     // What the person changed in it before the yes is the plan.
     add(&session, EventBody::PlanProposed { request_id: "4".into(), plan: "1. Guess.".into() });
     let plan = Some("1. Measure.".to_owned());
-    add(&session, EventBody::PlanAnswered { request_id: "4".into(), approved: true, plan });
+    add(&session, EventBody::PlanAnswered { request_id: "4".into(), approved: true, plan, by: None });
     assert_eq!(now().1, "1. Measure.");
 }
 

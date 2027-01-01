@@ -60,6 +60,55 @@ fn ended(terminal: &Terminal) {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
+/// F-0262: a session that goes on without its window goes on with the provider that the person chose in it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_keeps_its_new_provider_in_the_background() {
+    let stage = Stage::new([Reply::text("The first answer.")]).await;
+    let (openai, gate) = (other().await, Arc::new(Barrier::new(2)));
+    openai.push(responses("The second answer.").waits_at(&gate));
+    openai.push(responses("The third answer."));
+    settings(
+        &stage,
+        &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}},
+            "models": {"gpt-6-luna": {"price": {"input": 1.0, "output": 2.0}}}}),
+    );
+    let mut terminal = open(&stage, &[], &[("OPENAI_API_KEY", OTHER_KEY)]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "first question");
+    terminal.wait_for("The first answer.").unwrap();
+    ended(&terminal);
+    choose(&terminal, "/model openai:gpt-6-luna");
+    say(&terminal, "second question");
+    let until_asked = async |count: usize| {
+        let look = async {
+            while asked(&openai).len() < count {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(HANGS, look).await.expect("the other provider is asked");
+    };
+    until_asked(1).await;
+    say(&terminal, "third question");
+    terminal.wait_for("Say more while it works").unwrap();
+    say(&terminal, "/background");
+    terminal.wait_for("It goes to the background after this step.").unwrap();
+    gate.wait().await;
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    until_asked(2).await;
+    let third = asked(&openai).pop().unwrap();
+    assert_eq!(third.body["model"], "gpt-6-luna");
+    assert!(third.body.to_string().contains("third question"));
+    assert_eq!(asked(&stage.model).len(), 1, "Blink heard the first question only");
+    let run = stage.home.path().join("blinkcode/data/run");
+    let over = async {
+        while std::fs::read_dir(&run).is_ok_and(|mut doors| doors.next().is_some()) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(HANGS, over).await.expect("it ends by itself");
+}
+
 /// F-0358, F-0382: from Blink to OpenAI and back in one session. The conversation goes along in the
 /// form of each, thoughts stay with whom they belong to, each key goes to its own address, and the
 /// tools for editing are those the model was made for.

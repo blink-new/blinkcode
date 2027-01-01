@@ -204,7 +204,8 @@ fn may_change_to(mode: PermissionMode, begins_in: PermissionMode, live: &Live) -
     (mode != PermissionMode::Bypass || begins_in == PermissionMode::Bypass) && live.may_use_mode(mode).is_ok()
 }
 
-fn opened(session: &str, id: String, start: &Value, notes: Vec<String>, waiting: Vec<String>) -> Opened {
+/// What whoever opened a session is told of it.
+pub fn opened(session: &str, id: String, start: &Value, notes: Vec<String>, waiting: Vec<String>) -> Opened {
     let word = |key: &str| start[key].as_str().unwrap_or_default().to_owned();
     let known = |key: &str| serde_json::from_value(start[key].clone()).ok();
     Opened {

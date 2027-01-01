@@ -575,6 +575,7 @@ impl AgentHost {
         cancel: &CancellationToken,
     ) -> Result<Confinement, ToolResult> {
         let mut agreed: Option<Verdict> = None;
+        let waited = lock(&self.asked_before).remove(&ready.call.id);
         loop {
             let check =
                 PermissionCheck { mode: self.mode(), ..self.check(&ready.call.name, &ready.input, access) };
@@ -584,16 +585,21 @@ impl AgentHost {
                 Verdict::Deny { reason } => return Err(self.deny(ready, access, reason.clone())),
                 Verdict::Ask { confinement, .. } if is_agreed => return Ok(confinement.clone()),
                 // A hook that wants the person to decide wants it once.
-                Verdict::Allow { confinement, .. } if agreed.is_some() || hook != Some(Permission::Ask) => {
+                Verdict::Allow { confinement, .. }
+                    if agreed.is_some() || !waited && hook != Some(Permission::Ask) =>
+                {
                     return Ok(confinement.clone());
                 }
                 // The yes of a hook answers a question. It never beats a rule that says no.
                 Verdict::Ask { confinement, answered_by, .. }
-                    if hook == Some(Permission::Allow) && *answered_by <= AnsweredBy::Hook =>
+                    if !waited && hook == Some(Permission::Allow) && *answered_by <= AnsweredBy::Hook =>
                 {
                     return Ok(confinement.clone());
                 }
-                _ => self.ask(ready, access, (&verdict, hook == Some(Permission::Ask)), cancel).await?,
+                _ => {
+                    let a_hook_asks = hook == Some(Permission::Ask);
+                    self.ask(ready, access, (&verdict, a_hook_asks, waited), cancel).await?;
+                }
             }
             agreed = Some(verdict);
         }
@@ -604,7 +610,7 @@ impl AgentHost {
         self: &Arc<Self>,
         ready: &Ready,
         access: &Access,
-        (verdict, a_hook_asks): (&Verdict, bool),
+        (verdict, a_hook_asks, waited): (&Verdict, bool, bool),
         cancel: &CancellationToken,
     ) -> Result<(), ToolResult> {
         let id = &ready.call.id;
@@ -616,6 +622,10 @@ impl AgentHost {
             Verdict::Ask { reason, suggested_rule, destructive, answered_by, by_mode, .. } => {
                 (reason, suggested_rule, destructive, answered_by, by_mode)
             }
+            _ if waited => {
+                let why = "It waited for your answer when the program ended";
+                (why.into(), None, false, AnsweredBy::Person, false)
+            }
             _ => ("A hook requires approval".into(), None, false, AnsweredBy::Hook, false),
         };
         if self.shared.hooks.has("PermissionRequest") {
@@ -624,7 +634,7 @@ impl AgentHost {
             if let Some(reason) = said.block {
                 return Err(self.deny(ready, access, crate::hooks::blocked_call(&reason)));
             }
-            if said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::Hook {
+            if !waited && said.permission == Some(Permission::Allow) && answered_by <= AnsweredBy::Hook {
                 return Ok(());
             }
         }
@@ -649,7 +659,8 @@ impl AgentHost {
             reason,
             suggested_rule,
             destructive,
-            by_mode: by_mode && !a_hook_asks,
+            by_mode: by_mode && !a_hook_asks && !waited,
+            only_person: waited,
         };
         match self.shared.ask_permission(self, question, cancel).await {
             None => Err(not_run(id)),

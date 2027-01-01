@@ -481,7 +481,7 @@ impl Editor {
             Opening::Load => {
                 let session_id = id.to_string();
                 // It reads a file, and an editor that loads a session waits for it anyway.
-                let before = tokio::task::block_in_place(|| earlier::events(&session_id));
+                let before = tokio::task::block_in_place(|| earlier::events(&session_id, u64::MAX));
                 let cwd = self.sessions[&name].cwd.clone();
                 for update in Work::new(cwd).again(before) {
                     self.update(&id, update);

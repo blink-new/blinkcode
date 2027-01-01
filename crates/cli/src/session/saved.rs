@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use blinkcode_config::Config;
-use blinkcode_engine::{EarlierAgent, EarlierCommand, Opening, Resume, Spent};
+use blinkcode_engine::{EarlierAgent, EarlierCommand, Opening, Resume, Spent, WaitingCalls};
 use blinkcode_protocol::PermissionMode;
 use blinkcode_store::{
     AgentLeft, ChangeLimits, CommandLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store,
@@ -55,15 +55,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) ->
         });
     }
     let store = Store::open(data).map_err(failed)?;
-    let project = store.project(&cwd).map_err(failed)?;
-    let earlier = if let Some(text) = &cli.resume {
-        Some(sessions::find(&store, text, &cwd).map_err(|(exit, message)| Failure { exit, message })?)
-    } else if cli.continue_last {
-        let last = store.latest(&project.id).map_err(failed)?;
-        Some(last.ok_or_else(|| usage("No session to resume in this folder"))?.id)
-    } else {
-        None
-    };
+    let earlier = earlier_one(cli, &store, &cwd)?;
     let mut is_copy = false;
     let writer = match &earlier {
         None => store.create(new),
@@ -86,10 +78,27 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) ->
     })?;
     let earlier = earlier.map(|_| replay(&writer)).transpose().map_err(failed)?;
     let (resume, left, before) = match earlier {
-        Some(Earlier { resume, left, before }) => (Some(resume), left, Some(before)),
+        Some(Earlier { mut resume, left, before }) => {
+            // The question belongs to the other program, which still waits for its answer.
+            resume.waiting.take_if(|_| is_copy);
+            (Some(resume), left, Some(before))
+        }
         None => (None, None, None),
     };
     Ok(Saved { store, writer, scratch: None, resume, left, before, is_copy })
+}
+
+/// The session that the person wants to go on with.
+pub fn earlier_one(cli: &RunArgs, store: &Store, cwd: &Path) -> Result<Option<SessionId>, Failure> {
+    if let Some(text) = &cli.resume {
+        let found = sessions::find(store, text, cwd);
+        return found.map(Some).map_err(|(exit, message)| Failure { exit, message });
+    }
+    if !cli.continue_last {
+        return Ok(None);
+    }
+    let last = store.latest(&store.project(cwd).map_err(failed)?.id).map_err(failed)?;
+    Ok(Some(last.ok_or_else(|| usage("No session to resume in this folder"))?.id))
 }
 
 fn earlier(agent: AgentLeft) -> EarlierAgent {
@@ -152,6 +161,11 @@ pub fn replay(writer: &SessionWriter) -> Result<Earlier, StoreError> {
         crew: replay.crew.into_iter().map(earlier).collect(),
         commands: replay.commands.into_iter().map(earlier_command).collect(),
         own: replay.own,
+        waiting: replay.waiting.map(|waiting| WaitingCalls {
+            calls: waiting.calls,
+            asked: waiting.asked,
+            results: waiting.results,
+        }),
         schedules: replay.schedules,
         goal: replay.goal,
         swarm: replay.swarm,

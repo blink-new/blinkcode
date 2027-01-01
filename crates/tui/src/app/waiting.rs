@@ -98,6 +98,8 @@ impl Waits {
             | EventBody::PlanAnswered { .. }
             // Nobody waits for these.
             | EventBody::PromptsReturned { .. }
+            | EventBody::ScreenJoined { .. }
+            | EventBody::ScreenLeft { .. }
             | EventBody::Scheduled { .. }
             | EventBody::Unscheduled { .. }
             | EventBody::Schedules { .. }

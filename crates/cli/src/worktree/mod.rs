@@ -447,6 +447,12 @@ impl Making {
         } else {
             return Ok(None);
         };
+        #[cfg(unix)]
+        if crate::background::runs(&store()?, &self.config.paths().data, &id) {
+            return Err(format!(
+                "This session is at work in the background. To look in: blinkcode --resume {id}"
+            ));
+        }
         // The session is now looked for by its id, wherever it was.
         args.resume = Some(id.to_string());
         args.continue_last = false;
@@ -512,6 +518,12 @@ impl Worktree {
             .map(|inside| self.ours.root.join(inside))
             .filter(|folder| folder.is_dir())
             .unwrap_or(self.ours.root.clone())
+    }
+
+    /// Another process goes on in it. It stays as it is, and can be entered again.
+    pub fn let_go(self) {
+        env::set_current_dir(&self.from).ok();
+        drop(self.held);
     }
 
     /// The end of the program: a worktree without changes goes, any other stays unless the person

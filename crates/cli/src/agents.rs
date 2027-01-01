@@ -3,9 +3,13 @@
 
 use std::path::Path;
 
-use blinkcode_store::{ExportOptions, LiveSession, SessionState, Store};
+#[cfg(unix)]
+use blinkcode_config::Paths;
+use blinkcode_store::{ExportOptions, LiveSession, SessionId, SessionState, Store};
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+use crate::background;
 use crate::{
     exit::Exit,
     interactive::branch,
@@ -30,6 +34,8 @@ pub struct Arguments {
 enum What {
     /// Print what was said in a session
     Show { session: String },
+    /// Stop a session in the background. It can be resumed
+    Stop { session: String },
 }
 
 pub fn run(arguments: Arguments) -> Exit {
@@ -59,8 +65,29 @@ fn act(arguments: Arguments, store: &Store, here: &Path) -> Result<Exit, Failure
             let id = find(store, &session, here)?;
             store.export(&id, &ExportOptions::default(), &mut std::io::stdout().lock()).map_err(failed)?;
         }
+        What::Stop { session } => stop(store, &find(store, &session, here)?)?,
     }
     Ok(Exit::Done)
+}
+
+#[cfg(unix)]
+fn stop(store: &Store, id: &SessionId) -> Result<(), Failure> {
+    let data = Paths::from_env().map_err(failed)?.data;
+    let title = store.summary(id).map(|one| one.title).unwrap_or_default();
+    if !store.is_open(id) {
+        return Err((Exit::Failed, format!("“{title}” isn't running.")));
+    }
+    if !background::runs(store, &data, id) {
+        return Err((Exit::Failed, format!("“{title}” is open in a window. Stop it there with esc.")));
+    }
+    background::stop(store, &data, id).map_err(|failure| (failure.exit, failure.message))?;
+    out::note(&format!("Stopped. To go on: blinkcode --resume {id}"));
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn stop(_: &Store, _: &SessionId) -> Result<(), Failure> {
+    Err((Exit::Usage, "Sessions in the background don't work on Windows yet.".into()))
 }
 
 fn state_name(state: SessionState) -> &'static str {

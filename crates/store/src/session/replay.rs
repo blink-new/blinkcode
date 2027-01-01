@@ -1,6 +1,10 @@
 //! Working out the state of a session from its events.
 
-use std::{collections::BTreeMap, ops::Range, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    path::PathBuf,
+};
 
 use blinkcode_protocol::{
     Cost, Event, EventBody, Goal, GoalEnd, Message, Part, PermissionMode, Role, Schedule, Swarm, ToolCall,
@@ -27,6 +31,9 @@ pub struct Replay {
     pub interrupted: Vec<ToolCall>,
     /// Permission questions without an answer, from the last turn.
     pub open_permissions: Vec<EventBody>,
+    /// The calls of the last answer, when the program stopped while one of them waited for the
+    /// person. In `messages` they have results as if they never ran.
+    pub waiting: Option<Waiting>,
     pub todos: Vec<Todo>,
     /// Where the shell was last. A new program begins in the folder of the session again.
     pub folder: Option<String>,
@@ -66,6 +73,16 @@ pub struct Replay {
     /// The last swarm of the session, whoever's conversation this is. A fork has none: its copies of
     /// the project belong to the session it comes from.
     pub swarm: Option<Swarm>,
+}
+
+/// Calls that can be made again, because nothing of them happened yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Waiting {
+    pub calls: Vec<ToolCall>,
+    /// The ids of those whose permission was asked for.
+    pub asked: Vec<String>,
+    /// Those of the same answer that did run, or may have.
+    pub results: Vec<ToolResult>,
 }
 
 /// An agent as the events leave it.
@@ -213,6 +230,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     let mut answers = 0;
     let mut started = Vec::new();
     let mut finished = BTreeMap::new();
+    let mut open_questions = Vec::new();
     let mut messages = Vec::new();
     let (mut numbers, mut withheld) = (Vec::new(), Vec::new());
     for &at in &positions[start..] {
@@ -223,6 +241,7 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                     | EventKind::Message
                     | EventKind::ToolStarted
                     | EventKind::ToolFinished
+                    | EventKind::TurnFinished
                     | EventKind::State
             )
         );
@@ -259,7 +278,18 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                 finished.insert((answers, call_id.clone()), record);
             }
             Some(EventBody::Withheld { message }) => withheld.push(*message),
-            Some(EventBody::TurnStarted { .. }) => state.open_permissions.clear(),
+            Some(EventBody::TurnStarted { .. } | EventBody::TurnFinished { .. }) => {
+                state.open_permissions.clear();
+                open_questions.clear();
+            }
+            Some(
+                EventBody::QuestionAsked { request_id, .. } | EventBody::PlanProposed { request_id, .. },
+            ) => {
+                open_questions.push(request_id.clone());
+            }
+            Some(
+                EventBody::QuestionAnswered { request_id, .. } | EventBody::PlanAnswered { request_id, .. },
+            ) => open_questions.retain(|open| open != request_id),
             Some(body @ EventBody::PermissionRequested { .. }) => state.open_permissions.push(body.clone()),
             Some(EventBody::PermissionResolved { request_id, .. }) => {
                 let answered = |body: &EventBody| matches!(body, EventBody::PermissionRequested { request_id: id, .. } if id == request_id);
@@ -301,11 +331,49 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             ToolResult::error(&call.id, "Not run: the program stopped before this started.")
         }
     });
+    let of_the_last = |(answer, id): &(usize, String)| (*answer == answers).then(|| id.clone());
+    state.waiting = waiting(
+        &state,
+        &started.iter().filter_map(of_the_last).collect::<Vec<_>>(),
+        &finished.keys().filter_map(of_the_last).collect(),
+        !open_questions.is_empty(),
+    );
     Ok(state)
 }
 
 /// These show something and wait, so they never have half done anything.
 const WAIT_FOR_THE_PERSON: [&str; 2] = ["ExitPlanMode", "AskUserQuestion"];
+
+/// What waited for the person at the end, if anything did.
+fn waiting(
+    state: &Replay,
+    started: &[String],
+    finished: &BTreeSet<String>,
+    has_question: bool,
+) -> Option<Waiting> {
+    let [.., answer, results] = &state.messages[..] else { return None };
+    let parts = results.parts.iter().filter_map(|part| match part {
+        Part::ToolResult(result) => Some(result),
+        _ => None,
+    });
+    let is_untouched = |call: &ToolCall| {
+        !finished.contains(&call.id)
+            && (!started.contains(&call.id) || WAIT_FOR_THE_PERSON.contains(&call.name.as_str()))
+    };
+    let calls: Vec<ToolCall> = answer.tool_calls().filter(|call| is_untouched(call)).cloned().collect();
+    let needs_a_yes = |call: &&ToolCall| {
+        let asks = |body: &EventBody| matches!(body, EventBody::PermissionRequested { call: asked, .. } if asked.id == call.id);
+        state.open_permissions.iter().any(asks)
+    };
+    let asked: Vec<String> = calls.iter().filter(needs_a_yes).map(|call| call.id.clone()).collect();
+    let asks_itself = has_question && calls.iter().any(|call| started.contains(&call.id));
+    if results.role != Role::Tool || asked.is_empty() && !asks_itself {
+        return None;
+    }
+    let is_again = |result: &&ToolResult| !calls.iter().any(|call| call.id == result.call_id);
+    let results = parts.filter(is_again).cloned().collect();
+    Some(Waiting { calls, asked, results })
+}
 
 /// What holds until something else takes its place, however long ago it was said.
 fn stands(body: &EventBody) -> bool {
@@ -402,7 +470,7 @@ impl Replay {
             match body {
                 EventBody::TodosChanged { todos } => self.todos = todos,
                 EventBody::PlanProposed { request_id, plan } => drop(shown.insert(request_id, plan)),
-                EventBody::PlanAnswered { request_id, approved: true, plan } => {
+                EventBody::PlanAnswered { request_id, approved: true, plan, .. } => {
                     // What the person changed in it is what holds.
                     self.plan = plan.or(shown.remove(&request_id)).or(self.plan.take());
                 }

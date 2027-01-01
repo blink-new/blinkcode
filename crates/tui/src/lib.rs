@@ -75,7 +75,7 @@ pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight
 pub use changes::{Before, Since};
 pub use commands::{Choice, CustomCommand, Model, Price, REVIEW, SessionReply, SessionWish};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};
-pub use format::{count, dollars, elapsed};
+pub use format::{count, dollars, elapsed, thousands};
 pub use history::{Earlier, Past, count as count_prompts, forget as forget_prompts};
 pub use hooks::HookRow;
 pub use input::{Code, Input, Key, Mouse, MouseKind};

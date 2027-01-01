@@ -222,6 +222,13 @@ pub struct RunArgs {
     /// The program went into a worktree, so the person is somewhere else than the session.
     #[arg(skip)]
     pub in_worktree: bool,
+
+    /// Another process had this session until now. It goes on where that one stopped.
+    #[arg(skip)]
+    pub handed: Option<Box<crate::session::Handed>>,
+    /// Whoever starts it says when it may begin.
+    #[arg(skip)]
+    pub waits_for_word: bool,
 }
 
 impl RunArgs {

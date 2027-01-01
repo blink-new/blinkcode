@@ -474,6 +474,56 @@ async fn a_session_in_a_worktree_leaves_the_main_folder_alone() {
     assert_eq!(git(&shop.app, &["log", "-1", "--format=%s"]), "agreed");
 }
 
+/// F-0266: with `--background` too. The person's folder is as it was, the work is on its branch,
+/// and a worktree without any change is gone again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_in_the_background_works_in_a_copy() {
+    let shop = Shop::new().await;
+    fs::write(shop.app.join("draft.txt"), "mine\n").unwrap();
+    let run = shop.stage.home.path().join("blinkcode/data/run");
+    let is_over = || fs::read_dir(&run).is_ok_and(|mut doors| doors.next().is_none());
+    let work = async |name: &str, calls: &[(&str, Value)]| {
+        plan(&shop.stage, calls);
+        let args =
+            [&["--background", "--max-time", "90s", "--worktree", name][..], EDITS, &["--", "go"]].concat();
+        let ended = shop.run(&args).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        assert!(ended.stderr.contains(&format!("Working in the new worktree {name}:")), "{}", ended.stderr);
+        let over = async {
+            while !is_over() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(HANGS, over).await.expect("it ends by itself");
+    };
+    work("fix", &[write(Path::new("new.txt"), "12\n")]).await;
+    assert_eq!(fs::read_to_string(shop.trees().join("fix/new.txt")).unwrap(), "12\n");
+    assert_eq!(git(&shop.app, &["status", "--porcelain"]), "?? draft.txt");
+    assert_eq!(fs::read_to_string(shop.app.join("price.txt")).unwrap(), "10\n");
+
+    // While it works there is nothing to go back into: whoever looks in is taken to where it is.
+    let gate = Arc::new(Barrier::new(2));
+    shop.stage.model.push(Reply::text("Done.").waits_at(&gate));
+    let args = ["--background", "--max-time", "90s", "--worktree", "busy", "--", "go"];
+    let id = shop.run(&args).await.stdout.trim().to_owned();
+    let ended = shop.run(&["-p", "go", "--worktree", "--resume", &id]).await;
+    assert!(
+        ended.code == Some(2) && ended.stderr.contains(&format!("To look in: blinkcode --resume {id}")),
+        "{}",
+        ended.stderr
+    );
+    gate.wait().await;
+
+    work("look", &[read("price.txt")]).await;
+    let gone = async {
+        while shop.trees().join("look").exists() || shop.has_branch("blinkcode/look") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(HANGS, gone).await.expect("nothing changed in it");
+}
+
 /// MODEL-301: the main folder is closed to the agent and not to the person. What they type with `!` runs
 /// in the worktree, reaches what they reach in their own terminal, and has none of our keys.
 #[cfg(unix)]

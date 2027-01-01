@@ -21,9 +21,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    EarlierCommand, Limits, ModelInfo, Resume, Unrecorded,
+    EarlierCommand, Limits, ModelInfo, Resume, Unrecorded, WaitingCalls,
     answer::{Answer, Draft},
     asides::{Told, WITHIN},
+    calls::CallsDone,
     change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN, nobody_watches},
@@ -124,6 +125,12 @@ pub(crate) struct Agent {
     pub last_error: Option<String>,
     /// The end of the last turn, until it is told.
     end: Option<EventBody>,
+    /// Calls that waited for the person when an earlier program ended.
+    pub waiting: Option<WaitingCalls>,
+    /// Where the turn began that another process handed over to this one.
+    pub handed: Option<Mark>,
+    /// The last turn stopped between two steps, for another process to go on with it.
+    pub is_handed_over: bool,
     /// Told to the model with the next message.
     pub notes: Vec<String>,
     /// Commands of an earlier program that the model still counts on. Told in the same way.
@@ -134,7 +141,7 @@ pub(crate) struct Agent {
     /// Whether a turn has run since the program started.
     has_begun: bool,
     /// Where this turn began, and what a reviewer said about it at which moment.
-    began: Option<Mark>,
+    pub began: Option<Mark>,
     review: Option<(Review, u64)>,
     /// Or why a reviewer who was asked came to no end.
     not_reviewed: Option<String>,
@@ -153,6 +160,8 @@ pub(crate) enum Stop {
     },
     /// A hook ended it, with these words for the person.
     Hook(String),
+    /// Another process goes on with it. It hasn't ended.
+    HandedOver,
 }
 
 /// Two answers that begin with the same letters, so many of them, are the same one.
@@ -208,6 +217,9 @@ impl Agent {
             from_cache: None,
             last_error: None,
             end: None,
+            waiting: None,
+            handed: None,
+            is_handed_over: false,
             notes: Vec::new(),
             earlier: Vec::new(),
             told: Told::default(),
@@ -272,7 +284,7 @@ impl Agent {
         }
         match self.shrink(Why::asked(wishes), &cancel).await {
             Ok(()) => {}
-            Err(Stop::Interrupted) => return TurnOutcome::Interrupted,
+            Err(Stop::Interrupted | Stop::HandedOver) => return TurnOutcome::Interrupted,
             Err(Stop::Budget(text) | Stop::Hook(text)) => self.host.emit(EventBody::Notice { text }),
             Err(Stop::Failed { kind, message, url }) => {
                 self.host.emit(EventBody::Error { kind, message, url });
@@ -290,6 +302,8 @@ impl Agent {
         let shared = Arc::clone(&self.host.shared);
         let asked = shared.asking.so_far();
         let mark = shared.evidence.mark(event, shared.meter.read());
+        // One that began in another process began there.
+        let mark = self.handed.take().unwrap_or(mark);
         (self.began, self.review, self.not_reviewed, self.answered) = (Some(mark), None, None, None);
         if self.host.id.is_none() && !shared.is_prepared.swap(true, Ordering::Relaxed) {
             let files = Arc::clone(&shared.parts.files);
@@ -312,6 +326,11 @@ impl Agent {
                 self.last_error = Some(text.clone());
                 self.host.emit(EventBody::Notice { text });
                 TurnOutcome::BudgetLimit
+            }
+            // It has no end here, and so no receipt.
+            Err(Stop::HandedOver) => {
+                self.is_handed_over = true;
+                return TurnOutcome::Interrupted;
             }
             Err(Stop::Failed { kind, message, url }) => {
                 let message = self.host.shared.masker.mask(&message).into_owned();
@@ -401,7 +420,15 @@ impl Agent {
         self.host.hear_of_hooks().await;
         self.run_late_hooks(cancel).await?;
         self.notes.extend(self.host.tools.update());
+        if let Some(waiting) = self.waiting.take()
+            && let Step::Stop(stop) = self.run_waiting(waiting, &mut tries, cancel).await
+        {
+            return Err(stop);
+        }
         loop {
+            if self.host.id.is_none() && self.host.shared.is_handing_over.load(Ordering::Relaxed) {
+                return Err(Stop::HandedOver);
+            }
             if self.host.has_look() {
                 self.show_filling();
             }
@@ -1217,6 +1244,33 @@ impl Agent {
         let host = Arc::clone(&self.host);
         let began = host.shared.evidence.now();
         let done = host.run_calls(calls, &mut self.guard, cancel).await;
+        self.take_results(done, began, tries, cancel)
+    }
+
+    /// The calls that an earlier program was asking about, with the results of those beside them.
+    async fn run_waiting(
+        &mut self,
+        waiting: WaitingCalls,
+        tries: &mut Tries,
+        cancel: &CancellationToken,
+    ) -> Step {
+        let host = Arc::clone(&self.host);
+        let began = host.shared.evidence.now();
+        lock(&host.asked_before).extend(waiting.asked);
+        let mut done = host.run_calls(waiting.calls, &mut self.guard, cancel).await;
+        done.results.extend(waiting.results);
+        let order: Vec<String> = self.history.last_calls();
+        done.results.sort_by_key(|result| order.iter().position(|id| *id == result.call_id));
+        self.take_results(done, began, tries, cancel)
+    }
+
+    fn take_results(
+        &mut self,
+        done: CallsDone,
+        began: u64,
+        tries: &mut Tries,
+        cancel: &CancellationToken,
+    ) -> Step {
         let asides = self.asides(began);
         self.notes.extend(asides);
         if self.host.id.is_some() && self.limits.turns.is_some_and(|most| tries.calls + 1 == most) {

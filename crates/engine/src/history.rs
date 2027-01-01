@@ -125,6 +125,12 @@ impl History {
         })
     }
 
+    /// The ids of the calls in the last message, in their order.
+    pub fn last_calls(&self) -> Vec<String> {
+        let last = self.entries.last().map(|entry| Arc::clone(&entry.message));
+        last.iter().flat_map(|message| message.tool_calls()).map(|call| call.id.clone()).collect()
+    }
+
     /// The last words of the model.
     pub fn last_answer(&self) -> String {
         let last = self.entries.iter().rev().find(|entry| entry.message.role == Role::Assistant);

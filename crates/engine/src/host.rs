@@ -1,7 +1,7 @@
 //! What the agents of a session share, and what each tool call may ask of its session.
 
 use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     path::{Path, PathBuf},
     pin::pin,
     sync::{
@@ -124,6 +124,8 @@ pub(crate) struct Shared {
     pub heard_person: Mutex<Option<std::time::Instant>>,
     /// The files were told that somebody works here.
     pub is_prepared: AtomicBool,
+    /// Another process goes on with the session. The turn stops before its next step.
+    pub is_handing_over: AtomicBool,
     /// Changed only by [`set_mode`](Self::set_mode).
     pub mode: Mutex<PermissionMode>,
     /// The session was started without limits. Only then can it go back to that.
@@ -145,15 +147,20 @@ pub(crate) enum OpenRequest {
         access: Access,
         /// Whose call it is: its mode can be stricter than the session's.
         host: Arc<AgentHost>,
+        /// No rule and no mode answers in their place.
+        only_person: bool,
         answer: oneshot::Sender<Answered>,
     },
     Question {
-        answer: oneshot::Sender<Vec<String>>,
+        answer: oneshot::Sender<(Vec<String>, By)>,
     },
     Plan {
-        answer: oneshot::Sender<PlanAnswer>,
+        answer: oneshot::Sender<(PlanAnswer, By)>,
     },
 }
+
+/// The connection an answer came over, when it wasn't the session's own window.
+pub(crate) type By = Option<String>;
 
 /// The answer to a permission question and who gave it.
 pub(crate) struct Answered {
@@ -210,6 +217,7 @@ impl Shared {
             input: question.input.clone(),
             access: question.access.clone(),
             host: Arc::clone(host),
+            only_person: question.only_person,
             answer,
         });
         let agent_id = host.id.as_deref();
@@ -243,7 +251,7 @@ impl Shared {
 
     /// The person answered a permission question. An answer to one that is gone is ignored,
     /// and one answer never opens two doors.
-    pub fn answer_permission(&self, request_id: &str, decision: Decision) {
+    pub fn answer_permission(&self, request_id: &str, decision: Decision, by: By) {
         let is_permission = |open: &OpenRequest| matches!(open, OpenRequest::Permission { .. });
         let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, is_permission)
         else {
@@ -253,28 +261,29 @@ impl Shared {
             Decision::AllowAlways { rule, scope } => Some((rule.clone(), *scope)),
             _ => None,
         };
-        answer.send(Answered { decision, by: "person".into() }).ok();
+        let by = by.map_or_else(|| "person".into(), |by| format!("person, {by}"));
+        answer.send(Answered { decision, by }).ok();
         if let Some((rule, scope)) = rule {
             self.remember(&rule, scope);
         }
     }
 
-    pub fn answer_question(&self, request_id: &str, answers: Vec<String>) {
+    pub fn answer_question(&self, request_id: &str, answers: Vec<String>, by: By) {
         let is_question = |open: &OpenRequest| matches!(open, OpenRequest::Question { .. });
         if let Some(OpenRequest::Question { answer }) = self.take_request(request_id, is_question) {
-            answer.send(answers).ok();
+            answer.send((answers, by)).ok();
         }
     }
 
-    pub fn answer_plan(&self, request_id: &str, given: PlanAnswer) {
+    pub fn answer_plan(&self, request_id: &str, given: PlanAnswer, by: By) {
         let is_plan = |open: &OpenRequest| matches!(open, OpenRequest::Plan { .. });
         if let Some(OpenRequest::Plan { answer }) = self.take_request(request_id, is_plan) {
-            answer.send(given).ok();
+            answer.send((given, by)).ok();
         }
     }
 
     /// What the person writes while a plan waits for an answer is what they think of the plan.
-    pub fn object_to_plan(&self, parts: &[Part]) -> bool {
+    pub fn object_to_plan(&self, parts: &[Part], by: By) -> bool {
         let words: Vec<&str> = parts
             .iter()
             .filter_map(|part| if let Part::Text { text } = part { Some(text.as_str()) } else { None })
@@ -283,7 +292,7 @@ impl Shared {
         let open = lock(&self.open).iter().find(|(_, open)| is_plan(open)).map(|(id, _)| id.to_string());
         // A picture can't go along in an answer, so such a prompt waits for its turn.
         let Some(id) = open.filter(|_| words.len() == parts.len()) else { return false };
-        self.answer_plan(&id, PlanAnswer::Revise { feedback: Some(words.join("\n")) });
+        self.answer_plan(&id, PlanAnswer::Revise { feedback: Some(words.join("\n")) }, by);
         true
     }
 
@@ -342,7 +351,10 @@ impl Shared {
         let settled: Vec<(u64, Answered)> = open
             .iter()
             .filter_map(|(id, request)| {
-                let OpenRequest::Permission { tool, input, access, host, .. } = request else { return None };
+                let OpenRequest::Permission { tool, input, access, host, only_person: false, .. } = request
+                else {
+                    return None;
+                };
                 match host.verdict(&host.check(tool, input, access)) {
                     Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
                     Verdict::Ask { .. } | Verdict::Deny { .. } => None,
@@ -365,6 +377,7 @@ pub(crate) struct PermissionQuestion<'a> {
     pub suggested_rule: Option<String>,
     pub destructive: bool,
     pub by_mode: bool,
+    pub only_person: bool,
 }
 
 /// Something that waits for an agent's next look at its inbox.
@@ -393,6 +406,8 @@ impl Input {
 
 /// One agent, as its tools and the session see it while it works.
 pub(crate) struct AgentHost {
+    /// Calls of an earlier program that the person was asked about, by their ids. They are asked once more.
+    pub asked_before: Mutex<BTreeSet<String>>,
     /// `None` for the main agent.
     pub id: Option<String>,
     pub shared: Arc<Shared>,
@@ -484,6 +499,7 @@ impl AgentHost {
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
                 waited: Asking::default(),
+                asked_before: Mutex::default(),
                 touched: Mutex::default(),
                 me: me.clone(),
             };
@@ -705,11 +721,11 @@ impl SessionHost for AgentHost {
         };
         drop(asking);
         lock(&self.shared.open).remove(&id);
-        let answers = answers.ok_or_else(|| {
+        let (answers, by) = answers.ok_or_else(|| {
             // Only shown, so it can't have partly run.
             ToolError::Failed("The turn was ended before the person answered. Nothing was run.".into())
         })?;
-        self.emit(EventBody::QuestionAnswered { request_id: id.to_string(), answers: answers.clone() });
+        self.emit(EventBody::QuestionAnswered { request_id: id.to_string(), answers: answers.clone(), by });
         Ok(answers)
     }
 
@@ -745,6 +761,7 @@ impl SessionHost for AgentHost {
         };
         drop(asking);
         lock(&self.shared.open).remove(&request_id);
+        let (answer, by) = answer.map_or((None, None), |(answer, by)| (Some(answer), by));
         let approved = matches!(answer, Some(PlanAnswer::Approve { .. }));
         let changed = match &answer {
             Some(PlanAnswer::Approve { plan: Some(text), .. }) => {
@@ -756,6 +773,7 @@ impl SessionHost for AgentHost {
             request_id: request_id.to_string(),
             approved,
             plan: changed.clone(),
+            by,
         });
         match answer {
             None => failed(

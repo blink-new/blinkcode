@@ -59,8 +59,8 @@ impl<'a> Ground<'a> {
         let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
         cli.began.iter().for_each(|text| notes.speak_up(text));
-        // Whoever has a program between them and us wouldn't read that they are in a copy.
-        let may_copy = has_screen && folder.is_none();
+        // Whoever has a program between them and us, or no window, wouldn't read that they are in a copy.
+        let may_copy = goes_on.is_some();
         let cwd = folder.map_or_else(std::env::current_dir, Ok);
         let cwd = cwd.map_err(|error| usage(format!("This folder can't be read: {error}")))?;
         let paths = Paths::from_env().map_err(usage)?;

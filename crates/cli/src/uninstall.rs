@@ -31,7 +31,7 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 27] = [
+const DATA: [&str; 28] = [
     "sessions",
     "changes",
     "outputs",
@@ -61,6 +61,8 @@ const DATA: [&str; 27] = [
     "worktrees",
     // The base branch, while a pull request is built.
     "base",
+    // The doors of sessions in the background.
+    "run",
     "profile",
     ".blinkcode.lock",
 ];
@@ -124,6 +126,13 @@ fn uninstall(arguments: &Arguments) -> Result<Exit, Failure> {
     // Everything that can be known to fail is asked before the first file goes.
     if managed.is_none() {
         plan.installation.check()?;
+    }
+    // It would go on without the program, and nobody could look in or stop it.
+    #[cfg(unix)]
+    if crate::background::any_runs(&plan.paths.data) {
+        let why = "A session is at work in the background. `blinkcode agents` lists it, and `blinkcode agents stop \
+                   <id>` stops it. Nothing was removed.";
+        return Err(Failure::new(why, Exit::Failed));
     }
     if data && session_is_open(&plan.paths.data.join("sessions")) {
         return Err(Failure::new("A session is open. End it first. Nothing was removed.", Exit::Failed));

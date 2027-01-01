@@ -15,7 +15,7 @@ use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, Ru
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, ModelRequest, Part, PermissionMode,
-    Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
+    Role, Schedule, Swarm, Todo, ToolCall, ToolResult, TurnOutcome, report::UsageReport,
 };
 use tokio::{
     sync::{Notify, RwLock, mpsc, oneshot},
@@ -31,8 +31,9 @@ use crate::{
     compaction::ask_beside,
     crew::{Crew, TASK, ended_with_the_program},
     goal::{self, After, Pursuit},
+    hand_over::HandedOver,
     hooks::{Exports, HookSet},
-    host::{AgentHost, Asking, Input, Shared, Wanted},
+    host::{AgentHost, Asking, By, Input, Shared, Wanted},
     lock,
     meter::Meter,
     outbox::Outbox,
@@ -91,6 +92,10 @@ pub struct SessionOptions {
     pub version: String,
     /// Go on with an earlier session instead of starting one.
     pub resume: Option<Resume>,
+    /// What another process hands over with it, which had it until now.
+    pub handed: Option<HandedOver>,
+    /// Nothing runs before [`Session::begin`], also not what goes on by itself.
+    pub waits_for_word: bool,
     pub hooks: Hooks,
     pub agents: Agents,
     /// Without it the session can't have a swarm.
@@ -126,6 +131,8 @@ impl SessionOptions {
             masker: Masker::new([]),
             version: String::new(),
             resume: None,
+            handed: None,
+            waits_for_word: false,
             hooks: Hooks::default(),
             agents: Agents::default(),
             swarm: None,
@@ -190,10 +197,23 @@ pub struct Resume {
     /// Another model answers than the one it had, and nobody chose that. So nothing starts by itself before the
     /// person has sent something or chosen a model.
     pub waits_for_person: bool,
+    /// Calls of the last answer that waited for the person when the program ended. With somebody
+    /// there they are asked about again.
+    pub waiting: Option<WaitingCalls>,
     /// Prompts that were still to come by themselves.
     pub schedules: Vec<Schedule>,
     /// A goal that was not reached yet. It goes on when the person says so.
     pub goal: Option<Goal>,
+}
+
+/// Nothing of them happened yet. `results` has the other calls of the same answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitingCalls {
+    pub calls: Vec<ToolCall>,
+    /// The ids of those that the person was asked about. Only the person says yes to them, whatever the mode is now:
+    /// somebody may have ended the program because of that question.
+    pub asked: Vec<String>,
+    pub results: Vec<ToolResult>,
 }
 
 /// An agent of an earlier program, which can be gone on with.
@@ -226,6 +246,8 @@ pub struct Session {
     pub(crate) host: Arc<AgentHost>,
     /// Calls from outside: those that change something wait for each other.
     pub(crate) turns: Arc<RwLock<()>>,
+    /// See [`SessionOptions::waits_for_word`].
+    word: Arc<Notify>,
     task: JoinHandle<()>,
 }
 
@@ -255,7 +277,12 @@ impl Session {
         let mut resume = options.resume;
         let session_id = options.session_id.clone();
         let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
-        let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
+        let mut handed = options.handed;
+        let spent = match &handed {
+            Some(handed) => handed.spent,
+            None => resume.as_ref().map_or_else(Spent::default, |resume| resume.spent),
+        };
+        let evidence = handed.as_mut().map(|handed| std::mem::take(&mut handed.evidence));
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
             meter: Meter::new(options.limits, spent),
@@ -264,7 +291,7 @@ impl Session {
             masker: options.masker,
             retry: options.retry,
             hooks,
-            evidence: Evidence::default(),
+            evidence: evidence.map(Evidence::from_state).unwrap_or_default(),
             plan: Mutex::default(),
             review: options.review,
             crew,
@@ -287,6 +314,7 @@ impl Session {
             is_round: AtomicBool::new(false),
             heard_person: Mutex::default(),
             is_prepared: AtomicBool::new(false),
+            is_handing_over: AtomicBool::new(false),
             mode: Mutex::new(mode),
             may_bypass: begins == PermissionMode::Bypass,
             retry_now: Notify::new(),
@@ -335,7 +363,10 @@ impl Session {
         agent.compaction = options.compaction;
         let waits_for_person = resume.as_ref().is_some_and(|resume| resume.waits_for_person);
         let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
-        let (schedules, changes) = Schedules::resume(earlier);
+        let (schedules, changes) = match &mut handed {
+            Some(handed) => (Schedules::taken_over(std::mem::take(&mut handed.schedules)), Vec::new()),
+            None => Schedules::resume(earlier),
+        };
         let goal = resume.as_ref().and_then(|resume| resume.goal.clone()).map(Pursuit::new);
         let mut swarm = SwarmDesk::new(options.swarm, session_id, earlier_swarm);
         if swarm.is_open() {
@@ -359,7 +390,13 @@ impl Session {
                 host.emit(EventBody::Notice { text });
             }
             agent.earlier = resume.commands;
-            agent.resume(resume.messages, resume.turn);
+            let mut messages = resume.messages;
+            agent.waiting = resume.waiting.filter(|_| options.attended);
+            if agent.waiting.is_some() {
+                // It says that these calls never ran.
+                messages.pop();
+            }
+            agent.resume(messages, resume.turn);
             agent.opening_due |= resume.needs_opening;
         }
         agent.opening_rest = options.opening_rest.filter(|_| agent.opening_due).map(tokio::spawn);
@@ -390,14 +427,44 @@ impl Session {
             counting: None,
             beside: JoinSet::new(),
             own: JoinSet::new(),
+            handing_over: None,
         };
         desk.tell(Ok(changes));
-        Self { orders, shared, host: main, turns: Arc::default(), task: tokio::spawn(desk.run()) }
+        let word = Arc::new(Notify::new());
+        if !options.waits_for_word {
+            word.notify_one();
+        }
+        let task = tokio::spawn(desk.run(handed, Arc::clone(&word)));
+        Self { orders, shared, host: main, turns: Arc::default(), word, task }
+    }
+
+    /// For a session that waits for this word.
+    pub fn begin(&self) {
+        self.word.notify_one();
     }
 
     /// False when the session has ended.
     pub async fn send(&self, command: Command) -> bool {
         self.orders.send(Order::Command(command)).await.is_ok()
+    }
+
+    /// The same for a command that came over a connection. `by` says which, and stands beside every
+    /// answer it gives.
+    pub async fn send_from(&self, command: Command, by: String) -> bool {
+        self.orders.send(Order::From(command, by)).await.is_ok()
+    }
+
+    /// Stops before the next step, and gives what another process needs to go on from there beside
+    /// the session file. The session ends with that. `None` when it broke before.
+    pub async fn hand_over(&self) -> Option<HandedOver> {
+        let (tell, told) = oneshot::channel();
+        self.orders.send(Order::HandOver(tell)).await.ok()?;
+        told.await.ok()
+    }
+
+    /// Ends without an answer to what it asks. Whoever goes on with it is asked again.
+    pub async fn leave_open(&self) {
+        self.orders.send(Order::LeaveOpen).await.ok();
     }
 
     /// The first request that this prompt would make, for the person to read before anything
@@ -453,6 +520,11 @@ impl Session {
     pub fn spent(&self) -> Spent {
         self.shared.meter.spent()
     }
+
+    /// The limit in dollars gets smaller, and never larger.
+    pub fn lower_limit(&self, usd: f64) {
+        self.shared.meter.lower_usd(usd);
+    }
 }
 
 impl Drop for Session {
@@ -495,6 +567,9 @@ impl CommandRunner for WithExports {
 
 enum Order {
     Command(Command),
+    From(Command, String),
+    HandOver(oneshot::Sender<HandedOver>),
+    LeaveOpen,
     /// Answer when nothing runs and nothing waits to be read.
     TellWhenIdle(oneshot::Sender<()>),
     WouldSend(Vec<Part>, oneshot::Sender<Option<ModelRequest>>),
@@ -522,6 +597,8 @@ struct Desk {
     beside: JoinSet<()>,
     /// Commands the person runs.
     own: JoinSet<()>,
+    /// Who waits for the session, to go on with it elsewhere.
+    handing_over: Option<oneshot::Sender<HandedOver>>,
 }
 
 struct Running {
@@ -535,8 +612,21 @@ impl Drop for Running {
 }
 
 impl Desk {
-    async fn run(mut self) {
+    async fn run(mut self, handed: Option<HandedOver>, word: Arc<Notify>) {
+        word.notified().await;
+        if let Some(handed) = handed {
+            self.go_on_with(handed);
+        }
         loop {
+            if !self.waits_for_person && self.resting.as_ref().is_some_and(|agent| agent.waiting.is_some()) {
+                self.start();
+            }
+            if self.running.is_none()
+                && let Some(tell) = self.handing_over.take()
+            {
+                tell.send(self.hand_over()).ok();
+                break;
+            }
             if self.running.is_none() && self.beside.is_empty() && (self.held || !self.host.has_work()) {
                 for waiting in self.idle.drain(..) {
                     // Whoever asked may have stopped waiting.
@@ -546,13 +636,23 @@ impl Desk {
             tokio::select! {
                 order = self.received.recv() => match order {
                     None | Some(Order::Command(Command::Shutdown)) => break,
+                    Some(Order::From(command, by)) => self.handle(command, Some(by)),
                     Some(Order::Command(
                         command @ (Command::PlanRewind { .. } | Command::Rewind { .. }),
                     )) => {
                         self.rewind(command).await;
                     }
-                    Some(Order::Command(command)) => self.handle(command),
+                    Some(Order::Command(command)) => self.handle(command, None),
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
+                    Some(Order::LeaveOpen) => {
+                        // As if the program had been killed: nothing says that the question was answered.
+                        self.running = None;
+                        break;
+                    }
+                    Some(Order::HandOver(tell)) => {
+                        self.host.shared.is_handing_over.store(true, Ordering::Relaxed);
+                        self.handing_over = Some(tell);
+                    }
                     Some(Order::WouldSend(prompt, tell)) => {
                         let request = match &mut self.resting {
                             Some(agent) => agent.would_send(prompt).await,
@@ -578,7 +678,59 @@ impl Desk {
         self.end().await;
     }
 
-    fn handle(&mut self, command: Command) {
+    /// What only this process knows. The rest stands in the session file.
+    fn hand_over(&mut self) -> HandedOver {
+        // What was typed until now goes along, also when nobody took it in yet.
+        while let Ok(order) = self.received.try_recv() {
+            if let Order::Command(Command::Prompt { parts }) = order {
+                self.host.deliver(Input::Prompt(parts));
+            }
+        }
+        let shared = &self.host.shared;
+        let is_at_work = self.resting.as_ref().is_some_and(|agent| agent.is_handed_over);
+        let began = self.resting.as_ref().and_then(|agent| agent.began).filter(|_| is_at_work);
+        let wanted = lock(&self.host.wanted).clone();
+        let mode = *lock(&shared.mode);
+        HandedOver {
+            is_at_work,
+            has_goal: self.goal.is_some() && !self.goal_rests,
+            prompts: self.host.take_back_prompts(),
+            schedules: self.schedules.hand_over(),
+            mode,
+            model: wanted.model,
+            effort: wanted.effort,
+            spent: shared.meter.spent(),
+            evidence: shared.evidence.state(),
+            began,
+        }
+    }
+
+    /// Goes on where another process stopped.
+    fn go_on_with(&mut self, handed: HandedOver) {
+        for prompt in handed.prompts {
+            self.host.deliver(Input::Prompt(prompt));
+        }
+        if !handed.is_at_work {
+            if handed.has_goal {
+                self.hear_goal("go on");
+            }
+            return self.start_if_needed();
+        }
+        if let Some(agent) = &mut self.resting {
+            agent.handed = handed.began;
+        }
+        if let Some(goal) = self.goal.as_mut().filter(|_| handed.has_goal) {
+            (goal.is_running, self.goal_rests) = (true, false);
+            self.host.purses.limit_round(Some(Arc::clone(&goal.purse)));
+        }
+        if let Some(purse) = self.schedules.purse_of_round() {
+            self.host.purses.limit_round(Some(purse));
+            self.host.shared.is_alone.store(true, Ordering::Relaxed);
+        }
+        self.start();
+    }
+
+    fn handle(&mut self, command: Command, by: By) {
         let shared = &self.host.shared;
         if matches!(
             command,
@@ -603,7 +755,7 @@ impl Desk {
             // Words in place of a yes are no yes.
             // After an interrupt nobody waits for that yes, though the plan may still be there.
             Command::Prompt { parts }
-                if !lock(&self.host.turn).is_cancelled() && shared.object_to_plan(&parts) => {}
+                if !lock(&self.host.turn).is_cancelled() && shared.object_to_plan(&parts, by.clone()) => {}
             Command::Prompt { parts } => {
                 if let Some(text) = self.swarm.about() {
                     self.host.deliver(Input::Aside(text));
@@ -655,9 +807,11 @@ impl Desk {
                 // It looks before its next request.
                 None => self.host.deliver(Input::Look),
             },
-            Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
-            Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
-            Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
+            Command::Permission { request_id, decision } => {
+                shared.answer_permission(&request_id, decision, by)
+            }
+            Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers, by),
+            Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer, by),
             Command::SetPermissionMode { mode } => {
                 shared.set_mode(mode);
                 self.take_over_settings();
@@ -716,6 +870,7 @@ impl Desk {
                     shared.outbox.emit(None, EventBody::TurnDiffed { from, diff, more: more.unwrap_or(0) });
                 });
             }
+            Command::GoToBackground => self.say("Only the program that shows a session can do that."),
             Command::Swarm(order) => self.swarm.order(&self.host, order),
             // The program that starts sessions takes these before they come here.
             Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {
@@ -818,6 +973,9 @@ impl Desk {
     }
 
     fn start(&mut self) {
+        if self.handing_over.is_some() {
+            return;
+        }
         let Some(mut agent) = self.resting.take() else { return };
         self.held = false;
         let cancel = CancellationToken::new();
@@ -847,6 +1005,10 @@ impl Desk {
 
     fn rest(&mut self, (mut agent, outcome): (Agent, TurnOutcome)) {
         self.running = None;
+        if agent.is_handed_over {
+            self.resting = Some(agent);
+            return;
+        }
         agent.say_end();
         if self.host.has_look() {
             agent.show_filling();
@@ -1055,7 +1217,10 @@ impl Desk {
     }
 
     async fn end(mut self) {
-        self.end_loops("the session ended");
+        // What comes by itself comes in the process that has the session from now on.
+        if !self.host.shared.is_handing_over.load(Ordering::Relaxed) {
+            self.end_loops("the session ended");
+        }
         if let Some(running) = &mut self.running {
             lock(&self.host.turn).cancel();
             if let Ok(Ok((mut agent, _))) = tokio::time::timeout(SHUTDOWN, &mut running.task).await {

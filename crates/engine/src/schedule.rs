@@ -11,6 +11,7 @@ use std::{
 
 use blinkcode_protocol::{Schedule, TurnOutcome, When};
 use jiff::{Timestamp, ZonedDateTime, civil, tz::TimeZone};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Limits, Spent,
@@ -35,6 +36,21 @@ pub(crate) struct Schedules {
     last: u64,
     /// The one whose prompt runs now.
     running: Option<String>,
+}
+
+/// What another process needs to go on with all of them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Handed {
+    list: Vec<Schedule>,
+    /// Whose round is at work.
+    running: Option<String>,
+    last: u64,
+}
+
+impl Handed {
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
 }
 
 struct Planned {
@@ -94,6 +110,29 @@ impl Schedules {
             schedules.list.push(Planned::new(schedule));
         }
         (schedules, changes)
+    }
+
+    /// Those of a session that this process has from now on. Loops go on, and what is due by now
+    /// comes, because the person asked for exactly that.
+    pub fn taken_over(handed: Handed) -> Self {
+        let last = handed.last;
+        Self { last, list: handed.list.into_iter().map(Planned::new).collect(), running: handed.running }
+    }
+
+    pub fn hand_over(&self) -> Handed {
+        let as_it_is =
+            |planned: &Planned| Schedule { spent_usd: planned.purse.spent().usd, ..planned.schedule.clone() };
+        Handed {
+            list: self.list.iter().map(as_it_is).collect(),
+            running: self.running.clone(),
+            last: self.last,
+        }
+    }
+
+    /// What pays for the round that is at work.
+    pub fn purse_of_round(&self) -> Option<Arc<Meter>> {
+        let running = self.running.as_ref()?;
+        self.list.iter().find(|one| one.schedule.id == *running).map(|one| Arc::clone(&one.purse))
     }
 
     pub fn list(&self) -> Vec<Schedule> {

@@ -96,6 +96,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("fork", &["branch"], "", "Continue in a copy of this session"),
     builtin("rename", &["name"], "name", "Rename this session"),
     builtin("export", &["save"], "file.md", "Save the conversation as Markdown or JSON"),
+    builtin("background", &["bg"], "", "Continue this session without its window"),
     builtin("new", &["clear", "reset"], "", "Start a new session and keep this one"),
     builtin("exit", &["quit"], "", "Exit and keep this session for later"),
 ];
@@ -117,7 +118,6 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode -c"),
     (&["import"], "Run blinkcode import in your shell to copy settings"),
     (&["btw", "side"], "enter add to the current task    tab queue a follow-up"),
-    (&["background", "bg"], "ctrl+b run in background"),
     (&["stop", "clean"], "esc stop    alt+x twice stop all agents"),
     (&["ultraplan"], "shift+tab switch to Plan mode"),
     (&["code-review", "ultrareview"], "Use /review"),
@@ -521,6 +521,7 @@ pub fn read(line: &str) -> Asked {
         "loop" | "schedule" if rest.is_empty() => Asked::Planned { only_loops: builtin.name == "loop" },
         "loop" => Asked::Engine(Command::Loop { words: rest.to_owned() }),
         "schedule" => Asked::Engine(Command::Schedule { words: rest.to_owned() }),
+        "background" => Asked::Engine(Command::GoToBackground),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })
         }
