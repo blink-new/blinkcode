@@ -113,7 +113,7 @@ pub fn choose_tools(
         let name = tool.spec().name.as_str();
         (attended || name != "AskUserQuestion")
             && (has_skills || name != "Skill")
-            && (secrets::may_ask(&cli.secrets, attended) || name != "RequestSecret")
+            && (secrets::may_ask(cli, attended) || name != "RequestSecret")
             && (has_servers || !FOR_SERVERS.contains(&name))
             && !denied.iter().any(|rule| blinkcode_config::with_our_name(rule) == name)
     });

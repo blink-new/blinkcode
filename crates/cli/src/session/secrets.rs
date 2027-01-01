@@ -7,6 +7,7 @@ use blinkcode_tools::secret_name_problem;
 use zeroize::Zeroize;
 
 use super::{Draft, Ground};
+use crate::headless::args::RunArgs;
 
 /// The screen has no hidden field yet. Until it does, the agent doesn't get the tool there, so
 /// that nothing waits for a card that never comes.
@@ -90,9 +91,8 @@ unsafe fn environment() -> *const *mut libc::c_char {
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     leave_no_memory_behind();
-    let can_ask = ground.attended && ground.cli.has_hidden_field && SCREEN_ASKS;
     draft.options.secrets = SecretOptions {
-        can_ask,
+        can_ask: can_ask(ground.cli, ground.attended),
         given: ground.cli.secrets.clone(),
         safe: None,
         own_folder: Some(ground.outputs.clone()),
@@ -111,7 +111,27 @@ fn leave_no_memory_behind() {
     }
 }
 
+/// Whether the person has a field to type one in. An editor and another program have none.
+fn can_ask(cli: &RunArgs, attended: bool) -> bool {
+    attended && cli.has_hidden_field && SCREEN_ASKS
+}
+
 /// Whether the agent gets the tool that asks for one. In a script it ends the run with the name.
-pub fn may_ask(given: &[(String, Secret)], attended: bool) -> bool {
-    !attended || SCREEN_ASKS || !given.is_empty()
+pub fn may_ask(cli: &RunArgs, attended: bool) -> bool {
+    !attended || can_ask(cli, attended) || !cli.secrets.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session that somebody attends without a hidden field gets the tool only with a secret from the start.
+    #[test]
+    fn who_has_no_hidden_field_is_not_asked() {
+        let given = vec![("KEY".to_owned(), Secret::new("a-secret-value"))];
+        let none = RunArgs::default();
+        let some = RunArgs { secrets: given, ..RunArgs::default() };
+        assert!(!may_ask(&none, true) && may_ask(&some, true) && may_ask(&none, false));
+        assert!(!can_ask(&none, true) && !can_ask(&some, true));
+    }
 }
