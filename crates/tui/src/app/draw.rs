@@ -1,5 +1,7 @@
 //! From the state to a frame.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use blinkcode_protocol::event::{Todo, TodoStatus};
 
 use super::*;
@@ -12,7 +14,7 @@ use crate::{
         frame::{self, ledger, put_row, put_sign},
         rows::{TO_READ, step_rows},
         signs::{GAP, NARROW, VERBS},
-        start::{Drawn, Head, Stage, Start},
+        start::{Head, Stage, Start},
         wordmark,
     },
     menu::{LEAST_ROWS, MOST_ROWS},
@@ -79,7 +81,7 @@ impl App {
         let works = self.turn.is_some();
         if !self.transcript.is_partly_printed() {
             // Only the width counts: a scrollback has room for the large name in every window.
-            self.transcript.set_opening(self.opening(&place, (cols, usize::MAX)));
+            self.open_with_the_start(&place, (cols, usize::MAX));
         }
         let mut transcript = std::mem::take(&mut self.transcript);
         let rows = transcript.take_settled(place.width, works, is_over);
@@ -301,19 +303,31 @@ impl App {
         Some(files).filter(|files| *files != FileCount::default())
     }
 
-    /// The start stays as the first thing of the conversation, where it stood, and scrolls away with it.
-    fn opening(&self, place: &Place, window: (usize, usize)) -> Vec<Drawn> {
-        if self.shown_agent.is_some() {
-            return Vec::new();
-        }
+    /// The start stays as the first thing of the conversation, where it stood, and scrolls away with it. It is made once
+    /// more when something in it is another, and not for each frame.
+    fn open_with_the_start(&mut self, place: &Place, window: (usize, usize)) {
         let changed = self.changed();
-        let start = Start {
-            stage: Stage::Begun,
-            name: &self.name,
-            changed: changed.as_ref(),
-            ..self.start(Vec::new())
+        let Options { folder, branch, .. } = &self.options;
+        let words = (folder, branch, &self.pull_request, &self.name, changed);
+        let mut made_of = DefaultHasher::new();
+        (self.shown_agent.is_some(), words, place.mark, place.right, window, self.start_top)
+            .hash(&mut made_of);
+        let made_of = made_of.finish();
+        if self.transcript.opens_with(made_of) {
+            return;
+        }
+        let opening = if self.shown_agent.is_some() {
+            Vec::new()
+        } else {
+            let start = Start {
+                stage: Stage::Begun,
+                name: &self.name,
+                changed: changed.as_ref(),
+                ..self.start(Vec::new())
+            };
+            Head::largest(place, window).opening(&start, place.right - place.mark, self.start_top)
         };
-        Head::largest(place, window).opening(&start, place.right - place.mark, self.start_top)
+        self.transcript.set_opening(made_of, opening);
     }
 
     /// Air above a page, where there is enough of it.
@@ -1128,13 +1142,15 @@ impl App {
             let top = frame::card(screen, place, height, (rows, mark), (*selected, 3));
             return put_sign(screen, place, top, signs::QUESTION);
         }
-        let opening = self.opening(place, (screen.cols(), screen.rows()));
+        self.open_with_the_start(place, (screen.cols(), screen.rows()));
         if self.transcript.is_empty() {
             if let Some(agent) = self.agent_in_view() {
                 let task = text::prose(&agent.task).replace('\n', " ");
                 let row = ledger("Task", SOFT, &task, TEXT, &Line::default(), place.width);
                 screen.put_line(place.left, height - 1, place.right, &row);
-            } else if opening.len() <= height {
+            } else if let opening = self.transcript.opening()
+                && opening.len() <= height
+            {
                 let top = if self.is_inline { height - opening.len() } else { 0 };
                 opening.iter().enumerate().for_each(|(at, row)| row.draw(screen, place, top + at));
             }
@@ -1150,7 +1166,6 @@ impl App {
             place: self.reading.as_ref().and_then(|reading| reading.place),
             selected: None,
         };
-        self.transcript.set_opening(opening);
         self.transcript.at_time(self.now);
         self.transcript.holds = !self.is_inline && (self.turn.is_some() || !self.own.is_empty());
         let rows = self.transcript.view(place.width, height);
