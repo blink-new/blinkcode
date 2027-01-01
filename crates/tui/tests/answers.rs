@@ -438,7 +438,7 @@ fn a_number_answers_with_words_in_the_prompt() {
         person.screen();
         person.waits(600);
         let is_ready = person.screen().contains("enter choose");
-        assert_eq!(is_ready, what == "a question", "{what}: the keys stand there once they count\n{written}");
+        assert!(!is_ready, "{what}: the keys stand there once they count\n{written}");
         person.waits(2_000);
         let screen = person.screen();
         assert!(screen.contains("enter choose") && screen.contains("make test"), "{what}: {screen}");
@@ -460,5 +460,21 @@ fn a_number_in_a_sentence_answers_nothing() {
         let screen = person.types("2 and 3");
         assert_eq!(person.sent(), [], "{pause}");
         assert!(screen.contains("please do 2 and 3"), "{pause}: {screen}");
+    }
+    // Somebody stopped to think, and the question came just before they went on. Nobody has read it yet.
+    for (before, after) in [(1_900, 500), (1_900, 1_500), (60_000, 500), (60_000, 1_500)] {
+        for (goes_on, written) in [(&[Code::Char('1')][..], "please do 1"), (&[Code::Enter], "please do")] {
+            let mut person = Person::new();
+            person.types("please do ");
+            person.waits(before);
+            person.asks(None, "r1", "make test");
+            person.screen();
+            person.waits(after);
+            person.screen();
+            goes_on.iter().for_each(|key| drop(person.press(*key)));
+            let screen = person.types(" more thing");
+            assert_eq!(person.sent(), [], "{before} {after} {goes_on:?}");
+            assert!(screen.contains(written) && screen.contains("more thing"), "{before} {after}: {screen}");
+        }
     }
 }

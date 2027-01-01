@@ -39,6 +39,11 @@ impl Quiet {
         self.is_armed
     }
 
+    /// Since when it is on the terminal and nothing was pressed.
+    pub fn since(&self) -> Option<u64> {
+        self.since
+    }
+
     /// It has been on the terminal, for however short a time.
     pub fn was_shown(&self) -> bool {
         self.since.is_some()
