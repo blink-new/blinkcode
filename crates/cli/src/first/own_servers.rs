@@ -190,8 +190,8 @@ impl Asking<'_> {
             }
             let address = match self.allowed(&typed) {
                 Ok(address) => address,
-                Err(words) => {
-                    trouble = Some(words);
+                Err(refused) => {
+                    (typed, trouble) = (refused.typed, Some(refused.words));
                     continue;
                 }
             };

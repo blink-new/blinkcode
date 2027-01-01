@@ -1,6 +1,7 @@
 //! `blinkcode connect`: models of a server of one's own. At a terminal it asks on pages, and with a name or a
 //! model in the command it asks nobody.
 
+pub mod address;
 pub mod own;
 
 use std::io::{IsTerminal, stderr, stdin, stdout};
@@ -9,7 +10,7 @@ use blinkcode_account::{ProviderKeyError, ProviderKeys};
 use blinkcode_config::{Edit, Level};
 use blinkcode_models::{
     Endpoint,
-    look::{Asked, Kind, Trouble, look_at, read_address},
+    look::{Asked, Kind, look_at},
 };
 use blinkcode_net::Net;
 use serde_json::json;
@@ -20,6 +21,7 @@ use crate::{
     first::{self, Went},
     interactive, out, provider_key,
 };
+use address::Wrong;
 use own::{Chosen, Own, name_for, read_tokens};
 
 const EXAMPLES: &str = "Examples:
@@ -111,8 +113,16 @@ pub fn shown(text: &str) -> String {
 }
 
 async fn without_questions(here: &Here, address: &str, arguments: &Arguments) -> Result<Exit, Failure> {
-    let wrong = |trouble: Trouble| Failure::new(trouble.message, Exit::Usage);
-    let url = read_address(address).map_err(wrong)?;
+    let url = address::read(address).map_err(|wrong| {
+        let words = match wrong {
+            Wrong::NoAddress(words) => words,
+            Wrong::HasKey { rest, place } => format!(
+                "This address has a key in {place}, and your settings are plain text. Leave it out, and give the key \
+                 through a pipe: printenv KEY | blinkcode connect '{rest}' --with-key"
+            ),
+        };
+        Failure::new(format!("{words}\nNothing was changed."), Exit::Usage)
+    })?;
     let name = arguments.name.clone().unwrap_or_else(|| name_for(&url, &here.config));
     may_be_called(here, &name).map_err(|words| Failure::new(words, Exit::Usage))?;
     // Before anything is sent.

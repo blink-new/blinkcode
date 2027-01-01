@@ -48,7 +48,7 @@ They hold for this model and no other. An effort chosen with `--effort` or `/eff
 
 ## Models of other providers
 
-`blinkcode connect` adds a server of your own, such as vLLM, LiteLLM, SGLang or llama.cpp: it asks where the server is, for its key if it needs one, which of its models you want and what to call it. `/connect` does the same in a session and goes on with the new model at once. With a server connected already, both show your servers first: use one, or change its models, its key or its address, or remove it. A key is saved in your keychain and goes only to the address it was given for. When you move a server to another host, its old key is forgotten and a new one is asked for.
+`blinkcode connect` adds a server of your own, such as vLLM, LiteLLM, SGLang or llama.cpp: it asks where the server is, for its key if it needs one, which of its models you want and what to call it. `/connect` does the same in a session and goes on with the new model at once. With a server connected already, both show your servers first: use one, or change its models, its key or its address, or remove it. A key is saved in your keychain and goes only to the address it was given for. When you move a server to another host, its old key is forgotten and a new one is asked for. A key in the address, as in `?api_key=…`, is taken out and asked for, because the settings are plain text. A server that takes its key only there gets it from a variable: `"query": { "api_key": "${LLM_KEY}" }`.
 
 A script says all of it in one line, and nothing is asked:
 

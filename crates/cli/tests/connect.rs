@@ -413,3 +413,34 @@ async fn a_screen_reader_hears_the_pages_and_answers_in_words() {
     let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
     assert!(!raw.contains("\u{1b}[?1049h") && !raw.contains("\u{1b}[H"), "{raw:?}");
 }
+
+/// Some gateways hand out an address with the key in it. It never gets into the settings, and goes to nobody that way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_in_the_address_is_taken_out_and_asked_for() {
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
+    let pasted = format!("{}/v1?team=7&api_key={KEY_OF_SERVER}", server.url());
+    let script = stage.run(&["connect", &pasted, "--name", "llm", "--model", "small"]).await;
+    assert_eq!(script.code, Some(2), "{}", script.stderr);
+    assert!(script.stderr.contains("has a key in `api_key`") && script.stderr.contains("--with-key"));
+    assert!(!script.stderr.contains(KEY_OF_SERVER), "{}", script.stderr);
+    assert_eq!((server.requests().len(), saved(&stage)), (0, Value::Null));
+
+    server.route("/v1/models", no_key());
+    let terminal = open(&stage, &["connect", &pasted], &ALONE);
+    terminal.wait_for("This address had a key in api_key").unwrap();
+    let screen = terminal.wait_for("/v1?team=7").unwrap();
+    assert!(!screen.contains(KEY_OF_SERVER), "{screen}");
+    enter_until(&terminal, &format!("{} needs a key", address(&server)));
+    terminal.paste(KEY_OF_SERVER).unwrap();
+    terminal.wait_for("15 characters, not shown").unwrap();
+    server.route("/v1/models", list(&["small"]));
+    is_looked_at(&server);
+    enter_until(&terminal, "Which models do you want to use?");
+    enter_until(&terminal, "What should it be called?");
+    enter_until(&terminal, "New sessions use local:small.");
+    let settings = saved(&stage);
+    assert_eq!(settings["providers"]["local"]["query"], json!({"team": "7"}));
+    assert!(!settings.to_string().contains(KEY_OF_SERVER), "{settings}");
+    let asked = server.requests();
+    assert!(asked.iter().all(|request| !request.path.contains(KEY_OF_SERVER)));
+}

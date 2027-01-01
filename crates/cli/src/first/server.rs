@@ -3,7 +3,7 @@
 use blinkcode_account::ProviderKeyError;
 use blinkcode_models::{
     Endpoint, ModelInfo,
-    look::{Asked, Kind, Seen, Trouble, look_at, read_address},
+    look::{Asked, Kind, Seen, Trouble, look_at},
 };
 use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
@@ -18,6 +18,7 @@ use crate::{
     account::Failure,
     connect::{
         self, Keep,
+        address::{self, Wrong},
         own::{Chosen, Own, name_for, read_tokens},
     },
     out, provider_key,
@@ -30,6 +31,12 @@ enum Step {
     Key { address: Url, typed: String, trouble: Option<String> },
     Models(Box<Found>),
     Name(Box<Found>, Vec<Chosen>),
+}
+
+/// Why an address isn't taken, and what to offer in its place.
+pub struct Refused {
+    pub typed: String,
+    pub words: String,
 }
 
 /// A server that answers as one.
@@ -46,7 +53,7 @@ impl Asking<'_> {
         let typed = given.clone().unwrap_or_default();
         let mut step = match given.map(|text| self.allowed(&text)) {
             Some(Ok(address)) => Step::Look { address, typed, key: None },
-            Some(Err(words)) => Step::Address { typed, trouble: Some(words) },
+            Some(Err(Refused { typed, words })) => Step::Address { typed, trouble: Some(words) },
             None => Step::Address { typed, trouble: None },
         };
         loop {
@@ -55,7 +62,7 @@ impl Asking<'_> {
                     match self.ask(&page::server_address(&typed).with_trouble(trouble)).await? {
                         Did::Typed(typed) => match self.allowed(&typed) {
                             Ok(address) => Step::Look { address, typed, key: None },
-                            Err(words) => Step::Address { typed, trouble: Some(words) },
+                            Err(Refused { typed, words }) => Step::Address { typed, trouble: Some(words) },
                         },
                         _ => return Ok(Went::Nowhere),
                     }
@@ -84,29 +91,40 @@ impl Asking<'_> {
     }
 
     /// What may be asked at all. Nothing has been sent yet.
-    pub fn allowed(&self, typed: &str) -> Result<Url, String> {
+    pub fn allowed(&self, typed: &str) -> Result<Url, Refused> {
+        let refused = |words: String| Refused { typed: typed.to_owned(), words };
         if super::is_a_key(typed.trim()) {
-            return Err("That looks like a key. First comes the address of your server.".into());
+            let words = "That looks like a key. First comes the address of your server.";
+            return Err(Refused { typed: String::new(), words: words.into() });
         }
-        let address = read_address(typed).map_err(|trouble| trouble.message)?;
+        let address = address::read(typed).map_err(|wrong| match wrong {
+            Wrong::NoAddress(words) => refused(words),
+            Wrong::HasKey { rest, place } => Refused {
+                typed: rest,
+                words: format!(
+                    "This address had a key in {place}. It was taken out, because your settings are plain text. Enter \
+                     goes on, and a server that needs a key asks for it."
+                ),
+            },
+        })?;
         let at_home = |one: &&Endpoint| {
             let own = Url::parse(&one.base_url).ok();
             !one.is_local() && own.is_some_and(|own| own.host_str() == address.host_str())
         };
         if let Some(known) = Endpoint::presets().iter().find(at_home) {
-            return Err(if known.id == "blink" {
+            return Err(refused(if known.id == "blink" {
                 "That is Blink itself. Go back and choose Sign in with Blink.".into()
             } else {
                 format!("That is {}. Go back and paste its key: it needs no address.", known.title())
-            });
+            }));
         }
         // Under which name it will be there nobody has said yet.
         let name = name_for(&address, &self.here.config);
         match self.here.config.policy().provider(&name) {
             Ok(()) => Ok(address),
-            Err(refused) => Err(format!(
-                "{refused}. If it allows this server by another name: blinkcode connect {address} --name NAME"
-            )),
+            Err(why) => Err(refused(format!(
+                "{why}. If it allows this server by another name: blinkcode connect {address} --name NAME"
+            ))),
         }
     }
 
