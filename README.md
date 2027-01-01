@@ -26,7 +26,10 @@
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-4074FF?style=flat-square" alt="Runs on macOS, Linux and Windows">
 </p>
 
-<img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/hero-dark.png" width="100%" alt="Blink Code in a terminal. Asked to add a dark mode toggle to the settings page, it edits one file, runs the tests, and they pass.">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/hero-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/hero-light.png" width="100%" alt="Blink Code in a terminal. Asked to add a dark mode toggle to the settings page, it edits one file, runs the tests, and they pass.">
+</picture>
 
 Blink Code is an open-source AI coding agent that runs in your terminal. It reads your codebase, edits files, runs commands and checks its own work. Use it with Claude, GPT, Gemini, DeepSeek, Kimi, GLM or a model on your own computer.
 
