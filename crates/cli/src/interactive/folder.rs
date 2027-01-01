@@ -25,7 +25,9 @@ use blinkcode_tui::{
 };
 use ignore::WalkBuilder;
 
-use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
+use super::{
+    changes, favorites, ideas, look, model_list, news, paying::Paying, reviews, settings, trust::Waiting,
+};
 use crate::{
     debug_log,
     headless::args::RunArgs,
@@ -413,14 +415,17 @@ impl Host for Folder {
         };
         let asks = config.as_ref().is_some_and(|config| zero_retention(config) != ZeroRetention::Off);
         let wanted = config.as_ref().map_or(&[][..], |config| &config.settings().model_picker);
-        let known = |catalog: &Catalog, used: &[String]| {
+        let known = |catalog: &Catalog, marks: &Marks| {
             let models = catalog.list().iter().map(|model| (**model).clone()).filter(fits).collect();
-            of_blink(models, asks, used)
+            of_blink(models, asks, marks)
         };
+        let set = config.as_ref().and_then(|config| config.settings().model.clone());
+        let named = self.args.model.clone().into_iter().chain(set).chain(wanted.iter().cloned());
+        let mut marks = Marks { named: named.collect(), favorites: favorites::all(), ..Marks::default() };
         let mut catalog = read();
         // Nobody waits for the sessions to be looked through.
-        show(chosen(wanted, known(&catalog, &[])), true);
-        let used = used_lately();
+        show(chosen(wanted, known(&catalog, &marks)), true);
+        marks.used = used_lately();
         let mut pause = FIRST_PAUSE;
         loop {
             let mut ask = || {
@@ -430,19 +435,21 @@ impl Host for Folder {
                     let is_first = pause == FIRST_PAUSE;
                     if is_first && so_far.offered.iter().any(|one| !one.models.is_empty()) {
                         let mut list =
-                            if so_far.waits_for_blink { known(&catalog, &used) } else { Vec::new() };
-                        list.extend(of_all(so_far.offered, &used));
+                            if so_far.waits_for_blink { known(&catalog, &marks) } else { Vec::new() };
+                        list.extend(of_all(so_far.offered, &marks));
                         show(chosen(wanted, list), true);
                     }
                 };
                 Some(runtime.block_on(offered(&self.args, config.as_ref()?, &mut tell)))
             };
             let all = ask().unwrap_or_default();
+            // Somebody may have marked one meanwhile.
+            marks.favorites = favorites::all();
             // Without an answer of Blink there are still the models the program knows by itself.
             let has_failed = all.iter().any(|one| one.provider == BLINK && one.problem.is_some());
             let has_models = all.iter().any(|one| !one.models.is_empty());
             // Whoever has no key at all keeps the first list, to see what there is.
-            let list = if has_models { of_all(&all, &used) } else { known(&catalog, &used) };
+            let list = if has_models { of_all(&all, &marks) } else { known(&catalog, &marks) };
             show(chosen(wanted, list), false);
             // On a bad line the one of the account still comes, from here or through the session that fetches it.
             if (has_models && !has_failed) || catalog.age().is_some() || pause > LAST_PAUSE {
@@ -455,12 +462,32 @@ impl Host for Folder {
     }
 }
 
-fn of_all<'a>(all: impl IntoIterator<Item = &'a Offered>, used: &[String]) -> Vec<Choice> {
+/// What is known about the person's own choices, beside what the providers say.
+#[derive(Default)]
+struct Marks {
+    /// In the last sessions, the newest first.
+    used: Vec<String>,
+    favorites: Vec<String>,
+    /// In a file or in the command, so they are in the list whatever they are.
+    named: Vec<String>,
+}
+
+impl Marks {
+    fn has(list: &[String], id: &str) -> bool {
+        list.iter().any(|known| known.strip_prefix("blink:").unwrap_or(known) == id)
+    }
+
+    fn names(&self, id: &str) -> bool {
+        [&self.used, &self.favorites, &self.named].into_iter().any(|list| Self::has(list, id))
+    }
+}
+
+fn of_all<'a>(all: impl IntoIterator<Item = &'a Offered>, marks: &Marks) -> Vec<Choice> {
     let mut list = Vec::new();
     for one in all {
         if one.provider == BLINK {
             let models = one.models.iter().map(|(_, model)| model.clone()).collect();
-            list.extend(of_blink(models, one.asks_behind, used));
+            list.extend(of_blink(models, one.asks_behind, marks));
         } else {
             let place = Place {
                 provider: &one.provider,
@@ -469,7 +496,7 @@ fn of_all<'a>(all: impl IntoIterator<Item = &'a Offered>, used: &[String]) -> Ve
                 is_local: one.is_local,
                 asks_behind: one.asks_behind,
             };
-            list.extend(one.models.iter().map(|(name, model)| choice(name, model, &place)));
+            list.extend(of_another(&one.models, &place, marks));
         }
     }
     list
@@ -500,7 +527,8 @@ fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
     let mut chosen: Vec<Choice> = wanted.iter().filter_map(find).cloned().collect();
     for model in chosen.iter_mut().filter_map(|choice| choice.model.as_mut()) {
         // They chose the order as well, so nothing goes before the others.
-        (model.is_known, model.is_own, model.good_for) = (false, false, String::new());
+        (model.is_known, model.is_own, model.is_older) = (false, false, false);
+        (model.good_for, model.maker) = (String::new(), String::new());
     }
     chosen
 }
@@ -508,38 +536,55 @@ fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
 const SESSIONS_TO_LOOK_AT: usize = 20;
 const MOST_USED: usize = 3;
 
-/// First those used lately, then the recommended ones in their order, then all others, the newest first.
-fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> Vec<Choice> {
+/// Maker by maker, the newest first. A short name stands before the model it is for.
+fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, marks: &Marks) -> Vec<Choice> {
     let blink = Place { provider: BLINK, title: "", own: None, is_local: false, asks_behind };
-    let choice = |model: &ModelInfo| choice(&model.id, model, &blink);
-    let place = |id: &str| RECOMMENDED.iter().position(|(known, _)| *known == id).unwrap_or(usize::MAX);
-    // Dearer ones that answer faster, and names that move, such as `~zai/glm-latest`, stand behind the others.
-    let is_other_name = |id: &str| id.contains(':') || id.ends_with("-fast") || id.starts_with('~');
-    models.sort_by_key(|model| {
-        let lately = used.iter().position(|id| *id == model.id).unwrap_or(usize::MAX);
-        let is_other = is_other_name(&model.id);
-        (lately, place(&model.id), is_other, std::cmp::Reverse(model.released))
+    // The model behind a name that moves has a row of its own, and nobody needs the same one twice.
+    models.retain(|model| {
+        !model_list::is_for_later(&model.id) && (!model_list::is_moving(&model.id) || marks.names(&model.id))
     });
-    // One such as `:batch` answers hours later, and nobody means it here.
-    let is_for_later = |id: &str| id.ends_with(":batch") || id.ends_with("-batch");
-    models.retain(|model| !is_for_later(&model.id));
-    // A short name stands there only when its model does.
-    let short = short_names().filter_map(|(short, full)| {
-        let known = choice(models.iter().find(|model| model.id == full)?);
-        Some(Choice { value: short.to_owned(), detail: format!("{full}   {}", known.detail), ..known })
-    });
-    let short: Vec<Choice> = short.collect();
-    let named =
-        |model: &ModelInfo| short.iter().find(|short| short.model.as_ref().is_some_and(|m| m.id == model.id));
-    // The first of two with the same id is the one that is shown, so it is the short one.
-    let mut all: Vec<Choice> =
-        models.iter().flat_map(|model| named(model).cloned().into_iter().chain([choice(model)])).collect();
-    for model in all.iter_mut().filter_map(|choice| choice.model.as_mut()) {
-        model.is_known = used.contains(&model.id);
-        let good_for = RECOMMENDED.iter().find(|(id, _)| *id == model.id).map(|(_, what)| *what);
-        model.good_for = good_for.unwrap_or_default().into();
-    }
-    all
+    let old = model_list::by_maker(&mut models);
+    let marked = |model: &ModelInfo| {
+        let mut choice = choice(&model.id, model, &blink);
+        if let Some(about) = &mut choice.model {
+            let lately = marks.used.iter().position(|id| *id == model.id);
+            let recommended = RECOMMENDED.iter().position(|(id, _)| *id == model.id);
+            about.maker = model_list::maker_name(&model.id);
+            about.is_older = old.contains(&model.id);
+            about.is_favorite = Marks::has(&marks.favorites, &model.id);
+            about.is_known = lately.is_some();
+            about.place = lately.or(recommended).unwrap_or_default();
+            about.good_for = recommended.map(|at| RECOMMENDED[at].1).unwrap_or_default().into();
+        }
+        choice
+    };
+    let with_short = |model: &ModelInfo| {
+        let whole = marked(model);
+        // The first of two with the same id is the one that is shown, so it is the short one.
+        let short = short_names().find(|(_, full)| *full == model.id).map(|(short, full)| Choice {
+            value: short.to_owned(),
+            detail: format!("{full}   {}", whole.detail),
+            ..whole.clone()
+        });
+        short.into_iter().chain([whole])
+    };
+    models.iter().flat_map(with_short).collect()
+}
+
+/// Those of another provider stand under its name: whoever gets the words and the money counts more than the maker.
+fn of_another(models: &[(String, ModelInfo)], place: &Place<'_>, marks: &Marks) -> Vec<Choice> {
+    let maker = model_list::provider_name(place.title);
+    let marked = |(name, model): &(String, ModelInfo)| {
+        let mut choice = choice(name, model, place);
+        if let Some(about) = &mut choice.model {
+            let lately = marks.used.iter().position(|used| used == name);
+            about.maker.clone_from(&maker);
+            about.is_favorite = Marks::has(&marks.favorites, name);
+            (about.is_known, about.place) = (lately.is_some(), lately.unwrap_or_default());
+        }
+        choice
+    };
+    models.iter().map(marked).collect()
 }
 
 /// When the first list of the account didn't come at once, somebody asks again after this long, and then after

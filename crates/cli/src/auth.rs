@@ -81,7 +81,7 @@ async fn status(here: Here, json: bool, profile: Option<String>) -> Result<Exit,
             return Ok(Exit::SignIn);
         }
     };
-    let standing = here.account.standing(&chosen.key).await;
+    let standing = here.account.named_standing(&chosen.key).await;
     if json {
         out::line(&as_json(&here, &chosen, &standing).to_string());
     } else {

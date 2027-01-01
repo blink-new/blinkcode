@@ -145,6 +145,9 @@ pub struct Plan {
     pub every: Option<Every>,
     /// What can be spent until the credits are new. See [`Self::allowance`].
     pub credits_limit: Option<PlanCredits>,
+    /// How long the credits last until they are new. An older service doesn't say it, and then nobody should: the
+    /// rhythm of the subscription is another one.
+    pub credits_period: Option<Every>,
     /// Of `credits_limit`, since it was new.
     pub credits_used: Option<PlanCredits>,
     /// When the credits are new again, as the service writes it. `None` also when they won't be, because
@@ -170,15 +173,16 @@ impl Plan {
         if text("id").as_deref() == Some("free") {
             return Some(None);
         }
-        let every = match plan.get("credits_every").and_then(Value::as_str) {
-            Some("week") => Some(Every::Week),
-            Some("month") => Some(Every::Month),
+        let every = |name: &str| match plan.get(name)?.as_str()? {
+            "week" => Some(Every::Week),
+            "month" => Some(Every::Month),
             _ => None,
         };
         Some(Some(Self {
             name: text("name"),
             credits: credits("credits"),
-            every,
+            every: every("credits_every"),
+            credits_period: every("credits_period"),
             credits_limit: credits("credits_limit"),
             credits_used: credits("credits_used"),
             credits_reset_at: text("credits_reset_at"),

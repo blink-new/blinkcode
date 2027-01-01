@@ -65,15 +65,24 @@ impl Account {
         }
     }
 
-    /// All of it at once. Call it right after a sign-in, and say at once when a plan is missing.
+    /// What the key is good for and what is left, asked at once. It leaves out the name of the workspace, which
+    /// takes the service several times as long as all the rest.
     pub async fn standing(&self, key: &Secret) -> Result<Standing, AccountError> {
         if !KeyKind::of(key).is_some_and(KeyKind::is_workspace) {
             return Ok(Standing { key: self.key_info(key).await?, credits: None, workspace: None });
         }
-        let (info, credits, workspace) =
-            tokio::join!(self.key_info(key), self.credits(key), self.workspace(key));
+        let (info, credits) = tokio::join!(self.key_info(key), self.credits(key));
+        Ok(Standing { key: info?, credits: Some(credits?), workspace: None })
+    }
+
+    /// The same with the name, for a sign-in, which has to say whose it is.
+    pub async fn named_standing(&self, key: &Secret) -> Result<Standing, AccountError> {
+        if !KeyKind::of(key).is_some_and(KeyKind::is_workspace) {
+            return self.standing(key).await;
+        }
+        let (standing, workspace) = tokio::join!(self.standing(key), self.workspace(key));
         // The name is a nicety; a sign-in must not fail for it.
-        Ok(Standing { key: info?, credits: Some(credits?), workspace: workspace.ok() })
+        Ok(Standing { workspace: workspace.ok(), ..standing? })
     }
 
     /// Asks again and again until the person has paid or chosen a plan in the browser. Drop the

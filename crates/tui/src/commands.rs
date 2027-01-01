@@ -271,6 +271,8 @@ pub struct Model {
     /// Who made it, as people call them: `Anthropic`. Empty when nobody says. The models of one maker come one after the
     /// other, the newest first.
     pub maker: String,
+    /// Its place among those used lately, or else among the recommended ones. The first has 0.
+    pub place: usize,
     /// It stands folded at the end of its maker.
     pub is_older: bool,
     /// The person has marked it.
