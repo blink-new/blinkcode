@@ -583,7 +583,7 @@ impl Plain {
                 Asked::Login | Asked::Logout => {
                     return self.say("Leave with /exit and run blinkcode login or blinkcode logout. blinkcode --continue comes back here.");
                 }
-                Asked::Copy
+                Asked::Copy(_)
                 | Asked::Search(_)
                 | Asked::Redo
                 | Asked::Rewind

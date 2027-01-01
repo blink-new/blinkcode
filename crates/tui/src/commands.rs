@@ -95,7 +95,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("loop", &["proactive"], "5m what", "Repeat a prompt at an interval or stop a loop"),
     builtin("schedule", &[], "17:30 what", "Schedule a prompt once or daily, or list them"),
     builtin("compact", &[], "what to keep", "Summarize the conversation to free up context"),
-    builtin("copy", &[], "", "Copy the last answer"),
+    builtin("copy", &[], "", "Copy the last answer    /copy 2 the one before"),
     builtin("search", &["find"], "words", "Search and copy from the conversation"),
     builtin("resume", &["sessions", "continue"], "words", "Resume a session"),
     builtin("fork", &["branch"], "", "Continue in a copy of this session"),
@@ -447,7 +447,8 @@ pub enum Asked {
     New,
     /// Something about this session that is done outside of it.
     Session(SessionWish),
-    Copy,
+    /// The answer that is so many from the end, and the last one is 1.
+    Copy(usize),
     /// Look for these words in the conversation.
     Search(String),
     Exit,
@@ -511,7 +512,11 @@ pub fn read(line: &str) -> Asked {
         "status" => Asked::Status,
         "doctor" => Asked::Doctor,
         "changelog" => Asked::Changelog,
-        "copy" => Asked::Copy,
+        "copy" if rest.is_empty() => Asked::Copy(1),
+        "copy" => match rest.parse() {
+            Ok(count @ 1..) => Asked::Copy(count),
+            _ => Asked::Wrong("Which answer? /copy 1 is the last one, /copy 2 the one before".into()),
+        },
         "search" => Asked::Search(rest.to_owned()),
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,

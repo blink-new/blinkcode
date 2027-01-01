@@ -175,3 +175,41 @@ fn esc_takes_the_mark_away() {
     person.press(Code::Escape);
     assert_eq!(person.sent(), [Command::Interrupt]);
 }
+
+/// `/copy 2` is the answer before the last one. A number nobody has, and a word, copy nothing and say so.
+#[test]
+fn an_earlier_answer_is_copied_by_its_number() {
+    let mut person = Person::with_agents(0);
+    for answer in ["the first", "the second", "the third"] {
+        person.sees(None, message("assistant", answer));
+    }
+    person.turn_ends();
+    let copies = |person: &mut Person, command: &str| {
+        person.app.input(Input::Paste(command.to_owned()));
+        let screen = person.press(Code::Enter);
+        let copied = person.app.take_effects().into_iter().find_map(|effect| match effect {
+            Effect::Copy { text, what } => Some((text, what)),
+            _ => None,
+        });
+        (copied, screen)
+    };
+    for (command, text, what) in [
+        ("/copy", "the third", "the last answer"),
+        ("/copy 1", "the third", "the last answer"),
+        ("/copy 2", "the second", "the answer before the last"),
+        ("/copy 3", "the first", "answer 3 from the end"),
+    ] {
+        let (copied, screen) = copies(&mut person, command);
+        assert_eq!(copied, Some((text.to_owned(), what.to_owned())), "{command}: {screen}");
+    }
+    for (command, why) in [
+        ("/copy 4", "Nothing was copied. There are only 3 answers"),
+        ("/copy 0", "/copy 2 the one before"),
+        ("/copy all", "/copy 2 the one before"),
+    ] {
+        let (copied, screen) = copies(&mut person, command);
+        assert_eq!(copied, None, "{command}");
+        assert!(screen.contains(why), "{command}: {screen}");
+        person.ctrl('u');
+    }
+}

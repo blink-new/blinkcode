@@ -1739,9 +1739,9 @@ impl Transcript {
         }
     }
 
-    /// The last answer with text, and whether it is complete.
-    pub fn last_answer(&self) -> Option<(String, bool)> {
-        self.items.iter().enumerate().rev().find_map(|(index, item)| match &item.body {
+    /// The answers with text from the last one back, and whether each is complete.
+    pub fn answers(&self) -> impl Iterator<Item = (String, bool)> {
+        self.items.iter().enumerate().rev().filter_map(|(index, item)| match &item.body {
             Body::Answer(document) if !document.source().trim().is_empty() => {
                 Some((item.words().into_owned(), index < self.live_from))
             }

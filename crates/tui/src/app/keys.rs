@@ -1040,7 +1040,7 @@ impl App {
                     self.servers_said(Err(format!("There is no server {name} here")));
                 }
             }
-            Asked::Copy => self.copy_answer(),
+            Asked::Copy(count) => self.copy_answer(count),
             Asked::Search(words) => self.search_conversation(&words),
             Asked::Plan(_) => match self.plan.clone() {
                 Some((plan, true)) => self.open_words("The plan you approved", &plan),
@@ -1104,13 +1104,21 @@ impl App {
         self.may_choose(mode)
     }
 
-    fn copy_answer(&mut self) {
-        match self.transcript.last_answer() {
-            Some((text, is_finished)) => {
-                let what = if is_finished { "the last answer" } else { "the unfinished answer" };
-                self.effects.push(Effect::Copy { text, what: what.to_owned() });
-            }
-            None => self.say("There is no answer to copy yet"),
+    fn copy_answer(&mut self, count: usize) {
+        let wanted = self.transcript.answers().nth(count - 1);
+        if let Some((text, is_finished)) = wanted {
+            let what = match count {
+                _ if !is_finished => "the unfinished answer".to_owned(),
+                1 => "the last answer".to_owned(),
+                2 => "the answer before the last".to_owned(),
+                _ => format!("answer {count} from the end"),
+            };
+            return self.effects.push(Effect::Copy { text, what });
+        }
+        match self.transcript.answers().count() {
+            0 => self.say("There is no answer to copy yet"),
+            1 => self.say("Nothing was copied. There is only one answer"),
+            there => self.say(&format!("Nothing was copied. There are only {there} answers")),
         }
     }
 
