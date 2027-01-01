@@ -227,10 +227,13 @@ async fn a_page_that_is_asked_for_at_once_has_what_was_used_before() {
     let stage = Stage::new([paid_in_credits("Hello.")]).await;
     has_plan(&stage, max());
     stage.run(&["-p", "hi"]).await;
-    let plain = open(&stage, &["--plain", "--continue", "--permission-mode", "default"], &[]);
+    let mut plain = open(&stage, &["--plain", "--continue", "--permission-mode", "default"], &[]);
     plain.type_text("/usage\r").unwrap();
     let screen = plain.wait_for("This session: ").unwrap();
     assert!(screen.contains("This session: 0.1 credits, 1 prompt"), "{screen}");
+    // While it is open here, another window gets a copy, which has used nothing itself.
+    plain.type_text("/exit\r").unwrap();
+    plain.wait_for_exit().unwrap();
     let terminal = open(&stage, &[ASKS, &["--continue"]].concat(), &[]);
     say(&terminal, "/usage");
     terminal.wait_for("0.1 credits   1 prompt").unwrap();
