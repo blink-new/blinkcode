@@ -14,6 +14,8 @@ pub(super) enum Again {
     Discard,
     StopAgent(String),
     StopAllAgents,
+    /// `x` takes a rule away that protects something.
+    RemoveRule(crate::rules_page::RuleRow),
 }
 
 /// How long the first press counts, when nothing else is pressed.

@@ -11,6 +11,7 @@ use crate::{
     look::context::Context,
     markdown::Document,
     quiet::Quiet,
+    rules_page::RulesPage,
     server_page::ServerPage,
     settings::Settings,
     text::Line,
@@ -46,6 +47,8 @@ pub enum About {
     Call(Box<Call>),
     /// The skills of the person, and what is typed to find one.
     Skills(Composer),
+    /// The rules, and a new one while it is written.
+    Rules(Box<RulesPage>),
     /// What people change most.
     Settings(Settings),
     /// What fills the conversation.

@@ -17,7 +17,7 @@ use std::{
 
 use blinkcode_testkit::{
     Answers, Key, Reply, Terminal, TerminalOptions,
-    look::{Marks as _, has_choice, is_chosen, is_idle},
+    look::{Marks as _, has_choice, is_chosen, is_idle, is_over},
 };
 use serde_json::{Value, json};
 use support::{calls::*, *};
@@ -778,27 +778,16 @@ async fn the_rules_are_shown_with_where_they_come_from() {
     say(&terminal, "/permissions");
     let screen = terminal.wait_for("Bash(rm:*)").unwrap();
     assert!(screen.contains("Ask first") && screen.contains("Asks before edits"), "{screen}");
-    let rows: Vec<&str> = screen.lines().map(str::trim).collect();
-    let below = |heading: &str, rule: &str| {
-        let from = rows
-            .iter()
-            .position(|row| row.starts_with(heading))
-            .unwrap_or_else(|| panic!("{heading}: {screen}"));
-        let block =
-            rows[from + 1..].iter().skip_while(|row| row.is_empty()).take_while(|row| !row.is_empty());
-        block.copied().find(|row| row.contains(rule)).unwrap_or_else(|| panic!("{rule}: {screen}"))
-    };
-    let here = "Yours in this project, .blinkcode/settings.local.json";
-    for (from, rule, does, more) in [
-        ("Your company's, ", "Bash(rm:*)", "refuses", "line 1"),
-        (here, "Edit(docs/**)", "asks", "line 4"),
+    let words = screen.replace('›', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    for told in [
+        "Your company's, ~/company/managed.json refuses Bash(rm:*) line 1",
         // This project's own permission waits for a yes to the project. Its question counts at once.
-        (here, "Bash(make:*)", "allows", "off until trusted"),
-        ("Yours, ", "Bash(git status)", "allows", "line 1"),
-        ("Yours, ", "Bash( ", "allows", "can't be read"),
+        "Yours in this project, .blinkcode/settings.local.json asks Edit(docs/**) line 4 allows Bash(make:*) line 3 \
+         off until trusted",
+        "Yours, ~/blinkcode/settings.json allows Bash(git status) line 1 allows Bash( line 1 The rule `Bash(` can't \
+         be read",
     ] {
-        let row = below(from, rule);
-        assert!(row.starts_with(does) && row.contains(more), "{rule}: {screen}");
+        assert!(words.contains(told), "{told} is missing: {screen}");
     }
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the page to close", is_idle).unwrap();
@@ -810,6 +799,124 @@ async fn the_rules_are_shown_with_where_they_come_from() {
     terminal.type_text("/permissions\r").unwrap();
     terminal.wait_for("refuses Bash(rm:*): Your company's, ").unwrap();
     terminal.wait_for("allows Bash(make:*)").unwrap();
+}
+
+/// Added, taken away and put back on the page of the rules, in the files that it names. The agent's next call goes by
+/// what counts then.
+#[tokio::test(flavor = "multi_thread")]
+async fn rules_are_changed_on_their_page() {
+    let stage = Stage::apart().await;
+    at_home(&stage, "blinkcode/settings.json", r#"{"permissions": {"allow": ["Bash(mkdir:*)"]}}"#);
+    let args = ["--permission-mode", "default", "--settings", r#"{"sandbox": {"enabled": false}}"#];
+    let terminal = person::open(&stage, &args, &[]);
+    let make = |id: &str, folder: &str, answer: &str| {
+        let input = json!({"command": format!("mkdir {folder}")});
+        stage.model.push(Reply::tool_calls(&[(id, "Bash", input)]));
+        stage.model.push(Reply::text(answer));
+    };
+    let is_marked = |screen: &str, rule: &str| screen.marks(rule);
+    make("c1", "one", "First done.");
+    say(&terminal, "make one");
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "First done.")).unwrap();
+
+    say(&terminal, "/permissions");
+    let can_go = |screen: &str| is_marked(screen, "allows   Bash(mkdir:*)") && screen.contains("x remove");
+    terminal.wait_until("the key that removes it", can_go).unwrap();
+    terminal.type_text("x").unwrap();
+    let screen = terminal.wait_for("Removed: allows Bash(mkdir:*)").unwrap();
+    assert!(screen.contains("u put back") && screen.contains("No rules yet"), "{screen}");
+    assert!(
+        !std::fs::read_to_string(stage.home.path().join("blinkcode/settings.json"))
+            .unwrap()
+            .contains("mkdir")
+    );
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", is_idle).unwrap();
+
+    make("c2", "two", "Second done.");
+    say(&terminal, "make two");
+    wait_for_a_question(&terminal);
+    assert!(!stage.project.path().join("two").exists());
+    terminal.type_text("1").unwrap();
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "Second done.")).unwrap();
+
+    say(&terminal, "/permissions");
+    terminal.wait_for("No rules yet").unwrap();
+    terminal.type_text("a").unwrap();
+    terminal.wait_for("Type a rule").unwrap();
+    terminal.type_text("Bash(mkdir three)").unwrap();
+    terminal.wait_for("Bash(mkdir three)").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Refuse it").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_until("the mark", |screen| is_marked(screen, "Refuse it")).unwrap();
+    terminal.wait_for("enter choose").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("For everybody in this project").unwrap();
+    terminal.wait_for("enter write it").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("refuses  Bash(mkdir three)").unwrap();
+    let file = stage.read(".blinkcode/settings.local.json");
+    assert!(file.contains(r#""deny""#) && file.contains("Bash(mkdir three)"), "{file}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", is_idle).unwrap();
+
+    make("c3", "three", "Third not done.");
+    say(&terminal, "make three");
+    terminal.wait_for("Third not done.").unwrap();
+    assert!(!stage.project.path().join("three").exists());
+    assert_eq!(person::leave(terminal), 0);
+}
+
+/// A permission goes while the agent is at work: the call that runs goes on, and the next one asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_that_goes_while_the_agent_works_counts_for_its_next_call() {
+    let stage = Stage::apart().await;
+    let mine = r#"{"permissions": {"allow": ["Bash(mkdir:*)", "Bash(sh wait.sh)"]}}"#;
+    at_home(&stage, "blinkcode/settings.json", mine);
+    stage.write("wait.sh", "until [ -e go ]; do sleep 0.02; done; echo waited > waited");
+    plan(&stage, &[run("sh wait.sh"), run("mkdir made")]);
+    let args = ["--permission-mode", "default", "--settings", r#"{"sandbox": {"enabled": false}}"#];
+    let terminal = person::open(&stage, &args, &[]);
+    say(&terminal, "make it");
+    terminal.wait_for("sh wait.sh").unwrap();
+    terminal.wait_for("esc stop").unwrap();
+    terminal.type_text("/permissions").unwrap();
+    terminal.wait_for_marked("/permissions").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let can_go = |screen: &str| screen.marks("allows   Bash(mkdir:*)") && screen.contains("x remove");
+    terminal.wait_until("the key that removes it", can_go).unwrap();
+    terminal.type_text("x").unwrap();
+    terminal.wait_for("Removed: allows Bash(mkdir:*)").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", |screen| !screen.contains("Removed: ")).unwrap();
+    stage.write("go", "");
+    wait_for_a_question(&terminal);
+    assert_eq!(stage.read("waited"), "waited\n", "what ran went on");
+    assert!(terminal.screen().contains("mkdir made") && !stage.project.path().join("made").exists());
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Done.").unwrap();
+}
+
+/// A rule that comes while a question is open leaves the question as it was asked. What was allowed is judged once more
+/// before it runs, so a refusal counts for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_stays_while_the_rules_change() {
+    let stage = Stage::apart().await;
+    plan(&stage, &[run("mkdir made")]);
+    let terminal =
+        open(&stage, &["--permission-mode", "default", "--settings", r#"{"sandbox": {"enabled": false}}"#]);
+    say(&terminal, "make it");
+    wait_for_a_question(&terminal);
+    stage.write(".blinkcode/settings.local.json", r#"{"permissions": {"deny": ["Bash(mkdir:*)"]}}"#);
+    // Down to the no and up again: it is the same question, and it takes keys.
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Up).unwrap();
+    wait_for_a_question(&terminal);
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("Done.").unwrap();
+    assert!(!stage.project.path().join("made").exists(), "{}", terminal.screen());
 }
 
 /// While a question is open, a link comes to lead elsewhere. The yes was for the old place.

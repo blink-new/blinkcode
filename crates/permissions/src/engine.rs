@@ -24,7 +24,7 @@ use crate::{
     },
     made::clock,
     paths::{self, Device, Guard, Spot},
-    rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
+    rules::{Applies, CommandRule, Covers, NotTaken, ReadyPath, Rule, name_in, new_rule},
     sums,
     syntax::Unreadable,
     table::table,
@@ -188,22 +188,52 @@ struct Ready {
     path: Option<ReadyPath>,
     /// It was given for this project or this session, not for all projects.
     here: bool,
-    /// It lets anything run.
+    /// It lets anything run, or any file be changed.
     broad: bool,
 }
 
 impl Ready {
     fn new(rule: Rule, places: &Places) -> Self {
+        let broad = is_broad(&rule) || opens_every_folder(&rule, places);
+        Self { broad, ..Self::unweighed(rule, places) }
+    }
+
+    fn unweighed(rule: Rule, places: &Places) -> Self {
         let path = match &rule.covers {
             Covers::File { path, .. } => Some(path.ready(rule.behavior, &rule.origin, places)),
             _ => None,
         };
-        Self { here: rule.origin.level > Level::User, broad: is_broad(&rule), rule, path }
+        Self { here: rule.origin.level > Level::User, broad: false, rule, path }
     }
 
     fn given_here(rule: Rule, places: &Places) -> Self {
         Self { here: true, ..Self::new(rule, places) }
     }
+}
+
+/// The tools that change files by their names.
+const CHANGE_FILES: [&str; 5] = ["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"];
+
+/// Whether with this permission alone a file can be changed in a folder that it doesn't name, of the disk or of the
+/// person: then also where programs lie that others start.
+fn opens_every_folder(rule: &Rule, places: &Places) -> bool {
+    const NOBODY_NAMES: &str = "a-folder-that-no-rule-names/x";
+    let may_change = matches!(rule.covers, Covers::File { changes: true, .. } | Covers::Tool(_));
+    if rule.behavior != Behavior::Allow || !may_change {
+        return false;
+    }
+    let (engine, ready) =
+        (PermissionEngine::new(RuleSet::new(), places.clone()), Ready::unweighed(rule.clone(), places));
+    // With a rule to try, nothing is offered. An offer would be weighed here again.
+    let view = engine.view(Some(&ready));
+    let disk = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    let folders = places.home.iter().chain([&disk]);
+    folders.map(|folder| Access::Write { paths: vec![folder.join(NOBODY_NAMES)] }).any(|access| {
+        CHANGE_FILES.iter().any(|tool| {
+            let call = Call { tool, input: &Value::Null, access: &access, mode: PermissionMode::Default };
+            view.answer(&call).action == Action::Allow
+        })
+    })
 }
 
 /// `Bash`, `Bash(python3 *)`: whoever has this needs no other permission. `Bash(python3 x.py)`
@@ -417,7 +447,13 @@ impl PermissionEngine {
         }
     }
 
-    /// Permissions that don't count in the mode `auto`, because they let anything run.
+    /// Whether somebody may write this rule into their settings now.
+    pub fn may_add(&self, behavior: Behavior, text: &str) -> Result<(), NotTaken> {
+        let rule = new_rule(behavior, text)?;
+        if Ready::new(rule, &self.places).broad { Err(NotTaken::TooWide) } else { Ok(()) }
+    }
+
+    /// Permissions that don't count in the mode `auto`, because they let anything run, or any file be changed.
     pub fn too_broad_for_auto(&self) -> Vec<&Rule> {
         self.rules.iter().filter(|ready| ready.broad).map(|ready| &ready.rule).collect()
     }

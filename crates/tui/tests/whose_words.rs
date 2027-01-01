@@ -738,12 +738,12 @@ fn the_page_of_the_rules_hides_nothing() {
     let row = |from: &str, rule: &str, problem: Option<&str>| blinkcode_tui::RuleRow {
         from: from.into(),
         line: 3,
-        does: "allows",
         rule: rule.into(),
         problem: problem.map(str::to_owned),
+        ..blinkcode_tui::RuleRow::default()
     };
     let from = "This project's, a\u{200b}b/**x**_y_<b>[1](2).json";
-    person.app.show_rules(&[
+    person.app.show_rules(vec![
         row(from, "Bash(rm\u{200b} *:*)\u{202e}", None),
         row(from, "Bash(``x` | <i>y</i>)", Some("off\u{2067} for *now* `z`")),
         row(from, "Bash(grep 'a\\|b')", None),

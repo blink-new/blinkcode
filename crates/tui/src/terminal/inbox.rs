@@ -23,7 +23,7 @@ use crate::{
     hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
-    rules_page::RuleRow,
+    rules_page::{RuleOrder, RuleRow, RuleTrouble},
     servers::{MoreServers, Server},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
@@ -113,6 +113,8 @@ pub enum Message {
     Usage(News),
     Hooks(Vec<HookRow>),
     Rules(Vec<RuleRow>),
+    /// An order about them was carried out or not, and these count now.
+    RulesChanged(RuleOrder, Vec<RuleRow>, Result<(), RuleTrouble>),
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The kinds of agents, those of the person and ours.

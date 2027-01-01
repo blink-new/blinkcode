@@ -652,7 +652,7 @@ impl App {
         self.commands.push(Command::SetPermissionMode { mode: *mode });
     }
 
-    fn may_choose(&self, mode: PermissionMode) -> bool {
+    pub(super) fn may_choose(&self, mode: PermissionMode) -> bool {
         !self.options.forbidden_modes.contains(&mode)
             && (mode != PermissionMode::Bypass || self.began_with_all)
     }

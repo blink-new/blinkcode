@@ -24,15 +24,6 @@ pub fn literal(text: &str) -> String {
     out
 }
 
-/// The same as code, also in a table.
-pub fn literal_code(text: &str) -> String {
-    let text = text::exact(text).replace('\n', " ").replace('|', "\\|");
-    // One more mark than any in the text, so that nothing ends it early.
-    let longest = text.split(|letter| letter != '`').map(str::len).max().unwrap_or(0);
-    let (fence, gap) = ("`".repeat(longest + 1), if longest > 0 { " " } else { "" });
-    format!("{fence}{gap}{text}{gap}{fence}")
-}
-
 /// A text from outside in a block of its own, letter for letter.
 pub fn block(text: &str) -> String {
     // One more mark than any in the text, so that nothing ends it early.

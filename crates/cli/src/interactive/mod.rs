@@ -328,7 +328,7 @@ struct Started {
     /// The name somebody gave it.
     name: Option<String>,
     held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
-    rules: Option<crate::session::Look>,
+    rules: Option<crate::session::Ledger>,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
     /// What the project would run, and may not yet.

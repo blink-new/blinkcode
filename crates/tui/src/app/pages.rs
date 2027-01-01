@@ -16,6 +16,8 @@ use crate::{
     },
     menu::Item,
     page::{About, Did, Page, Sheet},
+    quiet::Quiet,
+    rules_page::Step,
     server_page::{Enter, Row, ServerPage},
     servers::{self, MoreServers, ServerState},
     settings::{Configured, Kept, Settings},
@@ -246,6 +248,7 @@ impl App {
             About::Calls => self.calls_sheet(),
             About::Call(call) => self.call_sheet(call, width),
             About::Skills(filter) => self.skills_sheet(filter, width),
+            About::Rules(rules) => self.rules_sheet(rules, marked, width),
         }
     }
 
@@ -333,6 +336,11 @@ impl App {
                 self.effects.extend(page.map(Effect::Open));
             }
             (About::Skills(_), Did::Choice(at)) => self.take_skill(at),
+            (About::Rules(rules), Did::Choice(at)) if rules.adding.is_some() => {
+                self.effects.extend(rules.choose(at).map(Effect::ChangeRules));
+                page.begin();
+                page.quiet = Quiet::default();
+            }
             (About::Settings(settings), Did::Choice(at)) => {
                 let settings = settings.clone();
                 self.change_setting(at, &settings);
@@ -358,6 +366,7 @@ impl App {
                 | About::Usage(_)
                 | About::Status(_)
                 | About::Skills(_)
+                | About::Rules(_)
                 | About::Settings(_)
                 | About::Calls
                 | About::Keys
@@ -608,7 +617,7 @@ impl App {
     /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
     /// nobody would see where it goes.
     pub(super) fn page_key(&mut self, key: Key) {
-        if self.call_key(key) || self.skills_key(key) {
+        if self.call_key(key) || self.skills_key(key) || self.rules_key(key) {
             return;
         }
         let Some(page) = &mut self.page else { return };
@@ -727,9 +736,21 @@ impl App {
                 let from = place.left + title.width() + GAP.len();
                 self.draw_skill_filter(screen, (from, end), top, filter);
             }
+            let mut is_written = false;
+            if let About::Rules(rules) = &page.about
+                && let Some(adding) = rules.adding.as_ref().filter(|adding| adding.step == Step::Words)
+            {
+                let from = place.left + title.width() + GAP.len();
+                Self::draw_rule_field(screen, (from, end), top, adding);
+                is_written = true;
+            }
             let foot = bottom.saturating_sub(1);
             match &mut page.about {
                 About::Call(call) if call.find.is_on() => self.draw_find(screen, place, foot, &mut call.find),
+                About::Rules(_) if is_written => {
+                    let keys = choices::keys_of(&[("enter", "next"), ("esc", "back")], place.width);
+                    put_row(screen, place, foot, &keys);
+                }
                 _ => {
                     let (keys, more) = page_keys(&page, &sheet, place.width);
                     put_row(screen, place, foot, &keys);
@@ -791,13 +812,14 @@ fn key_name(letter: char) -> String {
 /// `↑↓ move    enter open    esc back`, in the words of every other list, and how much there is below. When that has no
 /// room beside the keys, it comes by itself.
 fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> (Line, String) {
-    let letters: Vec<(String, &str)> =
-        sheet.keys.iter().map(|(letter, does)| (key_name(*letter), *does)).collect();
+    // What starts programs or takes something away stands there once it counts.
+    let is_careful = matches!(page.about, About::Servers(_) | About::Rules(_));
+    let counts = page.quiet.is_armed() || !is_careful;
+    let letters = sheet.keys.iter().filter(|(letter, _)| counts || *letter != 'x');
+    let letters: Vec<(String, &str)> = letters.map(|(letter, does)| (key_name(*letter), *does)).collect();
     let mut keys = Vec::new();
     if page.choices > 0 {
         keys.push(("↑↓", "move"));
-        // On the page of the servers it stands there once it counts: it can start programs.
-        let counts = page.quiet.is_armed() || !matches!(page.about, About::Servers(_));
         keys.extend((counts && !sheet.enter.is_empty()).then_some(("enter", sheet.enter)));
     } else if page.height > page.room {
         keys.push(("↑↓", "scroll"));

@@ -106,9 +106,16 @@ impl Waiting {
     /// The rules as they count now, those that were given in this session, too.
     pub fn rules(&self) -> Vec<tui::RuleRow> {
         self.ask(|held| {
-            let rules = held.about.rules.as_ref().map(|look| look()).unwrap_or_default();
-            rules_page::rows(&held.about.live.now(), rules)
+            let rows = |rules| rules_page::rows(&held.about.live.now(), rules);
+            held.about.rules.as_ref().map(rows).unwrap_or_default()
         })
+    }
+
+    /// Adds one, takes one away or puts it back.
+    pub fn change_rules(&self, order: &tui::RuleOrder) -> Result<(), tui::RuleTrouble> {
+        let rules = self.ask(|held| held.about.rules.clone());
+        let none = || tui::RuleTrouble::Said("The session hasn't started".into());
+        rules_page::change(&rules.ok_or_else(none)?, order)
     }
 
     /// The kinds of agents, those of the person and ours.

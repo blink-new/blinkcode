@@ -26,6 +26,7 @@ mod paying;
 mod prompts;
 mod reading;
 mod reading_page;
+mod rules;
 mod selecting;
 mod skills_page;
 mod steady;
@@ -63,7 +64,7 @@ use crate::{
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::{Quiet, WRITING_MS},
-    rules_page::{self, RuleRow},
+    rules_page::RuleOrder,
     screen::Screen,
     servers::{OtherServer, Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
@@ -593,6 +594,8 @@ pub enum Effect {
     Hooks,
     /// Collect the rules that count; answer with [`App::show_rules`].
     Rules,
+    /// Add a rule, take one away or put it back; answer with [`App::rules_changed`].
+    ChangeRules(RuleOrder),
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
@@ -1880,12 +1883,6 @@ impl App {
             );
         }
         self.open_page(Page::in_columns("Agents", &page));
-    }
-
-    pub fn show_rules(&mut self, rows: &[RuleRow]) {
-        let has_none = matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_)));
-        let does = commands::about_mode(self.mode, !has_none);
-        self.open_words("Permissions", &rules_page::page(foot::mode_name(self.mode), &does, rows));
     }
 
     /// The hooks that count, and what they have told the model. Its instruction files are listed in `/context`.
