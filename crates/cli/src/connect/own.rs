@@ -36,19 +36,20 @@ pub struct Chosen {
     pub id: String,
     /// Said by the person, where the server doesn't say it.
     pub window: Option<u64>,
-    /// Where it is another one than that of the server.
-    pub protocol: Option<Protocol>,
+    /// The form of its maker, where that is another one than that of the server. Nobody has seen yet whether the server
+    /// takes it for this model, so it is only tried.
+    pub try_protocol: Option<Protocol>,
 }
 
 impl Chosen {
     pub fn named(id: String, window: Option<u64>) -> Self {
-        Self { id, window, protocol: None }
+        Self { id, window, try_protocol: None }
     }
 
     /// Its object under `models`.
     pub fn known(&self) -> Value {
         let mut known = Map::new();
-        known.extend(self.protocol.map(|protocol| ("protocol".to_owned(), json!(protocol))));
+        known.extend(self.try_protocol.map(|protocol| ("tryProtocol".to_owned(), json!(protocol))));
         known.extend(self.window.map(|window| ("contextWindow".to_owned(), json!(window))));
         Value::Object(known)
     }
@@ -60,7 +61,7 @@ impl Chosen {
         let profile = Profile::of(&self.id);
         let wanted = profile.formats.first().filter(|_| ["claude", "gpt"].contains(&&*profile.family));
         let is_there = |format: &&Format| **format != usual && endpoint.formats.contains(format);
-        self.protocol = wanted.filter(is_there).map(|format| protocol(*format));
+        self.try_protocol = wanted.filter(is_there).map(|format| protocol(*format));
     }
 }
 
@@ -196,7 +197,7 @@ mod tests {
             Endpoint { formats: all, ..Endpoint::openai_compatible("", "http://localhost:4000/v1") };
         let mut seen =
             Seen { endpoint, address_changed: false, known: None, models: Vec::new(), notes: Vec::new() };
-        let forms = |own: &Own| own.models.iter().map(|model| model.protocol).collect::<Vec<_>>();
+        let forms = |own: &Own| own.models.iter().map(|model| model.try_protocol).collect::<Vec<_>>();
         own.learn(&seen, true, None);
         let (messages, responses) = (Some(Protocol::Messages), Some(Protocol::Responses));
         assert_eq!((own.protocol, forms(&own)), (None, vec![messages, responses, None, None]));

@@ -577,7 +577,7 @@ async fn at_a_proxy_each_model_is_asked_in_the_form_of_its_maker() {
     let done = stage.run_with_stdin(&words, KEY_OF_SERVER).await;
     assert_eq!(done.code, Some(0), "{}", done.stderr);
     let all = &saved(&stage)["providers"]["all"];
-    let expected = json!({"claude-opus-5-6": {"protocol": "messages"}, "gpt-6-luna": {"protocol": "responses"}, "small": {}});
+    let expected = json!({"claude-opus-5-6": {"tryProtocol": "messages"}, "gpt-6-luna": {"tryProtocol": "responses"}, "small": {}});
     assert_eq!((&all["models"], all.get("protocol")), (&expected, None));
     for (model, path) in [
         ("claude-opus-5-6", "/v1/messages"),
@@ -585,12 +585,21 @@ async fn at_a_proxy_each_model_is_asked_in_the_form_of_its_maker() {
         ("small", "/v1/chat/completions"),
     ] {
         let before = server.requests().len();
-        // Only where it goes counts here.
-        server.push(missing());
-        stage.run(&["-p", "hi", "--model", &format!("all:{model}")]).await;
+        // It speaks the form, and not for this model. Then the prompt is answered all the same, in the usual one.
+        server.push(Reply::text("Over chat."));
+        let answer = stage.run(&["-p", "hi", "--model", &format!("all:{model}")]).await;
+        assert_eq!(answer.stdout.trim(), "Over chat.", "{model}: {}", answer.stderr);
         let sent = server.requests().split_off(before);
         let sent: Vec<_> = sent.iter().filter(|request| request.method == "POST").collect();
-        assert!(!sent.is_empty() && sent.iter().all(|request| request.path == path), "{model}: {sent:?}");
+        let paths: Vec<&str> = sent.iter().map(|request| &*request.path).collect();
+        let usual = "/v1/chat/completions";
+        assert_eq!(paths, if path == usual { vec![usual] } else { vec![path, usual] }, "{model}");
+        assert_eq!(
+            answer.stderr.contains("delete `tryProtocol` of this model"),
+            path != usual,
+            "{}",
+            answer.stderr
+        );
         assert_eq!(sent[0].header("authorization"), Some(&*format!("Bearer {KEY_OF_SERVER}")), "{model}");
         assert_eq!(sent[0].body["model"], model);
     }

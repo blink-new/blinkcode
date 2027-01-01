@@ -12,6 +12,8 @@ pub struct Own {
     pub name: Option<String>,
     /// The form of requests to it, where its server has models of several makers.
     pub format: Option<Format>,
+    /// One that is only tried first. Where the server refuses it, that of the endpoint is used.
+    pub tries: Option<Format>,
     pub effort: Option<Effort>,
     pub context_window: Option<u64>,
     pub max_output: Option<u64>,

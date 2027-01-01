@@ -225,6 +225,8 @@ struct Learned {
     reasoning_from: HashMap<String, usize>,
     /// What each conversation was told already. Some notices would come with every call.
     told: HashSet<(Option<String>, String)>,
+    /// Whether the form that is only tried works for a model. Nobody knows before its first answer.
+    tried: HashMap<String, bool>,
     packing: Packing,
 }
 
@@ -530,8 +532,39 @@ impl Client {
     }
 
     fn format_of(&self, model: &str, profile: &Profile) -> Format {
-        let own = self.own(model).and_then(|own| own.format);
-        own.unwrap_or_else(|| self.0.endpoint.format_for(&profile.formats))
+        let own = self.own(model);
+        let tries = own.and_then(|own| own.tries).filter(|_| self.learned().tried.get(model) != Some(&false));
+        let wanted = own.and_then(|own| own.format).or(tries);
+        wanted.unwrap_or_else(|| self.0.endpoint.format_for(&profile.formats))
+    }
+
+    /// The first request in a form that is only tried was refused, so the same one goes out in the usual one. Some
+    /// proxies speak a form, and not for each of their models. Gives the line for the person.
+    fn leave_form(&self, model: &str, format: Format, refused: &Refused) -> Option<String> {
+        let own = self.own(model).filter(|own| own.format.is_none() && own.tries == Some(format))?;
+        let is_about_it = matches!(refused.status, Some(400 | 404 | 405 | 501))
+            && !matches!(refused.error, ModelError::ContextTooLong { .. });
+        if !is_about_it || self.learned().tried.contains_key(model) {
+            return None;
+        }
+        self.learned().tried.insert(model.to_owned(), false);
+        let usual = self.format_of(model, &self.profile(model));
+        if usual == format {
+            return None;
+        }
+        let there = own.name.as_deref().unwrap_or(model);
+        let word = |format| match format {
+            Format::Chat => "chat",
+            Format::Responses => "responses",
+            Format::Messages => "messages",
+        };
+        Some(format!(
+            "{} doesn't take requests for {there} as `{}`, so Blink Code sends `{}`. To stop trying, delete \
+             `tryProtocol` of this model in your settings",
+            self.0.endpoint.title(),
+            word(format),
+            word(usual),
+        ))
     }
 
     pub fn profile(&self, model: &str) -> Profile {
@@ -1020,6 +1053,7 @@ impl Client {
             error,
             no_such_model: is_no_model(&refusal),
             unreadable_call: unreadable_call(&refusal),
+            status: Some(status),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
             was_unreadable,
         })
@@ -1105,12 +1139,13 @@ impl Client {
         self.fetch_headers(false).await?;
         let mut key = self.key(false).await?;
         let mut notices = Vec::new();
-        let mut renewed = false;
+        let (mut renewed, mut has_left) = (false, false);
         for _ in 0..MOST_CORRECTIONS {
             let prepared = self.prepare(&request)?;
             let place = self.place(&prepared.url, &request.model, key.as_ref());
             match self.send(&prepared, key.as_ref(), &place).await {
                 Ok(response) => {
+                    self.learned().tried.entry(request.model.clone()).or_insert(true);
                     return Ok(self.read(&request, prepared, place, response, notices, seat));
                 }
                 Err(Refused { unreadable_call: Some(raw), .. }) => {
@@ -1132,7 +1167,14 @@ impl Client {
                         notices.push(notice);
                     } else if refused.was_unreadable {
                         tracing::debug!(target: "model", "once more, unpacked");
+                    } else if let Some(notice) = self.leave_form(&request.model, prepared.format, &refused) {
+                        has_left = true;
+                        notices.push(notice);
                     } else {
+                        if has_left {
+                            // Nor was it the form, so nothing is known about it.
+                            self.learned().tried.remove(&request.model);
+                        }
                         return Err(refused);
                     }
                 }
@@ -1232,6 +1274,7 @@ pub(crate) struct Refused {
     pub no_such_model: bool,
     /// The server failed on the call its own model wrote, which was this.
     unreadable_call: Option<String>,
+    status: Option<u16>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
     /// It went packed, and somebody on the way may not have been able to read that.
@@ -1244,6 +1287,7 @@ impl From<ModelError> for Refused {
             error,
             no_such_model: false,
             unreadable_call: None,
+            status: None,
             body: String::new(),
             was_unreadable: false,
         }

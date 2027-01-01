@@ -97,6 +97,7 @@ pub fn options(cli: &RunArgs, config: &Config, provider: &str) -> ClientOptions 
         let own = own.entry(name.clone()).or_default();
         own.name.clone_from(&model.id);
         own.format = model.protocol.map(own_providers::format);
+        own.tries = model.try_protocol.map(own_providers::format);
         own.max_output = model.max_output_tokens;
         own.efforts = model.efforts.as_ref().map(|all| all.iter().map(word).collect());
         (own.images, own.pdfs, own.tools) = (model.images, model.pdfs, model.tools);

@@ -228,6 +228,14 @@
                       ],
                       "description": "The form of requests to this model: chat, responses or messages. Without it that of its provider. Ignored in a project's file."
                     },
+                    "tryProtocol": {
+                      "enum": [
+                        "chat",
+                        "responses",
+                        "messages"
+                      ],
+                      "description": "The form to try first. Where the server refuses it, that of its provider is used. `blinkcode connect` writes it. Ignored in a project's file."
+                    },
                     "contextWindow": {
                       "type": "integer",
                       "minimum": 0,
