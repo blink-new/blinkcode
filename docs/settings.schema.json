@@ -1206,6 +1206,62 @@
       "additionalProperties": false,
       "description": "A command that prints the status line. In a project's file it counts once you trust it."
     },
+    "tips": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "On unless you switch them off. Ignored in a project's file."
+        },
+        "ofProject": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tips of a project, one sentence each. They take turns, beside the built-in ones."
+        },
+        "own": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "description": "One sentence. Ignored in a project's file."
+              },
+              "id": {
+                "type": "string",
+                "description": "Its name, for counting. Without it, the text counts. Ignored in a project's file."
+              },
+              "cooldownSessions": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Sessions it rests after it was shown. Ignored in a project's file."
+              },
+              "priority": {
+                "description": "The highest one comes first. It can be less than zero. Ignored in a project's file."
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "Tips of your own. Ignored in a project's file."
+        },
+        "file": {
+          "type": "string",
+          "description": "A JSON file with more of them: a list, or an object with `tips` and `label`. Ignored in a project's file."
+        },
+        "label": {
+          "type": "string",
+          "description": "Stands before your own tips, in place of `Tip`. Ignored in a project's file."
+        },
+        "onlyOwn": {
+          "type": "boolean",
+          "description": "Leave out the built-in ones. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Tips while the agent works, each at the moment when it is of use."
+    },
     "updates": {
       "type": "object",
       "properties": {

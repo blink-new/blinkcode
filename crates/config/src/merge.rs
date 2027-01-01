@@ -78,6 +78,10 @@ const CLAUDE: &[(&str, &str)] = &[
     ("language", "language"),
     ("outputStyle", "outputStyle"),
     ("promptSuggestionEnabled", "promptSuggestions"),
+    ("spinnerTipsEnabled", "tips.enabled"),
+    ("spinnerTipsOverride.label", "tips.label"),
+    ("spinnerTipsOverride.tipsFile", "tips.file"),
+    ("spinnerTipsOverride.excludeDefault", "tips.onlyOwn"),
     ("statusLine.command", "statusLine.command"),
     ("statusLine.padding", "statusLine.padding"),
     ("statusLine.refreshInterval", "statusLine.refreshSeconds"),
@@ -117,6 +121,21 @@ pub(crate) fn from_claude(node: Node, fields: &'static [Field]) -> Node {
         && text == "disable"
     {
         put(&mut out, "permissions.disableBypass", Node { kind: Kind::Bool(true), ..node.clone() });
+    }
+    if let Some(list @ Node { kind: Kind::List(tips), .. }) = node.at(&["spinnerTipsOverride", "tips"]) {
+        // From a project only plain texts count, and `tips.own` is never read from one. So they stand in both.
+        let is_text = |tip: &&Node| matches!(tip.kind, Kind::Text(_));
+        let texts: Vec<Node> = tips.iter().filter(is_text).cloned().collect();
+        let own = tips.iter().map(|tip| match &tip.kind {
+            Kind::Text(_) => {
+                let text =
+                    Member { key: "text".into(), start: tip.start, line: tip.line, value: tip.clone() };
+                Node { kind: Kind::Object(vec![text]), ..tip.clone() }
+            }
+            _ => tip.clone(),
+        });
+        put(&mut out, "tips.own", Node { kind: Kind::List(own.collect()), ..list.clone() });
+        put(&mut out, "tips.ofProject", Node { kind: Kind::List(texts), ..list.clone() });
     }
     if let Some(Node { kind: Kind::List(names), .. }) = node.get("disabledMcpjsonServers") {
         for name in names {

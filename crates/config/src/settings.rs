@@ -107,6 +107,8 @@ settings! {
         prompt_suggestions "promptSuggestions": Option<bool> = Replace, Person;
         /// A command that prints the status line.
         status_line "statusLine": Option<StatusLine> = Replace, Trusted;
+        /// Tips while the agent works, each at the moment when it is of use.
+        tips "tips": TipSettings = Join, Anyone;
         /// New versions of the program.
         updates "updates": Updates = Join, Person;
         /// Messages shown at the start.
@@ -519,6 +521,34 @@ settings! {
         terminal_title "terminalTitle": Option<bool> = Replace, Person;
         /// Leave files that Git ignores out of the `@` list. On unless you switch it off.
         respect_gitignore "respectGitignore": Option<bool> = Replace, Person;
+    }
+
+    /// Tips while the agent works.
+    pub struct TipSettings {
+        /// On unless you switch them off.
+        enabled "enabled": Option<bool> = Replace, Person;
+        /// Tips of a project, one sentence each. They take turns, beside the built-in ones.
+        of_project "ofProject": Vec<String> = Join, Anyone;
+        /// Tips of your own.
+        own "own": Vec<OwnTip> = Join, Person;
+        /// A JSON file with more of them: a list, or an object with `tips` and `label`.
+        file "file": Option<String> = Replace, Person;
+        /// Stands before your own tips, in place of `Tip`.
+        label "label": Option<String> = Replace, Person;
+        /// Leave out the built-in ones.
+        only_own "onlyOwn": Option<bool> = Replace, Person;
+    }
+
+    /// A tip of your own.
+    pub struct OwnTip {
+        /// One sentence.
+        text "text": String = Replace, Person;
+        /// Its name, for counting. Without it, the text counts.
+        id "id": Option<String> = Replace, Person;
+        /// Sessions it rests after it was shown.
+        cooldown_sessions "cooldownSessions": Option<u64> = Replace, Person;
+        /// The highest one comes first. It can be less than zero.
+        priority "priority": Option<Value> = Replace, Person;
     }
 
     /// What keys do while the agent works.

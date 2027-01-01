@@ -89,6 +89,7 @@ impl App {
     /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
     pub fn draw(&mut self, screen: &mut Screen) {
         screen.clear();
+        self.tip_is_there.set(false);
         let place = Place::new(screen.cols(), self.look.text_width.unwrap_or(signs::MAX_TEXT).max(20));
         if place.width == 0 || screen.rows() == 0 {
             return;
@@ -117,6 +118,7 @@ impl App {
             }
             self.draw_own_lines(screen, &place, floor);
         }
+        self.tips.on_screen(self.tip_is_there.get(), self.now);
         self.places.areas.clone_from(&screen.areas);
         self.draw_pointer(screen);
     }
@@ -1173,6 +1175,17 @@ impl App {
             let after = screen.put(from, row, place.right, name, ACCENT.bold());
             end = screen.put(after, row, place.right, does, SOFT);
             screen.areas.push(Area::new(row, from..end, Hit::Key(key)));
+        }
+        // The blank row below is there anyway, so nothing moves when a tip comes or goes.
+        if air > 0
+            && let Some((label, words)) = self.tip_in_view()
+        {
+            let mut tip = Line::new(&text::shorten(label, 20), SOFT);
+            tip.push(&format!("   {words}"), SOFT);
+            if tip.width() <= place.width {
+                screen.put_line(place.left, row + 1, place.right, &tip);
+                self.tip_is_there.set(true);
+            }
         }
         // Behind the clock and the keys, so that those never move while it writes. Less than this says nothing.
         let from = end + GAP.len() + 1;

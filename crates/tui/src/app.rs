@@ -2,6 +2,7 @@
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
@@ -34,6 +35,7 @@ mod rules;
 mod selecting;
 mod skills_page;
 mod steady;
+mod tip;
 mod waiting;
 
 pub use in_line::Waits;
@@ -84,6 +86,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
+    tips::{Moment, Tips},
     transcript::{self, Back, Doing, Found, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
@@ -169,6 +172,8 @@ pub struct Look {
     pub copies_by_key: bool,
     /// After an answer a small model may guess the next prompt.
     pub suggests: bool,
+    /// A tip may stand below what it is at, when there is a moment for it.
+    pub tips: bool,
     /// The window keeps the name it has.
     pub leaves_title: bool,
     pub attention: Attention,
@@ -403,6 +408,10 @@ pub struct App {
     /// What the empty prompt suggests at the start.
     idea: Option<String>,
     next_prompt: next_prompt::NextPrompt,
+    tips: Tips,
+    /// The last frame had the one of this turn.
+    tip_is_there: Cell<bool>,
+    counted: tip::Counted,
     /// What came with the version that runs for the first time.
     news: String,
     /// The large name may move, and since when it does.
@@ -537,6 +546,8 @@ pub enum Effect {
     Suspend,
     /// So many guesses of the next prompt were not taken, one after the other. Keep it for the next time.
     CountUnwanted(u32),
+    /// A tip was seen, or nobody needs it any more. Keep that for the next time.
+    Tip(crate::tips::News),
     /// Find files for the list; answer with [`App::found`].
     FindFiles {
         asked: u64,
@@ -847,6 +858,9 @@ impl App {
             others_have: None,
             idea: None,
             next_prompt: next_prompt::NextPrompt::default(),
+            tips: Tips::default(),
+            tip_is_there: Cell::new(false),
+            counted: tip::Counted::default(),
             news: String::new(),
             may_move: false,
             began_to_move: None,
@@ -975,6 +989,7 @@ impl App {
         self.has_clock = true;
         self.now = self.now.max(now);
         self.look_at_background();
+        self.look_at_tips();
     }
 
     /// When a question can take an answer, if nothing is pressed before. `None` when none waits for that.
@@ -1027,6 +1042,11 @@ impl App {
         self.background.hear(&event, happened, &self.folder);
         if let EventBody::BackgroundFinished { id, note, .. } = &event.body {
             self.background_ended(id, note);
+        }
+        if is_main
+            && matches!(event.body, EventBody::UsageUpdated { .. } | EventBody::PermissionRequested { .. })
+        {
+            self.tips_hear(&event.body);
         }
         match event.body {
             EventBody::UsageUpdated { model, provider, usage, cost, context_window, purpose } => {
@@ -1296,6 +1316,7 @@ impl App {
 
     fn main_event(&mut self, body: EventBody) {
         let now = self.now;
+        self.tips_hear(&body);
         let leaves_the_wait = matches!(
             body,
             EventBody::Retrying { .. } | EventBody::Waiting { .. } | EventBody::TurnFinished { .. }
@@ -1691,6 +1712,7 @@ impl App {
     pub fn take_commands(&mut self) -> Vec<Command> {
         self.count_what_is_shown();
         self.look_at_next();
+        self.tips_news();
         std::mem::take(&mut self.commands)
     }
 

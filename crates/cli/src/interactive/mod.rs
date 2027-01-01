@@ -27,6 +27,7 @@ pub mod servers;
 mod settings;
 mod status;
 mod takeover;
+mod tips;
 mod trust;
 mod unwanted;
 

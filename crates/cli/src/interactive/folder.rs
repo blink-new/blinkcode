@@ -30,7 +30,7 @@ use super::{
     model_list::{self, Ordered},
     news,
     paying::Paying,
-    reviews, settings,
+    reviews, settings, tips,
     trust::Waiting,
     unwanted,
 };
@@ -323,6 +323,14 @@ impl Host for Folder {
         self.waiting.change_rules(order)?;
         self.waiting.saved();
         Ok(())
+    }
+
+    fn tips(&self) -> Option<blinkcode_tui::tips::Known> {
+        Some(tips::begin(&look::load(&self.path).ok()?))
+    }
+
+    fn keep_tip(&self, news: &blinkcode_tui::tips::News) {
+        tips::keep(news);
     }
 
     fn unwanted(&self) -> u32 {

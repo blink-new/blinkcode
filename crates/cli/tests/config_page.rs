@@ -56,6 +56,7 @@ async fn settings_are_changed_on_one_page() {
         "View",
         "While it works",
         "Suggestions",
+        "Tips",
         "Notifications",
         "Mouse",
         "settings.json",

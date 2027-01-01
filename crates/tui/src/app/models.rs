@@ -349,6 +349,7 @@ impl App {
             self.mark_model(at);
         }
         self.list_again();
+        self.tips.used("favorite");
         self.effects.push(Effect::Favorite { model: value, is_on });
     }
 

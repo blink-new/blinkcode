@@ -261,6 +261,14 @@ pub trait Host: Send + Sync {
         None
     }
 
+    /// What is known about tips from earlier sessions, and that one more has begun. `None` when nobody wants any. It
+    /// may take a moment.
+    fn tips(&self) -> Option<crate::tips::Known> {
+        None
+    }
+
+    fn keep_tip(&self, _news: &crate::tips::News) {}
+
     /// How many guesses of the next prompt were not taken, one after the other, when a program ran here last.
     fn unwanted(&self) -> u32 {
         0

@@ -67,6 +67,7 @@ mod takeover;
 mod terminal;
 mod text;
 mod theme;
+pub mod tips;
 mod transcript;
 mod trust;
 mod undo;
