@@ -357,8 +357,8 @@ impl Making {
         let open: Vec<&str> =
             open.iter().flat_map(|open| open.split('\0')).filter_map(|line| line.get(3..)).collect();
         if !open.is_empty() {
-            let are = if open.len() == 1 { "isn't committed and stays" } else { "aren't committed and stay" };
-            args.began.push(format!("Where you started, {are} there: {}", list(&open)));
+            let they = if open.len() == 1 { "it stays" } else { "they stay" };
+            args.began.push(format!("Not committed, so {they} where you started: {}", list(&open)));
         }
     }
 
