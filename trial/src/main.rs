@@ -6,16 +6,18 @@ use std::{io::Write, process::Command, thread, time::{Duration, Instant}};
 fn end(how: &str) -> ! {
     use windows_sys::Win32::System::{LibraryLoader::LoadLibraryA, Threading::{GetCurrentProcess, TerminateProcess}};
     unsafe { LoadLibraryA(c"crypt32.dll".as_ptr().cast()) };
-    for seed in 0..8usize {
+    // Most of them are stopped in the middle of something when the program ends, as there are few cores.
+    for seed in 1..=64usize {
         thread::spawn(move || {
-            let mut kept: Vec<Vec<u8>> = Vec::new();
-            for turn in seed.. {
-                kept.push(vec![1; 8 + (turn * 7) % 120]);
-                if kept.len() > 200 { kept.clear(); }
+            let mut kept: Vec<Vec<u8>> = (0..64).map(|_| Vec::new()).collect();
+            let mut number = seed * 2_654_435_761;
+            loop {
+                number = number.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                kept[(number >> 20) % 64] = Vec::with_capacity(1 + (number >> 33) % 400);
             }
         });
     }
-    thread::sleep(Duration::from_millis(5));
+    thread::sleep(Duration::from_millis(20));
     print!("Done.");
     let _ = std::io::stdout().flush();
     if how == "terminate" { unsafe { TerminateProcess(GetCurrentProcess(), 7) }; }

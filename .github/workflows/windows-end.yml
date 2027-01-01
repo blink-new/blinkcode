@@ -7,7 +7,7 @@ permissions:
 jobs:
   ways:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -15,4 +15,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --manifest-path trial/Cargo.toml
-      - run: trial/target/release/trial.exe many ${{ matrix.how }} 2000
+      - run: trial/target/release/trial.exe many ${{ matrix.how }} 3000
