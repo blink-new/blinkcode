@@ -17,6 +17,7 @@ mod files;
 mod ground;
 mod live;
 mod main_folder;
+mod new_folders;
 mod notes;
 pub mod offered;
 mod outputs;
@@ -43,6 +44,7 @@ mod trial;
 mod used_skills;
 mod walls;
 pub mod who_pays;
+mod wide;
 
 use std::{
     path::{Path, PathBuf},

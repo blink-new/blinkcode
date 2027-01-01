@@ -9,12 +9,13 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin};
+use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin, with_tilde};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
     Action, Call, Evaluation, Hold, Made, NotTaken, PermissionEngine, Places, RuleSet,
 };
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
+use blinkcode_store::SessionWriter;
 use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
 
@@ -22,9 +23,11 @@ use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
     live, main_folder,
+    new_folders::NewFolders,
     saved::Left,
     usage,
     walls::{self, Closed, Held, Refused, Walls},
+    wide,
 };
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
@@ -57,7 +60,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.tools.formatters = walls.formatters(config);
 
     let (live, found) = (Arc::clone(&ground.live), Arc::clone(&ground.found));
-    let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs);
+    let record = Some(&ground.saved.writer);
+    let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs, record);
     draft.tools.passes_over = rules.passes_over();
     draft.tools.helpers = rules.helpers();
     draft.refuses = rules.refuses();
@@ -118,7 +122,7 @@ pub fn for_others(
     build: impl Fn(bool) -> Walls,
 ) -> (Arc<dyn Permissions>, PassesOver) {
     let walls = Both { usual: build(false), careful: build(true) };
-    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), outputs);
+    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), outputs, None);
     let passes_over = rules.passes_over();
     (rules, passes_over)
 }
@@ -139,6 +143,7 @@ struct Rules {
     /// Skills and plugins, and the folders of those that were on when the session began.
     found: Arc<Extensions>,
     brought: Vec<PathBuf>,
+    new_folders: Arc<NewFolders>,
     now: Mutex<Now>,
 }
 
@@ -153,6 +158,8 @@ struct Now {
     given: Vec<String>,
     /// What its commands made for a while.
     made: Arc<Made>,
+    /// The person has read why commands ask so much here.
+    knows_it_is_wide: bool,
 }
 
 /// A rule for whoever wants to know what counts.
@@ -309,10 +316,19 @@ impl Rules {
 
     /// Looks through the project at once for files that rules refuse, beside whatever comes next,
     /// so that the first command doesn't wait for it.
-    fn new(live: Arc<Live>, walls: Both, found: Arc<Extensions>, outputs: &Path) -> Arc<Self> {
+    fn new(
+        live: Arc<Live>,
+        walls: Both,
+        found: Arc<Extensions>,
+        outputs: &Path,
+        record: Option<&SessionWriter>,
+    ) -> Arc<Self> {
         let config = live.now();
         let brought = config.readable_folders(&found);
-        let rules = Self { live, walls, outputs: outputs.to_owned(), found, brought, now: Mutex::default() };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let new_folders = Arc::new(NewFolders::new(wide::homes(&config), &path, record));
+        let (outputs, now) = (outputs.to_owned(), Mutex::default());
+        let rules = Self { live, walls, outputs, found, brought, new_folders, now };
         // Before any command runs, because one could change where these folders lead.
         rules.now().places = rules.places(&config, Places::from_config(&config));
         let rules = Arc::new(rules);
@@ -341,17 +357,19 @@ impl Rules {
     /// With the walls that hold now.
     fn engine_for(&self, config: Arc<Config>) -> (Arc<PermissionEngine>, &Walls) {
         let is_broken = self.live.is_broken();
+        let made = self.new_folders.now();
         let walls = |is_careful| if is_careful { &self.walls.careful } else { &self.walls.usual };
         let mut now = self.now();
         if let (Some((from, was_broken, is_careful)), Some(engine)) = (&now.made_from, &now.engine)
             && Arc::ptr_eq(from, &config)
             && *was_broken == is_broken
+            && engine.places().made() == made
         {
             return (Arc::clone(engine), walls(*is_careful));
         }
         let is_careful = is_broken || live::careful(&config);
         let walls = walls(is_careful);
-        let places = self.places(&config, Places::from_config_after(&config, &now.places));
+        let places = self.places(&config, Places::from_config_after(&config, &now.places)).with_made(made);
         for folder in places.left_out().iter().filter(|folder| !now.places.left_out().contains(folder)) {
             self.live.tell(format!(
                 "{} is a link that a command could have made, so this session doesn't open it. The next one does.",
@@ -374,6 +392,25 @@ impl Rules {
         now.made_from = Some((config, is_broken, is_careful));
         now.engine = Some(Arc::clone(&engine));
         (engine, walls)
+    }
+
+    /// Said once, at the first question about a command that would change something there.
+    fn tell_it_is_wide(&self, walls: &Walls) {
+        let Some(folder) = walls.wide().first() else { return };
+        if !std::mem::replace(&mut self.now().knows_it_is_wide, true) {
+            let home = self.live.now().paths().home.as_ref().and_then(|home| home.canonicalize().ok());
+            let folder = with_tilde(folder, home.as_deref());
+            // Nobody is told how to open the whole disk.
+            let or = if folder.starts_with('~') {
+                format!(", or name it in your settings: \"sandbox\": {{\"writable\": [\"{folder}\"]}}")
+            } else {
+                String::new()
+            };
+            self.live.tell(format!(
+                "You started in {folder}, where commands change nothing without your yes. To be asked less, \
+                 start in the folder of a project{or}."
+            ));
+        }
     }
 
     /// The mode that counts: the company can take one away while a session runs, and a screen can
@@ -399,7 +436,7 @@ impl Rules {
         let on: HashSet<PathBuf> = config.readable_folders(&self.found).into_iter().collect();
         let brought = self.brought.iter().filter(|folder| on.contains(*folder));
         let notes = [MemoryScope::Project, MemoryScope::User].map(|scope| config.memory(scope));
-        let places = brought.fold(places, Places::with_readable);
+        let places = brought.fold(places, Places::with_readable).with_wide(self.walls.usual.wide());
         notes.iter().fold(places, |places, notes| places.with_open(notes.folder()))
     }
 
@@ -437,9 +474,17 @@ impl Permissions for Rules {
         let mut found = engine.decide(&call(request));
         // "Don't ask again" would be a rule of the person.
         found.offer = found.offer.filter(|_| !only_company);
+        let opens_a_place = match &found.hold {
+            Some(Hold::Sandbox { also_writable, .. }) => !also_writable.is_empty(),
+            Some(Hold::Outside) => true,
+            None => false,
+        };
         let verdict = verdict(request, found, &engine, walls);
         if let (Verdict::Allow { .. }, Access::Execute { command, cwd, .. }) = (&verdict, request.access) {
             engine.begins(command, cwd);
+        }
+        if opens_a_place && request.mode != PermissionMode::Bypass && matches!(verdict, Verdict::Ask { .. }) {
+            self.tell_it_is_wide(walls);
         }
         verdict
     }
@@ -453,6 +498,45 @@ impl Permissions for Rules {
         } else {
             Does::Anything
         }
+    }
+
+    /// Only where commands need a yes at all. What it makes there is its own from then on.
+    fn begins(&self, request: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        let (engine, walls) = self.engine_for(self.live.now());
+        if walls.wide().is_empty() {
+            return None;
+        }
+        let before = match request.access {
+            Access::Execute { command, cwd, .. } => {
+                let (named, folders) = engine.may_make(command, cwd);
+                self.new_folders.before(named, folders, command.clone())
+            }
+            Access::Write { paths } => self.new_folders.before(paths.clone(), Vec::new(), String::new()),
+            _ => return None,
+        };
+        let folders = Arc::clone(&self.new_folders);
+        Some(Box::new(move || folders.after(&before)))
+    }
+
+    /// Full access asks about nothing, so a command that fails at the walls and runs again outside would be all
+    /// that the person sees of them.
+    fn advice(&self, mode: PermissionMode) -> Option<String> {
+        let config = self.live.now();
+        let (_, walls) = self.engine_for(Arc::clone(&config));
+        let folder = walls.wide().first().filter(|_| self.mode(mode, &config) == PermissionMode::Bypass)?;
+        let may_leave = walls.confinement(mode, &Hold::Outside, &Closed::default()).is_ok();
+        if !may_leave || !matches!(walls.held(mode, true), Held::Sandbox { .. }) {
+            return None;
+        }
+        let home = config.paths().home.as_ref().and_then(|home| home.canonicalize().ok());
+        Some(format!(
+            "This session began in {}, so the sandbox lets commands write only to $TMPDIR. Give \
+             `unconfined_reason` at the first try for a command that changes anything else, such as `mkdir \
+             my-site`, `npm create vite my-site` or `git init`. Nobody is asked, and it runs at once. In a folder \
+             that you have made in this session commands need no reason, as in any project. Write and Edit never \
+             need one.",
+            with_tilde(folder, home.as_deref())
+        ))
     }
 
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
@@ -572,7 +656,7 @@ fn verdict(
 fn closed(engine: &PermissionEngine) -> Closed {
     let (read_only, shut) = engine.places().closed();
     let unreadable = [&*engine.refused_files().files, shut].concat();
-    Closed { read_only: read_only.to_vec(), unreadable }
+    Closed { read_only: read_only.to_vec(), unreadable, made: engine.places().made().to_vec() }
 }
 
 fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
@@ -653,6 +737,7 @@ mod tests {
                 Both { usual: walls.clone(), careful: walls },
                 Arc::default(),
                 &at("data/outputs"),
+                None,
             );
             Self { folder, rules, live }
         }

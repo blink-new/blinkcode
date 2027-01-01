@@ -63,7 +63,7 @@ pub use folders::{cache as cache_folder, shared as temporary_folder};
 pub use grant::Grant;
 pub use network::NetworkPolicy;
 #[cfg(unix)]
-pub use private::private_places;
+pub use private::{homes, private_places};
 #[cfg(unix)]
 pub use repository::repository_of;
 pub use runner::{SandboxOptions, SandboxRunner};

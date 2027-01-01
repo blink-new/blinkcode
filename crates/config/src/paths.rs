@@ -91,6 +91,15 @@ impl Paths {
     }
 }
 
+/// For a person to read: `~` in place of the home folder. Both are the real ones.
+pub fn with_tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(inside) if inside.as_os_str().is_empty() => "~".into(),
+        Some(inside) => Path::new("~").join(inside).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
 fn system_folder(var: &impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
     // Tests can't write to the real one. A released program doesn't know this variable, because
     // with it anybody could put their own rules in place of the company's.

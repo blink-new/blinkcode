@@ -565,6 +565,12 @@ pub trait Permissions: Send + Sync {
         Err("this version can't tell which scripts it runs".into())
     }
 
+    /// A call that was allowed begins now. What comes back is called when it has ended.
+    fn begins(&self, request: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>>;
+
+    /// What the model has to know about commands in this mode before it runs the first one.
+    fn advice(&self, mode: PermissionMode) -> Option<String>;
+
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;
 }

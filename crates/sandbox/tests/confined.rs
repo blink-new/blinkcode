@@ -286,6 +286,37 @@ async fn a_place_that_is_named_is_open_alone() {
     assert!(made(".git/hooks/pre-commit") && !made(".git/hooks/pre-push"));
 }
 
+/// The same where nothing is open around it, such as in the home folder. A file can be made there, alone, and
+/// one that the command doesn't write to is gone afterwards.
+#[tokio::test]
+async fn a_file_that_is_named_elsewhere_can_be_made() {
+    let mut ground = Ground::new();
+    let elsewhere = ground.outside.canonicalize().unwrap();
+    let place = |name: &str| elsewhere.join(name);
+    for (name, command) in [
+        ("made.txt", "echo new > made.txt"),
+        ("empty.txt", "touch empty.txt"),
+        ("copy.txt", "echo new > $TMPDIR/n && cp $TMPDIR/n copy.txt"),
+        ("a/b/deep.txt", "mkdir -p a/b && echo new > a/b/deep.txt"),
+    ] {
+        ground.writable = vec![ground.project.clone(), place(name)];
+        let command = format!("cd {} && {command}", elsewhere.display());
+        let ended = ground.inside(&command).await;
+        assert_eq!(ended.code, 0, "{command}: {}", ended.err);
+        assert!(place(name).is_file(), "{command}: it stays");
+        let beside = format!("cd {} && echo new > {name}.other", elsewhere.display());
+        assert_ne!(ground.inside(&beside).await.code, 0, "{beside}");
+        assert!(!place(&format!("{name}.other")).exists());
+    }
+    ground.writable = vec![ground.project.clone(), place("unused.txt"), place("folder/")];
+    ground.inside("true").await.ok();
+    assert!(!place("unused.txt").exists() && !place("folder").exists(), "nobody wrote there");
+    let folder = ground.inside(&format!("mkdir {}", place("folder").display())).await;
+    // Linux has to show what can be written to before the command starts, and `mkdir` wants nothing there.
+    let is_made = place("folder").is_dir();
+    assert_eq!((folder.code == 0, is_made), (cfg!(target_os = "macos"), cfg!(target_os = "macos")));
+}
+
 /// Between the yes and the command another one can have made a link of the place.
 #[tokio::test]
 async fn a_yes_opens_nothing_through_a_link() {

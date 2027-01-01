@@ -334,7 +334,7 @@ impl Bash {
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
         if let Some(code) = running.to_background(Arc::clone(&context.session), wake, true) {
-            return Ok(finished(running, code, "", &context.confinement));
+            return Ok(finished(running, code, "", context));
         }
         running.take_fresh();
         let (said, gap) = running.text();
@@ -364,7 +364,7 @@ impl Bash {
             // The command is over. What it left is there from its start, such as a server.
             goes_on = Some(GoesOn { id: running.id.clone(), began_there: true });
         }
-        ToolOutput { goes_on, ..finished(running, code, &notes, &context.confinement) }
+        ToolOutput { goes_on, ..finished(running, code, &notes, context) }
     }
 
     fn goes_on(
@@ -462,22 +462,27 @@ async fn interrupted(running: &Running) -> ToolError {
     ToolError::Stopped(Box::new(ToolOutput { display: Some(display), ..ToolOutput::text(text) }))
 }
 
-fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement) -> ToolOutput {
+fn finished(running: &Running, code: i32, notes: &str, context: &ToolContext) -> ToolOutput {
     let (said, gap) = running.text();
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
         return output(said, notes, gap, Some(code), running);
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
-    if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
+    if let Confinement::Sandbox { writable, .. } = &context.confinement
+        && looks_confined(&said)
+    {
         let hosts = wanted::hosts(&said);
         let wanted = if hosts.is_empty() {
             String::new()
         } else {
             format!(" It wanted to reach {}; name that in the reason.", hosts.join(", "))
         };
+        let folder = context.cwd.canonicalize().unwrap_or_else(|_| context.cwd.clone());
+        let is_open = writable.iter().any(|open| folder.starts_with(open));
+        let place = if is_open { "in the project" } else { "to the temporary folder $TMPDIR" };
         notes.push_str(&format!(
-            "\n[This may be the sandbox: it allows writing only in the project and no network.{wanted} If \
+            "\n[This may be the sandbox: it allows writing only {place} and no network.{wanted} If \
              the command needs more, run it again with unconfined_reason.]",
         ));
     }

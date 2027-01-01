@@ -253,7 +253,7 @@ pub(crate) fn home() -> Option<PathBuf> {
 }
 
 /// Both, so that setting `HOME` to something else shows no keys and unprotects nothing.
-pub(crate) fn homes() -> BTreeSet<PathBuf> {
+pub fn homes() -> BTreeSet<PathBuf> {
     [folder("HOME"), home_on_file()].into_iter().flatten().collect()
 }
 

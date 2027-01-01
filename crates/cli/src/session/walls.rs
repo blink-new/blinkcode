@@ -19,6 +19,7 @@ use super::{
     Note,
     extensions::is_own,
     trial::{SecondLook, Trial},
+    wide,
 };
 
 /// Why a command can't run as it was to. Neither ever turns into a command without walls by
@@ -31,13 +32,15 @@ pub enum Refused {
     Never(String),
 }
 
-/// Places that are closed besides, as the settings and the rules are at this moment.
+/// Places that are closed besides, as the settings and the rules are at this moment, and those that are open.
 #[derive(Debug, Clone, Default)]
 pub struct Closed {
     /// Nothing changes them.
     pub read_only: Vec<PathBuf>,
     /// Nothing reads them, because the settings or a rule say so.
     pub unreadable: Vec<PathBuf>,
+    /// The other way round: folders that the agent has made in this session. Commands write there.
+    pub made: Vec<PathBuf>,
 }
 
 /// What holds the commands of a session, for scripts and for the status line.
@@ -60,6 +63,11 @@ pub struct Walls {
     /// The project, where the session works, added folders, and what the settings open. The real
     /// ones, as they were when the session began.
     folders: Vec<PathBuf>,
+    /// The project and where the session works, when that is too much for one project. Nothing is
+    /// written there without a yes.
+    wide: Vec<PathBuf>,
+    /// In a worktree, the main folder of the project, unless the person added it.
+    main: Option<PathBuf>,
     /// Where the whole output of a command goes, for the next one to read.
     outputs: PathBuf,
     /// Besides what the sandbox itself hides.
@@ -95,23 +103,46 @@ impl Sandbox {
     }
 }
 
+/// The folders of a session, by what its commands may do there. The real ones.
+pub struct Folders {
+    /// They write there: the project, where the session works, and what the settings add.
+    pub open: Vec<PathBuf>,
+    /// The project and where the session works, when that is too much for one project.
+    pub wide: Vec<PathBuf>,
+}
+
+pub fn folders(config: &Config, cwd: &Path) -> Folders {
+    let settings = config.settings();
+    let real = |folder: PathBuf| folder.canonicalize().unwrap_or(folder);
+    let named = settings.permissions.additional_directories.iter().chain(&settings.sandbox.writable);
+    let mut open: Vec<_> = named.map(|text| real(config.paths().resolve(cwd, text))).collect();
+    let project = &config.project().root;
+    let own = [project.clone(), cwd.to_owned()].map(real);
+    if wide::is_too_wide(&own[0], &wide::homes(config)) {
+        // Whoever wants the home folder as a project names it, once.
+        let is_named = |own: &PathBuf| open.iter().any(|folder| own.starts_with(folder));
+        let mut wide: Vec<_> = own.into_iter().filter(|own| !is_named(own)).collect();
+        wide.dedup();
+        return Folders { open, wide };
+    }
+    open.extend(own);
+    open.extend(repository_of(project).map(real));
+    Folders { open, wide: Vec::new() }
+}
+
 impl Walls {
     /// `cautious` means that something that protects the person could not be read.
     pub fn new(config: &Config, trial: &Trial, cwd: &Path, outputs: &Path, cautious: bool) -> Self {
         let settings = &config.settings().sandbox;
         let place = |text: &String| config.paths().resolve(cwd, text);
         let project = &config.project().root;
-        let mut folders = vec![project.clone(), cwd.to_owned()];
-        folders.extend(config.settings().permissions.additional_directories.iter().map(place));
+        let Folders { open, wide } = folders(config, cwd);
         let repository = repository_of(project);
-        folders.extend(repository.clone());
-        folders.extend(settings.writable.iter().map(place));
-        let folders: Vec<PathBuf> =
-            folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect();
         // The main folder of a worktree stays as it is, unless the person added it.
         let main = &config.project().main;
         let mut left_alone = Vec::new();
-        if main != project && !folders.contains(main) {
+        let is_left_alone = main != project && !open.contains(main);
+        if is_left_alone {
             // In the repository, which has to be open for commits, these three belong to the main
             // folder alone. Without them nothing there can be committed, staged or switched. The
             // worktree has its own.
@@ -122,7 +153,9 @@ impl Walls {
         }
         let may_leave = settings.allow_unconfined != Some(false) && !settings.required;
         Self {
-            folders,
+            folders: open,
+            wide,
+            main: is_left_alone.then(|| main.clone()),
             // A folder of their own: commands may write there, and to nothing else that is ours.
             outputs: outputs.join("commands"),
             left_alone,
@@ -168,6 +201,18 @@ impl Walls {
             "Running commands as root without approval requires a sandbox or container, and neither is available. \
              Switch to another account or permission mode.",
         )
+    }
+
+    /// Whether it is in the main folder, and in no folder in there that is the session's own.
+    fn is_in_main(&self, path: &Path) -> bool {
+        let Some(main) = &self.main else { return false };
+        let is_own = |folder: &PathBuf| path.starts_with(folder) && !folder.starts_with(main.join(".git"));
+        path.starts_with(main) && !self.folders.iter().any(is_own)
+    }
+
+    /// Folders of the session where a command writes nothing without a yes.
+    pub fn wide(&self) -> &[PathBuf] {
+        &self.wide
     }
 
     /// Where the whole output of a command goes.
@@ -266,12 +311,22 @@ impl Walls {
                 Refused::Never(format!("{why} Settings block all commands without a sandbox."))
             });
         }
-        let mut writable = vec![self.outputs.clone()];
+        let mut writable = vec![as_folder(&self.outputs)];
         // A plan changes nothing. The sandbox gives each session a temporary folder of its own.
         if mode != PermissionMode::Plan {
-            writable.extend(self.folders.iter().filter(|folder| !leads_elsewhere(folder)).cloned());
+            let is_in_another = |folder: &PathBuf| {
+                self.folders.iter().any(|other| other != folder && folder.starts_with(other))
+            };
+            let folders = self.folders.iter().filter(|folder| !leads_elsewhere(folder));
+            // A place in a project can be a file, such as `.vscode/tasks.json`.
+            writable.extend(
+                folders.map(|folder| if is_in_another(folder) { folder.clone() } else { as_folder(folder) }),
+            );
             writable.push("/tmp".into());
-            writable.extend_from_slice(also_writable);
+            writable.extend_from_slice(&closed.made);
+            // Full access shows nobody the question, and a model that remembers a path means its worktree.
+            let is_meant = |path: &&PathBuf| mode != PermissionMode::Bypass || !self.is_in_main(path);
+            writable.extend(also_writable.iter().filter(is_meant).cloned());
         }
         let unreadable = [&*self.hidden, &*closed.unreadable].concat();
         Ok(Confinement::Sandbox {
@@ -397,6 +452,11 @@ fn repository_of(project: &Path) -> Option<PathBuf> {
     blinkcode_sandbox::repository_of(project)
 }
 
+/// As it is written when it isn't there, so that no file is made in its place.
+fn as_folder(path: &Path) -> PathBuf {
+    if path.exists() { path.to_owned() } else { path.join("") }
+}
+
 #[cfg(not(unix))]
 fn repository_of(_: &Path) -> Option<PathBuf> {
     None
@@ -412,6 +472,8 @@ pub mod tests {
     pub fn walls() -> Walls {
         Walls {
             folders: vec!["/project".into(), "/added".into()],
+            wide: Vec::new(),
+            main: None,
             outputs: "/data/outputs/commands".into(),
             hidden: vec!["/data".into()],
             left_alone: Vec::new(),
@@ -438,7 +500,8 @@ pub mod tests {
     }
 
     fn closed() -> Closed {
-        Closed { read_only: vec!["/project/vendor".into()], unreadable: vec!["/project/.env".into()] }
+        let (read_only, unreadable) = (vec!["/project/vendor".into()], vec!["/project/.env".into()]);
+        Closed { read_only, unreadable, made: vec!["/made".into()] }
     }
 
     #[test]
@@ -452,7 +515,7 @@ pub mod tests {
             let places: &[&str] = if mode == Plan {
                 &["/data/outputs/commands"]
             } else {
-                &["/data/outputs/commands", "/project", "/added", "/tmp", "/named"]
+                &["/data/outputs/commands", "/project", "/added", "/tmp", "/made", "/named"]
             };
             let confined = Ok(Confinement::Sandbox {
                 writable: places.iter().map(PathBuf::from).collect(),

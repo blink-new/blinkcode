@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use blinkcode_config::Config;
+use blinkcode_config::{Config, with_tilde};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::glob::{Pattern, Token};
@@ -18,6 +18,11 @@ use crate::glob::{Pattern, Token};
 pub struct Places {
     /// The project, and the folders the person added to it.
     pub(crate) roots: Vec<PathBuf>,
+    /// Those of them that are too much for one project, such as the home folder. They count as one, but no
+    /// command changes anything there without a yes.
+    wide: Vec<PathBuf>,
+    /// Folders in those that the agent has made in this session. Commands may write there, and that is all.
+    made: Vec<PathBuf>,
     /// More folders to read from without a question, such as the full output of commands.
     pub(crate) readable: Vec<PathBuf>,
     /// Our own settings and data. Writing there is always a question.
@@ -129,6 +134,23 @@ impl Places {
         let real = self.lead_safely(folder.into());
         self.roots.extend(real);
         self
+    }
+
+    /// Folders of the project where commands change nothing without a yes. They are the real ones.
+    #[must_use]
+    pub fn with_wide(mut self, folders: &[PathBuf]) -> Self {
+        self.wide.extend_from_slice(folders);
+        self
+    }
+
+    /// Folders that the agent has made in this session, for commands to write to. They are the real ones.
+    #[must_use]
+    pub fn with_made(self, made: Vec<PathBuf>) -> Self {
+        Self { made, ..self }
+    }
+
+    pub fn made(&self) -> &[PathBuf] {
+        &self.made
     }
 
     /// A folder that may be read without a question.
@@ -244,6 +266,20 @@ impl Places {
     /// `real` is resolved.
     pub(crate) fn in_project(&self, real: &Path) -> bool {
         self.roots.iter().any(|root| real.starts_with(root))
+    }
+
+    /// Whether it is in the project, and commands may change it there.
+    pub(crate) fn is_for_commands(&self, real: &Path) -> bool {
+        let is_open = |root: &&PathBuf| !self.wide.contains(root);
+        self.roots.iter().filter(is_open).chain(&self.made).any(|root| real.starts_with(root))
+    }
+
+    /// For a place where that isn't so though it is in the project: its name, and that of the folder that is
+    /// too much for one project. Both start at `~`.
+    pub(crate) fn wide_around(&self, real: &Path) -> Option<(String, String)> {
+        let around = self.wide.iter().find(|root| real.starts_with(root))?;
+        let shown = |path: &Path| with_tilde(path, self.home.as_deref());
+        (!self.is_for_commands(real)).then(|| (shown(real), shown(around)))
     }
 
     pub(crate) fn in_temp(&self, real: &Path) -> bool {

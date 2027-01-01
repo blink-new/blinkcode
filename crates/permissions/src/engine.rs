@@ -362,6 +362,24 @@ impl PermissionEngine {
         }
     }
 
+    /// Where a command may make something: the places that it names, and the folders that it runs in.
+    pub fn may_make(&self, line: &str, cwd: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let Ok(facts) = ShellParser.parse(line, &paths::real(cwd), &self.places) else {
+            return (Vec::new(), vec![paths::real(cwd)]);
+        };
+        let judged = judge(&facts, &self.places);
+        let of_each = || judged.iter().filter(|part| part.effect != Effect::Harmless);
+        let files = of_each().flat_map(|part| &part.files);
+        let named = files.filter(|file| file.writes || file.via == Via::Perhaps);
+        let spots =
+            named.filter_map(|file| if let Where::At(spots) = &file.place { Some(spots) } else { None });
+        let places = spots.flatten().map(|spot| spot.real.clone()).collect();
+        let mut folders: Vec<PathBuf> = of_each().filter_map(|part| part.cwds.0.clone()).flatten().collect();
+        folders.sort();
+        folders.dedup();
+        (places, folders)
+    }
+
     /// Rules and the wishes about the sandbox from the settings. `can_confine`: whether this
     /// computer can enforce one.
     pub fn from_config(config: &Config, places: Places, can_confine: bool) -> Self {
@@ -530,7 +548,15 @@ impl PermissionEngine {
     }
 
     fn view<'e>(&'e self, extra: Option<&'e Ready>) -> View<'e> {
-        View { engine: self, extra, leaves: false, goes_out: false, is_auto: false, shows_edit: false }
+        View {
+            engine: self,
+            extra,
+            leaves: false,
+            goes_out: false,
+            is_auto: false,
+            shows_edit: false,
+            is_command: false,
+        }
     }
 
     fn refusal(&self, spot: &Spot, writes: bool) -> Option<&Rule> {
@@ -595,6 +621,24 @@ impl PermissionEngine {
     }
 }
 
+/// Whether all it makes are files, and it writes into one that is there already, because an empty one stands there
+/// before it starts. `mv` and `mkdir` want nothing to be there, and `cp -r` makes folders. `cp -n` and `cp -u` would
+/// leave the empty one as it is and say that all went well. So only flags count that are known here.
+fn makes_files(part: &Judged) -> bool {
+    let flags = match part.path.first().map(String::as_str) {
+        Some("cp" | "gcp") => "fpvdHLPTt",
+        Some("tee") => "aip",
+        // With `-a` alone it would look as if nobody had touched it.
+        Some("touch" | "gtouch") => "mdrtf",
+        _ => return false,
+    };
+    let is_known = |word: &str| match word.strip_prefix('-') {
+        Some(letters) => word == "--" || letters.chars().all(|letter| flags.contains(letter)),
+        None => true,
+    };
+    part.words.iter().filter_map(Word::literal).all(is_known)
+}
+
 /// How far a project is looked through for files that rules refuse.
 const MOST: Most = Most { folders: 6_000, names: 300_000 };
 
@@ -648,6 +692,8 @@ struct View<'e> {
     is_auto: bool,
     /// A direct file edit already shows the path and diff beside the question.
     shows_edit: bool,
+    /// It is a command, and no tool of ours that shows the change and can take it back.
+    is_command: bool,
 }
 
 impl<'e> View<'e> {
@@ -674,7 +720,8 @@ impl<'e> View<'e> {
 
     fn answer(self, call: &Call<'_>) -> Evaluation {
         if let Access::Execute { command, cwd, unconfined_reason } = call.access {
-            return self.command(call, command, cwd, unconfined_reason.as_deref());
+            let view = Self { is_command: true, ..self };
+            return view.command(call, command, cwd, unconfined_reason.as_deref());
         }
         let for_tool = self.for_tool(call);
         let rest = match call.access {
@@ -1028,10 +1075,10 @@ impl<'e> View<'e> {
     fn by_mode(self, mode: PermissionMode, file: &FileUse) -> Finding {
         let places = &self.engine.places;
         let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
-        let fine = |inside: fn(&Places, &Path) -> bool| match &file.place {
-            Where::At(spots) => spots.iter().all(|spot| inside(places, &spot.real)),
-            Where::Below(spots) => !file.writes && spots.iter().all(|spot| inside(places, &spot.real)),
-            Where::Listed(files) => !file.writes && files.folders.iter().all(|folder| inside(places, folder)),
+        let fine = |inside: &dyn Fn(&Path) -> bool| match &file.place {
+            Where::At(spots) => spots.iter().all(|spot| inside(&spot.real)),
+            Where::Below(spots) => !file.writes && spots.iter().all(|spot| inside(&spot.real)),
+            Where::Listed(files) => !file.writes && files.folders.iter().all(|folder| inside(folder)),
             Where::Unknown => false,
         };
         if !file.writes {
@@ -1039,7 +1086,7 @@ impl<'e> View<'e> {
             if held && file.only_names && !self.goes_out {
                 return Finding::new(Answer::Fine, "it only shows names");
             }
-            if !fine(Places::may_read) {
+            if !fine(&|path| places.may_read(path)) {
                 let why = match file.place {
                     Where::Unknown => {
                         format!(
@@ -1055,29 +1102,38 @@ impl<'e> View<'e> {
             return refused.unwrap_or_else(|| Finding::new(Answer::Fine, "it only reads in the project"));
         }
         let edits = matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Auto);
-        let in_reach = |places: &Places, path: &Path| places.in_project(path);
-        if edits && fine(in_reach) {
+        let in_reach = |path: &Path| {
+            if self.is_command { places.is_for_commands(path) } else { places.in_project(path) }
+        };
+        if edits && fine(&in_reach) {
             return Finding::new(Answer::Fine, "this mode allows changes in the project");
         }
         if held && file.is_renewed {
             return Finding::new(Answer::Fine, "a tool fills that folder again");
         }
         // A project can lie in there too, and that is no temporary file.
-        if (edits || held) && fine(|places, path| places.in_temp(path) && !places.in_project(path)) {
+        if (edits || held) && fine(&|path| places.in_temp(path) && !in_reach(path)) {
             return Finding::new(Answer::Fine, "it writes to the folder for temporary files");
         }
-        let why = match file.place {
+        let why = match &file.place {
             Where::Unknown | Where::Below(_) | Where::Listed(_) => {
                 format!("it changes {}, but the exact file is unknown until the command runs", file.shown)
             }
-            Where::At(_) if fine(in_reach) && self.shows_edit => {
+            Where::At(_) if fine(&in_reach) && self.shows_edit => {
                 let finding = Finding::new(Answer::Ask, "this mode asks before changing files");
                 return Finding { by_mode: true, ..finding }.about(file);
             }
-            Where::At(_) if fine(in_reach) => {
+            Where::At(_) if fine(&in_reach) => {
                 format!("this command changes {}, {BY_MODE}", file.shown)
             }
-            Where::At(_) => format!("it changes {}, which is outside the project", file.shown),
+            Where::At(spots) => match spots.iter().find_map(|spot| places.wide_around(&spot.real)) {
+                Some((place, around)) => {
+                    format!(
+                        "it changes {place}, and in {around} no command changes anything without your yes"
+                    )
+                }
+                None => format!("it changes {}, which is outside the project", file.shown),
+            },
         };
         Finding::new(Answer::Ask, why).about(file)
     }
@@ -1420,7 +1476,7 @@ impl<'e> View<'e> {
             return Hold::Outside;
         }
         let closed: Vec<PathBuf> = judged.iter().flat_map(|part| self.closed(part)).collect();
-        // In `bypass` nobody said yes to anything. Without a reason a line stays in the sandbox,
+        // In `bypass` nobody saw the question. Without a reason a line stays in the sandbox,
         // unless all it does has to be outside and changes no place that is closed.
         let goes_out = judged.iter().any(|part| self.leaves(part))
             && (mode != PermissionMode::Bypass
@@ -1429,8 +1485,17 @@ impl<'e> View<'e> {
         if goes_out {
             return Hold::Outside;
         }
-        let mut also_writable =
-            if matches!(mode, PermissionMode::Bypass | PermissionMode::Plan) { Vec::new() } else { closed };
+        let mut also_writable = match mode {
+            PermissionMode::Plan => Vec::new(),
+            // Where nothing may leave, a reason does nothing either, and nobody is asked about a place.
+            PermissionMode::Bypass if !self.engine.sandbox.may_leave => Vec::new(),
+            // Whoever chose it said yes to what a command names. What destroys is a slip until it has a reason.
+            PermissionMode::Bypass => {
+                let named = judged.iter().filter(|part| part.destroys.is_none());
+                named.flat_map(|part| self.closed(part)).collect()
+            }
+            _ => closed,
+        };
         also_writable.sort();
         also_writable.dedup();
         Hold::Sandbox { also_writable }
@@ -1439,14 +1504,21 @@ impl<'e> View<'e> {
     /// The files a command names for changing that the sandbox keeps closed.
     fn closed(self, part: &Judged) -> Vec<PathBuf> {
         let places = &self.engine.places;
-        let spots = part.files.iter().filter(|file| file.writes).flat_map(|file| match &file.place {
-            Where::At(spots) => spots.as_slice(),
-            _ => &[],
-        });
-        let closed = spots.filter(|spot| {
-            !self.can_write(&spot.real) || paths::guarded(spot, places) == Some(Guard::Always)
-        });
-        closed.map(|spot| spot.real.clone()).collect()
+        let makes_files = makes_files(part);
+        let mut closed = Vec::new();
+        for file in part.files.iter().filter(|file| file.writes) {
+            let Where::At(spots) = &file.place else { continue };
+            let is_file = makes_files || matches!(file.via, Via::Redirect | Via::Option);
+            for spot in spots {
+                let is_guarded = paths::guarded(spot, places) == Some(Guard::Always);
+                if is_guarded || !self.can_write(&spot.real) {
+                    // Written like a folder, no file is put there for it.
+                    let is_open_as_it_is = is_guarded || is_file || spot.real.exists();
+                    closed.push(if is_open_as_it_is { spot.real.clone() } else { spot.real.join("") });
+                }
+            }
+        }
+        closed
     }
 
     /// Whether this one would leave the sandbox only because another part of the line does,
@@ -1461,7 +1533,7 @@ impl<'e> View<'e> {
     /// Whether a command in the sandbox can write here in any case.
     fn can_write(self, real: &Path) -> bool {
         let places = &self.engine.places;
-        places.in_project(real)
+        places.is_for_commands(real)
             || places.in_temp(real)
             || self.engine.sandbox.writable.iter().any(|folder| real.starts_with(folder))
     }
@@ -1681,7 +1753,7 @@ impl<'e> View<'e> {
         });
         let is_ours = |spot: &Spot| {
             places.in_temp(&spot.real)
-                && !places.in_project(&spot.real)
+                && !places.is_for_commands(&spot.real)
                 && !spot.written.is_symlink()
                 && (self.engine.made.has(&spot.real, places.temps()) || is_plain && !spot.real.exists())
         };
@@ -1771,7 +1843,8 @@ impl<'e> View<'e> {
 
     fn is_close(self, file: &FileUse) -> bool {
         let places = &self.engine.places;
-        matches!(&file.place, Where::At(spots) if spots.iter().all(|spot| places.in_project(&spot.real) || places.in_temp(&spot.real)))
+        let is_here = if file.writes { Places::is_for_commands } else { Places::in_project };
+        matches!(&file.place, Where::At(spots) if spots.iter().all(|spot| is_here(places, &spot.real) || places.in_temp(&spot.real)))
     }
 
     fn excluded(self, part: &Judged) -> bool {

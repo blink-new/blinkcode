@@ -246,7 +246,12 @@ impl AgentHost {
         let began = self.shared.evidence.now();
         let started = Instant::now();
         let asked = self.waited.so_far();
+        let has_ended =
+            self.shared.parts.permissions.begins(&self.check(&ready.call.name, &ready.input, &access));
         let mut outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
+        if let Some(has_ended) = has_ended {
+            has_ended();
+        }
         let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)

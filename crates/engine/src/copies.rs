@@ -81,6 +81,15 @@ impl Permissions for InCopy {
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
         self.rules.remember(rule, scope)
     }
+
+    /// The copy is its own from the start, whatever is made there.
+    fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    fn advice(&self, mode: PermissionMode) -> Option<String> {
+        self.rules.advice(mode)
+    }
 }
 
 impl InCopy {
@@ -429,6 +438,14 @@ mod tests {
         fn lend(&self, agent_id: Option<&str>, wish: &Lending<'_>) -> Option<Loan> {
             Some(Loan::new((), vec![format!("{agent_id:?} without {}", wish.deny.join(", "))]))
         }
+        fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+            None
+        }
+
+        fn advice(&self, _: PermissionMode) -> Option<String> {
+            None
+        }
+
         fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
             Ok(())
         }

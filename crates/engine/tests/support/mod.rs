@@ -540,6 +540,14 @@ impl Permissions for Rules {
         Some(Loan::new(GiveBack(Arc::clone(&self.lent), ever.len()), problems.collect()))
     }
 
+    fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    fn advice(&self, _: PermissionMode) -> Option<String> {
+        None
+    }
+
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
         self.asks.lock().unwrap().retain(|tool| tool != rule);
         self.remembered.lock().unwrap().push((rule.into(), scope));

@@ -146,7 +146,9 @@ async fn a_killed_run_takes_its_commands_along() {
 #[tokio::test]
 async fn what_goes_on_in_the_sandbox_stays_there() {
     let stage = Stage::apart().await;
-    let beat = "(while true; do echo beat; echo x >> beats; touch ~/out 2>/dev/null; sleep 0.1; done) &";
+    // Nobody can know from the line where it goes, so no place is named.
+    let beat =
+        "(while true; do echo beat; echo x >> beats; touch ~/$(echo out) 2>/dev/null; sleep 0.1; done) &";
     let (result, _) = play(&stage, &[("Bash", json!({"command": beat}))]).await;
     let told = &results(&stage)[0];
     assert!(told.contains("also when you are done"), "{told}");

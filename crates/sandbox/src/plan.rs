@@ -302,6 +302,7 @@ impl Plan {
         for place in &fixed {
             guard.inside(&roots, place, Filler::Folder, Yes::ChangesNothing)?;
         }
+        guard.elsewhere();
         // Whichever of its places was looked at first, one that is closed anywhere is closed.
         let mut opened = std::mem::take(&mut guard.found.opened);
         // Nor can one be made behind a link that leads nowhere.
@@ -499,6 +500,19 @@ impl Guard<'_> {
         let around = roots.iter().filter(|root| place.starts_with(root));
         let nearest = around.max_by_key(|root| root.components().count());
         nearest.is_some_and(|root| self.wanted.lookup.real(home).starts_with(root))
+    }
+
+    /// What the caller names where nothing around it is writable, and that doesn't exist yet. On Linux that has
+    /// to be a file: a folder that was there already is no news to `mkdir`, and we would take it away again.
+    fn elsewhere(&mut self) {
+        let can_be_made = |filler: &Filler| {
+            cfg!(target_os = "macos") || matches!(filler, Filler::File(_) | Filler::OwnFile)
+        };
+        for (path, filler) in self.named.iter().filter(|(_, filler)| can_be_made(filler)) {
+            if self.is_missing(path) && !self.is_hidden(path) && self.rule(path) != Some(Rule::Writable) {
+                self.found.opened.push((path.clone(), *filler));
+            }
+        }
     }
 
     /// Protects a place if it lies in a writable folder.

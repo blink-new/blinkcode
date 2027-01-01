@@ -2150,7 +2150,7 @@ impl Judge<'_> {
                 };
                 let is_in_project = |path: &Path| {
                     let real = paths::real(path);
-                    self.places.in_project(&real) && !self.places.roots.contains(&real)
+                    self.places.is_for_commands(&real) && !self.places.roots.contains(&real)
                 };
                 let real = paths::real(&path);
                 let project = self.places.roots.iter().filter(|root| real.starts_with(root)).max();

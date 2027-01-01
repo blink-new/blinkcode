@@ -41,6 +41,14 @@ impl Permissions for AllBut {
     fn may_use(&self, _: PermissionMode) -> Result<(), String> {
         Ok(())
     }
+    fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    fn advice(&self, _: PermissionMode) -> Option<String> {
+        None
+    }
+
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
         Ok(())
     }

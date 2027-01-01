@@ -494,7 +494,7 @@ impl Agent {
         self.room.last_summary.clone_from(&summary);
         self.room.wishes.clear();
         // What was said about plan mode is gone with the rest, so it is said again.
-        self.is_planning = false;
+        (self.is_planning, self.advised) = (false, None);
         self.host.emit(EventBody::Compacted {
             before_tokens: before,
             after_tokens: self.context_tokens(),
