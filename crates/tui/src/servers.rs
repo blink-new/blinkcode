@@ -331,7 +331,7 @@ impl Server {
     fn body(&self, width: usize) -> Vec<Line> {
         let mut out = Vec::new();
         let fact = |name: &str, words: &str, style: Style, out: &mut Vec<Line>| {
-            let words = Line::new(&text::exact(words).replace('\n', " "), style);
+            let words = Line::new(&text::exact_row(words), style);
             frame::fact(name, SOFT, &words, width, out);
         };
         if let ServerState::Held(held) = &self.state {

@@ -4,7 +4,6 @@
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_api::shell_line;
 use blinkcode_config::{Config, Program, Start};
 use blinkcode_protocol::{Event, EventBody, PermissionMode};
 use blinkcode_tui::{self as tui, Inbox};
@@ -231,13 +230,8 @@ async fn run(config: &Config, line: &str, facts: &Facts) -> Result<String, Strin
 }
 
 async fn talk(program: Program, input: String, variables: ForStatusLine) -> Result<String, String> {
-    let mut command = if program.powershell {
-        let mut command = Command::new("powershell");
-        command.args(["-Command", &program.command]);
-        command
-    } else {
-        Command::from(shell_line(&program.command))
-    };
+    let command = program.shell.command(&program.command).map_err(|error| error.to_string())?;
+    let mut command = Command::from(command);
     command.current_dir(&program.folder);
     variables.without.iter().for_each(|name| _ = command.env_remove(name));
     command.envs(variables.with).envs(&program.env);

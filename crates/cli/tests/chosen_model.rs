@@ -318,6 +318,8 @@ async fn the_level_of_the_model_itself_is_the_last_row() {
     let stage = stage().await;
     put(&stage, "blinkcode/settings.json", &json!({"effort": "high", "model": KIMI}));
     let terminal = begin(&stage, &[]);
+    // The prompt is there before the session and its level.
+    terminal.wait_for("high").unwrap();
     terminal.type_text("/effort def").unwrap();
     terminal.wait_for_marked("default").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -327,5 +329,23 @@ async fn the_level_of_the_model_itself_is_the_last_row() {
         "New sessions think as long as their model does by itself. This one stays at high",
     );
     assert_eq!(mine(&stage), json!({"model": KIMI}));
+    assert_eq!(leave(terminal), 0);
+}
+
+/// On a slow computer the prompt is there before the session, and its level isn't known yet. What is chosen then counts
+/// all the same, and is said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_level_can_be_given_back_before_the_session_has_begun() {
+    let stage = stage().await;
+    put(&stage, "blinkcode/settings.json", &json!({"effort": "high", "model": "a/new"}));
+    // Nobody knows this model yet, so the session waits for the list of models before it begins.
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({})).hangs_after(0));
+    let terminal = begin(&stage, &[]);
+    terminal.type_text("/effort def").unwrap();
+    terminal.wait_for_marked("default").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    terminal.press(Key::Enter).unwrap();
+    wait_for_words(&terminal, "New sessions think as long as their model does by itself");
+    assert_eq!(mine(&stage), json!({"model": "a/new"}));
     assert_eq!(leave(terminal), 0);
 }

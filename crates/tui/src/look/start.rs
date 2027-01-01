@@ -398,8 +398,8 @@ impl Arranged {
 
 /// `~/code/orders   on main`: what one calls it stands out, in this style.
 pub fn folder(path: &str, branch: Option<&str>, width: usize, style: Style) -> Line {
-    let path = text::exact(path);
-    let branch = branch.map(|branch| text::exact(branch).into_owned()).unwrap_or_default();
+    let path = text::exact_row(path);
+    let branch = branch.map(|branch| text::exact_row(branch).into_owned()).unwrap_or_default();
     let whole = text::width(&path) + text::width(&branch);
     // The path of a deep folder is cut before anything else, and a branch keeps half of the room.
     let gap = if whole + 6 <= width { "   on " } else { " on " };

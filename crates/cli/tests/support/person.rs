@@ -23,6 +23,12 @@ pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &s
     start(env!("CARGO_BIN_EXE_blinkcode"), answers, stage, args, more)
 }
 
+/// Any shell, in which `BLINKCODE` is the program.
+pub fn start_shell(shell: &str, stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
+    let more = [more, &[("BLINKCODE", env!("CARGO_BIN_EXE_blinkcode"))]].concat();
+    start(shell, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), stage, args, &more)
+}
+
 /// A shell of the person's, in which `$BLINKCODE` is the program.
 #[cfg(unix)]
 pub fn open_shell(stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {

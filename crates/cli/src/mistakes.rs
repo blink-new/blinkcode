@@ -62,7 +62,7 @@ pub fn end_cleanly() {
         // Somebody else may be changing it right now. Then the list of sessions has to do.
         let command = COME_BACK.try_lock().ok().and_then(|command| command.clone());
         out::note(&words(report.as_deref(), command.as_deref()));
-        std::process::exit(BROKE);
+        blinkcode_tui::end_now(BROKE);
     }));
 }
 

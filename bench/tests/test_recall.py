@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import gzip
+import json
 import re
-import subprocess
+import urllib.request
 from pathlib import Path
 
 import pytest
 
-from blinkcode_bench import prices, recall
+from blinkcode_bench import prices, recall, source
 
 ALL = recall.sessions()
 
@@ -57,6 +59,18 @@ def test_an_answer_counts_by_its_number():
     assert recall.grade(session, "I don't know.") == [False, False, False]
 
 
+def test_the_scripted_model_reads_a_packed_request():
+    """The program packs what it sends to Blink. A stand-in that can't read it keeps it trying for minutes."""
+    scripted = recall.Scripted()
+    plain = json.dumps({"messages": [{"role": "user", "content": "Are you there?"}]}).encode()
+    for body, headers in ((plain, {}), (gzip.compress(plain), {"content-encoding": "gzip"})):
+        scripted.last = ""
+        request = urllib.request.Request(scripted.address, body, headers)
+        assert urllib.request.urlopen(request, timeout=10).status == 200
+        assert scripted.last == "Are you there?"
+    scripted.close()
+
+
 def test_a_run_stays_far_below_two_dollars():
     price = prices.model("deepseek-v4.1-flash-1214")
     assert 0.1 < recall.estimate(ALL, price) < 1
@@ -64,10 +78,8 @@ def test_a_run_stays_far_below_two_dollars():
 
 @pytest.mark.real
 def test_the_program_makes_room_and_is_asked(tmp_path: Path):
-    root = Path(__file__).resolve().parents[2]
-    subprocess.run(["cargo", "build", "--locked", "-p", "blinkcode"], cwd=root, check=True)
     session = next(session for session in ALL if session.name == "flaky-ci")
-    result = recall.measure(root / "target/debug/blinkcode", session, recall.Model(), 0.0)
+    result = recall.measure(source.build(), session, recall.Model(), 0.0)
     assert result.before > 20_000 > 8_000 > result.after > 0
     # The person's words are carried by the program, so what they ruled is there without a summary.
     rules = [n for n, question in enumerate(session.questions) if re.search("must not", question.text)]

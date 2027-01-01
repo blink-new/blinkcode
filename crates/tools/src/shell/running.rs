@@ -116,6 +116,8 @@ struct Facts {
     stopped_because: Option<String>,
     /// The model sent it to the background itself.
     wanted: bool,
+    /// What the sandbox says about the network, once the shell has ended.
+    tried_to_reach_out: Option<bool>,
     left: Option<LeftRunning>,
     /// The files with the outputs go with the session.
     files_go: bool,
@@ -206,6 +208,10 @@ impl Running {
                 return;
             }
         }
+    }
+
+    pub fn tried_to_reach_out(&self) -> Option<bool> {
+        lock(&self.facts).tried_to_reach_out
     }
 
     pub fn heard(&self) -> watch::Receiver<u64> {
@@ -406,6 +412,8 @@ impl Driver {
         };
         self.last_words(&mut output, &mut open).await;
         self.settle();
+        let tried = self.command.as_ref().and_then(|command| command.tried_to_reach_out());
+        lock(&self.running.facts).tried_to_reach_out = tried;
         if !stop.is_cancelled() && (open || self.left_something().await) {
             self.running.phase.send_replace(Phase::LeftRunning(code));
             let Some(output) = self.follow_the_rest(output, open).await else { return };

@@ -210,7 +210,10 @@ async fn agents(stage: &Stage) -> Vec<Value> {
 }
 
 async fn wait_for_agent(stage: &Stage, what: &str, is_so: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..200 {
+    // A number of tries would be a stopwatch: where the shell is quick and the session slow to start, 200 of them are over
+    // in two seconds.
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < HANGS {
         if let Some(one) = agents(stage).await.into_iter().find(|one| is_so(one)) {
             return one;
         }

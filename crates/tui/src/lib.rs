@@ -95,7 +95,7 @@ pub use screen::{Abilities, Screen};
 pub use servers::{
     MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool, counted as servers_counted,
 };
-pub use terminal::{Door, Ended, Entrance, Host, Inbox, Setup, end_by, run, window};
+pub use terminal::{Door, Ended, Entrance, Host, Inbox, Setup, end_by, end_now, run, window};
 pub use text::{exact, prose};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use transcript::View;

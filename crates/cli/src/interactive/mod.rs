@@ -154,6 +154,14 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         },
         forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
     };
+    // Lines without a screen are typed, and have no prompt in which something else could wait.
+    let has_prompt = !wanted.entrance.plain && wanted.entrance.setup.term != "dumb";
+    if !has_prompt && !std::io::stdin().is_terminal() {
+        out::error(
+            "Plain lines come from your keyboard. For text from a pipe, use `blinkcode -p \"your task\"`.",
+        );
+        return Exit::Usage;
+    }
     if let Some(config) = &config
         && let Some(exit) = first::at_the_start(&mut args, config, &wanted.entrance)
     {
@@ -162,8 +170,6 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty()).map(|text| Words::brought(&text));
-    // Lines without a screen have no prompt in which it could wait.
-    let has_prompt = !screen.plain && wanted.entrance.setup.term != "dumb";
     if screen.word_waits && has_prompt && waits.is_none() {
         waits = args.prompt.take().map(|word| Words::with(word, Vec::new()));
     }

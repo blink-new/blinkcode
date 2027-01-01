@@ -80,7 +80,7 @@ pub enum RuleTrouble {
 impl RuleRow {
     /// `refuses Bash(rm:*)`
     pub fn in_short(&self) -> String {
-        format!("{} {}", self.does.word(), text::exact(&self.rule).replace('\n', " "))
+        format!("{} {}", self.does.word(), text::exact_row(&self.rule))
     }
 
     /// For lines that are read aloud.
@@ -230,7 +230,7 @@ impl RuleRow {
         let (word, style) = self.does.look();
         let first = Line::new(&format!("{word:<WORDS$}"), style);
         let indent = Line::new(&" ".repeat(WORDS), TEXT);
-        let mut line = Line::new(&text::exact(&self.rule), TEXT);
+        let mut line = Line::new(&text::exact_row(&self.rule), TEXT);
         if self.line > 0 {
             line.push(&format!("   line {}", self.line), SOFT);
         }

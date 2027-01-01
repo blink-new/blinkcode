@@ -140,6 +140,10 @@ pub(crate) struct Judged {
     /// except one that names what `xargs` or `find` starts.
     pub hidden: Option<String>,
     pub destroys: Option<String>,
+    /// Its code removes what `xargs` or `find` fills in.
+    removes_filled: bool,
+    /// Values of options that start a program.
+    starts: Vec<Word>,
     /// All it deletes are folders that a tool fills again.
     renews: bool,
     /// It runs once, after what stands before it and before what stands behind it.
@@ -332,6 +336,8 @@ struct Given {
     folder: Option<Word>,
     /// The option that starts another program.
     starts: Option<String>,
+    /// The values of all such options.
+    started: Vec<Word>,
     writes_arguments: bool,
     /// An option the table doesn't know.
     strange: Option<String>,
@@ -480,6 +486,7 @@ fn take(
         word
     };
     let keep = |given: &mut Given, what: What, value: Option<Word>| {
+        given.started.extend(value.clone().filter(|_| flag.starts));
         if let Some(value) = &value {
             match what {
                 What::Read | What::From => given.reads.push(value.clone()),
@@ -658,6 +665,8 @@ impl Judge<'_> {
             functions: Arc::clone(&command.functions),
             hidden: None,
             destroys: None,
+            removes_filled: false,
+            starts: Vec::new(),
             renews: false,
             is_in_turn: {
                 let place = &command.place;
@@ -897,6 +906,7 @@ impl Judge<'_> {
         judged.path = spelled.iter().map(|word| (*word).to_owned()).collect();
         self.destruction(judged, &spelled, &words[at.min(words.len())..]);
         let rest = Rest { name: &name, words: &words, at, depth, place };
+        self.started_inside(command, rest, all);
         match &entry.arguments {
             Arguments::Code(code) => self.code(code, command, &given, entry, rest, all),
             Arguments::List { list, only_with } => {
@@ -937,6 +947,100 @@ impl Judge<'_> {
                 if lists_files {
                     self.only_names(judged, command);
                 }
+                if matches!(&*name, "fd" | "fdfind") {
+                    self.started_by_fd(command, entry, rest, all);
+                }
+            }
+        }
+    }
+
+    /// `fd x -X rm` starts a command as `find x -exec rm {} +` does.
+    fn started_by_fd(&self, command: &CommandFacts, entry: &Command, rest: Rest<'_>, all: &mut Vec<Judged>) {
+        const MARKS: [&str; 5] = ["{}", "{/}", "{//}", "{.}", "{/.}"];
+        // `-X rm`, `-HXrm`, `--exec=rm`: what stands in the same word.
+        let starts = |word: &Word| -> Option<Option<Word>> {
+            let text = word.start();
+            let joined = |from: usize| Some(word.after(from)).filter(|word| !word.parts.is_empty());
+            if let Some(name) =
+                ["--exec-batch", "--exec"].iter().find(|name| text.split('=').next() == Some(name))
+            {
+                return Some(joined(name.len() + 1));
+            }
+            let letters = text.strip_prefix('-').filter(|letters| !letters.starts_with('-'))?;
+            let takes_value =
+                |letter: char| entry.short(letter).is_some_and(|flag| flag.takes != Takes::Nothing);
+            let (at, letter) = letters.char_indices().find(|(_, letter)| takes_value(*letter))?;
+            matches!(letter, 'x' | 'X').then(|| joined(at + 2))
+        };
+        let own = &rest.words[rest.at.min(rest.words.len())..];
+        let own = own.split(|word| word.literal() == Some("--")).next().unwrap_or_default();
+        let found = Unknown { shown: "{}".into(), splits: true, ..Unknown::default() };
+        let listed = self.listing(&all[rest.place], &[rest.name.to_owned()]);
+        let found = Part::Unknown(Unknown { listed, ..found });
+        let (mut from, mut before) = (0, None);
+        while let Some((at, joined)) = (from..own.len()).find_map(|at| Some((at, starts(&own[at])?))) {
+            let words = own[at + 1..].split(|word| word.literal() == Some(";")).next().unwrap_or_default();
+            from = at + 1 + words.len();
+            let words: Vec<Word> = joined.into_iter().chain(words.iter().cloned()).collect();
+            let has_mark = words.iter().any(|word| MARKS.iter().any(|mark| word.shown().contains(mark)));
+            let filled = words
+                .into_iter()
+                .map(|word| MARKS.iter().fold(word, |word, mark| replace(&word, mark, &found)));
+            let mut words: Vec<Word> = rest.words[..=rest.at + at].iter().cloned().chain(filled).collect();
+            words.extend((!has_mark).then(|| Word { parts: vec![found.clone()] }));
+            let first = all.len();
+            self.inner(command, &words, rest.at + at + 1, Vec::new(), rest, all);
+            many_times(&mut all[first..]);
+            let before = *before.get_or_insert(rest.at + at);
+            if let Some((why, _)) = self.lists_everything(&rest.words[..before], &all[rest.place].cwds) {
+                takes_it_all(&mut all[first..], |unknown| is_filled(unknown) || is_given(unknown), &why);
+            }
+        }
+    }
+
+    /// What starts among the words of another command: the value of an option such as `--pre`, and what stands behind
+    /// `flock file`. When that is a program from the table it is judged like any other, so that a rule counts for it.
+    fn started_inside(&self, command: &CommandFacts, rest: Rest<'_>, all: &mut Vec<Judged>) {
+        const WITH_OPTIONS: [&str; 12] =
+            ["git", "rg", "ag", "sort", "gsort", "rsync", "ssh", "mosh", "scp", "sftp", "npm", "wget"];
+        const IN_FRONT: [&str; 10] = [
+            "su", "chroot", "nsenter", "unshare", "runuser", "setarch", "script", "flock", "parallel", "entr",
+        ];
+        const OF_TAR: [&str; 4] = ["-I", "--use-compress-program", "--to-command", "--checkpoint-action"];
+        let is_known = |text: &str| {
+            let program = text.split_whitespace().next().and_then(program_name);
+            program.is_some_and(|name| table().command(&name).is_some())
+        };
+        let own = &rest.words[rest.at.min(rest.words.len())..];
+        let mut values = std::mem::take(&mut all[rest.place].starts);
+        values.retain(|_| WITH_OPTIONS.contains(&rest.name));
+        if matches!(rest.name, "tar" | "gtar" | "bsdtar") {
+            for (word, next) in own.iter().zip(own.iter().skip(1).map(Some).chain([None])) {
+                let (name, joined) = word.start().split_once('=').unwrap_or((word.start(), ""));
+                if OF_TAR.contains(&name) {
+                    values.push(if joined.is_empty() {
+                        next.cloned().unwrap_or_default()
+                    } else {
+                        Word::text(joined)
+                    });
+                }
+            }
+        }
+        for value in values.iter().filter_map(Word::literal) {
+            // `-c core.pager=less`, `-o ProxyCommand=…`, `exec=…`
+            let named = value.split_once('=').filter(|(name, _)| !name.contains([' ', '/']));
+            let text = named.map_or(value, |(_, text)| text).trim_start_matches('!');
+            if is_known(text) {
+                self.script(Some(text.to_owned()), rest, all);
+            }
+        }
+        if IN_FRONT.contains(&rest.name) {
+            let starts =
+                |word: &Word| word.literal().is_some_and(|text| !text.starts_with('-') && is_known(text));
+            let Some(at) = own.iter().position(starts) else { return };
+            match own[at].literal().filter(|text| text.contains(char::is_whitespace)) {
+                Some(code) => self.script(Some(code.to_owned()), rest, all),
+                None => self.inner(command, rest.words, rest.at + at, Vec::new(), rest, all),
             }
         }
     }
@@ -971,6 +1075,7 @@ impl Judge<'_> {
     /// What options mean for every command.
     fn common(&self, judged: &mut Judged, given: &Given, entry: &Command) {
         if let Some(option) = &given.starts {
+            judged.starts.extend(given.started.iter().cloned());
             unsure(judged, format!("it starts another program through `{option}`"), true);
         }
         if let Some(strange) = &given.strange
@@ -1964,6 +2069,10 @@ impl Judge<'_> {
             if rest.name == "fish" {
                 return unsure(judged, "commands for Fish can't be checked", true);
             }
+            if let Some(removal) = self.removal_of_filled(text, &judged.cwds) {
+                judged.removes_filled = true;
+                (judged.destroys, judged.always) = (removal.destroys, removal.always);
+            }
             return self.script(text.literal().map(str::to_owned), rest, all);
         }
         match words.get(at) {
@@ -1980,6 +2089,35 @@ impl Judge<'_> {
             }
             None => unsure(judged, "it waits for commands", false),
         }
+    }
+
+    /// `xargs -I{} sh -c 'rm -rf "{}"'`: nobody knows the code before it runs, and yet that it removes what comes in the
+    /// place of `{}`. The command that does.
+    fn removal_of_filled(&self, text: &Word, cwds: &Cwds) -> Option<Judged> {
+        /// A name like any other for the shell.
+        const IN_ITS_PLACE: &str = "_what_is_filled_in_";
+        let mut code = String::new();
+        let mut filled = None;
+        for part in &text.parts {
+            match part {
+                Part::Text(text) => code.push_str(text),
+                Part::Unknown(unknown) if is_filled(unknown) => {
+                    code.push_str(IN_ITS_PLACE);
+                    filled = Some(part);
+                }
+                _ => return None,
+            }
+        }
+        let filled = filled?;
+        let mut commands = parse(&code).and_then(|tree| facts(tree, cwds.clone(), self.places, true)).ok()?;
+        for word in commands.iter_mut().flat_map(|command| &mut command.words) {
+            *word = replace(word, IN_ITS_PLACE, filled);
+        }
+        let judge =
+            Judge { places: self.places, facts: &commands, folders: RefCell::default(), script: self.script };
+        let mut all = Vec::new();
+        commands.iter().for_each(|command| judge.whole(command, &mut all));
+        all.into_iter().find(|judged| removes_one(judged, is_filled))
     }
 
     // ---- Files
@@ -2256,10 +2394,84 @@ impl Judge<'_> {
                 let named = if named.is_empty() { vec![Word::text(".")] } else { named };
                 named.iter().find_map(|word| self.is_critical(word, &first.cwds, Does::Removes))
             }
+            Some(_) if only_filter && !is_named => {
+                let list = self.only_reads(first);
+                match list.and_then(|list| self.lists_everything(&list.words, &list.cwds)) {
+                    Some((why, false)) => return Handed::All(why),
+                    // Git brings back what it has, as after `git reset --hard`. In its list a submodule is a folder.
+                    Some((why, true)) => Some(why),
+                    None => None,
+                }
+            }
             _ => None,
         };
         // A plain `rm` leaves the folders that are in such a list, so only one that takes them along is asked about.
         if all.is_some() { Handed::Unknown } else { otherwise() }
+    }
+
+    /// Why the list of Git, `rg`, `fd` or `grep` can hold every file in a folder that nobody should lose. `find` and `ls`
+    /// are looked at by themselves. The second value: only files that Git has.
+    fn lists_everything(&self, words: &[Word], cwds: &Cwds) -> Option<(String, bool)> {
+        let name = words.first().and_then(Word::literal).and_then(program_name)?;
+        let (path, at) = match &*name {
+            "git" => ("git ls-files", words.iter().position(|word| word.literal() == Some("ls-files"))?),
+            "rg" | "fd" | "fdfind" | "grep" => (&*name, 0),
+            _ => return None,
+        };
+        let given = read_options(table().command(path)?, &words[at + 1..], false);
+        // `.`, `'*'` and `:/` are all there is.
+        let is_any = |word: &Word| {
+            word.literal().is_some_and(|text| text.trim_matches(':').trim_matches(EVERY_LETTER).is_empty())
+        };
+        let (first, others) =
+            given.arguments.split_first().map_or((None, &[][..]), |(one, more)| (Some(one), more));
+        let mut only_tracked = false;
+        let (is_limited, folders) = match path {
+            "git ls-files" => {
+                only_tracked = !given.has(&["-o", "--others"]);
+                let others = !only_tracked && !given.has(&["-c", "--cached"]);
+                let some = [
+                    "-d",
+                    "--deleted",
+                    "-m",
+                    "--modified",
+                    "-u",
+                    "--unmerged",
+                    "-k",
+                    "--killed",
+                    "-i",
+                    "--ignored",
+                ];
+                (others || given.has(&some), &*given.arguments)
+            }
+            "rg" if given.has(&["--files"]) => {
+                let is_wanted = |(name, value): &(String, Option<Word>)| match name.as_str() {
+                    "-t" | "--type" => true,
+                    "-g" | "--glob" | "--iglob" => {
+                        !value.as_ref().is_some_and(|glob| glob.start().starts_with('!') || is_any(glob))
+                    }
+                    _ => false,
+                };
+                (given.options.iter().any(is_wanted), &*given.arguments)
+            }
+            "fd" | "fdfind" => {
+                let some = ["-e", "--extension", "-S", "--size", "--changed-within", "--changed-before"];
+                (given.has(&some) || first.is_some_and(|pattern| !is_any(pattern)), others)
+            }
+            _ => (!given.has(&["-l", "--files-with-matches"]) || !first.is_some_and(is_any), others),
+        };
+        if is_limited {
+            return None;
+        }
+        // `':!x'` only takes something away.
+        let leaves_out =
+            |word: &&Word| [":!", ":^", ":(exclude"].iter().any(|sign| word.start().starts_with(sign));
+        let here = Word::text(".");
+        let named: Vec<&Word> = folders.iter().filter(|word| !leaves_out(word)).collect();
+        let named = if named.is_empty() { vec![&here] } else { named };
+        let why =
+            |word: &Word| self.is_critical(if is_any(word) { &here } else { word }, cwds, Does::Removes);
+        named.into_iter().find_map(why).map(|why| (why, only_tracked))
     }
 
     fn printed_files(&self, source: Source) -> Option<Listing> {
@@ -2758,7 +2970,12 @@ fn removes_one(judged: &Judged, is_wanted: impl Fn(&Unknown) -> bool) -> bool {
         };
         matches!(parts.last(), Some(Part::Unknown(unknown)) if is_wanted(unknown))
     };
-    program.as_deref().is_some_and(removes) && judged.words[1..].iter().any(is_one)
+    judged.removes_filled || program.as_deref().is_some_and(removes) && judged.words[1..].iter().any(is_one)
+}
+
+/// What `xargs`, `find` or `fd` puts in the place of `{}`.
+fn is_filled(unknown: &Unknown) -> bool {
+    unknown.shown == READ_BY_XARGS || unknown.shown == "{}"
 }
 
 /// What a script was started with, `$0`, `$1` or `$@`, or a name that it gave to one of them.

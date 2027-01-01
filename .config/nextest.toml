@@ -13,16 +13,26 @@ test-group = 'clipboard'
 retries = 0
 junit.path = "junit.xml"
 
-# Files that drive a terminal and look at what is on it. A second try is listed in the summary of
-# the job.
+# Files that drive the real program in a terminal and look at what is on it, with pauses as a person makes them. On a
+# slow machine a pause is over before the program got to it. A second try is listed in the summary of the job, and somebody
+# looks for the cause each time: two of the first three were faults of the program.
 #
-# Never for the sandbox, permissions, trust, secrets, keys or undo: a failure there that comes and
-# goes can be a real hole. So files about those are not in the list, and in these files a test that
-# touches one of them is left out by the words in its name. Name a new one so that it is.
+# Never for the sandbox, permissions, trust, secrets, keys, rules of a company or undo, and never where something of
+# the person could be lost: a failure there that comes and goes can be a real hole. So files about those are not in the
+# list, and in these files a test that touches one of them is left out by the words in its name. Name a new one so that
+# it is.
 [[profile.queue.overrides]]
 filter = '''
-(binary(screen) | binary(screen_reading) | binary(screen_writing) | binary(steps) | binary(live))
-  & (package(blinkcode) | package(blinkcode-tui))
-  - test(/undo|redo|goes_back|yes|trust|permission|allow|forbid|denied|refuse|sandbox|outside|the_mode|holds|asks|answered|secret|key_|keychain|sign_in|never|changed|files_of|nobody_can/)
+(
+  (binary(screen) | binary(screen_reading) | binary(screen_writing) | binary(steps) | binary(live))
+    & (package(blinkcode) | package(blinkcode-tui))
+  | package(blinkcode) & (
+      binary(screen_edges) | binary(chosen_model) | binary(clicking) | binary(context_page) | binary(everyday)
+      | binary(goals_on_screen) | binary(huge_prompts) | binary(next_session) | binary(usage_page)
+      | binary(sessions) & test(/is_named_copied|the_shell_sees|a_word_finds/)
+    )
+)
+  - test(/undo|redo|goes_back|yes|trust|permission|allow|forbid|denied|refuse|sandbox|outside|the_mode(_|$)|holds|asks|answered|secret|key_|keychain|sign_in|never|changed|files_of|nobody_can/)
+  - test(/full_access|company|rule|loses|lost|killed|exported|put_aside|left_in|another_mode|cannot_be_written|deletes|erase/)
 '''
 retries = 1

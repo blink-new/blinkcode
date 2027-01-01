@@ -662,9 +662,10 @@ pub enum Effect {
         /// What was chosen, in the words of the screen.
         said: String,
     },
-    /// New sessions think as long as their model does by itself. This one stays at its level.
+    /// New sessions think as long as their model does by itself. This one stays at its level, which nobody knows before it
+    /// has begun.
     OwnLevel {
-        stays: Effort,
+        stays: Option<Effort>,
     },
     /// All keys as they were at first; answer with [`App::set_shortcuts`].
     ResetKeys,

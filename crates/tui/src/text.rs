@@ -142,9 +142,18 @@ pub fn prose(text: &str) -> Cow<'_, str> {
     clean(text, false)
 }
 
-/// Text somebody decides on: commands, file names, diffs. Whatever can't be seen is spelled out.
+/// Text somebody decides on: commands, diffs, what a tool gets. Whatever can't be seen is spelled out. A line ends with a
+/// line feed, also behind a carriage return, and with nothing else.
 pub fn exact(text: &str) -> Cow<'_, str> {
     clean(text, true)
+}
+
+/// The same for what stands in one row: a name, a path, a sentence. There a line feed can't be seen either.
+pub fn exact_row(text: &str) -> Cow<'_, str> {
+    match exact(text) {
+        text if text.contains('\n') => Cow::Owned(text.replace('\n', "␊")),
+        text => text,
+    }
 }
 
 fn clean(text: &str, exact: bool) -> Cow<'_, str> {
@@ -157,12 +166,8 @@ fn clean(text: &str, exact: bool) -> Cow<'_, str> {
     while let Some(letter) = chars.next() {
         match letter {
             '\n' | '\t' => out.push(letter),
-            '\r' => {
-                if chars.peek() != Some(&'\n') {
-                    out.push('\n');
-                }
-            }
-            '\u{2028}' | '\u{2029}' | '\u{85}' => out.push('\n'),
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' if !exact => out.push('\n'),
             '\0'..='\x1f' => out.push(control_picture(letter)),
             '\x7f' => out.push('␡'),
             _ if is_hidden(letter, previous, exact) => {
@@ -187,8 +192,11 @@ fn may_break_here(previous: char) -> bool {
 
 fn is_hidden(letter: char, previous: char, exact: bool) -> bool {
     match letter {
-        '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
+        '\u{80}'..='\u{9f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
         '\u{200b}' => exact || !may_break_here(previous),
+        // Marks around a note, and codes that stand for no character.
+        '\u{fff9}'..='\u{fffb}' | '\u{fdd0}'..='\u{fdef}' => exact,
+        _ if letter as u32 & 0xfffe == 0xfffe => exact,
         _ => exact && blinkcode_protocol::hides(letter, previous),
     }
 }

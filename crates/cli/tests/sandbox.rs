@@ -68,7 +68,11 @@ async fn a_command_is_confined_from_the_first_start() {
     let stage = Stage::apart().await;
     let calls = [hidden(&stage, "touch ~/x"), run("echo done > inside"), run("touch ~/x")];
     let got = call_with(&stage, PLAIN, &calls).await;
-    assert!(got[0].contains("[exit code 1]") && got[0].contains("This may be the sandbox"), "{}", got[0]);
+    assert!(
+        got[0].contains("[exit code 1]") && got[0].contains("This failed because of the sandbox"),
+        "{}",
+        got[0]
+    );
     assert!(got[2].contains("which is outside the project"), "{}", got[2]);
     assert!(!stage.home.path().join("x").exists());
     assert_eq!(stage.read("inside"), "done\n");

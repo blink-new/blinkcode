@@ -7,9 +7,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_engine::{AgentDefinition, Author, Session, SkillText, Surroundings};
-use blinkcode_protocol::{Access, Command, EventBody, ToolSpec, TurnOutcome};
+use blinkcode_protocol::{Access, Command, EventBody, PermissionMode, ToolSpec, TurnOutcome};
 use serde_json::{Value, json};
 use support::*;
+use tokio::sync::Notify;
 
 /// Lets the model use a skill.
 struct LoadSkill(ToolSpec);
@@ -187,6 +188,35 @@ async fn an_agent_of_its_own_has_the_rights_of_its_skill() {
     assert_eq!((failed(1), failed(4), failed(6)), (false, false, true), "only the main agent is refused");
     let whose: Vec<_> = stage.rules.lent.ever.lock().unwrap().iter().map(|loan| loan.0.clone()).collect();
     assert_eq!(whose, [Some("a1".to_owned()), Some("a2".to_owned())]);
+}
+
+/// The person chooses while a skill works with a model of its own: at the end theirs counts, and the skill's isn't
+/// said again.
+#[tokio::test]
+async fn a_choice_during_the_turn_of_a_skill_counts_after_it() {
+    let gate = Arc::new(Notify::new());
+    let think = SkillText { model: Some("other".into()), ..skill(&[], &[]) };
+    let stage = stage([say("a").ends_after(&gate), say("b")], vec![("think", think)]);
+    let session = stage.start();
+    session.send(prompt_of("/think hard")).await;
+    let mut said = Vec::new();
+    let mut note = |events: &[blinkcode_protocol::Event]| {
+        said.extend(events.iter().filter_map(|event| match &event.body {
+            EventBody::ModelChanged { model } => Some(model.clone()),
+            _ => None,
+        }));
+    };
+    note(&[wait_for(&session, "its model", |body| matches!(body, EventBody::ModelChanged { .. })).await]);
+    wait_for(&session, "the answer", |body| matches!(body, EventBody::TextDelta { .. })).await;
+    session.send(Command::SetModel { model: "second".into() }).await;
+    session.send(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits }).await;
+    wait_for(&session, "the mode", |body| matches!(body, EventBody::PermissionModeChanged { .. })).await;
+    gate.notify_one();
+    note(&until_turn_ends(&session).await);
+    note(&go(&session, "and now").await);
+    assert_eq!(said, ["other", "second"]);
+    let models: Vec<_> = stage.requests().iter().map(|request| request.model.clone()).collect();
+    assert_eq!(models, ["other", "second"]);
 }
 
 /// CC-669: the model and the effort of its turn, and then those of the session again.

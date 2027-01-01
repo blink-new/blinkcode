@@ -96,6 +96,8 @@ pub struct Connect {
     page: Page,
     marked: Option<usize>,
     key: Option<Field>,
+    /// The page with the field went away while somebody typed a key. The rest of it goes nowhere, until Enter or Esc.
+    drops_rest: bool,
     /// What may still become a key, and when its last letter came: so far the beginning of one that we know, or
     /// too short.
     begun: (String, u64),
@@ -148,6 +150,7 @@ impl Connect {
     pub fn set(&mut self, page: Page) {
         self.marked = (!page.starts_unmarked).then_some(0);
         self.is_lost = false;
+        self.drops_rest |= self.has_key();
         (self.page, self.key, self.number) = (page, None, None);
         (self.to_copy, self.copied) = (None, None);
         self.begun.0.clear();
@@ -169,6 +172,16 @@ impl Connect {
     // ---- What the person does ----
 
     pub fn input(&mut self, input: Input, now: u64) -> Option<Picked> {
+        if self.drops_rest {
+            let Input::Key(key) = input else { return None };
+            let is_way_out = key.ctrl && matches!(key.code, Code::Char('c' | 'd'));
+            self.drops_rest =
+                !is_way_out && !(matches!(key.code, Code::Enter | Code::Escape) && key.is_alone());
+            if !is_way_out {
+                // That key chooses nothing. From a page with nothing to choose it leads on.
+                return (!self.drops_rest && self.page.ways.is_empty()).then_some(Picked::Back);
+            }
+        }
         let input = match (input, self.number) {
             // The first digit of a key can arrive by itself, right before the rest.
             (Input::Burst(text), Some((number, _))) => Input::Burst(format!("{number}{text}")),

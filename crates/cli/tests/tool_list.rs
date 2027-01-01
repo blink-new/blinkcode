@@ -293,3 +293,49 @@ async fn a_forbidden_tool_does_not_run_through_the_envelope() {
     assert_eq!(denials[0]["tool_name"], "mcp__good__echo", "{denials}");
     assert!(!std::fs::read_to_string(log).unwrap().contains("tools/call"));
 }
+
+#[cfg(unix)]
+fn is_running(pid: &str) -> bool {
+    // A process that ended but was not collected yet has the state Z.
+    let output = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+#[cfg(windows)]
+fn is_running(pid: &str) -> bool {
+    let filter = format!("PID eq {pid}");
+    let output = std::process::Command::new("tasklist").args(["/FI", &filter, "/NH"]).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).split_whitespace().any(|word| word == pid)
+}
+
+/// On Windows the program ends itself without waiting for its libraries. What was said is on the disk by then, and a
+/// server that doesn't want to end, and a program of its own, go along.
+#[tokio::test]
+async fn the_end_leaves_everything_written_and_no_server() {
+    let stage = Stage::new([
+        calls("s", "ToolSearch", json!({"query": "select:mcp__stubborn__child"})),
+        through("a", "mcp__stubborn__child", json!({})),
+        Reply::text("The last word."),
+        Reply::text("Went on."),
+    ])
+    .await;
+    let log = stage.write("server.log", "");
+    let servers = json!({"mcpServers": {"stubborn": server("stubborn", json!({"LOG": log}))}}).to_string();
+    let ended = stage.run(&["-p", "go", "--allowed-tools", "mcp__stubborn", "--mcp-config", &servers]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "The last word.\n"), "{}", ended.stderr);
+    let child = last_text(&stage.asked()[2]);
+    let child: String = child.chars().filter(char::is_ascii_digit).collect();
+    let log = std::fs::read_to_string(log).unwrap();
+    let starts: Vec<&str> = log.lines().filter_map(|line| line.strip_prefix("start ")).collect();
+    assert!(!starts.is_empty() && !child.is_empty(), "{log}");
+    for pid in starts.into_iter().chain([child.as_str()]) {
+        assert!(!is_running(pid), "{pid} is left over");
+    }
+    let ended = stage.run(&["-p", "--continue", "go on"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Went on.\n"), "{}", ended.stderr);
+    assert!(stage.asked()[3]["messages"].to_string().contains("The last word."));
+    let found = stage.run(&["sessions", "list", "last", "word"]).await;
+    assert!(found.code == Some(0) && found.stdout.contains("go"), "{}{}", found.stdout, found.stderr);
+    assert_eq!(stage.run(&["--no-such-option"]).await.code, Some(2));
+}
