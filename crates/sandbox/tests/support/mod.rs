@@ -97,6 +97,7 @@ impl Ground {
             read_only: self.read_only.clone(),
             unreadable: self.hidden.clone(),
             readable: self.readable.clone(),
+            without_variables: Vec::new(),
             unix_sockets: self.unix_sockets.clone(),
             network: false,
             only_hosts: None,

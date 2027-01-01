@@ -8,11 +8,13 @@ use std::{
     collections::HashMap,
     fs,
     hint::black_box,
+    io::Write,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 use blinkcode_config::Behavior;
-use blinkcode_permissions::RuleSet;
+use blinkcode_permissions::{Action, RuleSet};
 use blinkcode_protocol::PermissionMode;
 use common::World;
 
@@ -125,5 +127,76 @@ fn refused_files_are_found_at_once() {
             engine.refused_files().unseen.is_some()
         );
         assert!(best < Duration::from_millis(10), "{best:?}");
+    }
+}
+
+/// What Git has is read once from a large index, and a change of it is seen at once.
+#[test]
+#[ignore = "measures time"]
+fn a_large_index_is_read_once() {
+    let world = World::new();
+    fs::remove_dir_all(world.root.join(".git")).unwrap();
+    let git = |args: &[&str], input: &str| {
+        let mut git = Command::new("git");
+        git.args(args).current_dir(&world.root).stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut git = git.spawn().unwrap();
+        git.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        assert!(git.wait().unwrap().success(), "{args:?}");
+    };
+    let line = |kind: &str, name: &str| format!("{kind} {} 0\t{name}\n", "1".repeat(40));
+    let add = |lines: &str| git(&["update-index", "--add", "--index-info"], lines);
+    git(&["init", "-q"], "");
+    let files = (0..100_000)
+        .map(|at| line("100644", &format!("packages/p{}/src/m{}/part{at}.ts", at % 50, at % 999)));
+    add(&files.collect::<String>());
+    add(&line("160000", "module"));
+    let rules = ["Read(**/.env)", "Read(**/*.p12)", "Read(secrets/**)", "Read(~/.aws/**)"];
+    let set = rules.iter().fold(RuleSet::new(), |set, rule| set.with(Behavior::Deny, rule));
+    let engine = world.engine(set, true);
+    let decide = || {
+        let started = Instant::now();
+        let action = world.run(&engine, PermissionMode::Default, "git diff").action;
+        (started.elapsed(), action)
+    };
+    // While it has just changed it is read every time.
+    let first = decide();
+    assert_eq!(first.1, Action::Allow);
+    std::thread::sleep(Duration::from_secs(4));
+    decide();
+    let later = (0..10).map(|_| decide()).min_by_key(|(took, _)| *took).unwrap();
+    println!("an index with 100,000 files: the first time {:?}, later {:?}", first.0, later.0);
+    // Each time the whole index is searched for other repositories, whose settings could start something.
+    assert!(later.0 < Duration::from_millis(20), "{later:?}");
+
+    // A repository that belongs to it and comes later, and a file that Git has from now on.
+    fs::create_dir_all(world.root.join("module")).unwrap();
+    git(&["init", "-q", "module"], "");
+    git(&["-C", "module", "update-index", "--add", "--index-info"], &line("100644", "deep/.env"));
+    assert_eq!(decide().1, Action::Ask, "the other repository has one");
+    fs::remove_dir_all(world.root.join("module")).unwrap();
+    assert_eq!(decide().1, Action::Allow);
+    std::thread::sleep(Duration::from_secs(4));
+    decide();
+    add(&line("100644", "secrets/a.txt"));
+    assert_eq!(decide().1, Action::Ask, "now Git has it");
+}
+
+/// A rule with many steps is compared with each command once for each step, however many ways lead through the line.
+#[test]
+#[ignore = "measures time"]
+fn a_rule_with_many_steps_takes_no_longer_and_longer() {
+    let world = World::new();
+    for joint in ["; ", " | "] {
+        let rule = format!("Bash({})", ["a*"; 6].join(joint));
+        let engine = world.engine(RuleSet::new().with(Behavior::Deny, &rule), true);
+        let line = vec!["a 1"; 100].join(joint);
+        for mode in [PermissionMode::Bypass, PermissionMode::AcceptEdits] {
+            let started = Instant::now();
+            let got = world.run(&engine, mode, &line);
+            let took = started.elapsed();
+            println!("{rule} {mode:?}: {took:?}");
+            assert_eq!(got.action, Action::Deny, "{rule}");
+            assert!(took < Duration::from_millis(100), "{rule} took {took:?}");
+        }
     }
 }

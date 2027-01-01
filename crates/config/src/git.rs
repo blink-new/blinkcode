@@ -30,12 +30,12 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
-use crate::{SECRET_VARIABLES, check::clean};
+use crate::{SECRET_VARIABLES, check::clean, keys_on_view};
 
 const LONGEST: Duration = Duration::from_secs(120);
 
@@ -64,6 +64,8 @@ pub struct Failed {
 pub fn reading(folder: &Path) -> Command {
     let mut command = careful(folder);
     stay_offline(&mut command);
+    // Whoever never goes online needs none.
+    keys_on_view().iter().for_each(|name| _ = command.env_remove(name));
     command
 }
 
@@ -94,6 +96,34 @@ pub fn careful(folder: &Path) -> Command {
     }
     command.arg("--no-optional-locks").current_dir(folder).env("GIT_TERMINAL_PROMPT", "0");
     command
+}
+
+/// Whether the file lies in a repository that doesn't have it and never had: a command can take it out of the list of
+/// files, and even commit that. Without a clear answer it is no.
+pub fn is_untracked(file: &Path) -> bool {
+    let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else { return false };
+    let ask = |args: &[&str]| {
+        let mut command = reading(folder);
+        command.args(args).arg("--").arg(name);
+        finish(command, None, Duration::from_secs(2)).ok()
+    };
+    ask(&["ls-files", "--others", "-z"]).is_some_and(|found| !found.is_empty())
+        && ask(&["rev-list", "--all", "--max-count=1"]).is_some_and(|commits| commits.is_empty())
+}
+
+/// The files with the person's own settings for Git, those that one of them includes here, and the lists they name.
+pub fn files_of_the_person(folder: &Path) -> Vec<PathBuf> {
+    let ask = |args: &[&str]| ask(folder, args, Duration::from_secs(2)).unwrap_or_default();
+    let all = ask(&["config", "--global", "--includes", "--show-origin", "--name-only", "--list", "-z"]);
+    let mut files: Vec<PathBuf> =
+        all.split('\0').filter_map(|part| part.strip_prefix("file:")).map(PathBuf::from).collect();
+    for list in ["core.excludesFile", "core.attributesFile"] {
+        let named = ask(&["config", "--global", "--includes", "--path", "--get", list]);
+        files.extend(Some(named.trim_end()).filter(|path| !path.is_empty()).map(PathBuf::from));
+    }
+    files.sort();
+    files.dedup();
+    files
 }
 
 /// Whether Git may look at the files here only when the person trusts the folder: the repository's own
@@ -319,6 +349,33 @@ mod tests {
             fs::write(&path, format!("[filter \"x\"]\n\tclean = \"{}\"\n", self.starts())).unwrap();
             path.display().to_string()
         }
+    }
+
+    /// Git ends at once when it gets only some of them. What macOS takes out is taken out here, on every
+    /// system.
+    #[test]
+    fn settings_in_variables_go_on_together() {
+        let repo = Repo::new();
+        let ask = |setting: &str, value: &str| {
+            let variables = [
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", setting),
+                ("GIT_CONFIG_VALUE_0", value),
+                ("GH_TOKEN", "maple"),
+            ];
+            let variables = variables.map(|(name, value)| (name.into(), value.into()));
+            let gone = crate::keys_among(&variables);
+            let mut git = Command::new("git");
+            git.args(["config", "--list"]).current_dir(repo.path()).envs(variables);
+            gone.iter().for_each(|name| _ = git.env_remove(name));
+            let done = git.output().unwrap();
+            assert!(done.status.success(), "{setting}: {}", String::from_utf8_lossy(&done.stderr));
+            (String::from_utf8(done.stdout).unwrap(), gone.len())
+        };
+        let (said, gone) = ask("user.name", "Ada");
+        assert!(said.contains("user.name=Ada") && gone == 1, "{said}");
+        let (said, gone) = ask("http.extraHeader", "Authorization: Basic maple");
+        assert!(!said.contains("maple") && gone == 4, "{said}");
     }
 
     /// Wherever a repository keeps its settings, a filter in them is found. For each of these `git

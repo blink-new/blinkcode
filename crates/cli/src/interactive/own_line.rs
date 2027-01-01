@@ -17,7 +17,7 @@ use tokio::{
 };
 
 use super::folder;
-use crate::session::Live;
+use crate::session::{ForStatusLine, Live, for_status_line};
 
 /// Changes that come close together are one.
 const SETTLED: Duration = Duration::from_millis(300);
@@ -216,14 +216,21 @@ async fn run(config: &Config, line: &str, facts: &Facts) -> Result<String, Strin
     let start = Start::Line { name: "statusLine", line };
     let cleared = config.clear_to_start(start, folder).map_err(|refusal| refusal.to_string())?;
     let input = facts.to_json().to_string();
-    let work = cleared.start(|program| talk(program, input));
-    match timeout(LONGEST, work).await {
-        Ok(done) => done.map_err(|error| error.to_string()),
-        Err(_) => Err(format!("it took longer than {} seconds", LONGEST.as_secs())),
-    }
+    let variables = for_status_line(config, line);
+    let hint = variables.hint.clone();
+    let work = cleared.start(|program| talk(program, input, variables));
+    let failed = match timeout(LONGEST, work).await {
+        Ok(Ok(text)) => return Ok(text),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => format!("it took longer than {} seconds", LONGEST.as_secs()),
+    };
+    Err(match hint {
+        Some(hint) => format!("{}. {hint}", failed.trim_end_matches(['.', ' '])),
+        None => failed,
+    })
 }
 
-async fn talk(program: Program, input: String) -> Result<String, String> {
+async fn talk(program: Program, input: String, variables: ForStatusLine) -> Result<String, String> {
     let mut command = if program.powershell {
         let mut command = Command::new("powershell");
         command.args(["-Command", &program.command]);
@@ -231,7 +238,9 @@ async fn talk(program: Program, input: String) -> Result<String, String> {
     } else {
         Command::from(shell_line(&program.command))
     };
-    command.current_dir(&program.folder).envs(&program.env);
+    command.current_dir(&program.folder);
+    variables.without.iter().for_each(|name| _ = command.env_remove(name));
+    command.envs(variables.with).envs(&program.env);
     // The keys are for the model, not for a line under the prompt.
     for name in SECRET_VARIABLES {
         command.env_remove(name);

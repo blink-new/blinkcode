@@ -14,6 +14,7 @@ use crate::{
     Result, StoreError, fsio,
     index::{Index, IndexState},
     live::Registered,
+    meta::{self, MadeFolder},
 };
 
 /// What is not urgent reaches the disk itself at least this often.
@@ -238,6 +239,19 @@ impl SessionWriter {
     /// The session file, for hooks that read it. It is there from the first event on.
     pub fn path(&self) -> PathBuf {
         self.paths().log()
+    }
+
+    /// The folders that the agent made in this session, as they were then.
+    pub fn made_folders(&self) -> Vec<MadeFolder> {
+        meta::read(self.paths()).made_folders
+    }
+
+    pub fn add_made_folder(&self, folder: MadeFolder) -> Result<()> {
+        let add = |meta: &mut meta::Meta| {
+            meta.made_folders.retain(|other| other.path != folder.path);
+            meta.made_folders.push(folder);
+        };
+        meta::change(self.paths(), add).map(drop)
     }
 
     /// Where long outputs of tools go. Deleted with the session. Made by whoever writes first.

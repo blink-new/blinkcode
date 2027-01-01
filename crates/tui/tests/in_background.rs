@@ -306,7 +306,7 @@ fn what_runs_in_80_columns() {
     person.sees(None, message("assistant", "The server runs, and the tests have begun."));
     person.turn_ends();
     person.waits(3_600_000);
-    insta::assert_snapshot!("last_row", person.screen());
+    insta::assert_snapshot!("last_row", of_any_version(&person.screen()));
     person.ctrl('t');
     person.press(Code::Down);
     reads(&mut person, "GET / 200\nGET /cart 200\nGET /cart/items 200\n");

@@ -68,6 +68,16 @@ impl Pattern {
         self.0.iter().map(|token| if let Token::Char(c) = token { Some(*c) } else { None }).collect()
     }
 
+    /// As it was written, or nearly.
+    pub(crate) fn shown(&self) -> String {
+        let one = |token: &Token| match token {
+            Token::Char(c) => *c,
+            Token::Star => '*',
+            Token::One | Token::Class { .. } => '?',
+        };
+        self.0.iter().map(one).collect()
+    }
+
     pub(crate) fn has_wildcard(&self) -> bool {
         self.0.iter().any(|token| !matches!(token, Token::Char(_)))
     }
@@ -234,6 +244,11 @@ impl PathPattern {
         false
     }
 
+    /// One folder with all that is in it, as in `secrets/**`.
+    pub(crate) fn is_one_folder(&self) -> bool {
+        matches!(self.0.as_slice(), [Some(_), None])
+    }
+
     fn skip(&self, reached: &mut [bool]) {
         for (index, part) in self.0.iter().enumerate() {
             if part.is_none() && reached[index] {
@@ -261,13 +276,24 @@ impl PathPattern {
 pub(crate) struct ReadyPattern {
     pub fixed: Names,
     pub rest: PathPattern,
+    /// The one name that the rest looks for in every folder, as in `**/secrets/**` and `**/.env`. Most rules are of this
+    /// kind, and each is held against every file that a command names.
+    anywhere: Option<Names>,
 }
 
 impl ReadyPattern {
     pub(crate) fn new(pattern: PathPattern) -> Self {
         let fixed = pattern.fixed();
         let rest = PathPattern(pattern.0[fixed.len()..].to_vec());
-        Self { fixed: Names::new(fixed), rest }
+        Self::of(Names::new(fixed), rest)
+    }
+
+    pub(crate) fn of(fixed: Names, rest: PathPattern) -> Self {
+        let anywhere = match rest.0.as_slice() {
+            [None, Some(name)] | [None, Some(name), None] => name.text().map(|name| Names::new(vec![name])),
+            _ => None,
+        };
+        Self { fixed, rest, anywhere }
     }
 
     pub(crate) fn covers(&self, names: &Names, fold: bool) -> bool {
@@ -276,9 +302,49 @@ impl ReadyPattern {
         let starts = given.len() >= fixed.len()
             // From the end, where paths differ most.
             && fixed.iter().zip(given).rev().all(|(wanted, name)| wanted == name);
+        if let Some(name) = &self.anywhere {
+            let name = if fold { &name.small[0] } else { &name.exact[0] };
+            return starts && given[fixed.len()..].contains(name);
+        }
         starts
             && (self.rest.0.iter().all(Option::is_none)
                 || self.rest.covers(&names.exact[fixed.len()..], fold))
+    }
+}
+
+impl ReadyPattern {
+    /// The same for what lies in the folder before a `**` at the end, and not for that folder itself.
+    pub(crate) fn inside(&self) -> Self {
+        let mut rest = self.rest.0.clone();
+        if rest.last() == Some(&None) {
+            rest.insert(rest.len() - 1, Some(Pattern(vec![Token::Star])));
+        }
+        Self::of(self.fixed.clone(), PathPattern(rest))
+    }
+}
+
+/// The computers that a rule for pages is about, such as `*.example.com`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostPattern(pub String);
+
+impl HostPattern {
+    /// A `*.` at the start stands for any number of names, and every other star for letters between two dots:
+    /// <https://code.claude.com/docs/en/permissions#webfetch>. `is_wide`: a star crosses dots, because whoever refuses
+    /// `example.*` can well mean `example.co.uk`.
+    pub(crate) fn fits(&self, host: &str, is_wide: bool) -> bool {
+        if self.0 == "*" || is_wide && Pattern::read(&self.0).matches(host, true) {
+            return true;
+        }
+        let names: Vec<&str> = host.split('.').collect();
+        let below = self.0.strip_prefix("*.");
+        let wanted: Vec<&str> = below.unwrap_or(&self.0).split('.').collect();
+        let has_all = if below.is_some() { names.len() > wanted.len() } else { names.len() == wanted.len() };
+        let fits = |(name, wanted): (&&str, &&str)| Pattern::read(wanted).matches(name, true);
+        has_all && names[names.len() - wanted.len()..].iter().zip(&wanted).all(fits)
+    }
+
+    pub(crate) fn has_wildcard(&self) -> bool {
+        Pattern::read(&self.0).has_wildcard()
     }
 }
 

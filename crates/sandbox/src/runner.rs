@@ -237,6 +237,7 @@ mod unix {
             read_only: vec![],
             unreadable: vec![],
             readable: vec![],
+            without_variables: vec![],
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
@@ -274,6 +275,7 @@ mod unix {
                 read_only,
                 unreadable,
                 readable,
+                without_variables,
                 unix_sockets,
                 network,
                 only_hosts,
@@ -331,6 +333,7 @@ mod unix {
             shown.extend(sockets.iter().filter(|socket| socket.exists()).cloned());
             let ours = [temporary.own.clone(), cache];
             let mut environment = environment(&request.env, &request.cwd, Some(variables));
+            environment.retain(|(name, _)| !without_variables.iter().any(|without| name == without.as_str()));
             if !*network {
                 without_retries(&mut environment);
             }

@@ -514,7 +514,7 @@ fn claude_settings_are_read_as_they_are() {
     world.write(
         "home/.claude/settings.json",
         r#"{"$schema": "x", "model": "opus", "theme": "dark", "permissions": {"allow": ["Bash(ls)"], "defaultMode": "acceptEdits",
-            "disableBypassPermissionsMode": "disable", "blockReadsOutsideWorkingDirectories": true},
+            "disableBypassPermissionsMode": "disable", "blockReadsOutsideWorkingDirectories": true, "unheardOf": true},
             "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}]},
             "enabledPlugins": {"a@b": true}, "skillOverrides": {"s": "user-invocable-only"},
             "disabledMcpjsonServers": ["m"], "statusLine": {"type": "command", "command": "line"},
@@ -522,7 +522,16 @@ fn claude_settings_are_read_as_they_are() {
     );
     world.user(r#"{"language": "french"}"#);
     let config = world.load();
-    assert_eq!(messages(&config), "");
+    let told = messages(&config);
+    let lines: Vec<&str> = told.lines().collect();
+    assert!(
+        lines.len() == 2
+            && lines[0].starts_with("Gap ")
+            && lines[0].contains("`unheardOf`")
+            && lines[1].starts_with("Hint ")
+            && lines[1].contains("`sandbox.enabled`"),
+        "{told}"
+    );
     let settings = config.settings();
     assert_eq!((settings.model.as_deref(), settings.sandbox.enabled), (None, None));
     assert_eq!(settings.language.as_deref(), Some("french"));
@@ -534,8 +543,182 @@ fn claude_settings_are_read_as_they_are() {
     assert_eq!(config.switch(Kind::McpServer, "m").unwrap().0, Switch::Off);
     assert_eq!(config.switch(Kind::Plugin, "a@b").unwrap().0, Switch::On);
     assert!(config.may_use_mode(PermissionMode::Bypass).is_err());
+    assert!(settings.permissions.block_reads_outside);
     world.user(r#"{"claudeFiles": false}"#);
     assert_eq!(world.load().settings().language, None);
+}
+
+/// CC-475, CC-476, CC-485: whoever has closed something for the other tool has it closed here.
+#[test]
+fn what_claude_code_closes_in_its_sandbox_is_closed_here() {
+    let world = World::new();
+    let claude = |sandbox: &str| {
+        world.write("home/.claude/settings.json", format!(r#"{{"sandbox": {{{sandbox}}}}}"#));
+        let config = world.load();
+        (config.settings().sandbox.clone(), messages(&config))
+    };
+    let beside = |name: &str| world.at("home/.claude").join(name).display().to_string();
+
+    let (sandbox, told) = claude(
+        r#""enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "autoAllowBashIfSandboxed": false"#,
+    );
+    let all = (sandbox.enabled, sandbox.fail_if_unavailable, sandbox.only_excluded_leave, sandbox.auto_allow);
+    assert_eq!(
+        (all, sandbox.allow_unconfined, told.as_str()),
+        ((Some(true), true, true, Some(false)), None, "")
+    );
+
+    let (sandbox, told) = claude(
+        r#""credentials": {"files": [{"path": "./pw.txt", "mode": "deny"}, {"path": "~/.pgpass", "mode": "mask", "injectHosts": ["a.com"]}],
+            "envVars": [{"name": "NPM_TOKEN", "mode": "deny"}, {"name": "GITHUB_TOKEN", "mode": "mask"}]}"#,
+    );
+    assert_eq!(sandbox.unreadable, [beside("pw.txt"), "~/.pgpass".into()]);
+    assert_eq!(sandbox.without_variables, ["NPM_TOKEN", "GITHUB_TOKEN"]);
+    assert!(
+        told.contains("`~/.pgpass` can't be masked here, so commands in the sandbox can't read it."),
+        "{told}"
+    );
+    assert!(told.contains("`GITHUB_TOKEN` can't be masked here"), "{told}");
+
+    let (sandbox, told) = claude(
+        r#""filesystem": {"denyRead": ["~/k", "/a"], "ask": ["~/Notes", {"path": "//srv/r/", "access": "write", "yesLasts": "session"}]}"#,
+    );
+    assert_eq!(sandbox.unreadable, ["~/k", "/a", "~/Notes"]);
+    assert_eq!(sandbox.read_only, ["/srv/r/"]);
+    assert!(told.contains("`sandbox.filesystem.ask` stay closed to commands"), "{told}");
+
+    // What can't be read as an entry closes nothing, and that is no small thing.
+    let (_, told) = claude(r#""credentials": {"files": "~/.pgpass", "envVars": [{"mode": "deny"}]}"#);
+    assert!(
+        told.starts_with("Once ") && told.contains("`sandbox.credentials.files` must be a list"),
+        "{told}"
+    );
+    assert!(told.contains("An entry of `sandbox.credentials.envVars` has no `name`"), "{told}");
+}
+
+/// What only opens something there doesn't count, and is nothing to hear at a start.
+#[test]
+fn what_opens_the_other_sandbox_is_said_and_opens_nothing() {
+    let world = World::new();
+    world.write(
+        "home/.claude/settings.json",
+        r#"{"sandbox": {"enabled": false, "ignoreViolations": {}, "enableWeakerNestedSandbox": false,
+            "filesystem": {"disabled": true}, "credentials": {"preset": "none"}, "network": {"allowAllUnixSockets": true,
+            "strictAllowlist": true}}}"#,
+    );
+    let config = world.load();
+    assert_eq!(*config.settings(), Default::default());
+    let told = messages(&config);
+    assert!(told.lines().count() == 2 && told.lines().all(|line| line.starts_with("Hint ")), "{told}");
+    assert!(
+        told.contains("switches the sandbox off only in Blink Code's own settings, so it stays on"),
+        "{told}"
+    );
+    let all = "`sandbox.filesystem.disabled`, `sandbox.credentials.preset`, `sandbox.network.allowAllUnixSockets` have no effect here";
+    assert!(told.contains(all), "{told}");
+}
+
+/// A slip in the name of something that closes is read as it was meant, as in `permissions`. Every other one is named.
+#[test]
+fn a_misspelled_name_of_the_other_sandbox_is_noticed() {
+    let world = World::new();
+    world.write(
+        "home/.claude/settings.json",
+        r#"{"sandbox": {"filesystem": {"denyReed": ["~/k"], "alowWrite": ["~/open"]}, "failIfUnavailble": true,
+            "credentals": {"files": [{"path": "~/p", "mode": "deny"}]}, "somethingNew": true}}"#,
+    );
+    let config = world.load();
+    let sandbox = &config.settings().sandbox;
+    assert_eq!(
+        (sandbox.unreadable.as_slice(), sandbox.fail_if_unavailable),
+        (&["~/k".into(), "~/p".into()][..], true)
+    );
+    assert_eq!(sandbox.writable, [""; 0]);
+    let told = messages(&config);
+    for says in [
+        "`sandbox.filesystem.denyReed` isn't a setting. It is read as `sandbox.filesystem.denyRead`. Please correct it.",
+        "`sandbox.failIfUnavailble` isn't a setting. It is read as `sandbox.failIfUnavailable`.",
+        "`sandbox.credentals` isn't a setting. It is read as `sandbox.credentials`.",
+        "`sandbox.filesystem.alowWrite` isn't known here. Did you mean `sandbox.filesystem.allowWrite`?",
+        "`sandbox.somethingNew` isn't known here. It has no effect.",
+    ] {
+        assert!(told.contains(says), "{says}\n{told}");
+    }
+}
+
+/// CC-478: a place without a beginning lies beside the settings of the person, and in the project for those of a
+/// project, wherever in it the session works.
+#[test]
+fn places_begin_where_the_other_tool_has_them() {
+    let world = World::new();
+    let text = r#"{"sandbox": {"filesystem": {"denyRead": ["./keys", "more/", ".", "~/k", "/a", "//b"]}}}"#;
+    world.write("home/.claude/settings.json", text);
+    world.write("project/.claude/settings.json", text);
+    world.write("project/sub/x", "");
+    let config = Config::load(world.options_in("project/sub")).unwrap();
+    let at = |folder: &str| {
+        let folder = world.at(folder);
+        [folder.join("keys"), folder.join("more/"), folder].map(|path| path.display().to_string())
+    };
+    let wanted = [&at("home/.claude")[..], &at("project"), &["~/k", "/a", "/b"].map(str::to_owned)].concat();
+    let unreadable = &config.settings().sandbox.unreadable;
+    assert!(wanted.iter().all(|place| unreadable.contains(place)), "{wanted:?}\n{unreadable:?}");
+    assert_eq!(unreadable.len(), wanted.len());
+}
+
+/// What takes something away there takes it away here, and a file that nobody can understand isn't passed over. Each of
+/// these was dropped without a word.
+#[test]
+fn nothing_that_closes_something_in_a_file_of_claude_code_is_dropped() {
+    let load = |claude: &str, ours: &str| {
+        let world = World::new();
+        world.write("home/.claude/settings.json", claude);
+        world.user(ours);
+        world.load()
+    };
+    let takes = |config: &Config| {
+        let permissions = &config.settings().permissions;
+        [
+            config.may_use_mode(PermissionMode::Bypass).is_err(),
+            config.may_use_mode(PermissionMode::Auto).is_err(),
+            permissions.block_reads_outside,
+            permissions.block_writes_outside,
+            permissions.deny_instead_of_prompting,
+        ]
+        .iter()
+        .position(|is_on| *is_on)
+    };
+    for (text, which) in [
+        (r#"{"permissions": {"disableBypassPermissionsMode": "disable"}}"#, Some(0)),
+        (r#"{"permissions": {"disableBypassPermissionsMode": true}}"#, Some(0)),
+        (r#"{"permissions": {"disableBypassPermissionsMode": false}}"#, None),
+        (r#"{"disableAutoMode": "disable"}"#, Some(1)),
+        (r#"{"permissions": {"disableAutoMode": "disable"}}"#, Some(1)),
+        (r#"{"permissions": {"blockReadsOutsideWorkingDirectories": true}}"#, Some(2)),
+        (r#"{"permissions": {"blockWritesOutsideWorkingDirectories": true}}"#, Some(3)),
+        (r#"{"permissions": {"denyInsteadOfPrompting": true}}"#, Some(4)),
+    ] {
+        // The same words count in our own file, and no other call is asked about because of them.
+        for config in [load(text, "{}"), load("{}", text)] {
+            assert_eq!((takes(&config), messages(&config).as_str()), (which, ""), "{text}");
+            assert!(!config.cautious(), "{text}");
+        }
+    }
+    for (text, told) in [
+        (r#"{"deny": ["Read(.env)"]}"#, "`deny` belongs inside `permissions`, so it has no effect."),
+        (r#"{"permissions": {"refuse": ["Read(.env)"]}}"#, "`refuse` isn't a setting in `permissions`"),
+        (r#"{"permissions": ["Read(.env)"]}"#, "`permissions` should be an object"),
+    ] {
+        let config = load(text, "{}");
+        let said = config.problems().iter().find(|problem| problem.message.contains(told));
+        assert!(
+            said.is_some_and(|problem| problem.severity >= Severity::Gap),
+            "{text}: {}",
+            messages(&config)
+        );
+    }
+    let others = load(r#"{"theme": "dark", "cleanupPeriodDays": 3, "useAutoModeDuringPlan": false}"#, "{}");
+    assert_eq!(messages(&others), "", "the rest of that file is none of our business");
 }
 
 /// CC-307: the schema for editors is made from the types. `UPDATE_SCHEMA=1` writes it again.

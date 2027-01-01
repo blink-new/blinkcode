@@ -335,6 +335,7 @@ async fn a_closed_file_is_closed_in_every_copy() {
             read_only: vec![],
             unreadable: vec![key],
             readable: vec![],
+            without_variables: Vec::new(),
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
@@ -566,6 +567,7 @@ async fn a_check_is_held_to_its_copy_and_leaks_no_key() {
             read_only: vec![],
             unreadable: vec![],
             readable: vec![],
+            without_variables: Vec::new(),
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
@@ -607,6 +609,7 @@ async fn a_hook_can_stop_the_check_of_a_part() {
         once: false,
         status: None,
         env: Vec::new(),
+        hint: None,
         is_own: true,
         may_allow: true,
     }];

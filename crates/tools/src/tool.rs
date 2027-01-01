@@ -2,7 +2,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    ops::Deref,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
@@ -73,67 +72,84 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A tool's definition, twice: whole, to repair and to explain arguments with, and short, as
-/// it is sent. Every request carries the short one, so it leaves out what an error can say
-/// when it matters.
+/// A tool's definition, twice: as it is sent, and with all that is understood besides. Every request carries the first,
+/// so it leaves out what an answer to a mistake can say when it matters.
+///
+/// Some providers hold a model to the form that was sent: it can't write a field that isn't in there, and when our words
+/// name one, it writes nonsense beside it. So whatever we tell a model about a tool comes from `sent`.
+#[cfg_attr(test, derive(Clone))]
 pub struct Form {
-    whole: ToolSpec,
     sent: ToolSpec,
+    understood: Value,
 }
 
 impl Form {
     pub fn sent(&self) -> &ToolSpec {
         &self.sent
     }
-}
 
-impl Deref for Form {
-    type Target = ToolSpec;
+    #[cfg(test)]
+    pub(crate) fn of(schema: Value) -> Self {
+        let sent = ToolSpec { name: "odd".into(), description: String::new(), input_schema: schema.clone() };
+        Self { sent, understood: schema }
+    }
 
-    fn deref(&self) -> &ToolSpec {
-        &self.whole
+    /// To read and repair arguments with, and never to explain them.
+    pub(crate) fn understood(&self) -> &Value {
+        &self.understood
     }
 }
 
-/// An argument that is understood and not advertised: models that were trained on it send it,
-/// and the others don't need it.
+/// An argument that is understood and not sent: models that were trained on it send it, and the others don't need it.
+/// No text of ours may name it.
 pub fn quiet(mut schema: Value) -> Value {
     schema["quiet"] = Value::Bool(true);
     schema
 }
 
+/// How many of a list are wanted, sent too. Up to `taken` are no mistake.
+pub fn counted(mut list: Value, least: u64, most: u64, taken: u64) -> Value {
+    (list["minItems"], list["maxItems"], list["taken"]) = (least.into(), most.into(), taken.into());
+    list
+}
+
 pub fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> Form {
-    let whole = ToolSpec {
-        name: name.to_owned(),
-        description: description.to_owned(),
-        input_schema: json!({
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false,
-        }),
-    };
-    let mut sent = whole.clone();
-    if let Some(schema) = sent.input_schema.as_object_mut() {
+    let understood = json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    });
+    let mut input_schema = understood.clone();
+    if let Some(schema) = input_schema.as_object_mut() {
         schema.shift_remove("additionalProperties");
         shorten(&mut schema["properties"]);
     }
-    Form { whole, sent }
+    let sent = ToolSpec { name: name.to_owned(), description: description.to_owned(), input_schema };
+    let form = Form { sent, understood };
+    #[cfg(test)]
+    MADE.with_borrow_mut(|made| made.push(form.clone()));
+    form
 }
 
-/// Below the top a schema keeps its names and types. Limits and what is required are checked
-/// here anyway, and the answer to a mistake says them.
+#[cfg(test)]
+thread_local! {
+    /// Every form that this thread has made, so that a test can look at all of them.
+    pub(crate) static MADE: std::cell::RefCell<Vec<Form>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What is sent keeps names, types and what is required. Most limits are only checked here, and the answer to a mistake
+/// says them.
 fn shorten(properties: &mut Value) {
     let Some(fields) = properties.as_object_mut() else { return };
     fields.retain(|_, schema| schema["quiet"] != true);
     for schema in fields.values_mut() {
         let Some(schema) = schema.as_object_mut() else { continue };
-        schema.retain(|key, _| !matches!(key.as_str(), "minItems" | "maxItems" | "minimum" | "maximum"));
-        if let Some(Value::Object(items)) = schema.get_mut("items") {
-            items.shift_remove("required");
-            if let Some(inner) = items.get_mut("properties") {
-                shorten(inner);
-            }
+        if schema.shift_remove("taken").is_none() {
+            schema.retain(|key, _| !matches!(key.as_str(), "minItems" | "maxItems" | "minimum" | "maximum"));
+        }
+        if let Some(inner) = schema.get_mut("items").and_then(|items| items.get_mut("properties")) {
+            shorten(inner);
         }
     }
 }

@@ -41,6 +41,14 @@ impl Permissions for AllBut {
     fn may_use(&self, _: PermissionMode) -> Result<(), String> {
         Ok(())
     }
+    fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    fn advice(&self, _: PermissionMode) -> Option<String> {
+        None
+    }
+
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
         Ok(())
     }
@@ -384,6 +392,7 @@ async fn a_hook_can_stop_a_command_of_the_program() {
         once: false,
         status: None,
         env: Vec::new(),
+        hint: None,
         is_own: true,
         may_allow: true,
     }];

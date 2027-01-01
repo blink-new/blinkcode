@@ -2,11 +2,14 @@
 
 #![allow(clippy::unwrap_used, reason = "a test that can't read its session should fail")]
 
-use blinkcode_testkit::look::Marks as _;
+mod support;
+
 use std::fs;
 
 use blinkcode_protocol::Event;
+use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{App, Options, Screen};
+use support::of_any_version;
 
 fn screen(session: &str, cols: usize, rows: usize) -> String {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
@@ -18,13 +21,6 @@ fn screen(session: &str, cols: usize, rows: usize) -> String {
     let mut screen = Screen::new(cols, rows);
     app.settle_for_picture(&mut screen);
     screen.text()
-}
-
-/// The pictures hold a mark where our version stands, or each release would need new ones.
-fn of_any_version(text: &str) -> String {
-    // As wide as it was, so that nothing else moves.
-    let version = concat!("v", env!("CARGO_PKG_VERSION"));
-    text.replace(version, &"v".repeat(version.len()))
 }
 
 #[test]
@@ -46,18 +42,18 @@ fn first_start_on_a_mac() {
 
 #[test]
 fn working_turn_with_a_diff() {
-    insta::assert_snapshot!(screen("working-turn", 110, 44));
+    insta::assert_snapshot!(of_any_version(&screen("working-turn", 110, 44)));
 }
 
 #[test]
 fn permission_question() {
-    insta::assert_snapshot!(screen("permission", 110, 44));
+    insta::assert_snapshot!(of_any_version(&screen("permission", 110, 44)));
 }
 
 /// F-0558
 #[test]
 fn plan_that_waits() {
-    insta::assert_snapshot!(screen("plan", 100, 40));
+    insta::assert_snapshot!(of_any_version(&screen("plan", 100, 40)));
 }
 
 /// In a small window its end is out of sight, and so is the yes.

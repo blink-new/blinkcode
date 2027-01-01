@@ -4,7 +4,7 @@
 //! program can set it back. So a file that appears between two commands is always seen.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::{self, Metadata},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -46,14 +46,14 @@ struct Folder {
 
 /// When a folder changed, and which one it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Mark {
+pub(crate) struct Mark {
     changed: SystemTime,
     file: (u64, u64),
 }
 
 impl Mark {
     #[cfg(unix)]
-    fn of(about: &Metadata) -> Option<Self> {
+    pub(crate) fn of(about: &Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt as _;
         let seconds = Duration::from_secs(u64::try_from(about.ctime()).ok()?);
         let changed = UNIX_EPOCH + seconds + Duration::from_nanos(u64::try_from(about.ctime_nsec()).ok()?);
@@ -61,12 +61,12 @@ impl Mark {
     }
 
     #[cfg(not(unix))]
-    fn of(about: &Metadata) -> Option<Self> {
+    pub(crate) fn of(about: &Metadata) -> Option<Self> {
         let changed = about.modified().ok().filter(|time| *time > UNIX_EPOCH)?;
         Some(Self { changed, file: (0, 0) })
     }
 
-    fn is_settled(&self) -> bool {
+    pub(crate) fn is_settled(&self) -> bool {
         self.changed.elapsed().is_ok_and(|age| age > TICK)
     }
 }
@@ -136,11 +136,91 @@ impl Folder {
     }
 }
 
+/// Puts a folder in the place of many files in it until there are no more than `most` of them, where that can be done:
+/// not with a folder that `is_needed`. The deepest folders go first, so that as little as possible is closed beside the
+/// files. The second list names these folders. Each folder is looked at once, however many files there are.
+pub(crate) fn fewer(
+    files: Vec<PathBuf>,
+    most: usize,
+    is_needed: impl Fn(&Path) -> bool,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    if files.len() <= most {
+        return (files, Vec::new());
+    }
+    // How many places there are now in each folder, and the folders by how deep they lie.
+    let mut inside: HashMap<&Path, usize> = HashMap::new();
+    for folder in files.iter().flat_map(|file| file.ancestors().skip(1)) {
+        *inside.entry(folder).or_default() += 1;
+    }
+    let mut depths: BTreeMap<usize, Vec<&Path>> = BTreeMap::new();
+    for folder in inside.keys().filter(|folder| !is_needed(folder)) {
+        depths.entry(folder.components().count()).or_default().push(folder);
+    }
+    let (mut left, mut closed) = (files.len(), HashSet::new());
+    for folders in depths.values_mut().rev() {
+        folders.sort_by_key(|folder| (std::cmp::Reverse(inside[folder]), *folder));
+        folders.retain(|folder| inside[folder] > 1);
+        let mut next = folders.iter().peekable();
+        while left > most
+            && let Some(mut folder) = next.next()
+        {
+            // The last one is the smallest that is enough.
+            while let Some(smaller) = next.next_if(|smaller| left - (inside[*smaller] - 1) <= most) {
+                folder = smaller;
+            }
+            let gone = inside[folder] - 1;
+            left -= gone;
+            closed.insert(*folder);
+            for around in folder.ancestors() {
+                *inside.entry(around).or_default() -= gone;
+            }
+        }
+        if left <= most {
+            break;
+        }
+    }
+    let is_inside = |place: &Path| place.ancestors().skip(1).any(|around| closed.contains(around));
+    let mut whole: Vec<PathBuf> =
+        closed.iter().filter(|folder| !is_inside(folder)).map(|folder| folder.to_path_buf()).collect();
+    whole.sort();
+    let mut rest: Vec<PathBuf> = files.iter().filter(|file| !is_inside(file)).cloned().collect();
+    rest.extend_from_slice(&whole);
+    rest.sort();
+    (rest, whole)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn many_files_become_few_folders() {
+        fn of(folder: &str, count: usize) -> Vec<PathBuf> {
+            (0..count).map(|n| PathBuf::from(format!("{folder}/{n}"))).collect()
+        }
+        let is_needed = |folder: &Path| Path::new("/p").starts_with(folder);
+        let few = of("/p/a", 5);
+        assert_eq!(fewer(few.clone(), 5, is_needed), (few.clone(), vec![]));
+        // The smaller folder is enough, and the other stays as it is.
+        let more = [few, of("/p/b/c", 9), of("/p/b", 1)].concat();
+        let (files, whole) = fewer(more.clone(), 10, is_needed);
+        assert_eq!(whole, [Path::new("/p/b/c")]);
+        assert!(
+            files.len() == 7 && files.contains(&"/p/a/0".into()) && files.contains(&"/p/b/0".into()),
+            "{files:?}"
+        );
+        let (files, whole) = fewer(more, 2, is_needed);
+        assert_eq!((files, whole.len()), (vec!["/p/a".into(), "/p/b".into()], 2));
+        // Very many, in very many folders beside each other, are looked at once each.
+        let many: Vec<_> = (0..5_000).flat_map(|n| of(&format!("/p/{n}"), 20)).collect();
+        let (files, whole) = fewer(many, 300, is_needed);
+        assert_eq!((files.len(), whole.len()), (5_000, 5_000));
+        // The project itself is never closed.
+        let (files, whole) = fewer(of("/p", 9), 3, is_needed);
+        assert_eq!((files.len(), whole.len()), (9, 0));
+    }
 
     /// Files called `.env`, and how many names were looked at.
     #[derive(Default)]

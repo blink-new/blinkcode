@@ -17,7 +17,7 @@ use crate::place::Place;
 use crate::{
     EditForm,
     args::{parse, refusal},
-    tool::{Form, Shared, from_spec, quiet, shown, spec},
+    tool::{Form, Shared, from_spec, shown, spec},
 };
 
 const LARGEST: u64 = 100 * 1024 * 1024;
@@ -75,7 +75,7 @@ fn replace_spec() -> Form {
     let text = json!({"type": "string"});
     let edit = json!({
         "type": "object",
-        "properties": {"old_string": text, "new_string": text, "replace_all": quiet(json!({"type": "boolean"}))},
+        "properties": {"old_string": text, "new_string": text, "replace_all": {"type": "boolean"}},
         "required": ["old_string", "new_string"],
     });
     spec(

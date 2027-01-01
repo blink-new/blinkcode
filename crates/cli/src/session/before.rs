@@ -49,7 +49,7 @@ impl Before {
             _ if names_a_provider(config, model) => Some(model.clone()),
             None => None,
             Some(name) if name == BLINK => Some(model.clone()),
-            Some(name) if Agent::ALL.iter().any(|agent| agent.to_string() == *name) => None,
+            Some(name) if Agent::is_one(name) => None,
             Some(name) => Some(format!("{name}:{model}")),
         }
     }

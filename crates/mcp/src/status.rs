@@ -74,6 +74,8 @@ pub struct ServerReview {
 pub struct ToolStatus {
     /// `mcp__server__tool`, as the model calls it.
     pub name: String,
+    /// The same as it is written in a rule, where it can be longer.
+    pub in_rules: String,
     /// What the server calls it.
     pub original_name: String,
     pub description: String,

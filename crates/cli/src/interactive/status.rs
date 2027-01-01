@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
+use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level, Severity};
 use blinkcode_models::{ASKS_BEHIND, Endpoint, Key, Providers, ZeroRetention};
 use blinkcode_protocol::{EventBody, Masker};
 use serde_json::Value;
@@ -114,6 +114,8 @@ pub fn rows(about: &About, config: &Config, timed: Option<&EventBody>) -> Vec<(S
     }));
     let speak_up = problems(&live.now()).into_iter().filter(|note| note.speaks_up);
     out.extend(speak_up.map(|note| ("Problem".to_owned(), out::short(&note.text))));
+    let hints = config.problems().iter().filter(|problem| problem.severity == Severity::Hint);
+    out.extend(hints.map(|problem| ("Note".to_owned(), out::short(&problem.to_string()))));
     out.extend(live.set_up().into_iter().map(|text| ("Note".to_owned(), text)));
     out
 }

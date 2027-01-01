@@ -2,13 +2,15 @@
 //! editor counts at the next call.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
+    path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use blinkcode_config::{Behavior, Config, Level, Origin, Severity};
-use blinkcode_permissions::RuleSet;
+use blinkcode_config::{Behavior, Config, Level, Origin, Sandbox as SandboxSettings, Severity};
+use blinkcode_permissions::{RuleProblem, RuleSet};
 use blinkcode_protocol::PermissionMode;
+use serde_json::{Map, Value};
 
 use super::{Note, extensions::HOOK_GONE};
 use crate::{out, servers::Offer};
@@ -71,12 +73,28 @@ struct State {
     broken: Option<String>,
 }
 
+/// What of the sandbox stays as it was when the session began. The rest counts for the next command.
+fn waits(old: &SandboxSettings, new: &SandboxSettings) -> Option<String> {
+    let values = |settings: &SandboxSettings| match serde_json::to_value(settings) {
+        Ok(Value::Object(values)) => values,
+        _ => Map::default(),
+    };
+    let (old, new) = (values(old), values(new));
+    let keys = ["enabled", "failIfUnavailable", "required", "writable", "readable", "network"];
+    let changed: Vec<String> = keys
+        .into_iter()
+        .filter(|key| old.get(*key) != new.get(*key))
+        .map(|key| format!("`sandbox.{key}`"))
+        .collect();
+    let counts = if changed.len() == 1 { "counts" } else { "count" };
+    (!changed.is_empty())
+        .then(|| format!("What you changed in {} {counts} from the next session.", changed.join(", ")))
+}
+
 impl State {
     fn go_on_with(&mut self, new: Config) {
         let old = std::mem::replace(&mut self.config, Arc::new(new));
-        if old.settings().sandbox != self.config.settings().sandbox {
-            self.news.push("The new settings of `sandbox` count from the next session.".into());
-        }
+        self.news.extend(waits(&old.settings().sandbox, &self.config.settings().sandbox));
         let (before, now) = (said(&old), said(&self.config));
         let is_mended = |text: &str| {
             let is_it = |note: &Note| out::short(&note.text) == text;
@@ -239,19 +257,87 @@ impl Live {
     }
 }
 
+/// All that somebody hears who asks.
+pub fn problems(config: &Config) -> Vec<Note> {
+    [said_once(config, |_, _| true), said(config)].concat()
+}
+
+/// What works in another way than a file says, and the rules in it for tools that only Claude Code has, where that file
+/// `is_news`, told by its name and by all that there is to say about it.
+pub fn said_once(config: &Config, is_news: impl Fn(&Path, &str) -> bool) -> Vec<Note> {
+    let rules = RuleSet::from_config(config);
+    let is_once = |severity: Severity| severity == Severity::Once;
+    let of_settings = config.problems().iter().filter(|problem| is_once(problem.severity));
+    let of_settings = of_settings.map(|problem| (&problem.origin, problem.message.clone()));
+    let of_rules = about_rules(&rules, is_once).into_iter().map(|(problem, text)| (&problem.origin, text));
+    let mut files: BTreeMap<&Path, Vec<(&Origin, String)>> = BTreeMap::new();
+    for (origin, text) in of_settings.chain(of_rules) {
+        files.entry(&origin.file).or_default().push((origin, text));
+    }
+    files.retain(|file, told| {
+        let all: Vec<&str> = told.iter().map(|(_, text)| text.as_str()).collect();
+        is_news(file, &all.join("\n"))
+    });
+    let note =
+        |(origin, text): (&Origin, String)| Note { text: format!("{origin}: {text}"), speaks_up: true };
+    files.into_values().flatten().map(note).collect()
+}
+
 /// What is wrong in the settings and the rules. Hints are only for `doctor`.
 pub fn said(config: &Config) -> Vec<Note> {
-    let problems = config.problems().iter().filter(|problem| problem.severity != Severity::Hint);
+    let problems = config.problems().iter().filter(|problem| problem.severity > Severity::Once);
     let mut notes: Vec<Note> =
         problems.map(|problem| note_on(problem.severity, &problem.origin, &problem.message)).collect();
     let rules = RuleSet::from_config(config);
-    for problem in rules.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        let mut note = note_on(problem.severity, &problem.origin, &problem.message);
+    for (problem, text) in about_rules(&rules, |severity| severity > Severity::Once) {
+        let mut note = note_on(problem.severity, &problem.origin, &text);
         // It counts as the one that was meant, or it protects from nothing.
         note.speaks_up |= problem.behavior != Behavior::Allow && problem.suggestion.is_none();
         notes.push(note);
     }
     notes
+}
+
+/// What there is to say about the rules. Those for tools that we don't have get one sentence for each list of a file:
+/// somebody who comes from another program can have many of them.
+fn about_rules(rules: &RuleSet, counts: impl Fn(Severity) -> bool) -> Vec<(&RuleProblem, String)> {
+    let problems = rules.problems().iter().filter(|problem| counts(problem.severity));
+    let (no_tool, others): (Vec<&RuleProblem>, Vec<_>) =
+        problems.partition(|problem| problem.no_tool.is_some());
+    let mut lists: Vec<(&RuleProblem, Vec<&str>)> = Vec::new();
+    for problem in no_tool {
+        let Some(name) = problem.no_tool.as_deref() else { continue };
+        let same = |(first, _): &&mut (&RuleProblem, Vec<&str>)| {
+            first.behavior == problem.behavior && first.origin.file == problem.origin.file
+        };
+        match lists.iter_mut().find(same) {
+            Some((_, names)) if names.contains(&name) => {}
+            Some((_, names)) => names.push(name),
+            None => lists.push((problem, vec![name])),
+        }
+    }
+    let in_one = lists.into_iter().map(|(first, names)| {
+        let does = match first.behavior {
+            Behavior::Deny => "refuse",
+            Behavior::Ask => "ask about",
+            Behavior::Allow => "allow",
+        };
+        let text = match &*names {
+            [_] => first.message.clone(),
+            _ => format!("There are no tools {} here, so these rules {does} nothing.", in_a_row(&names)),
+        };
+        (first, text)
+    });
+    in_one.chain(others.into_iter().map(|problem| (problem, problem.message.clone()))).collect()
+}
+
+/// `A`, `B` and `C`
+fn in_a_row(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => quoted.concat(),
+    }
 }
 
 /// A mistake in a file. One that takes away a protection speaks up, and so does the company's.
@@ -271,6 +357,44 @@ mod tests {
     use blinkcode_config::{Options, Paths};
 
     use super::*;
+
+    /// Somebody who comes from Claude Code can have a whole list of them.
+    #[test]
+    fn rules_for_tools_we_do_not_have_are_one_sentence() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        for name in ["config", "data", "home", "project"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        let rules = serde_json::json!({"permissions": {
+            "deny": ["Monitor", "Cd(~/private/**)", "SendMessage(x)", "Monitor(x)", "Frobnicate"],
+            "ask": ["Workflow"],
+            "allow": ["Cd(~/work/**)", "REPL"],
+        }});
+        std::fs::write(at("config/settings.json"), rules.to_string()).unwrap();
+        let paths = Paths {
+            config: at("config"),
+            data: at("data"),
+            company: vec![at("company")],
+            home: Some(at("home")),
+            managed: Vec::new(),
+        };
+        let config = Config::load(Options::new(paths, at("project"))).unwrap();
+        // A name that nobody knows can be a slip, so that is said at each start.
+        let always: Vec<_> = said(&config).into_iter().filter(|note| note.speaks_up).collect();
+        assert!(always.len() == 1 && always[0].text.contains("no tool `Frobnicate` here"), "{always:?}");
+        let said: Vec<_> =
+            said_once(&config, |_, _| true).into_iter().map(|note| (note.text, note.speaks_up)).collect();
+        let told = |words: &str| said.iter().any(|(text, speaks_up)| *speaks_up && text.ends_with(words));
+        assert!(
+            told("There are no tools `Monitor` and `SendMessage` here, so these rules refuse nothing.")
+                && told("`Read(~/private/**)` and `Edit(~/private/**)` do that for what lies in there.")
+                && told("There is no tool `Workflow` here, so this rule asks about nothing."),
+            "{said:?}"
+        );
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(!careful(&config), "and nothing else is asked about because of it");
+    }
 
     #[test]
     fn the_first_start_names_what_others_have_in_one_row() {
