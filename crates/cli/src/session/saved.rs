@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use blinkcode_config::Config;
 use blinkcode_engine::{EarlierAgent, EarlierCommand, Opening, Resume, Spent};
+use blinkcode_protocol::PermissionMode;
 use blinkcode_store::{
     AgentLeft, ChangeLimits, CommandLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store,
     StoreError,
@@ -19,10 +20,19 @@ pub struct Saved {
     /// Holds the whole store when the person wants no session file.
     pub scratch: Option<TempDir>,
     pub resume: Option<Resume>,
-    /// What the session had that goes on.
+    pub left: Option<Left>,
+    /// What else the session had that goes on.
     pub before: Option<Before>,
     /// The session is open in another program, so this one goes on in a copy that nobody asked for.
     pub is_copy: bool,
+}
+
+/// The mode an earlier session was left in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Left {
+    pub mode: PermissionMode,
+    /// Somebody chose it there. Else it is only the one the session began with.
+    pub was_chosen: bool,
 }
 
 /// With `may_copy`, a session that is open elsewhere is there to read, and goes on in a copy.
@@ -39,6 +49,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) ->
             writer,
             scratch: Some(scratch),
             resume: None,
+            left: None,
             before: None,
             is_copy: false,
         });
@@ -73,9 +84,12 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) ->
         StoreError::InUse { .. } => usage(format!("{error}. With --fork-session it goes on in a copy.")),
         error => failed(error),
     })?;
-    let replay = earlier.map(|_| writer.reader()?.replay(None)).transpose().map_err(failed)?;
-    let before = replay.as_ref().map(Before::of);
-    Ok(Saved { store, writer, scratch: None, resume: replay.map(resume), before, is_copy })
+    let earlier = earlier.map(|_| replay(&writer)).transpose().map_err(failed)?;
+    let (resume, left, before) = match earlier {
+        Some(Earlier { resume, left, before }) => (Some(resume), left, Some(before)),
+        None => (None, None, None),
+    };
+    Ok(Saved { store, writer, scratch: None, resume, left, before, is_copy })
 }
 
 fn earlier(agent: AgentLeft) -> EarlierAgent {
@@ -100,11 +114,21 @@ pub fn undo_limits(config: &Config) -> ChangeLimits {
     }
 }
 
-pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
-    Ok(resume(writer.reader()?.replay(None)?))
+/// What an earlier session left in its file.
+pub struct Earlier {
+    pub resume: Resume,
+    pub left: Option<Left>,
+    pub before: Before,
 }
 
-fn resume(replay: Replay) -> Resume {
+pub fn replay(writer: &SessionWriter) -> Result<Earlier, StoreError> {
+    let reader = writer.reader()?;
+    let replay: Replay = reader.replay(None)?;
+    let before = Before::of(&replay);
+    // Of a session of another program nobody knows how it began.
+    let is_known = replay.mode_was_chosen || !reader.is_imported();
+    let left = replay.permission_mode.filter(|_| is_known);
+    let left = left.map(|mode| Left { mode, was_chosen: replay.mode_was_chosen });
     let mut messages = replay.messages;
     if let Some(start) = replay.summary {
         messages.insert(0, blinkcode_protocol::Message::user(start));
@@ -115,7 +139,7 @@ fn resume(replay: Replay) -> Resume {
         spent.usd += of_model.usd;
     }
     let needs_opening = !Opening::is_in(&messages);
-    Resume {
+    let resume = Resume {
         messages,
         todos: replay.todos,
         plan: replay.plan,
@@ -133,7 +157,9 @@ fn resume(replay: Replay) -> Resume {
         needs_opening,
         is_changed: false,
         waits_for_person: false,
-    }
+        mode: None,
+    };
+    Ok(Earlier { resume, left, before })
 }
 
 /// Commands may write to the temporary folder, also those of another session. So this is in the part of it

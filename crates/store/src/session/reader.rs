@@ -215,6 +215,11 @@ impl SessionReader {
         self.header.copied()
     }
 
+    /// Another program wrote it, and we took it over.
+    pub fn is_imported(&self) -> bool {
+        self.header().imported_from.is_some()
+    }
+
     pub(crate) fn header(&self) -> &Header {
         &self.header
     }

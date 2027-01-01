@@ -389,7 +389,6 @@ fn add(builder: &mut Builder, mut event: Value, last: &mut u64) -> Result<()> {
         Some("permission_mode_changed" | "scheduled" | "swarm") => return Ok(()),
         Some("session_started") => {
             event["permission_mode"] = "default".into();
-            event["mode_was_chosen"] = false.into();
         }
         _ => {}
     }

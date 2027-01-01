@@ -85,6 +85,38 @@ async fn the_first_request_leaves_within_30_ms() {
     }
 }
 
+/// The same with 1,000 skills of the person, which are found, checked and put into a list first.
+#[tokio::test]
+#[ignore = "a limit: run with --release"]
+async fn the_first_request_leaves_within_80_ms_with_1_000_skills() {
+    let stage = Stage::new([]).await;
+    repository(&stage);
+    for number in 0..1_000 {
+        let folder = stage.home.path().join(format!(".claude/skills/skill-{number:04}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let about = "It does one thing and does it well. ".repeat(10);
+        std::fs::write(folder.join("SKILL.md"), format!("---\ndescription: {about}\n---\nDo it.\n")).unwrap();
+    }
+    let mut times = Vec::new();
+    for _ in 0..21 {
+        stage.model.push(Reply::text("Hi."));
+        let start = Instant::now();
+        let ended = stage.run(&["-p", "hi"]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let asked = stage
+            .model
+            .requests()
+            .into_iter()
+            .rfind(|request| request.path.ends_with("completions"))
+            .unwrap();
+        assert!(asked.body.to_string().contains("skill-0999"));
+        times.push(asked.at - start);
+    }
+    let middle = middle(times);
+    println!("start to first request with 1,000 skills: {middle:?} in the middle");
+    assert!(middle < Duration::from_millis(80), "{middle:?}");
+}
+
 /// From one request to the next, with a file read or changed in between.
 #[tokio::test]
 #[ignore = "a limit: run with --release"]

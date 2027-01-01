@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
+    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Role,
     Takeover, event::TurnOutcome, report::FileCount,
 };
 use serde::Deserialize;
@@ -282,8 +282,8 @@ pub struct App {
     effects: Vec<Effect>,
     /// A line above the prompt that goes away by itself, and until when.
     said: Option<(String, u64)>,
-    /// Why the last prompt came back. It goes with the next one.
-    refused: Option<String>,
+    /// Why the last prompt of a conversation came back, by its agent. It goes with the next one.
+    refused: HashMap<Option<String>, String>,
     /// A command was run and no key pressed since, so what is said now is its answer.
     is_answering: bool,
     /// A key was pressed that does something only the second time.
@@ -459,11 +459,14 @@ pub enum Effect {
     Session(SessionWish),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].
     Drop {
+        /// The agent whose conversation is on the screen now.
+        whose: Option<String>,
         text: String,
         paths: Vec<String>,
     },
-    /// Take what is in the clipboard; answer with [`App::dropped`] or a paste.
-    TakeClipboard,
+    /// Take what is in the clipboard for the conversation of this agent; answer with [`App::dropped`] or
+    /// [`App::pasted`].
+    TakeClipboard(Option<String>),
     /// Find files that begin with this word, for a command line in that folder or the first
     /// one; answer with [`App::found_paths`].
     FindPaths {
@@ -681,7 +684,7 @@ impl App {
             commands: Vec::new(),
             effects: Vec::new(),
             said: None,
-            refused: None,
+            refused: HashMap::new(),
             is_answering: false,
             pressed_once: None,
             second: None,
@@ -1016,6 +1019,21 @@ impl App {
         if let Some(agent) = self.agents.get(id) {
             agent.heard = now;
         }
+        // One that was never introduced has no prompt, and nobody can have written to it.
+        let is_known = self.agents.find(id).is_some();
+        match &body {
+            EventBody::MessageAdded { message } if is_known => {
+                if message.role == Role::User {
+                    self.refused.remove(&Some(id.to_owned()));
+                }
+                self.in_prompt_of(Some(id), |app| app.was_read(message));
+            }
+            EventBody::PromptsReturned { prompts, reason } if is_known => {
+                self.was_refused(Some(id), reason.clone());
+                self.in_prompt_of(Some(id), |app| app.was_returned(prompts));
+            }
+            _ => {}
+        }
         let transcript = self.transcript_of(Some(id));
         match body {
             EventBody::MessageAdded { message } => transcript.message(&message, now),
@@ -1063,7 +1081,7 @@ impl App {
                 self.models_again();
             }
             EventBody::TurnStarted { .. } => {
-                self.refused = None;
+                self.refused.remove(&None);
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
                     self.panel = None;
                 }
@@ -1082,20 +1100,8 @@ impl App {
                 self.transcript_of(None).message(&message, now);
             }
             EventBody::PromptsReturned { prompts, reason } => {
-                if let Some(reason) = reason {
-                    // While other work goes on, its clock comes back after a moment.
-                    self.say(&reason);
-                    self.refused = Some(reason);
-                }
+                self.was_refused(None, reason);
                 self.was_returned(&prompts);
-                let mut back = Composer::default();
-                for prompt in prompts {
-                    if !back.is_empty() {
-                        back.put(&"\n".into());
-                    }
-                    back.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
-                }
-                self.give_back(back);
             }
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
@@ -1432,7 +1438,22 @@ impl App {
     }
 
     /// What the dropped files turned out to be. `None` when they don't exist, so it was text.
-    pub fn dropped(&mut self, text: &str, files: Option<Vec<Dropped>>) {
+    /// `whose` is the agent whose conversation they were dropped into, because somebody may have gone to another one
+    /// since.
+    pub fn dropped(&mut self, whose: Option<&str>, text: &str, files: Option<Vec<Dropped>>) {
+        self.in_prompt_of(whose, |app| app.take_dropped(text, files));
+    }
+
+    /// Text from the clipboard, which takes a moment to be read. It is a paste, and never of another conversation.
+    pub fn pasted(&mut self, whose: Option<&str>, text: String) {
+        if self.shown_agent.as_deref() == whose {
+            self.input(Input::Paste(text));
+        } else {
+            self.in_prompt_of(whose, |app| app.draft.paste(&text));
+        }
+    }
+
+    fn take_dropped(&mut self, text: &str, files: Option<Vec<Dropped>>) {
         let Some(files) = files else { return self.draft.paste(text) };
         for file in files {
             match file {
@@ -1487,6 +1508,10 @@ impl App {
             self.transcript.note(&trust::notice(&held), SOFT);
         }
         self.held = held;
+    }
+
+    pub(crate) fn mode(&self) -> PermissionMode {
+        self.mode
     }
 
     /// How the screen is now, with all that was chosen on it. The next session is on the same one.
@@ -1791,14 +1816,33 @@ impl App {
         self.notices += 1;
     }
 
-    /// What is said in passing, or else why the last prompt came back. That one has the words of a hook, so nothing in
-    /// it is a sign of ours.
+    /// A hook refused a prompt of this agent, or of the main one.
+    fn was_refused(&mut self, whose: Option<&str>, reason: Option<String>) {
+        if let Some(reason) = reason {
+            // While other work goes on, its clock comes back after a moment.
+            self.say(&reason);
+            self.refused.insert(whose.map(str::to_owned), reason);
+        }
+    }
+
+    /// What is said in passing, or else why the last prompt of this conversation came back.
     fn passing(&self) -> Option<Line> {
-        let refused = self.refused.as_deref();
-        let said = self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str());
-        let words = said.or(refused.filter(|_| self.turn.is_none()))?;
+        let why = || self.refused.get(&self.shown_agent).filter(|_| !self.is_at_work());
+        self.said_now(false).or_else(|| Some(self.line_said(why()?)))
+    }
+
+    /// What is said in passing now, also on one row.
+    fn said_now(&self, on_one_row: bool) -> Option<Line> {
+        let (said, _) = self.said.as_ref().filter(|(_, until)| *until > self.now)?;
+        Some(if on_one_row { self.line_said(&said.replace('\n', " ")) } else { self.line_said(said) })
+    }
+
+    /// Why a prompt came back are the words of a hook, so nothing in them is a sign of ours.
+    fn line_said(&self, words: &str) -> Line {
         let clean = text::prose(words);
-        Some(if Some(words) == refused { Line::new(&clean, WARN) } else { Line::with_code(&clean, SOFT) })
+        let is_of_a_hook =
+            self.refused.values().any(|why| why.replace('\n', " ") == words.replace('\n', " "));
+        if is_of_a_hook { Line::new(&clean, WARN) } else { Line::with_code(&clean, SOFT) }
     }
 
     /// How much has been said until now, for [`Self::say_unless_newer`].

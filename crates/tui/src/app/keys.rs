@@ -49,7 +49,7 @@ impl App {
                 self.focused_at = is_front.then_some(self.now);
                 self.is_in_front = Some(is_front);
             }
-            Input::PasteKey => self.effects.push(Effect::TakeClipboard),
+            Input::PasteKey => self.effects.push(Effect::TakeClipboard(self.shown_agent.clone())),
         }
         self.second = None;
     }
@@ -215,7 +215,7 @@ impl App {
         if paths.is_empty() {
             self.draft.paste(text);
         } else {
-            self.effects.push(Effect::Drop { text: text.to_owned(), paths });
+            self.effects.push(Effect::Drop { whose: self.shown_agent.clone(), text: text.to_owned(), paths });
         }
     }
 
@@ -419,7 +419,9 @@ impl App {
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
-            Code::Char('v') if key.ctrl => self.effects.push(Effect::TakeClipboard),
+            Code::Char('v') if key.ctrl => {
+                self.effects.push(Effect::TakeClipboard(self.shown_agent.clone()));
+            }
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),
@@ -650,6 +652,7 @@ impl App {
             self.draft.take();
             // It goes out as one text, so with a paste in it no word of it counts as the person's.
             let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
+            self.sent.push(Sent { parts: vec![Part::Text { text: text.clone() }], waits: true });
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
@@ -798,7 +801,8 @@ impl App {
                 return true;
             }
             Asked::Elsewhere(why) => {
-                self.answered = Some(text.to_owned());
+                // No letter of it can be corrected, so the line is free again.
+                self.draft.take();
                 self.say(why);
                 return true;
             }
@@ -2021,7 +2025,7 @@ mod tests {
             };
             let got = after(&typed, [skills(), vec![longer]].concat(), true);
             let why = commands::elsewhere(name).unwrap();
-            assert_eq!(got, [typed, why.to_owned(), NOTHING.to_owned()]);
+            assert_eq!(got, [String::new(), why.to_owned(), NOTHING.to_owned()], "{typed}");
         }
         let own = after("/kstack-kstack-kstack-171", skills(), true);
         assert!(own[2].contains("Prompt"), "typed whole, it runs: {own:?}");
@@ -2072,7 +2076,7 @@ mod tests {
     /// The next slash begins a new line, and nothing of two commands goes to the model.
     #[test]
     fn a_slash_after_an_answer_begins_a_new_line() {
-        for first in ["/nonsense now", "/vim", "/effort 7"] {
+        for first in ["/nonsense now", "/effort 7"] {
             let mut app = App::new(Options::default());
             typed(&mut app, &[letters(first), vec![Code::Enter]].concat());
             assert_eq!(app.draft.text(), first, "it stays, to be put right");

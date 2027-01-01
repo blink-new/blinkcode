@@ -63,8 +63,9 @@ pub struct SessionOptions {
     /// `None` leaves the choice to the model's own default.
     pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
-    /// The person named this mode, now or in the session that goes on. Only for the session file.
-    pub mode_was_chosen: bool,
+    /// The mode it has from its first moment, when a person comes back to a session, or goes on from another one, that
+    /// had another one. They can still go to `permission_mode`.
+    pub goes_on_in: Option<PermissionMode>,
     /// The mode was chosen before everything was known. When this gives a sentence for the
     /// person, the session goes back to asking first, unless they have changed the mode by then.
     pub second_look: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
@@ -112,7 +113,7 @@ impl SessionOptions {
             plan_model: None,
             effort: None,
             permission_mode: PermissionMode::Default,
-            mode_was_chosen: false,
+            goes_on_in: None,
             second_look: None,
             system_prompt: String::new(),
             opening: None,
@@ -167,6 +168,8 @@ pub struct Resume {
     pub spent: Spent,
     /// Who used what.
     pub usage: UsageReport,
+    /// The mode its file ends with. When it goes on in another one, the file says so.
+    pub mode: Option<PermissionMode>,
     /// How many agents it had started.
     pub agents: u64,
     /// The same agents one by one.
@@ -240,8 +243,13 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
-        let refused = parts.permissions.may_use(options.permission_mode).err();
-        let mode = if refused.is_some() { PermissionMode::Default } else { options.permission_mode };
+        let allowed = |mode| match parts.permissions.may_use(mode) {
+            Ok(()) => (mode, None),
+            Err(reason) => (PermissionMode::Default, Some(reason)),
+        };
+        let (begins, refused) = allowed(options.permission_mode);
+        let (mode, refused) = options.goes_on_in.map_or((begins, refused), allowed);
+        let left = options.resume.as_ref().and_then(|resume| resume.mode);
         let mut resume = options.resume;
         let session_id = options.session_id.clone();
         let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
@@ -277,7 +285,7 @@ impl Session {
             heard_person: Mutex::default(),
             is_prepared: AtomicBool::new(false),
             mode: Mutex::new(mode),
-            may_bypass: mode == PermissionMode::Bypass,
+            may_bypass: begins == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
             asking: Asking::default(),
@@ -291,14 +299,16 @@ impl Session {
                     session_id: options.session_id,
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
-                    permission_mode: mode,
-                    mode_was_chosen: options.mode_was_chosen,
+                    permission_mode: begins,
                     effort: options.effort,
                     provider: options.provider,
                     version: options.version,
                     forked_from: None,
                 },
             );
+        }
+        if mode != begins || left.is_some_and(|left| left != mode) {
+            shared.outbox.emit(None, EventBody::PermissionModeChanged { mode });
         }
         if let Some(reason) = refused {
             let text = format!("This session asks before each change. {reason}");
@@ -347,7 +357,7 @@ impl Session {
         }
         agent.opening_rest = options.opening_rest.filter(|_| agent.opening_due).map(tokio::spawn);
         if let Some(look) = options.second_look {
-            let (shared, first) = (Arc::downgrade(&shared), options.permission_mode);
+            let (shared, first) = (Arc::downgrade(&shared), mode);
             tokio::spawn(async move {
                 if let Some(why) = look.await
                     && let Some(shared) = shared.upgrade()

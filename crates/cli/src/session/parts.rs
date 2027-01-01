@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_config::Config;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Catalog, Client, EditForm, Providers};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
@@ -77,6 +78,31 @@ fn nearest(catalog: &Catalog, wrong: &str) -> Option<String> {
     most.map(|model| model.id.clone()).or_else(|| catalog.similar(&wrong, 1).pop())
 }
 
+/// The full name of a model that this session may go on with, or why it may not.
+pub fn allowed(config: &Config, providers: &Providers, name: &str) -> Result<String, String> {
+    if let Some((provider, model)) = name.split_once(':')
+        && providers.get(provider).is_none()
+        && (provider == BLINK || other_provider(config, provider).is_some())
+    {
+        config.policy().model(provider, model).map_err(|refused| format!("{refused}."))?;
+        return Err(format!("{provider} was not used in this session yet. /model {name} gets it ready."));
+    }
+    let (provider, client, model) = providers.of(name);
+    let model = client.full_name(model);
+    config.policy().model(&provider, client.name_there(&model)).map_err(|refused| format!("{refused}."))?;
+    if let Some(problem) = client.retention_problem(&model) {
+        return Err(problem);
+    }
+    let is_own = || own_models::settings(config, &provider).contains_key(&model);
+    if provider == BLINK
+        && let Some(near) = not_there(&client, &model)
+        && !is_own()
+    {
+        return Err(format!("There is no model {model}. {near}").trim_end().to_owned());
+    }
+    Ok(providers.name(&provider, &model))
+}
+
 /// So long a budget waits for prices that are still on their way.
 const LONGEST_LOOK: Duration = Duration::from_secs(10);
 
@@ -102,31 +128,7 @@ impl ModelCatalog for Models {
         if let Some(why) = self.providers.take_refusal(name) {
             return Err(why);
         }
-        let config = self.live.now();
-        if let Some((provider, model)) = name.split_once(':')
-            && self.providers.get(provider).is_none()
-            && (provider == BLINK || other_provider(&config, provider).is_some())
-        {
-            config.policy().model(provider, model).map_err(|refused| format!("{refused}."))?;
-            return Err(format!("{provider} was not used in this session yet. /model {name} gets it ready."));
-        }
-        let (provider, client, model) = self.providers.of(name);
-        let model = client.full_name(model);
-        config
-            .policy()
-            .model(&provider, client.name_there(&model))
-            .map_err(|refused| format!("{refused}."))?;
-        if let Some(problem) = client.retention_problem(&model) {
-            return Err(problem);
-        }
-        let is_own = || own_models::settings(&config, &provider).contains_key(&model);
-        if provider == BLINK
-            && let Some(near) = not_there(&client, &model)
-            && !is_own()
-        {
-            return Err(format!("There is no model {model}. {near}").trim_end().to_owned());
-        }
-        Ok(self.providers.name(&provider, &model))
+        allowed(&self.live.now(), &self.providers, name)
     }
 
     fn fits(&self, model: &str, tool: &str) -> bool {

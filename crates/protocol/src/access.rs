@@ -51,6 +51,21 @@ pub enum PermissionMode {
     Bypass,
 }
 
+impl PermissionMode {
+    /// Whether less goes through without a person in this mode than in the other one.
+    pub fn is_stricter_than(self, other: Self) -> bool {
+        let freedom = |mode| match mode {
+            Self::Plan => 0,
+            Self::DontAsk => 1,
+            Self::Default => 2,
+            Self::AcceptEdits => 3,
+            Self::Auto => 4,
+            Self::Bypass => 5,
+        };
+        freedom(self) < freedom(other)
+    }
+}
+
 /// A file with code that a command runs, as it is now. A yes that lasts is for exactly that.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScriptSum {

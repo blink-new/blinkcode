@@ -54,6 +54,8 @@ pub struct Handles {
     pub servers: Option<crate::servers::Servers>,
     /// Who pays, when that is a Blink account.
     pub payer: Option<Payer>,
+    /// The mode it has from its first moment, when that isn't the one of the command line or the settings.
+    pub goes_on_in: Option<PermissionMode>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// The rules, as they count at that moment.
@@ -160,6 +162,7 @@ impl Draft {
                 effort,
                 servers: None,
                 payer: None,
+                goes_on_in: None,
                 held_by: None,
                 rules: None,
                 background,

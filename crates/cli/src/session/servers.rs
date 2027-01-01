@@ -3,7 +3,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use blinkcode_api::Tool;
-use blinkcode_config::Config;
+use blinkcode_config::{Config, Extensions};
 use blinkcode_engine::ToolSource;
 use blinkcode_mcp::{ServerState, Toolset};
 use blinkcode_protocol::{ToolContent, ToolSpec};
@@ -16,7 +16,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if ground.cli.bare {
         return;
     }
-    let servers = SessionServers::start(&ground.config, ground.outputs.join("servers"), ground.attended);
+    let results = ground.outputs.join("servers");
+    let servers = SessionServers::start(&ground.config, &ground.found, results, ground.attended);
     if let Some(servers) = servers {
         draft.handles.servers = Some(servers.0.clone());
         draft.start["mcp_servers"] = shown(&servers);
@@ -57,8 +58,13 @@ impl SessionServers {
     /// for a yes, and none that `may_get_some` lets the person add while the session runs.
     ///
     /// What is too long for the model goes into `results`, where no other session looks.
-    pub fn start(config: &Config, results: PathBuf, may_get_some: bool) -> Option<Arc<Self>> {
-        let servers = servers::start_for(&ServerFiles::new(config.clone()), Some(results));
+    pub fn start(
+        config: &Config,
+        found: &Extensions,
+        results: PathBuf,
+        may_get_some: bool,
+    ) -> Option<Arc<Self>> {
+        let servers = servers::start_for(&ServerFiles::found(config.clone(), found), Some(results));
         (may_get_some || !servers.list().is_empty()).then(|| Arc::new(Self(servers)))
     }
 }

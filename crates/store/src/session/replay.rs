@@ -41,7 +41,7 @@ pub struct Replay {
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub permission_mode: Option<PermissionMode>,
-    /// The person named the mode; it wasn't just the usual one.
+    /// That mode was chosen while the session went on, and isn't just the one it began with.
     pub mode_was_chosen: bool,
     /// Whose model it is, when it isn't one of the Blink gateway.
     pub provider: Option<String>,
@@ -436,20 +436,12 @@ impl Replay {
                 spent.usage += *usage;
                 spent.usd += cost.map_or(0.0, |c: Cost| c.usd);
             }
-            Some(EventBody::SessionStarted {
-                cwd,
-                model,
-                permission_mode,
-                mode_was_chosen,
-                effort,
-                provider,
-                ..
-            }) if ours => {
+            Some(EventBody::SessionStarted { cwd, model, permission_mode, effort, provider, .. }) if ours => {
                 (self.effort, self.provider) = (*effort, provider.clone());
-                self.mode_was_chosen = *mode_was_chosen;
                 self.cwd = Some(cwd.into());
                 self.model = Some(model.clone());
-                self.permission_mode = Some(*permission_mode);
+                // Said again when the session goes on with something else. Another mode is an event of its own.
+                self.permission_mode.get_or_insert(*permission_mode);
             }
             Some(EventBody::AgentStarted { id, name, model, kind, folder, .. }) => {
                 self.agents += 1;

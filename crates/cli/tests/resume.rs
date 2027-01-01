@@ -56,39 +56,76 @@ async fn a_session_goes_on_with_what_it_had() {
     // What the command line says is what it has from then on.
     let (other, ..) = run(&stage, &["--continue", "--model", MODEL, "--permission-mode", "dontAsk"]).await;
     assert_eq!((has(&other).0, has(&other).1), (MODEL, "dont-ask"));
+    // But for the mode, which was for that run: a script says it with every start.
     let (after, ..) = run(&stage, &["--continue"]).await;
-    assert_eq!(has(&after), has(&other));
+    assert_eq!((has(&after).0, has(&after).1), (MODEL, "plan"));
     let (copy, new, _) = run(&stage, &["--continue", "--fork-session"]).await;
     assert_ne!(new, id);
-    assert_eq!(has(&copy), has(&other));
+    assert_eq!(has(&copy), has(&after));
 }
 
-/// F-0497: the mode without questions doesn't come back by itself, and it is said how it does. One
-/// that asks less than usual comes back only in the folder in which it was chosen.
+/// F-0497: a script never gets more from an earlier session than its own start gives, and not without the questions the
+/// session had.
 #[tokio::test]
-async fn a_mode_that_asks_less_is_not_taken_over_silently() {
+async fn a_script_gets_no_mode_that_asks_less() {
     let stage = stage().await;
     let usual = has(&run(&stage, &[]).await.0).1.to_owned();
-    let (first, free, _) = run(&stage, &["--permission-mode", "bypass"]).await;
-    assert_eq!(has(&first).1, "bypass");
-    let (again, _, ended) = run(&stage, &["--resume", &free]).await;
-    assert_eq!(has(&again).1, usual);
-    assert!(ended.stderr.contains("--permission-mode bypass"), "{}", ended.stderr);
+    for (left, comes_back) in
+        [("bypass", &*usual), ("auto", &*usual), ("plan", "plan"), ("dontAsk", "dont-ask")]
+    {
+        let (_, id, _) = run(&stage, &["--permission-mode", left]).await;
+        let (again, _, ended) = run(&stage, &["--resume", &id]).await;
+        assert_eq!(has(&again).1, comes_back, "left in {left}");
+        let is_told = ended.stderr.contains("--permission-mode bypass");
+        assert_eq!(is_told, left == "bypass", "{}", ended.stderr);
+    }
+}
 
-    let (_, auto, _) = run(&stage, &["--permission-mode", "auto"]).await;
-    assert_eq!(has(&run(&stage, &["--resume", &auto]).await.0).1, "auto");
+/// F-0497, F-0498: at the screen a session comes back in the mode that was chosen in it. One that asks less than usual
+/// was chosen for its folder, as long as the person trusts that, and comes back nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mode_that_asks_less_comes_back_only_where_it_was_chosen() {
+    let stage = stage().await;
+    let id = run(&stage, &[]).await.1;
+    let args = ["--settings", r#"{"permissions": {"defaultMode": "default"}}"#, "--resume", &id];
+    let begins = |stage: &Stage, answer: Option<&str>| {
+        let terminal = open(stage, &args, &[]);
+        if let Some(answer) = answer {
+            terminal.wait_for("1 or 2, enter is 1").unwrap();
+            terminal.type_text(answer).unwrap();
+            terminal.press(Key::Enter).unwrap();
+        }
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        terminal
+    };
+    let terminal = begins(&stage, None);
+    terminal.wait_for("Ask first on").unwrap();
+    say(&terminal, "/mode accept-edits");
+    terminal.wait_for("Accept edits on").unwrap();
+    say(&terminal, "remember that");
+    terminal.wait_for("Yes.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = begins(&stage, None);
+    terminal.wait_for("Accept edits on").unwrap();
+    assert_eq!(leave(terminal), 0);
+
     // By now the project brings something that waits for a yes, so it isn't trusted.
     let hook = json!({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]}});
     let settings = stage.write(".claude/settings.json", &hook.to_string());
-    assert_eq!(has(&run(&stage, &["--resume", &auto]).await.0).1, "default");
+    let terminal = open(&stage, &[&args[..], &["--fork-session"]].concat(), &[]);
+    terminal.wait_for("Ask first on").unwrap();
+    drop(terminal);
     fs::remove_file(settings).unwrap();
-    // What it ran in last is what it has, until somebody chooses again.
-    let (_, auto, _) = run(&stage, &["--permission-mode", "auto"]).await;
-    let elsewhere = tempfile::tempdir().unwrap();
-    let mut program = stage.command(&["-p", "go on", "--output-format", "stream-json", "--resume", &auto]);
-    program.current_dir(elsewhere.path());
-    let ended = stage.end(program, None).await;
-    assert_ne!(has(&ended.lines()[0]).1, "auto", "{}", ended.stdout);
+
+    let there = Stage { project: tempfile::tempdir().unwrap(), ..stage };
+    let terminal = begins(&there, Some("2"));
+    terminal.wait_for("Ask first on").unwrap();
+    say(&terminal, "look around");
+    terminal.wait_for("Yes.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = begins(&there, None);
+    terminal.wait_for("Ask first on").unwrap();
+    assert_eq!(leave(terminal), 0);
 }
 
 /// F-0497, F-0503: a session somebody sent says what was talked about, and never what may happen

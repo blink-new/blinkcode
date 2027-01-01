@@ -385,11 +385,9 @@ impl App {
         let Some(row) = bottom.checked_sub(1 + air_below(screen)) else { return 0 };
         // Nothing may move under a pointer that is about to click an answer a second time. So what is said
         // under a question takes this row, and none of its own.
-        match self.said.as_ref().filter(|(_, until)| *until > self.now && !self.questions.is_empty()) {
-            Some((said, _)) => {
-                let said = text::prose(said).replace('\n', " ");
-                let line = Line::with_code(&said, SOFT).shortened(place.width, SOFT);
-                screen.put_line(place.left, row, place.right, &line);
+        match self.said_now(true).filter(|_| !self.questions.is_empty()) {
+            Some(said) => {
+                screen.put_line(place.left, row, place.right, &said.shortened(place.width, SOFT));
             }
             None => Foot { has_model, ..self.foot() }.draw(screen, place, row),
         }

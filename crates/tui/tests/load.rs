@@ -65,7 +65,6 @@ impl Stage {
             cwd: "/work".into(),
             model: "m".into(),
             permission_mode: PermissionMode::Default,
-            mode_was_chosen: false,
             effort: None,
             provider: None,
             version: "1".into(),
@@ -369,10 +368,8 @@ fn a_search_in_one_long_line_is_quick() {
     stage.frame();
     within("the page of the call", begun.elapsed(), 500);
     stage.key(Code::Char('/'));
-    // On the machine that checks this it takes 140 ms for the megabyte. Nobody waits for that, and nothing longer is
-    // searched. Measured from the beginning of the line for every place, 64 KB of it took 180 ms, and all of it would
-    // take most of a minute.
-    within("a letter that is everywhere", stage.key(Code::Char('x')), 250);
+    // With a list of its own for every place it took 140 ms on the machine that checks this.
+    within("a letter that is everywhere", stage.key(Code::Char('x')), 120);
 }
 
 /// TUI-091: what a frame costs when only a clock moves, and when nothing does.

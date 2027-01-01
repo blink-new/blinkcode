@@ -166,6 +166,8 @@ pub struct Hooks {
 
 pub(crate) struct HookSet {
     hooks: Mutex<Arc<Vec<Hook>>>,
+    /// Those of skills in use, and which agent they are for. The main agent's are for all.
+    of_skills: Mutex<Vec<(Option<String>, Hook)>>,
     /// For the start of the session, which was over when they got their yes.
     late: Mutex<Vec<Hook>>,
     setup: Hooks,
@@ -202,6 +204,7 @@ impl HookSet {
         let hooks = Mutex::new(Arc::new(std::mem::take(&mut setup.list)));
         Self {
             hooks,
+            of_skills: Mutex::default(),
             late: Mutex::default(),
             setup,
             session_id,
@@ -232,6 +235,17 @@ impl HookSet {
         *hooks = Arc::new(list);
     }
 
+    /// A skill is in use, so its hooks count from now on. Using it again adds nothing.
+    pub fn add(&self, agent_id: Option<&str>, hooks: &[Hook]) {
+        let mut known = lock(&self.of_skills);
+        for hook in hooks {
+            let is_there = known.iter().any(|(whose, there)| whose.as_deref() == agent_id && there == hook);
+            if !is_there {
+                known.push((agent_id.map(str::to_owned), hook.clone()));
+            }
+        }
+    }
+
     /// A folder for texts that are too long for the conversation.
     pub fn scratch(&self) -> &std::path::Path {
         &self.setup.scratch
@@ -239,6 +253,7 @@ impl HookSet {
 
     pub fn has(&self, event: &str) -> bool {
         lock(&self.hooks).iter().any(|hook| hook.event == event)
+            || lock(&self.of_skills).iter().any(|(_, hook)| hook.event == event)
     }
 
     /// Those that should have run at the start of the session, once.
@@ -246,9 +261,14 @@ impl HookSet {
         std::mem::take(&mut lock(&self.late))
     }
 
-    /// The hooks for a moment. The same action in two files runs once.
-    fn matching(&self, moment: &Moment<'_>) -> Vec<Hook> {
-        let hooks = Arc::clone(&lock(&self.hooks));
+    /// The hooks for a moment. The same action in two files runs once. In two plugins the same words
+    /// are two actions, because each has variables of its own.
+    fn matching(&self, moment: &Moment<'_>, agent_id: Option<&str>) -> Vec<Hook> {
+        let mut hooks = lock(&self.hooks).to_vec();
+        let of_skills = lock(&self.of_skills);
+        let ours = of_skills.iter().filter(|(whose, _)| whose.is_none() || whose.as_deref() == agent_id);
+        hooks.extend(ours.map(|(_, hook)| hook.clone()));
+        drop(of_skills);
         self.fitting(&hooks, moment)
     }
 
@@ -257,10 +277,11 @@ impl HookSet {
         for hook in hooks.iter().filter(|hook| hook.event == moment.event) {
             let fits = matches(hook.matcher.as_deref(), moment.subject)
                 && hook.condition.as_deref().is_none_or(moment.fits)
-                && !found.iter().any(|other| other.action == hook.action);
+                && !found.iter().any(|other| other.action == hook.action && other.env == hook.env);
             // Only one that fits is used up.
             let is_first = || {
-                !hook.once || lock(&self.done_once).insert(format!("{}\n{}", hook.event, hook.action.name()))
+                let what = || format!("{}\n{}\n{:?}", hook.event, hook.action.name(), hook.env);
+                !hook.once || lock(&self.done_once).insert(what())
             };
             if fits && is_first() {
                 found.push(hook.clone());
@@ -311,7 +332,7 @@ impl AgentHost {
     /// Runs the hooks for a moment side by side and puts together what they said. Hooks in
     /// the background are started and not waited for.
     pub async fn hooks(self: &Arc<Self>, moment: Moment<'_>, cancel: &CancellationToken) -> Said {
-        self.run_hooks(self.shared.hooks.matching(&moment), moment, cancel).await
+        self.run_hooks(self.shared.hooks.matching(&moment, self.id.as_deref()), moment, cancel).await
     }
 
     /// Runs those of `late` that are for this moment.

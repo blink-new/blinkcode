@@ -11,7 +11,7 @@ use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Level, Paths}
 use blinkcode_models::Profile;
 
 use super::{
-    BLINK, Before, Failure, Live, Notes, Request, other_provider, own_models, own_providers,
+    BLINK, Before, Failure, GoesOn, Live, Notes, Request, other_provider, own_models, own_providers,
     parts::{look_for_new, not_there},
     provider::{Provider, connect},
     saved::{Saved, open_session},
@@ -31,6 +31,7 @@ pub struct Ground<'a> {
     pub cli: &'a RunArgs,
     /// Whether somebody is there to answer questions.
     pub attended: bool,
+    pub goes_on: Option<GoesOn>,
     pub notes: Notes,
     pub cwd: PathBuf,
     /// The settings at the start.
@@ -54,7 +55,7 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen, reads_first, folder } = request;
+        let Request { args: cli, attended, has_screen, reads_first, folder, priced, goes_on } = request;
         let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
         // Whoever has a program between them and us wouldn't read that they are in a copy.
@@ -74,7 +75,7 @@ impl<'a> Ground<'a> {
         // One that goes on says which model it had. A new one leaves no file when nobody answers.
         let earlier = (cli.resume.is_some() || cli.continue_last).then(open).transpose()?;
         let before = earlier.as_ref().and_then(|saved| saved.before.as_ref());
-        let provider = match who_answers(cli, &config, before, reads_first, &notes).await {
+        let provider = match who_answers(cli, &config, before, reads_first, &notes, priced).await {
             Err(failure) => {
                 if let Some(copy) = earlier.filter(|saved| cli.fork_session || saved.is_copy) {
                     copy.writer.discard().ok();
@@ -93,6 +94,7 @@ impl<'a> Ground<'a> {
         Ok(Self {
             cli,
             attended,
+            goes_on,
             notes,
             cwd,
             config,
@@ -226,6 +228,7 @@ async fn who_answers(
     before: Option<&Before>,
     reads_first: bool,
     notes: &Notes,
+    priced: &[String],
 ) -> Result<Provider, Failure> {
     let settings = config.settings();
     let named = settings.model.as_deref().unwrap_or(DEFAULT_MODEL);
@@ -258,8 +261,11 @@ async fn who_answers(
     let client = &provider.client;
     // While the rest of the session gets ready and the person still types.
     client.open_early();
+    let own = format!("{}:", provider.name);
+    let others = priced.iter().map(|name| name.strip_prefix(&own).unwrap_or(name));
+    let has_price = |name: &str| client.model(name).prices.is_some();
     let has_limit = settings.budget.session_usd.is_some() || !config.spending_limits().is_empty();
-    if has_limit && client.model(&provider.model).prices.is_none() {
+    if (has_limit || !priced.is_empty()) && !others.chain([provider.model.as_str()]).all(has_price) {
         // A limit in dollars needs the price. Without it the engine says so and stops.
         client.refresh_models().await.ok();
     } else {

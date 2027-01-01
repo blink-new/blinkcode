@@ -32,9 +32,6 @@ pub enum EventBody {
         cwd: String,
         model: String,
         permission_mode: PermissionMode,
-        /// The person named this mode; it isn't just the usual one.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        mode_was_chosen: bool,
         /// How long the model thinks, when that was chosen.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,

@@ -89,14 +89,28 @@ impl App {
 
     /// Do this with the prompt of the main agent, also while another conversation is on the screen.
     pub(super) fn in_main_prompt<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
-        if self.shown_agent.is_none() {
+        self.in_prompt_of(None, act)
+    }
+
+    /// The same for the prompt of this agent. `None` is the main one.
+    pub(super) fn in_prompt_of<T>(&mut self, agent: Option<&str>, act: impl FnOnce(&mut Self) -> T) -> T {
+        if self.shown_agent.as_deref() == agent {
             return act(self);
         }
-        let main = take(&mut self.parked.1);
-        let shown = self.change_prompt(main);
+        let its = take(self.kept_prompt(agent));
+        let shown = self.change_prompt(its);
         let done = act(self);
-        self.parked.1 = self.change_prompt(shown);
+        let its = self.change_prompt(shown);
+        *self.kept_prompt(agent) = its;
         done
+    }
+
+    /// Where the prompt of a conversation is while another one is on the screen.
+    fn kept_prompt(&mut self, agent: Option<&str>) -> &mut Prompt {
+        match agent.and_then(|id| self.agents.get(id)) {
+            Some(agent) => &mut agent.prompt,
+            None => &mut self.parked.1,
+        }
     }
 
     /// What is being written to the main agent, wherever that is and whatever lies over it.
@@ -113,9 +127,18 @@ impl App {
         !self.queue.is_empty() || !self.parked.1.queue.is_empty()
     }
 
+    /// Whether the agent on the screen works.
+    pub(super) fn is_at_work(&self) -> bool {
+        match &self.shown_agent {
+            Some(id) => self.agents.find(id).is_some_and(|agent| agent.ended.is_none()),
+            None => self.turn.is_some(),
+        }
+    }
+
     /// What stands over the prompt until the model has read it.
     pub(super) fn on_its_way(&self) -> impl Iterator<Item = &Sent> {
-        self.sent.iter().filter(|sent| sent.waits && self.turn.is_some())
+        let is_at_work = self.is_at_work();
+        self.sent.iter().filter(move |sent| sent.waits && is_at_work)
     }
 
     /// The model reads all that has arrived in one message, in its order. A hook or the program can have changed the
@@ -139,14 +162,20 @@ impl App {
         self.sent.drain(..found.max(counted));
     }
 
-    /// The model won't read these any more.
+    /// The model won't read these any more, so they belong to the person again.
     pub(super) fn was_returned(&mut self, prompts: &[Vec<Part>]) {
+        let mut back = Composer::default();
         for prompt in prompts {
             let at = self.sent.iter().position(|sent| sent.parts == *prompt).unwrap_or(0);
             if at < self.sent.len() {
                 self.sent.remove(at);
             }
+            if !back.is_empty() {
+                back.put(&"\n".into());
+            }
+            back.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
         }
+        self.give_back(back);
     }
 
     /// Words of the person come back, because nobody has read them. They go into the empty prompt. What is being

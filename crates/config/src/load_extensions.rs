@@ -6,23 +6,27 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     Agent, Config, Customization, Entry, HeldBack, Hook, HookGroup, Kind as Thing, Level, McpEntry,
     MemoryScope, Origin, OutputStyle, Plugin, Problem, Severity, Skill, State, Switch,
-    check::{Check, clean, fields_of, is_hidden, nearest},
+    check::{Check, clean, distance, fields_of, is_hidden, nearest},
     files::{self, Stamp, Unread},
     front,
     instructions::{holds_login, markdown_in},
     jsonc::{Kind, Node},
+    plugins::{Named, named_places, place_in},
     runs::{Line, lines_of_hook, lines_of_server},
-    shape::{Shaped, settings},
+    shape::{Field, Shaped, settings},
+    start::Hashes,
     text,
+    tool_names::{misspelled, part_of, with_our_name},
     trust::fingerprint,
 };
 
@@ -140,6 +144,8 @@ pub struct Extensions {
     pub(crate) held: Vec<HeldBack>,
     /// Files and folders to look at for changes.
     pub(crate) stamps: Vec<(PathBuf, Option<Stamp>)>,
+    /// The real folders of [`Config::readable_folders`], asked from the disk once.
+    pub(crate) readable: OnceLock<BTreeMap<PathBuf, PathBuf>>,
 }
 
 impl Extensions {
@@ -174,7 +180,55 @@ impl Extensions {
     /// The skill or command a typed or called name means, if it is on. A plugin's `p:name` is
     /// also found as `name` when nothing else has that name.
     pub fn skill(&self, name: &str) -> Option<&Skill> {
-        pick(&self.skills, name.trim_start_matches('/'), |skill| &skill.entry)
+        let name = name.trim_start_matches('/');
+        let by_folder = pick(&self.skills, name, |skill| &skill.entry);
+        // A name somebody has isn't free for others, also when that one is off.
+        let is_taken = self.skills.iter().any(|skill| key_of(&skill.entry.name) == key_of(name));
+        by_folder.or_else(|| self.called(name).next().filter(|_| !is_taken))
+    }
+
+    /// Skills with this name in their head, the one that counts first. With and without the plugin.
+    fn called(&self, name: &str) -> impl Iterator<Item = &Skill> {
+        let key = key_of(name);
+        let mut found: Vec<&Skill> = self
+            .skills
+            .iter()
+            .filter(|skill| skill.entry.state.is_on())
+            .filter(|skill| {
+                skill.called.as_deref().is_some_and(|called| {
+                    let before = skill.entry.name.rsplit_once(':').map(|(before, _)| before);
+                    key_of(called) == key
+                        || before.is_some_and(|before| key_of(&format!("{before}:{called}")) == key)
+                })
+            })
+            .collect();
+        found.sort_by_key(|skill| std::cmp::Reverse(skill.entry.origin.level));
+        found.into_iter()
+    }
+
+    /// Two skills that say they have the same name. Their folders' names still work.
+    fn say_claimed_twice(&mut self) {
+        let mut problems = Vec::new();
+        let names: std::collections::BTreeSet<String> =
+            self.skills.iter().filter_map(|skill| skill.called.as_deref().map(key_of)).collect();
+        for name in names {
+            let claims: Vec<&Skill> = self.called(&name).collect();
+            let folder = self.skills.iter().find(|skill| key_of(&skill.entry.name) == name);
+            let counts = folder.or(claims.first().copied());
+            for other in claims.iter().filter(|other| counts.is_some_and(|one| !std::ptr::eq(one, **other))) {
+                let message = format!(
+                    "`/{name}` starts {}. This one says it has that name too; type `/{}`.",
+                    counts.map(|one| one.entry.origin.file.display().to_string()).unwrap_or_default(),
+                    other.entry.name
+                );
+                problems.push(Problem {
+                    severity: Severity::Warning,
+                    origin: other.entry.origin.clone(),
+                    message,
+                });
+            }
+        }
+        self.problems.append(&mut problems);
     }
 
     pub fn agent(&self, name: &str) -> Option<&Agent> {
@@ -272,10 +326,10 @@ fn words_of(text: &str) -> Vec<String> {
     words.filter(|word| word.chars().count() > 1).map(str::to_lowercase).collect()
 }
 
-/// `invoice` and `invoices`, `test` and `testing`.
+/// `invoice` and `invoices`, `test` and `testing`, `document` and `documentation`.
 fn is_like(one: &str, other: &str) -> bool {
     let (short, long) = if one.len() <= other.len() { (one, other) } else { (other, one) };
-    short == long || (short.chars().count() > 3 && long.starts_with(short) && long.len() - short.len() <= 4)
+    short == long || (short.chars().count() > 3 && long.starts_with(short) && long.len() - short.len() <= 5)
 }
 
 fn pick<'a, T>(all: &'a [T], name: &str, entry: impl Fn(&T) -> &Entry) -> Option<&'a T> {
@@ -306,12 +360,16 @@ struct Place {
     level: Level,
     /// The plugin's id and short name.
     plugin: Option<(String, String)>,
+    /// Its files as they were installed.
+    hashes: Hashes,
+    /// The rights of its skills that a yes named.
+    approved: Option<BTreeMap<String, Vec<String>>>,
     /// A larger number wins inside one level.
     rank: usize,
     /// The folder inside the project, for skills of a package.
     package: Option<String>,
-    /// More folders and files a plugin names in its manifest, by kind.
-    more: Vec<(Thing, PathBuf)>,
+    /// What a plugin names in its manifest.
+    named: Named,
 }
 
 impl Place {
@@ -321,9 +379,11 @@ impl Place {
             folder: plugin.folder.clone(),
             level: Level::Plugin,
             plugin: Some((plugin.id.clone(), name)),
+            hashes: plugin.hashes.clone(),
+            approved: plugin.approved.clone(),
             rank: 0,
             package: None,
-            more: crate::plugins::more_places(&plugin.folder),
+            named: named_places(&plugin.folder),
         }
     }
 }
@@ -376,7 +436,8 @@ impl Config {
         }
         read_all(&mut found);
         out.stamps.extend(found.iter().map(|found| (found.file.clone(), found.stamp)));
-        let mut builder = Builder { config: self, places, out, seen: HashSet::new() };
+        let own = self.own_folders();
+        let mut builder = Builder { config: self, places, own, out, seen: HashSet::new() };
         let mut skills = Vec::new();
         let mut agents = Vec::new();
         let mut styles: Vec<(usize, OutputStyle)> =
@@ -401,6 +462,7 @@ impl Config {
         out.agents = settle(agents, |agent| &mut agent.entry, |_| 0, &mut out.problems);
         out.styles = settle(styles, |style| &mut style.entry, |_| 0, &mut out.problems);
         out.plugins = plugins;
+        out.say_claimed_twice();
         out.count_parts();
         self.hold_changed(&mut out);
         self.say_missing_here(&mut out);
@@ -446,12 +508,41 @@ impl Config {
             let own = entry.plugin.is_none() && !level.is_project() && !skill.is_command;
             own && entry.state.is_on() && on(Thing::Skill, &entry.name)
         });
+        let resolved = found.readable.get_or_init(|| self.resolved_folders(found));
         let folders = plugins.chain(skills.map(|skill| &skill.folder));
-        let mut real: Vec<PathBuf> = folders.filter_map(|folder| files::canonical(folder).ok()).collect();
-        real.retain(|folder| self.is_harmless(folder));
+        let mut real: Vec<PathBuf> = folders.filter_map(|folder| resolved.get(folder)).cloned().collect();
         real.sort();
         real.dedup();
         real
+    }
+
+    /// Where the folders of plugins and skills really are, of those that may be read. What they are when
+    /// they are first asked for counts for as long as these are used, wherever a command makes them lead.
+    fn resolved_folders(&self, found: &Extensions) -> BTreeMap<PathBuf, PathBuf> {
+        let plugins = found.plugins.iter().filter(|plugin| plugin.state.is_on()).map(|plugin| &plugin.folder);
+        let skills = found.skills.iter().filter(|skill| {
+            skill.entry.plugin.is_none() && !skill.entry.origin.level.is_project() && !skill.is_command
+        });
+        let folders: Vec<&PathBuf> = plugins.chain(skills.map(|skill| &skill.folder)).collect();
+        // Side by side, because each asks the disk several times and a start waits for all.
+        let look = |folders: &[&PathBuf]| -> Vec<(PathBuf, PathBuf)> {
+            let real = |folder: &&PathBuf| Some(((*folder).clone(), files::canonical(folder).ok()?));
+            folders.iter().filter_map(real).filter(|(_, real)| self.is_harmless(real)).collect()
+        };
+        std::thread::scope(|scope| {
+            let shares: Vec<_> =
+                folders.chunks(share(folders.len())).map(|share| scope.spawn(|| look(share))).collect();
+            // A folder whose look fell over isn't readable.
+            shares.into_iter().filter_map(|share| share.join().ok()).flatten().collect()
+        })
+    }
+
+    /// The real folders in which only the person puts things for us.
+    fn own_folders(&self) -> Vec<PathBuf> {
+        let paths = self.paths();
+        let home = paths.home.iter().flat_map(|home| [home.join(".agents"), home.join(".claude")]);
+        let own = home.chain([paths.config.clone()]);
+        own.filter_map(|folder| files::canonical(&folder).ok()).collect()
     }
 
     /// Whatever has a `SKILL.md` in it: not a whole home, and no place where logins are kept.
@@ -505,9 +596,11 @@ impl Config {
                 folder,
                 level,
                 plugin: None,
+                hashes: Hashes::default(),
+                approved: None,
                 rank,
                 package: package.map(str::to_owned),
-                more: Vec::new(),
+                named: Named::default(),
             });
         };
         let hidden = |folder: &Path| {
@@ -580,13 +673,20 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
             });
         }
     };
-    let named = |kind: Thing| {
-        place.more.iter().filter(move |(there, _)| *there == kind).map(|(_, path)| path.clone())
+    // The usual folder, unless the manifest lists others in its place, and what it lists.
+    let folders = |part: &str, kind: Thing| {
+        let usual = (!place.named.instead.contains(&kind)).then(|| (place.folder.join(part), None));
+        let more = place.named.places.iter().filter(move |(there, ..)| *there == kind);
+        usual.into_iter().chain(more.map(|(_, path, name)| (path.clone(), name.clone())))
     };
-    for folder in std::iter::once(place.folder.join("skills")).chain(named(Thing::Skill)) {
+    for (folder, _) in folders("skills", Thing::Skill) {
         let Some(folder) = look(folder) else { continue };
         if folder.join("SKILL.md").is_file() {
-            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            // At the top of a plugin the folder is only a version of it.
+            let name = match &place.plugin {
+                Some((_, plugin)) if folder == place.folder => plugin.clone(),
+                _ => folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            };
             push(folder.join("SKILL.md"), Thing::Skill, name);
             continue;
         }
@@ -605,7 +705,7 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
     for (part, kind) in
         [("commands", Thing::Command), ("agents", Thing::Agent), ("output-styles", Thing::OutputStyle)]
     {
-        for folder in std::iter::once(place.folder.join(part)).chain(named(kind)) {
+        for (folder, given) in folders(part, kind) {
             let Some(folder) = look(folder) else { continue };
             let files = if folder.is_file() { vec![folder.clone()] } else { markdown_in(&folder, 6) };
             for file in files {
@@ -615,10 +715,10 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
                     .with_extension("");
                 let parts: Vec<_> = inside.iter().map(|part| part.to_string_lossy().into_owned()).collect();
                 // `git/commit.md` is the command `git:commit`. Folders of agents only sort them.
-                let name = if kind == Thing::Command {
-                    parts.join(":")
-                } else {
-                    parts.last().cloned().unwrap_or_default()
+                let name = match &given {
+                    Some(given) => given.clone(),
+                    None if kind == Thing::Command => parts.join(":"),
+                    None => parts.last().cloned().unwrap_or_default(),
                 };
                 push(file, kind, name);
             }
@@ -626,10 +726,15 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
     }
 }
 
+/// How many of them one thread takes.
+fn share(count: usize) -> usize {
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
+    count.div_ceil(threads).max(32)
+}
+
 /// Reads the tops of all files, side by side when there are many.
 fn read_all(found: &mut [Found]) {
-    let threads = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
-    let share = found.len().div_ceil(threads).max(32);
+    let share = share(found.len());
     std::thread::scope(|scope| {
         let mut shares = found.chunks_mut(share);
         let own = shares.next();
@@ -660,6 +765,8 @@ fn read_top(found: &mut Found) {
 struct Builder<'a> {
     config: &'a Config,
     places: &'a [Place],
+    /// See [`Config::own_folders`].
+    own: Vec<PathBuf>,
     out: Extensions,
     /// True paths, to load a file once that is found through a link too.
     seen: HashSet<(PathBuf, Thing)>,
@@ -670,11 +777,31 @@ struct Read<H> {
     entry: Entry,
     header: H,
     body: String,
+    /// The true path of the file, with links followed.
+    real: PathBuf,
 }
 
 impl Builder<'_> {
     fn problem(&mut self, origin: &Origin, severity: Severity, line: u32, message: String) {
+        // The person heard of it when they installed the plugin, and can't change it.
+        let severity = if origin.level == Level::Plugin { Severity::Hint } else { severity };
         self.out.problems.push(Problem { severity, origin: Origin { line, ..origin.clone() }, message });
+    }
+
+    /// A name nobody has in a list of tools, when it is almost one of ours.
+    fn say_misspelled(&mut self, origin: &Origin, tools: &[String], is_limit: bool) {
+        for (name, near) in tools.iter().filter_map(|tool| misspelled(tool)) {
+            let so =
+                if is_limit { format!("{near} stays allowed.") } else { format!("It doesn't get {near}.") };
+            let message = format!("No tool is called `{name}`. Did you mean `{near}`? {so}");
+            self.problem(origin, Severity::Warning, 0, message);
+        }
+        for (theirs, ours) in tools.iter().filter(|_| is_limit).filter_map(|tool| part_of(tool)) {
+            let message = format!(
+                "There is no tool `{theirs}` here, so this takes nothing away. `{ours}` does that work, among other things."
+            );
+            self.problem(origin, Severity::Warning, 0, message);
+        }
     }
 
     fn read<H: Shaped + DeserializeOwned>(
@@ -708,19 +835,30 @@ impl Builder<'_> {
             return None;
         }
         let node = read.node.unwrap_or_else(|| Node::new(Kind::Object(Vec::new())));
+        let mut node = translated(node, kind);
+        if let Some((line, why)) = misspelled_limit(&node, kind, fields_of(&H::SHAPE)) {
+            self.problem(&origin, Severity::Warning, line, format!("{why} It is not loaded."));
+            return None;
+        }
+        if let Some(line) = tools_of_a_skill(&mut node, kind) {
+            let message = "`tools` has no effect in a skill. To take tools away, write `disallowed-tools`.";
+            self.problem(&origin, Severity::Hint, line, message.into());
+        }
         if let Some(line) = empty_tools(&node) {
             self.problem(&origin, Severity::Warning, line, "`tools:` has nothing behind it. Write `tools: []` for none, or take the line out for the usual ones. It is not loaded.".into());
             return None;
         }
-        let node = translated(node);
         let mut check = Check::new(origin.clone(), None);
         check.loose = true;
         let node = check.object(node, fields_of(&H::SHAPE), "");
-        let wrong = check
-            .problems
-            .iter()
-            .any(|problem| problem.message.contains("should be") && problem.message.contains("ools`"));
-        self.out.problems.append(&mut check.problems);
+        let wrong = !names_tools(&node)
+            || check
+                .problems
+                .iter()
+                .any(|problem| problem.message.contains("should be") && problem.message.contains("ools`"));
+        for problem in check.problems.drain(..) {
+            self.problem(&origin, problem.severity, problem.origin.line, problem.message);
+        }
         if wrong {
             self.problem(
                 &origin,
@@ -768,10 +906,10 @@ impl Builder<'_> {
         let state = self.state(&origin, found.kind, &name, plugin.as_deref(), outside, &real);
         // Something held back must not take the place of the same file found elsewhere.
         if state != State::Held {
-            self.seen.insert((real, kind));
+            self.seen.insert((real.clone(), kind));
         }
         let entry = Entry { name, description: String::new(), origin, plugin, state, hides: Vec::new() };
-        Some(Read { entry, header, body })
+        Some(Read { entry, header, body, real })
     }
 
     fn state(
@@ -857,7 +995,8 @@ impl Builder<'_> {
         let kind = found.kind;
         let folder = found.file.parent().unwrap_or(Path::new("")).to_owned();
         let place_name = found.name.clone();
-        let Read { mut entry, header, body } = self.read::<SkillHeader>(found, |_| None)?;
+        let place = &self.places[found.place];
+        let Read { mut entry, header, body, real } = self.read::<SkillHeader>(found, |_| None)?;
         if entry.plugin.is_none() && reserved.iter().any(|name| key_of(name) == key_of(&entry.name)) {
             let origin = entry.origin.clone();
             self.problem(
@@ -871,32 +1010,52 @@ impl Builder<'_> {
             );
             return None;
         }
-        if let Some(name) =
-            header.name.as_deref().filter(|name| kind == Thing::Skill && key_of(name) != key_of(&place_name))
-        {
+        let called = header.name.filter(|name| kind == Thing::Skill && key_of(name) != key_of(&place_name));
+        if let Some(name) = &called {
             let origin = entry.origin.clone();
-            self.problem(
-                &origin,
-                Severity::Hint,
-                0,
-                format!(
-                    "Its folder is `{place_name}` and its name `{}`. The folder's name counts: type `/{}`.",
-                    clean(name),
-                    entry.name
-                ),
-            );
+            let both = match check_name(name, kind) {
+                Ok(()) => "Both work.".to_owned(),
+                Err(why) => format!("Only the folder's name works. The other one can't be typed: {why}."),
+            };
+            let message = format!("Its folder is `{place_name}` and its name `{}`. {both}", clean(name));
+            self.problem(&origin, Severity::Hint, 0, message);
         }
+        let called = called.filter(|name| check_name(name, kind).is_ok());
         entry.description = shown(header.description.unwrap_or_else(|| summary(&body)));
-        let allowed = serde_json::to_value(&header.allowed_tools).unwrap_or_default();
+        let ours = |list: Vec<String>| rules(list).iter().map(|rule| with_our_name(rule)).collect::<Vec<_>>();
+        let (allowed_tools, disallowed_tools) = (ours(header.allowed_tools), ours(header.disallowed_tools));
+        self.say_misspelled(&entry.origin, &disallowed_tools, true);
+        let allowed = serde_json::to_value(&allowed_tools).unwrap_or_default();
         let hooks = serde_json::to_value(&header.hooks).unwrap_or_default();
+        // Another model or more thinking can cost the person more.
+        let model = header.model.filter(|model| model != "inherit");
+        let effort = header.effort.map(|effort| json!(effort).as_str().unwrap_or_default().to_owned());
+        let costs: Vec<String> = [("model", model.clone()), ("effort", effort)]
+            .into_iter()
+            .filter_map(|(what, value)| Some(format!("{what} {}", value?)))
+            .collect();
+        let may_cost = self.may_have(&entry, "model", &json!(costs));
         let on = entry.state.is_on();
-        let allowed_tools = if self.may_have(&entry, "allowed-tools", &allowed) && on {
-            header.allowed_tools
-        } else {
-            Vec::new()
+        let allowed_tools =
+            if self.may_have(&entry, "allowed-tools", &allowed) && on { allowed_tools } else { Vec::new() };
+        let approved = match (&place.plugin, entry.origin.level.is_project() && !allowed_tools.is_empty()) {
+            (Some(_), _) => place.approved.as_ref().map(|all| {
+                all.get(&place_in(&place.folder, &entry.origin.file)).cloned().unwrap_or_default()
+            }),
+            (None, true) => Some(allowed_tools.clone()),
+            (None, false) => None,
         };
+        let is_link = place.plugin.is_none()
+            && entry.origin.level == Level::User
+            && !self.own.iter().any(|own| real.starts_with(own));
+        let links_to = is_link.then(|| real.parent().unwrap_or(&real).to_owned());
         let hooks = if self.may_have(&entry, "hooks", &hooks) && on {
-            hooks_of(header.hooks, &entry)
+            let plugin = place.plugin.as_ref().map(|(id, _)| (id.clone(), place.folder.clone()));
+            let mut hooks = hooks_of(header.hooks, &entry);
+            for hook in &mut hooks {
+                (hook.plugin, hook.hashes) = (plugin.clone(), place.hashes.clone());
+            }
+            hooks
         } else {
             Vec::new()
         };
@@ -904,15 +1063,18 @@ impl Builder<'_> {
         Some(Skill {
             is_command,
             folder,
+            called,
             when_to_use: header.when_to_use.map(shown),
             argument_hint: header.argument_hint.map(shown),
-            argument_names: header.arguments,
+            argument_names: rules(header.arguments),
             for_person: header.user_invocable != Some(false),
             for_model,
             allowed_tools,
-            disallowed_tools: header.disallowed_tools,
-            model: header.model.filter(|model| model != "inherit"),
-            effort: header.effort,
+            approved,
+            disallowed_tools,
+            links_to,
+            model: model.filter(|_| may_cost),
+            effort: header.effort.filter(|_| may_cost),
             fork: header.context.as_deref() == Some("fork"),
             agent: header.agent,
             background: header.background,
@@ -928,7 +1090,7 @@ impl Builder<'_> {
             .text
             .as_ref()
             .is_ok_and(|text| text.trim_start_matches('\u{feff}').trim_start().starts_with("---"));
-        let Read { mut entry, header, body } =
+        let Read { mut entry, header, body, .. } =
             self.read::<AgentHeader>(found, |header| header.name.clone())?;
         if body.is_empty() && header.description.is_none() || !has_front {
             let origin = entry.origin.clone();
@@ -970,11 +1132,19 @@ impl Builder<'_> {
             header.permission_mode.filter(|_| !opens || self.may_have(&entry, "permissionMode", &mode) && on);
         let tools = header.tools.map(|tools| {
             let mut seen = HashSet::new();
-            tools.into_iter().filter(|tool| seen.insert(tool.clone())).collect()
+            tools
+                .iter()
+                .map(|tool| with_our_name(tool))
+                .filter(|tool| seen.insert(tool.clone()))
+                .collect::<Vec<_>>()
         });
+        let disallowed_tools: Vec<String> =
+            header.disallowed_tools.iter().map(|tool| with_our_name(tool)).collect();
+        self.say_misspelled(&entry.origin, &disallowed_tools, true);
+        self.say_misspelled(&entry.origin, tools.as_deref().unwrap_or_default(), false);
         Some(Agent {
             tools,
-            disallowed_tools: header.disallowed_tools,
+            disallowed_tools,
             model: header.model.filter(|model| model != "inherit"),
             effort: header.effort,
             permission_mode,
@@ -996,7 +1166,7 @@ impl Builder<'_> {
     }
 
     fn style(&mut self, found: Found) -> Option<OutputStyle> {
-        let Read { mut entry, header, body } =
+        let Read { mut entry, header, body, .. } =
             self.read::<StyleHeader>(found, |header| header.name.clone())?;
         entry.description = shown(header.description.unwrap_or_else(|| summary(&body)));
         Some(OutputStyle {
@@ -1007,21 +1177,124 @@ impl Builder<'_> {
     }
 }
 
+/// `Read Bash(git add *)` is two rules, also without a comma: the open format writes them so.
+fn rules(listed: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for text in listed {
+        let (mut depth, mut rule) = (0i32, String::new());
+        for letter in text.chars() {
+            depth += i32::from(letter == '(') - i32::from(letter == ')');
+            if letter.is_whitespace() && depth <= 0 {
+                out.push(std::mem::take(&mut rule));
+            } else {
+                rule.push(letter);
+            }
+        }
+        out.push(rule);
+    }
+    out.retain(|rule| !rule.is_empty());
+    out
+}
+
+/// Keys that say which tools there are. Whoever writes one wants it to hold.
+fn keys_for_tools(kind: Thing) -> &'static [&'static str] {
+    match kind {
+        Thing::Agent => &["tools", "disallowedTools"],
+        Thing::Skill | Thing::Command => &["allowed-tools", "disallowed-tools"],
+        _ => &[],
+    }
+}
+
+/// A key without what people write in different ways: capitals, `-` and `_`.
+fn bare(key: &str) -> String {
+    key.chars().filter(|letter| !matches!(letter, '-' | '_')).flat_map(char::to_lowercase).collect()
+}
+
 /// Keys of other tools that mean the same.
-fn translated(mut node: Node) -> Node {
+fn translated(mut node: Node, kind: Thing) -> Node {
     if let Kind::Object(members) = &mut node.kind {
         for member in members {
-            let ours = match member.key.as_str() {
-                "whenToUse" | "when-to-use" => "when_to_use",
-                "argumentHint" | "argument_hint" => "argument-hint",
-                "allowedTools" | "allowed_tools" => "allowed-tools",
-                "disableModelInvocation" => "disable-model-invocation",
-                _ => continue,
+            let bare = bare(&member.key);
+            let ours = match bare.as_str() {
+                "whentouse" => "when_to_use",
+                "argumenthint" => "argument-hint",
+                "disablemodelinvocation" => "disable-model-invocation",
+                _ => match keys_for_tools(kind).iter().find(|key| self::bare(key) == bare) {
+                    Some(key) => key,
+                    None => continue,
+                },
             };
             member.key = ours.into();
         }
     }
     node
+}
+
+/// A key that is almost one of those for tools, or there twice in two spellings. As an unknown field it
+/// would be a limit that doesn't hold. One that [`Check`] reads as what is taken away does hold.
+fn misspelled_limit(node: &Node, kind: Thing, fields: &[Field]) -> Option<(u32, String)> {
+    let right = keys_for_tools(kind);
+    let mut seen = HashSet::new();
+    // The second could take the place of the first, and nobody would hear that a limit is gone.
+    let mut twice = |key: &str, line| {
+        (!seen.insert(key.to_owned())).then(|| (line, format!("`{key}` is here twice, in two spellings.")))
+    };
+    for member in node.members() {
+        let key = member.key.as_str();
+        if right.contains(&key) {
+            if let Some(why) = twice(key, member.line) {
+                return Some(why);
+            }
+            continue;
+        }
+        let written = bare(key);
+        let meant = right.iter().find(|right| {
+            let right = bare(right);
+            // Short words are close to many others: `tool` is meant, and `roles` isn't.
+            distance(&written, &right) <= if right.len() > 6 { 2 } else { 1 }
+        });
+        let meant = match (meant, kind) {
+            (Some(meant), _) => meant,
+            (None, _) if written.starts_with("disallow") => right.last()?,
+            // The list of an agent has another name than that of a skill.
+            (None, Thing::Agent) if written == "allowedtools" => &"tools",
+            _ => continue,
+        };
+        let is_read = meant.starts_with("disallowed")
+            && nearest(key, fields.iter().map(|field| field.key)) == Some(*meant);
+        if is_read {
+            if let Some(why) = twice(meant, member.line) {
+                return Some(why);
+            }
+            continue;
+        }
+        return Some((member.line, format!("`{}` isn't a field here. Write `{meant}`.", clean(key))));
+    }
+    None
+}
+
+/// Whether the lists of tools hold names, or rules that begin with one. `disallowedTools: [Bash` without
+/// its end is text in other places, and here it would be a limit that nobody hears of.
+fn names_tools(node: &Node) -> bool {
+    let is_name = |item: &Node| match &item.kind {
+        Kind::Text(text) => {
+            let name = text.split('(').next().unwrap_or_default().trim();
+            !name.is_empty()
+                && name.chars().all(|letter| letter.is_alphanumeric() || "_-*:./ ".contains(letter))
+        }
+        _ => true,
+    };
+    ["tools", "allowed-tools", "disallowed-tools", "disallowedTools"].iter().all(|key| {
+        let list = node.get(key).map(|list| &list.kind);
+        !matches!(list, Some(Kind::List(items)) if !items.iter().all(is_name))
+    })
+}
+
+/// Takes the field out that only an agent has, and gives its line.
+fn tools_of_a_skill(node: &mut Node, kind: Thing) -> Option<u32> {
+    let Kind::Object(members) = &mut node.kind else { return None };
+    let at = members.iter().position(|member| kind != Thing::Agent && bare(&member.key) == "tools")?;
+    Some(members.remove(at).line)
 }
 
 /// `tools:` with nothing behind it could mean none or all, so it means neither.
@@ -1215,19 +1488,4 @@ fn built_in_styles() -> Vec<OutputStyle> {
             "Go ahead without asking when a sensible person would guess the same. State a guess in one line and go on. Ask only when a wrong guess would lose work, cost money or be hard to undo.",
         ),
     ]
-}
-
-/// The nearest known tool for each name in a list that means nothing. For the list of agents,
-/// once all tools are known.
-pub fn unknown_tools<'k>(tools: &[String], known: &[&'k str]) -> Vec<(String, Option<&'k str>)> {
-    tools
-        .iter()
-        .map(|tool| tool.split('(').next().unwrap_or(tool).trim())
-        .filter(|tool| {
-            !tool.starts_with("mcp__")
-                && *tool != "*"
-                && !known.iter().any(|name| name.eq_ignore_ascii_case(tool))
-        })
-        .map(|tool| (tool.to_owned(), nearest(tool, known.iter().copied())))
-        .collect()
 }
