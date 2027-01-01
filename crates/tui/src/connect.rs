@@ -1,4 +1,5 @@
-//! The page before the first session: one question with its answers, and a place to paste a key into.
+//! The page before the first session: one question with its answers, and a place to paste a key into, to type a
+//! line into, or a list to choose from.
 //!
 //! [`Connect`] is all of its state, without a terminal or a clock.
 
@@ -9,12 +10,13 @@ use crate::{
     areas::{Area, Hit},
     choices,
     field::Field,
-    input::{Code, Input, Key},
+    input::{Code, Input, Key, MouseKind},
     look::{
         frame::{Place, put_row, put_rows},
         signs::{self, GAP},
         start::{self, Head, Start},
     },
+    pick::{self, Entry, Pick},
     screen::Screen,
     style::{Paper, SOFT, TEXT},
     terminal::Copied,
@@ -33,6 +35,10 @@ pub struct Page {
     pub ways: Vec<Way>,
     /// A key can be pasted here.
     pub key: Option<KeyHere>,
+    /// The answer is typed, and can be read. Such a page has no ways and no key.
+    pub line: Option<LineHere>,
+    /// The answer is in a list that can be long. Such a page has no ways and no key.
+    pub list: Option<ListHere>,
     pub hints: Vec<String>,
     /// A page for the browser. It is one link over all of its rows, and the key `c` copies it.
     pub address: Option<String>,
@@ -66,12 +72,39 @@ pub struct KeyHere {
     pub begins: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LineHere {
+    /// An example. It stands there as long as nothing else does.
+    pub hint: String,
+    /// What stands there from the start, with the cursor behind it.
+    pub starts_with: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ListHere {
+    pub entries: Vec<Entry>,
+    pub takes_several: bool,
+    /// The last row, for what isn't in the list.
+    pub other: Option<String>,
+}
+
 /// What the person did with a page.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Picked {
     Way(usize),
     /// As it was pasted or typed, with whatever stood around it.
     Key(Secret),
+    /// What was typed, without the spaces around it.
+    Line(String),
+    /// Of a list, by their values.
+    Several(Vec<String>),
+    /// None of a list, with those that were ticked and what was typed to look for it.
+    Other {
+        ticked: Vec<String>,
+        typed: String,
+    },
     Back,
 }
 
@@ -89,6 +122,11 @@ const SHORTEST_KEY: usize = 16;
 const COPIES: char = 'c';
 /// Somebody who presses Enter once more right after the one that took a key doesn't mean the next page.
 const ENTER_OF_KEY_MS: u64 = 1_000;
+/// Fewer rows of a list than this, and the name above it goes first.
+const LEAST_LIST: usize = 9;
+/// A list needs no more than this, where a window has more.
+const MOST_LIST: usize = 24;
+const ONE_TURN_OF_THE_WHEEL: isize = 3;
 
 #[derive(Debug, Default)]
 pub struct Connect {
@@ -97,7 +135,13 @@ pub struct Connect {
     is_inline: bool,
     page: Page,
     marked: Option<usize>,
+    /// The key or the line that is typed.
     key: Option<Field>,
+    list: Option<Pick>,
+    /// It is said and not drawn, and the answer to a list is typed in words.
+    pub in_words: bool,
+    /// What to say to an answer that wasn't one.
+    said: Option<String>,
     /// What may still become a key, and when its last letter came: so far the beginning of one that we know, or
     /// too short.
     begun: (String, u64),
@@ -123,13 +167,17 @@ struct Dense {
 struct Row {
     line: Line,
     way: Option<usize>,
+    /// Of a list.
+    item: Option<usize>,
     /// It begins where the signs stand.
     is_title: bool,
+    /// The column where the next letter appears.
+    cursor: Option<usize>,
 }
 
 impl Row {
     fn new(line: Line) -> Self {
-        Self { line, way: None, is_title: false }
+        Self { line, way: None, item: None, is_title: false, cursor: None }
     }
 }
 
@@ -149,8 +197,18 @@ impl Connect {
 
     pub fn set(&mut self, page: Page) {
         self.marked = (!page.starts_unmarked).then_some(0);
-        self.is_lost = false;
-        (self.page, self.key, self.number) = (page, None, None);
+        (self.is_lost, self.said) = (false, None);
+        self.key = page.line.as_ref().map(|line| Field::with(&line.starts_with));
+        self.list = page.list.as_ref().map(|list| {
+            let (takes_several, other) = (list.takes_several, list.other.clone());
+            let mut pick = Pick::new(takes_several, other);
+            pick.set(list.entries.clone());
+            pick
+        });
+        if self.list.is_some() && self.in_words {
+            self.key = Some(Field::default());
+        }
+        (self.page, self.number) = (page, None);
         (self.to_copy, self.copied) = (None, None);
         self.begun.0.clear();
     }
@@ -171,6 +229,12 @@ impl Connect {
     // ---- What the person does ----
 
     pub fn input(&mut self, input: Input, now: u64) -> Option<Picked> {
+        if self.is_typed() {
+            return self.type_into(input, now);
+        }
+        if self.list.is_some() {
+            return self.choose_in(input, now);
+        }
         let input = match (input, self.number) {
             // The first digit of a key can arrive by itself, right before the rest.
             (Input::Burst(text), Some((number, _))) => Input::Burst(format!("{number}{text}")),
@@ -197,6 +261,95 @@ impl Connect {
         }
     }
 
+    /// Is the answer a line that can be read?
+    fn is_typed(&self) -> bool {
+        self.page.line.is_some() || self.list.is_some() && self.in_words
+    }
+
+    /// What stands in that line, for whoever shows each letter without drawing.
+    pub fn typed(&self) -> Option<&str> {
+        self.key.as_ref().filter(|_| self.is_typed()).map(Field::text)
+    }
+
+    pub fn take_said(&mut self) -> Option<String> {
+        self.said.take()
+    }
+
+    fn type_into(&mut self, input: Input, now: u64) -> Option<Picked> {
+        let field = self.key.get_or_insert_default();
+        match input {
+            // The line break behind it is no Enter, and what comes in further lines no part of an address.
+            Input::Paste(text) | Input::Burst(text) => {
+                let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+                self.is_lost &= !field.paste(line);
+            }
+            Input::Key(
+                Key { code: Code::Char('c' | 'd'), ctrl: true, .. } | Key { code: Code::Escape, .. },
+            ) => {
+                return Some(Picked::Back);
+            }
+            Input::Key(Key { code: Code::Enter, burst, repeat, .. }) => {
+                if burst || repeat || self.taken_at.is_some_and(|at| now < at + ENTER_OF_KEY_MS) {
+                    return None;
+                }
+                let typed = field.text().trim().to_owned();
+                if !typed.is_empty() && self.page.line.is_some() {
+                    self.taken_at = Some(now);
+                    return Some(Picked::Line(typed));
+                }
+                return self.answer_in_words(&typed);
+            }
+            Input::Key(key) => {
+                field.key(key);
+                self.is_lost &= field.is_empty();
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn answer_in_words(&mut self, typed: &str) -> Option<Picked> {
+        match self.list.as_ref().map(|list| list.answer(typed)) {
+            None => self.is_lost = true,
+            Some(Ok(picked)) => return picked_in_list(picked),
+            Some(Err(words)) => {
+                self.said = Some(words);
+                self.key = Some(Field::default());
+            }
+        }
+        None
+    }
+
+    fn choose_in(&mut self, input: Input, now: u64) -> Option<Picked> {
+        let is_once_more = self.taken_at.is_some_and(|at| now < at + ENTER_OF_KEY_MS);
+        let list = self.list.as_mut()?;
+        match input {
+            Input::Key(Key { code: Code::Char('c' | 'd'), ctrl: true, .. }) => Some(Picked::Back),
+            Input::Key(Key { code: Code::Enter, burst, repeat, .. }) if burst || repeat || is_once_more => {
+                None
+            }
+            Input::Key(key) => list.key(key).and_then(picked_in_list),
+            Input::Paste(text) | Input::Burst(text) => {
+                list.paste(text.trim());
+                None
+            }
+            Input::Mouse(mouse) => {
+                match mouse.kind {
+                    MouseKind::WheelUp => list.step(-ONE_TURN_OF_THE_WHEEL),
+                    MouseKind::WheelDown => list.step(ONE_TURN_OF_THE_WHEEL),
+                    _ => {}
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// A row of the list.
+    pub fn click_item(&mut self, at: usize) -> Option<Picked> {
+        self.list.as_mut()?.click(at).and_then(picked_in_list)
+    }
+
     /// While a key waits for Enter, a click would throw it away.
     pub fn click(&self, way: usize) -> Option<Picked> {
         (!self.has_key() && way < self.page.ways.len()).then_some(Picked::Way(way))
@@ -213,7 +366,7 @@ impl Connect {
     }
 
     pub fn has_key(&self) -> bool {
-        self.key.as_ref().is_some_and(|field| !field.is_empty())
+        !self.is_typed() && self.key.as_ref().is_some_and(|field| !field.is_empty())
     }
 
     fn numbered(&self, number: char) -> Option<Picked> {
@@ -326,6 +479,9 @@ impl Connect {
         if !self.is_lost || self.has_key() {
             return None;
         }
+        if self.page.line.is_some() {
+            return Some(in_short.clone());
+        }
         let numbers = match ways.len() {
             0 if key.is_some() => return Some("Paste a key, or press esc to go back".into()),
             0 => return None,
@@ -359,7 +515,7 @@ impl Connect {
             head.draw(screen, &place, row, &start);
             row += head.height + head.below();
         }
-        for Row { line, way, is_title } in &body {
+        for Row { line, way, item, is_title, cursor } in &body {
             if *is_title {
                 screen.put_line(place.mark, row, place.right, line);
             } else {
@@ -367,6 +523,12 @@ impl Connect {
             }
             if let Some(way) = way {
                 screen.areas.push(Area::new(row, place.mark..place.right, Hit::Choice(*way)));
+            }
+            if let Some(item) = item {
+                screen.areas.push(Area::new(row, place.mark..place.right, Hit::Item(*item)));
+            }
+            if let Some(cursor) = cursor {
+                screen.cursor = Some((place.left + cursor, row));
             }
             row += 1;
         }
@@ -393,7 +555,19 @@ impl Connect {
         let mut out = None;
         for (head, has_air, has_abouts) in all.into_iter().skip(usize::from(!may_be_large)) {
             let dense = Dense { head, has_air, has_abouts };
-            let body = self.body(&place, dense);
+            let above = head.map_or(1, |head| head.height + head.below() + 3);
+            let mut body = self.body(&place, dense);
+            if let Some(list) = &self.list {
+                let room = rows.saturating_sub(above + body.len()).min(MOST_LIST);
+                let wanted = list_rows(list, place.width, MOST_LIST).len();
+                // The large name only where it takes no row of the list.
+                let is_large = head.is_some_and(|head| head.height > Head::small(&place).height);
+                let least = if is_large { wanted } else { wanted.min(LEAST_LIST) };
+                if head.is_some() && room < least {
+                    continue;
+                }
+                body.extend(list_rows(list, place.width, room));
+            }
             let height = head.map_or(0, |head| head.height + head.below()) + body.len();
             // An empty row above, one before the keys, and one below them.
             let around = if head.is_some() { 3 } else { 1 };
@@ -446,7 +620,7 @@ impl Connect {
             one.push(&" ".repeat(gap), TEXT);
             one.push(&page.aside, SOFT);
         }
-        rows.extend(question.into_iter().map(|line| Row { line, way: None, is_title: true }));
+        rows.extend(question.into_iter().map(|line| Row { is_title: true, ..Row::new(line) }));
         let below = page.key.as_ref().map(|key| key.below);
         for at in 0..page.ways.len() {
             if at == 0 || dense.has_air && self.says_more() {
@@ -462,6 +636,9 @@ impl Connect {
         if below == Some(None) {
             rows.push(Row::new(Line::default()));
             rows.push(Row::new(self.key_row(width)));
+        }
+        if page.line.is_some() {
+            rows.extend([Row::new(Line::default()), self.line_row(width)]);
         }
         // It takes the place of other words, so nothing moves away from the person. Where a key can be pasted, that is
         // where what they typed would stand.
@@ -520,6 +697,17 @@ impl Connect {
         lines
     }
 
+    fn line_row(&self, width: usize) -> Row {
+        let hint = self.page.line.as_ref().map_or("", |line| &line.hint);
+        let (line, cursor) = self.key.as_ref().map_or_else(Default::default, |field| field.row(width, hint));
+        let line = match self.way_out() {
+            Some(words) => Line::new(&text::shorten(&words, width), TEXT.bold()),
+            None => line,
+        };
+        let line = line.with_fill(TEXT.on(Paper::Field)).with_sign(signs::PROMPT);
+        Row { cursor: Some(cursor), ..Row::new(line) }
+    }
+
     fn key_row(&self, width: usize) -> Line {
         let hint = self.page.key.as_ref().map_or("", |key| &key.hint);
         let empty = Field::hidden();
@@ -539,6 +727,10 @@ impl Connect {
         let leave = if self.page.has_a_page_before { "back" } else { "quit" };
         let mut line = if self.has_key() {
             choices::keys_of(&[("enter", "use this key"), ("esc", "drop it")], width)
+        } else if self.page.line.is_some() {
+            choices::keys_of(&[("enter", "next"), ("esc", leave)], width)
+        } else if let Some(list) = &self.list {
+            list.keys(leave, width)
         } else if self.may_copy() {
             choices::keys_of(&[("c", "copy the address"), ("esc", leave)], width)
         } else if self.page.ways.is_empty() {
@@ -579,6 +771,17 @@ impl Connect {
             page.key.iter().map(|key| if key.said.is_empty() { &key.hint } else { &key.said }.clone()),
         );
         out.extend(page.hints.iter().map(|hint| text::spoken(hint)));
+        out.extend(self.list.iter().map(Pick::words));
+        if let Some(LineHere { hint, starts_with }) = &page.line {
+            if !hint.is_empty() {
+                out.push(format!("For example {}", text::exact(hint)));
+            }
+            out.push(if starts_with.is_empty() {
+                "Type it. Enter takes it.".to_owned()
+            } else {
+                "Enter takes what stands there. Backspace removes it.".to_owned()
+            });
+        }
         if let Some(address) = &page.address {
             out.extend([address.clone(), "C copies the address.".into()]);
         }
@@ -598,6 +801,37 @@ impl Connect {
 
 impl Dense {
     const NONE: Self = Self { head: None, has_air: false, has_abouts: false };
+}
+
+fn picked_in_list(picked: pick::Picked) -> Option<Picked> {
+    Some(match picked {
+        pick::Picked::Take(value) => Picked::Several(vec![value]),
+        pick::Picked::Several(values) => Picked::Several(values),
+        pick::Picked::Other { ticked, typed } => Picked::Other { ticked, typed },
+        pick::Picked::Leave => Picked::Back,
+    })
+}
+
+/// An empty row, and the list with the row under the mark from one edge to the other.
+fn list_rows(list: &Pick, width: usize, height: usize) -> Vec<Row> {
+    let panel = list.rows(width, height.saturating_sub(1));
+    let mut rows: Vec<Row> = panel.rows.into_iter().map(Row::new).collect();
+    if let Some(row) = panel.mark.and_then(|at| rows.get_mut(at)) {
+        let line = std::mem::take(&mut row.line);
+        row.line = line.with_fill(TEXT.on(Paper::Chosen)).with_sign(signs::CHOSEN);
+    }
+    for area in &panel.areas {
+        if let (Hit::Item(at), Some(row)) = (&area.hit, rows.get_mut(area.row)) {
+            row.item = Some(*at);
+        }
+    }
+    if let Some((col, at)) = panel.cursor
+        && let Some(row) = rows.get_mut(at)
+    {
+        row.cursor = Some(col);
+    }
+    rows.insert(0, Row::new(Line::default()));
+    rows
 }
 
 /// For a key of somebody whose keys we don't know.
@@ -943,5 +1177,138 @@ mod tests {
              or paste a key right here. It shows as dots.\n\
              Type a number from 1 to 3. Esc leaves."
         );
+    }
+
+    fn asks_a_line(starts_with: &str) -> Page {
+        let (hint, starts_with) = ("http://localhost:8000/v1".to_owned(), starts_with.to_owned());
+        Page {
+            question: "Where is your server?".into(),
+            line: Some(LineHere { hint, starts_with }),
+            in_short: "Type the address of your server first".into(),
+            has_a_page_before: true,
+            ..Page::default()
+        }
+    }
+
+    fn shows_models(count: usize) -> Page {
+        let entry = |n: usize| {
+            let (label, group) = (format!("model-{n:03}"), format!("Maker {}", n / 40));
+            Entry { value: label.clone(), label, group, detail: "32k".into(), is_marked: false }
+        };
+        let list = ListHere {
+            entries: (0..count).map(entry).collect(),
+            takes_several: true,
+            other: Some("Another one, by its id".into()),
+        };
+        let question = "Which models do you want to use?".into();
+        Page { question, list: Some(list), has_a_page_before: true, ..Page::default() }
+    }
+
+    #[test]
+    fn a_line_shows_its_text_and_comes_back_with_it() {
+        let mut one = connect(asks_a_line(""));
+        let shown = drawn(&one, 80, 24);
+        assert!(shown.iter().any(|row| row.contains("›  ") && row.ends_with("http://localhost:8000/v1")));
+        assert!(shown[22].contains("enter next    esc back"), "{}", shown[22]);
+        // An empty one is no answer, and what is missing is said in its place.
+        assert_eq!(press(&mut one, Code::Enter, 0), None);
+        assert!(drawn(&one, 80, 24).iter().any(|row| row.contains("Type the address of your server first")));
+        typed(&mut one, "localhost:1234");
+        let mut screen = Screen::new(80, 24);
+        one.draw(&mut screen);
+        let (col, row) = screen.cursor.expect("it says where the next letter goes");
+        let text = screen.text();
+        let line = text.lines().nth(row).unwrap();
+        assert!(line.ends_with("localhost:1234") && text::width(line) == col, "{col}: {line}");
+        assert!(!text.contains("http://localhost") && !text.contains("first"), "{text}");
+        assert_eq!(press(&mut one, Code::Enter, 0), Some(Picked::Line("localhost:1234".into())));
+        // After a mistake it is still there, to be put right.
+        one.set(Page { trouble: Some("Nothing answers there.".into()), ..asks_a_line("localhost:1234") });
+        assert_eq!(press(&mut one, Code::Enter, 10), None, "pressed once more right after");
+        press(&mut one, Code::Backspace, 2_000);
+        assert_eq!(press(&mut one, Code::Enter, 2_001), Some(Picked::Line("localhost:123".into())));
+        assert_eq!(press(&mut one, Code::Escape, 0), Some(Picked::Back));
+    }
+
+    #[test]
+    fn a_line_break_of_a_paste_sends_nothing() {
+        for input in [Input::Paste, Input::Burst] {
+            let mut one = connect(asks_a_line(""));
+            assert_eq!(one.input(input("\n  https://llm.example.com/v1 \r\nsecond\n".into()), 0), None);
+            assert_eq!(
+                press(&mut one, Code::Enter, 1),
+                Some(Picked::Line("https://llm.example.com/v1".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn several_are_ticked_also_where_the_letters_hide_them() {
+        let mut one = connect(shows_models(100));
+        typed(&mut one, "007 ");
+        press(&mut one, Code::Escape, 0);
+        typed(&mut one, "042 ");
+        let shown = drawn(&one, 80, 24);
+        assert!(shown.iter().any(|row| row.contains("✓ model-042")), "{}", shown.join("\n"));
+        assert!(shown.iter().any(|row| row.trim() == "2 chosen"), "{}", shown.join("\n"));
+        assert!(shown[22].contains("enter use 2    esc back"), "{}", shown[22]);
+        assert_eq!(
+            press(&mut one, Code::Enter, 0),
+            Some(Picked::Several(vec!["model-007".into(), "model-042".into()]))
+        );
+    }
+
+    #[test]
+    fn a_list_fits_every_window_and_shows_what_enter_takes() {
+        for count in [0, 1, 3, 2_000] {
+            for (cols, rows) in (1..130).step_by(13).flat_map(|cols| (1..50).map(move |rows| (cols, rows))) {
+                let mut one = connect(shows_models(count));
+                press(&mut one, Code::Down, 0);
+                let text = drawn(&one, cols, rows).join("\n");
+                let marked = if count > 1 { "model-001" } else { "Another one" };
+                assert!(cols < 40 || rows < 6 || text.contains(marked), "{count} in {cols}x{rows}:\n{text}");
+                assert!(cols < 40 || rows < 8 || text.contains("Which models"), "{cols}x{rows}:\n{text}");
+            }
+        }
+    }
+
+    /// The name of the program is large only where it takes no row of the list.
+    #[test]
+    fn a_long_list_gets_the_rows_of_the_large_name() {
+        let rows = |count| {
+            let shown = drawn(&connect(shows_models(count)), 80, 24);
+            shown.iter().filter(|row| row.contains("model-")).count()
+        };
+        assert_eq!(rows(5), 5);
+        assert!(rows(100) >= 9, "{}", rows(100));
+    }
+
+    #[test]
+    fn in_words_a_list_is_answered_with_numbers_or_names() {
+        let mut one = connect(Page::default());
+        one.in_words = true;
+        one.set(shows_models(3));
+        assert!(one.words().contains("2. model-001, 32k\n3. model-002, 32k\n4. Another one, by its id\n"));
+        typed(&mut one, "1, model-002");
+        let both = Some(Picked::Several(vec!["model-000".into(), "model-002".into()]));
+        assert_eq!(press(&mut one, Code::Enter, 0), both);
+        one.set(shows_models(100));
+        assert!(!one.words().contains("model-000"), "nobody listens to a hundred");
+        typed(&mut one, "-04");
+        assert_eq!(press(&mut one, Code::Enter, 0), None);
+        let said = one.take_said().unwrap();
+        assert!(said.starts_with("41. model-040, 32k\n") && said.lines().count() == 10, "{said}");
+        typed(&mut one, "all");
+        let Some(Picked::Several(all)) = press(&mut one, Code::Enter, 0) else { panic!("all of them") };
+        assert_eq!(all.len(), 100);
+        one.set(shows_models(3));
+        typed(&mut one, "2,4");
+        let other = Picked::Other { ticked: vec!["model-001".into()], typed: String::new() };
+        assert_eq!(press(&mut one, Code::Enter, 0), Some(other));
+        // The line of an address is typed the same way.
+        one.set(asks_a_line(""));
+        assert!(one.words().contains("For example http://localhost:8000/v1\n"), "{}", one.words());
+        typed(&mut one, "localhost");
+        assert_eq!(one.typed(), Some("localhost"));
     }
 }

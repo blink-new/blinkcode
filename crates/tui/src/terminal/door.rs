@@ -20,6 +20,7 @@ use crate::{
     areas::Hit,
     connect::{Connect, Page, Picked},
     input::{Code, Input, Key, MouseKind},
+    text,
     theme::Wish,
 };
 
@@ -76,6 +77,7 @@ impl Door {
             printed: 0,
             picked: Box::new(picked),
         };
+        hall.connect.in_words = kind == Kind::Bare;
         hall.mix_colors();
         let thread = thread::Builder::new().name("first page".into()).spawn(move || hall.run());
         let thread = thread.inspect_err(|_| system::restore())?;
@@ -231,12 +233,14 @@ impl Hall {
 
     fn input(&mut self, input: Input, now: u64) -> io::Result<()> {
         let (had_key, was_lost) = (self.connect.has_key(), self.connect.way_out().is_some());
+        let before = self.connect.typed().map(str::to_owned);
         let picked = match input {
             Input::Mouse(mouse) => {
                 let area = self.screen.areas.iter().find(|area| area.covers(mouse.col, mouse.row));
                 match area.map(|area| &area.hit) {
                     Some(Hit::Choice(way)) if mouse.kind == MouseKind::Press => self.connect.click(*way),
-                    _ => None,
+                    Some(Hit::Item(at)) if mouse.kind == MouseKind::Press => self.connect.click_item(*at),
+                    _ => self.connect.input(input, now),
                 }
             }
             // Nothing on the page has changed.
@@ -247,8 +251,17 @@ impl Hall {
             clipboard::copy_beside(&self.inbox, address, String::new());
         }
         if let Some(picked) = picked {
+            if self.kind == Kind::Bare && before.is_some() {
+                self.say("")?;
+            }
             (self.picked)(self.number, picked);
         } else if self.kind == Kind::Bare {
+            if let (Some(before), Some(after)) = (&before, self.connect.typed()) {
+                system::write_all(echoed(before, after).as_bytes())?;
+            }
+            if let Some(words) = self.connect.take_said() {
+                return self.say(&format!("\n{words}"));
+            }
             return match (had_key, self.connect.has_key()) {
                 (false, true) => self.say(Connect::TYPING),
                 (true, false) => self.say("It is dropped."),
@@ -315,6 +328,13 @@ impl Hall {
             out.extend_from_slice(b"\x1b[?25l");
             self.screen.print(0, &self.theme, self.abilities, &mut out);
             self.printed = height;
+            if let Some((col, row)) = self.screen.cursor {
+                let up = height.saturating_sub(row + 1);
+                out.extend(if up == 0 { Vec::new() } else { format!("\x1b[{up}A").into_bytes() });
+                out.extend(format!("\r\x1b[{}G\x1b[?25h", col + 1).into_bytes());
+                // What is below it goes with it.
+                self.printed = row + 1;
+            }
         } else {
             self.screen.resize(cols, rows);
             self.connect.draw(&mut self.screen);
@@ -331,5 +351,29 @@ impl Hall {
             1 => b"\r\x1b[0m\x1b[J".to_vec(),
             rows => format!("\x1b[{}A\r\x1b[0m\x1b[J", rows - 1).into_bytes(),
         }
+    }
+}
+
+/// What to write so that a line of plain text says `after` where it said `before`.
+fn echoed(before: &str, after: &str) -> String {
+    if let Some(more) = after.strip_prefix(before) {
+        return text::exact(more).into_owned();
+    }
+    if before.strip_prefix(after).is_some_and(|gone| text::width(gone) == 1) {
+        return "\x08 \x08".into();
+    }
+    format!("\r\n{}", text::exact(after))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_in_words_shows_each_letter() {
+        assert_eq!(echoed("loca", "local"), "l");
+        assert_eq!(echoed("local", "loca"), "\x08 \x08");
+        assert_eq!(echoed("local", "x"), "\r\nx");
+        assert_eq!(echoed("", "http://localhost"), "http://localhost");
     }
 }

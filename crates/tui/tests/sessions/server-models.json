@@ -1,0 +1,15 @@
+{
+  "question": "Which models do you want to use?",
+  "list": {
+    "takes_several": true,
+    "other": "Another one, by its id",
+    "entries": [
+      { "group": "Anthropic", "label": "claude-opus-5-6", "detail": "1M", "value": "1" },
+      { "group": "Anthropic", "label": "claude-haiku-5-5", "detail": "200k", "value": "2" },
+      { "group": "OpenAI", "label": "gpt-6-luna", "detail": "400k", "value": "3" },
+      { "group": "Qwen", "label": "qwen3-coder-480b", "detail": "256k", "value": "4" },
+      { "group": "Qwen", "label": "qwen3.5-35b", "detail": "", "value": "5" }
+    ]
+  },
+  "has_a_page_before": true
+}
