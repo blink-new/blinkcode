@@ -184,19 +184,36 @@ async fn read_all(from: &mut Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>)
 }
 
 pub async fn ended(mut child: tokio::process::Child) -> Ended {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     drop(child.stdin.take());
+    let id = child.id().unwrap_or_default();
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let end = async {
-        tokio::join!(read_all(&mut out, &mut stdout), read_all(&mut err, &mut stderr));
-        child.wait().await.unwrap()
+    let (out_is_closed, err_is_closed) = (AtomicBool::new(false), AtomicBool::new(false));
+    let read_out = async {
+        read_all(&mut out, &mut stdout).await;
+        out_is_closed.store(true, Relaxed);
     };
-    let Ok(status) = tokio::time::timeout(HANGS, end).await else {
+    let read_err = async {
+        read_all(&mut err, &mut stderr).await;
+        err_is_closed.store(true, Relaxed);
+    };
+    let in_time = tokio::time::timeout(HANGS, async { tokio::join!(read_out, read_err) }).await.is_ok();
+    let status = if in_time { tokio::time::timeout(HANGS, child.wait()).await.ok() } else { None };
+    let Some(status) = status else {
+        let closed = (out_is_closed.load(Relaxed), err_is_closed.load(Relaxed));
+        println!("PROBE program {id}: status {:?}, stdout and stderr closed {closed:?}", child.try_wait());
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probe.ps1");
+        let mut probe = std::process::Command::new("powershell");
+        probe.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(script).arg(id.to_string());
+        if let Ok(probe) = probe.output() {
+            println!("{}{}", String::from_utf8_lossy(&probe.stdout), String::from_utf8_lossy(&probe.stderr));
+        }
         let (out, err) = (String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
         panic!("the program did not end in {HANGS:?}. It said:\n{out}\n{err}");
     };
     Ended {
-        code: status.code(),
+        code: status.unwrap().code(),
         stdout: String::from_utf8(stdout).expect("stdout is UTF-8"),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     }

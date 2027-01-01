@@ -17,4 +17,4 @@ pub use terminal::{Answers, Key, Terminal, TerminalOptions};
 
 /// How long a test waits before it calls something a hang. CI's machines stand still for many seconds now
 /// and then, and waiting costs time only when something is broken. How fast something is, the speed tests say.
-pub const HANGS: std::time::Duration = std::time::Duration::from_secs(60);
+pub const HANGS: std::time::Duration = std::time::Duration::from_secs(25);
