@@ -105,6 +105,13 @@ async fn a_hidden_tool_is_found() {
     let text = bench.ok("ToolSearch", json!({"query": "issues"})).await;
     let line = r#"{"name":"mcp__tracker__list","description":"List issues.\nMore.","arguments":{}}"#;
     assert_eq!(text, format!("Run these with CallTool:\n{line}"));
+    // A model that searches for what stands in its list must not hear that nothing fits.
+    let more = ToolSpec { name: "mcp__tracker__add".into(), ..bench.host.found.lock().unwrap()[0].clone() };
+    bench.host.found.lock().unwrap().push(more);
+    bench.host.listed.lock().unwrap().push("mcp__tracker__add".into());
+    let text = bench.ok("ToolSearch", json!({"query": "issues"})).await;
+    let listed = "In your list of tools already, so call them directly:\nmcp__tracker__add";
+    assert_eq!(text, format!("{listed}\n\nRun these with CallTool:\n{line}"));
 }
 
 /// The engine opens such a call before it comes here. One that can't be read gets help.

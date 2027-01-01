@@ -554,7 +554,12 @@ fn a_server_that_started_before_the_report_was_there_is_counted() {
     assert_eq!(person.sent(), [Command::Context]);
     let mut report = filling();
     report["report"]["starting"] = json!(["quick"]);
+    // Its tools can be counted already, and then it stands on the page once.
+    let counted = json!({"kind": "server", "name": "quick", "tokens": 300});
+    report["report"]["parts"].as_array_mut().unwrap().push(counted);
     person.sees(None, report.clone());
+    let screen = person.screen();
+    assert!(screen.contains("quick") && !screen.contains("quick is starting"), "{screen}");
     assert_eq!(person.sent(), [Command::Context], "it runs already");
     person.sees(None, report);
     assert_eq!(person.sent(), []);

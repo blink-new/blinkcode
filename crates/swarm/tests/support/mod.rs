@@ -589,6 +589,10 @@ impl SessionHost for Nobody {
     fn find_tools(&self, _: &str) -> Vec<ToolSpec> {
         Vec::new()
     }
+
+    fn is_listed(&self, _: &str) -> bool {
+        false
+    }
     fn background_started(&self, _: &str, _: &str) {}
     fn background_event(&self, _: &str, _: String, _: bool) {}
 }

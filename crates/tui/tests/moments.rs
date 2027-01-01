@@ -511,7 +511,7 @@ fn a_server_that_is_not_running_is_said_on_the_start_page() {
     let mut person = Person::new();
     person.app.server_down(Some(words.into()));
     let screen = person.screen();
-    assert!(screen.contains("Ollama isn't running"), "{screen}");
+    assert!(screen.contains("Ollama isn't running") && !screen.contains('`'), "{screen}");
     person.app.server_down(None);
     assert!(!person.screen().contains("Ollama"));
 

@@ -47,8 +47,7 @@ pub fn context_lines(report: &ContextReport) -> Vec<String> {
     let parts =
         parts.map(|(tokens, what)| format!("{} tokens: {}", format::count(tokens), text::prose(&what)));
     let advice = report.advice.iter().map(|advice| text::spoken(advice));
-    let starting =
-        report.starting.iter().map(|name| format!("MCP server {}: still starting", text::prose(name)));
+    let starting = report.uncounted().map(|name| format!("MCP server {}: still starting", text::prose(name)));
     std::iter::once(format!("{}.", used(report))).chain(parts).chain(starting).chain(advice).collect()
 }
 

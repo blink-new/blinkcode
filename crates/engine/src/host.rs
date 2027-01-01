@@ -864,6 +864,10 @@ impl SessionHost for AgentHost {
         self.tools.find(query)
     }
 
+    fn is_listed(&self, name: &str) -> bool {
+        self.tools.specs().iter().any(|spec| spec.name == name)
+    }
+
     fn folder_changed(&self, folder: &Path) {
         // An agent has a shell of its own, which is nobody else's business.
         if self.id.is_none() {

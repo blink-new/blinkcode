@@ -113,11 +113,10 @@ async fn ten_forty_and_a_hundred_tools_cost_what_they_must() {
         keeps_all(&asked);
         assert_eq!(names(&asked[0]).contains(&tool.as_str()), are_listed, "{count}");
         assert_eq!(asked[0]["messages"].to_string().contains(&tool), !are_listed);
-        assert!(
-            last_text(&asked[1]).contains(r#""arguments":{"#),
-            "the search describes it: {}",
-            last_text(&asked[1])
-        );
+        let found = last_text(&asked[1]);
+        assert!(found.contains(&tool), "{found}");
+        assert_eq!(found.contains("call them directly"), are_listed, "{found}");
+        assert_eq!(found.contains(r#""arguments":{"#), !are_listed, "{found}");
         assert!(asked[2]["messages"].to_string().contains("found it"));
         // Each name has a line, and the message says whose words these are.
         let line = format!(r#"{tool}: \"A tool"#);
@@ -126,6 +125,49 @@ async fn ten_forty_and_a_hundred_tools_cost_what_they_must() {
         // Four letters of JSON are about one token.
         let tokens = asked[0]["tools"].to_string().len() / 4;
         assert!(tokens < 2_200 + if are_listed { 5_000 } else { 0 }, "{count}: {tokens}");
+    }
+}
+
+/// "My notes" are those of a server that keeps some, and the model hears it once.
+#[tokio::test]
+async fn a_server_with_notes_keeps_those_of_the_person() {
+    for (name, is_told) in [("notes", true), ("good", false)] {
+        let stage = Stage::new([Reply::text("One."), Reply::text("Two.")]).await;
+        let asked = play(&stage, json!({name: server("good", json!({}))}), &["go", "go on"]).await;
+        let told = asked[1]["messages"].to_string();
+        assert_eq!(
+            told.matches("keep the person's own notes: mcp__notes__").count(),
+            usize::from(is_told),
+            "{told}"
+        );
+    }
+}
+
+/// A search costs a model that reads again for next to nothing only time.
+#[tokio::test]
+async fn who_reads_again_for_little_keeps_the_whole_list() {
+    for (again, window, are_listed) in [
+        (Some(0.05), 1_000_000, true),
+        (Some(0.05), 60_000, false),
+        (Some(0.1), 1_000_000, false),
+        (None, 1_000_000, false),
+    ] {
+        let stage = Stage::new([Reply::text("Done.")]).await;
+        let mut prices = vec![
+            json!({"unit": "input_token", "per": 1_000_000, "usd": 1.0}),
+            json!({"unit": "output_token", "per": 1_000_000, "usd": 5.0}),
+        ];
+        prices.extend(again.map(|usd| json!({"unit": "cache_read_token", "per": 1_000_000, "usd": usd})));
+        let model = json!({"id": "test/reader", "type": "language", "context_window": window,
+            "max_tokens": 8_000, "supported_parameters": ["tools"], "prices": prices});
+        stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [model]})));
+        let servers = json!({"mcpServers": {"many": server("many", json!({"TOOLS": "80"}))}}).to_string();
+        let args = ["-p", "go", "--model", "test/reader", "--mcp-config", &servers];
+        let ended = stage.run(&args).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let asked = stage.asked();
+        let is_in_list = names(&asked[0]).contains(&"mcp__many__tool_79");
+        assert_eq!(is_in_list, are_listed, "{again:?} {window}");
     }
 }
 

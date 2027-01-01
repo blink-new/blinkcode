@@ -183,6 +183,7 @@ pub struct Host {
     pub agents: Mutex<Vec<AgentRequest>>,
     pub skills: Mutex<Vec<(String, String)>>,
     pub found: Mutex<Vec<ToolSpec>>,
+    pub listed: Mutex<Vec<String>>,
     pub is_starting: std::sync::atomic::AtomicBool,
     pub started: Mutex<Vec<(String, String)>>,
     pub events: Mutex<Vec<(String, String, bool)>>,
@@ -242,6 +243,10 @@ impl SessionHost for Host {
 
     fn find_tools(&self, _query: &str) -> Vec<ToolSpec> {
         self.found.lock().unwrap().clone()
+    }
+
+    fn is_listed(&self, name: &str) -> bool {
+        self.listed.lock().unwrap().iter().any(|listed| listed == name)
     }
 
     fn background_started(&self, id: &str, title: &str) {

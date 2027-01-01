@@ -83,6 +83,10 @@ impl SessionHost for Nothing {
         Vec::new()
     }
 
+    fn is_listed(&self, _: &str) -> bool {
+        false
+    }
+
     fn background_started(&self, _id: &str, _title: &str) {}
 
     fn background_event(&self, _id: &str, _note: String, _ended: bool) {}

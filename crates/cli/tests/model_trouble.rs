@@ -293,7 +293,7 @@ async fn the_start_page_says_that_a_server_here_is_not_running() {
             is_idle(screen) && screen.contains(&format!("Ollama isn't running at http://{place}"))
         })
         .unwrap();
-    wait_for_words(&terminal, "Start it with `ollama serve`, or open the app.");
+    wait_for_words(&terminal, "Start it with ollama serve, or open the app.");
 
     let server = TcpListener::bind(&place).await.unwrap();
     tokio::spawn(async move {

@@ -1,15 +1,22 @@
 //! The MCP servers of a session, in the form the engine asks for.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use blinkcode_api::Tool;
 use blinkcode_config::{Config, Extensions};
-use blinkcode_engine::ToolSource;
+use blinkcode_engine::{ModelInfo, ToolSource};
 use blinkcode_mcp::{ServerState, Toolset};
 use blinkcode_protocol::{ToolContent, ToolSpec};
 use serde_json::{Value, json};
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, notes};
 use crate::servers::{self, ServerFiles, Servers};
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
@@ -91,8 +98,10 @@ impl blinkcode_engine::Servers for SessionServers {
         told.collect()
     }
 
-    fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource> {
-        Arc::new(OfAgent(self.0.mcp.toolset(context_window)))
+    fn for_agent(&self, model: &ModelInfo) -> Arc<dyn ToolSource> {
+        let rereads_cheaply = model.price.is_some_and(|price| price.rereads_cheaply());
+        let tools = self.0.mcp.toolset(model.context_window).rereads_cheaply(rereads_cheaply);
+        Arc::new(OfAgent { tools, knows_of_notes: AtomicBool::new(false) })
     }
 
     fn starting(&self) -> Vec<String> {
@@ -110,40 +119,49 @@ impl blinkcode_engine::Servers for SessionServers {
     }
 }
 
-struct OfAgent(Toolset);
+struct OfAgent {
+    tools: Toolset,
+    /// Whether the model was told where the person's own notes are.
+    knows_of_notes: AtomicBool,
+}
 
 #[async_trait::async_trait]
 impl ToolSource for OfAgent {
     fn update(&self) -> Option<String> {
-        self.0.update()
+        let told = self.tools.update();
+        let notes = notes::of_the_person(&self.tools.names())
+            .filter(|_| !self.knows_of_notes.swap(true, Ordering::Relaxed));
+        let told: Vec<String> = told.into_iter().chain(notes).collect();
+        (!told.is_empty()).then(|| told.join("\n\n"))
     }
 
     async fn arrive(&self) -> bool {
-        self.0.arrive(ASKED_FOR).await
+        self.tools.arrive(ASKED_FOR).await
     }
 
     fn is_starting(&self) -> bool {
-        self.0.is_starting()
+        self.tools.is_starting()
     }
 
     fn has_any(&self) -> bool {
-        self.0.has_any()
+        self.tools.has_any()
     }
 
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        self.0.tools()
+        self.tools.tools()
     }
 
     fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.0.take(name)
+        self.tools.take(name)
     }
 
     fn forgotten(&self) {
-        self.0.forgotten();
+        self.tools.forgotten();
+        self.knows_of_notes.store(false, Ordering::Relaxed);
     }
 
     fn find(&self, query: &str) -> Vec<ToolSpec> {
-        self.0.find(query)
+        self.tools.find(query)
     }
 }
 

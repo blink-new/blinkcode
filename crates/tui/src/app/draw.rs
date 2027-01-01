@@ -232,7 +232,7 @@ impl App {
         };
         if let Some(words) = &self.server_down {
             let none = Line::default();
-            wrap(&Line::new(&text::prose(words), SOFT), place.width, &none, &none, &mut notes);
+            wrap(&Line::with_code(&text::prose(words), SOFT), place.width, &none, &none, &mut notes);
         }
         if notes.len() > MOST_NOTES || self.transcript.is_scrolled() {
             // They matter more than a name in large letters.

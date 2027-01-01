@@ -1062,7 +1062,7 @@ impl Servers for FakeServers {
         Vec::new()
     }
 
-    fn for_agent(&self, _: u64) -> Arc<dyn ToolSource> {
+    fn for_agent(&self, _: &ModelInfo) -> Arc<dyn ToolSource> {
         Arc::new(FakeSource::default())
     }
 

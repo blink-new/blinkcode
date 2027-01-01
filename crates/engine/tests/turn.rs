@@ -2,10 +2,15 @@
 
 mod support;
 
-use blinkcode_api::{ModelError, ToolOutput};
-use blinkcode_engine::{Limits, ModelInfo};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use blinkcode_api::{ModelError, Tool, ToolOutput};
+use blinkcode_engine::{Limits, ModelInfo, Servers, ToolSource};
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, Schedule,
+    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, Schedule, ToolSpec,
     TurnOutcome, Usage, When,
 };
 use support::*;
@@ -676,4 +681,61 @@ async fn a_resumed_session_sends_the_same_history_and_keeps_its_spending() {
     assert_eq!(before[..], after[..before.len()]);
     assert_eq!(after.last().unwrap().plain_text(), "two");
     assert!((session.spent().usd - 3.21).abs() < 1e-9);
+}
+
+/// A server that has started a moment after its tools were counted.
+#[derive(Default)]
+struct JustNow(Arc<AtomicBool>);
+
+#[async_trait::async_trait]
+impl Servers for JustNow {
+    async fn ready(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn for_agent(&self, _: &ModelInfo) -> Arc<dyn ToolSource> {
+        Arc::new(Self(Arc::clone(&self.0)))
+    }
+
+    fn starting(&self) -> Vec<String> {
+        if self.0.load(Ordering::SeqCst) { Vec::new() } else { vec!["big".into()] }
+    }
+
+    async fn end(&self) {}
+}
+
+impl ToolSource for JustNow {
+    fn update(&self) -> Option<String> {
+        self.0.store(true, Ordering::SeqCst);
+        None
+    }
+
+    fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        Vec::new()
+    }
+
+    fn take(&self, _: &str) -> Option<Arc<dyn Tool>> {
+        None
+    }
+
+    fn find(&self, _: &str) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+}
+
+/// It stands among those that start, so whoever shows this asks again. It used to stand nowhere.
+#[tokio::test]
+async fn a_server_that_starts_while_the_context_is_counted_is_not_lost() {
+    let mut stage = Stage::new([]);
+    stage.servers = Some(Arc::new(JustNow::default()));
+    let session = stage.start();
+    for expected in [vec!["big".to_owned()], Vec::new()] {
+        session.send(Command::Context).await;
+        let report = loop {
+            if let EventBody::Context { report } = session.next_event().await.unwrap().body {
+                break report;
+            }
+        };
+        assert_eq!(report.starting, expected);
+    }
 }
