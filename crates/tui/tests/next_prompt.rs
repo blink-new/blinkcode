@@ -189,7 +189,8 @@ fn its_cost_has_a_name() {
     person.size = (100, 60);
     person.types("/usage");
     person.press(Code::Escape);
-    let screen = person.press(Key::new(Code::Enter));
+    person.press(Key::new(Code::Enter));
+    let screen = person.press(Code::Char('d'));
     assert!(screen.contains("Suggestions"), "{screen}");
     person.app.input(Input::Key(Code::Escape.into()));
 }
