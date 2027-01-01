@@ -260,20 +260,62 @@ fn a_paste_says_how_it_is_read() {
     );
 }
 
-/// While it works, the end of that row says what Enter and Tab do. Beside a paste it says how that is read, and never
-/// both on top of each other.
+/// Three hints want the end of that row: how a paste is read, that a draft waits, and what Enter and Tab do while it
+/// works. One of them stands there, in this order, and in no width is one written over another or over what was typed.
 #[test]
 fn two_hints_never_share_the_end_of_a_row() {
-    let mut person = Person::with_agents(0);
-    person.app.input(Input::Paste((1..=12).map(|n| format!("line {n}\n")).collect()));
-    let end = |screen: &str| {
-        let row = screen.lines().find(|row| row.contains("[pasted 12 lines]")).unwrap();
-        row.split_once(" lines]").unwrap().1.trim().to_owned()
+    const READ: &str = "ctrl+o to read";
+    const WAITS: &str = "Draft saved    esc restore";
+    const WAYS: &str = "enter send now    tab after this";
+    let paste = |person: &mut Person| {
+        person.app.input(Input::Paste((1..=12).map(|n| format!("line {n}\n")).collect()));
     };
-    let screen = person.screen();
-    assert_eq!(end(&screen), "ctrl+o to read", "{screen}");
-    let screen = person.types(" and now?");
-    let end = end(&screen);
-    assert!(end.starts_with("and now?") && end.ends_with("enter send now    tab after this"), "{screen}");
-    assert!(!end.contains("ctrl+o"), "{screen}");
+    for width in 40..=120 {
+        let one = |person: &mut Person, typed: &str, hint: &str| {
+            let screen = person.screen();
+            let row = screen.lines().find(|row| row.contains(typed)).unwrap_or_else(|| panic!("{screen}"));
+            let end = row.split_once(typed).unwrap().1.trim();
+            // With twenty cells to spare it has to be there. With fewer it may be missing, and never in pieces.
+            let has_room = typed.len() + hint.len() + 20 <= width;
+            let is_right = end == hint || end.is_empty() && !has_room;
+            assert!(is_right, "{width}: `{end}` and not `{hint}`\n{screen}");
+        };
+        let mut person = Person::with_agents(0);
+        person.size.0 = width;
+        paste(&mut person);
+        one(&mut person, "[pasted 12 lines]", READ);
+        person.types(" and now?");
+        one(&mut person, "[pasted 12 lines] and now?", WAYS);
+
+        let mut person = Person::with_agents(0);
+        person.size.0 = width;
+        person.types("half a thought");
+        one(&mut person, "half a thought", WAYS);
+        person.ctrl('p');
+        person.types("rename ");
+        paste(&mut person);
+        one(&mut person, "/rename [pasted 12 lines]", READ);
+        person.types(" x");
+        one(&mut person, "/rename [pasted 12 lines] x", WAITS);
+
+        // A list of choices is open, and what waits is said all the same.
+        let mut person = Person::with_agents(0);
+        person.size.0 = width;
+        person.types("half a thought");
+        person.press(Key { alt: true, ..Key::new(Code::Char('t')) });
+        one(&mut person, "/effort", WAITS);
+    }
+    // In two rows the first is full, and the cursor stands in the second.
+    let mut person = Person::with_agents(0);
+    person.size.0 = 60;
+    let screen = person.types(&format!("{}end", "word ".repeat(11)));
+    assert_eq!(screen.matches("word").count(), 11, "{screen}");
+    // Where the text ends counts, and not where the cursor is.
+    let mut person = Person::with_agents(0);
+    person.size.0 = 70;
+    person.types("half a thought");
+    person.ctrl('p');
+    person.types(&format!("rename {}end", "word ".repeat(9)));
+    let screen = person.press(Code::Home);
+    assert!(screen.matches("word").count() == 9 && screen.contains("word end"), "{screen}");
 }

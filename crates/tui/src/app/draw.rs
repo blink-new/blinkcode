@@ -37,6 +37,8 @@ const MOST_NOTES: usize = 6;
 
 /// What the two keys do with a prompt while the model works.
 const NOW_OR_LATER: &str = "enter send now    tab after this";
+/// A key began a command while something was being written.
+const DRAFT_WAITS: &str = "Draft saved    esc restore";
 /// Cells for what the model thinks right now.
 const LEAST_THOUGHT: usize = 16;
 
@@ -539,42 +541,18 @@ impl App {
         for (at, row) in rows.iter().skip(skipped).take(count).enumerate() {
             frame::put_in_field(screen, place, top + at, &row.line);
         }
+        let at_cursor = top + row - skipped;
+        let mut end = place.left + rows[row].line.width();
         if self.draft.is_empty() {
-            self.draw_hint(screen, place, top, is_start);
+            end = self.draw_hint(screen, place, top, is_start);
         } else if let Some(hint) =
             self.what_may_follow().filter(|_| self.menu.is_none() && place.width > col + 1)
         {
             let hint = text::shorten(&hint, place.width - col - 1);
-            screen.put(place.left + col + 1, top + row - skipped, place.right, &hint, SOFT.on(Paper::Field));
+            end = screen.put(place.left + col + 1, at_cursor, place.right, &hint, SOFT.on(Paper::Field));
         }
-        if self.has_covered_draft() && rows.len() == 1 {
-            const WAITS: &str = "Draft saved    esc restore";
-            let from = place.right.saturating_sub(2 + text::width(WAITS));
-            let used = self.what_may_follow().map_or(0, |hint| text::width(&hint) + 1);
-            if place.left + col + used + 3 < from {
-                screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
-            }
-        }
-        // Both would stand at the end of the first row, and the paste says it only while the cursor is beside it.
-        let mut is_taken = false;
-        if self.draft.is_beside_paste() && self.menu.is_none() {
-            let (from, at) = (place.right.saturating_sub(2 + text::width(TO_READ)), top + row - skipped);
-            if place.left + rows[row].line.width() + 3 < from {
-                let end = screen.put(from, at, place.right, TO_READ, SOFT.on(Paper::Field));
-                let key = Key { ctrl: true, ..Key::new(Code::Char('o')) };
-                screen.areas.push(Area::new(at, from..end, Hit::Key(key)));
-                is_taken = at == top;
-            }
-        }
-        let has_room = place.left + col + text::width(NOW_OR_LATER) + 5 < place.right;
-        if self.has_two_ways() && has_room && !is_taken {
-            let mut from = place.right - text::width(NOW_OR_LATER) - 2;
-            for part in NOW_OR_LATER.split_inclusive(' ') {
-                let is_key = matches!(part.trim(), "enter" | "tab");
-                let style = if is_key { ACCENT.bold() } else { SOFT };
-                from = screen.put(from, top, place.right, part, style.on(Paper::Field));
-            }
-        }
+        let first_end = if row == skipped { end } else { place.left + rows[skipped].line.width() };
+        self.draw_end(screen, place, (top, first_end), (at_cursor, end), is_start);
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
         let above = self.draw_pictures(screen, place, first);
@@ -582,10 +560,47 @@ impl App {
         above
     }
 
-    /// While it works a prompt can go out at once or wait for the end, and nothing else has the end of its first row.
+    /// The end of a row of the prompt has room for one hint, and only this decides which: the first that holds. Each comes
+    /// with its row: where that is on the screen, and where its text ends.
+    fn draw_end(
+        &self,
+        screen: &mut Screen,
+        place: &Place,
+        first: (usize, usize),
+        at_cursor: (usize, usize),
+        is_start: bool,
+    ) {
+        let hints = [
+            (self.draft.is_beside_paste() && self.menu.is_none(), TO_READ, at_cursor),
+            (self.has_covered_draft(), DRAFT_WAITS, first),
+            (self.has_two_ways(), NOW_OR_LATER, first),
+        ];
+        let Some((_, words, (row, end))) = hints.into_iter().find(|(holds, ..)| *holds) else {
+            if self.draft.is_empty() {
+                self.draw_first_keys(screen, place, first, is_start);
+            }
+            return;
+        };
+        let from = place.right.saturating_sub(2 + text::width(words));
+        if end + 3 >= from {
+            return;
+        }
+        let mut at = from;
+        for part in words.split_inclusive(' ') {
+            let is_key = matches!(part.trim(), "enter" | "tab");
+            let style = if is_key { ACCENT.bold() } else { SOFT };
+            at = screen.put(at, row, place.right, part, style.on(Paper::Field));
+        }
+        if words == TO_READ {
+            let key = Key { ctrl: true, ..Key::new(Code::Char('o')) };
+            screen.areas.push(Area::new(row, from..at, Hit::Key(key)));
+        }
+    }
+
+    /// While it works a prompt can go out at once or wait for the end.
     fn has_two_ways(&self) -> bool {
         let is_prompt = !self.draft.is_blank() && !self.draft.is_own() && !self.is_command;
-        let is_free = self.menu.is_none() && self.panel.is_none() && !self.has_covered_draft();
+        let is_free = self.menu.is_none() && self.panel.is_none();
         self.turn.is_some() && self.shown_agent.is_none() && is_prompt && is_free
     }
 
@@ -641,8 +656,8 @@ impl App {
             .filter(|argument| !argument.is_empty())
     }
 
-    /// What can be written in the empty field, and at its end how to find everything else.
-    fn draw_hint(&mut self, screen: &mut Screen, place: &Place, row: usize, is_start: bool) {
+    /// What can be written in the empty field. Gives where that ends.
+    fn draw_hint(&mut self, screen: &mut Screen, place: &Place, row: usize, is_start: bool) -> usize {
         let agent = self.shown_agent.as_deref().and_then(|id| self.agents.get(id));
         let agent = agent.map(|agent| text::exact(&agent.name).into_owned());
         let is_search = self.menu.as_ref().is_some_and(|menu| menu.title().is_some());
@@ -670,8 +685,20 @@ impl App {
             let cols = from..from + "esc back".len();
             screen.areas.push(Area::new(row, cols, Hit::Key(Code::Escape.into())));
         }
+        end
+    }
+
+    /// How to find everything else, at the end of the empty field.
+    fn draw_first_keys(
+        &self,
+        screen: &mut Screen,
+        place: &Place,
+        (row, end): (usize, usize),
+        is_start: bool,
+    ) {
+        let is_search = self.menu.as_ref().is_some_and(|menu| menu.title().is_some());
         // On the first screen they have a row of their own.
-        if is_search || self.draft.is_own() || agent.is_some() || is_start {
+        if is_search || self.draft.is_own() || self.shown_agent.is_some() || is_start {
             return;
         }
         let mut right = place.right.saturating_sub(2);
