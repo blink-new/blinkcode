@@ -681,7 +681,7 @@ mod tests {
             alone: false,
             local_ports: vec![],
         };
-        let sandbox = |writable: &[&str], network| hiding(&["/home/.ssh"], writable, network);
+        let sandbox = |writable: &[&str], network| hiding(&["/home/dev/.ssh"], writable, network);
         let command = Access::Execute {
             command: "one".into(),
             cwd: "/p".into(),
@@ -698,7 +698,7 @@ mod tests {
         assert!(first.covers(&next(&["/p"], false)), "less is no question");
         assert!(!first.covers(&next(&["/p", "/tmp", "/added"], false)));
         assert!(!first.covers(&next(&["/p"], true)));
-        let in_temporary = in_session("/tmp/x/1", &hiding(&["/home/.ssh", "/tmp/x"], &["/p"], false));
+        let in_temporary = in_session("/tmp/x/1", &hiding(&["/home/dev/.ssh", "/tmp/x"], &["/p"], false));
         assert!(first.covers(&in_temporary) && in_temporary.covers(&next(&["/p"], false)));
         assert!(!first.covers(&in_session("/data/2", &hiding(&[], &["/p"], false))), "it can read the keys");
         let outside = in_session("/data/2", &Confinement::None);
