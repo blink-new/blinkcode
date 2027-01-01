@@ -348,12 +348,51 @@ fn pastes(person: &mut Person, text: &str) {
     }
 }
 
-/// A path, a text of several lines and a slash in a sentence are words, and so is a name that is no command.
+/// A name that we don't have, alone on the pasted line, is answered here as a typed one is, and costs nothing. Who
+/// means it as words presses Enter again.
+#[test]
+fn a_pasted_name_that_is_no_command_is_answered_first() {
+    for (text, says) in [
+        ("/voice", "Blink Code doesn't support this command"),
+        (" /vim\n", "Vim shortcuts aren't available"),
+        ("/nonsense", "Unknown command /nonsense."),
+        ("/loginx", "Did you mean /login?"),
+    ] {
+        let mut person = with_a_skill();
+        pastes(&mut person, text);
+        let screen = person.press(Code::Enter);
+        assert!(screen.contains(says) && screen.contains("enter send as a"), "{text:?}: {screen}");
+        assert!(screen.marks(text.trim()) && person.sent().is_empty(), "{text:?}: {screen}");
+        person.press(Code::Enter);
+        assert_eq!(sent(&mut person), [(text.trim().to_owned(), false)], "{text:?}");
+    }
+    // Any key between them, and it is answered once more.
+    let mut person = with_a_skill();
+    pastes(&mut person, "/voice");
+    person.press(Code::Enter);
+    person.press(Code::Left);
+    assert!(person.press(Code::Enter).contains("doesn't support") && person.sent().is_empty());
+    // Typed afterwards, it leaves the line free, as it always did.
+    person.press(Code::End);
+    person.ctrl('u');
+    person.types("/voice");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("doesn't support") && !screen.contains("enter send as a"), "{screen}");
+    assert!(!screen.contains("/voice"), "{screen}");
+}
+
+/// A path, a text of several lines and a slash in a sentence are words, and so is such a name with words behind it.
 #[test]
 fn a_pasted_path_is_no_command() {
-    for text in
-        ["/usr/local/bin", "/usr/local/bin is missing", "/model\nopus", "see /login", "/nonsense", "/loginx"]
-    {
+    for text in [
+        "/usr/local/bin",
+        "/usr/local/bin is missing",
+        "/etc/hosts",
+        "/notes.txt",
+        "/voice is too quiet",
+        "/model\nopus",
+        "see /login",
+    ] {
         let mut person = with_a_skill();
         pastes(&mut person, text);
         person.press(Code::Enter);

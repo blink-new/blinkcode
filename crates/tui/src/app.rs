@@ -339,6 +339,8 @@ pub struct App {
     confirmed_message: Option<String>,
     /// A command that was just answered with words and still stands in the prompt.
     answered: Option<String>,
+    /// The name behind a slash that was pasted last. It may be meant as words.
+    pasted_name: Option<String>,
     custom: Vec<CustomCommand>,
     /// The kinds of agents, those of the person and ours.
     kinds: [Vec<(String, String)>; 2],
@@ -760,6 +762,7 @@ impl App {
             clicked: None,
             pointer: None,
             confirmed_message: None,
+            pasted_name: None,
             answered: None,
             custom: Vec::new(),
             kinds: Default::default(),
@@ -1584,7 +1587,14 @@ impl App {
     }
 
     fn take_dropped(&mut self, text: &str, files: Option<Vec<Dropped>>) {
-        let Some(files) = files else { return self.draft.paste(text) };
+        let Some(files) = files else {
+            // A name alone behind a slash was copied as a command, also where it is none of ours.
+            let name = Some(text.trim()).filter(|name| keys::is_name_after_slash(name));
+            let name = name.filter(|_| self.draft.is_empty());
+            self.is_command |= name.is_some();
+            self.pasted_name = name.map(str::to_owned);
+            return self.draft.paste(name.unwrap_or(text));
+        };
         for file in files {
             match file {
                 Dropped::Image(chip, small) => {

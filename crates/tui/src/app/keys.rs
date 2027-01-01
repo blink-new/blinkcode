@@ -527,6 +527,7 @@ impl App {
             Code::Char(letter) if !key.ctrl => {
                 if was_empty {
                     self.is_command = letter == '/' && !self.draft.is_own();
+                    self.pasted_name = None;
                 }
                 self.complete(key);
             }
@@ -903,10 +904,17 @@ impl App {
                 self.say(&why);
                 return true;
             }
-            Asked::Elsewhere(why) => {
+            Asked::Elsewhere(why) if self.pasted_name.as_deref() != Some(text) => {
                 // No letter of it can be corrected, so the line is free again.
                 self.draft.take();
                 self.say(why);
+                return true;
+            }
+            // What somebody has copied can be meant as words all the same.
+            Asked::Elsewhere(_) if self.is_confirmed(text) => return false,
+            Asked::Elsewhere(why) => {
+                self.answered = Some(text.to_owned());
+                self.say(&format!("{why}    enter send as a message"));
                 return true;
             }
             // What stands behind it is a prompt like any other, with its pastes and pictures.
@@ -2204,9 +2212,9 @@ impl App {
 }
 
 /// It may be the beginning of a command's name, and is no path.
-fn is_name_after_slash(word: &str) -> bool {
-    let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '.', '\\']);
-    word.strip_prefix('/').is_some_and(is_name)
+pub(super) fn is_name_after_slash(word: &str) -> bool {
+    let is_none = |letter: char| letter.is_whitespace() || matches!(letter, '/' | '.' | '\\');
+    word.strip_prefix('/').is_some_and(|name| !name.is_empty() && !name.contains(is_none))
 }
 
 fn first_sentence(text: &str) -> &str {
