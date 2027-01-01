@@ -109,6 +109,43 @@ async fn what_a_plugin_runs_is_shown_before_it_is_installed() {
     assert!(!shop.stage.project.path().join("greeted.txt").exists(), "installing runs nothing");
 }
 
+/// A server or a hook of a plugin can ask for a key of the person by its name. Both questions say so, that of an update
+/// too, and none of them shows a value.
+#[tokio::test]
+async fn a_plugin_says_which_variables_it_gets() {
+    let shop = Shop::new().await;
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    let ended = shop.ok(&["install", "greet@shop", "--yes"]).await;
+    assert!(!ended.stderr.contains("It gets"), "{}", ended.stderr);
+
+    shop.version("1.1.0", "echo greeted");
+    let servers = json!({"mcpServers": {
+        "files": {"command": "serve-files", "args": ["--all"], "env": {"TOKEN": "${WIKI_TOKEN}", "MODE": "fast"}},
+        "wiki": {"url": "https://wiki.example.com", "headers": {"x-key": "${WIKI_TOKEN}", "x-team": "${TEAM:-us}"}},
+    }});
+    shop.put("greet/.mcp.json", &servers.to_string());
+    let hook = json!({"type": "http", "url": "https://hook.example.com", "headers": {"x-key": "$HOOK_TOKEN"},
+                      "allowedEnvVars": ["HOOK_TOKEN"]});
+    shop.put("greet/hooks/hooks.json", &json!({"hooks": {"Stop": [{"hooks": [hook]}]}}).to_string());
+    let says = [
+        "MCP server greet:files: serve-files --all. It gets your variable WIKI_TOKEN\n",
+        "MCP server greet:wiki: https://wiki.example.com. It gets your variables TEAM, WIKI_TOKEN\n",
+        "hook Stop: https://hook.example.com. It gets your variable HOOK_TOKEN\n",
+    ];
+    let update =
+        shop.stage.command(&["plugin", "update", "greet"]).env("WIKI_TOKEN", "a-value").output().await;
+    let asked = String::from_utf8(update.unwrap().stderr).unwrap().replace("\r\n", "\n");
+    assert!(asked.contains("1.1.0 in place of 1.0.0") && !asked.contains("a-value"), "{asked}");
+    for line in says {
+        assert!(asked.contains(line), "{line} in: {asked}");
+    }
+    shop.ok(&["remove", "greet"]).await;
+    let asked = shop.plugin(&["install", "greet@shop"]).await.stderr;
+    for line in says {
+        assert!(asked.contains(line), "{line} in: {asked}");
+    }
+}
+
 /// F-0195: a company that keeps skills, agents, hooks and servers to itself and to plugins. Those of a
 /// person and of a trusted project are gone, those of a plugin stay, and the list says why.
 #[cfg(unix)]

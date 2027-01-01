@@ -1,8 +1,9 @@
 //! Filling in `${NAME}` when a server starts, and what a server gets to see of the environment.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) use blinkcode_config::{Piece, names_in, pieces};
 use serde_json::Value;
 use url::Url;
 
@@ -195,24 +196,6 @@ fn path_without(path: &str, project: &Path) -> String {
     std::env::join_paths(kept).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// Every variable an entry reads, for the question whether it may run.
-pub(crate) fn names_in(definition: &Value) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let mut waiting = vec![definition];
-    while let Some(value) = waiting.pop() {
-        match value {
-            Value::String(text) => names.extend(pieces(text).into_iter().filter_map(|piece| match piece {
-                Piece::Variable { name, .. } if !name.ends_with("_PROJECT_DIR") => Some(name.to_owned()),
-                _ => None,
-            })),
-            Value::Array(items) => waiting.extend(items),
-            Value::Object(map) => waiting.extend(map.values()),
-            _ => {}
-        }
-    }
-    names
-}
-
 /// The text with each kept key as `${secret}`, because the rest of the name says nothing.
 pub fn without_key_names(text: &str) -> String {
     let pieces = pieces(text).into_iter().map(|piece| match piece {
@@ -222,39 +205,6 @@ pub fn without_key_names(text: &str) -> String {
         Piece::Variable { name, default: Some(default) } => format!("${{{name}:-{default}}}"),
     });
     pieces.collect()
-}
-
-pub(crate) enum Piece<'a> {
-    Text(&'a str),
-    /// `${secret:…}`: a key that is kept somewhere else.
-    Key(&'a str),
-    Variable {
-        name: &'a str,
-        default: Option<&'a str>,
-    },
-}
-
-pub(crate) fn pieces(text: &str) -> Vec<Piece<'_>> {
-    let mut pieces = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("${") {
-        let Some(length) = rest[start..].find('}') else { break };
-        let inside = &rest[start + 2..start + length];
-        let (name, default) =
-            inside.split_once(":-").map_or((inside, None), |(name, default)| (name, Some(default)));
-        let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        pieces.push(Piece::Text(&rest[..start]));
-        pieces.push(if let Some(key) = inside.strip_prefix("secret:") {
-            Piece::Key(key)
-        } else if valid {
-            Piece::Variable { name, default }
-        } else {
-            Piece::Text(&rest[start..=start + length])
-        });
-        rest = &rest[start + length + 1..];
-    }
-    pieces.push(Piece::Text(rest));
-    pieces
 }
 
 #[cfg(test)]
@@ -337,12 +287,5 @@ mod tests {
         let config = ServerConfig::parse("a", &json!({"command": "a"})).unwrap();
         let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
         assert_eq!(variables().launch(launch, Path::new("/own"), None).unwrap().cwd, Some("/own".into()));
-    }
-
-    #[test]
-    fn a_review_names_every_variable_an_entry_reads() {
-        let entry =
-            json!({"url": "https://${HOST}/", "headers": {"a": ["${A:-b}"]}, "x": "${CLAUDE_PROJECT_DIR}"});
-        assert_eq!(names_in(&entry).into_iter().collect::<Vec<_>>(), ["A", "HOST"]);
     }
 }

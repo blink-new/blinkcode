@@ -31,6 +31,7 @@ use crate::{
     jsonc::{self, Edit, Node},
     runs::{self, lines_of_hook},
     shape::Shaped,
+    variables::names_in,
 };
 
 /// Limits for what one plugin may bring.
@@ -165,8 +166,8 @@ pub struct Fetched {
     pub commit: Option<String>,
     pub sha256: String,
     pub source: String,
-    /// Everything it would run once it is on: hooks and MCP servers as command lines, and what its
-    /// skills may do without a question.
+    /// Everything it would run once it is on: hooks and MCP servers as command lines with the variables they
+    /// get by name, and what its skills may do without a question.
     pub runs: Vec<String>,
     /// What each of its skills may do without a question, by [`place_in`]. It stands in `runs` too, and is
     /// kept with the install: only what a yes named counts later.
@@ -2131,7 +2132,18 @@ fn line_of(handler: &crate::HookHandler) -> String {
 
 fn hook_line(of: Option<&str>, hook: &Hook) -> String {
     let of = of.map(|of| format!("{of}, ")).unwrap_or_default();
-    format!("{of}hook {}: {}", hook.event, clean(&line_of(&hook.handler)))
+    let sent = hook.handler.url.iter().flat_map(|_| hook.handler.allowed_env_vars.iter().map(String::as_str));
+    format!("{of}hook {}: {}{}", hook.event, clean(&line_of(&hook.handler)), gets(sent))
+}
+
+/// The variables of the person that something of a plugin asks for by name. A key can be among them.
+fn gets<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<String> = names.map(clean).collect();
+    match &names[..] {
+        [] => String::new(),
+        [one] => format!(". It gets your variable {one}"),
+        more => format!(". It gets your variables {}", more.join(", ")),
+    }
 }
 
 fn server_line(of: Option<&str>, name: &str, entry: &McpEntry) -> String {
@@ -2139,7 +2151,9 @@ fn server_line(of: Option<&str>, name: &str, entry: &McpEntry) -> String {
     let line = entry.command.iter().chain(&entry.args).cloned().collect::<Vec<_>>().join(" ");
     let what = entry.url.as_deref().unwrap_or(&line);
     let headers = entry.headers_helper.as_ref().map(|line| format!(", and for its headers: {line}"));
-    format!("{of}MCP server {name}: {}", clean(&(what.to_owned() + &headers.unwrap_or_default())))
+    let names = names_in(&serde_json::to_value(entry).unwrap_or_default());
+    let gets = gets(names.iter().map(String::as_str));
+    format!("{of}MCP server {name}: {}{gets}", clean(&(what.to_owned() + &headers.unwrap_or_default())))
 }
 
 fn parts_of(plugin: &Plugin) -> Parts {

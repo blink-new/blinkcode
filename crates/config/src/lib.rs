@@ -53,6 +53,7 @@ mod start;
 mod text;
 mod tool_names;
 mod trust;
+mod variables;
 
 pub use check::clean;
 pub use company::CompanyRules;
@@ -85,3 +86,4 @@ pub use spending::{Period, Room, SetAside, Spending, SpendingLimit, Totals};
 pub use start::{Cleared, NotStarted, Program, Refusal, RunFile, Start};
 pub use tool_names::{TOOLS, with_our_name};
 pub use trust::Trust;
+pub use variables::{Piece, names_in, pieces};
