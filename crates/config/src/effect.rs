@@ -25,9 +25,6 @@ const fn idle(path: &'static str) -> Idle {
 pub const IDLE: &[Idle] = &[
     idle("smallModel"),
     idle("pluginOptions"),
-    idle("announcements"),
-    idle("language"),
-    idle("outputStyle"),
     Idle {
         says: Some("Blink Code sends no records to anybody, so `telemetry` has no effect."),
         ..idle("telemetry")

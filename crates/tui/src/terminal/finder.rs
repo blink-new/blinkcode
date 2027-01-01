@@ -16,7 +16,7 @@ use crate::{
     all_output::AllOutput,
     app::RESULTS,
     changes::Since,
-    commands::{Choice, SessionReply, SessionWish},
+    commands::{CarriedOut, Choice, SessionReply, SessionWish},
     fuzzy,
     hooks::HookRow,
     names,
@@ -178,6 +178,17 @@ pub trait Host: Send + Sync {
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())
+    }
+
+    /// What may follow a command that this program carries out, such as `config`, with these words
+    /// in it. A value that ends with `=` wants more behind it.
+    fn arguments(&self, _command: &str, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
+    /// Carry such a command out.
+    fn carry_out(&self, command: &str, _argument: &str) -> CarriedOut {
+        CarriedOut { said: Some(format!("There is no /{command} here")), ..CarriedOut::default() }
     }
 
     /// Sign in to Blink with the terminal that is given back meanwhile. `None` when the person

@@ -19,7 +19,8 @@ use super::{
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
-    told_hooks, used_skills,
+    init, told_hooks, used_skills,
+    voice::Voice,
 };
 
 const REVIEW: &str = "review";
@@ -55,12 +56,18 @@ struct Around {
     told: Mutex<HashMap<Option<String>, Instructions>>,
     /// What the person has heard about skills.
     said: Mutex<HashSet<String>>,
+    /// How the main agent was told to write at the start, and last.
+    first_voice: Voice,
+    voice: Mutex<Voice>,
 }
 
 impl Around {
     fn new(ground: &Ground<'_>, draft: &Draft) -> Self {
         let beginning = Beginning::of(ground);
+        let voice = Voice::of(&ground.config, &ground.found);
         Self {
+            first_voice: voice.clone(),
+            voice: Mutex::new(voice),
             live: Arc::clone(&ground.live),
             seen: Mutex::new(ground.live.now()),
             refuses: Arc::clone(&draft.refuses),
@@ -233,11 +240,48 @@ fn author_of(skill: &Skill) -> Author {
     }
 }
 
+impl Around {
+    /// What the person chose for how answers are written, when that is new.
+    fn new_voice(&self) -> Option<String> {
+        let config = self.config();
+        let now = Voice::of(&config, &config.find_extensions(&[]));
+        let mut told = self.voice.lock().unwrap_or_else(PoisonError::into_inner);
+        let news = now.instead_of(&told);
+        *told = now;
+        news
+    }
+
+    fn changed_files(&self, agent_id: Option<&str>) -> Option<String> {
+        let mut told = self.told();
+        let own = told.get_mut(&agent_id.map(str::to_owned))?;
+        let (mut files, mut gone) = (Vec::new(), String::new());
+        // The date at the beginning stays as it was sent, or nothing after it would be cached.
+        if agent_id.is_none() {
+            gone.push_str(&self.new_day(facts::today()));
+        }
+        for change in own.refresh(&self.config(), &*self.refuses) {
+            match change {
+                InstructionChange::Changed(file) => files.push(file),
+                InstructionChange::Gone(path) => {
+                    gone.push_str(&format!("The instructions in {} no longer count.\n", path.display()));
+                }
+            }
+        }
+        let new = render_instructions(&files);
+        let new = if new.is_empty() { new } else { format!("Instruction files changed.\n{new}") };
+        Some(new + &gone).filter(|text| !text.is_empty())
+    }
+}
+
 impl Surroundings for Around {
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>> {
         let Some(skill) = self.found.skill(name) else {
             if by_person && name == REVIEW {
                 return Some(self.review(arguments));
+            }
+            // The person's own skill with this name comes first.
+            if by_person && name == init::NAME {
+                return Some(Ok(init::text(&self.config(), arguments)));
             }
             // What a person types after a slash may be a path, or anything else.
             return (!by_person).then(|| Err(self.no_skill(name)));
@@ -266,24 +310,10 @@ impl Surroundings for Around {
     }
 
     fn changed(&self, agent_id: Option<&str>) -> Option<String> {
-        let mut told = self.told();
-        let own = told.get_mut(&agent_id.map(str::to_owned))?;
-        let (mut files, mut gone) = (Vec::new(), String::new());
-        // The date at the beginning stays as it was sent, or nothing after it would be cached.
-        if agent_id.is_none() {
-            gone.push_str(&self.new_day(facts::today()));
-        }
-        for change in own.refresh(&self.config(), &*self.refuses) {
-            match change {
-                InstructionChange::Changed(file) => files.push(file),
-                InstructionChange::Gone(path) => {
-                    gone.push_str(&format!("The instructions in {} no longer count.\n", path.display()));
-                }
-            }
-        }
-        let new = render_instructions(&files);
-        let new = if new.is_empty() { new } else { format!("Instruction files changed.\n{new}") };
-        Some(new + &gone).filter(|text| !text.is_empty())
+        let voice = agent_id.is_none().then(|| self.new_voice()).flatten();
+        let files = self.changed_files(agent_id);
+        let all: Vec<String> = [files, voice].into_iter().flatten().collect();
+        (!all.is_empty()).then(|| all.join("\n"))
     }
 
     fn hooks(&self) -> Option<HooksNow> {
@@ -349,6 +379,10 @@ impl Surroundings for Around {
     }
 
     fn forgotten(&self, agent_id: Option<&str>) {
+        if agent_id.is_none() {
+            // Only the start of the conversation is left, so a later choice has to be told again.
+            *self.voice.lock().unwrap_or_else(PoisonError::into_inner) = self.first_voice.clone();
+        }
         if let Some(own) = self.told().get_mut(&agent_id.map(str::to_owned)) {
             own.forget_touched(&self.config(), &*self.refuses);
         }

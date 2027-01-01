@@ -363,14 +363,6 @@ pub fn without_effect(config: &Config) -> Vec<Note> {
     if opens != SandboxNetwork::default() {
         tell("sandbox.network has no effect in this version, except for unixSockets.".to_owned(), false);
     }
-    for name in ["readable", "network.unixSockets"] {
-        let of_project = places_of(config, name, |level| !is_own(level), &|text| text.into());
-        if !of_project.is_empty() {
-            let text =
-                format!("sandbox.{name} counts only in your own settings, not in a file of the project.");
-            tell(text, false);
-        }
-    }
     told
 }
 

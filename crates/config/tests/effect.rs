@@ -62,9 +62,9 @@ fn declared() -> Vec<Declared> {
     all
 }
 
-/// Code has a language, too, and styles are found but none is told to the
-/// model. Take a name out when the one at the top does something.
-const SHARED: [&str; 2] = ["language", "outputStyle"];
+/// Names that another setting has as well and that the code reads for that one. Take a name out when the one at the
+/// top does something.
+const SHARED: [&str; 0] = [];
 
 /// Many names are common words. So one in a group counts as read only where the group is read too.
 #[test]

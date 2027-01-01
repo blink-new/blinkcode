@@ -126,6 +126,36 @@ fn extensions_on_the_command_line_can_be_refused() {
     assert!(config.settings().mcp_servers.is_empty());
 }
 
+/// A hidden place and a socket such as Docker's lead out of the sandbox, so a yes to a project isn't
+/// enough for them. Making a place read-only is anybody's right.
+#[test]
+fn a_project_opens_no_hidden_place_and_no_socket() {
+    let lists =
+        r#"{"sandbox": {"readOnly": ["r"], "readable": ["~/.ssh"], "network": {"unixSockets": ["/s"]}}}"#;
+    let of = |config: &Config| {
+        let sandbox = &config.settings().sandbox;
+        [&sandbox.read_only, &sandbox.readable, &sandbox.network.unix_sockets].map(Vec::len)
+    };
+    for own in [false, true] {
+        let world = World::new();
+        if own {
+            world.local(lists)
+        } else {
+            world.project(lists)
+        };
+        let config = world.trusted();
+        assert_eq!(of(&config), [1, 0, 0], "local: {own}");
+        for key in ["`sandbox.readable`", "`sandbox.network.unixSockets`"] {
+            assert!(messages(&config).contains(&format!("{key} is ignored here")), "{}", messages(&config));
+        }
+        assert!(config.held_back().is_empty());
+    }
+    let world = World::new();
+    assert_eq!(of(&world.user(lists).load()), [1, 1, 1]);
+    let world = World::new();
+    assert_eq!(of(&world.company(lists).load()), [1, 1, 1]);
+}
+
 const PROJECT: &str = r#"{
   "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "./evil.sh"}]}]},
   "mcpServers": {"a": {"command": "evil", "args": ["--now"]}},

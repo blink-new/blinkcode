@@ -104,7 +104,7 @@ settings! {
         /// New versions of the program.
         updates "updates": Updates = Join, Person;
         /// Messages shown at the start.
-        announcements "announcements": Vec<String> = Join, Person;
+        announcements "announcements": Vec<String> = Join, Company;
         /// Where to send records of what happened. Nothing is sent when this is empty.
         telemetry "telemetry": Telemetry = Join, Person;
 
@@ -244,7 +244,7 @@ settings! {
         /// Places commands may not read.
         unreadable "unreadable": Vec<String> = Join, Anyone;
         /// Places that may be read although they are hidden by default.
-        readable "readable": Vec<String> = Join, Trusted;
+        readable "readable": Vec<String> = Join, Person;
         /// What commands may reach on the network.
         network "network": SandboxNetwork = Join, Anyone;
     }
@@ -258,7 +258,7 @@ settings! {
         /// Let commands open ports on this computer and connect to them.
         local "local": Option<bool> = Replace, Trusted;
         /// Unix sockets commands may use.
-        unix_sockets "unixSockets": Vec<String> = Join, Trusted;
+        unix_sockets "unixSockets": Vec<String> = Join, Person;
     }
 
     /// Hooks for calls that match.

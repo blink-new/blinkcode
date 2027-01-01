@@ -5,7 +5,7 @@
 mod support;
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
-use blinkcode_tui::{App, Choice, Code, Effect, Key, Model, Options, Sandbox, Screen};
+use blinkcode_tui::{App, Choice, Code, Effect, Key, Model, Options, Sandbox, Screen, settings::Kept};
 use serde_json::json;
 use support::*;
 use unicode_width::UnicodeWidthStr;
@@ -264,6 +264,7 @@ fn a_choice_is_kept_once_it_counts() {
     let mut person = starts_with("default");
     chooses(&mut person, "Mode ", "accept");
     person.sees(None, json!({"type": "notice", "text": "The permission mode stays as it was."}));
+    person.press(Code::Escape);
     round(&mut person, 1);
     assert_eq!(saves(&mut person), Vec::<String>::new());
 
@@ -372,4 +373,42 @@ fn a_level_beside_a_model_is_kept_with_it() {
     });
     let both = vec![("model", Some("a/small".to_owned())), ("effort", Some("low".to_owned()))];
     assert_eq!(kept, Some((both, "Small, thinking low".to_owned())));
+}
+
+/// 2K9: a list that was opened from the page of the settings leads back to it, with the same row marked, after a
+/// choice and after Esc. What was being written waits behind both.
+#[test]
+fn a_choice_leads_back_to_the_settings() {
+    let is_back = |screen: &str, row: &str| {
+        let marked = screen.lines().any(|line| line.contains('›') && line.contains(row));
+        screen.contains("/config key=value") && marked
+    };
+    for (row, typed) in [("Mode ", "auto"), ("Thinking", "low"), ("Theme", "dark"), ("View", "focus")] {
+        for key in [Code::Enter, Code::Escape] {
+            let mut person = starts_with("default");
+            person.types("a draft");
+            person.ctrl('p');
+            person.types("config");
+            person.press(Code::Enter);
+            let kept = Kept { switches: Vec::new(), file: "settings.json".into() };
+            person.app.show_settings(kept);
+            while !person.screen().lines().any(|line| line.contains('›') && line.contains(row)) {
+                person.press(Code::Down);
+            }
+            person.waits(2_000);
+            assert!(!is_back(&person.press(Code::Enter), row), "{row}: its list is open");
+            person.types(typed);
+            person.waits(2_000);
+            let screen = person.press(key);
+            assert!(is_back(&screen, row), "{row}, {key:?}: {screen}");
+            let screen = person.press(Code::Escape);
+            assert!(!is_back(&screen, row) && screen.contains("a draft"), "{row}, {key:?}: {screen}");
+        }
+    }
+
+    // Opened by hand, it leads nowhere else.
+    let mut person = starts_with("default");
+    person.types("/mode auto");
+    let screen = person.press(Code::Enter);
+    assert!(!screen.contains("/config key=value"), "{screen}");
 }

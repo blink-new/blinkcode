@@ -4,11 +4,12 @@ use std::path::PathBuf;
 
 use blinkcode_engine::SystemPrompt;
 
-use super::{Draft, Failure, Ground, usage};
+use super::{Draft, Failure, Ground, usage, voice::Voice};
 use crate::headless::args::RunArgs;
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
-    draft.options.system_prompt = system_prompt(ground.cli, ground.profile().prompt)?.text();
+    let voice = Voice::of(&ground.config, &ground.found);
+    draft.options.system_prompt = system_prompt(ground.cli, ground.profile().prompt, &voice)?.text();
     let (file, text) = (&ground.cli.append_agent_prompt_file, &ground.cli.append_agent_prompt);
     let more = appended(file.as_ref(), text.as_ref())?;
     draft.options.agents.append = (!more.is_empty()).then(|| more.join("\n\n"));
@@ -26,11 +27,14 @@ fn appended(file: Option<&PathBuf>, text: Option<&String>) -> Result<Vec<String>
     Ok(file.into_iter().chain(text.cloned()).collect())
 }
 
-fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPrompt, Failure> {
+fn system_prompt(cli: &RunArgs, for_model: Option<String>, voice: &Voice) -> Result<SystemPrompt, Failure> {
     let replace = match &cli.system_prompt_file {
         Some(path) => Some(read(path)?),
         None => cli.system_prompt.clone(),
     };
-    let append = appended(cli.append_system_prompt_file.as_ref(), cli.append_system_prompt.as_ref())?;
+    // The words of such a style are in `append`, and an empty text here leaves ours out.
+    let replace = replace.or_else(|| voice.replaces.then(String::new));
+    let mut append = vec![voice.text()];
+    append.extend(appended(cli.append_system_prompt_file.as_ref(), cli.append_system_prompt.as_ref())?);
     Ok(SystemPrompt { replace, for_model, append })
 }

@@ -1,5 +1,7 @@
 //! Words that begin with a slash.
 
+use std::path::PathBuf;
+
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
 use crate::{app::key_name, changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
@@ -78,6 +80,9 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("effort", &["thinking"], "level", "Change thinking effort"),
     builtin("mode", &["approvals"], "mode", "Choose when Blink Code asks for approval"),
     builtin("permissions", &["allowed-tools", "rules"], "", "Show the rules and what needs approval"),
+    builtin("init", &[], "what matters to you", "Create an AGENTS.md or improve the one you have"),
+    builtin("output-style", &["style"], "name", "Choose how answers are written"),
+    builtin("memory", &["memories"], "file", "Show and edit instructions and notes"),
     builtin("hooks", &[], "", "Show when hooks run and what they tell the model"),
     builtin("skills", &["skill-doctor"], "", "List skills and commands"),
     builtin("trust", &[], "", "Review project settings that need your trust"),
@@ -109,8 +114,6 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["vim"], "Vim shortcuts aren't available    ctrl+g open editor"),
     (&["add-dir"], "Start with blinkcode --add-dir ../other"),
     (&["cd"], "Start with blinkcode -C ../other to work in another folder"),
-    (&["memory", "memories"], "Say \"remember that ...\", or write it to AGENTS.md"),
-    (&["init"], "Ask the agent to write an AGENTS.md for this project"),
     (&["plugin", "plugins"], "Run blinkcode plugin in your shell to manage plugins"),
     (&["reload-plugins", "reload-skills"], "Use /new to load them again in a new session"),
     (&["archive", "delete"], "Run blinkcode sessions in your shell for that"),
@@ -124,7 +127,6 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["code-review", "ultrareview"], "Use /review"),
     (&["fast"], "/effort low answers sooner, /model has quicker models"),
     (&["autocompact"], "Long conversations are summarized automatically"),
-    (&["output-style"], "Set outputStyle in your settings"),
     (&["mention"], "Type @ followed by a file or folder name"),
     (&["terminal-setup"], "shift+enter or ctrl+j begins a new line"),
     (&["tui", "raw", "scroll-speed"], "Start with blinkcode --inline to use scrollback"),
@@ -266,6 +268,25 @@ pub struct Price {
     pub written: f64,
 }
 
+/// Commands the program around the screen carries out. It also knows what may follow them.
+pub fn is_ours(name: &str) -> Option<&'static str> {
+    find(name).map(|builtin| builtin.name).filter(|name| ["config", "memory", "output-style"].contains(name))
+}
+
+/// What the program says to a command it carried out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CarriedOut {
+    /// One line for a moment.
+    pub said: Option<String>,
+    /// A page in the conversation: a title, and rows with a name and what there is to say.
+    pub page: Option<(String, Vec<(String, String)>)>,
+    /// Open this file in the person's editor.
+    pub edit: Option<PathBuf>,
+    /// The session has to know too.
+    pub engine: Option<Command>,
+    pub look: Option<crate::Look>,
+}
+
 /// The ready parts of the line under the prompt.
 pub const LINE_PARTS: &[(&str, &str)] = &[
     ("folder", "Short folder path"),
@@ -403,6 +424,8 @@ pub enum Asked {
     /// What doesn't work.
     Doctor,
     Changelog,
+    /// For the program around the screen, with what stands behind it.
+    Ours(&'static str, String),
     Usage,
     Login,
     Logout,
@@ -445,6 +468,8 @@ pub enum Asked {
         only_loops: bool,
     },
     Engine(Command),
+    /// A prompt the engine fills in, sent as it was typed.
+    Prompt,
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
     /// Known from other agents and no command here, unless the person has made one. Says what to use.
@@ -480,6 +505,8 @@ pub fn read(line: &str) -> Asked {
         "status" => Asked::Status,
         "doctor" => Asked::Doctor,
         "changelog" => Asked::Changelog,
+        "init" => Asked::Prompt,
+        name @ ("memory" | "output-style") => Asked::Ours(name, rest.to_owned()),
         "copy" => Asked::Copy,
         "search" => Asked::Search(rest.to_owned()),
         "exit" => Asked::Exit,

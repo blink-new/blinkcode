@@ -17,7 +17,7 @@ use crate::{
     app::{Look, PullRequest, Sandbox},
     attach::Dropped,
     changes::Since,
-    commands::{Choice, CustomCommand, SessionReply},
+    commands::{CarriedOut, Choice, CustomCommand, SessionReply},
     connect::Page,
     history::Earlier,
     hooks::HookRow,
@@ -104,6 +104,8 @@ pub enum Message {
         is_new: bool,
     },
     Status(Vec<(String, String)>),
+    /// What came of a command of the program.
+    Answered(Box<CarriedOut>),
     /// For the page of a call.
     Output {
         call: String,

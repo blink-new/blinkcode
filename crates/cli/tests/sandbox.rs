@@ -1186,7 +1186,7 @@ async fn single_places_are_opened_and_closed_for_commands() {
     assert!(got[5].contains("region") && got[6].contains("region") && !got[7].contains("key\n"), "{got:#?}");
     assert!(got[7].contains("`sandbox.readable` doesn't open it"), "{}", got[7]);
     assert_eq!(std::fs::read_to_string(aws("config")).unwrap(), "region\n", "{got:#?}");
-    let told = "sandbox.readable counts only in your own settings";
+    let told = "`sandbox.readable` is ignored here. A project can't set this.";
     assert!(ended.stderr.contains(told), "{}", ended.stderr);
 }
 

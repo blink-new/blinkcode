@@ -15,15 +15,15 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRe
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
-    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleOrder,
-    RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
-    is_usual_file,
+    AllOutput, CarriedOut, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price,
+    RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile,
+    Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
 use ignore::WalkBuilder;
 
-use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
+use super::{changes, ideas, look, news, ours, paying::Paying, reviews, settings, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
     models, out, presence,
@@ -288,6 +288,14 @@ impl Host for Folder {
             days.then(|| scope.spawn(|| tell(News::Week(spent::week()))));
             self.paying.usage(sign_in, tell);
         });
+    }
+
+    fn arguments(&self, command: &str, query: &str) -> Vec<Choice> {
+        ours::arguments(&self.path, command, query)
+    }
+
+    fn carry_out(&self, command: &str, argument: &str) -> CarriedOut {
+        ours::carry_out(&self.path, command, argument)
     }
 
     fn hooks(&self) -> Vec<HookRow> {

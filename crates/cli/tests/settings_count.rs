@@ -139,16 +139,15 @@ async fn a_setting_without_effect_says_so() {
     let stage = Stage::new([]).await;
     set(
         &stage,
-        &json!({"screen": {"editorMode": "normal"}, "language": "de", "telemetry": {"endpoint": "https://a.example"},
+        &json!({"screen": {"editorMode": "normal"}, "language": "German", "telemetry": {"endpoint": "https://a.example"},
             "sessions": {"keepDays": 30}, "plansDirectory": "plans"}),
     );
     let terminal = open(&stage, ASKS, &[]);
-    let screen = terminal.wait_for("3 things to check in your setup · /doctor").unwrap();
+    let screen = terminal.wait_for("2 things to check in your setup · /doctor").unwrap();
     assert!(screen.contains("sessions.keepDays"), "{screen}");
     assert!(!screen.contains("telemetry") && !screen.contains("language"), "{screen}");
     say(&terminal, "/doctor");
-    terminal.wait_for("sends no records to anybody").unwrap();
-    let screen = terminal.wait_for("language has no effect in this version").unwrap();
-    assert!(!screen.contains('`'), "{screen}");
+    let screen = terminal.wait_for("sends no records to anybody").unwrap();
+    assert!(!screen.contains('`') && !screen.contains("language"), "{screen}");
     assert!(!screen.contains("editorMode") && screen.contains("plansDirectory"), "{screen}");
 }

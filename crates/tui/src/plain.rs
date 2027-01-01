@@ -548,6 +548,7 @@ impl Plain {
                 | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
+                | Asked::Ours(..)
                 | Asked::ResetKeys
                 | Asked::Line(_)
                 | Asked::Skills
@@ -555,7 +556,7 @@ impl Plain {
                     return self.say("This needs the full screen.");
                 }
                 // A skill of the person's own may have the name. Only the engine knows them here.
-                Asked::Unknown | Asked::Elsewhere(_) => {}
+                Asked::Unknown | Asked::Elsewhere(_) | Asked::Prompt => {}
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });

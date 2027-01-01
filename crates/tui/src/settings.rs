@@ -19,7 +19,7 @@ pub struct Kept {
     pub file: String,
 }
 
-/// A setting with few values. Enter goes to the next one.
+/// A setting that the files know better than the screen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Switch {
     /// As people call it, and as the file does.
@@ -27,13 +27,24 @@ pub struct Switch {
     pub key: &'static str,
     /// In words.
     pub value: String,
-    pub next: &'static str,
+    pub change: Change,
+}
+
+/// What Enter does to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// It has few values, and this is the next one.
+    To(&'static str),
+    /// This is typed, and the rest is for the person.
+    Type(&'static str),
 }
 
 /// What became of a change.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Configured {
     pub said: String,
+    /// Or a page about one setting: its name, and rows of names and values.
+    pub page: Option<(String, Vec<(String, String)>)>,
     /// The screen looks like this from now on.
     pub look: Option<Look>,
     /// The session has to know it too.

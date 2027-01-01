@@ -20,7 +20,7 @@ use crate::{
     rules_page::Step,
     server_page::{Enter, Row, ServerPage},
     servers::{self, MoreServers, ServerState},
-    settings::{Configured, Kept, Settings},
+    settings::{Change, Configured, Kept, Settings},
     transcript::Direction,
     usage::{News, Status},
 };
@@ -384,6 +384,16 @@ impl App {
         }
     }
 
+    /// Names, each with what there is to say about it.
+    pub(super) fn open_rows(&mut self, title: &str, rows: &[(String, String)]) {
+        let mut page = String::from("| | |\n|---|---|\n");
+        for (name, what) in rows {
+            let [name, what] = [name, what].map(|text| crate::pages::cell(text));
+            page.push_str(&format!("| {name} | {what} |\n"));
+        }
+        self.open_words(title, &page);
+    }
+
     // ---- The servers ----
 
     /// At once, with those that are here. What other tools have comes when their files were read.
@@ -469,13 +479,19 @@ impl App {
     /// A setting was written, or not. The page shows what holds now.
     pub fn configured(&mut self, result: Result<Configured, String>) {
         match result {
-            Ok(Configured { said, look, engine }) => {
+            Ok(Configured { page: Some((title, rows)), .. }) => return self.open_rows(&title, &rows),
+            Ok(Configured { said, look, engine, .. }) => {
                 look.into_iter().for_each(|look| self.set_look(look));
                 self.commands.extend(engine);
                 self.say(&said);
             }
             Err(why) => self.say(&why),
         }
+        self.read_settings_again();
+    }
+
+    /// Something was written, and the page shows what holds now.
+    pub(super) fn read_settings_again(&mut self) {
         if self.page.as_ref().is_some_and(|page| matches!(page.about, About::Settings(_))) {
             self.effects.push(Effect::Settings);
         }
@@ -520,14 +536,39 @@ impl App {
     fn change_setting(&mut self, at: usize, settings: &Settings) {
         let lists = self.with_lists();
         if let Some((.., command)) = lists.get(at) {
-            self.page = None;
-            self.type_command(command);
-            self.keeps_choice = true;
-            return;
+            return self.open_settings_list(command);
         }
         let switches = settings.kept.iter().flat_map(|kept| &kept.switches);
-        if let Some(switch) = switches.clone().nth(at - lists.len()) {
-            self.effects.push(Effect::Configure(format!("{}={}", switch.key, switch.next)));
+        match switches.clone().nth(at - lists.len()).map(|switch| (switch.key, switch.change)) {
+            Some((key, Change::To(next))) => self.effects.push(Effect::Configure(format!("{key}={next}"))),
+            Some((_, Change::Type(command))) => self.open_settings_list(command),
+            None => {}
+        }
+    }
+
+    /// The page waits behind the list, as it is.
+    fn open_settings_list(&mut self, command: &str) {
+        let page = self.page.take();
+        self.type_command(command);
+        self.from_settings = page;
+    }
+
+    /// Nothing was chosen, so nothing stays behind.
+    pub(super) fn leave_settings_list(&mut self) {
+        let page = self.from_settings.take();
+        self.menu = None;
+        self.draft.take();
+        self.is_command = false;
+        self.uncover_draft();
+        self.back_to_settings(page);
+    }
+
+    /// The page as it was, with the values as they are now. A row has to be read again before Enter changes it.
+    pub(super) fn back_to_settings(&mut self, page: Option<Page>) {
+        if let Some(page) = page {
+            self.uncover_draft();
+            self.page = Some(Page { quiet: Quiet::default(), ..page });
+            self.effects.push(Effect::Settings);
         }
     }
 

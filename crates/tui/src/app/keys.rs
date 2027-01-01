@@ -415,6 +415,8 @@ impl App {
                 self.commands.push(Command::RetryNow);
             }
             Code::Enter if is_plain => self.send(),
+            // Also when nothing in the list fits what was typed, and it is gone.
+            Code::Escape if self.from_settings.is_some() => self.leave_settings_list(),
             // The field says that Esc brings it back, so it must not stop the work.
             Code::Escape if self.has_covered_draft() => self.uncover_draft(),
             // Its place is kept for the next look.
@@ -509,7 +511,7 @@ impl App {
 
     /// Begin a command with a key. What was being written waits, and comes back afterwards.
     pub(super) fn type_command(&mut self, start: &str) {
-        self.keeps_choice = false;
+        self.from_settings = None;
         if self.covered.is_none() {
             self.covered = Some(std::mem::take(&mut self.draft));
         }
@@ -827,6 +829,7 @@ impl App {
             return true;
         }
         match asked {
+            Asked::Prompt => return false,
             _ if self.custom.iter().any(|custom| custom.name == name) => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
@@ -853,10 +856,10 @@ impl App {
             }
             _ => {}
         }
-        let on_the_page = std::mem::take(&mut self.keeps_choice) && self.covered.is_some();
-        if on_the_page && !self.is_on_the_list(&asked) {
+        let settings = self.from_settings.take();
+        if settings.is_some() && !self.is_on_the_list(&asked) {
             self.type_command(&format!("/{name} "));
-            self.keeps_choice = true;
+            self.from_settings = settings;
             self.say("Choose one from the list");
             return true;
         }
@@ -867,9 +870,10 @@ impl App {
         }
         self.draft.take();
         let level = self.level_beside.take();
-        self.keep_choice(&asked, level, on_the_page);
+        self.keep_choice(&asked, level, settings.is_some());
         self.carry_out(asked);
         self.commands.extend(level.map(|effort| Command::SetEffort { effort }));
+        self.back_to_settings(settings);
         true
     }
 
@@ -985,7 +989,8 @@ impl App {
             Asked::Kinds => self.effects.push(Effect::Kinds),
             Asked::Config(change) if change.is_empty() => self.open_settings(),
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
-            Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
+            Asked::Ours(command, argument) => self.effects.push(Effect::Ours { command, argument }),
+            Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown | Asked::Prompt => {}
         }
     }
 
@@ -1155,7 +1160,8 @@ impl App {
         let is_known = !commands::choices(name).is_empty() || is("keys", name) || is("model", name);
         // Sessions are found by what was said in them, so by any number of words. Modes have names of two, and
         // models are found by the words of theirs.
-        let takes_words = ["resume", "mode", "model", "keys"].iter().any(|command| is(command, name));
+        let takes_words = ["resume", "mode", "model", "keys"].iter().any(|command| is(command, name))
+            || commands::is_ours(name).is_some();
         // Words for a reviewer start it at once. Only a commit is chosen from one more list.
         let finds = self.finds(name) && (rest.is_empty() || rest.starts_with(commands::COMMIT));
         ((is_one_word && is_known) || takes_words || finds).then(|| before.len() - rest.len())
@@ -1401,6 +1407,15 @@ impl App {
             self.effects.push(Effect::FindReviews { asked: self.asked, query });
             return;
         }
+        if kind == Kind::Argument
+            && let Some(command) = commands::is_ours(self.command_name())
+        {
+            if let Some(menu) = &mut self.menu {
+                menu.is_searching = true;
+            }
+            self.effects.push(Effect::FindArguments { asked: self.asked, command, query });
+            return;
+        }
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(&query),
             Kind::Skill => self.custom_commands().collect(),
@@ -1607,6 +1622,7 @@ impl App {
             Code::Char('p') if key.ctrl => menu.go(false),
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
             Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
+            Code::Escape if self.from_settings.is_some() => self.leave_settings_list(),
             Code::Escape => {
                 let (kind, from, has_words) = (menu.kind, menu.from, !menu.query.is_empty());
                 let was_covering = self.has_covered_draft();
@@ -1713,20 +1729,18 @@ impl App {
                 }
             }
             Kind::Argument if is("effort", self.command_name()) && item.label == OWN_LEVEL => {
-                self.draft.take();
-                self.is_command = false;
-                self.uncover_draft();
+                self.leave_settings_list();
                 self.effects.extend(self.effort.map(|stays| Effect::OwnLevel { stays }));
             }
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);
+                let taken = item.value.as_ref().unwrap_or(&item.label).clone();
                 self.draft.hold_behind(usize::MAX);
-                let value = item.value.as_ref().unwrap_or(&item.label);
-                self.draft.complete(menu.from, value);
-                if item.wants_more {
+                self.draft.complete(menu.from, &taken);
+                if item.wants_more || taken.ends_with('=') {
                     // The next list, with what it can be.
                     self.menu = Some(Menu::new(Kind::Argument, menu.from));
-                    self.search(value.clone());
+                    self.search(taken);
                 } else if may_run {
                     self.level_beside = level;
                     self.send_choice(&typed);
@@ -2092,7 +2106,7 @@ mod tests {
             }
         }
         // Those that are none here say what to use. A skill that begins like it isn't taken for it.
-        for name in ["voice", "vim", "sandbox", "debug", "Memory"] {
+        for name in ["voice", "vim", "sandbox", "debug", "Vim"] {
             let typed = format!("/{name}");
             let longer = CustomCommand {
                 name: format!("{}-maker", name.to_lowercase()),

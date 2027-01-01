@@ -47,7 +47,7 @@ use crate::{
     ask::Ask,
     attach::{self, Dropped},
     changes::{self, Since},
-    commands::{self, CustomCommand, SessionReply, SessionWish},
+    commands::{self, CarriedOut, CustomCommand, SessionReply, SessionWish},
     composer::{Composer, Kept},
     diff::Diff,
     format, fuzzy,
@@ -399,8 +399,9 @@ pub struct App {
     unsent: Option<Composer>,
     /// What stood in the prompt when a key opened a command. It comes back afterwards.
     covered: Option<Composer>,
-    /// What is chosen in that list is for every session, because it was opened from the page of settings.
-    keeps_choice: bool,
+    /// That list was opened from the page of the settings: what is chosen in it is for every session, and the page
+    /// comes back afterwards.
+    from_settings: Option<Page>,
     to_keep: Option<pages::ToKeep>,
     /// The level that is chosen together with a model, in one Enter.
     level_beside: Option<Effort>,
@@ -503,6 +504,19 @@ pub enum Effect {
         asked: u64,
         query: String,
     },
+    /// Find what may follow a command of the program; answer with [`App::found_sessions`].
+    FindArguments {
+        asked: u64,
+        command: &'static str,
+        query: String,
+    },
+    /// Carry one out; answer with [`App::answered`].
+    Ours {
+        command: &'static str,
+        argument: String,
+    },
+    /// Open a file in the person's own editor.
+    EditFile(PathBuf),
     /// Close this session and open that one, or a new one.
     Switch(Option<String>),
     Session(SessionWish),
@@ -786,7 +800,7 @@ impl App {
             emptied: Vec::new(),
             unsent: None,
             covered: None,
-            keeps_choice: false,
+            from_settings: None,
             to_keep: None,
             level_beside: None,
             typed_at: 0,
@@ -1863,6 +1877,22 @@ impl App {
     /// The kinds of agents for the list behind `@`: those of the person with what they are for, then ours.
     pub fn set_kinds(&mut self, kinds: [Vec<(String, String)>; 2]) {
         self.kinds = kinds;
+    }
+
+    /// What came of a command of the program.
+    pub fn answered(&mut self, answer: CarriedOut) {
+        if let Some((title, rows)) = answer.page {
+            self.open_rows(&title, &rows);
+        }
+        if let Some(said) = answer.said {
+            self.say(&said);
+        }
+        if let Some(look) = answer.look {
+            self.set_look(look);
+        }
+        self.commands.extend(answer.engine);
+        self.effects.extend(answer.edit.map(Effect::EditFile));
+        self.read_settings_again();
     }
 
     /// The kinds of agents there are: those of the person with what they are for, then ours.

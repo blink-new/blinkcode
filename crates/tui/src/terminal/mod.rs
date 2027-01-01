@@ -453,6 +453,24 @@ impl Window<'_> {
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
+                    Effect::FindArguments { asked, command, query } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let sessions = host.arguments(command, &query);
+                            inbox.system(Message::Sessions { asked, sessions });
+                        });
+                    }
+                    Effect::Ours { command, argument } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Answered(Box::new(host.carry_out(command, &argument))));
+                        });
+                    }
+                    Effect::EditFile(path) => {
+                        if let Err(why) = self.with_the_terminal(app, |_| editor::open(&path))? {
+                            app.say(&why);
+                        }
+                    }
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
@@ -924,6 +942,10 @@ impl Window<'_> {
                     app.configured(result);
                     self.is_dirty = true;
                 }
+                Message::Answered(answer) => {
+                    app.answered(*answer);
+                    self.is_dirty = true;
+                }
                 Message::Kinds([own, ours]) => {
                     app.show_kinds(&own, &ours);
                     self.is_dirty = true;
@@ -1228,11 +1250,7 @@ impl Window<'_> {
     /// The editor gets the whole terminal. Meanwhile everything else goes on, and what
     /// arrives is shown afterwards.
     fn edit(&mut self, app: &mut App, text: &str) -> io::Result<()> {
-        self.give_away()?;
-        self.system.lend(self.inbox);
-        let result = editor::edit(text);
-        self.system.resume()?;
-        self.take_back(app);
+        let result = self.with_the_terminal(app, |_| editor::edit(text))?;
         app.edited(result);
         Ok(())
     }

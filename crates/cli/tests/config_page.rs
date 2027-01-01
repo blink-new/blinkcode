@@ -48,7 +48,18 @@ async fn settings_are_changed_on_one_page() {
     terminal.wait_for("Ask first").unwrap();
     say(&terminal, "/config");
     let screen = terminal.wait_for("key=value").unwrap();
-    for name in ["Model", "Thinking", "Mode", "Theme", "View", "Notifications", "Mouse", "settings.json"] {
+    for name in [
+        "Model",
+        "Thinking",
+        "Mode",
+        "Theme",
+        "View",
+        "Notifications",
+        "Mouse",
+        "Language",
+        "Answer style",
+        "settings.json",
+    ] {
         assert!(screen.contains(name), "{name} is not on it at 80x24: {screen}");
     }
 
@@ -68,6 +79,9 @@ async fn settings_are_changed_on_one_page() {
     terminal.type_text("low").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_until("it is written", |_| written(&stage)["effort"] == "low").unwrap();
+    let is_low = |screen: &str| screen.lines().any(|row| row.contains("Thinking") && row.contains("low"));
+    terminal.wait_until("the page with the new value", is_low).unwrap();
+    close_the_page(&terminal);
     say(&terminal, "hi");
     terminal.wait_for("Hello.").unwrap();
     assert!(stage.asked()[0].to_string().contains("\"low\""), "the running session has it too");
@@ -94,7 +108,8 @@ async fn what_the_list_does_not_have_is_neither_taken_nor_written() {
         assert_eq!(written(&stage), Value::Null, "{row}: {screen}");
         assert!(screen.contains("Ask first") && !screen.contains("from now on"), "{row}: {screen}");
         terminal.press(Key::Escape).unwrap();
-        terminal.press(Key::Escape).unwrap();
+        terminal.wait_for("key=value").unwrap();
+        close_the_page(&terminal);
         // The start page of a Mac names `/model` as well.
         terminal
             .wait_until("the prompt is empty", |screen| is_idle(screen) && !screen.marks(command))

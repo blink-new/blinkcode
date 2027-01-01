@@ -437,7 +437,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Places that may be read although they are hidden by default. In a project's file it counts once you trust it."
+          "description": "Places that may be read although they are hidden by default. Ignored in a project's file."
         },
         "network": {
           "type": "object",
@@ -465,7 +465,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Unix sockets commands may use. In a project's file it counts once you trust it."
+              "description": "Unix sockets commands may use. Ignored in a project's file."
             }
           },
           "additionalProperties": false,
@@ -1215,7 +1215,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Messages shown at the start. Ignored in a project's file."
+      "description": "Messages shown at the start. Only for the company's managed.json."
     },
     "telemetry": {
       "type": "object",

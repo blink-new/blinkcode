@@ -24,7 +24,7 @@ use super::{
     payer::Payer,
     plan_model, prompt, rules,
     saved::undo_limits,
-    servers, stand_ins, start, swarm, tools,
+    servers, stand_ins, start, swarm, tools, voice,
     walls::Held,
     who_pays::WhoPays,
 };
@@ -89,6 +89,7 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     extensions::add(ground, draft)?;
     swarm::add(ground, draft);
     prompt::add(ground, draft)?;
+    voice::add(ground, draft);
     around::add(ground, draft);
     // Last, because they tell what all others brought.
     before::add(ground, draft);

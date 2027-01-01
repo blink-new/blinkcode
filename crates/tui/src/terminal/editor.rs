@@ -3,7 +3,7 @@
 use std::{
     fs, io,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
@@ -11,41 +11,47 @@ use std::{
 /// An editor that is done this soon has opened a window and gone.
 const TOO_SOON: Duration = Duration::from_millis(400);
 
+/// What it already saved in a file of the person's stays there.
+const GAVE_UP: &str = "The editor gave up";
+
 /// Run the editor on `text`. The caller has given the terminal back before. The error says
 /// what to tell the person; their draft is as it was.
 pub fn edit(text: &str) -> Result<String, String> {
     let draft = Draft::write(text).map_err(|error| format!("No file for the editor: {error}"))?;
-    let mut begun = Instant::now();
-    let mut program = String::new();
-    let mut ended = None;
-    for command in editors() {
-        let words = split(&command).ok_or(format!("EDITOR has an open quote: {command}"))?;
-        let (first, arguments) = words.split_first().ok_or("EDITOR is empty")?;
-        (program, begun) = (first.clone(), Instant::now());
-        match Command::new(first).args(arguments).arg(&draft.0).status() {
-            // One that isn't on this computer. The next may be.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{program} didn't start: {error}")),
-            Ok(status) => {
-                ended = Some(status);
-                break;
-            }
-        }
-    }
-    let ended = ended.ok_or("No editor was found. Set EDITOR to the one you use")?;
-    if !ended.success() {
-        return Err("The editor gave up, so nothing was changed".to_owned());
-    }
+    let (program, took) = run(&draft.0)
+        .map_err(|why| if why == GAVE_UP { format!("{GAVE_UP}, so nothing was changed") } else { why })?;
     let after =
         fs::read_to_string(&draft.0).map_err(|_| "The editor's file is gone, so nothing was changed")?;
     let after = after.replace("\r\n", "\n");
-    if after == text && begun.elapsed() < TOO_SOON {
+    if after == text && took < TOO_SOON {
         return Err(format!(
             "{program} closed at once. Editors with a window need a flag, such as code --wait"
         ));
     }
     // Editors end a file with a line feed that nobody typed.
     Ok(after.strip_suffix('\n').filter(|_| !text.ends_with('\n')).unwrap_or(&after).to_owned())
+}
+
+/// Open a file of the person's in their editor.
+pub fn open(file: &Path) -> Result<(), String> {
+    run(file).map(|_| ())
+}
+
+/// The name of the editor that ran, and for how long.
+fn run(file: &Path) -> Result<(String, Duration), String> {
+    for command in editors() {
+        let words = split(&command).ok_or(format!("EDITOR has an open quote: {command}"))?;
+        let (program, arguments) = words.split_first().ok_or("EDITOR is empty")?;
+        let begun = Instant::now();
+        match Command::new(program).args(arguments).arg(file).status() {
+            // One that isn't on this computer. The next may be.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{program} didn't start: {error}")),
+            Ok(status) if status.success() => return Ok((program.clone(), begun.elapsed())),
+            Ok(_) => return Err(GAVE_UP.to_owned()),
+        }
+    }
+    Err("No editor was found. Set EDITOR to the one you use".to_owned())
 }
 
 /// The person's own one, and those that a computer may have.

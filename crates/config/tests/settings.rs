@@ -164,7 +164,7 @@ fn what_only_another_program_knows_is_no_mistake_in_its_own_file() {
         "worktree": {"symlinkDirectories": ["node_modules"], "sparsePaths": ["src"]},
     });
     let ours = json!({
-        "plansDirectory": "plans", "announcements": ["Hello"], "worktree": {"link": ["node_modules"]},
+        "plansDirectory": "plans", "worktree": {"link": ["node_modules"]},
         "screen": {"syntaxColors": false, "autoScroll": false, "tips": false, "workingWords": ["Baking"],
             "turnTime": true, "suggestions": false, "timeFormat": "24h", "reasoning": true},
     });
@@ -193,7 +193,7 @@ fn what_only_another_program_knows_is_no_mistake_in_its_own_file() {
         "screen.timeFormat",
         "screen.reasoning",
     ];
-    assert_eq!(idle, [&["announcements"], &retired[..]].concat());
+    assert_eq!(idle, retired);
 
     // A company's file with one of them was good before, and must not stop anybody now.
     world.user("{}");

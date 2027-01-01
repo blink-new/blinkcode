@@ -15,6 +15,7 @@ mod extensions;
 mod facts;
 mod files;
 mod ground;
+mod init;
 mod live;
 mod main_folder;
 mod notes;
@@ -41,6 +42,7 @@ mod told_hooks;
 mod tools;
 mod trial;
 mod used_skills;
+mod voice;
 mod walls;
 mod who_pays;
 
