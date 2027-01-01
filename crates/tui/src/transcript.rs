@@ -22,7 +22,10 @@ use crate::{
     changes::Changed,
     diff::Diff,
     find, format,
-    look::rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, LIVE_PREVIEW, OWN_PREVIEW},
+    look::{
+        rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, LIVE_PREVIEW, OWN_PREVIEW},
+        start::Drawn,
+    },
     markdown::Document,
     own_folder::without_cd,
     printed::{Hidden, Printed},
@@ -113,6 +116,8 @@ pub struct Transcript {
     pub hides_mark: bool,
     /// The begin of a last line that may become one.
     held: String,
+    /// What stands before the first item, in the place of blank rows.
+    opening: Vec<Drawn>,
 }
 
 /// How an item was before a search opened it.
@@ -356,6 +361,8 @@ pub struct Row<'a> {
     pub row: usize,
     /// Where `/undo` stands, while a click on it takes something back.
     pub undo: Option<std::ops::Range<usize>>,
+    /// Of the start, which has its own edge and is no part of an item.
+    pub opening: Option<&'a Drawn>,
     pub moment: Option<Moment>,
 }
 
@@ -382,6 +389,11 @@ pub const MOMENT_MS: u64 = 600;
 impl Transcript {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// What the conversation begins with. It scrolls away with it.
+    pub fn set_opening(&mut self, opening: Vec<Drawn>) {
+        self.opening = opening;
     }
 
     /// Nothing was said yet. What the program has to say about the start doesn't count.
@@ -1152,6 +1164,11 @@ impl Transcript {
         if from.item < self.printed { Anchor { item: self.printed, row: 0 } } else { from }
     }
 
+    /// Its beginning is in the scrollback.
+    pub fn is_partly_printed(&self) -> bool {
+        self.printed > 0
+    }
+
     /// The rows of what will not change any more and isn't in the scrollback yet. With `is_over`
     /// that is everything.
     pub fn take_settled(&mut self, width: usize, works: bool, is_over: bool) -> Vec<Row<'_>> {
@@ -1187,7 +1204,9 @@ impl Transcript {
             let skip = if index == first.item { first.row } else { 0 };
             let gap = self.gap_before(index);
             for row in skip..gap {
-                rows.push(Row { row, line: &BLANK, since: None, item: index, undo: None, moment: None });
+                let opening = self.opening.get(row).filter(|_| self.before(index).is_none());
+                let line = opening.map_or(&BLANK, |drawn| &drawn.line);
+                rows.push(Row { row, line, opening, since: None, item: index, undo: None, moment: None });
             }
             let item = &self.items[index];
             let since = item.running_since();
@@ -1203,6 +1222,7 @@ impl Transcript {
                     since: since.filter(|_| at == 0),
                     item: index,
                     undo: if offers_undo { undo(line) } else { None },
+                    opening: None,
                     moment: item.moment().filter(|_| at == 0),
                 });
             }
@@ -1401,34 +1421,6 @@ impl Transcript {
         let Body::Prompt { text, .. } = &self.items[from].body else { return None };
         let parts = self.items[from + 1..item].iter().filter(|item| !item.is_hidden).count();
         Some((text::prose(text.trim()).replace('\n', " "), parts))
-    }
-
-    /// What the turn that goes on has changed so far, or else the last one that changed something.
-    pub fn changed(&self, works: bool) -> Option<FileCount> {
-        let mut files = Vec::new();
-        let now = self.items.iter().rev().take_while(|item| works && !item.body.is_prompt());
-        for item in now {
-            if let Body::Tool(tool) = &item.body
-                && let Detail::Diff(diff) = &tool.detail
-                && tool.state == State::Done
-                && !files.contains(&&diff.path)
-            {
-                files.push(&diff.path);
-            }
-        }
-        if !files.is_empty() {
-            return Some(FileCount { changed: files.len() as u64, ..FileCount::default() });
-        }
-        self.items.iter().rev().find_map(|item| item.body.files())
-    }
-
-    /// The head of the window says what the last turn changed, or it can't.
-    pub fn set_head(&mut self, has_head: bool) {
-        // Only the last one is told, and the one before may have been.
-        let receipts = self.items.iter_mut().rev().filter(|item| item.body.files().is_some());
-        for (item, tells) in receipts.zip([has_head, false]) {
-            item.tell(if tells { Told::Above } else { Told::Here });
-        }
     }
 
     /// The last thing is the receipt of a turn that changed files.
@@ -1925,7 +1917,9 @@ impl Transcript {
         if self.items[index].is_hidden {
             return 0;
         }
-        let Some(before) = self.before(index).map(|index| &self.items[index]) else { return 0 };
+        let Some(before) = self.before(index).map(|index| &self.items[index]) else {
+            return self.opening.len();
+        };
         let height = before.rows.as_ref().map_or(0, |(_, rows)| rows.len());
         rows::gap(&before.body, height, &self.items[index].body)
     }

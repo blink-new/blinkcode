@@ -386,6 +386,8 @@ pub struct App {
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
+    /// The first row of the start, where it stays when the conversation begins.
+    start_top: usize,
     /// The name of the session. Empty when nobody gave it one.
     name: String,
     /// So many notes about the set-up of the person the start page names.
@@ -829,6 +831,7 @@ impl App {
             has_alt: true,
             payer: String::new(),
             is_signed_out: false,
+            start_top: 1,
             name: String::new(),
             set_up: 0,
             others_have: None,
@@ -1605,7 +1608,9 @@ impl App {
         } else {
             ""
         };
-        Some(format!("{state}{}", if folder.is_empty() { "Blink Code" } else { folder }))
+        let folder = if folder.is_empty() { "Blink Code" } else { folder };
+        let name = if self.name.is_empty() { String::new() } else { format!("{} · ", self.name) };
+        Some(format!("{state}{name}{folder}"))
     }
 
     /// The text for the editor outside, and what came back from it.

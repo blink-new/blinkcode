@@ -43,7 +43,7 @@ pub struct Foot<'a> {
     pub meter: &'a Meter,
     /// What was spent, for those who want to see it all the time.
     pub has_cost: bool,
-    /// It stands in the head otherwise.
+    /// It stands below the large name otherwise.
     pub has_model: bool,
     /// Nothing was said yet, so there is room for how to change the mode.
     pub is_start: bool,

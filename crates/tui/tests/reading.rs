@@ -262,10 +262,10 @@ fn the_diff_of_the_turn_leaves_out_what_was_undone() {
     assert_eq!(asks(&mut person, "/diff turn").0, Some(began[1]), "a redo brings it back");
 }
 
-/// 4P36: `/diff` shows the very files that the top counts, and says what it counts. What others changed stands below
+/// 4P36: `/diff` shows the very files that the start counts, and says what it counts. What others changed stands below
 /// them, with the key that shows it. 2N9, 4P48: without Git nobody is led to a commit.
 #[test]
-fn the_page_of_the_session_shows_what_the_head_counts() {
+fn the_page_of_the_session_shows_what_the_start_counts() {
     let edit = |name: &str| {
         format!(
             "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old {name}\n+new {name}\n"
@@ -290,8 +290,9 @@ fn the_page_of_the_session_shows_what_the_head_counts() {
     person.size = (90, 40);
     person.app.set_branch(Some("main".into()));
     person.app.set_work(work.clone(), 0);
+    assert!(person.screen().contains("2 files changed  +2 −2   /diff"), "{}", person.screen());
     let (ours, screen) = asks(&mut person);
-    assert!(screen.contains("2 files changed  +2 −2   /diff") && ours == 2, "{screen}");
+    assert_eq!(ours, 2);
     assert!(screen.contains("Changed in this session, not committed yet: 2 files, +2 −2"), "{screen}");
     assert!(screen.contains("+  new b.txt"), "{screen}");
     assert!(screen.contains("c last commit    b branch    t last turn    esc back"), "{screen}");

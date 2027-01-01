@@ -12,12 +12,12 @@ use crate::{
         frame::{self, ledger, put_row, put_sign},
         rows::{TO_READ, step_rows},
         signs::{GAP, NARROW, VERBS},
-        start::{self, Head, Start},
+        start::{Drawn, Head, Stage, Start},
         wordmark,
     },
     menu::{LEAST_ROWS, MOST_ROWS},
     quiet::QUIET_MS,
-    receipt, servers,
+    servers,
     style::{Ink, Style},
     transcript::one_line,
 };
@@ -27,8 +27,8 @@ const LOW: usize = 20;
 /// From this height on there is a header, and air inside the field. In the 24 rows that most windows begin with they
 /// would take half of the window.
 pub const HIGH: usize = 30;
-/// Shows what the numbers at the top of the window count.
-const DIFF: &str = "/diff";
+/// A conversation with fewer rows keeps its first one for itself.
+const FOR_REQUEST: usize = 8;
 /// The first screen needs this many rows.
 const START: usize = 14;
 /// More that the program has to say about the start goes before it.
@@ -64,14 +64,23 @@ impl App {
         self.draw(screen);
     }
 
+    /// The columns of everything, from the start to the end.
+    fn place(&self, cols: usize) -> Place {
+        Place::new(cols, self.look.text_width.unwrap_or(signs::MAX_TEXT).max(20))
+    }
+
     /// What will not change any more, drawn for the terminal's own scrollback. Everything, when
     /// the session `is_over`.
     pub fn settled(&mut self, cols: usize, is_over: bool) -> Option<Screen> {
-        let place = Place::new(cols, self.look.text_width.unwrap_or(signs::MAX_TEXT).max(20));
+        let place = self.place(cols);
         if place.width == 0 {
             return None;
         }
         let works = self.turn.is_some();
+        if !self.transcript.is_partly_printed() {
+            // Only the width counts: a scrollback has room for the large name in every window.
+            self.transcript.set_opening(self.opening(&place, (cols, usize::MAX)));
+        }
         let mut transcript = std::mem::take(&mut self.transcript);
         let rows = transcript.take_settled(place.width, works, is_over);
         let screen = (!rows.is_empty()).then(|| {
@@ -88,7 +97,7 @@ impl App {
     /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
     pub fn draw(&mut self, screen: &mut Screen) {
         screen.clear();
-        let place = Place::new(screen.cols(), self.look.text_width.unwrap_or(signs::MAX_TEXT).max(20));
+        let place = self.place(screen.cols());
         if place.width == 0 || screen.rows() == 0 {
             return;
         }
@@ -108,14 +117,10 @@ impl App {
         let is_page = self.draw_page(screen, &place, floor)
             || self.draw_server(screen, &place, floor)
             || self.draw_models(screen, &place, floor);
-        if !is_page && self.draw_start(screen, floor) {
-            self.draw_own_lines(screen, &self.start_place(screen), floor);
-        } else {
-            if !is_page {
-                self.draw_session(screen, &place, floor);
-            }
-            self.draw_own_lines(screen, &place, floor);
+        if !is_page && !self.draw_start(screen, floor) {
+            self.draw_session(screen, &place, floor);
         }
+        self.draw_own_lines(screen, &place, floor);
         self.places.areas.clone_from(&screen.areas);
         self.draw_pointer(screen);
     }
@@ -127,7 +132,7 @@ impl App {
             return false;
         }
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= LOW));
-        let head = if self.is_inline || screen.rows() < HIGH { 0 } else { self.draw_header(screen, place) };
+        let head = self.page_top(screen);
         let armed = self.panel_takes_keys();
         if let Some(Panel { what: What::Server(server, scroll), selected, .. }) = &self.panel {
             let height = bottom.saturating_sub(head);
@@ -177,9 +182,8 @@ impl App {
                 asks(screen, (rows, mark), *selected)
             }
             _ if self.agent_list.is_some() => {
-                let first = if self.is_inline || screen.rows() < HIGH { 0 } else { 4 };
+                let first = self.page_top(screen);
                 if self.draw_side(screen, place, first, bottom) {
-                    self.draw_header(screen, place);
                     self.places.spots.clear();
                     return self.places.transcript = (first, 0);
                 }
@@ -199,9 +203,7 @@ impl App {
         bottom = self.draw_goal(screen, place, bottom);
         bottom = self.draw_waiting(screen, place, bottom);
         bottom = self.draw_now(screen, place, bottom);
-        let first = self.draw_header(screen, place);
-        self.draw_transcript(screen, place, first, bottom);
-        self.draw_request(screen, place, first);
+        self.draw_transcript(screen, place, bottom);
         self.draw_way_down(screen, place, bottom);
         if matches!(&self.panel, Some(Panel { what: What::Undo(..) | What::Trust(_) | What::Payer(_), .. })) {
             screen.fade(bottom);
@@ -224,8 +226,8 @@ impl App {
         if self.is_inline || !is_quiet || floor < START || !self.transcript.has_not_begun() {
             return false;
         }
-        let place = self.start_place(screen);
-        let head = Head::largest(&place, screen.rows());
+        let place = self.place(screen.cols());
+        let head = Head::largest(&place, (screen.cols(), screen.rows()));
         let mut notes: Vec<Line> = if self.transcript.is_empty() {
             Vec::new()
         } else {
@@ -242,6 +244,7 @@ impl App {
         let floor = self.draw_foot(screen, &place, floor, !head.has_model());
         let model = if self.model.is_empty() { String::new() } else { self.model_title(&self.model) };
         let arranged = Start { model: &model, ..self.start(notes) }.arrange(&place, head, floor);
+        self.start_top = arranged.top;
         let since = self.name_moves();
         let usual = arranged.field_end - 3;
         let rows = self.draft.rows(place.width).len().min((screen.rows() / 3).max(1));
@@ -282,98 +285,40 @@ impl App {
             set_up: self.set_up,
             servers: servers::waiting_for_somebody(&self.servers),
             others_have: self.others_have.as_ref().map(|(what, place)| (&**what, *place)),
-            is_before: false,
+            stage: Stage::Empty,
+            name: "",
+            changed: None,
             model_key: self.key_for("model").filter(|key| self.has_alt || !key.contains("alt+")),
             news: &self.news,
         }
     }
 
-    /// What changed, at the right edge of the head, and how to see it and take it back while that can be. In
-    /// `room` cells, or not at all. Then whether that is all that the last turn changed.
-    fn changed(&self, room: usize) -> Option<(Line, bool)> {
-        let works = self.turn.is_some();
+    /// What the session has changed, when it has.
+    fn changed(&self) -> Option<FileCount> {
         let (files, more) = &self.work;
         let mut files = changes::count(files);
         files.changed += more;
-        if files == FileCount::default() {
-            return None;
-        }
-        let is_all = Some(files) == self.transcript.changed(works);
-        // Otherwise the receipt of the turn offers to take back what it changed.
-        let can_undo = is_all && self.transcript.offers_undo();
-        let line = |commands: &[&str], is_short: bool| {
-            let mut line = receipt::total(&files, is_short);
-            for (at, command) in commands.iter().enumerate() {
-                line.push(if at == 0 { GAP } else { "  " }, TEXT);
-                line.push(command, ACCENT.bold());
-            }
-            line
-        };
-        let all = match (works, can_undo) {
-            (true, _) => &[][..],
-            (_, true) => &[DIFF, receipt::UNDO],
-            _ => &[DIFF],
-        };
-        let last = &all[all.len().saturating_sub(1)..];
-        let sizes = [line(all, false), line(last, false), line(last, true)];
-        sizes.into_iter().find(|line| line.width() <= room).map(|line| (line, is_all))
+        Some(files).filter(|files| *files != FileCount::default())
     }
 
-    /// Whose window this is and where it works, when there is room. Gives the first row after it.
-    pub(super) fn draw_header(&mut self, screen: &mut Screen, place: &Place) -> usize {
-        if self.is_inline || screen.rows() < HIGH {
-            self.transcript.set_head(false);
-            return 0;
+    /// The start stays as the first thing of the conversation, where it stood, and scrolls away with it.
+    fn opening(&self, place: &Place, window: (usize, usize)) -> Vec<Drawn> {
+        if self.shown_agent.is_some() {
+            return Vec::new();
         }
-        // Where it is comes first: what has no room here stays in the receipt.
-        let changed = self.changed(place.width.saturating_sub(16)).filter(|_| self.shown_agent.is_none());
-        // While a turn works, the receipts above it stay as they are, and nothing jumps.
-        if self.turn.is_none() {
-            self.transcript.set_head(changed.as_ref().is_some_and(|(_, is_all)| *is_all));
-        }
-        let (changed, _) = changed.unwrap_or_default();
-        let room = place.width.saturating_sub(changed.width() + 3);
-        let (folder, branch) = (&self.options.folder, self.options.branch.as_deref());
-        let mut line = Line::new("Blink Code", TEXT);
-        line.push(GAP, TEXT);
-        let before = line.width();
-        line.push_line(&start::folder(folder, branch, usize::MAX, TEXT));
-        let last = folder.rsplit(['/', '\\']).next().unwrap_or(folder);
-        let name = text::width(&self.name);
-        let is_named = name > 0 && self.shown_agent.is_none();
-        let for_name = if is_named { GAP.len() + name.min(32) } else { 0 };
-        if line.width() + for_name > room {
-            // Somebody chose that name. Of a long path the end is enough, as long as the folder itself stands there whole.
-            let branch_width = branch.map_or(0, |branch| text::width(branch) + 6);
-            let least = text::width(last) * 3 / 2 + 2 + branch_width;
-            let left = room.saturating_sub(before + for_name).max(least);
-            line = line.slice(0, before);
-            line.push_line(&start::folder(folder, branch, left, TEXT));
-        }
-        if line.width() > room {
-            // Which program this is, one knows sooner than where it works.
-            line = start::folder(last, branch, room, TEXT.bold());
-        }
-        // The name of the session, where there is room for enough of it to know it by.
-        let left = room.saturating_sub(line.width() + GAP.len());
-        if is_named && left >= name.min(16) {
-            line.push(GAP, TEXT);
-            line.push(&text::shorten(&self.name, left), SOFT);
-        }
-        put_row(screen, place, 1, &line.with_sign(signs::OURS));
-        let from = place.right.saturating_sub(changed.width());
-        screen.put_line(from, 1, place.right, &changed);
-        let mut end = place.right;
-        let mut left = &*changed.text;
-        for (command, hit) in [(receipt::UNDO, Hit::Undo), (DIFF, Hit::Run(DIFF))] {
-            if let Some(before) = left.strip_suffix(command) {
-                screen.areas.push(Area::new(1, end - command.len()..end, hit));
-                (left, end) =
-                    (before.trim_end(), end - command.len() - (before.len() - before.trim_end().len()));
-            }
-        }
-        // A blank row stands below the face.
-        4
+        let changed = self.changed();
+        let start = Start {
+            stage: Stage::Begun,
+            name: &self.name,
+            changed: changed.as_ref(),
+            ..self.start(Vec::new())
+        };
+        Head::largest(place, window).opening(&start, place.right - place.mark, self.start_top)
+    }
+
+    /// Air above a page, where there is enough of it.
+    pub(super) fn page_top(&self, screen: &Screen) -> usize {
+        usize::from(!self.is_inline && screen.rows() >= HIGH)
     }
 
     /// The person's own lines stand at the very bottom, when there is room for them. Gives where all else ends.
@@ -390,10 +335,6 @@ impl App {
         for (at, line) in self.own_lines.iter().enumerate().take(screen.rows() - floor) {
             screen.put_line(place.left, first + at, place.right, line);
         }
-    }
-
-    fn start_place(&self, screen: &Screen) -> Place {
-        start::place(screen.cols(), self.look.text_width.unwrap_or(usize::MAX))
     }
 
     /// How long the large name has been moving: once, right after the start, until somebody presses a key.
@@ -822,18 +763,14 @@ impl App {
     /// A question stands at the foot of the window, so that its answers are always in one place. What was said
     /// right before it stays in sight above.
     fn draw_asked(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
-        let first = self.draw_header(screen, place);
-        // The folder is said when nobody can see it, or when it is another one.
-        self.questions.set_folder((first > 0).then(|| self.folder.clone()));
         self.questions.root.clone_from(&self.folder);
-        let mut panel = self.question_panel(place, bottom.saturating_sub(first + 2));
+        let mut panel = self.question_panel(place, bottom.saturating_sub(2));
         if self.questions.is_whole() || self.questions.hides() {
             // What somebody has to judge needs the rows more than what was said before it.
-            panel = self.question_panel(place, bottom.saturating_sub(first));
+            panel = self.question_panel(place, bottom);
         }
         let top = bottom.saturating_sub(panel.rows.len());
-        self.draw_transcript(screen, place, first, top);
-        self.draw_request(screen, place, first);
+        self.draw_transcript(screen, place, top);
         // It is there to look something up, and must not call louder than the question.
         screen.fade(top);
         if let Some((col, row)) = panel.cursor {
@@ -863,34 +800,41 @@ impl App {
     /// The answered question stays where it is until then, pale. Without it the prompt and the conversation would
     /// come back for a few frames between any two questions.
     fn draw_between(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
-        let first = self.draw_header(screen, place);
         let top = bottom.saturating_sub(self.last_asked.len());
-        self.draw_transcript(screen, place, first, top);
-        self.draw_request(screen, place, first);
+        self.draw_transcript(screen, place, top);
         frame::put_rows(screen, place, top, &self.last_asked);
         put_sign(screen, place, top, signs::QUESTION);
         screen.fade(bottom);
     }
 
-    /// What the turn on the screen began with, in one row beside the face, when its first row is above the
-    /// window. In a narrow window also how much of the answer is there.
-    fn draw_request(&self, screen: &mut Screen, place: &Place, first: usize) {
-        let (Some(spot), true) = (self.places.spots.first(), first > 0 && self.agent_list.is_none()) else {
-            return;
-        };
+    /// What the turn on the screen began with, over the first row, when it stands above the window. It looks as it does
+    /// there, so a blank row comes below it: `covers` rows all in all. A narrow window also says how much is above.
+    fn draw_request(&mut self, screen: &mut Screen, place: &Place, covers: usize) {
+        let (top, rows) = self.places.transcript;
+        // Whoever goes from one block to the next wants to see the first one, too.
+        let has_room = !self.is_inline && self.reading.is_none() && rows >= FOR_REQUEST;
+        let Some(spot) = self.places.spots.first().filter(|_| has_room) else { return };
         // With the next prompt in sight nobody asks what the rows above it belong to.
         if self.places.spots.iter().any(|spot| self.transcript.is_prompt(spot.item)) {
             return;
         }
         let Some((request, parts)) = self.transcript.above(spot.item) else { return };
+        screen.areas.retain(|area| !(top..top + covers).contains(&area.row));
+        (top..top + covers).for_each(|row| screen.paint(0, row, screen.cols(), TEXT));
+        let band = Line::default().with_fill(TEXT.on(Paper::Field)).with_sign(signs::SAID);
+        put_row(screen, place, top, &band);
         let hint = format!("↑ {parts} more  pgup");
-        let mut room = place.width;
+        let mut room = place.width.saturating_sub(1);
         if parts > 0 && screen.cols() < NARROW {
-            let from = place.right.saturating_sub(text::width(&hint));
-            screen.put_hint(from, 2, place.right, &hint, SOFT, Code::PageUp.into());
+            let from = place.right.saturating_sub(text::width(&hint) + 1);
+            screen.put_hint(from, top, place.right, &hint, SOFT.on(Paper::Field), Code::PageUp.into());
             room = room.saturating_sub(text::width(&hint) + 2);
         }
-        screen.put(place.left, 2, place.right, &text::shorten(&request, room), Style::ink(Ink::Past));
+        let style = TEXT.bold().on(Paper::Field);
+        screen.put(place.left, top, place.right, &text::shorten(&request, room), style);
+        // Nobody marks or opens what is below it.
+        self.places.transcript = (top + covers, rows - covers);
+        self.places.spots.drain(..covers);
     }
 
     /// Somebody has scrolled up, so what is new comes below the window. While it works, the row that says so
@@ -1162,35 +1106,37 @@ impl App {
         (what.to_owned(), Some(since))
     }
 
-    fn draw_transcript(&mut self, screen: &mut Screen, place: &Place, first: usize, bottom: usize) {
+    /// From the first row of the window on.
+    fn draw_transcript(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
         self.go_on_selecting();
         self.places.spots.clear();
-        self.places.transcript = (first, 0);
+        self.places.transcript = (0, 0);
         (self.places.left, self.places.width) = (place.left, place.width);
         // One blank row stays below it.
-        let Some(height) = bottom.checked_sub(first + 1).filter(|height| *height > 0) else { return };
+        let Some(height) = bottom.checked_sub(1).filter(|height| *height > 0) else { return };
         if self.agent_list.is_some() {
-            return self.draw_agents(screen, place, first, height);
+            return self.draw_agents(screen, place, 0, height);
         }
         let (armed, keyboard) = (self.panel_takes_keys(), self.keyboard_of_panel());
         if let Some(Panel { what: What::Takeover(_, Some(shown)), .. }) = &mut self.panel {
-            return frame::put_rows(screen, place, first, &shown.rows(place.width, height));
+            return frame::put_rows(screen, place, 0, &shown.rows(place.width, height));
         }
         if let Some(Panel { what: What::Takeover(offer, None), selected, .. }) = &self.panel {
             let (mut rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
             let keys = keyboard.keys(("choose", "start fresh"), "send what you wrote", armed, place.width);
             choices::end(&mut rows, keys, height);
-            let top = frame::card(screen, place, first + height, (rows, mark), (*selected, 3));
+            let top = frame::card(screen, place, height, (rows, mark), (*selected, 3));
             return put_sign(screen, place, top, signs::QUESTION);
         }
-        let is_start = self.transcript.has_not_begun();
+        let opening = self.opening(place, (screen.cols(), screen.rows()));
         if self.transcript.is_empty() {
             if let Some(agent) = self.agent_in_view() {
                 let task = text::prose(&agent.task).replace('\n', " ");
                 let row = ledger("Task", SOFT, &task, TEXT, &Line::default(), place.width);
-                screen.put_line(place.left, first + height - 1, place.right, &row);
-            } else {
-                self.draw_name(screen, place, first, first + height);
+                screen.put_line(place.left, height - 1, place.right, &row);
+            } else if opening.len() <= height {
+                let top = if self.is_inline { height - opening.len() } else { 0 };
+                opening.iter().enumerate().for_each(|(at, row)| row.draw(screen, place, top + at));
             }
             return;
         }
@@ -1204,28 +1150,21 @@ impl App {
             place: self.reading.as_ref().and_then(|reading| reading.place),
             selected: None,
         };
+        self.transcript.set_opening(opening);
         self.transcript.at_time(self.now);
         self.transcript.holds = !self.is_inline && (self.turn.is_some() || !self.own.is_empty());
         let rows = self.transcript.view(place.width, height);
         // It begins at the top as on a page. In the terminal's own scrollback it stands next to the prompt.
-        let top = first + if self.is_inline { height - rows.len() } else { 0 };
+        let top = if self.is_inline { height - rows.len() } else { 0 };
         self.places.transcript = (top, rows.len());
         self.places.spots = rows.iter().map(|row| Point { item: row.item, row: row.row, col: 0 }).collect();
         view.selected = self.selecting.marked(&self.places, is_scrolled);
         conversation::draw(screen, place, top, &rows, &view);
-        if is_start && self.is_inline {
-            self.draw_name(screen, place, 0, top.saturating_sub(1));
+        let covers = if rows.get(1).is_some_and(|row| !row.line.is_empty()) { 2 } else { 1 };
+        if self.places.spots.first().is_some_and(|spot| spot.item > 0) {
+            // Out of sight it needs no place of its own in the middle any more.
+            self.start_top = 1;
         }
-    }
-
-    /// The name and the folder while something else than the first prompt is asked, and in the terminal's own
-    /// scrollback.
-    fn draw_name(&self, screen: &mut Screen, place: &Place, first: usize, end: usize) {
-        let rows = self.start(Vec::new()).head(place.width);
-        if first > 0 || rows.len() > end {
-            return;
-        }
-        let top = if self.is_inline { end - rows.len() } else { usize::from(rows.len() < end) };
-        frame::put_rows(screen, place, top, &rows);
+        self.draw_request(screen, place, covers);
     }
 }

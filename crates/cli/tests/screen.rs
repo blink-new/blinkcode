@@ -442,8 +442,9 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     ask("about apples", "Apples are red.");
     say(&terminal, "/rename all the fruit");
     terminal.wait_for("It is called “all the fruit” now").unwrap();
-    let head = |screen: &str| screen.lines().find(|row| row.contains("Blink Code")).unwrap().to_owned();
-    assert!(head(&terminal.screen()).contains("all the fruit"), "{}", terminal.screen());
+    let is_called =
+        |screen: &str, name: &str| row_of_the_folder(screen).is_some_and(|row| row.ends_with(name));
+    assert!(is_called(&terminal.screen(), "   all the fruit"), "{}", terminal.screen());
     say(&terminal, "/fork");
     let is_copy = |screen: &str| screen.contains("Apples are red.") && !screen.contains("/fork");
     terminal.wait_until("the copy to be there", is_copy).unwrap();
@@ -451,7 +452,7 @@ async fn a_session_is_copied_and_named_at_the_screen() {
         &terminal,
         "This is a copy, called “all the fruit (fork)”. The original session stays as it is",
     );
-    assert!(head(&terminal.screen()).contains("all the fruit (fork)"), "{}", terminal.screen());
+    assert!(is_called(&terminal.screen(), "   all the fruit (fork)"), "{}", terminal.screen());
     ask("about pears", "Pears are green.");
 
     // The first one has only what was said in it.

@@ -113,11 +113,18 @@ pub fn leave(mut terminal: Terminal) -> u32 {
     terminal.wait_for_exit().unwrap()
 }
 
-/// Waits until this is the model of the moment: in the last line, or at the top of the first screen.
+/// The row at the beginning of the conversation that says where the session works, without the version at its end. What
+/// it has changed and how it is called stand there as well.
+pub fn row_of_the_folder(screen: &str) -> Option<&str> {
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    screen.lines().find_map(|row| Some(row.trim().strip_suffix(version)?.trim_end()))
+}
+
+/// Waits until this is the model of the moment: in the last line, or below the folder on the first screen.
 pub fn wait_for_model(terminal: &Terminal, words: &str) {
     let is_there = |screen: &str| {
         let mut rows = screen.lines().filter(|line| !line.trim().is_empty());
-        let first = rows.next().is_some_and(|line| line.trim_start().starts_with(words));
+        let first = rows.nth(1).is_some_and(|line| line.trim_start().starts_with(words));
         first || rows.next_back().is_some_and(|line| line.contains(words))
     };
     terminal.wait_until(&format!("the model {words:?}"), is_there).unwrap();

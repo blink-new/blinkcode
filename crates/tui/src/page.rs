@@ -175,7 +175,7 @@ impl Page {
         }
     }
 
-    /// What the session changed, which the head of the window counts.
+    /// What the session changed, which the start of the conversation counts.
     pub fn shows_the_work(&self) -> bool {
         matches!(&self.about, About::Changes(changes) if changes.since == Since::Session)
     }
