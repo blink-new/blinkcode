@@ -5,8 +5,18 @@ An agent can need a key or a password, and never needs to see it. It asks with `
 ## In a script
 
 ```sh
-STRIPE_KEY=sk_live_… blinkcode -p "list our Stripe plans" --secret-env STRIPE_KEY
+read -rs STRIPE_KEY; export STRIPE_KEY
+blinkcode -p "list our Stripe plans" --secret-env STRIPE_KEY
 ```
+
+`read -rs` takes what you type or paste and shows nothing. Don't write the value on the line itself: the shell keeps its lines in a file. In PowerShell:
+
+```powershell
+$env:STRIPE_KEY = [Net.NetworkCredential]::new('', (Read-Host STRIPE_KEY -AsSecureString)).Password
+blinkcode -p "list our Stripe plans" --secret-env STRIPE_KEY
+```
+
+In a CI the variable is there already, so the second line is enough.
 
 - The agent learns that `STRIPE_KEY` is there. A command that names it in `secrets` has the variable, and no other one does.
 - We take the variable out of our own environment at the start, so no hook, MCP server or other command inherits it. That also means that a provider can't take its key from a variable you name here.

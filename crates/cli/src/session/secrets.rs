@@ -190,6 +190,29 @@ mod tests {
         assert_eq!(with(RunArgs { no_session_persistence: true, ..script }), None);
     }
 
+    /// PowerShell itself has to understand its line. It is read and not run, because it would wait for a person.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_understands_its_line() {
+        let is_read = |line: &str| {
+            let script =
+                "$ErrorActionPreference = 'Stop'; $null = [scriptblock]::Create($env:LINE); 'understood'";
+            let output = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("LINE", line)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).contains("understood")
+        };
+        for names in [&["KEY"][..], &["ONE", "TWO"]] {
+            for how in ["--plain --continue", "-p 'go on' --continue"] {
+                let line = line(names, how, true);
+                assert!(is_read(&line), "{line}");
+            }
+        }
+        assert!(!is_read("$env:KEY = (Read-Host KEY"), "a broken one is noticed");
+    }
+
     /// An editor's agent gets the tool only with a secret from the start. Only the full screen has a card.
     #[test]
     fn who_has_no_hidden_field_is_not_asked() {
