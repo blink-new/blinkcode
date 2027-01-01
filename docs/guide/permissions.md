@@ -78,4 +78,6 @@ Windows has no sandbox yet. There, Blink Code asks before every command that cha
 blinkcode --permission-mode full-access
 ```
 
-Now it asks almost nothing, and commands can change anything you can. Use it only in a container or on a machine you can throw away.
+It asks almost nothing, like Claude Code's bypass mode. Commands can use the network, and change files outside your project.
+
+Your `deny` and `ask` rules still count, and it still asks before a command deletes your home folder or the whole project. It's made for a container or a machine you can set up again.

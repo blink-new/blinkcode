@@ -31,15 +31,11 @@ What comes with a project, such as its hooks and servers, waits until you trust 
 
 **Your own MCP servers:** run `blinkcode mcp import`, or type `/mcp`, and choose.
 
-**Your model:** Blink Code needs an API key, a local model or a Blink account. A Claude subscription doesn't work here. For Claude with your own key:
-
-```sh
-blinkcode login anthropic
-```
+**Your model:** [connect one](models.md). For Claude with your own API key, run `blinkcode login anthropic`.
 
 ## Go on with a session
 
-If Claude Code stopped in the middle of a job in this folder, for example at a limit, Blink Code offers to continue it. You can read what would be sent first.
+If Claude Code stopped in the middle of a job in this folder, for example at a limit, Blink Code offers to continue it. It shows the task, the changed files and the failing test. Choose **See what would be sent** to read everything first. The session in Claude Code stays as it is.
 
 ## The same keys and commands
 

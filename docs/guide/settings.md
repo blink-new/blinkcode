@@ -15,7 +15,7 @@ Settings are JSON files. You can also change many of them in a session: `/model`
 | `.blinkcode/settings.json` | Everybody in this project. Commit it |
 | `.blinkcode/settings.local.json` | You, in this project. Don't commit it |
 
-When two files say something different, the one further down counts. Options on the command line count more than all of them. Rules under `deny` add up, and none of them is lost.
+When they say something different, `settings.local.json` counts more than the project's file, and that more than yours. Options on the command line count more than all three. Rules under `deny` add up, and none of them is lost.
 
 A project's file can't add a provider or a key. What could run something, such as a hook or an MCP server, waits until you trust the project.
 
