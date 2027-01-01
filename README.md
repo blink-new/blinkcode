@@ -50,6 +50,11 @@ cd my-app
 blinkcode
 ```
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/start-dark.png">
+  <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/start-light.png" width="100%" alt="The start of Blink Code: its name in large letters, the model, the folder, and a field for the first request.">
+</picture>
+
 The first start asks where your models come from: paste an API key, pick a local model or sign in with Blink. You can also say it right away:
 
 ```sh
