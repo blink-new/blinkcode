@@ -170,6 +170,31 @@ impl Printed {
         Some((self.lines_here() - 1 - behind, lines))
     }
 
+    /// At most three lines that say what went wrong: the first that names an error, with what stands right before it
+    /// or behind it. Without such a one the last lines. Stack traces and blank rows say nothing at a glance.
+    pub fn failure(&self) -> Vec<&str> {
+        const MOST: usize = 3;
+        let says =
+            |line: &&str| !line.trim().is_empty() && !is_trace(line) && !is_sign(line) && !is_exit_code(line);
+        let lines: Vec<&str> = self.text.lines().filter(says).collect();
+        let Some(at) = lines.iter().position(|line| names_an_error(line)) else {
+            return lines[lines.len().saturating_sub(MOST)..].to_vec();
+        };
+        // One that says where it is goes on in the next rows. Else the names of what failed stand above it.
+        let first = if has_place(lines[at]) { at } else { at.saturating_sub(MOST - 1) };
+        lines[first..].iter().copied().take(MOST).collect()
+    }
+
+    /// What isn't seen when only so many lines are, wherever they stand. The row says that it failed, so nobody misses
+    /// the line with its exit code.
+    pub fn beside(&self, shown: usize) -> Hidden {
+        let said = usize::from(self.text.trim_end().rsplit('\n').next().is_some_and(is_exit_code));
+        match self.hole {
+            Some(Hole { lines: None, .. }) => Hidden::Many,
+            _ => self.before(shown + said),
+        }
+    }
+
     /// How many lines the command printed after its file had ended, when that has so many bytes and lines. `None`
     /// when it has all, as far as anybody knows.
     pub fn behind(&self, bytes: u64, lines: usize) -> Option<usize> {
@@ -193,6 +218,52 @@ impl Printed {
     pub fn has_hole(&self) -> bool {
         self.hole.is_some()
     }
+}
+
+/// A row of a stack trace, as Node, Java, Python, Ruby and Rust print them.
+fn is_trace(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("at ") && line.contains(['(', '/', ':'])
+        || line.starts_with("File \"")
+        || line.starts_with("from ") && line.contains(":in ")
+        || line.starts_with("note: run with `RUST_BACKTRACE")
+}
+
+fn is_exit_code(line: &str) -> bool {
+    line.starts_with("[exit code ")
+}
+
+/// Not every line with the word: a test that passed can be called "should handle errors".
+fn names_an_error(line: &str) -> bool {
+    const SIGNS: [&str; 16] = [
+        "Error:",
+        "Error [",
+        "error:",
+        "error[",
+        "error TS",
+        "ERROR:",
+        "ERR!",
+        "panicked at",
+        "Exception:",
+        "fatal:",
+        "FAILED",
+        "command not found",
+        ": not found",
+        "No such file",
+        "ermission denied",
+        "assertion ",
+    ];
+    let has_passed = line.trim_start().starts_with(['✓', '✔', '√']) || line.trim_start().starts_with("ok ");
+    !has_passed && SIGNS.iter().any(|sign| line.contains(sign))
+}
+
+/// `src/a.rs:12:5` or `src/a.ts(12,5)`
+fn has_place(line: &str) -> bool {
+    let is_place = |word: &str| {
+        let after = word.find([':', '(']).map(|at| &word[at + 1..]);
+        word.contains('.') && after.is_some_and(|after| after.starts_with(|sign: char| sign.is_ascii_digit()))
+    };
+    line.split_whitespace().any(is_place)
 }
 
 /// How many lines stand behind one like `[… 900 lines, 48 KB left out. …]`.
@@ -234,6 +305,45 @@ mod tests {
         // The screen took away the line with the exit code.
         let printed = Printed::new(text.trim_end().rsplit_once('\n').unwrap().0, Some(&display));
         assert_eq!(printed.without_last(1).before(199), Hidden::Lines(19_800));
+    }
+
+    /// 4S12: what the usual tools print when something fails.
+    #[test]
+    fn a_failure_is_the_line_that_failed() {
+        let mocha = "\n  utils\n    ✔ should not send the message of unexpected errors\n\n  20 passing (9ms)\n  2 failing\n\n  \
+            1) utils.compileETag()\n       should name accepted values:\n\n      AssertionError [ERR_ASSERTION]: The input \
+            did not match\n      at Context.<anonymous> (test/utils.js:117:12)\n      at process.processImmediate \
+            (node:internal/timers:574:21)\n";
+        let cargo = "running 2 tests\ntest a ... ok\n\nthread 'b' panicked at src/a.rs:12:5:\nassertion `left == right` \
+            failed\n  left: 1\n right: 2\nnote: run with `RUST_BACKTRACE=1` environment variable\n\ntest result: FAILED.";
+        let python = "Traceback (most recent call last):\n  File \"a.py\", line 3, in <module>\n    go()\nValueError: no such colour";
+        for (text, shown) in [
+            (
+                mocha,
+                &[
+                    "  1) utils.compileETag()",
+                    "       should name accepted values:",
+                    "      AssertionError [ERR_ASSERTION]: The input did not match",
+                ][..],
+            ),
+            (
+                cargo,
+                &["thread 'b' panicked at src/a.rs:12:5:", "assertion `left == right` failed", "  left: 1"],
+            ),
+            (python, &["Traceback (most recent call last):", "    go()", "ValueError: no such colour"]),
+            (
+                "src/a.ts(3,5): error TS2322: Type 'a' is not assignable\n",
+                &["src/a.ts(3,5): error TS2322: Type 'a' is not assignable"],
+            ),
+            ("zsh: command not found: jj\n", &["zsh: command not found: jj"]),
+            ("one\ntwo\n\nthree\nfour\n\n", &["two", "three", "four"]),
+            ("one\ntwo\nthree\n\n[exit code 1]", &["one", "two", "three"]),
+        ] {
+            assert_eq!(Printed::new(text, None).failure(), shown);
+        }
+        // What the row says by itself isn't missing.
+        assert_eq!(Printed::new("one\ntwo\nthree\n[exit code 1]", None).beside(3), Hidden::Nothing);
+        assert_eq!(Printed::new("no\none\ntwo\nthree\n[exit code 1]", None).beside(3), Hidden::Lines(1));
     }
 
     #[test]

@@ -10,3 +10,4 @@
 - The list of calls (`ctrl+o`, then `l`) shows the last call, which it opens with.
 - In a window of fewer than 30 rows, as most begin with 24, all but six rows are for the conversation. Half of them were.
 - A change you are asked about stands there whole when it fits into the window: it goes before our own words and what was said before. What has no room is one key away, `ctrl+o`, in the whole window.
+- A command that failed shows the line that names the error and what stands around it, in at most three rows. It showed the end of its output, often a stack trace and blank rows.

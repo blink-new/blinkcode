@@ -153,12 +153,26 @@ impl Tool {
         if self.is_own || width < WIDE_OUTPUT { Line::default() } else { frame::indent() }
     }
 
+    /// A command that failed, which nobody has opened.
+    fn is_at_a_glance(&self, all: bool) -> bool {
+        let is_output = matches!(&self.detail, Detail::Output(printed) if !printed.is_message);
+        is_output
+            && self.state == State::Failed
+            && !self.is_own
+            && !all
+            && self.open.is_none()
+            && !self.is_declined
+    }
+
     /// Its rows say how many more there are.
     pub fn is_cut(&self, all: bool) -> bool {
         self.is_open(all)
             && match &self.detail {
                 Detail::None => false,
                 Detail::Diff(diff) => diff.len() > self.limit(DIFF_PREVIEW, all).saturating_add(2),
+                Detail::Output(printed) if self.is_at_a_glance(all) => {
+                    printed.beside(printed.failure().len()) != Hidden::Nothing
+                }
                 Detail::Output(printed) => match printed.before(self.limit(FAILURE_PREVIEW, all)) {
                     Hidden::Nothing | Hidden::Lines(1) => false,
                     Hidden::Lines(_) | Hidden::Many => true,
@@ -252,6 +266,28 @@ impl Tool {
             Detail::Diff(diff) => {
                 let limit = self.limit(DIFF_PREVIEW, all);
                 diff.rows(width, limit, out);
+            }
+            Detail::Output(printed) if self.is_at_a_glance(all) => {
+                let indent = self.margin(width);
+                let room = width.saturating_sub(indent.width());
+                let shown = printed.failure();
+                for line in &shown {
+                    let mut row = indent.clone();
+                    row.push(&text::shorten(&text::output(line), room), SOFT);
+                    out.push(row);
+                }
+                let more = match printed.beside(shown.len()) {
+                    Hidden::Nothing => return,
+                    Hidden::Lines(count) => format::plural(count, "more line", "more lines"),
+                    Hidden::Many => "More lines".to_owned(),
+                };
+                let mut row = indent;
+                row.push_line(&to_read(
+                    &more,
+                    if printed.can_be_read() { "them" } else { "a part of them" },
+                    room,
+                ));
+                out.push(row);
             }
             Detail::Output(printed) => {
                 let limit = self.limit(FAILURE_PREVIEW, all);
