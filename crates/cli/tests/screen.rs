@@ -132,6 +132,17 @@ async fn an_early_esc_is_never_lost() {
     assert!(!stage.project.path().join("made").exists());
 }
 
+/// Nobody saw a prompt when they pressed Enter, so nothing is sent, and no empty line stands in the prompt. On a page
+/// before the first screen, such as the one that asks whose key it is, one Enter more is soon pressed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enter_before_the_screen_is_there_leaves_nothing() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    assert!(stage.asked().is_empty());
+}
+
 /// 3N4: backticks in a file name stay in the reason, also for a screen reader.
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)]
