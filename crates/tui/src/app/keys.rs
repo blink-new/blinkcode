@@ -1593,6 +1593,13 @@ impl App {
         }
         let finds = self.finds(self.command_name());
         let Some(menu) = &mut self.menu else { return false };
+        let is_slash = key.code == Code::Char('/') && !(key.ctrl || key.alt);
+        if is_slash && menu.kind == Kind::Turn && menu.query.is_empty() {
+            // Nobody looks for a prompt with it. What was being written comes back after the command.
+            self.close_list();
+            self.type_command("/");
+            return true;
+        }
         match key.code {
             Code::Up => menu.go(false),
             Code::Down => menu.go(true),

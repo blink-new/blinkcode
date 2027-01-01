@@ -286,3 +286,24 @@ fn a_command_from_the_history_needs_no_list() {
     assert!(screen.contains("Choose a model"), "its list is open\n{screen}");
     assert!(person.sent().is_empty());
 }
+
+/// 5A3: with the prompts to go back to on the screen, a slash begins a command. Nobody looks for a prompt with it, and
+/// what was being written is there again afterwards. Later in the words it is a letter like any other.
+#[test]
+fn a_slash_over_the_earlier_prompts_begins_a_command() {
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    person.types("/rewind");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("Go back to before a prompt"), "{screen}");
+    let screen = person.types("/mod");
+    assert!(screen.marks("/mod") && screen.contains("Switch models"), "{screen}");
+    assert!(!screen.contains("Go back to before a prompt"), "{screen}");
+
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    person.types("/rewind");
+    person.press(Code::Enter);
+    let screen = person.types("split/");
+    assert!(screen.contains("Go back to before a prompt"), "{screen}");
+}
