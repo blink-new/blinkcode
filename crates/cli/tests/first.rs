@@ -120,10 +120,7 @@ async fn without_a_sign_in_a_key_from_a_variable_answers() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
     terminal.wait_for("OPENROUTER_API_KEY is set").unwrap();
     let screen = terminal.screen();
-    assert!(
-        screen.contains("Sign in with Blink") && screen.contains("Run a model on this computer"),
-        "{screen}"
-    );
+    assert!(screen.contains("Sign in with Blink") && screen.contains("Run a local model"), "{screen}");
     terminal.type_text("2").unwrap();
     first_answer(&terminal, &other);
     assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
@@ -627,7 +624,7 @@ async fn without_a_sign_in_a_model_on_this_computer_answers() {
     local.route("/v1/models", Reply::error(503, json!({})));
     let here = ("OLLAMA_HOST", local.url());
     let terminal = open(&stage, &[], &[NOBODY, here, ("BLINKCODE_MODEL", "")]);
-    terminal.wait_for("Run a model on this computer").unwrap();
+    terminal.wait_for("Run a local model").unwrap();
     terminal.type_text("3").unwrap();
     terminal.wait_for("Start Ollama or LM Studio").unwrap();
     local.route("/v1/models", Reply::json(json!({"object": "list", "data": [{"id": "qwen3.5"}]})));

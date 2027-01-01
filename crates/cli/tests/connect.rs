@@ -338,12 +338,12 @@ async fn a_server_is_removed_after_a_yes() {
     let terminal = open(&stage, &["connect", "llm"], &ALONE);
     terminal.wait_for("Remove it").unwrap();
     terminal.type_text("5").unwrap();
-    terminal.wait_for("Remove llm?").unwrap();
+    terminal.wait_for("Remove llm and its key?").unwrap();
     // What is marked keeps it.
     enter_until(&terminal, "Change its key");
     assert!(keys(&stage).contains(KEY_OF_SERVER));
     terminal.type_text("5").unwrap();
-    terminal.wait_for("Remove llm?").unwrap();
+    terminal.wait_for("Remove llm and its key?").unwrap();
     terminal.type_text("2").unwrap();
     terminal.wait_for("Removed llm from your settings").unwrap();
     assert!(!keys(&stage).contains(KEY_OF_SERVER));

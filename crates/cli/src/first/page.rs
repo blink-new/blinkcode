@@ -137,7 +137,7 @@ pub fn ways(found: &Found) -> Page {
     let (question, first) = match &found.free {
         None => (
             "How do you want to connect?".to_owned(),
-            way("Sign in with Blink", "One balance for every model, on a paid plan", Answer::SignIn),
+            way("Sign in with Blink", "One balance for all models, on a paid plan", Answer::SignIn),
         ),
         Some(who) => (
             format!("{who} The Free plan has no models yet."),
@@ -161,7 +161,7 @@ pub fn ways(found: &Found) -> Page {
     let ways = [
         first,
         way("Use my own API key", own, Answer::OwnKey),
-        way("Run a model on this computer", local, Answer::Local),
+        way("Run a local model", local, Answer::Local),
         way("Use my own server", "vLLM, LiteLLM, llama.cpp and others", Answer::Server),
     ];
     let mut page = Page::new(question, ways);
@@ -243,9 +243,9 @@ pub fn one_server(name: &str, address: &str) -> Page {
 }
 
 pub fn remove(name: &str) -> Page {
-    let keep = way("Keep it", "", Answer::Change(Change::Use));
-    let gone = way("Remove it, and its key from this computer", "", Answer::Change(Change::Remove));
-    Page::new(format!("Remove {name}?"), [keep, gone]).after_another([])
+    let keep = way("No", "", Answer::Change(Change::Use));
+    let gone = way("Yes, remove it", "", Answer::Change(Change::Remove));
+    Page::new(format!("Remove {name} and its key?"), [keep, gone]).after_another([])
 }
 
 pub fn model_of_server(name: &str, models: &[String]) -> Page {

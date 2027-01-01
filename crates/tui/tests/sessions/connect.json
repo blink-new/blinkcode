@@ -2,9 +2,10 @@
   "question": "How do you want to connect?",
   "aside": "/model changes it at any time",
   "ways": [
-    { "name": "Sign in with Blink", "about": "One balance for every model, on a paid plan" },
+    { "name": "Sign in with Blink", "about": "One balance for all models, on a paid plan" },
     { "name": "Use my own API key", "about": "OpenAI, Anthropic, OpenRouter and others" },
-    { "name": "Run a model on this computer", "about": "Start one: ollama run qwen3.5" }
+    { "name": "Run a local model", "about": "Start one: ollama run qwen3.5" },
+    { "name": "Use my own server", "about": "vLLM, LiteLLM, llama.cpp and others" }
   ],
   "key": { "below": 1, "hint": "or paste a key right here. It shows as dots." }
 }

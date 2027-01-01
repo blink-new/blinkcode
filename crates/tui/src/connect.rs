@@ -112,8 +112,8 @@ pub enum Picked {
 const WIDEST: usize = 76;
 /// The choice behind the key 0.
 const TENTH: usize = 9;
-/// Less room than this says too little about an answer to stand beside it.
-const LEAST_ABOUT: usize = 24;
+/// With less room than this beside the answers, what is said about them stands below each, unless all of it fits.
+const LEAST_BESIDE: usize = 44;
 /// A number alone is a choice. With a letter right behind it, it begins a key.
 const TOGETHER_MS: u64 = 20;
 /// What comes in one piece without the marks of a paste is one from this length on. Less can be a word.
@@ -637,7 +637,11 @@ impl Connect {
                 self.way(at, width, dense).into_iter().map(|line| Row { way: Some(at), ..Row::new(line) }),
             );
             if below == Some(Some(at)) {
-                rows.push(Row::new(self.key_row(width)));
+                // It belongs to what is said about the answer. What is typed stands where it always does.
+                let column = self.beside(width).filter(|_| !self.has_key() && dense.has_abouts).unwrap_or(0);
+                let mut line = Line::new(&" ".repeat(column), TEXT);
+                line.push_line(&self.key_row(width - column));
+                rows.push(Row::new(if column == 0 { self.key_row(width) } else { line }));
             }
         }
         if below == Some(None) {
@@ -676,6 +680,14 @@ impl Connect {
         self.page.ways.iter().any(|way| !way.about.is_empty())
     }
 
+    /// The column in which all of them say what they are, or `None` when that stands below each of them.
+    fn beside(&self, width: usize) -> Option<usize> {
+        let widest = |of: fn(&Way) -> &str| self.page.ways.iter().map(|way| text::width(of(way))).max();
+        let column = widest(|way| &way.name)? + GAP.len();
+        let needed = widest(|way| &way.about)?.min(LEAST_BESIDE);
+        (column + needed <= width).then_some(column)
+    }
+
     fn way(&self, at: usize, width: usize, dense: Dense) -> Vec<Line> {
         let Way { name, about } = &self.page.ways[at];
         // While a key waits, that is what Enter takes.
@@ -683,11 +695,10 @@ impl Connect {
         let style = if is_marked || self.says_more() { TEXT.bold() } else { TEXT };
         let mut line = Line::new(&text::shorten(&text::exact(name), width), style);
         let about = Line::new(&text::exact(about), if is_marked { TEXT } else { SOFT });
-        let column = self.page.ways.iter().map(|way| text::width(&way.name)).max().unwrap_or(0) + GAP.len();
         let mut lines = Vec::new();
         if about.is_empty() || !dense.has_abouts {
             lines.push(line);
-        } else if column + LEAST_ABOUT.max(about.width()) <= width || column + 2 * LEAST_ABOUT <= width {
+        } else if let Some(column) = self.beside(width) {
             line.push(&" ".repeat(column.saturating_sub(line.width())), TEXT);
             line.push(&text::shorten(&about.text, width - column), about.runs[0].style);
             lines.push(line);
@@ -896,15 +907,17 @@ mod tests {
     fn everything_stands_where_it_was_drawn() {
         let rows = drawn(&connect(page()), 120, 36);
         for (row, col, words) in [
-            (15, 20, "An AI agent that writes"),
-            (16, 20, "~/code/orders   on main"),
-            (18, 20, "How do you want to connect?"),
-            (20, 26, "Sign in with Blink"),
-            (20, 57, "One balance"),
-            (22, 26, "Use my own API key"),
-            (22, 57, "OpenAI"),
-            (23, 26, "or paste a key right here"),
-            (25, 26, "Run a model on this computer"),
+            (14, 20, "An AI agent that writes"),
+            (15, 20, "~/code/orders   on main"),
+            (17, 20, "How do you want to connect?"),
+            (19, 26, "Sign in with Blink"),
+            (19, 47, "One balance"),
+            (21, 26, "Use my own API key"),
+            (21, 47, "OpenAI"),
+            (22, 47, "or paste a key right here"),
+            (24, 26, "Run a local model"),
+            (26, 26, "Use my own server"),
+            (26, 47, "vLLM"),
             (35, 26, "↑↓ move"),
         ] {
             let found = rows[row - 1].find(words).map(|at| text::width(&rows[row - 1][..at]) + 1);
@@ -986,11 +999,11 @@ mod tests {
         };
         let mut one = connect(whose());
         let before = drawn(&one, 120, 36);
-        assert!(before[34].contains("1 to 3 choose") && !before[34].contains("enter"), "{}", before[34]);
+        assert!(before[34].contains("1 to 4 choose") && !before[34].contains("enter"), "{}", before[34]);
         assert_eq!(press(&mut one, Code::Enter, 5_000), None);
         let after = drawn(&one, 120, 36);
         assert!(
-            after.iter().any(|row| row.contains("Press 1, 2 or 3: whose key is it?")),
+            after.iter().any(|row| row.contains("Press 1, 2, 3 or 4: whose key is it?")),
             "{}",
             after.join("\n")
         );
@@ -1032,7 +1045,7 @@ mod tests {
         let key = KeyHere { below: Some(1), begins, ..KeyHere::default() };
         let mut one = connect(Page { key: Some(key), ..page() });
         let says = |one: &Connect| {
-            drawn(one, 120, 36).iter().any(|row| row.contains("Choose 1, 2 or 3, or paste a key"))
+            drawn(one, 120, 36).iter().any(|row| row.contains("Choose 1, 2, 3 or 4, or paste a key"))
         };
         typed(&mut one, "s");
         assert!(!says(&one), "a key can begin like that");
@@ -1178,11 +1191,12 @@ mod tests {
         assert_eq!(
             words,
             "That key was refused.\nAn AI agent that writes and runs code in this folder.\nHow do you want to connect?\n\
-             1. Sign in with Blink: One balance for every model, on a paid plan\n\
+             1. Sign in with Blink: One balance for all models, on a paid plan\n\
              2. Use my own API key: OpenAI, Anthropic, OpenRouter and others\n\
-             3. Run a model on this computer: Start one: ollama run qwen3.5\n\
+             3. Run a local model: Start one: ollama run qwen3.5\n\
+             4. Use my own server: vLLM, LiteLLM, llama.cpp and others\n\
              or paste a key right here. It shows as dots.\n\
-             Type a number from 1 to 3. Esc leaves."
+             Type a number from 1 to 4. Esc leaves."
         );
     }
 
