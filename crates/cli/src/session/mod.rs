@@ -72,6 +72,7 @@ pub use own_models::{may_be_shown, zero_retention};
 pub use own_providers::{complaint, other_provider};
 use provider::connect;
 pub use rules::{Ledger, Listed, refuses};
+pub use saved::COPY_HELPS;
 pub use servers::PATIENCE;
 pub use swarm::homes as swarm_homes;
 pub use switch::Switch;

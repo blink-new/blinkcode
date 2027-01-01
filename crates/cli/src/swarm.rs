@@ -15,7 +15,7 @@ use crate::{
     exit::Exit,
     headless::args::{RunArgs, dollars, permission_mode},
     out,
-    session::{self, Assembled, BLINK, DEFAULT_MODEL, Failure, Request, other_provider},
+    session::{self, Assembled, BLINK, COPY_HELPS, DEFAULT_MODEL, Failure, Request, other_provider},
 };
 
 /// What the program says below its options.
@@ -181,7 +181,11 @@ async fn work(arguments: &Arguments) -> Exit {
     };
     let assembled = match session::assemble(request).await {
         Ok(assembled) => assembled,
-        Err(Failure { exit, message }) => return failed(arguments, exit, &message),
+        Err(Failure { exit, message }) => {
+            // A copy of a session has no swarm.
+            let open = message.strip_suffix(COPY_HELPS).map(|open| format!("{open} Leave it there first."));
+            return failed(arguments, exit, &open.unwrap_or(message));
+        }
     };
     if let Some(why) = arguments.worker_model.as_ref().and_then(|worker| of_another(worker, &assembled)) {
         assembled.session.send(Command::Shutdown).await;

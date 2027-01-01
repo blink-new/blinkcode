@@ -193,14 +193,86 @@ async fn an_ignored_file_that_a_worker_made_is_named_and_kept() {
         .await;
     let text = told["text"].as_str().unwrap();
     assert!(text.contains("a/results/") && !text.contains("target") && !text.contains(".env"), "{text}");
+    let (_, way) = text.split_once("This deletes them: blinkcode ").expect(text);
     assert_eq!(std::fs::read_to_string(home.join("copies/a/results/report.db")).unwrap(), "data\n");
 
     program.order("discard", json!({})).await;
     let asks = program.step("would_lose").await;
     assert!(asks["what"].to_string().contains("a/results/"), "{asks}");
-    program.order("discard", json!({"sure": true})).await;
-    program.step("discarded").await;
+    program.end().await;
+    let way: Vec<&str> = way.split(' ').chain(["--yes"]).collect();
+    let ended = stage.run(&way).await;
+    assert_eq!(ended.code, Some(0), "{way:?}: {}{}", ended.stdout, ended.stderr);
     assert!(!home.exists());
+}
+
+/// A result can be taken before all of it has landed. The rest is kept and named, with the command that deletes it.
+#[tokio::test]
+async fn what_did_not_land_is_kept_until_somebody_deletes_it() {
+    let stage = Stage::new([]).await;
+    proposes(&stage, &["a", "b"]);
+    does(&stage, "a", [writes("a"), Reply::text("Done.")]);
+    does(&stage, "b", [writes("b"), waits(&stage, "never")]);
+    let mut program = Program::start(&stage, &["--session-id", SESSION]);
+    program.begin().await;
+    program.step_of("task_landed", "a").await;
+    // It has written its file by then, in its copy.
+    let has_written =
+        |event: &Value| event["type"] == "tool_started" && event.to_string().contains("until [ -e");
+    if !program.seen.iter().any(has_written) {
+        program.until("b to wait", has_written).await;
+    }
+    program.order("stop", json!({})).await;
+    program.step_of("task_rested", "b").await;
+    let home = home_of(&program);
+    program.end().await;
+    let ended = stage.run(&["swarm", "--apply", "--resume", SESSION]).await;
+    assert_eq!((stage.read("a.txt"), stage.project.path().join("b.txt").exists()), ("good\n".into(), false));
+    let says = ended.stderr.lines().find(|line| line.contains("didn't land is kept")).expect(&ended.stderr);
+    let (_, way) = says.split_once("This deletes it: blinkcode ").expect(says);
+    assert!(home.join("copies/b").is_dir());
+    let way: Vec<&str> = way.split(' ').chain(["--yes"]).collect();
+    let ended = stage.run(&way).await;
+    assert_eq!(ended.code, Some(0), "{way:?}: {}{}", ended.stdout, ended.stderr);
+    assert!(!home.exists());
+}
+
+/// The person can ask the main agent about the swarm, and it knows the way that works. Two programs can't have one
+/// session, so both the agent and the command say that it has to be left first.
+#[tokio::test]
+async fn the_agent_names_commands_that_work() {
+    let stage = Stage::new([]).await;
+    half_done(&stage).await;
+    let told = |way: &str| {
+        let asked = stage.asked().pop().unwrap().to_string();
+        let words = format!("after they have left this session: blinkcode swarm {way}");
+        assert!(asked.contains(&words), "{asked}");
+    };
+    let run = async |way: &str| {
+        let way: Vec<&str> = ["swarm"].into_iter().chain(way.split(' ')).collect();
+        stage.run(&way).await
+    };
+    let (go_on, apply) = (format!("--go-on --resume {SESSION}"), format!("--apply --resume {SESSION}"));
+
+    let mut open = Program::start(&stage, &["--resume", SESSION]);
+    stage.model.push(Reply::text("It is paused."));
+    open.say(&said("How is the swarm?")).await;
+    open.until("the end of the turn", |event| event["type"] == "turn_finished").await;
+    told(&go_on);
+    let refused = run(&go_on).await;
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    let words = (refused.stderr.contains("Leave it there first"), refused.stderr.contains("--fork-session"));
+    assert_eq!(words, (true, false), "{}", refused.stderr);
+    open.end().await;
+    let ended = run(&go_on).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+
+    stage.model.push(Reply::text("It is done."));
+    stage.run(&["-p", "How is it now?", "--resume", SESSION]).await;
+    told(&apply);
+    let ended = run(&apply).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!((stage.read("a.txt"), stage.read("b.txt")), ("good\n".into(), "good\n".into()));
 }
 
 /// The program is killed while it writes the result into the project. The next one finds all of its files

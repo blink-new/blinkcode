@@ -268,14 +268,11 @@ impl Run {
             Some(SwarmPhase::Proposed) => self.record(SwarmStep::Dismissed),
             Some(SwarmPhase::Gone | SwarmPhase::Applied) | None => {}
             Some(_) => {
-                return self.refuse(
-                    "There is a swarm already. Take its result with /swarm apply or throw it away with \
-                     /swarm discard first.",
-                );
+                return self.refuse("There is a swarm already. Take its result or throw it away first.");
             }
         }
         if job.trim().is_empty() {
-            return self.refuse("Say what the swarm should do: /swarm <the job>.");
+            return self.refuse("Say what the swarm should do.");
         }
         // Every part is proved by a command. Without one there is nothing to plan or to pay for.
         if let Some(why) = self.crew.forbids("true") {
@@ -396,8 +393,7 @@ impl Run {
 
     fn start(&mut self, mut plan: SwarmPlan) {
         if self.phase() != Some(SwarmPhase::Proposed) || self.is_starting {
-            return self
-                .refuse("There is no plan that waits for a start. Ask for one with /swarm <the job>.");
+            return self.refuse("There is no plan that waits for a start. Ask for one first.");
         }
         tidy(&mut plan, &self.root);
         let mut faults = match judge(&plan) {
@@ -1092,9 +1088,9 @@ impl Run {
         let needs_more = is_full && matches!(state.paused, Some((PauseReason::Budget, _)));
         if !limit.is_finite() || limit <= spent || needs_more && limit <= state.plan.budget_usd {
             return self.crew.refuse(format!(
-                "${spent:.2} of ${:.2} is spent. Name a higher limit to go on: /swarm go on {:.0}",
+                "${spent:.2} of ${:.2} is spent. Name a higher limit to go on: {}",
                 state.plan.budget_usd,
-                (state.plan.budget_usd * 2.0).ceil()
+                self.in_shell(&format!("--go-on --budget {:.0}", (state.plan.budget_usd * 2.0).ceil()))
             ));
         }
         if let Err(why) = self.open_home(&state).await {
@@ -1159,7 +1155,7 @@ impl Run {
             return self.refuse(match state.phase {
                 SwarmPhase::Applied => "The result is in your folder already.",
                 SwarmPhase::Running | SwarmPhase::Reviewing => {
-                    "The swarm is still running. Wait for its end, or stop it with /swarm stop first."
+                    "The swarm is still running. Wait for its end, or stop it first."
                 }
                 _ => "There is no result to take.",
             });
@@ -1217,14 +1213,16 @@ impl Run {
         if !left.is_empty() {
             let left = left.join(", ");
             self.crew.say(format!(
-                "Work that didn't land is kept in {folder}: {left}. /swarm discard deletes it."
+                "Work that didn't land is kept in {folder}: {left}. This deletes it: {}",
+                self.in_shell("--discard")
             ));
         }
         if !ignored.is_empty() {
             self.crew.say(format!(
                 "Workers made files that Git ignores, so they didn't come along: {}. They are kept in {folder}. \
-                 /swarm discard deletes them.",
-                listed(&ignored)
+                 This deletes them: {}",
+                listed(&ignored),
+                self.in_shell("--discard")
             ));
         }
     }
@@ -1324,9 +1322,18 @@ impl Run {
         }
     }
 
+    fn in_shell(&self, order: &str) -> String {
+        in_shell(order, &self.settings.session)
+    }
+
     fn refuse(&self, why: &str) {
         self.crew.refuse(why.to_owned());
     }
+}
+
+/// How a person gives an order from their shell, which is the one way that works for everybody. The screen has none yet.
+pub fn in_shell(order: &str, session: &str) -> String {
+    format!("blinkcode swarm {order} --resume {session}")
 }
 
 /// Runs the check of the whole on the result, and leaves nothing of it behind.

@@ -44,5 +44,5 @@ pub use home::{
 pub use places::places;
 pub use plan::{Judgement, MOST_AT_ONCE, MOST_TASKS, judge, tidy};
 pub use proof::tests_gone;
-pub use run::{Settings, run, summary};
+pub use run::{Settings, in_shell, run, summary};
 pub use schedule::{LAST_START, Next, Start, attempt_after, blocked, next};

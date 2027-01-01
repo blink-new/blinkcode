@@ -194,7 +194,7 @@ async fn a_killed_program_goes_on_where_it_was() {
     assert!(!stage.project.path().join("a.txt").exists());
 }
 
-/// Undo covers `/swarm apply`, and only it.
+/// Undo covers taking the result, and only that.
 #[tokio::test]
 async fn undo_takes_the_result_back() {
     let stage = Stage::new([]).await;
@@ -218,7 +218,10 @@ async fn undo_takes_the_result_back() {
 
     program.say(&json!({"type": "plan_rewind"}).to_string()).await;
     let plan = program.until("a plan to go back", |event| event["type"] == "rewind_planned").await;
-    assert_eq!((&plan["plan"]["prompt"], &plan["plan"]["file_count"]), (&json!("/swarm apply"), &json!(2)));
+    assert_eq!(
+        (&plan["plan"]["prompt"], &plan["plan"]["file_count"]),
+        (&json!("blinkcode swarm --apply"), &json!(2))
+    );
     let back =
         json!({"type": "rewind", "to_event": plan["plan"]["to_event"], "files": true, "conversation": false});
     program.say(&back.to_string()).await;

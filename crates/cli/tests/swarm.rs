@@ -491,8 +491,12 @@ async fn a_swarm_goes_on_after_the_limit_and_a_new_start() {
 
     let ended = swarm(&stage, &["--go-on", "--json", "--resume", &session]).await;
     assert_eq!(ended.code, Some(1));
-    assert!(result(&ended)["message"].as_str().unwrap().contains("Name a higher limit"), "{}", ended.stdout);
-    let ended = swarm(&stage, &["--go-on", "--budget", "5", "--json", "--resume", &session]).await;
+    // As it stands there, it works.
+    let why = result(&ended)["message"].as_str().unwrap().to_owned();
+    let (_, way) = why.split_once("Name a higher limit to go on: blinkcode swarm ").expect(&why);
+    assert_eq!(way, format!("--go-on --budget 2 --resume {session}"));
+    let way: Vec<&str> = way.split(' ').chain(["--json"]).collect();
+    let ended = swarm(&stage, &way).await;
     let end = result(&ended);
     assert_eq!((ended.code, &end["landed"]), (Some(0), &json!(3)), "{}\n{end}", ended.stderr);
     assert_eq!(of_a(), 3, "a landed and is not done again");

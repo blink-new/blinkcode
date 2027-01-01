@@ -14,8 +14,8 @@ use blinkcode_protocol::{
     swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
-    Crew, Delivered, Done, Hire, Kept, Place as Copy, Price, Ran, Role, Settings, Words, Working, run_to_end,
-    summary,
+    Crew, Delivered, Done, Hire, Kept, Place as Copy, Price, Ran, Role, Settings, Words, Working, in_shell,
+    run_to_end, summary,
 };
 use serde_json::json;
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -88,8 +88,12 @@ impl SwarmDesk {
             let worker = worker.unwrap_or_else(|| lead.clone());
             let cwd = host.shared.cwd.clone();
             let settings = Settings::new(setup.homes, self.session_id.clone(), cwd, lead, worker);
-            let team =
-                Team { host: Arc::clone(host), purse: Mutex::default(), state: Arc::clone(&self.state) };
+            let team = Team {
+                host: Arc::clone(host),
+                session_id: self.session_id.clone(),
+                purse: Mutex::default(),
+                state: Arc::clone(&self.state),
+            };
             let earlier = lock(&self.state).clone();
             let (orders, received) = mpsc::unbounded_channel();
             let run = tokio::spawn(blinkcode_swarm::run(Arc::new(team), settings, earlier, received));
@@ -132,10 +136,15 @@ impl SwarmDesk {
         let state = state.as_ref().filter(|state| state.is_open() && !state.progress.is_empty())?;
         let phase = match state.phase {
             SwarmPhase::Finished => {
-                "It is done, and its result waits: /swarm apply puts it into the project."
+                format!(
+                    "It is done, and its result waits. {}",
+                    for_the_person("take it", "--apply", &self.session_id)
+                )
             }
-            SwarmPhase::Paused => "It is paused. /swarm go on lets it go on.",
-            _ => "It is running by itself. You neither start, stop nor do its parts.",
+            SwarmPhase::Paused => {
+                format!("It is paused. {}", for_the_person("let it go on", "--go-on", &self.session_id))
+            }
+            _ => "It is running by itself. You neither start, stop nor do its parts.".into(),
         };
         let mut text = format!("The state of the person's swarm now: {}. {phase}", summary(state));
         // This stays in the conversation, so it holds what a question is likely to be about.
@@ -152,6 +161,14 @@ impl SwarmDesk {
     }
 }
 
+/// What the main agent can tell the person. No tool of its own does it, and two programs can't have one session.
+fn for_the_person(what: &str, order: &str, session: &str) -> String {
+    format!(
+        "Only the person can {what}, from their shell and after they have left this session: {}",
+        in_shell(order, session)
+    )
+}
+
 /// Tells the person, or their script, that an order isn't followed.
 fn refuse(host: &AgentHost, why: String) {
     host.emit(EventBody::Error { kind: ErrorKind::BadRequest, message: why, url: None });
@@ -159,6 +176,7 @@ fn refuse(host: &AgentHost, why: String) {
 
 struct Team {
     host: Arc<AgentHost>,
+    session_id: String,
     /// The limit of the swarm. Every call has to fit into the session's as well.
     purse: Mutex<Option<Arc<Meter>>>,
     state: Arc<Mutex<Option<Swarm>>>,
@@ -328,9 +346,9 @@ impl Crew for Team {
                     open => format!(" This is still wrong, and no agent could repair it:\n- {}\n", open.join("\n- ")),
                 };
                 self.host.deliver(Input::Aside(format!(
-                    "The person's swarm is done: {}.{open} Its result is not in the project yet. The person takes \
-                     it with /swarm apply.",
-                    summary(&state)
+                    "The person's swarm is done: {}.{open} Its result is not in the project yet. {}",
+                    summary(&state),
+                    for_the_person("take it", "--apply", &self.session_id)
                 )));
             }
             (SwarmStep::Applied { files }, _) => self.host.deliver(Input::Aside(format!(
