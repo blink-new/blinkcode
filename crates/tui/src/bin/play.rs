@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::{Command, Effort, Event};
+use blinkcode_protocol::{Command, Effort, Event, Keep, Secret};
 use blinkcode_tui::{
     App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Model, Options,
     Price, Screen, ServerOrder, SessionReply, SessionWish, Setup, Since, Theme, Trusted, end_by, picture,
@@ -176,14 +176,16 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     if let Some(path) = &arguments.changes {
         app.show_changes(&Since::Commit, Ok(Some(read(path)?)));
     }
-    for letter in arguments.typed.chars() {
-        let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
-        app.input(Input::Key(Key::new(code)));
-    }
     if let Some(path) = &arguments.more_servers {
         app.set_more_servers(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
     }
     let mut screen = Screen::new(arguments.size.0, arguments.size.1);
+    // Somebody who has read what is there, and then types.
+    app.settle_for_picture(&mut screen);
+    for letter in arguments.typed.chars() {
+        let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
+        app.input(Input::Key(Key::new(code)));
+    }
     app.settle_for_picture(&mut screen);
     write_picture(&screen, arguments)
 }
@@ -278,6 +280,13 @@ impl Host for ThisFolder {
 
     fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
         Ok(format!("{name}: {order:?}"))
+    }
+
+    fn give_secret(&self, _: &str, given: Option<(Secret, Keep)>) -> Result<(), String> {
+        match given {
+            Some((value, _)) if value.expose().starts_with("refused") => Err("The session is full".into()),
+            _ => Ok(()),
+        }
     }
 
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {

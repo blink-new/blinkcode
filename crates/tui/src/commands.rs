@@ -77,6 +77,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("mode", &["approvals"], "mode", "Choose when Blink Code asks for approval"),
     builtin("permissions", &["allowed-tools", "rules"], "", "Show the rules and what needs approval"),
     builtin("hooks", &[], "", "Show when hooks run and what they tell the model"),
+    builtin("secrets", &["secret"], "", "List secrets and the commands that can use them"),
     builtin("skills", &["skill-doctor"], "", "List skills and commands"),
     builtin("trust", &[], "", "Review project settings that need your trust"),
     builtin("mcp", &["servers"], "", "Manage MCP servers and import them from elsewhere"),
@@ -399,6 +400,7 @@ pub enum Asked {
     Trust,
     Hooks,
     Rules,
+    Secrets,
     /// The page of settings, or change this one: `key=value`.
     Config(String),
     Theme(String),
@@ -481,6 +483,7 @@ pub fn read(line: &str) -> Asked {
         }
         "trust" => Asked::Trust,
         "hooks" => Asked::Hooks,
+        "secrets" => Asked::Secrets,
         "config" => Asked::Config(rest.to_owned()),
         "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),

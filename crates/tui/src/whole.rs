@@ -60,6 +60,10 @@ impl Whole {
         self.scroll(if forward { page } else { -page });
     }
 
+    pub fn go_to_end(&mut self) {
+        self.scroll = usize::MAX;
+    }
+
     /// Back to the beginning of something that was seen to its end elsewhere.
     pub fn was_read(&mut self) {
         (self.scroll, self.is_read) = (0, true);

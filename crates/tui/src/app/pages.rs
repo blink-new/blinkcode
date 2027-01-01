@@ -8,6 +8,7 @@ use crate::{
     choices,
     commands::{self, Asked},
     find::Find,
+    held_secrets::{HeldSecret, HeldSecrets},
     look::{
         context,
         frame::{choose, put_row},
@@ -242,6 +243,7 @@ impl App {
                 },
                 ..Sheet::default()
             },
+            About::Secrets(secrets) => secrets.sheet(width),
             About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Calls => self.calls_sheet(),
             About::Call(call) => self.call_sheet(call, width),
@@ -345,6 +347,9 @@ impl App {
                 context.has_details = !context.has_details;
                 page.scroll = 0;
             }
+            (About::Secrets(secrets), Did::Key('x', at)) => {
+                self.effects.extend(secrets.name(at).map(Effect::ForgetSecret));
+            }
             (About::Goal, Did::Key(key, _)) => {
                 let words = if key == 's' { "stop" } else { "go on" };
                 self.commands.push(Command::Goal { words: words.to_owned() });
@@ -362,9 +367,28 @@ impl App {
                 | About::Calls
                 | About::Keys
                 | About::Context(_)
+                | About::Secrets(_)
                 | About::Call(_),
                 _,
             ) => {}
+        }
+    }
+
+    /// `/secrets`
+    pub(super) fn open_secrets(&mut self) {
+        self.open_page(Page::new("Secrets", About::Secrets(HeldSecrets::default())));
+        self.effects.push(Effect::Secrets);
+    }
+
+    /// Those there are now, for that page.
+    pub fn show_secrets(&mut self, secrets: Vec<HeldSecret>) {
+        let Some(page) = &mut self.page else { return };
+        if let About::Secrets(held) = &mut page.about {
+            // Another one can stand under the mark now, and has to be read before a key takes it away.
+            if held.0.as_ref() != Some(&secrets) {
+                page.quiet.begin_again(self.now);
+            }
+            held.0 = Some(secrets);
         }
     }
 
@@ -631,7 +655,8 @@ impl App {
             Code::Char(letter) if is_letter && page.letters.contains(&letter) => {
                 let did = Did::Key(letter, page.selected);
                 // Only what can't be taken back has to be read first. More or less detail comes at once.
-                let is_harmless = !matches!(page.about, About::Goal | About::Planned { .. });
+                let is_harmless =
+                    !matches!(page.about, About::Goal | About::Planned { .. } | About::Secrets(_));
                 if is_harmless || page.quiet.is_armed() && !key.repeat && !key.burst {
                     // A tick takes nothing away from what was read.
                     if !matches!(page.about, About::Servers(_)) {
