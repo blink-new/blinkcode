@@ -12,7 +12,15 @@ use support::*;
 /// What the model hears after it read `a.txt`, with one hook in the settings of the project, and what the person reads.
 /// `change` can take something away from the program's environment.
 async fn heard(event: &str, hook: Value, change: impl Fn(&mut tokio::process::Command)) -> (String, String) {
-    let stage = Stage::new([]).await;
+    heard_in(&Stage::new([]).await, event, hook, change).await
+}
+
+async fn heard_in(
+    stage: &Stage,
+    event: &str,
+    hook: Value,
+    change: impl Fn(&mut tokio::process::Command),
+) -> (String, String) {
     let file = stage.write("a.txt", "the content");
     stage.write(".claude/hooks/guard.sh", "#!/bin/bash\ncat > /dev/null\necho 'not this one' >&2\nexit 2\n");
     let settings = json!({"hooks": {event: [{"matcher": "Read", "hooks": [hook]}]}});
@@ -60,6 +68,31 @@ async fn a_line_written_for_claude_code_runs_in_the_bash_of_git() {
     let log = line("jq -r '.tool_input.file_path' >> ~/log.txt");
     let (heard_it, said) = heard("PostToolUse", log, |_| {}).await;
     assert!(heard_it.contains("the content") && heard_it.contains("a.txt\n"), "{heard_it}\n{said}");
+}
+
+/// F-0286: `System32` stands first in `PATH`, as on most computers, and has the `bash.exe` of WSL. The folder of the
+/// project may have a space in its name.
+#[tokio::test]
+async fn a_guard_runs_where_system32_comes_first_and_the_folder_has_a_space() {
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(std::iter::once(system).chain(std::env::split_paths(&path))).unwrap();
+    for name in ["project", "my own project"] {
+        let mut stage = Stage::new([]).await;
+        stage.project = tempfile::Builder::new().prefix(name).tempdir().unwrap();
+        for shell in [json!({}), json!({"shell": "bash"})] {
+            let mut guard = line("\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard.sh");
+            guard.as_object_mut().unwrap().extend(shell.as_object().unwrap().clone());
+            let (heard_it, said) = heard_in(&stage, "PreToolUse", guard, |program| {
+                program.env("PATH", &path);
+            })
+            .await;
+            // Its own words, so it ran. A guard that can't run refuses as well.
+            assert!(heard_it.contains("not this one"), "{name} {shell}: {heard_it}\n{said}");
+            assert!(!heard_it.contains("the content"), "{name} {shell}: {heard_it}\n{said}");
+            assert!(!said.contains("git-scm.com"), "{name} {shell}: {said}");
+        }
+    }
 }
 
 /// F-0286: `bash` is the Bash of Git, whatever else has that name.
