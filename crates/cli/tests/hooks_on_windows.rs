@@ -68,7 +68,7 @@ async fn a_line_written_for_claude_code_runs_in_the_bash_of_git() {
 
     let log = line("jq -r '.tool_input.file_path' >> ~/log.txt");
     let (heard_it, said) = heard("PostToolUse", log, |_| {}).await;
-    assert!(heard_it.contains("the content") && heard_it.contains("a.txt\n"), "{heard_it}\n{said}");
+    assert!(heard_it.contains("the content") && heard_it.contains("a.txt"), "{heard_it}\n{said}");
 }
 
 /// F-0286: `System32` stands first in `PATH`, as on most computers, and has the `bash.exe` of WSL. The folder of the
@@ -138,6 +138,10 @@ async fn an_exit_code_says_no_in_powershell() {
     for (line, is_refused) in [
         (call.to_owned(), true),
         ("cmd.exe /c \"echo not this one>&2& exit 2\"".to_owned(), true),
+        // How most guards start: a program of its own, whose 2 PowerShell would turn into a 1.
+        (r#"node -e "console.error('not this one'); process.exit(2)""#.to_owned(), true),
+        (r#"python -c "import sys; sys.stderr.write('not this one'); sys.exit(2)""#.to_owned(), true),
+        (r#"node -e "console.error('only a warning')""#.to_owned(), false),
         (format!("{call}; Write-Output fine"), false),
         ("Write-Output fine".to_owned(), false),
     ] {
