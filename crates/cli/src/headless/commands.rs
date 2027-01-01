@@ -1,8 +1,11 @@
 //! Commands with `-p`. What can answer in words does, skills and work for the agent go to it, and of everything else
 //! one sentence says what to do in its place. Then nothing is sent to a model.
 
+use std::path::{Component, Path};
+
 use blinkcode_config::{Config, Extensions, Skill, State};
 use blinkcode_mcp::ServerStatus;
+use blinkcode_permissions::has_a_say;
 use blinkcode_protocol::Command;
 use blinkcode_tui::{Asked, BUILTINS, CustomCommand, INIT, REVIEW, SessionReply, SessionWish, read_command};
 
@@ -241,17 +244,17 @@ pub async fn words(page: Page, here: &Here<'_>) -> Result<String, String> {
             now.chain([how]).collect()
         }
         Page::Config(words) => {
-            let key = words.split_once('=').map(|(key, _)| key.trim());
-            if let Some(key) = key.filter(|key| !is_harmless(key)) {
-                return Err(format!(
-                    "{key} can decide what is allowed, so a run with -p doesn't change it. Use /config at the screen."
-                ));
+            if let Some((key, _)) = words.split_once('=') {
+                may_be_set(key.trim())?;
             }
             vec![settings::configure(here.config, &words)?.said]
         }
         Page::Session(wish) => {
             let id = here.about.start["session_id"].as_str();
             let folder = &here.config.project().cwd;
+            if let SessionWish::Export(file) = &wish {
+                may_be_saved(file, folder)?;
+            }
             match sessions::fulfil(&wish, id, folder)? {
                 SessionReply::Named(name) => vec![format!("It is called “{name}” now.")],
                 SessionReply::Said(words) => vec![format!("{words}.")],
@@ -262,10 +265,40 @@ pub async fn words(page: Page, here: &Here<'_>) -> Result<String, String> {
     Ok(here.about.masker.mask(&lines.join("\n")).into_owned())
 }
 
-/// The words of a run can come from somebody else, such as the title of an issue. They change how things look and who
-/// answers, and never what is allowed.
-fn is_harmless(key: &str) -> bool {
-    key.starts_with("screen.") || matches!(key, "model" | "effort")
+/// The words of a run can come from somebody else, such as the title of an issue. They change how things look, and never
+/// what is allowed or what later sessions cost.
+fn may_be_set(key: &str) -> Result<(), String> {
+    let option = match key {
+        _ if key.starts_with("screen.") => return Ok(()),
+        "model" => "Use --model for this run, or /config at the screen.",
+        "effort" => "Use --effort for this run, or /config at the screen.",
+        _ => "Use /config at the screen.",
+    };
+    Err(format!("A run with -p doesn't change {key}, which counts for every later session. {option}"))
+}
+
+/// For the same reason a session is saved only as a new file below the folder of the run. Whether the file is there
+/// already is found out when it is made.
+fn may_be_saved(file: &str, folder: &Path) -> Result<(), String> {
+    let path = folder.join(file);
+    let inside = path.strip_prefix(folder).ok().filter(|inside| {
+        inside.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    });
+    let is_link = |path: &Path| path.symlink_metadata().is_ok_and(|found| found.file_type().is_symlink());
+    let goes_through_a_link = |inside: &Path| {
+        inside.ancestors().filter(|part| !part.as_os_str().is_empty()).any(|part| is_link(&folder.join(part)))
+    };
+    let why = match inside {
+        None => "only in its own folder",
+        Some(inside) if goes_through_a_link(inside) => "never through a link",
+        Some(inside) if has_a_say(inside) => {
+            "never as a file that decides what runs or what an agent is told"
+        }
+        Some(_) => return Ok(()),
+    };
+    Err(format!(
+        "A run with -p saves a session {why}. Use `blinkcode sessions export` in your shell for {file}."
+    ))
 }
 
 fn or(lines: Vec<String>, none: &str) -> Vec<String> {

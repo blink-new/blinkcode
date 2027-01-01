@@ -1,6 +1,6 @@
 ### Changed
 
-- With `-p`, commands answer in words: `/status`, `/skills`, `/mcp`, `/agents`, `/hooks`, `/permissions`, `/changelog`, `/config` and `/help`. In a session that goes on, `/rename`, `/export`, `/model` and `/effort` work too, and `/plan` plans first. A command that needs the screen, or that doesn't exist, says so in one sentence with exit code 2.
+- With `-p`, commands answer in words: `/status`, `/skills`, `/mcp`, `/agents`, `/hooks`, `/permissions`, `/changelog`, `/config` and `/help`. In a session that goes on, `/rename`, `/export`, `/model` and `/effort` work too, and `/plan` plans first. A command that needs the screen, or that doesn't exist, says so in one sentence with exit code 2. Because the words of such a run can come from somebody else, `/config` changes only how things look there, and `/export` makes only a new file in the folder of the run.
 
 ### Fixed
 

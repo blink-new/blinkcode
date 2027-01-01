@@ -1061,6 +1061,14 @@ fn is_protected(name: &str) -> bool {
     PROTECTED.contains(&name)
 }
 
+/// Whether a file with this name decides what runs, what is allowed or what an agent is told.
+pub fn has_a_say(path: &Path) -> bool {
+    let names = careless_names(path);
+    names.iter().any(|name| is_protected(name))
+        || starts_programs(&names)
+        || names.last().is_some_and(|name| INSTRUCTIONS.contains(&name.as_str()))
+}
+
 /// `x.git/config`: a repository without a `.git` around its files.
 fn is_in_bare_repository(path: &Path) -> bool {
     path.parent().is_some_and(|folder| {

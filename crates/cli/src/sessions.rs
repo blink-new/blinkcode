@@ -7,6 +7,7 @@ use std::{
 };
 
 use blinkcode_config::Paths;
+use blinkcode_permissions::has_a_say;
 use blinkcode_store::{
     ExportFormat, ExportOptions, ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary,
     Store, StoreError,
@@ -310,10 +311,12 @@ pub fn fulfil(wish: &SessionWish, session: Option<&str>, here: &Path) -> Result<
     }
 }
 
-/// `Fix the login, please` becomes `fix-the-login-please.md`.
+/// `Fix the login, please` becomes `fix-the-login-please.md`, and `Claude` no file that the next agent takes for its
+/// instructions.
 fn file_name(title: &str) -> String {
     let letters = title.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>();
     let words: Vec<String> = letters.split_whitespace().take(8).map(str::to_lowercase).collect();
     let name = if words.is_empty() { "session".to_owned() } else { words.join("-") };
-    format!("{}.md", name.chars().take(60).collect::<String>())
+    let file = format!("{}.md", name.chars().take(60).collect::<String>());
+    if has_a_say(Path::new(&file)) { format!("session-{file}") } else { file }
 }
