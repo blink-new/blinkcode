@@ -53,6 +53,9 @@ pub enum HostCommand {
         #[serde(default)]
         after: u64,
     },
+    /// Go on here with a session that was joined. Its process stops before the next step, answers with `handed_over`, and
+    /// ends.
+    TakeBack { session: String },
     /// Read no more of a session that was joined. It goes on, also when the connection breaks.
     Leave { session: String },
 }
@@ -131,6 +134,11 @@ pub enum HostEvent {
         session: String,
         event: Event,
     },
+    /// What only the process that ends now knows of the session. For Blink Code itself, and so without a form that stays.
+    HandedOver {
+        session: String,
+        what: serde_json::Value,
+    },
     /// Nothing runs and nothing waits. It comes after a `compact`, which has no turn of its own.
     Idle {
         session: String,
@@ -190,6 +198,7 @@ mod tests {
             open,
             json!({"type": "send", "session": "a", "command": {"type": "interrupt"}}),
             json!({"type": "close", "session": "a"}),
+            json!({"type": "take_back", "session": "a"}),
             json!({"type": "attach", "session": "a", "id": "0198", "after": 41}),
             json!({"type": "leave", "session": "a"}),
         ];
@@ -202,6 +211,7 @@ mod tests {
             json!({"type": "hello", "version": 1, "program": "0.1.0", "can": ["attach"], "may_spend_usd": 7.5}),
             json!({"type": "opened", "session": "a", "id": "0198", "model": "m", "permission_mode": "default", "modes": ["default", "plan"], "tools": ["Read"]}),
             json!({"type": "event", "session": "a", "event": {"seq": 1, "at": 2, "type": "turn_started", "turn": 1}}),
+            json!({"type": "handed_over", "session": "a", "what": {"id": "0198"}}),
             json!({"type": "idle", "session": "a"}),
             json!({"type": "closed", "session": "a"}),
             json!({"type": "refused", "reason": "usage", "message": "why"}),

@@ -76,7 +76,9 @@ use crate::{
     },
     mistakes, out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, GoesOn, Handed, Held, Live, Request, Switch, assemble, payer::Payer},
+    session::{
+        Assembled, Failure, GoesOn, Handed, HandedBack, Held, Live, Request, Switch, assemble, payer::Payer,
+    },
     sessions, worktree,
 };
 
@@ -203,6 +205,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Left {
         match one_session(&args, screen, &wanted, begins) {
             Next::Leave(exit) => return Left::Exit(exit),
             Next::Background(handed) => return Left::ToBackground(handed),
+            Next::Window(back) => return Left::ToWindow(back),
             Next::Elsewhere { session, model, draft, waits_for_answer, look, chosen: before } => {
                 wanted.entrance.look = look;
                 chosen = Source::Before(before);
@@ -236,12 +239,15 @@ pub enum Left {
     Exit(Exit),
     /// The session goes on without them.
     ToBackground(Box<Handed>),
+    /// One that ran in the background goes on in this window.
+    ToWindow(Box<HandedBack>),
 }
 
 /// What comes after a session.
 enum Next {
     Leave(Exit),
     Background(Box<Handed>),
+    Window(Box<HandedBack>),
     /// That one, or a new one.
     Session {
         session: Option<String>,
@@ -548,7 +554,7 @@ fn show(
     }
     // The next process can have the session only when nothing here holds it any more.
     runtime.shutdown_timeout(GOODBYE);
-    let Over { exit, again, cut_off, in_background, handed } =
+    let Over { exit, again, cut_off, in_background, handed, back } =
         over.ok().and_then(Result::ok).unwrap_or_default();
     match cut_off {
         0 => {}
@@ -561,6 +567,9 @@ fn show(
     }
     if let Some(handed) = handed {
         return Next::Background(Box::new(handed));
+    }
+    if let Some(back) = back {
+        return Next::Window(back);
     }
     if let Some(id) = again.as_ref().filter(|_| matches!(ended, Ok(Ended::Left | Ended::Signal(_)))) {
         out::note(&if in_background {
@@ -600,11 +609,13 @@ struct Over {
     in_background: bool,
     /// The next process gets this, and goes on with it.
     handed: Option<Handed>,
+    /// It ran in the background and goes on in this window.
+    back: Option<Box<HandedBack>>,
 }
 
 impl Default for Over {
     fn default() -> Self {
-        Self { exit: Exit::Done, again: None, cut_off: 0, in_background: false, handed: None }
+        Self { exit: Exit::Done, again: None, cut_off: 0, in_background: false, handed: None, back: None }
     }
 }
 
@@ -837,6 +848,7 @@ async fn relay(
                         let switch = now.started.switch.clone();
                         switching = Some(tokio::spawn(async move { switch.ready(command).await }));
                     }
+                    Command::ComeBack => inbox.send(notice("This session is in this window already.".into())),
                     Command::GoToBackground => {
                         inbox.send(notice(leaving.ask(&now.started)));
                     }
@@ -871,6 +883,7 @@ fn changes_nothing(command: &Command) -> bool {
             | Command::Usage
             | Command::Context
             | Command::GoToBackground
+            | Command::ComeBack
             | Command::SetModel { .. }
             | Command::SetEffort { .. }
             | Command::SetPermissionMode { .. }

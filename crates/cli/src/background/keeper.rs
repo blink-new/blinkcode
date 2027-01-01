@@ -7,9 +7,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use blinkcode_background::{Audience, Behind, Guest, detach, door::Door, serve};
+use blinkcode_background::{Answer, Audience, Behind, Guest, detach, door::Door, serve};
 use blinkcode_config::Notify;
-use blinkcode_engine::Session;
+use blinkcode_engine::{HandedOver, Session};
+use blinkcode_models::Providers;
 use blinkcode_protocol::{Command, Event, EventBody, Opened, PermissionMode};
 use tokio::sync::mpsc;
 
@@ -20,7 +21,10 @@ use crate::{
     host,
     interactive::{recorded, spent_by},
     out,
-    session::{Assembled, BLINK, Failure, Request, WhoPays, assemble, settings_at, wanted_session},
+    session::{
+        Assembled, BLINK, Failure, Handed, HandedBack, Request, WhoPays, assemble, settings_at,
+        wanted_session,
+    },
     streams::Signals,
 };
 
@@ -32,7 +36,7 @@ const LOOK: Duration = Duration::from_secs(30);
 const GOODBYE: Duration = Duration::from_secs(2);
 
 /// Works on the task until it is done, in a process that belongs to no terminal.
-pub fn keep(run: RunArgs, task: &str) -> Exit {
+pub fn keep(run: RunArgs, task: &str, options: Vec<String>) -> Exit {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -41,7 +45,7 @@ pub fn keep(run: RunArgs, task: &str) -> Exit {
         }
     };
     let exit = runtime.block_on(async {
-        match Keeper::begin(run, task).await {
+        match Keeper::begin(run, task, options).await {
             Ok((keeper, first)) => keeper.work(first).await,
             Err(Failure { exit, message }) => {
                 out::error(&message);
@@ -60,6 +64,8 @@ enum Said {
     Went(Guest),
     /// The person wants it to stop.
     End(Guest),
+    /// The person wants it in their window.
+    TakeBack(Guest, Answer),
 }
 
 /// The session as guests see it.
@@ -111,6 +117,10 @@ impl Behind for Shown {
         self.tell.send(Said::End(from.clone())).ok();
     }
 
+    fn take_back(&self, from: &Guest, answer: Answer) {
+        self.tell.send(Said::TakeBack(from.clone(), answer)).ok();
+    }
+
     fn came(&self, guest: &Guest) {
         self.tell.send(Said::Came(guest.clone())).ok();
     }
@@ -120,8 +130,22 @@ impl Behind for Shown {
     }
 }
 
+/// Who gets the session, and what of it only this process knows, as soon as the step at work has ended.
+struct Leaving {
+    answer: Answer,
+    at_work: tokio::task::JoinHandle<Option<HandedOver>>,
+}
+
 struct Keeper {
-    session: Session,
+    session: Arc<Session>,
+    /// How it was started first.
+    options: Vec<String>,
+    providers: Providers,
+    /// The provider of the start.
+    usual: String,
+    /// What the person has allowed so far until the session ends.
+    given: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    leaving: Option<Leaving>,
     live: Arc<crate::session::Live>,
     shown: Arc<Shown>,
     audience: Arc<Audience>,
@@ -147,7 +171,11 @@ struct Keeper {
 
 impl Keeper {
     /// Puts the session together, opens its door, and lets go of whoever started us.
-    async fn begin(mut run: RunArgs, task: &str) -> Result<(Self, Option<Command>), Failure> {
+    async fn begin(
+        mut run: RunArgs,
+        task: &str,
+        options: Vec<String>,
+    ) -> Result<(Self, Option<Command>), Failure> {
         let folder = std::env::current_dir()
             .map_err(|error| Failure::usage(format!("This folder can't be read: {error}")))?;
         let settings = settings_at(&run, &folder)?;
@@ -237,7 +265,12 @@ impl Keeper {
             .and_then(|()| detach::let_go(&logs.join("background.log")))
             .map_err(|error| failed("The log can't be written", error))?;
         let keeper = Self {
-            session,
+            session: Arc::new(session),
+            options,
+            usual: start["provider"].as_str().unwrap_or_default().to_owned(),
+            providers: handles.providers,
+            given: handles.given,
+            leaving: None,
             live,
             shown,
             audience,
@@ -267,6 +300,8 @@ impl Keeper {
         while let Some(event) = self.session.next_event().await {
             self.pass_on(event);
         }
+        let is_taken = self.leaving.is_some();
+        self.hand_back().await;
         self.audience.end();
         // Guests read what is left, and leave when they see the end.
         let gone = async {
@@ -274,13 +309,13 @@ impl Keeper {
                 match self.said.recv().await {
                     Some(Said::Went(_)) => self.guests -= 1,
                     Some(Said::Came(_)) => self.guests += 1,
-                    Some(Said::Command(..) | Said::End(_)) => {}
+                    Some(Said::Command(..) | Said::End(_) | Said::TakeBack(..)) => {}
                     None => return,
                 }
             }
         };
         tokio::time::timeout(GOODBYE, gone).await.ok();
-        if forced.is_none() {
+        if forced.is_none() && !is_taken {
             let is_done = self.report.exit().is_done();
             self.tell_person(if is_done { "the work is done." } else { "the work stopped." });
         }
@@ -288,6 +323,18 @@ impl Keeper {
         self.serving.abort();
         self.serving.await.ok();
         forced.unwrap_or_else(|| self.report.exit())
+    }
+
+    /// Whoever wanted the session gets it, now that it has ended here.
+    async fn hand_back(&mut self) {
+        let Some(Leaving { answer, at_work }) = self.leaving.take() else { return };
+        let Some(at_work) = at_work.await.ok().flatten() else {
+            return answer(Err("The session ended before it could come back.".into()));
+        };
+        let id = self.shown.now().id.clone();
+        let handed = Handed::new(id, (&self.usual, &self.providers), (self.given)(), at_work);
+        let back = HandedBack { options: std::mem::take(&mut self.options), handed };
+        answer(serde_json::to_value(back).map_err(|error| error.to_string()));
     }
 
     fn pass_on(&mut self, event: Event) {
@@ -340,7 +387,7 @@ impl Keeper {
                 None => self.left,
             };
             let began = Instant::now();
-            let may_end = self.guests == 0 && !is_asked && !self.has_work();
+            let may_end = self.guests == 0 && !is_asked && !self.has_work() && self.leaving.is_none();
             // Commands that the model sent to the background are waited for while they say something.
             let commands = self.report.background.len();
             let quiet = BACKGROUND.saturating_sub(last_event.elapsed());
@@ -371,6 +418,16 @@ impl Keeper {
                     Said::Went(guest) => {
                         self.guests -= 1;
                         self.session.tell(EventBody::ScreenLeft { process: guest.process });
+                    }
+                    Said::TakeBack(_, answer) if is_asked || self.leaving.is_some() => {
+                        answer(Err("It waits for an answer, or it is on its way already.".into()));
+                    }
+                    Said::TakeBack(guest, answer) => {
+                        let text = format!("It goes on in the window of {}.", name(&guest));
+                        self.session.tell(EventBody::Notice { text });
+                        let session = Arc::clone(&self.session);
+                        let at_work = tokio::spawn(async move { session.hand_over().await });
+                        self.leaving = Some(Leaving { answer, at_work });
                     }
                     Said::End(guest) => {
                         let text = format!("Stopped by {}.", name(&guest));

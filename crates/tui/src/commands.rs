@@ -97,6 +97,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("rename", &["name"], "name", "Rename this session"),
     builtin("export", &["save"], "file.md", "Save the conversation as Markdown or JSON"),
     builtin("background", &["bg"], "", "Continue this session without its window"),
+    builtin("foreground", &["fg"], "", "Bring a background session back into this window"),
     builtin("new", &["clear", "reset"], "", "Start a new session and keep this one"),
     builtin("exit", &["quit"], "", "Exit and keep this session for later"),
 ];
@@ -522,6 +523,7 @@ pub fn read(line: &str) -> Asked {
         "loop" => Asked::Engine(Command::Loop { words: rest.to_owned() }),
         "schedule" => Asked::Engine(Command::Schedule { words: rest.to_owned() }),
         "background" => Asked::Engine(Command::GoToBackground),
+        "foreground" => Asked::Engine(Command::ComeBack),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })
         }

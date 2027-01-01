@@ -249,7 +249,7 @@ fn in_background() -> Exit {
         }
     };
     // They were read once already, in the folder we are in now.
-    let arguments = Arguments::parse_from(std::iter::once("blinkcode".into()).chain(options));
+    let arguments = of_options(&options);
     let mut run = arguments.run;
     if let Err(problem) = debug_log::start_if_asked(&run) {
         out::error(&format!("--debug: {problem}"));
@@ -258,25 +258,43 @@ fn in_background() -> Exit {
     if let Some(handed) = handed {
         handed.go_on(&mut run);
     }
-    in_folder(&run, arguments.worktree.as_deref(), false, |run| Left::Exit(background::keep(run, &task)))
+    let ended = in_folder(&run, arguments.worktree.as_deref(), false, |run| {
+        Left::Exit(background::keep(run, &task, options.clone()))
+    });
+    ended.unwrap_or(Exit::Failed)
+}
+
+/// Options that were read once already.
+fn of_options(options: &[String]) -> Arguments {
+    Arguments::parse_from(std::iter::once("blinkcode").chain(options.iter().map(String::as_str)))
 }
 
 /// A session with or without the screen.
 fn work(run: RunArgs, screen: &interactive::ScreenArgs, worktree: Option<&str>) -> Exit {
     let has_screen = !run.print;
-    in_folder(&run, worktree, has_screen, |run| {
+    let mut ended = in_folder(&run, worktree, has_screen, |run| {
         if has_screen { interactive::run(run, screen) } else { Left::Exit(headless::main(run)) }
-    })
+    });
+    // A session that ran in the background goes on in this window, with the options it was started with.
+    while let Err(back) = ended {
+        let arguments = of_options(&back.options);
+        let mut run = arguments.run;
+        back.handed.go_on(&mut run);
+        let worktree = arguments.worktree.as_deref();
+        ended = in_folder(&run, worktree, true, |run| interactive::run(run, screen));
+    }
+    ended.unwrap_or(Exit::Failed)
 }
 
 /// In the worktree, if one is wanted, and out of it again. A session that goes on in the background
-/// leaves both to the next process, and comes back here when that one doesn't start.
+/// leaves both to the next process, and comes back here when that one doesn't start. `Err` is a session of another
+/// process that goes on in this window.
 fn in_folder(
     given: &RunArgs,
     worktree: Option<&str>,
     has_screen: bool,
     mut work: impl FnMut(RunArgs) -> Left,
-) -> Exit {
+) -> Result<Exit, Box<session::HandedBack>> {
     let mut given = given.clone();
     loop {
         let mut run = given.clone();
@@ -284,7 +302,7 @@ fn in_folder(
             Ok(entered) => entered,
             Err(failure) => {
                 out::error(&failure.message);
-                return failure.exit;
+                return Ok(failure.exit);
             }
         };
         let held = entered.is_none().then(worktree::hold_here);
@@ -293,7 +311,13 @@ fn in_folder(
                 if let Some(worktree) = entered {
                     worktree.leave(has_screen);
                 }
-                return exit;
+                return Ok(exit);
+            }
+            Left::ToWindow(back) => {
+                if let Some(worktree) = entered {
+                    worktree.leave(false);
+                }
+                return Err(back);
             }
             Left::ToBackground(handed) => handed,
         };
@@ -302,7 +326,7 @@ fn in_folder(
         }
         drop(held);
         match go_on_in_background(&handed) {
-            Ok(()) => return Exit::Done,
+            Ok(()) => return Ok(Exit::Done),
             Err(failure) => {
                 handed.go_on(&mut given);
                 given.began = vec![format!(

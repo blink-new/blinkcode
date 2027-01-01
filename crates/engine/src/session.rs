@@ -870,7 +870,9 @@ impl Desk {
                     shared.outbox.emit(None, EventBody::TurnDiffed { from, diff, more: more.unwrap_or(0) });
                 });
             }
-            Command::GoToBackground => self.say("Only the program that shows a session can do that."),
+            Command::GoToBackground | Command::ComeBack => {
+                self.say("Only the program that shows a session can do that.")
+            }
             Command::Swarm(order) => self.swarm.order(&self.host, order),
             // The program that starts sessions takes these before they come here.
             Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {

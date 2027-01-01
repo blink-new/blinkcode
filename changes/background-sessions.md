@@ -1,6 +1,6 @@
 ### Added
 
-- `blinkcode --background "task"` goes on when you close the terminal, and `/background` does the same with the session on the screen. `blinkcode --resume <id>` looks in while it works and opens the session afterwards, and `blinkcode agents stop <id>` stops it. For macOS and Linux.
+- `blinkcode --background "task"` goes on when you close the terminal, and `/background` does the same with the session on the screen. `blinkcode --resume <id>` looks in while it works and opens the session afterwards, `/foreground` there brings it back into the window, and `blinkcode agents stop <id>` stops it. For macOS and Linux.
 - A question that was open when the program ended is asked again at the next start.
 
 ### Security

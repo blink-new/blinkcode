@@ -11,9 +11,10 @@ use blinkcode_tui::{HeldBack, Inbox};
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::{Over, earlier, notice, preview, shortened, status::About, trust::Waiting};
+use super::{Over, earlier, going_on::GoingOn, notice, preview, shortened, status::About, trust::Waiting};
 use crate::{
     background,
+    exit::Exit,
     headless::args::RunArgs,
     mistakes,
     session::{BLINK, Failure, Live, settings_at, wanted_session},
@@ -70,14 +71,23 @@ impl Connected {
         let Self { mut connection, before, held } = self;
         let id = connection.opened.id.clone();
         mistakes::goes_on_with(Some(format!("blinkcode --resume {id}")));
-        before.into_iter().for_each(|event| inbox.send(shortened(event)));
+        let mut coming = GoingOn::default();
+        let mut back = None;
+        for event in before {
+            coming.follow(&event);
+            inbox.send(shortened(event));
+        }
         inbox.hold(held);
-        inbox.send(notice("This session runs in the background. When you leave, it goes on.".into()));
+        inbox.send(notice("This session runs in the background. When you leave, it goes on. /foreground brings it back into this window.".into()));
         let mut is_there = true;
         loop {
             tokio::select! {
                 heard = connection.next(), if is_there => match heard {
+                    Some(Heard::HandedOver(what)) => back = serde_json::from_value(what).ok().map(Box::new),
+                    // It is free as soon as its process has ended.
+                    Some(Heard::Over) | None if back.is_some() => break,
                     Some(Heard::Event(event)) => {
+                        coming.follow(&event);
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
                             inbox.preview(request_id, path, change.text, change.is_new);
                         }
@@ -91,13 +101,24 @@ impl Connected {
                 },
                 command = commands.recv() => match command {
                     None | Some(Command::Shutdown) => break,
+                    Some(Command::ComeBack) if is_there => match coming.stands_in_its_way() {
+                        Some(why) => inbox.send(notice(why)),
+                        None => {
+                            connection.take_back();
+                            let when = if coming.is_in_turn() { " after this step" } else { "" };
+                            inbox.send(notice(format!("It comes back into this window{when}.")));
+                        }
+                    },
                     Some(command) if is_there => connection.send(command),
                     Some(_) => inbox.send(notice(gone(&id))),
                 },
             }
         }
         inbox.close();
-        Over { again: Some(id), in_background: is_there, ..Over::default() }
+        if back.is_some() && !background::is_free(&id).await {
+            return Over { exit: Exit::Failed, again: Some(id), ..Over::default() };
+        }
+        Over { again: Some(id), in_background: is_there && back.is_none(), back, ..Over::default() }
     }
 }
 

@@ -102,6 +102,8 @@ pub enum Heard {
     Event(Box<Event>),
     /// What was sent last, or before, isn't done. The reason is for the person.
     Refused(String),
+    /// The session goes on here. This is what its process knew, which ends now.
+    HandedOver(serde_json::Value),
     /// The session is over, and not only the connection.
     Over,
 }
@@ -136,6 +138,11 @@ impl Connection {
         }
     }
 
+    /// The answer is [`Heard::HandedOver`], or why it can't be.
+    pub fn take_back(&mut self) {
+        self.say(HostCommand::TakeBack { session: NAME.into() });
+    }
+
     /// Ends the session, and returns when its last word was said.
     pub async fn end(mut self) {
         self.say(HostCommand::Close { session: NAME.into() });
@@ -155,7 +162,7 @@ impl Connection {
                     self.is_over = true;
                     return Some(Heard::Over);
                 }
-                Some(refused) => return Some(refused),
+                Some(other) => return Some(other),
                 None => {
                     if let Err(why) = self.join_again().await {
                         self.is_over = true;
@@ -234,6 +241,7 @@ impl Wire {
                 let next = match message {
                     Ok(HostEvent::Event { event, .. }) => Heard::Event(Box::new(event)),
                     Ok(HostEvent::Refused { message, .. }) => Heard::Refused(message),
+                    Ok(HostEvent::HandedOver { what, .. }) => Heard::HandedOver(what),
                     Ok(HostEvent::Closed { .. }) => Heard::Over,
                     // Of a newer version.
                     Ok(_) | Err(_) => continue,

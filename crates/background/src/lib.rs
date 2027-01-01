@@ -27,4 +27,4 @@ pub use audience::{Audience, Joined, Question};
 #[cfg(unix)]
 pub use connection::{Connection, Heard, Neighbor, ask};
 #[cfg(unix)]
-pub use serve::{Behind, Guest, serve};
+pub use serve::{Answer, Behind, Guest, serve};

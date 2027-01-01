@@ -328,6 +328,45 @@ async fn a_session_on_the_screen_goes_on_without_its_window() {
     assert_eq!((&receipt["files"]["created"], &receipt["unproved"]), (&json!(3), &json!([])), "{receipt}");
 }
 
+/// The way back, also in the middle of a step: the command comes to its end, its process ends, and this window goes on
+/// with the same turn. Nothing runs twice, one receipt is for all of it, and everything can be changed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_in_the_background_comes_back_into_the_window() {
+    let stage = Stage::apart().await;
+    let work = "echo x >> ran; until [ -e go ]; do sleep 0.02; done; echo '3 passed in 0.01s'";
+    stage.write("run_tests.sh", work);
+    let bash = json!({"command": "sh ./run_tests.sh"});
+    stage.model.push(Reply::tool_calls(&[("w", "Write", json!({"file_path": "a.txt", "content": "a\n"}))]));
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", bash)]));
+    stage.model.push(Reply::text("Done, and all tests pass."));
+    let options = ["--permission-mode", "acceptEdits", "--append-system-prompt", "Plums are blue."];
+    let id = start(&stage, "Write a and test it", &options).await;
+    eventually(|| stage.project.path().join("ran").exists()).await;
+    let terminal = open(&stage, &["--resume", &id], &[]);
+    terminal.wait_for("This session runs in the background.").unwrap();
+    say(&terminal, "/mode plan");
+    wait_for_words(&terminal, "/foreground brings it back into this window. Or stop it");
+    say(&terminal, "/foreground");
+    terminal.wait_for("It comes back into this window after this step.").unwrap();
+    assert_eq!(stage.asked().len(), 2);
+    stage.write("go", "");
+    terminal.wait_for("Done, and all tests pass.").unwrap();
+    until_over(&stage).await;
+    let asked = stage.asked();
+    assert_eq!((asked.len(), stage.read("ran").as_str()), (3, "x\n"), "each step once");
+    assert!(asked[2].to_string().contains("Plums are blue."), "with the options of its start");
+    terminal.wait_until("the prompt again", is_idle).unwrap();
+    say(&terminal, "/mode plan");
+    terminal.wait_for("Plan mode on").unwrap();
+    say(&terminal, "/foreground");
+    terminal.wait_for("This session is in this window already.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let events = recorded(&stage, &id);
+    let receipts: Vec<_> = events.iter().filter(|event| event["type"] == "turn_receipt").collect();
+    assert_eq!(receipts.len(), 1, "one turn, and one receipt");
+    assert_eq!(receipts[0]["receipt"]["checks"][0]["command"], "sh ./run_tests.sh", "{}", receipts[0]);
+}
+
 /// What can't go along is said first, and so is why it can't be done now.
 #[tokio::test(flavor = "multi_thread")]
 async fn background_says_what_stands_in_its_way() {

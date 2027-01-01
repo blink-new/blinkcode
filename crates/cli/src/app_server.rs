@@ -105,8 +105,12 @@ fn follow(host: &mut Host, line: &str) -> (Option<String>, Result<(), Failure>) 
             let done = host.close(&session);
             (Some(session), done)
         }
-        Ok(HostCommand::Attach { session, .. } | HostCommand::Leave { session }) => {
-            let why = "Only the socket of a session in the background knows `attach` and `leave`, and says so in `can`.";
+        Ok(
+            HostCommand::Attach { session, .. }
+            | HostCommand::Leave { session }
+            | HostCommand::TakeBack { session },
+        ) => {
+            let why = "Only the socket of a session in the background knows `attach`, `leave` and `take_back`, and says so in `can`.";
             (Some(session), Err(Failure::usage(why)))
         }
     }

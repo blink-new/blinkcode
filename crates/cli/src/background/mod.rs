@@ -272,6 +272,18 @@ pub fn stop(store: &Store, data: &Path, id: &SessionId) -> Result<(), Failure> {
     })
 }
 
+/// Waits until the process that had the session has let go of it.
+pub async fn is_free(id: &str) -> bool {
+    let store = blinkcode_config::Paths::from_env().ok().and_then(|paths| Store::open(paths.data).ok());
+    let Some((store, id)) = store.zip(id.parse::<SessionId>().ok()) else { return false };
+    let free = async {
+        while store.is_open(&id) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(ENDS, free).await.is_ok()
+}
+
 /// Connects to the session when it runs in the background. Everything after the event `after`
 /// comes. `None` when it doesn't run there.
 pub async fn join(data: &Path, id: &str, after: u64) -> Result<Option<Connection>, Failure> {

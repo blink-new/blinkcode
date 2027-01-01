@@ -7,10 +7,7 @@ use blinkcode_protocol::{Event, EventBody};
 use tokio::task::JoinHandle;
 
 use super::Started;
-use crate::{
-    headless::Report,
-    session::{BLINK, Handed},
-};
+use crate::{headless::Report, session::Handed};
 
 /// What is known about the session, for the moment in which the person wants to leave it alone.
 #[derive(Default)]
@@ -63,6 +60,26 @@ impl GoingOn {
         format!("It goes to the background{when}.")
     }
 
+    /// Why a session in the background can't come back into this window yet. `None`: it is asked for now.
+    #[cfg(unix)]
+    pub fn stands_in_its_way(&mut self) -> Option<String> {
+        if self.report.questions > 0 {
+            return Some("Answer the question first. Then it can come back.".into());
+        }
+        let ends = self.what_ends();
+        let is_news = !ends.is_empty() && !std::mem::replace(&mut self.was_warned, true);
+        is_news.then(|| {
+            format!(
+                "{ends} would end, because they belong to its process. /foreground once more does it anyway."
+            )
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn is_in_turn(&self) -> bool {
+        self.report.in_turn
+    }
+
     /// Commands and agents beside the turn, which can't be taken along.
     fn what_ends(&self) -> String {
         let count = |number: usize, one: &str| match number {
@@ -80,11 +97,9 @@ impl GoingOn {
     /// nothing is left to do.
     pub async fn handed(self, started: &Started) -> Option<Handed> {
         let at_work = self.waits?.await.ok()??;
-        // The person may have changed the provider since the start.
-        let (provider, _, there) = started.providers.of(&at_work.model);
-        let is_usual = provider == BLINK && started.start["provider"] == BLINK;
-        let model = if is_usual { there.to_owned() } else { format!("{provider}:{there}") };
-        let handed = Handed { id: started.writer.id().to_string(), model, rules: (started.given)(), at_work };
+        let usual = started.start["provider"].as_str().unwrap_or_default();
+        let id = started.writer.id().to_string();
+        let handed = Handed::new(id, (usual, &started.providers), (started.given)(), at_work);
         Some(handed).filter(|handed| handed.at_work.has_work())
     }
 }

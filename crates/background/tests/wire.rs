@@ -24,6 +24,8 @@ struct Record {
     events: Mutex<Vec<Event>>,
     heard: Mutex<Vec<(Command, u32)>>,
     guests: Mutex<Vec<String>>,
+    /// Ends as soon as it was taken back.
+    ends: Mutex<Option<Arc<Audience>>>,
 }
 
 struct Stage {
@@ -67,6 +69,14 @@ impl Behind for Record {
 
     fn end(&self, guest: &Guest) {
         self.guests.lock().unwrap().push(format!("end {}", guest.process));
+    }
+
+    fn take_back(&self, _: &Guest, answer: blinkcode_background::Answer) {
+        answer(Ok(serde_json::json!({"id": "0198-a"})));
+        if let Some(audience) = self.ends.lock().unwrap().take() {
+            audience.end();
+        }
+        self.guests.lock().unwrap().push("taken".into());
     }
 
     fn came(&self, guest: &Guest) {
@@ -273,6 +283,50 @@ async fn whoever_joins_hears_when_the_past_is_missing() {
     assert!(joined.unwrap().err().unwrap().contains("doesn't answer"));
 }
 
+/// What the process knew arrives, also when the session ends right after it, and its end is heard after that.
+#[tokio::test]
+async fn whoever_takes_it_back_gets_all_it_knew() {
+    let stage = Stage::new().await;
+    let mut guest = stage.join(0).await;
+    guest.take_back();
+    (1..=300).for_each(|n| stage.tell(n, note(n)));
+    let mut handed = None;
+    let mut seen = 0;
+    loop {
+        match timeout(HANGS, guest.next()).await.unwrap() {
+            Some(Heard::Event(_)) => seen += 1,
+            Some(Heard::HandedOver(what)) => {
+                handed = Some(what);
+                stage.audience.end();
+            }
+            Some(Heard::Over) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!((handed.unwrap()["id"].as_str(), seen), (Some("0198-a"), 300));
+    let went = || stage.record.guests.lock().unwrap().iter().any(|said| said.starts_with("went"));
+    let heard = async {
+        while !went() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    timeout(HANGS, heard).await.expect("the session hears that the guest is gone");
+}
+
+/// The end never overtakes it: then nobody would have what the process knew.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_comes_after_the_answer() {
+    for round in 0..200 {
+        let stage = Stage::new().await;
+        *stage.record.ends.lock().unwrap() = Some(Arc::clone(&stage.audience));
+        let mut guest = stage.join(0).await;
+        guest.take_back();
+        let heard = timeout(HANGS, guest.next()).await.unwrap();
+        assert!(matches!(heard, Some(Heard::HandedOver(_))), "{round}: {heard:?}");
+        assert!(matches!(timeout(HANGS, guest.next()).await.unwrap(), Some(Heard::Over)));
+    }
+}
+
 /// Whatever comes in through the socket, the session stands. A line that can't be read is refused
 /// and not repeated, because it could hold a secret.
 #[tokio::test]
@@ -302,6 +356,7 @@ async fn a_strange_line_is_refused_without_repeating_it() {
         (format!("{hello}\n{}", r#"{"type":"attach","session":"a","id":"0199-b"}"#), "session 0198-a"),
         (format!("{hello}\n{}", r#"{"type":"send","session":"a","command":{"type":"interrupt"}}"#), "joined"),
         (format!("{hello}\n{}", r#"{"type":"close","session":"a"}"#), "joined"),
+        (format!("{hello}\n{}", r#"{"type":"take_back","session":"a"}"#), "joined"),
         (format!("{hello}\n{}", r#"{"type":"open","session":"a","cwd":"/"}"#), "No session is opened"),
     ] {
         let said = talk(&(line + "\n")).await;

@@ -23,12 +23,18 @@ use crate::{
     lines,
 };
 
+/// So long the last words to a guest may take.
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// A program that came in, as the system names it and not as it names itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Guest {
     pub process: u32,
     pub program: Option<PathBuf>,
 }
+
+/// Says something to one guest, once, and after all that was said before.
+pub type Answer = Box<dyn FnOnce(Result<serde_json::Value, String>) + Send>;
 
 /// The session behind the door.
 pub trait Behind: Send + Sync + 'static {
@@ -46,6 +52,9 @@ pub trait Behind: Send + Sync + 'static {
 
     /// The person wants it to stop.
     fn end(&self, from: &Guest);
+
+    /// The person wants to go on with it in their window. `answer` takes what this process knows, or why it can't be.
+    fn take_back(&self, from: &Guest, answer: Answer);
 
     /// Somebody joined, or left. Everybody who reads hears of it.
     fn came(&self, guest: &Guest);
@@ -87,8 +96,8 @@ impl Objection {
         match self {
             Self::Gone => "The session doesn't ask that any more.".into(),
             Self::InTheBackground => format!(
-                "That can't be changed while it runs in the background. Stop it with `blinkcode agents stop {id}` and \
-                 go on here with `blinkcode --resume {id}`."
+                "That can't be changed while it runs in the background. /foreground brings it back into this window. Or stop \
+                 it with `blinkcode agents stop {id}`."
             ),
         }
     }
@@ -144,11 +153,21 @@ async fn host(visitor: Visitor, audience: Arc<Audience>, session: Arc<dyn Behind
     // Short, because what waits for a slow reader waits in the audience, which lets it go.
     let (out, waiting) = mpsc::channel(16);
     let writing = tokio::spawn(write(to, waiting));
-    let mut talk = Talk { guest, audience, session, out, joined: None, knows_us: false };
+    let (who, whose) = (guest.clone(), Arc::clone(&session));
+    let mut talk =
+        Talk { guest, audience, session, out, joined: None, answers: None, knows_us: false, is_over: false };
     talk.listen(BufReader::new(from)).await;
     talk.leave();
+    let is_over = talk.is_over;
     drop(talk);
-    writing.await.ok();
+    if is_over {
+        // The last words have to be out before the session hears that nobody is there, and ends. Whoever hangs doesn't
+        // keep it.
+        tokio::time::timeout(LAST_WORDS, writing).await.ok();
+        whose.went(&who);
+    } else {
+        writing.await.ok();
+    }
 }
 
 async fn write(mut to: OwnedWriteHalf, mut waiting: mpsc::Receiver<HostEvent>) {
@@ -165,8 +184,12 @@ struct Talk {
     session: Arc<dyn Behind>,
     out: mpsc::Sender<HostEvent>,
     joined: Option<(String, JoinHandle<()>)>,
+    /// What comes later than its question, in the order of the events.
+    answers: Option<mpsc::UnboundedSender<HostEvent>>,
     /// It has said which version it speaks.
     knows_us: bool,
+    /// There is nothing more to read.
+    is_over: bool,
 }
 
 impl Talk {
@@ -182,8 +205,7 @@ impl Talk {
             let line = tokio::select! {
                 line = lines::read::<HostCommand>(&mut from) => line,
                 () = is_over => {
-                    self.joined = None;
-                    self.session.went(&self.guest);
+                    (self.joined, self.is_over) = (None, true);
                     return;
                 }
             };
@@ -211,7 +233,7 @@ impl Talk {
             HostCommand::Hello { version, .. } if version == HOST_VERSION => {
                 self.knows_us = true;
                 let program = env!("CARGO_PKG_VERSION").into();
-                let can = vec!["attach".into(), "close".into()];
+                let can = vec!["attach".into(), "close".into(), "take_back".into()];
                 let may_spend_usd = Some(self.session.may_spend());
                 Ok(Some(HostEvent::Hello { version, program, can, may_spend_usd }))
             }
@@ -232,8 +254,11 @@ impl Talk {
                 // It joins first, so that it also hears that it came.
                 let joined = self.audience.join();
                 self.session.came(&self.guest);
+                let (answers, later) = mpsc::unbounded_channel();
+                self.answers = Some(answers);
+                let out = self.out.clone();
                 let reading =
-                    read(joined, after, opened, session.clone(), Arc::clone(&self.session), self.out.clone());
+                    read((joined, later), after, opened, session.clone(), Arc::clone(&self.session), out);
                 self.joined = Some((session, tokio::spawn(reading)));
                 Ok(None)
             }
@@ -253,7 +278,24 @@ impl Talk {
                 self.session.end(&self.guest);
                 Ok(None)
             }
+            HostCommand::TakeBack { session } if self.is_joined(&session) => {
+                let answers = self.answers.clone();
+                let answer = move |answer| {
+                    let message = match answer {
+                        Ok(what) => HostEvent::HandedOver { session, what },
+                        Err(message) => {
+                            HostEvent::Refused { session: Some(session), reason: "usage".into(), message }
+                        }
+                    };
+                    if let Some(answers) = answers {
+                        answers.send(message).ok();
+                    }
+                };
+                self.session.take_back(&self.guest, Box::new(answer));
+                Ok(None)
+            }
             HostCommand::Send { session, .. }
+            | HostCommand::TakeBack { session }
             | HostCommand::Leave { session }
             | HostCommand::Close { session } => {
                 Err((Some(session), "You haven't joined that session.".into()))
@@ -276,9 +318,10 @@ impl Talk {
     }
 }
 
-/// Everything from the event after `after` on, each once and in order.
+/// Everything from the event after `after` on, each once and in order. An answer comes behind what was told before it,
+/// and never behind the end.
 async fn read(
-    mut joined: Joined,
+    (mut joined, mut answers): (Joined, mpsc::UnboundedReceiver<HostEvent>),
     after: u64,
     opened: Opened,
     name: String,
@@ -303,14 +346,23 @@ async fn read(
             return;
         }
     }
-    while let Some(next) = joined.events.recv().await {
-        // Recorded before anybody could tell it, so it stood in the file already.
-        if next.body.is_recorded() && next.seq <= upto {
-            continue;
-        }
-        if out.send(event(next)).await.is_err() {
+    loop {
+        let message = tokio::select! {
+            biased;
+            next = joined.events.recv() => match next {
+                // Recorded before anybody could tell it, so it stood in the file already.
+                Some(next) if next.body.is_recorded() && next.seq <= upto => continue,
+                Some(next) => event(next),
+                None => break,
+            },
+            Some(answer) = answers.recv() => answer,
+        };
+        if out.send(message).await.is_err() {
             return;
         }
+    }
+    while let Ok(answer) = answers.try_recv() {
+        out.send(answer).await.ok();
     }
     if joined.was_last() {
         out.send(HostEvent::Closed { session: name }).await.ok();

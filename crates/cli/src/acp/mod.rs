@@ -406,7 +406,8 @@ impl Editor {
     /// Something a session says.
     fn tell(&mut self, event: HostEvent) {
         match event {
-            HostEvent::Hello { .. } => {}
+            // The second one only comes from a session in the background.
+            HostEvent::Hello { .. } | HostEvent::HandedOver { .. } => {}
             HostEvent::Opened(opened) => self.opened(opened),
             HostEvent::Refused { session, reason, message } => {
                 let session = session.and_then(|name| self.sessions.remove(&name));

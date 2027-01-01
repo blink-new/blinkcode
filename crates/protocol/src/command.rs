@@ -16,6 +16,9 @@ pub enum Command {
     /// Go on without this window, in a process of its own, with the next step of the turn. Only the
     /// program that shows the session can do that.
     GoToBackground,
+    /// Bring a session in the background back into the window that looks at it, with the next step of the turn. Only the
+    /// program that shows it can do that.
+    ComeBack,
     /// What stands behind `/loop`: a prompt that comes again and again, with how often in front
     /// (`5m check the build`) or without, or `stop`. `for 2h` and `max $3` before the prompt
     /// change when it ends.

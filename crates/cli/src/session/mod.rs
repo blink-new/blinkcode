@@ -66,7 +66,7 @@ pub use extensions::moment;
 pub use facts::{asks_about_a_home, needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
-pub use handed::Handed;
+pub use handed::{Handed, HandedBack};
 use live::Headline;
 pub use live::{Live, said as problems};
 pub use own_models::{may_be_shown, zero_retention};

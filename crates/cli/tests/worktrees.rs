@@ -524,6 +524,39 @@ async fn a_session_in_the_background_works_in_a_copy() {
     tokio::time::timeout(HANGS, gone).await.expect("nothing changed in it");
 }
 
+/// Brought back into a window it is still in its worktree, and the main folder stays as it is.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_comes_back_into_a_window_with_its_worktree() {
+    let shop = Shop::new().await;
+    let gate = Arc::new(Barrier::new(2));
+    let write = json!({"file_path": "new.txt", "content": "12\n"});
+    shop.stage.model.push(Reply::tool_calls(&[("w", "Write", write)]).waits_at(&gate));
+    shop.stage.model.push(Reply::text("Written."));
+    let args =
+        [&["--background", "--max-time", "90s", "--worktree", "fix"][..], EDITS, &["--", "go"]].concat();
+    let id = shop.run(&args).await.stdout.trim().to_owned();
+    shop.stage.until_asked(1).await;
+    let mut terminal = shop.start(&["--resume", &id]);
+    terminal.wait_for("This session runs in the background.").unwrap();
+    terminal.type_text("/foreground").unwrap();
+    terminal.wait_for("Bring a background session back").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("It comes back into this window after this step.").unwrap();
+    gate.wait().await;
+    terminal.wait_for("Written.").unwrap();
+    assert_eq!(fs::read_to_string(shop.trees().join("fix/new.txt")).unwrap(), "12\n");
+    assert!(!shop.app.join("new.txt").exists());
+    assert!(shop.run(&["worktree", "list"]).await.stdout.contains("a session works in it"));
+    terminal.wait_until("the prompt again", is_idle).unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("Delete it with these files: new.txt? [y/N]").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+}
+
 /// MODEL-301: the main folder is closed to the agent and not to the person. What they type with `!` runs
 /// in the worktree, reaches what they reach in their own terminal, and has none of our keys.
 #[cfg(unix)]
