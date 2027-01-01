@@ -26,7 +26,7 @@ use crate::{
     asides::{Told, WITHIN},
     change::is_small,
     compaction::{Compaction, Room, Why},
-    crew::{Order, PLAN, nobody_watches},
+    crew::{Order, PLAN, TASK, kinds_in, nobody_watches},
     envelope,
     fit::{fit_message, fit_specs},
     history::{History, Withheld},
@@ -129,6 +129,8 @@ pub(crate) struct Agent {
     /// Commands of an earlier program that the model still counts on. Told in the same way.
     pub earlier: Vec<EarlierCommand>,
     pub told: Told,
+    /// The kinds of agents that it was told last. `None` when only the conversation knows.
+    pub kinds_told: Option<String>,
     /// Whether the model was told that plan mode is on.
     pub is_planning: bool,
     /// Whether a turn has run since the program started.
@@ -211,6 +213,7 @@ impl Agent {
             notes: Vec::new(),
             earlier: Vec::new(),
             told: Told::default(),
+            kinds_told: None,
             is_planning: false,
             has_begun: false,
             began: None,
@@ -252,6 +255,7 @@ impl Agent {
     /// Takes over an earlier conversation.
     pub fn resume(&mut self, messages: Vec<Message>, turn: u64) {
         self.opening_due = messages.is_empty();
+        self.kinds_told = None;
         for message in messages {
             if message.role == Role::User {
                 self.words.extend(words_in(&message));
@@ -417,6 +421,7 @@ impl Agent {
                 // A server can bring tools because one of its tools was asked to.
                 self.notes.extend(self.host.tools.update());
             }
+            self.hear_of_kinds();
             self.hear_of_plan_mode();
             if tries.calls == 0 && came > 0 && inbox.is_empty() {
                 return Ok(TurnOutcome::Done);
@@ -746,6 +751,30 @@ impl Agent {
         let id = self.host.id.clone();
         let news = tokio::task::spawn_blocking(move || around.changed(id.as_deref())).await;
         self.notes.extend(news.ok().flatten());
+    }
+
+    /// The kinds of agents that it can start, if it can start any.
+    pub fn kinds_now(&self) -> Option<String> {
+        self.host.tools.has(TASK).then(|| self.host.shared.crew.describe())
+    }
+
+    /// They may have changed since it was told, also while the program was closed. What was sent stays as it is.
+    fn hear_of_kinds(&mut self) {
+        let Some(now) = self.kinds_now().filter(|now| self.kinds_told.as_ref() != Some(now)) else { return };
+        let is_in_opening = self.opening_due && self.renew_kinds(&now);
+        let told = self.kinds_told.take().or_else(|| self.history.kinds());
+        if !is_in_opening && told.as_ref() != Some(&now) {
+            self.notes.push(format!("The agents have changed. Only these count from now on.\n{now}"));
+        }
+        self.kinds_told = Some(now);
+    }
+
+    /// Puts them into a beginning that is still to be sent. False when it names none.
+    pub fn renew_kinds(&mut self, now: &str) -> bool {
+        let Some(opening) = &mut self.opening else { return false };
+        let Some(before) = kinds_in(opening).map(str::to_owned) else { return false };
+        *opening = opening.replacen(&before, now, 1);
+        true
     }
 
     /// The session went back to an earlier state. The files may have too.

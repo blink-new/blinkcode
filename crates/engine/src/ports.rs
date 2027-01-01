@@ -17,7 +17,7 @@ use blinkcode_protocol::{
 };
 use serde_json::Value;
 
-use crate::{Hook, PersonShell, Resume};
+use crate::{AgentDefinition, Hook, PersonShell, Resume};
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
@@ -292,6 +292,12 @@ pub trait Surroundings: Send + Sync {
     /// The hooks that count from now on, when the settings changed since the last look. Asked
     /// before calls run, so it only looks at file dates when nothing changed.
     fn hooks(&self) -> Option<HooksNow> {
+        None
+    }
+
+    /// All agents of the person that count from now on, when something about them changed since the last look. Ours
+    /// come in below them. Asked when [`hooks`](Self::hooks) is, and as cheap when nothing changed.
+    fn agents(&self) -> Option<Vec<AgentDefinition>> {
         None
     }
 

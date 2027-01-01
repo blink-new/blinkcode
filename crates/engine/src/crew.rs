@@ -25,7 +25,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    EarlierAgent, Limits, MayUse, SystemPrompt,
+    EarlierAgent, Limits, MayUse, Surroundings, SystemPrompt,
     agent::{Agent, from_program},
     envelope::CALL_TOOL,
     hooks::Moment,
@@ -159,9 +159,31 @@ impl Default for CrewLimits {
     }
 }
 
+const KINDS: &str = "Kinds of agents for `subagent_type`:\n";
+
+/// The last list of kinds in a text, as [`Crew::describe`] has written it.
+pub(crate) fn kinds_in(text: &str) -> Option<&str> {
+    let list = &text[text.rfind(KINDS)?..];
+    let kinds = list.split_inclusive('\n').skip(1).take_while(|line| line.starts_with("- "));
+    Some(&list[..KINDS.len() + kinds.map(str::len).sum::<usize>()])
+}
+
+/// A kind of the person's own wins over ours of the same name, and ours is back when theirs is gone.
+fn with_built_in(mut own: Vec<AgentDefinition>) -> Vec<AgentDefinition> {
+    for built_in in AgentDefinition::built_in() {
+        if !own.iter().any(|own| own.name == built_in.name) {
+            own.push(built_in);
+        }
+    }
+    own
+}
+
 /// The agents of a session.
 pub(crate) struct Crew {
-    definitions: Vec<AgentDefinition>,
+    /// Those of the person can change while the session runs. Whoever is at work keeps what it began with.
+    definitions: Mutex<Vec<AgentDefinition>>,
+    /// Held while somebody looks for a new list, so that the newest one stays.
+    looking: Mutex<()>,
     limits: CrewLimits,
     places: Semaphore,
     /// The number in the name of the last one.
@@ -279,14 +301,9 @@ impl Report {
 impl Crew {
     /// `earlier` agents were started before the session was resumed.
     pub fn new(own: Vec<AgentDefinition>, limits: CrewLimits, earlier: u64, left: Vec<EarlierAgent>) -> Self {
-        let mut definitions = own;
-        for built_in in AgentDefinition::built_in() {
-            if !definitions.iter().any(|own| own.name == built_in.name) {
-                definitions.push(built_in);
-            }
-        }
         Self {
-            definitions,
+            definitions: Mutex::new(with_built_in(own)),
+            looking: Mutex::default(),
             limits,
             places: Semaphore::new(limits.parallel.max(1)),
             last: AtomicU64::new(earlier),
@@ -300,31 +317,42 @@ impl Crew {
         }
     }
 
-    /// The kinds of agents, for the model.
+    /// Takes over what the person has made, changed and deleted since the last look.
+    pub fn look_for_new(&self, around: &dyn Surroundings) {
+        let _turn = lock(&self.looking);
+        if let Some(own) = around.agents() {
+            *lock(&self.definitions) = with_built_in(own);
+        }
+    }
+
+    /// The kinds of agents, for the model. Each has one line, so that [`kinds_in`] finds the end.
     pub fn describe(&self) -> String {
-        let mut text = String::from("Kinds of agents for `subagent_type`:\n");
-        for kind in &self.definitions {
-            text.push_str(&format!("- {}: {}\n", kind.name, kind.description.trim()));
+        let mut text = String::from(KINDS);
+        for kind in lock(&self.definitions).iter() {
+            let line = format!("- {}: {}", kind.name, kind.description);
+            text.push_str(&defang(&line.split_whitespace().collect::<Vec<_>>().join(" ")));
+            text.push('\n');
         }
         text
     }
 
-    fn definition(&self, name: Option<&str>) -> Result<&AgentDefinition, String> {
+    fn definition(&self, name: Option<&str>) -> Result<AgentDefinition, String> {
         // `general-purpose` is what scripts and models trained on Claude Code write.
         let wanted = match name.map(str::trim).filter(|name| !name.is_empty()) {
             None | Some("general-purpose") => "general",
             Some(name) => name,
         };
         let same = |kind: &&AgentDefinition| kind.name.eq_ignore_ascii_case(wanted);
-        self.definitions.iter().find(same).ok_or_else(|| {
-            let names: Vec<&str> = self.definitions.iter().map(|kind| kind.name.as_str()).collect();
+        let definitions = lock(&self.definitions);
+        definitions.iter().find(same).cloned().ok_or_else(|| {
+            let names: Vec<&str> = definitions.iter().map(|kind| kind.name.as_str()).collect();
             format!("There is no kind of agent named {wanted}. There are: {}.", names.join(", "))
         })
     }
 
     /// Whether there is a kind of agent with exactly this name.
     pub fn has(&self, name: &str) -> bool {
-        self.definitions.iter().any(|kind| kind.name == name)
+        lock(&self.definitions).iter().any(|kind| kind.name == name)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -538,7 +566,7 @@ impl AgentHost {
         let crew = &self.shared.crew;
         let kind = skill.fork.as_ref().and_then(Option::as_deref);
         let kind = match crew.definition(kind) {
-            Ok(kind) => kind.clone(),
+            Ok(kind) => kind,
             Err(_) if kind == Some(REVIEW) => {
                 review::kind(self.shared.reviewer.clone(), review::STEPS_ON_REQUEST)
             }
@@ -577,7 +605,7 @@ impl AgentHost {
         if self.depth >= crew.limits.depth {
             return Err(self.too_deep());
         }
-        let kind = crew.definition(request.agent.as_deref())?.clone();
+        let kind = crew.definition(request.agent.as_deref())?;
         let ours = lock(&self.wanted).model.clone();
         let model = self.model_for(&kind, request.model.as_deref(), &ours)?;
         if request.isolation == Isolation::Worktree || kind.worktree {

@@ -49,7 +49,7 @@ impl AgentHost {
         let messages =
             messages.ok_or_else(|| format!("What agent {id} did can't be read any more. {new}"))?;
         let order = Order {
-            kind: kind.clone(),
+            kind,
             prompt: format!("{words}\n\n{}", from_program(ANEW)),
             title: format!("{id}, continued"),
             model: Some(model.clone()),

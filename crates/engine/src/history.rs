@@ -16,6 +16,7 @@ use blinkcode_protocol::{Message, Part, Role, ToolCall, ToolContent, Usage, repo
 use crate::{
     SessionLog,
     compaction::Fit,
+    crew::kinds_in,
     fit::fit_message,
     record::{extras_in, summary_in},
 };
@@ -339,6 +340,19 @@ impl History {
             left = left.saturating_sub(self.entries[at].tokens);
         }
         lost
+    }
+
+    /// The kinds of agents it was told last.
+    pub fn kinds(&self) -> Option<String> {
+        let messages = self.entries.iter().rev().map(|entry| &entry.message);
+        let parts = messages
+            .filter(|message| message.role == Role::User)
+            .flat_map(|message| message.parts.iter().rev());
+        let mut texts = parts.filter_map(|part| match part {
+            Part::Text { text } => Some(text),
+            _ => None,
+        });
+        texts.find_map(|text| kinds_in(text)).map(str::to_owned)
     }
 
     /// What the last summary said, when the conversation begins with one.

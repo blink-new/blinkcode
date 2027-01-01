@@ -410,10 +410,15 @@ impl AgentHost {
         }
     }
 
-    /// Takes over hooks of changed settings.
+    /// Takes over hooks of changed settings, and agents.
     pub async fn hear_of_hooks(&self) {
-        let around = Arc::clone(&self.shared.parts.surroundings);
-        let Ok(Some(now)) = spawn_blocking(move || around.hooks()).await else { return };
+        let shared = Arc::clone(&self.shared);
+        let look = move || {
+            let around = &*shared.parts.surroundings;
+            shared.crew.look_for_new(around);
+            around.hooks()
+        };
+        let Ok(Some(now)) = spawn_blocking(look).await else { return };
         self.shared.hooks.replace(now.list);
         lock(&self.shared.hooks.late).extend(now.late);
         for text in now.notes {
