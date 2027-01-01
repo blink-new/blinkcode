@@ -83,6 +83,19 @@ Review my changes before I commit
 
 [How to connect each one](https://github.com/blink-new/blinkcode/blob/main/docs/start.md#models)
 
+## How it compares
+
+| | Blink Code | Claude Code | Codex CLI | OpenCode |
+|---|---|---|---|---|
+| **Open source** | Yes, Apache-2.0 | No | Yes, Apache-2.0 | Yes, MIT |
+| **Models** | Any | Claude | OpenAI, others by setup | Any |
+| **Local models** | Yes | No | Yes | Yes |
+| **Sandbox for commands** | macOS, Linux | macOS, Linux, off by default | macOS, Linux, Windows | No |
+| **Undo what a command changed** | Yes | Only in files it edited | No | In Git projects |
+| **Reads `CLAUDE.md`** | Yes | Yes | By setup | Yes |
+
+<sub>From each project's own documentation, January 1, 2027. Something wrong or out of date? [Tell us](https://github.com/blink-new/blinkcode/issues/new/choose).</sub>
+
 ## Coming from Claude Code, Codex or OpenCode?
 
 Run `blinkcode` in the same folder. It finds your MCP servers and settings, and you choose what to bring. It can also continue a session you started there. Your old setup stays as it is.
