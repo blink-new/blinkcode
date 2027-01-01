@@ -619,6 +619,8 @@ pub enum Effect {
     Trust(Vec<usize>),
     /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
     SignIn,
+    /// Show what other programs are set up with and bring it over after a yes, with the terminal given back meanwhile.
+    Import,
     SignOut,
     /// The person said yes to the workspace that [`App::signed_in`] named. The next command counts
     /// on it.

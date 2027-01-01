@@ -463,3 +463,23 @@ async fn instructions_are_read_from_the_root_down_to_here() {
             .collect();
     assert!(places.is_sorted(), "{places:?}");
 }
+
+/// 4P21: `/init` has the agent write an AGENTS.md. A command of the person with this name goes before ours, and the model
+/// doesn't start it by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn init_asks_for_an_agents_file() {
+    let stage = Stage::new([Reply::text("Written."), Reply::text("Theirs.")]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    say(&terminal, "/init");
+    terminal.wait_for("Written.").unwrap();
+    let asked = stage.asked()[0].to_string();
+    assert!(asked.contains("The person wants an AGENTS.md") && asked.contains("only after a yes"), "{asked}");
+    assert!(!terminal.screen().contains("The person wants"), "what the agent is told isn't shown");
+    assert_eq!(leave(terminal), 0);
+
+    home_file(&stage, ".claude/commands/init.md", "Greet the heron.\n");
+    let ended = stage.run(&["-p", "/init"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked()[1].to_string();
+    assert!(asked.contains("Greet the heron.") && !asked.contains("wants an AGENTS.md"), "{asked}");
+}

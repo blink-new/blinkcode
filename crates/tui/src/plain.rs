@@ -529,7 +529,7 @@ impl Plain {
                 | Asked::Search(_)
                 | Asked::Redo
                 | Asked::Rewind
-                | Asked::Plan
+                | Asked::Plan(_)
                 | Asked::Agents
                 | Asked::Kinds
                 | Asked::Steps
@@ -549,7 +549,7 @@ impl Plain {
                     return self.say("This needs the full screen.");
                 }
                 // A skill of the person's own may have the name. Only the engine knows them here.
-                Asked::Unknown | Asked::Elsewhere(_) => {}
+                Asked::Unknown | Asked::Elsewhere(_) | Asked::Mention(_) | Asked::Import => {}
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });

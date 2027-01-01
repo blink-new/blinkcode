@@ -187,6 +187,10 @@ pub trait Host: Send + Sync {
         Err("There is no sign-in here".into())
     }
 
+    /// Show what other programs are set up with here and bring it over after a yes, in the terminal that is given back
+    /// meanwhile.
+    fn import(&self) {}
+
     /// Let the workspace pay that [`Host::sign_in`] named. Must not wait for the network.
     fn accept_payer(&self) {}
 

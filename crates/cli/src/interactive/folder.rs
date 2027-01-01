@@ -26,7 +26,7 @@ use ignore::WalkBuilder;
 use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
-    models, out, presence,
+    import, models, out, presence,
     session::{
         BLINK, may_be_shown,
         offered::{Offered, SoFar, offered},
@@ -349,6 +349,10 @@ impl Host for Folder {
 
     fn sign_in(&self) -> Result<Option<SignedIn>, String> {
         self.paying.sign_in()
+    }
+
+    fn import(&self) {
+        import::in_a_session(&self.path);
     }
 
     fn accept_payer(&self) {

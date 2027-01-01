@@ -684,6 +684,7 @@ impl Window<'_> {
                         }
                         app.signed_in(result);
                     }
+                    Effect::Import => self.with_the_terminal(app, |host| host.import())?,
                     Effect::OtherModel { is_local } => {
                         match self.with_the_terminal(app, |host| host.other_model(is_local))? {
                             Ok(true) => return Ok(elsewhere(app)),

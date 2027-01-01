@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_tui::{Choice, Code, CustomCommand, Model};
+use blinkcode_tui::{Choice, Code, CustomCommand, Effect, Model};
 use support::*;
 
 const KEYS: &str = "↑↓ move    enter choose    esc back";
@@ -280,5 +280,42 @@ fn a_list_opens_where_there_is_room() {
                 "{height} {typed}\n{screen}"
             );
         }
+    }
+}
+
+/// 4P21: what people bring from Codex does what it does there. Behind a draft the file is named in that, and a command
+/// of the person's own with such a name goes before ours.
+#[test]
+fn mention_and_import_do_something() {
+    let mut person = Person::new();
+    let looks_for = |person: &mut Person| {
+        let effects = person.app.take_effects();
+        effects.into_iter().rev().find_map(|effect| match effect {
+            Effect::FindFiles { query, .. } => Some(query),
+            _ => None,
+        })
+    };
+    person.types("/mention");
+    let screen = person.press(Code::Enter);
+    let is_there = screen.lines().any(|row| row.trim_end().ends_with("›   @"));
+    assert!(is_there && looks_for(&mut person).as_deref() == Some(""), "{screen}");
+    person.ctrl('u');
+    person.types("look at");
+    person.ctrl('p');
+    person.types("mention src");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("look at @src") && looks_for(&mut person).as_deref() == Some("src"), "{screen}");
+
+    person.ctrl('u');
+    person.types("/import");
+    person.press(Code::Enter);
+    assert_eq!(person.app.take_effects().pop(), Some(Effect::Import));
+    assert!(person.sent().is_empty());
+    person.app.set_commands(["import", "mention"].map(skill).to_vec());
+    for theirs in ["/import", "/mention"] {
+        person.types(theirs);
+        person.press(Code::Enter);
+        let sent = format!("{:?}", person.sent());
+        assert!(sent.contains("Prompt") && sent.contains(theirs), "{sent}");
     }
 }

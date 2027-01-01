@@ -23,6 +23,7 @@ use super::{
 };
 
 const REVIEW: &str = "review";
+const INIT: &str = "init";
 /// The moment that is over before somebody can say yes to a hook for it.
 pub const SESSION_START: &str = "SessionStart";
 
@@ -100,6 +101,13 @@ impl Around {
         // The engine asks on a thread that may wait.
         let text = tokio::runtime::Handle::current().block_on(find)?;
         Ok(SkillText { text, fork: Some(Some(REVIEW.into())), ..SkillText::default() })
+    }
+
+    /// `/init` is one of our own, too.
+    fn init(asked: &str) -> SkillText {
+        let more = if asked.is_empty() { String::new() } else { format!("\nThe person adds: {asked}\n") };
+        let text = format!("<skill name=\"{INIT}\">\n{}{more}</skill>", include_str!("init.md"));
+        SkillText { text, ..SkillText::default() }
     }
 
     /// Whether the person hears this for the first time in this session.
@@ -221,11 +229,12 @@ fn author_of(skill: &Skill) -> Author {
 impl Surroundings for Around {
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>> {
         let Some(skill) = self.found.skill(name) else {
-            if by_person && name == REVIEW {
-                return Some(self.review(arguments));
-            }
-            // What a person types after a slash may be a path, or anything else.
-            return None;
+            return match name {
+                REVIEW if by_person => Some(self.review(arguments)),
+                INIT if by_person => Some(Ok(Self::init(arguments))),
+                // What a person types after a slash may be a path, or anything else.
+                _ => None,
+            };
         };
         let name = &skill.entry.name;
         if by_person && !skill.for_person {

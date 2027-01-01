@@ -35,6 +35,9 @@ pub struct Arguments {
     /// Only show what would be written
     #[arg(long)]
     dry_run: bool,
+    /// Whoever asked goes on with a session afterwards.
+    #[arg(skip)]
+    in_a_session: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -301,6 +304,17 @@ pub fn run(arguments: Arguments) -> Exit {
     )
 }
 
+/// `/import`: the same with the terminal of a session. The person goes back when they have read what it says.
+pub fn in_a_session(folder: &Path) {
+    let arguments = Arguments { from: None, yes: false, dry_run: false, in_a_session: true };
+    account::run_with(
+        || Ok(Config::load(Options::new(Paths::from_env()?, folder))?),
+        |config| async move { import(config, &arguments).await },
+    );
+    // Without an answer there is nobody to wait for.
+    let _ = out::ask("Press enter to go back to your session ");
+}
+
 async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
     let found = sources(&config, arguments.from);
     if arguments.from.is_none() {
@@ -387,6 +401,9 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
         }
     }
     out::folded("Done. Your files there are as they were.");
+    if arguments.in_a_session {
+        out::folded("It counts from your next session. /new starts one.");
+    }
     Ok(if has_broken { Exit::Failed } else { Exit::Done })
 }
 

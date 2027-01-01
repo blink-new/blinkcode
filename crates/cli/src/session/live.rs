@@ -46,7 +46,12 @@ impl Headline {
             [one, _, _, ..] => format!("{one} and {} more", tools.len() - 1),
             few => few.join(" and "),
         };
-        let place = if settings.is_empty() { "/mcp" } else { "/doctor" };
+        let place = match settings {
+            [] => "/mcp",
+            // It brings all that these have.
+            _ if tools.len() == settings.len() => "/import",
+            _ => "/doctor",
+        };
         Some(Self { what: format!("Found {what} from {from}"), place })
     }
 }
@@ -263,7 +268,9 @@ mod tests {
         assert_eq!(line(&[], None), None);
         let servers = line(&[], Some(offer(&["Claude Code"]))).unwrap();
         assert_eq!(servers, "Found 15 MCP servers from Claude Code · /mcp");
-        assert_eq!(line(&["Codex"], None).unwrap(), "Found settings from Codex · /doctor");
+        assert_eq!(line(&["Codex"], None).unwrap(), "Found settings from Codex · /import");
+        let both = line(&["Codex"], Some(offer(&["Codex"]))).unwrap();
+        assert_eq!(both, "Found settings and 15 MCP servers from Codex · /import");
         let all =
             line(&["OpenCode", "Codex"], Some(offer(&["Claude Code", "Codex", "Cursor", "Gemini CLI"])));
         assert_eq!(all.unwrap(), "Found settings and 15 MCP servers from 5 apps · /doctor");

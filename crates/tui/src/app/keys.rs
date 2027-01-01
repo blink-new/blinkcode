@@ -686,11 +686,12 @@ impl App {
         if self.sends_again() {
             return;
         }
-        let words = self.draft.words();
-        let text = words.text().to_owned();
+        let text = self.draft.text().to_owned();
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
             return;
         }
+        let words = self.draft.words();
+        let text = words.text().to_owned();
         self.transcript.go_to_end();
         if let Some(agent_id) = self.shown_agent.clone() {
             let ended = self.agents.get(&agent_id).is_some_and(|agent| agent.ended.is_some());
@@ -827,12 +828,15 @@ impl App {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
         (self.is_answering, self.has_asked) = (true, true);
-        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
+        let plans = matches!(&asked, Asked::Plan(what) if !what.is_empty());
+        if self.shown_agent.is_some() && (plans || matches!(asked, Asked::Engine(_) | Asked::Redo)) {
             self.say(&format!("Use /{name} in the main conversation    esc back"));
             return true;
         }
         match asked {
             _ if self.custom.iter().any(|custom| custom.name == name) => return false,
+            // The engine has this one, also before the skills are read.
+            Asked::Unknown if name == commands::INIT => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 self.answered = Some(text.to_owned());
@@ -855,6 +859,15 @@ impl App {
                 self.draft.take();
                 self.say(why);
                 return true;
+            }
+            // What stands behind it is a prompt like any other, with its pastes and pictures.
+            Asked::Plan(what) if plans => {
+                let goes_out = self.plans_first();
+                if goes_out {
+                    self.draft.drop_start(text.trim_end().len() - what.len());
+                    self.is_command = false;
+                }
+                return !goes_out;
             }
             _ => {}
         }
@@ -947,11 +960,23 @@ impl App {
             }
             Asked::Copy => self.copy_answer(),
             Asked::Search(words) => self.search_conversation(&words),
-            Asked::Plan => match self.plan.clone() {
+            Asked::Plan(_) => match self.plan.clone() {
                 Some((plan, true)) => self.open_words("The plan you approved", &plan),
                 Some((plan, false)) => self.open_words("The last plan, not approved", &plan),
-                None => self.say("No plan yet    shift+tab switch to Plan mode"),
+                None if self.plans_first() => {
+                    self.say("No plan yet. Plan mode is on, so type what you want to do");
+                }
+                None => {}
             },
+            Asked::Mention(name) => {
+                // Behind what was being written before a key opened the commands.
+                self.uncover_draft();
+                let text = self.draft.text();
+                let space = if text.is_empty() || text.ends_with(char::is_whitespace) { "" } else { " " };
+                let letters = format!("{space}@{name}");
+                letters.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+            }
+            Asked::Import => self.effects.push(Effect::Import),
             Asked::Redo => match self.redo.take() {
                 Some(to_event) => self.commands.push(Command::Rewind {
                     to_event,
@@ -991,6 +1016,13 @@ impl App {
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
             Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
         }
+    }
+
+    /// Plan mode from now on. False where nobody may use it, and that is said.
+    fn plans_first(&mut self) -> bool {
+        let mode = PermissionMode::Plan;
+        self.carry_out(Asked::Engine(Command::SetPermissionMode { mode }));
+        self.may_choose(mode)
     }
 
     fn copy_answer(&mut self) {
@@ -1484,10 +1516,8 @@ impl App {
         // One that is none here, for whoever typed the whole of it. It takes the place of nothing that fits.
         let is_own = self.custom.iter().any(|custom| custom.name.eq_ignore_ascii_case(query));
         let elsewhere = commands::elsewhere(query).filter(|_| !is_own);
-        let elsewhere = elsewhere.map(|why| {
-            let fit = if commands::says_what_to_use(why) { Fit::Elsewhere } else { Fit::Missing };
-            Item::new(format!("/{query}"), why).that_fits(fit)
-        });
+        let elsewhere = elsewhere
+            .map(|why| Item::new(format!("/{query}"), why).that_fits(commands::fit_of_elsewhere(query)));
         let mut all: Vec<Item> = builtin.chain(elsewhere).chain(self.custom_commands()).collect();
         let has_name = all.iter().any(|item| item.fit(query) >= Some(Fit::Elsewhere));
         if has_name || query.chars().count() < LEAST_ABOUT {

@@ -528,3 +528,23 @@ async fn files_that_are_not_read_are_named_once() {
     stage.write("opencode.json", "{\"model\": \"another/one\"}");
     assert!(run().await.contains("blinkcode import"), "it says something new now");
 }
+
+/// 4P21: `/import` shows in the session what would come over, and brings it after a yes. Whoever has read it goes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_brings_settings_over() {
+    let stage = Stage::new([]).await;
+    put(&stage, ".codex/config.toml", "model_reasoning_effort = \"low\"\n");
+    let terminal = open(&stage, ASKS, &[]);
+    say(&terminal, "/import");
+    let shown = terminal.wait_for("Bring over what is marked with +?").unwrap();
+    assert!(shown.contains("+ model_reasoning_effort"), "{shown}");
+    assert!(!stage.home.path().join("blinkcode/settings.json").exists(), "nothing before a yes");
+    terminal.type_text("y").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let done = terminal.wait_for("Press enter to go back").unwrap();
+    assert!(done.contains("/new starts one"), "{done}");
+    assert_eq!(settings(&stage)["effort"], "low");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Ask first").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
