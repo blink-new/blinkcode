@@ -139,6 +139,12 @@ const SHORTEST_KEY: usize = 16;
 const COPIES: char = 'c';
 /// Somebody who presses Enter once more right after the one that took a key doesn't mean the next page.
 const ENTER_OF_KEY_MS: u64 = 1_000;
+/// An empty row above everything, one before the keys, and one below them.
+const AROUND: usize = 3;
+/// What a page has below the name of the program, in rows: in a usual window, and in one where what is said about the
+/// answers stands below them.
+const USUAL_PAGE: usize = 11;
+const TALLEST_PAGE: usize = 14;
 /// Fewer rows of a list than this, and the name above it goes first.
 const LEAST_LIST: usize = 9;
 /// A list needs no more than this, where a window has more.
@@ -598,12 +604,16 @@ impl Connect {
         self.layout(cols, rows).keys + 1
     }
 
-    /// The parts with as much air as fits, in the middle of the window, and the keys at its foot.
+    /// The parts with as much air as fits, about in the middle of the window, and the keys at its foot.
     fn layout(&self, cols: usize, rows: usize) -> Layout {
         let place = start::place(cols, WIDEST);
-        let (large, small) = (Some(Head::largest(&place, rows)), Some(Head::small(&place)));
+        let small = Some(Head::small(&place));
+        let needs = |head: &Head, body: usize| head.height + head.below() + body;
+        // It goes by the window alone. Somebody who goes from one page to the next would see it hop otherwise.
+        let usual = Some(Head::largest(&place, rows)).filter(|head| needs(head, USUAL_PAGE) + AROUND <= rows);
+        let top = |head: &Head| (rows.saturating_sub(needs(head, TALLEST_PAGE) + 2) / 2).max(1);
         let all = [
-            (large, true, true),
+            (usual.or(small), true, true),
             (small, true, true),
             (small, false, true),
             (None, false, true),
@@ -613,22 +623,19 @@ impl Connect {
         let mut out = None;
         for (head, has_air, has_abouts) in all.into_iter().skip(usize::from(!may_be_large)) {
             let dense = Dense { head, has_air, has_abouts };
-            let above = head.map_or(1, |head| head.height + head.below() + 3);
             let mut body = self.body(&place, dense);
             if let Some(list) = &self.list {
+                let above =
+                    head.map_or(1, |head| needs(&head, 0) + if self.is_inline { 3 } else { top(&head) + 2 });
                 let room = rows.saturating_sub(above + body.len()).min(MOST_LIST);
-                let wanted = list_rows(list, place.width, MOST_LIST).len();
-                // The large name only where it takes no row of the list.
-                let is_large = head.is_some_and(|head| head.height > Head::small(&place).height);
-                let least = if is_large { wanted } else { wanted.min(LEAST_LIST) };
-                if head.is_some() && room < least {
+                let rows = list_rows(list, place.width, room);
+                if head.is_some() && room < LEAST_LIST.min(list_rows(list, place.width, MOST_LIST).len()) {
                     continue;
                 }
-                body.extend(list_rows(list, place.width, room));
+                body.extend(rows);
             }
-            let height = head.map_or(0, |head| head.height + head.below()) + body.len();
-            // An empty row above, one before the keys, and one below them.
-            let around = if head.is_some() { 3 } else { 1 };
+            let height = head.map_or(0, |head| needs(&head, 0)) + body.len();
+            let around = if head.is_some() { AROUND } else { 1 };
             let fits = height + around <= rows;
             out = Some((dense, body, height));
             if fits {
@@ -636,11 +643,12 @@ impl Connect {
             }
         }
         let (dense, mut body, height) = out.unwrap_or((Dense::NONE, Vec::new(), 0));
-        if dense.head.is_none() {
+        let Some(head) = &dense.head else {
             self.keep_marked(&mut body, rows.saturating_sub(1));
             return Layout { place, dense, top: 0, body, keys: rows.saturating_sub(1) };
-        }
-        let top = if self.is_inline { 1 } else { (rows.saturating_sub(height + 2) / 2).max(1) };
+        };
+        // Only a page with more on it than any of ours moves it up.
+        let top = if self.is_inline { 1 } else { top(head).min(rows.saturating_sub(height + 2)).max(1) };
         let keys = if self.is_inline { top + height + 1 } else { rows.saturating_sub(2) };
         Layout { place, dense, top, body, keys }
     }
@@ -1003,17 +1011,17 @@ mod tests {
     fn everything_stands_where_it_was_drawn() {
         let rows = drawn(&connect(page()), 120, 36);
         for (row, col, words) in [
-            (14, 20, "An AI agent that writes"),
-            (15, 20, "~/code/orders   on main"),
-            (17, 20, "How do you want to connect?"),
-            (19, 26, "Sign in with Blink"),
-            (19, 47, "One balance"),
-            (21, 26, "Use my own API key"),
-            (21, 47, "OpenAI"),
-            (22, 47, "or paste a key right here"),
-            (24, 26, "Run a local model"),
-            (26, 26, "Use my own server"),
-            (26, 47, "vLLM"),
+            (12, 20, "An AI agent that writes"),
+            (13, 20, "~/code/orders   on main"),
+            (15, 20, "How do you want to connect?"),
+            (17, 26, "Sign in with Blink"),
+            (17, 47, "One balance"),
+            (19, 26, "Use my own API key"),
+            (19, 47, "OpenAI"),
+            (20, 47, "or paste a key right here"),
+            (22, 26, "Run a local model"),
+            (24, 26, "Use my own server"),
+            (24, 47, "vLLM"),
             (35, 26, "↑↓ move"),
         ] {
             let found = rows[row - 1].find(words).map(|at| text::width(&rows[row - 1][..at]) + 1);
@@ -1477,15 +1485,60 @@ mod tests {
         }
     }
 
-    /// The name of the program is large only where it takes no row of the list.
+    /// From page to page, and while letters narrow a list down, only what is below the name of the program changes.
     #[test]
-    fn a_long_list_gets_the_rows_of_the_large_name() {
-        let rows = |count| {
-            let shown = drawn(&connect(shows_models(count)), 80, 24);
-            shown.iter().filter(|row| row.contains("model-")).count()
+    fn the_name_stands_still_on_every_page() {
+        let trouble =
+            Some("Nothing answers at llm.example.com. Check the address, and whether it is running.".into());
+        let way = |name: &str| Way { name: name.into(), about: String::new() };
+        let ways = |question: &str, names: &[&str], hint: &str| {
+            let (ways, hints) = (names.iter().map(|name| way(name)).collect(), vec![hint.to_owned()]);
+            Page { question: question.into(), ways, hints, has_a_page_before: true, ..Page::default() }
         };
-        assert_eq!(rows(5), 5);
-        assert!(rows(100) >= 9, "{}", rows(100));
+        let window =
+            "In tokens: the context window of the model. If you don't know it, Blink Code assumes 128k.";
+        let sizes = ["32k", "128k", "200k", "1M", "Another number", "I don't know"];
+        let address: Page =
+            serde_json::from_str(include_str!("../tests/sessions/server-address.json")).unwrap();
+        let key = Some(KeyHere { hint: "Paste it here. It shows as dots".into(), ..KeyHere::default() });
+        let pages = [
+            page(),
+            Page { trouble, ..address.clone() },
+            address,
+            Page {
+                question: "llm.example.com needs a key".into(),
+                key,
+                has_a_page_before: true,
+                ..Page::default()
+            },
+            shows_models(3),
+            shows_models(100),
+            ways("How much can qwen9 read at once?", &sizes, window),
+            asks_a_line("llm"),
+            ways("Remove llm and its key?", &["No", "Yes, remove it"], ""),
+            Page {
+                question: "Looking at llm.example.com …".into(),
+                has_a_page_before: true,
+                ..Page::default()
+            },
+        ];
+        for (cols, rows) in [(80, 24), (60, 20), (100, 30), (120, 36), (200, 60)] {
+            let head = |one: &Connect| {
+                let mut rows = drawn(one, cols, rows);
+                let folder = rows.iter().position(|row| row.contains("on main")).unwrap();
+                rows.truncate(folder + 1);
+                rows.join("\n")
+            };
+            let first = head(&connect(pages[0].clone()));
+            for page in &pages {
+                let mut one = connect(page.clone());
+                assert_eq!(head(&one), first, "{cols}x{rows}: {}", page.question);
+                if page.list.is_some() {
+                    typed(&mut one, "model-002");
+                    assert_eq!(head(&one), first, "{cols}x{rows}: {}, with a filter", page.question);
+                }
+            }
+        }
     }
 
     #[test]
