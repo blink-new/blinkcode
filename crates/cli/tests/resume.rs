@@ -199,3 +199,29 @@ async fn a_resumed_session_begins_with_the_same_bytes() {
     assert_eq!(now[..before.len()], before);
     assert_eq!(first["tools"], second["tools"]);
 }
+
+/// A key brings the sessions of other folders into the list, with where they are, and one of them goes on there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_lists_the_sessions_of_all_folders() {
+    let stage = Stage::new([Reply::text("Seven."), Reply::text("Eight.")]).await;
+    run(&stage, &[]).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let there = stage.project.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let stage = Stage { project: elsewhere, ..stage };
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.type_text("/resume ").unwrap();
+    let screen = terminal.wait_for("No earlier sessions in this folder").unwrap();
+    assert!(screen.contains("ctrl+a all folders"), "{screen}");
+    terminal.press(Key::Ctrl('a')).unwrap();
+    let screen = terminal.wait_for("ctrl+a this folder").unwrap();
+    assert!(!screen.contains("No earlier sessions in this folder"), "{screen}");
+    terminal.wait_for(&there).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("1 or 2, enter is 1").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_there = |screen: &str| screen.contains("Seven.") && screen.contains(&there);
+    terminal.wait_until("the other session in its folder", is_there).unwrap();
+    assert_eq!(leave(terminal), 0);
+}

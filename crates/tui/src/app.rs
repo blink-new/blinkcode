@@ -437,6 +437,8 @@ pub struct App {
     /// What a key on the page of the changes has asked for last. Any other answer comes too late.
     changes_asked: Option<Since>,
     receipt: Option<Receipt>,
+    /// The list of sessions has those of other folders too.
+    everywhere: bool,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     /// The last step, and whether it was a return: going back to before a step returns to what was there.
@@ -480,6 +482,8 @@ pub enum Effect {
     },
     /// Find sessions for the list; answer with [`App::found_sessions`].
     FindSessions {
+        /// Also those of other folders.
+        everywhere: bool,
         asked: u64,
         query: String,
     },
@@ -796,6 +800,7 @@ impl App {
             page: None,
             changes_asked: None,
             receipt: None,
+            everywhere: false,
             redo: None,
             rewound: None,
             rewinds: HashMap::new(),

@@ -63,6 +63,8 @@ pub struct Menu {
     peak: usize,
     /// What an empty list says, where that is more than that nothing fits.
     pub nothing: Option<&'static str>,
+    /// A key that changes what is in the list.
+    pub hint: Option<&'static str>,
 }
 
 impl Item {
@@ -127,6 +129,7 @@ impl Menu {
             grows: false,
             peak: 0,
             nothing: None,
+            hint: None,
         }
     }
 
@@ -203,9 +206,14 @@ impl Menu {
         self.is_searching = false;
     }
 
+    /// Something stands below the items, however few they are.
+    fn has_foot(&self) -> bool {
+        self.grows || self.hint.is_some()
+    }
+
     /// Rows for its keys in `room`: all there is to choose from goes first. With `2` a blank row stands above them.
     pub fn rows_for_keys(&self, room: usize) -> usize {
-        let is_long = self.grows || self.peak > HEIGHT;
+        let is_long = self.has_foot() || self.peak > HEIGHT;
         let all = self.peak.clamp(1, HEIGHT) + usize::from(is_long);
         match room.checked_sub(all) {
             Some(left) => left.min(2),
@@ -227,7 +235,7 @@ impl Menu {
     /// As many rows as there is something to say, and which one is marked.
     /// In a low window that is less than usual: at most `most` rows, with the one that counts.
     pub fn rows(&self, width: usize, most: usize) -> (Vec<Line>, Option<usize>) {
-        let is_all = self.items.len() <= most && !self.grows;
+        let is_all = self.items.len() <= most && !self.has_foot();
         let height = HEIGHT.min(if is_all { most } else { most.saturating_sub(1) }).max(1);
         let first = (self.selected + 1).saturating_sub(height);
         let mut rows: Vec<Line> = Vec::new();
@@ -270,7 +278,7 @@ impl Menu {
             };
             rows.push(Line::new(what, SOFT));
         }
-        rows.extend((self.grows || self.items.len() > height).then(|| self.foot(first, height)));
+        rows.extend((self.has_foot() || self.items.len() > height).then(|| self.foot(first, height)));
         let mark = (!self.items.is_empty()).then(|| self.selected - first);
         (rows, mark)
     }
@@ -282,6 +290,7 @@ impl Menu {
         parts.extend((first > 0).then(|| format!("{first} more ↑")));
         parts.extend((below > 0).then(|| format!("{below} more ↓")));
         parts.extend(self.grows.then(|| "Loading models for your account".to_owned()));
+        parts.extend(self.hint.map(str::to_owned));
         Line::new(&parts.join(GAP), SOFT)
     }
 }

@@ -51,8 +51,9 @@ pub trait Host: Send + Sync {
         show(Vec::new(), false);
     }
 
-    /// Earlier sessions with these words in them, the last used first. Its value names a session.
-    fn sessions(&self, _query: &str) -> Vec<Choice> {
+    /// Earlier sessions with these words in them, the last used first: those of this folder, or all. Its value
+    /// names a session.
+    fn sessions(&self, _query: &str, _everywhere: bool) -> Vec<Choice> {
         Vec::new()
     }
 

@@ -1352,6 +1352,11 @@ impl App {
         }
     }
 
+    fn is_choosing_session(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument)
+            && is("resume", self.command_name())
+    }
+
     pub(super) fn search(&mut self, query: String) {
         self.look_for(query, true);
     }
@@ -1371,14 +1376,18 @@ impl App {
             self.effects.push(Effect::FindFiles { asked: self.asked, query });
             return;
         }
-        if kind == Kind::Argument && is("resume", self.command_name()) {
+        if self.is_choosing_session() {
             let is_all = query.trim().is_empty();
             if let Some(menu) = &mut self.menu {
                 menu.searches();
-                menu.nothing =
-                    Some(if is_all { "No earlier sessions in this folder" } else { "No session matches" });
+                menu.nothing = Some(match (is_all, self.everywhere) {
+                    (true, false) => "No earlier sessions in this folder",
+                    (true, true) => "No earlier sessions",
+                    (false, _) => "No session matches",
+                });
+                menu.hint = Some(if self.everywhere { "ctrl+a this folder" } else { "ctrl+a all folders" });
             }
-            self.effects.push(Effect::FindSessions { asked: self.asked, query });
+            self.effects.push(Effect::FindSessions { asked: self.asked, query, everywhere: self.everywhere });
             return;
         }
         if kind == Kind::Argument && self.finds(self.command_name()) {
@@ -1558,6 +1567,13 @@ impl App {
     pub(super) fn menu_key(&mut self, key: Key) -> bool {
         if key.code == Code::Tab && self.places.has_models && self.is_choosing_model() {
             self.next_level(!key.shift);
+            return true;
+        }
+        if key.code == Code::Char('a') && key.ctrl && self.is_choosing_session() {
+            self.everywhere = !self.everywhere;
+            if let Some(query) = self.menu.as_ref().map(|menu| menu.query.clone()) {
+                self.look_for(query, true);
+            }
             return true;
         }
         let has_no_models = self.is_choosing_model() && self.models.is_empty() && self.more_models_come;

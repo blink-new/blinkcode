@@ -432,10 +432,10 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
                     }
-                    Effect::FindSessions { asked, query } => {
+                    Effect::FindSessions { asked, query, everywhere } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
-                            let sessions = host.sessions(&query);
+                            let sessions = host.sessions(&query, everywhere);
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
