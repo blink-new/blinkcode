@@ -57,8 +57,9 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("@", "find files", "folders work too"),
         key("!", "run a command", "outside the sandbox    tab complete    backspace exit when empty"),
         key("shift+tab", "change the mode", ""),
-        key("ctrl+o", "show all", "search the conversation or expand a long paste"),
+        // The widest key is in the first column, however many there are: beside it the longest words have no room.
         key("alt+x twice", "stop all agents", "keep this session open"),
+        key("ctrl+o", "show all", "search the conversation or expand a long paste"),
         key("ctrl+c", "stop or exit", "clear the prompt before exiting"),
         key("ctrl+t", "show agents", "open, answer or stop a running agent    again for the steps"),
         key("ctrl+r", "search prompts", ""),
