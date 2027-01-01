@@ -59,7 +59,9 @@ async fn usage_shows_what_is_left_in_credits() {
     assert!(!screen.contains("Read from the cache"), "{screen}");
     terminal.type_text("d").unwrap();
     let screen = terminal.wait_for("Read at the full price").unwrap();
-    assert!(screen.contains("9,000") && !screen.contains("$0.00"), "{screen}");
+    assert!(screen.contains("9,000"), "{screen}");
+    // 4P14: credits pay, so the only dollars are what one is worth.
+    assert!(screen.contains("1 credit is $0.25") && screen.matches('$').count() == 1, "{screen}");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Hello.").unwrap();
 
