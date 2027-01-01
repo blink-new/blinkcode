@@ -34,6 +34,12 @@ pub enum Command {
     Beside {
         question: String,
     },
+    /// One question to the model of the session, without the conversation, tools or instructions. `EventBody::Drafted`
+    /// has the answer. It ends the one before, and with an empty question it only does that. Nothing of it stands in
+    /// the conversation or in the session file but what it cost.
+    Draft {
+        question: String,
+    },
     /// Say what the session cost so far, and for what, with `EventBody::Usage`.
     Usage,
     /// Say what fills the context window, with `EventBody::Context`. Asks no model.

@@ -104,6 +104,7 @@ impl Waits {
             | EventBody::Goal { .. }
             | EventBody::GoalEnded { .. }
             | EventBody::Beside { .. }
+            | EventBody::Drafted { .. }
             | EventBody::Context { .. }
             | EventBody::TodosChanged { .. }
             | EventBody::UsageUpdated { .. }

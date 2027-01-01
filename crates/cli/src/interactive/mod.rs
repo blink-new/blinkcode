@@ -852,6 +852,7 @@ fn changes_nothing(command: &Command) -> bool {
             | Command::Interrupt
             | Command::Usage
             | Command::Context
+            | Command::Draft { .. }
             | Command::SetModel { .. }
             | Command::SetEffort { .. }
             | Command::SetPermissionMode { .. }

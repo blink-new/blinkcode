@@ -175,6 +175,13 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         is_error: bool,
     },
+    /// The answer to `Command::Draft`. `is_error` when `answer` says why there is none. One that was ended has none.
+    Drafted {
+        question: String,
+        answer: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+    },
     /// The answer to `Command::Context`.
     Context {
         report: ContextReport,
@@ -457,6 +464,7 @@ impl EventBody {
                 | Self::Waiting { .. }
                 | Self::RewindCounted { .. }
                 | Self::TurnDiffed { .. }
+                | Self::Drafted { .. }
         )
     }
 }
