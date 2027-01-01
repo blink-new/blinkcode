@@ -434,9 +434,11 @@ async fn the_sign_in_stays_on_the_page() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BROWSER", "true")]);
     terminal.wait_for("Sign in with Blink").unwrap();
     terminal.press(Key::Enter).unwrap();
-    let screen = terminal.wait_for("Finish signing in in your browser").unwrap();
+    let screen = terminal.wait_for("Waiting for you to sign in in the browser").unwrap();
     assert!(
-        screen.contains("or paste a Blink key (blnk_ak_") && screen.contains("/auth/cli?port="),
+        screen.contains("or paste a Blink key (blnk_ak_")
+            && screen.contains("/auth/cli?port=")
+            && screen.contains("Then this goes on by itself"),
         "{screen}"
     );
     // 2N3: a computer with a clipboard of its own must not lose what is in it to a test.
@@ -453,13 +455,15 @@ async fn the_sign_in_stays_on_the_page() {
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("How do you want to connect?").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Finish signing in in your browser").unwrap();
+    terminal.wait_for("Waiting for you to sign in in the browser").unwrap();
     terminal.paste("not a key").unwrap();
     terminal.wait_for("9 characters").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal
         .wait_until("what is wrong with it", |screen| {
-            screen.contains("Finish signing in") && !screen.contains("characters") && screen.contains(" ! ")
+            screen.contains("Waiting for you to sign in")
+                && !screen.contains("characters")
+                && screen.contains(" ! ")
         })
         .unwrap();
     terminal.paste(NEW).unwrap();
