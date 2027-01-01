@@ -31,6 +31,9 @@ pub trait SessionHost: Send + Sync {
     /// Find tools that are not in the request yet, and add them from the next call on.
     fn find_tools(&self, query: &str) -> Vec<ToolSpec>;
 
+    /// Whether the tool of this name stands in the list that every request has.
+    fn is_listed(&self, name: &str) -> bool;
+
     /// Returns when the person wants nobody to wait for this call any longer. What it started goes
     /// on in the background, and the call returns.
     async fn sent_to_background(&self, _call_id: &str) {
