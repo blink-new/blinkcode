@@ -375,3 +375,86 @@ fn the_last_call_of_a_long_list_can_be_seen() {
         assert!(marked(&screen, "part40"), "{screen}");
     }
 }
+
+/// 4S13: a file that is read in pieces has a row for each, and each says which lines it is about.
+#[test]
+fn a_read_says_which_lines() {
+    let mut person = Person::with_agents(0);
+    let reads = [
+        (json!({"file_path": "a.js"}), "a.js"),
+        (json!({"file_path": "a.js", "offset": 360, "limit": 51}), "a.js lines 360-410"),
+        (json!({"file_path": "a.js", "offset": 90}), "a.js from line 90"),
+        (json!({"file_path": "a.js", "offset": -20, "limit": 20}), "a.js"),
+    ];
+    for (n, (arguments, shown)) in reads.into_iter().enumerate() {
+        let call = json!({"id": format!("c{n}"), "name": "Read", "arguments": arguments.to_string()});
+        person.sees(
+            None,
+            json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": ""}),
+        );
+        let screen = person.screen();
+        let row = screen.lines().rfind(|row| row.contains("Read  ")).unwrap_or_default();
+        assert_eq!(
+            row.trim().trim_start_matches("Read").trim().trim_end_matches("0s").trim(),
+            shown,
+            "{screen}"
+        );
+    }
+}
+
+/// 4S14: what a command came to stands at its end, so its page opens there. A file begins at its beginning.
+#[test]
+fn the_page_of_a_command_opens_at_its_end() {
+    for (name, arguments, at_end) in
+        [("Bash", json!({"command": "make test"}), true), ("Read", json!({"file_path": "a.js"}), false)]
+    {
+        let mut person = Person::with_agents(0);
+        let call = json!({"id": "c", "name": name, "arguments": arguments.to_string()});
+        person.sees(
+            None,
+            json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": ""}),
+        );
+        let text: String = (1..=90).map(|n| format!("row {n:02} of it\n")).collect();
+        let result = json!({"call_id": "c", "content": [{"type": "text", "text": text}]});
+        person.sees(
+            None,
+            json!({"type": "tool_finished", "call_id": "c", "result": result, "duration_ms": 20}),
+        );
+        person.screen();
+        let screen = person.ctrl('o');
+        assert_eq!(screen.contains("row 90"), at_end, "{screen}");
+        assert_eq!(screen.contains("row 01"), !at_end, "{screen}");
+    }
+}
+
+/// 4S12: under a command that failed stands what went wrong, and not the trace at the end of its output.
+#[test]
+fn a_failed_command_shows_what_went_wrong() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 30);
+    let call = json!({"id": "c", "name": "Bash", "arguments": json!({"command": "npx mocha"}).to_string()});
+    person.sees(None, json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": ""}));
+    let text = "  20 passing (9ms)\n  1 failing\n\n  1) utils\n       should name the values:\n\n      \
+        AssertionError [ERR_ASSERTION]: The input did not match\n      at Context.<anonymous> (test/utils.js:117:12)\n\
+        \n\n[exit code 1]";
+    let result = json!({"call_id": "c", "is_error": true, "content": [{"type": "text", "text": text}]});
+    person.sees(
+        None,
+        json!({"type": "tool_finished", "call_id": "c", "result": result, "duration_ms": 20, "display": {"notes": 1}}),
+    );
+    let screen = person.screen();
+    for row in [
+        "1) utils",
+        "should name the values:",
+        "AssertionError [ERR_ASSERTION]",
+        "more lines    ctrl+o to read",
+    ] {
+        assert!(screen.contains(row), "{row}\n{screen}");
+    }
+    assert!(!screen.contains("at Context") && !screen.contains("exit code"), "{screen}");
+    let begins = screen.lines().position(|row| row.contains("npx mocha")).unwrap();
+    assert!(
+        screen.lines().nth(begins + 5).unwrap().trim().is_empty(),
+        "three rows and how many more\n{screen}"
+    );
+}

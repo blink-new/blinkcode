@@ -184,9 +184,17 @@ impl InCopy {
         let held = |confinement| held_to_copy(confinement, &self.copy, &self.project, &self.ours);
         match verdict {
             Verdict::Allow { by, confinement } => Verdict::Allow { by, confinement: held(confinement) },
-            Verdict::Ask { reason, suggested_rule, destructive, answered_by, facts, confinement } => {
+            Verdict::Ask {
+                reason,
+                suggested_rule,
+                destructive,
+                answered_by,
+                by_mode,
+                facts,
+                confinement,
+            } => {
                 let confinement = held(confinement);
-                Verdict::Ask { reason, suggested_rule, destructive, answered_by, facts, confinement }
+                Verdict::Ask { reason, suggested_rule, destructive, answered_by, by_mode, facts, confinement }
             }
             deny @ Verdict::Deny { .. } => deny,
         }
@@ -198,11 +206,12 @@ impl InCopy {
 fn stricter(mut one: Verdict, other: Verdict) -> Verdict {
     match (&mut one, &other) {
         (
-            Verdict::Ask { answered_by, destructive, .. },
-            Verdict::Ask { answered_by: there, destructive: destroys, .. },
+            Verdict::Ask { answered_by, destructive, by_mode, .. },
+            Verdict::Ask { answered_by: there, destructive: destroys, by_mode: too, .. },
         ) => {
             *answered_by = (*answered_by).max(*there);
             *destructive |= destroys;
+            *by_mode &= too;
             one
         }
         (Verdict::Deny { .. }, _) | (Verdict::Ask { .. }, Verdict::Allow { .. }) => one,
@@ -304,6 +313,7 @@ mod tests {
             suggested_rule: None,
             destructive,
             answered_by,
+            by_mode: false,
             facts: json!({"for": "a judge"}),
             confinement: Confinement::None,
         };
@@ -366,6 +376,7 @@ mod tests {
                 suggested_rule: None,
                 destructive: false,
                 answered_by: AnsweredBy::Hook,
+                by_mode: false,
                 facts: serde_json::Value::Null,
                 confinement,
             };

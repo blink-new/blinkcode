@@ -405,6 +405,24 @@ fn files_in_every_mode() {
     assert_eq!(touch(&engine, "Edit", Default, &world.root.join("AGENTS.md")).action, Allow);
 }
 
+/// 4S11: a front end that shows the mode needn't say that it asks. Whatever else asks has to be read.
+#[test]
+fn only_the_mode_asks_about_an_ordinary_change() {
+    let world = World::new();
+    let asks = |rules: RuleSet, mode: PermissionMode, path: &str| {
+        let engine = world.engine(rules, true);
+        let got = touch(&engine, "Edit", mode, Path::new(&world.fill(path)));
+        assert_eq!(got.action, Ask, "{path} in {mode:?}: {}", got.reason);
+        got.by_mode
+    };
+    assert!(asks(RuleSet::new(), Default, "ROOT/src/main.rs"));
+    let rule = || RuleSet::new().with(Behavior::Ask, "Edit(src/**)");
+    assert!(!asks(rule(), Default, "ROOT/src/main.rs"), "a rule");
+    assert!(!asks(rule(), AcceptEdits, "ROOT/src/main.rs"), "a rule, where the mode wouldn't");
+    assert!(!asks(RuleSet::new(), Default, "OUT/x"), "a file outside");
+    assert!(!asks(RuleSet::new(), Default, "ROOT/AGENTS.md"), "a file that decides what runs");
+}
+
 /// A search through a folder doesn't show a refused file in it.
 #[test]
 fn a_refused_file_in_a_folder_that_is_searched() {

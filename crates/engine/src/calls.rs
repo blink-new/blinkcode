@@ -591,7 +591,7 @@ impl AgentHost {
                 {
                     return Ok(confinement.clone());
                 }
-                _ => self.ask(ready, access, &verdict, cancel).await?,
+                _ => self.ask(ready, access, (&verdict, hook == Some(Permission::Ask)), cancel).await?,
             }
             agreed = Some(verdict);
         }
@@ -602,7 +602,7 @@ impl AgentHost {
         self: &Arc<Self>,
         ready: &Ready,
         access: &Access,
-        verdict: &Verdict,
+        (verdict, a_hook_asks): (&Verdict, bool),
         cancel: &CancellationToken,
     ) -> Result<(), ToolResult> {
         let id = &ready.call.id;
@@ -610,11 +610,11 @@ impl AgentHost {
         // may ask again, and then only the person answers.
         let same = format!("{} {}", ready.call.name, ready.call.arguments);
         let was_refused = lock(&self.shared.refused).contains(&same);
-        let (reason, suggested_rule, destructive, answered_by) = match verdict.clone() {
-            Verdict::Ask { reason, suggested_rule, destructive, answered_by, .. } => {
-                (reason, suggested_rule, destructive, answered_by)
+        let (reason, suggested_rule, destructive, answered_by, by_mode) = match verdict.clone() {
+            Verdict::Ask { reason, suggested_rule, destructive, answered_by, by_mode, .. } => {
+                (reason, suggested_rule, destructive, answered_by, by_mode)
             }
-            _ => ("A hook requires approval".into(), None, false, AnsweredBy::Hook),
+            _ => ("A hook requires approval".into(), None, false, AnsweredBy::Hook, false),
         };
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
@@ -645,6 +645,7 @@ impl AgentHost {
             reason,
             suggested_rule,
             destructive,
+            by_mode: by_mode && !a_hook_asks,
         };
         match self.shared.ask_permission(self, question, cancel).await {
             None => Err(not_run(id)),

@@ -485,6 +485,7 @@ impl Permissions for Rules {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
                 answered_by: if tool == "Delete" { AnsweredBy::Person } else { AnsweredBy::Judge },
+                by_mode: false,
                 facts: Value::Null,
                 suggested_rule: Some(tool),
                 confinement: match &*self.opens.lock().unwrap() {

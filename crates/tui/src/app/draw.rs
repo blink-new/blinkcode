@@ -769,7 +769,11 @@ impl App {
         // The folder is said when nobody can see it, or when it is another one.
         self.questions.set_folder((first > 0).then(|| self.folder.clone()));
         self.questions.root.clone_from(&self.folder);
-        let panel = self.question_panel(place, bottom.saturating_sub(first + 2));
+        let mut panel = self.question_panel(place, bottom.saturating_sub(first + 2));
+        if self.questions.is_whole() || self.questions.hides() {
+            // What somebody has to judge needs the rows more than what was said before it.
+            panel = self.question_panel(place, bottom.saturating_sub(first));
+        }
         let top = bottom.saturating_sub(panel.rows.len());
         self.draw_transcript(screen, place, first, top);
         self.draw_request(screen, place, first);

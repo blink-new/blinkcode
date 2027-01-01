@@ -170,6 +170,7 @@ impl Plain {
                 reason,
                 suggested_rule,
                 destructive,
+                by_mode,
             } => {
                 let permission = Permission {
                     request_id: request_id.clone(),
@@ -179,6 +180,7 @@ impl Plain {
                     reason: reason.clone(),
                     rule: suggested_rule.clone(),
                     destructive: *destructive,
+                    by_mode: *by_mode,
                     may_free_edits: false,
                     preview: None,
                     is_new: false,

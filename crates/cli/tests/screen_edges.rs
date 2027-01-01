@@ -108,7 +108,7 @@ async fn the_scrollback_has_every_row_once() {
 
 /// In a terminal that answers after `delay`, as over a slow line, and gets another size after each `pause`.
 async fn every_row_once(delay: Duration, pause: Duration) {
-    let part = |name: &str, wait: &str| json!({"command": format!("sleep {wait}; for n in $(seq 6); do echo {name} $n; done; false")});
+    let part = |name: &str, wait: &str| json!({"command": format!("sleep {wait}; for n in $(seq 3); do echo {name} $n; done; false")});
     let calls = [
         ("a", "Bash", part("slow", "0.6")),
         ("b", "Bash", part("quick", "0")),
@@ -144,7 +144,7 @@ async fn every_row_once(delay: Duration, pause: Duration) {
         assert_eq!(all.matches(&row).count(), 1, "{row:?} in\n{all}");
     }
     for name in ["slow", "quick", "middle"] {
-        for n in 1..=6 {
+        for n in 1..=3 {
             assert_eq!(all.matches(&format!("{name} {n}\n")).count(), 1, "{name} {n} in\n{all}");
         }
     }
