@@ -118,6 +118,8 @@ pub struct Transcript {
     held: String,
     /// What stands before the first item, in the place of blank rows.
     opening: Vec<Drawn>,
+    /// Stands for what the opening was made of.
+    opening_of: u64,
 }
 
 /// How an item was before a search opened it.
@@ -391,9 +393,18 @@ impl Transcript {
         self.items.is_empty()
     }
 
-    /// What the conversation begins with. It scrolls away with it.
-    pub fn set_opening(&mut self, opening: Vec<Drawn>) {
-        self.opening = opening;
+    /// What the conversation begins with. It scrolls away with it. `made_of` is another number when it would be other
+    /// rows, see [`Self::opens_with`].
+    pub fn set_opening(&mut self, made_of: u64, opening: Vec<Drawn>) {
+        (self.opening_of, self.opening) = (made_of, opening);
+    }
+
+    pub fn opens_with(&self, made_of: u64) -> bool {
+        self.opening_of == made_of
+    }
+
+    pub fn opening(&self) -> &[Drawn] {
+        &self.opening
     }
 
     /// Nothing was said yet. What the program has to say about the start doesn't count.

@@ -382,7 +382,7 @@ pub struct Review {
     pub summary: String,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileCount {
     pub changed: u64,
     pub created: u64,

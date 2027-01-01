@@ -180,7 +180,7 @@ pub struct Look {
 }
 
 /// The pull request of the branch, with its checks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PullRequest {
     pub number: u64,
     pub url: String,
