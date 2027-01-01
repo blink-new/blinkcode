@@ -51,7 +51,7 @@ pub enum About {
     /// The skills of the person, and what is typed to find one.
     Skills(Composer),
     /// The agents there are, and one of them whole.
-    Agents(AgentsPage),
+    Agents(Box<AgentsPage>),
     /// The rules, and a new one while it is written.
     Rules(Box<RulesPage>),
     /// What people change most.
@@ -112,6 +112,8 @@ pub struct Sheet {
     pub beside: &'static str,
     /// More keys with what they do. Each is one letter.
     pub keys: Vec<(char, &'static str)>,
+    /// Where somebody writes, as a column and a row of these.
+    pub cursor: Option<(usize, usize)>,
     /// A time or an amount on it moves, so it is drawn again every second.
     pub moves: bool,
 }

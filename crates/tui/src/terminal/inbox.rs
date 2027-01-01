@@ -13,7 +13,7 @@ use blinkcode_protocol::{Event, EventBody, report::FileCount};
 
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
-    agents_page::AgentRow,
+    agents_page::{AgentOrder, AgentsNow},
     all_output::AllOutput,
     app::{Look, PullRequest, Sandbox},
     attach::Dropped,
@@ -121,7 +121,8 @@ pub enum Message {
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The agents that can be started, for their page.
-    Kinds(Vec<AgentRow>),
+    Kinds(AgentsNow),
+    AgentsChanged(AgentOrder, AgentsNow, Result<(), String>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?

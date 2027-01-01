@@ -297,6 +297,9 @@ impl App {
     /// A paste while somebody writes what to look for: on the page of a call or of the skills, in the
     /// conversation, or in the earlier prompts. Says whether it went there.
     pub(super) fn paste_in_search(&mut self, text: &str) -> bool {
+        if self.paste_in_form(text) {
+            return true;
+        }
         let line = text.trim().lines().next().unwrap_or_default();
         let is_free = self.questions.is_empty() && self.page.is_none();
         if let Some(reading) = self.reading.as_mut().filter(|reading| is_free && reading.is_typing) {

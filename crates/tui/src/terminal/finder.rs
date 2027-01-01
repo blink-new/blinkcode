@@ -13,7 +13,7 @@ use blinkcode_protocol::ErrorKind;
 
 use super::inbox::{Inbox, Message};
 use crate::{
-    agents_page::AgentRow,
+    agents_page::{AgentOrder, AgentsNow},
     all_output::AllOutput,
     app::RESULTS,
     changes::Since,
@@ -123,8 +123,13 @@ pub trait Host: Send + Sync {
     }
 
     /// The agents that can be started, as their files are now.
-    fn agents(&self) -> Vec<AgentRow> {
-        Vec::new()
+    fn agents(&self) -> AgentsNow {
+        AgentsNow::default()
+    }
+
+    /// Writes or deletes the file of one.
+    fn change_agents(&self, _order: &AgentOrder) -> Result<(), String> {
+        Err("There are no agents here".into())
     }
 
     /// All that a command printed, from its file and without keys. The error says what is wrong with the file, as in

@@ -16,8 +16,12 @@ impl App {
     pub(super) fn rules_sheet(&self, rules: &RulesPage, marked: usize, width: usize) -> Sheet {
         let has_none = matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_)));
         let does = commands::about_mode(self.mode, !has_none);
-        let said = self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str());
-        rules.sheet((foot::mode_name(self.mode), &does), said, marked, width)
+        rules.sheet((foot::mode_name(self.mode), &does), self.said_on_page(), marked, width)
+    }
+
+    /// What was said about the last key, for a page that has the prompt's place.
+    pub(super) fn said_on_page(&self) -> Option<&str> {
+        self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str())
     }
 
     /// Says whether the key was for this page.

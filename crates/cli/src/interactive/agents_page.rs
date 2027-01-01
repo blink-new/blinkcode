@@ -1,33 +1,187 @@
 //! What `/agents` shows: the agents that can be started, as their files are at this moment.
 
-use blinkcode_config::{Agent, Config, Level, State};
+use std::path::{Path, PathBuf};
+
+use blinkcode_config::{
+    Agent, AgentPlace, AgentWords, Config, Level, Problem, State, change_agent, delete_agent, read_agent,
+};
 use blinkcode_engine::AgentDefinition;
-use blinkcode_tui::{AgentOf, AgentRow, mode_name};
+use blinkcode_tui::{
+    self as tui, AgentCopy, AgentFile, AgentFolder, AgentFolders, AgentOf, AgentOrder, AgentRow, AgentsNow,
+    mode_name,
+};
 
 use crate::{out, session::own_model};
 
-/// `given` came with `--agents` and go before all files. With `is_bare` no file counts.
-pub fn rows(config: &Config, given: &[AgentDefinition], is_bare: bool) -> Vec<AgentRow> {
+/// `given` came with `--agents` and go before all files. With `is_bare` no file counts. `kept` are files that can't be
+/// read any more, and the session goes on with what they said before.
+pub fn now(config: &Config, given: &[AgentDefinition], is_bare: bool, kept: &[PathBuf]) -> AgentsNow {
     let found = (!is_bare).then(|| config.find_extensions(&[]));
     let files: Vec<&Agent> = found.iter().flat_map(|found| found.agents()).collect();
     let mut rows: Vec<AgentRow> = given.iter().map(|agent| of_program(agent, AgentOf::Start)).collect();
     for agent in files {
         match rows.iter_mut().find(|row| row.name == agent.entry.name) {
-            Some(first) => first.hides.push(shown(agent)),
+            Some(first) => first.hides.push(shown(&agent.entry.origin.file)),
             None => rows.push(row(agent)),
         }
     }
+    let broken = found.iter().flat_map(|found| found.broken_agents());
+    rows.extend(broken.filter_map(|problem| of_broken(problem, kept)));
     // One that is off or waits for a yes leaves ours in its place.
     let counts: Vec<String> =
         rows.iter().filter(|row| row.problem.is_none()).map(|row| row.name.clone()).collect();
     let ours = AgentDefinition::built_in();
     let ours = ours.iter().filter(|agent| !counts.contains(&agent.name));
-    rows.extend(ours.map(|agent| of_program(agent, AgentOf::BuiltIn)));
-    rows
+    rows.extend(
+        ours.map(|agent| AgentRow { copy: copy_of_ours(agent), ..of_program(agent, AgentOf::BuiltIn) }),
+    );
+    AgentsNow { rows, folders: folders(config) }
 }
 
-fn shown(agent: &Agent) -> String {
-    out::short(&agent.entry.origin.file.display().to_string())
+pub fn change(
+    config: &Config,
+    given: &[AgentDefinition],
+    is_bare: bool,
+    order: &AgentOrder,
+) -> Result<(), String> {
+    let gone = || "This agent can't be changed here".to_owned();
+    let place = |is_for_project| if is_for_project { AgentPlace::Project } else { AgentPlace::Mine };
+    match order {
+        AgentOrder::Add { .. } if is_bare => Err("Files of agents don't count with --bare".into()),
+        AgentOrder::Add { words, .. }
+            if given.iter().any(|agent| agent.name.eq_ignore_ascii_case(&words.name)) =>
+        {
+            Err(format!("The agent {} came with --agents and would go before this one", words.name))
+        }
+        AgentOrder::Add { words, file, is_for_project } => {
+            config.add_agent(&theirs(words, words.name.clone()), place(*is_for_project), file)
+        }
+        AgentOrder::Change { row, words } => {
+            let (file, text) = file_of(row).ok_or_else(gone)?;
+            let before = AgentWords::of(text).ok_or_else(gone)?;
+            let after = theirs(words, before.name.clone());
+            let level = if file.is_for_project { Level::Project } else { Level::User };
+            change_agent(&file.path, level, text, (&before, &after)).map(drop)
+        }
+        AgentOrder::Delete(row) => {
+            let (file, text) = file_of(row).ok_or_else(gone)?;
+            delete_agent(&file.path, text)
+        }
+        AgentOrder::PutBack(row) => {
+            let (file, text) = file_of(row).ok_or_else(gone)?;
+            config.put_agent(place(file.is_for_project), &file.path, text)
+        }
+    }
+}
+
+fn file_of(row: &AgentRow) -> Option<(&AgentFile, &str)> {
+    let file = row.at.as_ref()?;
+    Some((file, file.text.as_deref()?))
+}
+
+fn theirs(words: &tui::AgentWords, name: String) -> AgentWords {
+    AgentWords {
+        name,
+        description: words.about.clone(),
+        tools: words.tools.clone(),
+        model: words.model.clone(),
+        prompt: words.prompt.clone(),
+    }
+}
+
+/// Where a new one would go, with the model of the session and with one that only we know.
+fn folders(config: &Config) -> AgentFolders {
+    let folder = |place, model: Option<&str>| {
+        let words = AgentWords { name: "x".into(), model: model.map(str::to_owned), ..AgentWords::default() };
+        let path = config.agent_file(&words, place).ok()?.parent()?.to_owned();
+        Some(AgentFolder { shown: shown(&path), path })
+    };
+    let both = |place| Some([folder(place, None)?, folder(place, Some("x"))?]);
+    AgentFolders { mine: both(AgentPlace::Mine).unwrap_or_default(), project: both(AgentPlace::Project) }
+}
+
+/// The file of an agent that the person can change.
+fn at(file: &Path, name: &str, level: Level) -> AgentFile {
+    let text = read_agent(file).ok();
+    let words = text.as_deref().and_then(AgentWords::of).map(|words| tui::AgentWords {
+        name: name.to_owned(),
+        about: words.description,
+        tools: words.tools,
+        model: words.model,
+        prompt: words.prompt,
+    });
+    AgentFile { path: file.to_owned(), text, words, is_for_project: level.is_project() }
+}
+
+/// Only what somebody here can mend. Of a plugin they heard when they installed it.
+fn of_broken(problem: &Problem, kept: &[PathBuf]) -> Option<AgentRow> {
+    let (file, level) = (&problem.origin.file, problem.origin.level);
+    let whose = match level {
+        level if level.is_project() => AgentOf::Project,
+        Level::User => AgentOf::Mine,
+        _ => return None,
+    };
+    let name = file.file_stem()?.to_string_lossy().into_owned();
+    let line =
+        if problem.origin.line > 0 { format!("Line {}: ", problem.origin.line) } else { String::new() };
+    let goes_on = if kept.contains(file) { " This session goes on with what it said before." } else { "" };
+    Some(AgentRow {
+        problem: Some(format!("{line}{}{goes_on}", problem.message)),
+        at: Some(AgentFile { words: None, ..at(file, &name, level) }),
+        file: Some(shown(file)),
+        name,
+        whose,
+        ..AgentRow::default()
+    })
+}
+
+/// A copy of one of a plugin, without what would run or open something.
+fn copy_of_plugin(agent: &Agent) -> AgentCopy {
+    let left_out = [
+        ("hooks", !agent.hooks.is_empty()),
+        ("MCP servers", !agent.mcp_servers.is_empty()),
+        ("mode of its own", agent.permission_mode.is_some()),
+    ];
+    let name = agent.entry.name.rsplit(':').next().unwrap_or_default().to_owned();
+    AgentCopy {
+        words: tui::AgentWords {
+            name,
+            about: agent.entry.description.clone(),
+            tools: agent.tools.clone(),
+            model: agent.model.clone().and_then(own_model),
+            prompt: agent.prompt.clone(),
+        },
+        left_out: left_out
+            .into_iter()
+            .filter(|(_, is_there)| *is_there)
+            .map(|(what, _)| what.into())
+            .collect(),
+    }
+}
+
+/// Ours look and change nothing because of their mode. A file made here has none, so its copy gets no commands.
+fn copy_of_ours(agent: &AgentDefinition) -> Option<AgentCopy> {
+    let only_looks = agent.permission_mode.is_some();
+    let may_stay = |tool: &&String| !only_looks || !tool.starts_with("Bash");
+    let tools = agent.tools.as_ref().map(|tools| tools.iter().filter(may_stay).cloned().collect());
+    (!agent.continues).then(|| AgentCopy {
+        words: tui::AgentWords {
+            name: agent.name.clone(),
+            about: agent.description.clone(),
+            tools,
+            model: agent.model.clone(),
+            prompt: agent.prompt.clone(),
+        },
+        left_out: if only_looks {
+            vec!["commands, so that it can't change anything".into()]
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+fn shown(file: &Path) -> String {
+    out::short(&file.display().to_string())
 }
 
 fn row(agent: &Agent) -> AgentRow {
@@ -76,15 +230,18 @@ fn row(agent: &Agent) -> AgentRow {
     AgentRow {
         name: entry.name.clone(),
         about: entry.description.clone(),
-        whose,
-        file: Some(shown(agent)),
+        file: Some(shown(&entry.origin.file)),
         tools: agent.tools.clone(),
         without_tools: agent.disallowed_tools.clone(),
         model: agent.model.clone().and_then(own_model),
         more,
-        hides: entry.hides.iter().map(|origin| out::short(&origin.file.display().to_string())).collect(),
+        hides: entry.hides.iter().map(|origin| shown(&origin.file)).collect(),
         problem,
         prompt: agent.prompt.clone(),
+        at: matches!(whose, AgentOf::Mine | AgentOf::Project)
+            .then(|| at(&entry.origin.file, &entry.name, entry.origin.level)),
+        copy: matches!(whose, AgentOf::Plugin(_)).then(|| copy_of_plugin(agent)),
+        whose,
     }
 }
 
@@ -157,7 +314,7 @@ mod tests {
         let config = plugins.install(fetched, Level::User).unwrap();
 
         let given = [AgentDefinition { name: "auditor".into(), ..AgentDefinition::default() }];
-        let all = rows(&config, &given, false);
+        let all = now(&config, &given, false, &[]).rows;
         let one = |name: &str| all.iter().filter(|row| row.name.ends_with(name)).collect::<Vec<_>>();
         let critic = one("critic");
         assert_eq!((critic.len(), &critic[0].whose), (1, &AgentOf::Mine), "{all:?}");
@@ -180,7 +337,15 @@ mod tests {
         assert_eq!([&explore[0].whose, &explore[1].whose], [&AgentOf::Project, &AgentOf::BuiltIn]);
         assert!(explore[0].problem.as_ref().unwrap().contains("/trust") && explore[1].problem.is_none());
 
-        let bare = rows(&config, &given, true);
+        // One that somebody is in the middle of writing says why, and that the session has the one from before.
+        let half = at("config/agents/half.md");
+        write(&half, "---\ndescr");
+        let all = now(&config, &given, false, std::slice::from_ref(&half)).rows;
+        let half = all.iter().find(|row| row.name == "half").unwrap();
+        assert!(half.problem.as_ref().unwrap().contains("goes on with what it said before"), "{half:?}");
+        assert!(half.at.as_ref().is_some_and(|file| file.text.is_some() && file.words.is_none()), "{half:?}");
+
+        let bare = now(&config, &given, true, &[]).rows;
         assert!(bare.iter().all(|row| matches!(row.whose, AgentOf::Start | AgentOf::BuiltIn)), "{bare:?}");
     }
 }

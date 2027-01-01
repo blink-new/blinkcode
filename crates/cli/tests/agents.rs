@@ -905,6 +905,47 @@ async fn an_agent_gets_the_tools_its_file_names() {
     assert_eq!(unknown.count(), 0, "{all:?}");
 }
 
+/// F-0150, F-0160: an agent whose file is made while the session runs is heard of and can be started in it. When the
+/// file is changed the next one works by the new words, and when it is deleted there is none.
+#[tokio::test]
+async fn a_file_made_in_a_session_is_an_agent_in_it() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let mut child = stage
+        .command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("Hi.")).await;
+    talk.until("result").await;
+    let file = stage.home.path().join(".claude/agents/critic.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = |prompt: &str| format!("---\nname: critic\ndescription: Finds faults.\n---\n{prompt}");
+    for prompt in ["You find faults.", "You find them twice."] {
+        std::fs::write(&file, text(prompt)).unwrap();
+        stage.model.push(start(&[task("c", json!({"prompt": "Look.", "subagent_type": "critic"}))]));
+        stage.model.push(Reply::text("None."));
+        stage.model.push(Reply::text("All is well."));
+        talk.say(&said("Is it good?")).await;
+        assert_eq!(talk.until("result").await["result"], "All is well.");
+        let asked = stage.asked();
+        let of_agent = asked.iter().rev().find(|request| request["messages"].to_string().contains(prompt));
+        assert!(of_agent.is_some(), "nobody was told: {prompt}");
+    }
+    std::fs::remove_file(&file).unwrap();
+    stage.model.push(Reply::text("There is none."));
+    talk.say(&said("And now?")).await;
+    talk.until("result").await;
+    child.kill().await.unwrap();
+
+    let asked = stage.asked();
+    let last = asked.last().unwrap()["messages"].to_string();
+    let lists: Vec<&str> = last.split("The agents have changed").skip(1).collect();
+    // The second change was to what it is told, which the one who starts it doesn't read.
+    assert!(lists.first().unwrap().contains("critic: Finds faults."), "{last}");
+    assert!(!lists.last().unwrap().contains("critic: Finds faults."), "{last}");
+}
+
 /// F-0152, CC-692: the requests of an agent have the model and the effort of its file, and those of the
 /// session stay as they are.
 #[tokio::test]

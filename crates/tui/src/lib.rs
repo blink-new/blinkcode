@@ -5,6 +5,7 @@
 //! clock, so every screen can be tested as text. [`run`] connects it to the real terminal:
 //! put events into an [`Inbox`], and get the person's commands back.
 
+mod agent_form;
 mod agents;
 mod agents_page;
 mod all_output;
@@ -71,7 +72,8 @@ pub mod usage;
 mod whole;
 mod words;
 
-pub use agents_page::{AgentOf, AgentRow};
+pub use agent_form::{AgentCopy, AgentFolder, AgentFolders, AgentWords};
+pub use agents_page::{AgentFile, AgentOf, AgentOrder, AgentRow, AgentsNow};
 pub use all_output::AllOutput;
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight};
 pub use changes::{Before, Since};

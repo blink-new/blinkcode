@@ -21,6 +21,7 @@ mod main_folder;
 mod notes;
 pub mod offered;
 mod outputs;
+mod own_agents;
 mod own_models;
 mod own_providers;
 mod parts;

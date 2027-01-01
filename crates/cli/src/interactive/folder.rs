@@ -15,9 +15,9 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRe
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
-    AgentRow, AllOutput, CarriedOut, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer,
-    Price, RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since,
-    ThemeFile, Trusted, is_usual_file,
+    AgentOrder, AgentsNow, AllOutput, CarriedOut, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers,
+    OtherServer, Price, RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn,
+    Since, ThemeFile, Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -322,8 +322,14 @@ impl Host for Folder {
         Ok(done)
     }
 
-    fn agents(&self) -> Vec<AgentRow> {
+    fn agents(&self) -> AgentsNow {
         self.waiting.agents()
+    }
+
+    fn change_agents(&self, order: &AgentOrder) -> Result<(), String> {
+        self.waiting.change_agents(order)?;
+        self.waiting.saved();
+        Ok(())
     }
 
     fn save_line(&self, parts: &[String]) -> Result<(), String> {

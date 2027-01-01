@@ -3,7 +3,7 @@
 mod support;
 
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{AgentOf, AgentRow, Choice, Code, Effect, Model};
+use blinkcode_tui::{AgentOf, AgentRow, AgentsNow, Choice, Code, Effect, Model};
 use serde_json::json;
 use support::*;
 
@@ -91,7 +91,7 @@ fn on_their_page(rows: Vec<AgentRow>) -> Person {
     person.size = (100, 40);
     person.types("/agents");
     person.press(Code::Enter);
-    person.app.show_kinds(rows);
+    person.app.show_kinds(AgentsNow { rows, ..AgentsNow::default() });
     person.screen();
     // It has to be read before Enter does something to it.
     person.waits(1_000);
@@ -113,7 +113,7 @@ fn the_agents_are_on_a_page_by_whose_they_are() {
     let order = ["Yours", "critic", "This project's", "tester", "Of the plugin tidy", "linter"];
     let order = [&order[..], &["Your company's", "auditor", "Built-in", "What plan is for."]].concat();
     assert!(order.iter().map(|words| place(words)).is_sorted(), "{page}");
-    assert!(!page.contains("worked") && !page.contains("makes one of your own"), "{page}");
+    assert!(!page.contains("worked"), "{page}");
 }
 
 /// Enter shows one of them whole, and Esc leads back to its row before it closes the page.
@@ -157,13 +157,12 @@ fn two_agents_of_one_name_are_two() {
     assert!(whole.contains("From the program.") && !whole.contains("From the project."), "{whole}");
 }
 
-/// What can't be started says why in the list, and somebody without an agent of their own learns where one goes.
+/// What can't be started says why in the list.
 #[test]
 fn an_agent_that_cannot_start_says_why() {
     let held = AgentRow { problem: Some("off until trusted".into()), ..agent("auditor", AgentOf::Company) };
     let page = on_their_page(vec![held, agent("plan", AgentOf::BuiltIn)]).screen();
     assert!(row_with(&page, "auditor").contains("off until trusted"), "{page}");
-    assert!(page.contains(".claude/agents") && page.contains("makes one of your own"), "{page}");
 }
 
 /// An agent of this kind begins, for a call that is about `name`.

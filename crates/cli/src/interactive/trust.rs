@@ -129,10 +129,18 @@ impl Waiting {
     }
 
     /// The agents that can be started, as their files are now.
-    pub fn agents(&self) -> Vec<tui::AgentRow> {
+    pub fn agents(&self) -> tui::AgentsNow {
         self.ask(|held| {
-            agents_page::rows(&held.about.live.now(), &held.about.given_agents, held.about.is_bare)
+            let (live, about) = (&held.about.live, &held.about);
+            agents_page::now(&live.now(), &about.given_agents, about.is_bare, &live.kept_agents())
         })
+    }
+
+    /// Writes the file of an agent, or deletes it.
+    pub fn change_agents(&self, order: &tui::AgentOrder) -> Result<(), String> {
+        let started = self.started();
+        let about = &started.as_ref().ok_or("The session hasn't started")?.about;
+        agents_page::change(&about.live.now(), &about.given_agents, about.is_bare, order)
     }
 
     /// Takes keys out of what the screen reads from a file.

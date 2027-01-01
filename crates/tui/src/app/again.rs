@@ -14,6 +14,10 @@ pub(super) enum Again {
     Discard,
     StopAgent(String),
     StopAllAgents,
+    /// `d` deletes this file of an agent.
+    DeleteAgent(std::path::PathBuf),
+    /// Esc throws a form away that somebody has written in.
+    DropAgent,
     /// `x` takes a rule away that protects something.
     RemoveRule(crate::rules_page::RuleRow),
 }

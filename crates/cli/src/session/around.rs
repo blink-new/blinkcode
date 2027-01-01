@@ -11,7 +11,7 @@ use blinkcode_config::{
     Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Level, Plugin, Skill,
     State, render_instructions,
 };
-use blinkcode_engine::{Author, Hook, HooksNow, SkillText, Surroundings};
+use blinkcode_engine::{AgentDefinition, Author, Hook, HooksNow, SkillText, Surroundings};
 use blinkcode_net::Net;
 
 use super::{
@@ -19,7 +19,9 @@ use super::{
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
-    init, told_hooks, used_skills,
+    init,
+    own_agents::OwnAgents,
+    told_hooks, used_skills,
     voice::Voice,
 };
 
@@ -59,13 +61,16 @@ struct Around {
     /// How the main agent was told to write at the start, and last.
     first_voice: Voice,
     voice: Mutex<Voice>,
+    agents: OwnAgents,
 }
 
 impl Around {
     fn new(ground: &Ground<'_>, draft: &Draft) -> Self {
         let beginning = Beginning::of(ground);
         let voice = Voice::of(&ground.config, &ground.found);
+        let given = extensions::given_agents(ground.cli.agents.as_deref());
         Self {
+            agents: OwnAgents::new(given, &ground.found, draft.options.agents.definitions.clone()),
             first_voice: voice.clone(),
             voice: Mutex::new(voice),
             live: Arc::clone(&ground.live),
@@ -314,6 +319,10 @@ impl Surroundings for Around {
         let files = self.changed_files(agent_id);
         let all: Vec<String> = [files, voice].into_iter().flatten().collect();
         (!all.is_empty()).then(|| all.join("\n"))
+    }
+
+    fn agents(&self) -> Option<Vec<AgentDefinition>> {
+        self.agents.news(&self.live, &self.found)
     }
 
     fn hooks(&self) -> Option<HooksNow> {

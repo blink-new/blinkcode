@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 mod again;
 mod agent_keys;
+mod agents;
 mod clicking;
 mod draw;
 mod key_page;
@@ -42,7 +43,7 @@ pub use reading_page::{Call, Rest};
 
 use crate::{
     agents::{Agent, AgentList, Agents, Worker},
-    agents_page::{AgentRow, AgentsPage},
+    agents_page::AgentOrder,
     ansi,
     areas::Area,
     ask::Ask,
@@ -613,6 +614,8 @@ pub enum Effect {
     Rules,
     /// Add a rule, take one away or put it back; answer with [`App::rules_changed`].
     ChangeRules(RuleOrder),
+    /// Writes or deletes the file of an agent; answer with [`App::agents_changed`].
+    ChangeAgents(AgentOrder),
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
@@ -1894,21 +1897,6 @@ impl App {
         self.commands.extend(answer.engine);
         self.effects.extend(answer.edit.map(Effect::EditFile));
         self.read_settings_again();
-    }
-
-    /// The agents that can be started.
-    pub fn show_kinds(&mut self, rows: Vec<AgentRow>) {
-        self.open_page(Page::new("Agents", About::Agents(AgentsPage::new(rows))));
-    }
-
-    /// Esc leads from one of them back to the list. Says whether the key was for that.
-    pub(super) fn agents_page_key(&mut self, key: Key) -> bool {
-        let Some(page) = self.page.as_mut().filter(|_| key.code == Code::Escape) else { return false };
-        let About::Agents(agents) = &mut page.about else { return false };
-        let Some(at) = agents.back() else { return false };
-        page.begin();
-        page.selected = at;
-        true
     }
 
     /// The hooks that count, and what they have told the model. Its instruction files are listed in `/context`.

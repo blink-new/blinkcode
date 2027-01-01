@@ -19,6 +19,7 @@
 //! # Ok(()) }
 //! ```
 
+mod agent_files;
 mod check;
 mod company;
 mod config;
@@ -55,6 +56,7 @@ mod tool_names;
 mod trust;
 mod variables;
 
+pub use agent_files::{AgentPlace, AgentStamps, AgentWords, change_agent, delete_agent, read_agent};
 pub use check::clean;
 pub use company::CompanyRules;
 pub use config::{Config, GUARDING_EVENTS, Options, WriteError, is_event};

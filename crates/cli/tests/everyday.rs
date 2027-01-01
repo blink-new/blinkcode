@@ -538,6 +538,65 @@ async fn the_agents_of_the_person_are_on_a_page() {
     assert!(whole.contains("critic.md"), "{whole}");
 }
 
+/// F-0160: an agent is made on the page, works in the same session, and can be deleted and put back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_is_made_and_works_in_the_same_session() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/agents");
+    terminal.wait_for("explore").unwrap();
+    terminal.type_text("n").unwrap();
+    terminal.wait_for("New agent").unwrap();
+    // It has to be read before Enter does something to it.
+    let enter = || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        terminal.press(Key::Enter).unwrap();
+    };
+    for (title, words, row) in [
+        ("Its name", "critic", 1),
+        ("What it is for", "Finds faults.", 2),
+        ("What it is told", "Find them.", 6),
+    ] {
+        enter();
+        terminal.wait_for(title).unwrap();
+        terminal.type_text(words).unwrap();
+        terminal.wait_for(words).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for("New agent").unwrap();
+        let down = if row == 6 { 4 } else { 1 };
+        (0..down).for_each(|_| terminal.press(Key::Down).unwrap());
+    }
+    terminal.wait_for_marked("Write it").unwrap();
+    enter();
+    terminal.wait_for("Yours").unwrap();
+    let file = stage.home.path().join("blinkcode/agents/critic.md");
+    let text = "---\nname: critic\ndescription: Finds faults.\n---\n\nFind them.\n";
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
+    close_the_page(&terminal);
+    let call = json!({"description": "look", "prompt": "Look.", "subagent_type": "critic"});
+    stage.model.push(Reply::tool_calls(&[("c", "Task", call)]));
+    stage.model.push(Reply::text("No faults."));
+    stage.model.push(Reply::text("All is well."));
+    say(&terminal, "Is it good?");
+    terminal.wait_for("All is well.").unwrap();
+    assert!(stage.asked().iter().any(|request| request["messages"].to_string().contains("Find them.")));
+    turn_ends(&terminal);
+
+    say(&terminal, "/agents");
+    terminal.wait_for_marked("critic").unwrap();
+    terminal.type_text("d").unwrap();
+    terminal.wait_for("d again deletes").unwrap();
+    assert!(file.exists());
+    terminal.type_text("d").unwrap();
+    terminal.wait_for("Deleted: critic").unwrap();
+    assert!(!file.exists());
+    terminal.type_text("u").unwrap();
+    terminal.wait_until("it to be back", |screen| !screen.contains("Deleted")).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
 /// The log of the screen is for us. When it can't be written, as after one start with `sudo`, the program works all the
 /// same.
 #[cfg(unix)]

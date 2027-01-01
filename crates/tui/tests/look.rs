@@ -272,10 +272,11 @@ fn the_lists_of_a_page_stand_in_line() {
         whose,
         ..Default::default()
     };
-    app.show_kinds(vec![
+    let rows = vec![
         agent("security-reviewer", "Reads a change.", blinkcode_tui::AgentOf::Mine),
         agent("plan", "Writes a plan.", blinkcode_tui::AgentOf::BuiltIn),
-    ]);
+    ];
+    app.show_kinds(blinkcode_tui::AgentsNow { rows, ..Default::default() });
     let text = draw(&mut app).text();
     assert_eq!(place(&text, "Reads a change."), place(&text, "Writes a plan."), "{text}");
 }

@@ -138,6 +138,7 @@ settings! {
 pub struct Extensions {
     pub(crate) skills: Vec<Skill>,
     pub(crate) agents: Vec<Agent>,
+    pub(crate) broken_agents: Vec<Problem>,
     pub(crate) styles: Vec<OutputStyle>,
     pub(crate) plugins: Vec<Plugin>,
     pub(crate) problems: Vec<Problem>,
@@ -156,6 +157,11 @@ impl Extensions {
 
     pub fn agents(&self) -> &[Agent] {
         &self.agents
+    }
+
+    /// Files of agents that can't be read as one.
+    pub fn broken_agents(&self) -> &[Problem] {
+        &self.broken_agents
     }
 
     /// Output styles, the built-in ones included.
@@ -446,7 +452,16 @@ impl Config {
         for found in found.into_iter().rev() {
             let rank = places[found.place].rank;
             match found.kind {
-                Thing::Agent => agents.extend(builder.agent(found).map(|agent| (rank, agent))),
+                Thing::Agent => {
+                    let file = found.file.clone();
+                    let agent = builder.agent(found);
+                    if agent.is_none() {
+                        // The last thing said about a file that isn't loaded is why.
+                        let why = builder.out.problems.last().filter(|problem| problem.origin.file == file);
+                        builder.out.broken_agents.extend(why.cloned());
+                    }
+                    agents.extend(agent.map(|agent| (rank, agent)));
+                }
                 Thing::OutputStyle => styles.extend(builder.style(found).map(|style| (rank, style))),
                 _ => skills.extend(builder.skill(found, reserved).map(|skill| (rank, skill))),
             }
@@ -578,6 +593,11 @@ impl Config {
                 Some(format!("There is no output style `{}`, so the standard one is used.", clean(name))),
             ),
         }
+    }
+
+    /// The folders with skills and agents of everybody but plugins.
+    pub(crate) fn own_places(&self) -> Vec<PathBuf> {
+        self.places(&[], &[]).into_iter().map(|place| place.folder).collect()
     }
 
     fn places(&self, plugins: &[Plugin], touched: &[PathBuf]) -> Vec<Place> {
@@ -1206,7 +1226,7 @@ fn keys_for_tools(kind: Thing) -> &'static [&'static str] {
 }
 
 /// A key without what people write in different ways: capitals, `-` and `_`.
-fn bare(key: &str) -> String {
+pub(crate) fn bare(key: &str) -> String {
     key.chars().filter(|letter| !matches!(letter, '-' | '_')).flat_map(char::to_lowercase).collect()
 }
 
@@ -1375,7 +1395,7 @@ fn words_to_numbers(entry: &mut Value) {
     }
 }
 
-fn check_name(name: &str, kind: Thing) -> Result<(), &'static str> {
+pub(crate) fn check_name(name: &str, kind: Thing) -> Result<(), &'static str> {
     if name.trim().is_empty() {
         return Err("it is empty");
     }

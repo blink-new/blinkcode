@@ -259,7 +259,10 @@ impl App {
             About::Call(call) => self.call_sheet(call, width),
             About::Skills(filter) => self.skills_sheet(filter, width),
             About::Rules(rules) => self.rules_sheet(rules, marked, width),
-            About::Agents(agents) => agents.sheet(self.agents.count(), width),
+            About::Agents(agents) => {
+                let of_session = (self.agents.count(), &self.models[..]);
+                agents.sheet(of_session, self.said_on_page(), marked, width)
+            }
         }
     }
 
@@ -352,10 +355,7 @@ impl App {
                 page.begin();
                 page.quiet = Quiet::default();
             }
-            (About::Agents(agents), Did::Choice(at)) => {
-                agents.choose(at);
-                page.begin();
-            }
+            (About::Agents(_), Did::Choice(at)) => self.agents_enter(at),
             (About::Settings(settings), Did::Choice(at)) => {
                 let settings = settings.clone();
                 self.change_setting(at, &settings);
@@ -770,6 +770,9 @@ impl App {
             page.scroll = usize::MAX;
         }
         page.fit(&sheet, room);
+        if let Some((_, row)) = sheet.cursor {
+            page.show(row);
+        }
         if let About::Call(call) = &page.about
             && let Some(row) = call.find.row().filter(|_| is_first)
         {
@@ -801,6 +804,10 @@ impl App {
             let foot = bottom.saturating_sub(1);
             match &mut page.about {
                 About::Call(call) if call.find.is_on() => self.draw_find(screen, place, foot, &mut call.find),
+                About::Agents(agents) if agents.form.as_ref().is_some_and(|form| form.is_writing_words()) => {
+                    let keys = choices::keys_of(&[("enter", "done"), ("esc", "back")], place.width);
+                    put_row(screen, place, foot, &keys);
+                }
                 About::Rules(_) if is_written => {
                     let keys = choices::keys_of(&[("enter", "next"), ("esc", "back")], place.width);
                     put_row(screen, place, foot, &keys);
@@ -817,6 +824,11 @@ impl App {
         let first = top + around;
         for (at, line) in sheet.rows.iter().skip(page.scroll).take(room).enumerate() {
             put_row(screen, place, first + at, line);
+        }
+        if let Some((col, row)) =
+            sheet.cursor.and_then(|(col, row)| Some((col, row.checked_sub(page.scroll)?)))
+        {
+            screen.cursor = Some(((place.left + col).min(screen.cols() - 1), first + row));
         }
         if sheet.long.is_some() {
             let rows = self.rows_in_sight(page.scroll..page.scroll + room, place.width);

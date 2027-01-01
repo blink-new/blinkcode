@@ -686,6 +686,14 @@ impl Window<'_> {
                             inbox.system(Message::RulesChanged(order, host.rules(), result));
                         });
                     }
+                    Effect::ChangeAgents(order) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        // It writes a file, and that is finished before the program ends.
+                        self.saver.add(move || {
+                            let result = host.change_agents(&order);
+                            inbox.system(Message::AgentsChanged(order, host.agents(), result));
+                        });
+                    }
                     Effect::Rules => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Rules(host.rules())));
@@ -946,8 +954,12 @@ impl Window<'_> {
                     app.answered(*answer);
                     self.is_dirty = true;
                 }
-                Message::Kinds(rows) => {
-                    app.show_kinds(rows);
+                Message::Kinds(now) => {
+                    app.show_kinds(now);
+                    self.is_dirty = true;
+                }
+                Message::AgentsChanged(order, now, result) => {
+                    app.agents_changed(order, now, result);
                     self.is_dirty = true;
                 }
                 Message::Hooks(hooks) => {

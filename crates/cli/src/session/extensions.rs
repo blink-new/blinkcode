@@ -9,8 +9,8 @@ use std::{
 
 use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::{
-    Config, Extensions, GUARDING_EVENTS, HookHandler, HookKind, Level, Program, Refusal, Severity, Skill,
-    Start, is_event, with_our_name,
+    Agent, Config, Extensions, GUARDING_EVENTS, HookHandler, HookKind, Level, Program, Refusal, Severity,
+    Skill, Start, is_event, with_our_name,
 };
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
@@ -443,9 +443,36 @@ pub fn given_agents(given: Option<&str>) -> Vec<AgentDefinition> {
 
 /// The kinds of agents the model may start.
 fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Result<Agents, String> {
-    // Those of the command line win over files with the same name.
-    let mut definitions = given.map(read_agents).transpose()?.unwrap_or_default();
-    for found in extensions.agents().iter().filter(|agent| agent.entry.state.is_on()) {
+    let given = given.map(read_agents).transpose()?.unwrap_or_default();
+    let definitions = definitions(config, given, extensions.agents().iter());
+    let wanted = &config.settings().agents;
+    let normal = CrewLimits::default();
+    Ok(Agents {
+        definitions,
+        limits: CrewLimits {
+            parallel: wanted
+                .parallel
+                .map_or(normal.parallel, |most| usize::try_from(most).unwrap_or(usize::MAX)),
+            depth: wanted.depth.map_or(normal.depth, |most| u32::try_from(most).unwrap_or(u32::MAX)),
+            ask_above: wanted.ask_above.map(|most| usize::try_from(most).unwrap_or(usize::MAX)),
+            ..normal
+        },
+        model: wanted.model.clone(),
+        facts: None,
+        instructions: None,
+        append: None,
+        own_addresses: false,
+    })
+}
+
+/// What counts of these files. Those of the command line win over one with the same name.
+pub fn definitions<'a>(
+    config: &Config,
+    given: Vec<AgentDefinition>,
+    files: impl Iterator<Item = &'a Agent>,
+) -> Vec<AgentDefinition> {
+    let mut definitions = given;
+    for found in files.filter(|agent| agent.entry.state.is_on()) {
         if definitions.iter().any(|own: &AgentDefinition| own.name == found.entry.name) {
             continue;
         }
@@ -465,27 +492,10 @@ fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Resu
             continues: false,
         });
     }
-    let wanted = &config.settings().agents;
-    let normal = CrewLimits::default();
     for definition in &mut definitions {
-        definition.effort = definition.effort.or(wanted.effort);
+        definition.effort = definition.effort.or(config.settings().agents.effort);
     }
-    Ok(Agents {
-        definitions,
-        limits: CrewLimits {
-            parallel: wanted
-                .parallel
-                .map_or(normal.parallel, |most| usize::try_from(most).unwrap_or(usize::MAX)),
-            depth: wanted.depth.map_or(normal.depth, |most| u32::try_from(most).unwrap_or(u32::MAX)),
-            ask_above: wanted.ask_above.map(|most| usize::try_from(most).unwrap_or(usize::MAX)),
-            ..normal
-        },
-        model: wanted.model.clone(),
-        facts: None,
-        instructions: None,
-        append: None,
-        own_addresses: false,
-    })
+    definitions
 }
 
 /// Files written for Claude Code name its models by a short word. Here such an agent runs on

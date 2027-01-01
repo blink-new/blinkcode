@@ -1,6 +1,10 @@
 //! `/agents`: the agents that can be started, whose each one is, and what it has.
 
+use std::path::{Path, PathBuf};
+
 use crate::{
+    agent_form::{AgentCopy, AgentFolders, AgentForm, AgentWords, said_line},
+    commands::Choice,
     look::frame,
     page::Sheet,
     style::{ACCENT, SOFT, TEXT, WARN},
@@ -69,6 +73,45 @@ pub struct AgentRow {
     pub problem: Option<String>,
     /// What it is told at the start.
     pub prompt: String,
+    /// The file, when the person can change it here.
+    pub at: Option<AgentFile>,
+    /// What a file of the person's own would begin with, for one that can't be changed here.
+    pub copy: Option<AgentCopy>,
+}
+
+/// A file of an agent, as it was read for the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentFile {
+    pub path: PathBuf,
+    /// All of it. `None` when it can't be read.
+    pub text: Option<String>,
+    /// What it says, as far as it can be changed here.
+    pub words: Option<AgentWords>,
+    pub is_for_project: bool,
+}
+
+/// The agents at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentsNow {
+    pub rows: Vec<AgentRow>,
+    pub folders: AgentFolders,
+}
+
+/// What somebody does to them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentOrder {
+    /// Into this file, which they saw.
+    Add {
+        words: AgentWords,
+        file: PathBuf,
+        is_for_project: bool,
+    },
+    Change {
+        row: Box<AgentRow>,
+        words: AgentWords,
+    },
+    Delete(Box<AgentRow>),
+    PutBack(Box<AgentRow>),
 }
 
 #[derive(Debug, Default)]
@@ -76,16 +119,46 @@ pub struct AgentsPage {
     rows: Vec<AgentRow>,
     /// The one that is shown whole. Two can have one name: one that waits for a yes, and the one that counts until then.
     open: Option<(String, AgentOf)>,
+    pub folders: AgentFolders,
+    /// A new one, or one that is changed.
+    pub form: Option<Box<AgentForm>>,
+    /// Deleted since the page was opened, the last one at the end.
+    pub removed: Vec<AgentRow>,
+    /// What went wrong with the last order.
+    pub problem: Option<String>,
 }
 
 /// The widest column for names. A longer one pushes what stands beside it.
 const LONGEST: usize = 28;
 
 impl AgentsPage {
-    pub fn new(mut rows: Vec<AgentRow>) -> Self {
+    pub fn new(now: AgentsNow) -> Self {
+        let mut page = Self::default();
+        page.take(now);
+        page
+    }
+
+    /// The agents as they are now.
+    pub fn take(&mut self, now: AgentsNow) {
+        (self.rows, self.folders) = (now.rows, now.folders);
         let key = |row: &AgentRow| (row.whose.place(), row.whose.title(), row.name.to_lowercase());
-        rows.sort_by_cached_key(key);
-        Self { rows, open: None }
+        self.rows.sort_by_cached_key(key);
+        if self.opened().is_none() {
+            self.open = None;
+        }
+    }
+
+    fn opened(&self) -> Option<&AgentRow> {
+        self.rows.iter().find(|row| Some(row.key()) == self.open)
+    }
+
+    /// The one that a key is for: the one that is open, or else the marked one.
+    pub fn at_hand(&self, marked: usize) -> Option<&AgentRow> {
+        self.opened().or_else(|| self.rows.get(marked))
+    }
+
+    pub fn place_of(&self, file: &Path) -> Option<usize> {
+        self.rows.iter().position(|row| row.at.as_ref().is_some_and(|at| at.path == file))
     }
 
     /// Enter on a row of the list.
@@ -101,18 +174,47 @@ impl AgentsPage {
         Some(self.rows.iter().position(|row| row.key() == open).unwrap_or(0))
     }
 
-    /// `worked` is how many have worked in this session.
-    pub fn sheet(&self, worked: usize, width: usize) -> Sheet {
-        let open = self.open.as_ref().and_then(|open| self.rows.iter().find(|row| row.key() == *open));
-        match open {
-            Some(row) => Sheet { rows: row.whole(width), ..Sheet::default() },
-            None => self.list(worked, width),
+    /// `worked` is how many have worked in this session, and `said` what a key has just asked for.
+    pub fn sheet(
+        &mut self,
+        (worked, models): (usize, &[Choice]),
+        said: Option<&str>,
+        marked: usize,
+        width: usize,
+    ) -> Sheet {
+        if let Some(form) = &mut self.form {
+            return form.sheet(models, said, width);
         }
+        let mut sheet = match self.opened() {
+            Some(row) => {
+                let above = said.map(|said| [said_line(said, width), Line::default()]);
+                let rows = above.into_iter().flatten().chain(row.whole(width)).collect();
+                Sheet { rows, ..Sheet::default() }
+            }
+            None => self.list(worked, said.map(|said| (said, marked)), width),
+        };
+        if self.open.is_none() {
+            sheet.keys.push(('n', "new"));
+        }
+        sheet.keys.extend(self.at_hand(marked).into_iter().flat_map(AgentRow::keys));
+        sheet.keys.extend((!self.removed.is_empty()).then_some(('u', "put back")));
+        sheet
     }
 
-    fn list(&self, worked: usize, width: usize) -> Sheet {
+    fn list(&self, worked: usize, said: Option<(&str, usize)>, width: usize) -> Sheet {
         let mut sheet = Sheet { enter: "open", ..Sheet::default() };
         let none = Line::default();
+        if let Some(problem) = &self.problem {
+            wrap(&Line::new(&text::exact(problem), WARN), width, &none, &none, &mut sheet.rows);
+            sheet.rows.push(Line::default());
+        }
+        for row in &self.removed {
+            let words = format!("Deleted: {}, {}", row.name, row.file.as_deref().unwrap_or_default());
+            wrap(&Line::new(&text::exact(&words), SOFT), width, &none, &none, &mut sheet.rows);
+        }
+        if !self.removed.is_empty() {
+            sheet.rows.push(Line::default());
+        }
         if worked > 0 {
             let words = match worked {
                 1 => "One has worked in this session. `ctrl+t` shows it".to_owned(),
@@ -134,11 +236,9 @@ impl AgentsPage {
             }
             sheet.choices.push(sheet.rows.len());
             sheet.rows.push(row.in_short(column, width));
-        }
-        if !self.rows.iter().any(|row| row.whose.place() < 2) {
-            sheet.rows.push(Line::default());
-            let how = "A file in `.claude/agents` or `.blinkcode/agents` makes one of your own";
-            wrap(&Line::with_code(how, SOFT), width, &none, &none, &mut sheet.rows);
+            if let Some((said, _)) = said.filter(|(_, marked)| marked + 1 == sheet.choices.len()) {
+                sheet.rows.push(said_line(said, width));
+            }
         }
         sheet
     }
@@ -147,6 +247,16 @@ impl AgentsPage {
 impl AgentRow {
     fn key(&self) -> (String, AgentOf) {
         (self.name.clone(), self.whose.clone())
+    }
+
+    /// What can be done to it here.
+    fn keys(&self) -> Vec<(char, &'static str)> {
+        let Some(file) = &self.at else {
+            return self.copy.iter().map(|_| ('c', "own copy")).collect();
+        };
+        let can_change = file.words.is_some().then_some(('e', "change"));
+        let can_go = file.text.is_some().then_some(('d', "delete"));
+        can_change.into_iter().chain([('o', "open the file")]).chain(can_go).collect()
     }
 
     fn in_short(&self, column: usize, width: usize) -> Line {

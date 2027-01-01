@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -62,6 +63,8 @@ struct State {
     tells_all: bool,
     /// What waits for a yes and was told, with the sum of its content. A hook would say it at each call.
     asked: HashMap<String, String>,
+    /// Files of agents that can't be read any more. The session goes on with what they said before.
+    kept_agents: Vec<PathBuf>,
     /// The company's rules can't be read any more. Nothing goes through unasked until they can.
     broken: Option<String>,
 }
@@ -109,6 +112,7 @@ impl Live {
             set_up: Vec::new(),
             tells_all: !has_screen,
             asked: HashMap::new(),
+            kept_agents: Vec::new(),
             broken: None,
         };
         Arc::new(Self { has_screen, state: Mutex::new(state) })
@@ -193,6 +197,14 @@ impl Live {
     /// It has its yes. When it changes again, that is told again.
     pub fn waits_no_more(&self, thing: &str) {
         self.state().asked.remove(thing);
+    }
+
+    pub fn keeps_agents(&self, files: Vec<PathBuf>) {
+        self.state().kept_agents = files;
+    }
+
+    pub fn kept_agents(&self) -> Vec<PathBuf> {
+        self.state().kept_agents.clone()
     }
 
     pub fn take(&self, note: Note) {
