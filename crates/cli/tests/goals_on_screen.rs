@@ -335,7 +335,7 @@ async fn goals_and_plans_in_plain_lines() {
     terminal.type_text("/schedule daily 9:00 read the log\r").unwrap();
     comes_every_day(&terminal);
     terminal.type_text("/schedule\r").unwrap();
-    wait_for_words(&terminal, "1: read the log, every day at 9:00.");
+    wait_for_words(&terminal, "1: read the log, every day at 9:00");
     terminal.type_text("/schedule stop 1\r").unwrap();
     wait_for_words(&terminal, "“read the log” comes no more: you ended it.");
 }

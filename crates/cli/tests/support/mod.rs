@@ -33,6 +33,11 @@ pub struct Stage {
     pub project: TempDir,
 }
 
+/// There nobody opens a browser, and the container is a wall of its own.
+pub fn is_in_a_container() -> bool {
+    std::path::Path::new("/.dockerenv").exists()
+}
+
 /// A program that is an MCP server. The word after it says how it behaves.
 pub fn test_server() -> String {
     let test = std::env::current_exe().unwrap();

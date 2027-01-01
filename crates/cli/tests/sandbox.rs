@@ -923,6 +923,12 @@ async fn a_plugin_brings_a_language_server() {
 /// mode that asks about nothing, and none where something waits for a yes.
 #[tokio::test]
 async fn an_edit_is_laid_out_by_the_formatter() {
+    let gofmt = std::process::Command::new("gofmt").stdin(std::process::Stdio::null()).output();
+    if !gofmt.is_ok_and(|ended| ended.status.success()) {
+        assert!(std::env::var_os("CI").is_none(), "gofmt is missing in CI");
+        eprintln!("left out, because Go is not installed");
+        return;
+    }
     let stage = Stage::apart().await;
     let laid_out = "package a\n\nfunc a() {\n\tprintln(1)\n}\n";
     let edit = |file: &str| {

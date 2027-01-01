@@ -434,8 +434,7 @@ async fn the_sign_in_stays_on_the_page() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BROWSER", "true")]);
     terminal.wait_for("Sign in with Blink").unwrap();
     terminal.press(Key::Enter).unwrap();
-    if std::path::Path::new("/.dockerenv").exists() {
-        // In a container no browser is opened, which `Place` decides.
+    if is_in_a_container() {
         terminal.wait_for("Open this address to sign in").unwrap();
         return;
     }
