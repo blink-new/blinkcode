@@ -504,6 +504,15 @@ impl App {
         let line = choices::keys_without(&keys, &[3, 4, 2], place.width.saturating_sub(2));
         let end = screen.put_line(place.left, row, place.right, &line);
         screen.highlight(place.left, row, end, Paper::Field);
+        // Which way it moves no click can say. One on the word for when moves it between the two kinds.
+        let hits: [Key; 4] = [Code::Enter.into(), Code::Delete.into(), NOW, Code::Escape.into()];
+        for ((key, does), hit) in [keys[0], keys[1], keys[3], keys[4]].iter().zip(hits) {
+            let hint = format!("{key} {does}");
+            if let Some(at) = line.text.find(&hint) {
+                let from = place.left + text::width(&line.text[..at]);
+                screen.areas.push(Area::new(row, from..from + text::width(&hint), Hit::Key(hit)));
+            }
+        }
     }
 
     /// All steps, or in a small window one row with how far it is.
