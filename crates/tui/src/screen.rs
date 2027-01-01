@@ -484,10 +484,16 @@ impl Screen {
         (first..until).map(|row| used(row).saturating_sub(1) / cols.max(1)).sum()
     }
 
-    /// Put the cursor where it belongs after [`Screen::print`], and show it.
-    pub fn place_cursor(&mut self, out: &mut Vec<u8>) {
-        if let Some((col, row)) = self.cursor {
-            self.move_to(col, row, out);
+    /// Put the cursor where it belongs after [`Screen::print`], and show it. A hidden one goes to the row `first`.
+    /// The last row was printed last, so it is clear how far up that is, whatever row of the terminal it is.
+    pub fn place_cursor(&mut self, first: usize, out: &mut Vec<u8>) {
+        let (col, row) = self.cursor.unwrap_or((0, first));
+        let up = self.rows - 1 - row;
+        if up > 0 {
+            out.extend_from_slice(format!("\x1b[{up}A").as_bytes());
+        }
+        out.extend_from_slice(format!("\x1b[{}G", col + 1).as_bytes());
+        if self.cursor.is_some() {
             out.extend_from_slice(b"\x1b[?25h");
         }
         self.shown_cursor = self.cursor;

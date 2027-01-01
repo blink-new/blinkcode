@@ -102,12 +102,26 @@ async fn a_long_answer_never_wipes_the_screen() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_scrollback_has_every_row_once() {
     for (delay, pause) in [(0, 200), (150, 200), (150, 40)] {
-        every_row_once(Duration::from_millis(delay), Duration::from_millis(pause)).await;
+        every_row_once(slow(delay), pause).await;
     }
 }
 
-/// In a terminal that answers after `delay`, as over a slow line, and gets another size after each `pause`.
-async fn every_row_once(delay: Duration, pause: Duration) {
+/// The same where the answer about the cursor comes long after the first frame, or never: a busy computer, a
+/// slow line, a terminal that says nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_costs_no_empty_rows() {
+    for answers in [slow(700), Answers::none()] {
+        every_row_once(answers, 40).await;
+    }
+}
+
+/// Answers after so many milliseconds.
+fn slow(delay: u64) -> Answers {
+    Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15").after(Duration::from_millis(delay))
+}
+
+/// In a terminal that gives these answers, and gets another size after each `pause` in milliseconds.
+async fn every_row_once(answers: Answers, pause: u64) {
     let part = |name: &str, wait: &str| json!({"command": format!("sleep {wait}; for n in $(seq 3); do echo {name} $n; done; false")});
     let calls = [
         ("a", "Bash", part("slow", "0.6")),
@@ -118,7 +132,6 @@ async fn every_row_once(delay: Duration, pause: Duration) {
     // Slow enough that the answer grows beyond the window frame by frame.
     let long = Reply::text(&long).with_pause(Duration::from_millis(2));
     let stage = Stage::new([Reply::tool_calls(&calls), long, Reply::text("The end.")]).await;
-    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15").after(delay);
     let terminal = open_in(answers, &stage, &[BASH, &["--inline"]].concat(), &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
@@ -127,7 +140,7 @@ async fn every_row_once(delay: Duration, pause: Duration) {
     for cols in [99, 100] {
         terminal.resize(40, cols).unwrap();
         terminal.wait_until("an empty prompt", is_idle).unwrap();
-        std::thread::sleep(pause);
+        std::thread::sleep(Duration::from_millis(pause));
     }
     for _ in 0..20 {
         terminal.type_text("/").unwrap();
