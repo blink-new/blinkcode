@@ -494,6 +494,63 @@ fn another_meaning_of_enter_is_only_for_the_prompt() {
     assert!(screen.contains("dark"), "a list over the prompt takes it: {screen}");
 }
 
+fn asks(engine: &mut Engine) {
+    engine.person.asks(None, "r1", "rm -rf build");
+    engine.person.screen();
+}
+
+fn answers(engine: &Engine) -> usize {
+    engine.orders.iter().filter(|order| matches!(order, Command::Permission { .. })).count()
+}
+
+/// An Enter that is meant for a message never says yes to a question that came up meanwhile: in the middle of a word,
+/// over the list of what waits, over one that is changed, and before the engine has answered.
+#[test]
+fn a_question_takes_no_enter_that_was_for_a_message() {
+    for pause in [0, 200, 600, 2_900, 60_000] {
+        let mut engine = Engine::at_work();
+        engine.person.types("also check the do");
+        asks(&mut engine);
+        engine.person.types("cs");
+        engine.person.waits(pause);
+        engine.person.screen();
+        engine.press(Code::Enter);
+        assert_eq!(answers(&engine), 0, "{pause}");
+        engine.settle();
+        assert_eq!(
+            engine.unread.iter().map(|parts| text_of(parts)).collect::<Vec<_>>(),
+            ["also check the docs"]
+        );
+
+        for is_changed in [false, true] {
+            let mut engine = three();
+            engine.press(Code::Up);
+            if is_changed {
+                engine.press(Code::Enter);
+                engine.settle();
+            }
+            engine.person.waits(10_000);
+            asks(&mut engine);
+            engine.person.waits(pause);
+            engine.person.screen();
+            engine.press(Code::Enter);
+            assert_eq!(answers(&engine), 0, "{pause} {is_changed}: {}", engine.person.screen());
+        }
+
+        let mut engine = Engine::at_work();
+        engine.write("one", Code::Enter);
+        engine.settle();
+        engine.press(Code::Up);
+        engine.person.types("1");
+        engine.press(Code::Enter);
+        asks(&mut engine);
+        engine.person.waits(pause.min(4_000));
+        engine.person.screen();
+        engine.settle();
+        assert_eq!(answers(&engine), 0, "{pause}: {}", engine.person.screen());
+    }
+}
+
 /// Three rows and no more, with the mark always among them, and what is hidden is counted.
 #[test]
 fn a_long_line_takes_three_rows() {

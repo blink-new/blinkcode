@@ -1494,7 +1494,9 @@ impl App {
 
     /// A question comes while nothing stands in the prompt. Between two sentences it doesn't get the keys.
     fn question_came(&mut self) {
-        let is_writing = self.typed_at.is_some_and(|at| self.now.saturating_sub(at) < STILL_WRITES_MS);
+        // Whoever is at a message that waits means that one with their next key, however long ago the last one was.
+        let is_writing = self.is_at_line()
+            || self.typed_at.is_some_and(|at| self.now.saturating_sub(at) < STILL_WRITES_MS);
         if is_writing && self.draft.is_empty() && self.questions.len() == 1 {
             self.questions.was_written_beside();
         }

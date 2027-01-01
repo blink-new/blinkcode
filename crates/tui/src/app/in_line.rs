@@ -177,6 +177,11 @@ impl App {
         self.line.editing.is_some()
     }
 
+    /// The keys are for one that waits.
+    pub(super) fn is_at_line(&self) -> bool {
+        self.marked_in_line().is_some() || self.is_editing_in_line() || self.line.change.is_some()
+    }
+
     /// What nobody will read stands in the prompt as it came.
     pub(super) fn has_come_back(&self) -> bool {
         self.turn.is_none() && self.line.came_back.as_ref().is_some_and(|words| *words == self.draft.words())
@@ -506,7 +511,12 @@ impl App {
 
     fn play_held_keys(&mut self) {
         for key in std::mem::take(&mut self.line.held_keys) {
-            self.input(Input::Key(key));
+            if self.questions.is_empty() {
+                self.input(Input::Key(key));
+            } else if matches!(key.code, Code::Char(_)) && !(key.ctrl || key.alt) {
+                // A question came meanwhile. It was pressed before that, so it is a letter and no answer.
+                self.draft.key(key);
+            }
         }
     }
 

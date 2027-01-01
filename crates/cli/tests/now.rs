@@ -147,3 +147,30 @@ async fn enter_waits_when_somebody_wants_that() {
     assert!(!asked[1].to_string().contains("after that the docs"));
     assert_eq!(last_text(&asked[2]), "after that the docs");
 }
+
+/// Somebody is in the middle of a word when a question comes, and presses Enter for their message. Nobody has said yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enter_for_a_message_is_no_yes() {
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let stage = Stage::new([]).await;
+    let made = stage.project.path().join("made");
+    let write = json!({"file_path": &made, "content": "x"});
+    stage.model.push(Reply::tool_calls(&[("w", "Write", write)]).waits_at(&gate));
+    stage.model.push(Reply::text("I look at the docs."));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "begin");
+    terminal.wait_for("esc stop").unwrap();
+    terminal.type_text("also check the do").unwrap();
+    terminal.wait_for_marked("also check the do").unwrap();
+    gate.wait().await;
+    terminal.wait_for("Yes, this once").unwrap();
+    terminal.type_text("cs").unwrap();
+    terminal.wait_for("also check the docs").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("waits for your answer").unwrap();
+    // Longer than a question needs to take an answer.
+    tokio::time::sleep(std::time::Duration::from_millis(1_000)).await;
+    assert!(!made.exists() && terminal.screen().contains("Yes, this once"), "{}", terminal.screen());
+}
