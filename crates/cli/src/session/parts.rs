@@ -50,6 +50,13 @@ pub fn may_be_there(client: &Client, model: &str) -> bool {
 /// [`Models::find`] refuses it. Without an answer the old one decides.
 pub async fn look_for_new(client: &Client, model: &str) {
     if client.endpoint().id == BLINK && is_not_listed(client.catalog(), &client.full_name(model)) {
+        look_for(client, &client.full_name(model)).await;
+    }
+}
+
+/// Fetch the list of any provider, unless it has this model already.
+pub async fn look_for(client: &Client, model: &str) {
+    if !client.catalog().list().iter().any(|known| known.id == model) {
         timeout(LONGEST_FETCH, client.refresh_models()).await.ok();
     }
 }

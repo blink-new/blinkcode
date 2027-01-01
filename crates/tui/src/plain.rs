@@ -301,6 +301,7 @@ impl Plain {
                     files: true,
                     conversation: true,
                     overwrite: Vec::new(),
+                    new_work: false,
                 });
             }
             EventBody::TurnReceipt { receipt, .. } => {

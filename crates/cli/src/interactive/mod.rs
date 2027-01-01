@@ -39,7 +39,7 @@ use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
-use blinkcode_store::SessionWriter;
+use blinkcode_store::{SessionWriter, Store};
 use blinkcode_tools::Background;
 use blinkcode_tui::{
     App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, mode_name,
@@ -657,6 +657,10 @@ async fn relay(
         asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
         help.into_iter().for_each(|help| answered.trouble(help));
     });
+    // Lists of all folders and their search have the sessions of programs that were killed, too. Nobody waits for it, and
+    // neither does the end of the program.
+    let refresh = || Store::open(Paths::from_env().ok()?.data).ok()?.refresh_index().ok();
+    let _ = std::thread::Builder::new().name("session-index".into()).spawn(refresh);
     // While a new provider is made ready, events go on and later commands wait: the next prompt is
     // for the new model.
     let mut switching: Option<JoinHandle<Command>> = None;

@@ -159,7 +159,8 @@ impl App {
         let marked = marked.unwrap_or(0);
         let id = columns[marked].id.clone();
         let (rows, _) = side::arrange(height);
-        let wanted = if rows > 0 { rows + side::BEGAN } else { 0 };
+        // A single one has two more, because its name isn't there again.
+        let wanted = if rows > 0 { rows + 2 } else { 0 };
         let can_stop = self.can_stop_marked();
         let below = match self.agents.get(&id) {
             Some(agent) if shown.as_ref() != Some(&id) => agent.transcript.tail(place.width, wanted),

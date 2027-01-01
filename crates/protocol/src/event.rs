@@ -37,7 +37,7 @@ pub enum EventBody {
         /// How long the model thinks, when that was chosen.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,
-        /// Whose model it is, when it isn't one of the Blink gateway.
+        /// Whose model it is, `blink` for one of the gateway. Files of 0.1.3 and before don't say it of any model.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<String>,
         version: String,

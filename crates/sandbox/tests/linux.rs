@@ -418,6 +418,27 @@ async fn meanwhile(ground: &Ground, command: &str, places: &[PathBuf]) -> (Vec<b
     (stands, support::finish(server).await)
 }
 
+/// On a computer that many share, `/home` can often be crossed and not read. What keeps a project safe stands there too.
+#[tokio::test]
+async fn a_project_below_a_folder_that_can_only_be_crossed_is_kept() {
+    let mut ground = Ground::new();
+    let outer = ground.root.join("outer");
+    ground.project = outer.join("project");
+    ground.writable = vec![ground.project.clone(), "/tmp".into()];
+    std::fs::create_dir_all(&ground.project).unwrap();
+    let rights = |mode| std::fs::set_permissions(&outer, Permissions::from_mode(mode)).unwrap();
+    rights(0o311);
+    let closed = ground.without("ls ..").await;
+    let (stands, done) =
+        meanwhile(&ground, "echo x > new && echo works; mkdir .claude/x", &[ground.project.join(".claude")])
+            .await;
+    rights(0o755);
+    assert_ne!(closed.code, 0, "or this shows nothing");
+    assert_eq!(stands, [true]);
+    assert!(done.out.ends_with("works\n") && done.code != 0, "{done:?}");
+    assert!(!ground.project.join(".claude").exists());
+}
+
 /// `/home/x` can lead to `/data/x`. Only a link that is new stops a command, so every place has its real path before
 /// something is made there.
 #[tokio::test]

@@ -816,7 +816,13 @@ async fn going_back_right_after_the_answer_is_not_refused() {
     let (end, waits) = std::sync::mpsc::channel();
     *stage.files.slow_count.lock().unwrap() = Some(waits);
     let session = stage.start();
-    let back = || Command::Rewind { to_event: 1, files: true, conversation: true, overwrite: Vec::new() };
+    let back = || Command::Rewind {
+        to_event: 1,
+        files: true,
+        conversation: true,
+        overwrite: Vec::new(),
+        new_work: false,
+    };
     let is_notice = |body: &EventBody| matches!(body, EventBody::Notice { .. });
     let said = |event: Event| match event.body {
         EventBody::Notice { text } => text,

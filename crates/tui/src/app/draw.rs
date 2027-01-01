@@ -5,7 +5,7 @@ use blinkcode_protocol::event::{Todo, TodoStatus};
 use super::*;
 use crate::{
     areas::Hit,
-    choices,
+    choices::{self, Keyboard},
     look::{
         conversation::{self, Reader},
         foot::{self, Foot},
@@ -123,7 +123,7 @@ impl App {
         }
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= LOW));
         let head = if self.is_inline || screen.rows() < HIGH { 0 } else { self.draw_header(screen, place) };
-        let armed = self.panel_is_armed();
+        let armed = self.panel_takes_keys();
         if let Some(Panel { what: What::Server(server, scroll), selected, .. }) = &self.panel {
             let height = bottom.saturating_sub(head);
             let count = server.choices().0.len();
@@ -140,7 +140,7 @@ impl App {
         bottom = bottom.saturating_sub(usize::from(screen.rows() >= LOW));
         let count = self.panel.as_ref().map_or(0, |panel| panel.what.count());
         let height = bottom.saturating_sub(4);
-        let armed = self.panel_is_armed();
+        let (armed, keyboard) = (self.panel_takes_keys(), self.keyboard_of_panel());
         let mut is_cut = false;
         let mut asks = |screen: &mut Screen, (rows, mark): (Vec<Line>, usize), selected| {
             // As with the questions of the agent: what has no room can't be read, and takes no answer.
@@ -155,16 +155,17 @@ impl App {
             _ if !self.questions.is_empty() => return self.draw_asked(screen, place, bottom),
             None if self.is_between() => return self.draw_between(screen, place, bottom),
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
-                let rows = undo::rows(plan, *selected, armed, place.width, height);
+                let rows = undo::rows(plan, *selected, (armed, keyboard), place.width, height);
                 asks(screen, rows, *selected)
             }
             Some(Panel { what: What::Trust(question), selected, .. }) => {
-                let rows = question.rows(*selected, armed, place.width, height);
+                let rows = question.rows(*selected, (armed, keyboard), place.width, height);
                 asks(screen, rows, *selected)
             }
             Some(Panel { what: What::Payer(question), selected, .. }) => {
                 let (mut rows, mark) = question.rows(*selected, armed, place.width);
-                choices::end(&mut rows, choices::keys("choose", "leave it", armed, place.width), height);
+                let keys = keyboard.keys(("choose", "leave it"), choices::NOTHING, armed, place.width);
+                choices::end(&mut rows, keys, height);
                 asks(screen, (rows, mark), *selected)
             }
             Some(Panel { what: What::Key(question), selected, .. }) => {
@@ -856,17 +857,31 @@ impl App {
     /// The question in `height` rows: at least a little of the conversation stays above it.
     fn question_panel(&mut self, place: &Place, height: usize) -> question::Panel {
         self.questions.draw();
-        let mut below = Vec::new();
-        if !self.draft.is_empty() {
-            // What was typed meanwhile isn't lost, and isn't an answer.
-            let draft = text::prose(&self.draft.full_text()).replace('\n', " ");
+        self.questions.has_words = !self.draft.is_blank();
+        let (mut below, mut cursor) = (Vec::new(), None);
+        let keyboard = self.questions.keyboard();
+        if !self.draft.is_empty() || keyboard == Keyboard::NextWords {
+            // What was typed meanwhile isn't lost, and isn't an answer. Its row is the one that is written in, and it
+            // is as bright as the next letter is for it.
             let mut line = frame::label("Draft", SOFT);
             let sign = if self.draft.is_own() { "! " } else { "" };
             line.push(sign, WARN);
-            line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS + sign.len())), TEXT);
+            let rows = self.draft.rows(place.width.saturating_sub(VERBS + sign.len()));
+            let (mut col, mut row) = self.draft.place(&rows);
+            // On a new line there is nothing to read yet, so the one before it stands there.
+            while row > 0 && rows[row].line.text.trim().is_empty() {
+                row -= 1;
+                col = rows[row].line.width();
+            }
+            let is_written = keyboard.is_for_words();
+            cursor = is_written.then_some(line.width() + col);
+            line.push(&rows[row].line.text, if is_written { TEXT } else { SOFT });
             below.extend([Line::default(), line]);
         }
         let mut panel = self.questions.rows(place.width, height.saturating_sub(below.len()));
+        if let Some(col) = cursor {
+            panel.cursor = Some((col, panel.rows.len() + 1));
+        }
         panel.rows.extend(below);
         panel
     }
@@ -1053,13 +1068,14 @@ impl App {
         if self.agent_list.is_some() {
             return self.draw_agents(screen, place, first, height);
         }
-        let armed = self.panel_is_armed() && self.draft.is_empty();
+        let (armed, keyboard) = (self.panel_takes_keys(), self.keyboard_of_panel());
         if let Some(Panel { what: What::Takeover(_, Some(shown)), .. }) = &mut self.panel {
             return frame::put_rows(screen, place, first, &shown.rows(place.width, height));
         }
         if let Some(Panel { what: What::Takeover(offer, None), selected, .. }) = &self.panel {
             let (mut rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
-            choices::end(&mut rows, choices::keys("choose", "start fresh", armed, place.width), height);
+            let keys = keyboard.keys(("choose", "start fresh"), "send what you wrote", armed, place.width);
+            choices::end(&mut rows, keys, height);
             let top = frame::card(screen, place, first + height, (rows, mark), (*selected, 3));
             return put_sign(screen, place, top, signs::QUESTION);
         }
