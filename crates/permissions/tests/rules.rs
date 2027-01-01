@@ -405,6 +405,37 @@ fn files_in_every_mode() {
     assert_eq!(touch(&engine, "Edit", Default, &world.root.join("AGENTS.md")).action, Allow);
 }
 
+/// 4S11: a front end that shows the mode needn't say that it asks. Whatever else asks has to be read.
+#[test]
+fn only_the_mode_asks_about_an_ordinary_change() {
+    let world = World::new();
+    let asks = |rules: RuleSet, mode: PermissionMode, path: &str| {
+        let engine = world.engine(rules, true);
+        let got = touch(&engine, "Edit", mode, Path::new(&world.fill(path)));
+        assert_eq!(got.action, Ask, "{path} in {mode:?}: {}", got.reason);
+        got.by_mode
+    };
+    assert!(asks(RuleSet::new(), Default, "ROOT/src/main.rs"));
+    let rule = || RuleSet::new().with(Behavior::Ask, "Edit(src/**)");
+    assert!(!asks(rule(), Default, "ROOT/src/main.rs"), "a rule");
+    assert!(!asks(rule(), AcceptEdits, "ROOT/src/main.rs"), "a rule, where the mode wouldn't");
+    assert!(!asks(RuleSet::new(), Default, "OUT/x"), "a file outside");
+    assert!(!asks(RuleSet::new(), Default, "ROOT/AGENTS.md"), "a file that decides what runs");
+
+    // Several files in one change: one that a rule asks about isn't hidden behind one that it says nothing about.
+    let several = |rules: RuleSet, files: [&str; 2]| {
+        let paths = files.map(|file| world.root.join(file)).to_vec();
+        call(&world.engine(rules, true), "Edit", Value::Null, Access::Write { paths })
+    };
+    assert!(several(RuleSet::new(), ["src/main.rs", "src/lib.rs"]).by_mode);
+    let rule = || RuleSet::new().with(Behavior::Ask, "Edit(src/lib.rs)");
+    for files in [["src/main.rs", "src/lib.rs"], ["src/lib.rs", "src/main.rs"]] {
+        let got = several(rule(), files);
+        assert_eq!((got.action, got.by_mode, got.answered_by), (Ask, false, AnsweredBy::Hook), "{files:?}");
+        assert!(got.reason.contains("`Edit(src/lib.rs)` asks about it"), "{files:?}: {}", got.reason);
+    }
+}
+
 /// A search through a folder doesn't show a refused file in it.
 #[test]
 fn a_refused_file_in_a_folder_that_is_searched() {

@@ -469,7 +469,7 @@ async fn a_person_goes_back_to_any_prompt() {
     // The plan hides that answer too, so it has to be gone first. What is typed before that comes
     // together with the digit, and text is no answer.
     let is_gone =
-        |screen: &str| !screen.contains("Back to before") && !screen.contains("Answer to make two.");
+        |screen: &str| !screen.contains("Back to before “") && !screen.contains("Answer to make two.");
     terminal.wait_until("the prompt to go", is_gone).unwrap();
     // It comes back to be changed and sent again.
     let is_back = |screen: &str| screen.marks("make two");
@@ -482,7 +482,7 @@ async fn a_person_goes_back_to_any_prompt() {
 
     go_back("make two");
     terminal.type_text("2").unwrap();
-    terminal.wait_until("the plan to close", |screen| !screen.contains("Back to before")).unwrap();
+    terminal.wait_until("the plan to close", |screen| !screen.contains("Back to before “")).unwrap();
     let said = asks("what now");
     assert!(said.contains("make one") && said.contains("make three"), "only the files: {said}");
     assert_eq!(files(), ["one\n", "two, by hand\n", ""]);

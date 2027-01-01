@@ -360,6 +360,9 @@ impl App {
         if let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty()) {
             return page.scroll(by);
         }
+        if self.questions.scroll_whole(by) {
+            return;
+        }
         match &mut self.panel {
             Some(Panel { what: What::Takeover(_, Some(shown)), .. }) => shown.scroll(by),
             _ => self.transcript.scroll(by),
@@ -1777,6 +1780,9 @@ impl App {
     }
 
     pub(super) fn question_key(&mut self, key: Key) {
+        if self.questions.reads(key) {
+            return;
+        }
         // Esc allows nothing, so nobody has to have read the question first, and it is never lost. The
         // question that isn't on the terminal yet is no question to anybody: Esc is for the work then.
         let is_no = key.code == Code::Escape && !key.repeat;

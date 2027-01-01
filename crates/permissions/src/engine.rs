@@ -64,6 +64,8 @@ pub struct Evaluation {
     pub destructive: bool,
     /// Who may say yes to a question, at the least.
     pub answered_by: AnsweredBy,
+    /// Only the mode asks: no rule does, and nothing about the call itself.
+    pub by_mode: bool,
     /// What it does, for a judge that answers in the place of the person. Only for a question in
     /// the mode `auto`.
     pub facts: Option<Facts>,
@@ -223,6 +225,7 @@ struct Finding {
     rule: Option<Rule>,
     destructive: bool,
     answered_by: AnsweredBy,
+    by_mode: bool,
     /// What a judge reads in the place of `why`: without a reason in the agent's words, and of a line only its first
     /// part that needs a yes. It knows the others by what they do.
     for_judge: Option<Cow<'static, str>>,
@@ -245,6 +248,7 @@ impl Finding {
             rule: None,
             destructive: false,
             answered_by: AnsweredBy::Judge,
+            by_mode: false,
             for_judge: None,
             file: None,
         }
@@ -257,6 +261,14 @@ impl Finding {
 
     fn at_least(self, answered_by: AnsweredBy) -> Self {
         Self { answered_by: self.answered_by.max(answered_by), ..self }
+    }
+
+    /// Two that weigh the same. The first one is told, unless only the mode asks there: that everybody knows, and what
+    /// else asks has to be read. Whoever answers has to be good enough for both.
+    fn beside(self, other: Self) -> Self {
+        let (first, second) = (self.answered_by, other.answered_by);
+        let told = if self.by_mode && !other.by_mode { other } else { self };
+        told.at_least(first).at_least(second)
     }
 
     fn by(level: Answer, why: impl Into<String>, rule: &Rule) -> Self {
@@ -752,7 +764,7 @@ impl<'e> View<'e> {
             let finding = Self { shows_edit: true, ..self }.file(call.mode, &file, self.tool_allowed(call));
             worst = Some(match worst {
                 Some(worst) if finding.level < worst.level => worst,
-                Some(worst) if finding.level == worst.level => worst.at_least(finding.answered_by),
+                Some(worst) if finding.level == worst.level => worst.beside(finding),
                 _ => finding,
             });
         }
@@ -985,7 +997,8 @@ impl<'e> View<'e> {
                 format!("it changes {}, but the exact file is unknown until the command runs", file.shown)
             }
             Where::At(_) if fine(in_reach) && self.shows_edit => {
-                "this mode asks before changing files".into()
+                let finding = Finding::new(Answer::Ask, "this mode asks before changing files");
+                return Finding { by_mode: true, ..finding }.about(file);
             }
             Where::At(_) if fine(in_reach) => {
                 format!("this command changes {}, {BY_MODE}", file.shown)
@@ -1786,21 +1799,16 @@ fn names_destruction(rule: &Rule) -> bool {
     })
 }
 
-/// Several reasons to ask at once. The first one is told, and whoever may answer has to be good enough
-/// for each of them.
+/// Several reasons to ask at once.
 fn together(questions: impl Iterator<Item = Finding>) -> Option<Finding> {
-    questions.reduce(|first, next| first.at_least(next.answered_by))
+    questions.reduce(Finding::beside)
 }
 
 /// A question that stands whatever comes after it, unless that is a refusal.
 fn stricter(question: Option<Finding>, rest: Finding) -> Finding {
     match question {
-        Some(question)
-            if question.level > rest.level || question.level == rest.level && rest.level == Answer::Ask =>
-        {
-            let answered_by = if rest.level == Answer::Ask { rest.answered_by } else { AnsweredBy::Judge };
-            question.at_least(answered_by)
-        }
+        Some(question) if question.level > rest.level => question,
+        Some(question) if question.level == rest.level && rest.level == Answer::Ask => question.beside(rest),
         _ => rest,
     }
 }
@@ -1857,6 +1865,7 @@ fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Eva
         offer,
         destructive: finding.destructive,
         answered_by: finding.answered_by,
+        by_mode: finding.by_mode,
         facts: None,
     }
 }

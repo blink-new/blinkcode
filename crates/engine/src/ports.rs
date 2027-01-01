@@ -566,6 +566,8 @@ pub enum Verdict {
         destructive: bool,
         /// Who may say yes, at the least.
         answered_by: AnsweredBy,
+        /// Only the mode asks: no rule does, and nothing about the call itself.
+        by_mode: bool,
         /// What the call does, worked out by whoever asks, for a judge. Only in the mode `auto`.
         facts: serde_json::Value,
         /// What applies when the person says yes.
@@ -583,7 +585,15 @@ impl Verdict {
     pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
         match (self, other) {
             (
-                Self::Ask { reason, destructive, answered_by, facts, confinement, suggested_rule: _ },
+                Self::Ask {
+                    reason,
+                    destructive,
+                    answered_by,
+                    facts,
+                    confinement,
+                    suggested_rule: _,
+                    by_mode: _,
+                },
                 Self::Ask {
                     reason: other_reason,
                     destructive: other_destructive,
@@ -591,6 +601,7 @@ impl Verdict {
                     facts: other_facts,
                     confinement: other_confinement,
                     suggested_rule: _,
+                    by_mode: _,
                 },
             ) => {
                 (reason, destructive, answered_by, facts)

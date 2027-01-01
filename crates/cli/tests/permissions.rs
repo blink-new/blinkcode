@@ -693,6 +693,41 @@ async fn a_number_answers_while_words_wait_in_the_prompt() {
     terminal.wait_until("the words", |screen| screen.lines().any(is_as_it_was)).unwrap();
 }
 
+/// 4S11: a change that needs the whole window pushes our own sentence about the mode out of it, and never the words of a
+/// rule that asks, or that a hook asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_change_leaves_the_reason_of_a_rule() {
+    let hook = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask"}});
+    let hook =
+        json!([{"matcher": "Write", "hooks": [{"type": "command", "command": format!("echo '{hook}'")}]}]);
+    for (settings, stays) in [
+        (json!({}), false),
+        (json!({"permissions": {"ask": ["Write(*.txt)"]}}), true),
+        (json!({"hooks": {"PreToolUse": hook}}), true),
+    ] {
+        let stage = Stage::apart().await;
+        my_settings(&stage, &settings);
+        let lines: String = (1..=90).map(|n| format!("line {n}\n")).collect();
+        let file = stage.project.path().join("new.txt");
+        plan(&stage, &[("Write", json!({"file_path": file, "content": lines}))]);
+        let terminal = open(&stage, &["--permission-mode", "default"]);
+        say(&terminal, "make it");
+        wait_for_a_question(&terminal);
+        let screen = terminal.screen();
+        assert!(screen.contains("rows hidden"), "{settings}\n{screen}");
+        assert_eq!(
+            screen.lines().any(|row| row.trim_start().starts_with("Why ")),
+            stays,
+            "{settings}\n{screen}"
+        );
+        terminal.press(Key::Ctrl('o')).unwrap();
+        terminal.wait_for("back to the answers").unwrap();
+        (0..12).for_each(|_| terminal.press(Key::PageDown).unwrap());
+        terminal.wait_until("the reason below the change", |screen| screen.contains("Why ")).unwrap();
+        assert!(!file.exists());
+    }
+}
+
 /// "Don't ask again" writes a rule into the settings of this project, and the next run doesn't ask.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lasting_yes_is_a_rule_in_the_settings_of_this_project() {

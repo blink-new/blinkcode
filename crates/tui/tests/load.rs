@@ -337,6 +337,46 @@ fn a_long_thought_streams_at_the_same_speed_to_its_end() {
     within("a frame while it thinks", slowest(times[1_800..].to_vec()), 2);
 }
 
+/// 4S12: which lines say what went wrong is worked out once, and not with every frame, every key or every size.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_command_that_failed_with_48_mb_costs_no_frame() {
+    let line = "the server wrote a line of its log, and all of it is well so far\n";
+    for (what, end) in
+        [("without an error", ""), ("with one at its end", "src/a.rs:3:9: error: no such thing\n")]
+    {
+        let mut stage = Stage::new();
+        stage.send(EventBody::TurnStarted { turn: 1 });
+        let call = ToolCall { id: "f".into(), name: "Bash".into(), arguments: "{}".into() };
+        stage.send(EventBody::ToolStarted { call, access: Access::None, title: "make".into() });
+        let text = line.repeat(47_000_000 / line.len()) + end;
+        stage.send(EventBody::ToolFinished {
+            call_id: "f".into(),
+            result: ToolResult::error("f", text),
+            duration_ms: 1,
+            // Only what a command printed has data for the screen. Other words of a failure are our own.
+            display: Some(serde_json::json!({"notes": 0})),
+        });
+        let first = stage.frame();
+        let error = if end.is_empty() { "well so far" } else { "error: no such thing" };
+        assert!(stage.screen.text().contains(error), "{}", stage.screen.text());
+        let mut times = Vec::new();
+        for number in 0..40 {
+            // Something else arrives, so the frame is made anew. The key asks every call whether it has more to show.
+            stage.send(EventBody::TextDelta { text: "word ".into() });
+            times.push(stage.frame());
+            if number % 10 == 0 {
+                let began = Instant::now();
+                let asks = Key { ctrl: true, ..Key::new(Code::Char('o')) };
+                [asks, Code::Escape.into()].into_iter().for_each(|key| stage.app.input(Input::Key(key)));
+                times.push(began.elapsed());
+            }
+        }
+        println!("{what}: first {first:?}, later {:?}", slowest(times.clone()));
+        within(what, slowest(times), 5);
+    }
+}
+
 /// TUI-071
 #[test]
 #[ignore = "a limit: run with --release"]

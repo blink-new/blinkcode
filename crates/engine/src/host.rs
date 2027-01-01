@@ -223,6 +223,7 @@ impl Shared {
                 reason: question.reason,
                 suggested_rule: question.suggested_rule,
                 destructive: question.destructive,
+                by_mode: question.by_mode,
             },
         );
         let answered = tokio::select! {
@@ -363,6 +364,7 @@ pub(crate) struct PermissionQuestion<'a> {
     pub reason: String,
     pub suggested_rule: Option<String>,
     pub destructive: bool,
+    pub by_mode: bool,
 }
 
 /// Something that waits for an agent's next look at its inbox.

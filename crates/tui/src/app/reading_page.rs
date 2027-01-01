@@ -45,7 +45,7 @@ impl CallPlaces {
 #[derive(Debug)]
 pub struct Call {
     /// Where it stands in the conversation. The id says whether it is still the same one there.
-    item: usize,
+    pub(super) item: usize,
     id: String,
     rows: Vec<Line>,
     made_for: Option<Made>,
@@ -230,9 +230,17 @@ impl App {
     }
 
     pub(super) fn call_does(&mut self, did: Did) {
-        let Some(Page { about: About::Call(call), .. }) = &mut self.page else { return };
+        let Some(Page { about: About::Call(call), scroll, was_scrolled, .. }) = &mut self.page else {
+            return;
+        };
         match did {
-            Did::Key('/', _) => call.find.begin(),
+            Did::Key('/', _) => {
+                // The page of a command opens at its end. Unless somebody has moved there, the first place counts.
+                if !*was_scrolled {
+                    *scroll = 0;
+                }
+                call.find.begin();
+            }
             Did::Key('l', _) => {
                 let item = call.item;
                 self.open_calls(item);
