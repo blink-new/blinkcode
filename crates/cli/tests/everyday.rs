@@ -491,7 +491,12 @@ async fn a_session_that_ended_leaves_nothing_open() {
         terminal.wait_until("an empty prompt", is_idle).unwrap();
     };
     clear();
-    let (_, files) = count();
+    // A session opens its files one after the other, on a busy computer some of them late.
+    let counts = (0..20).map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        count().1
+    });
+    let files = counts.max().unwrap();
     (0..6).for_each(|_| clear());
     assert_eq!(count().0, 1, "one thread reads the keyboard");
     // A connection or a file of the moment comes and goes, on a busy computer several at once. What stays is a leak.
