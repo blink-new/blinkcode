@@ -177,7 +177,7 @@ impl Waiting {
 }
 
 /// What a session looks up at each call. The rest was read at its start.
-const LOOKED_UP: [&str; 4] = ["hooks", "permissions", "statusLine", "providers"];
+const LOOKED_UP: [&str; 5] = ["hooks", "permissions", "statusLine", "providers", "apiKeyHelper"];
 
 fn counts_when(chosen: &[HeldBack]) -> String {
     let at_once = chosen.iter().filter(|held| LOOKED_UP.contains(&held.kind.as_str())).count();
@@ -218,7 +218,7 @@ pub fn thing(held: &HeldBack, root: &Path) -> tui::Held {
         "imports" => "File",
         "rights" => "Rights",
         "providers" if held.name.ends_with(".headersHelper") => "Headers",
-        "providers" => "Key",
+        "providers" | "apiKeyHelper" => "Key",
         _ => "Setting",
     };
     let name = match held.name.strip_prefix("providers.").and_then(|name| name.rsplit_once('.')) {

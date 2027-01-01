@@ -498,6 +498,7 @@ fn write_settings(stage: &Stage, settings: &Value) {
 #[tokio::test]
 async fn the_helper_of_another_program_is_not_ours() {
     let stage = Stage::new([Reply::text("Fine."), Reply::text("Fine.")]).await;
+    stage.model.route("/api/v1/ai/key", Reply::json(json!({"data": {"plan": "pro", "is_free_tier": false}})));
     let ran = stage.home.path().join("ran");
     let line = format!("echo x > \"{}\"", ran.display());
     let provider = json!({"baseUrl": format!("{}/v1", stage.model.url()), "apiKeyHelper": line});
@@ -506,9 +507,16 @@ async fn the_helper_of_another_program_is_not_ours() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("settings.json"), theirs.to_string()).unwrap();
 
-    let ended = stage.run(&["-p", "go"]).await;
-    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Fine."), "{}", ended.stderr);
-    stage.run(&["-p", "go", "--model", "work:m"]).await;
+    // The key for Blink comes from a saved sign-in, so nothing before it keeps the command from running.
+    let mut login = stage.command(&["login", "--with-key"]);
+    login.env_remove("BLINK_API_KEY");
+    assert_eq!(stage.end(login, Some(KEY)).await.code, Some(0));
+    for model in [&[][..], &["--model", "work:m"]] {
+        let mut command = stage.command(&[&["-p", "go"], model].concat());
+        command.env_remove("BLINK_API_KEY");
+        let ended = stage.end(command, None).await;
+        assert!(!model.is_empty() || ended.stdout.trim() == "Fine.", "{}", ended.stderr);
+    }
     assert!(!ran.exists());
     let keys = stage
         .model

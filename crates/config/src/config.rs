@@ -1174,9 +1174,9 @@ impl<'a> Loader<'a> {
             }
             if let Err(held) = checker.check(&item, &folders) {
                 self.held.push(*held);
-                // Without its command a provider would be asked without a key, and nobody would hear why. Each start
-                // of the command looks for the yes itself.
-                if path[0] != "providers" {
+                // Without its command a provider would be asked without a key, or another sign-in would pay at Blink,
+                // and nobody would hear why. Each start of the command looks for the yes itself.
+                if !["providers", "apiKeyHelper"].contains(&path[0].as_str()) {
                     gone.push(path);
                 }
             }

@@ -23,6 +23,7 @@ mod names;
 mod own;
 mod pictures;
 mod price;
+mod printed;
 mod profile;
 mod providers;
 mod reading;
@@ -38,6 +39,7 @@ pub use estimate::{estimate_message, estimate_request, estimate_tokens, estimate
 pub use fallback::Fallback;
 pub use own::Own;
 pub use price::{Prices, Rates, Tier};
+pub use printed::{PrintedKey, Renews};
 pub use profile::{ChosenEffort, EditForm, Efforts, Profile, Replay, Temperature, Thinking};
 pub use providers::Providers;
 pub use reading::{decode, decode_pieces};

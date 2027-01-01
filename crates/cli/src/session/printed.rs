@@ -25,7 +25,7 @@ impl Later {
     }
 
     /// With every yes that was given meanwhile.
-    fn now(&self) -> Option<Arc<Config>> {
+    pub fn now(&self) -> Option<Arc<Config>> {
         Some(self.0.get()?.upgrade()?.now())
     }
 }
@@ -41,7 +41,7 @@ pub fn by(config: &Config, provider: &str, later: &Later) -> Prints {
     })
 }
 
-async fn print(config: &Config, name: &str, line: &str) -> Result<String, String> {
+pub async fn print(config: &Config, name: &str, line: &str) -> Result<String, String> {
     let start = Start::Line { name, line };
     let cleared = config.clear_to_start(start, &config.project().root).map_err(told)?;
     cleared.start(run).await.map_err(|error| error.to_string())

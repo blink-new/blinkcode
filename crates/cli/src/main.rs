@@ -4,6 +4,7 @@
 mod account;
 mod app_server;
 mod auth;
+mod blink_key;
 mod company_rules;
 mod completion;
 mod dare;

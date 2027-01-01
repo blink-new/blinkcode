@@ -2,12 +2,13 @@
 
 pub mod spent;
 
-use blinkcode_account::{AccountError, KeyInfo, KeyRequest, Standing, choose_key};
+use blinkcode_account::{AccountError, KeyInfo, Standing};
 use blinkcode_store::{SessionSummary, Store};
 use serde_json::{Value, json};
 
 use crate::{
     account::{self, Failure, Here},
+    blink_key,
     exit::Exit,
     out,
 };
@@ -39,8 +40,7 @@ pub fn run(arguments: &Arguments) -> Exit {
 
 async fn usage(here: Here, json: bool) -> Result<Exit, Failure> {
     let last = last_session(&here);
-    let request = KeyRequest { key: None, profile: None, active: here.active.get()? };
-    let (standing, exit) = match choose_key(&request, &here.environment, &here.profiles) {
+    let (standing, exit) = match blink_key::key(&here.config, None).await {
         Err(reason) => (Err(reason.to_string()), Exit::SignIn),
         Ok(chosen) => match here.account.standing(&chosen.key).await {
             Ok(standing) => (Ok(standing), Exit::Done),

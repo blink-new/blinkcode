@@ -19,9 +19,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     account::Here,
+    blink_key,
     exit::Exit,
     first, login, logout, out,
-    session::payer::{Payer, is_offline, with_ways},
+    session::payer::{Payer, Trouble, is_offline, with_ways},
 };
 
 /// A session starts in much less. Only a question that comes before waits at all.
@@ -114,6 +115,10 @@ impl Paying {
 
     pub fn sign_in(&self) -> Result<Option<SignedIn>, String> {
         let Some(Held { payer, runtime, .. }) = self.pays_now() else {
+            let here = Here::find().map_err(|failure| failure.words)?;
+            if let Some(why) = blink_key::refusal(&here.config) {
+                return Err(why);
+            }
             return match login::run(login::Arguments::default()) {
                 Exit::Done => {
                     self.choose(first::blinks_own_model());
@@ -123,11 +128,10 @@ impl Paying {
             };
         };
         runtime.block_on(async {
-            if payer.is_from_variable() {
-                out::note("The key in BLINK_API_KEY is passed over in this session.");
-                if let Some(done) = payer.pass_over_variable().await {
-                    return Ok(Some(done));
-                }
+            if (payer.is_from_variable() || payer.is_printed())
+                && let Some(done) = payer.pass_over(out::note).await?
+            {
+                return Ok(Some(done));
             }
             match login::again(payer.profile(), payer.is_ai_only()).await {
                 Ok(Exit::Done) => payer.renew().await.map(Some),
@@ -192,12 +196,21 @@ impl Paying {
             return Err("This session uses the key in BLINK_API_KEY. Leave, and unset it to sign out".into());
         }
         // First, so that nothing goes out while the files are written.
+        let is_printed = payer.as_ref().is_none_or(|payer| payer.is_printed());
         let profile = payer.and_then(|payer| {
             payer.sign_out();
             payer.profile()
         });
-        let said =
-            Here::find().and_then(|here| logout::forget(&here, profile)).map_err(|failure| failure.words)?;
+        let here = Here::find().map_err(|failure| failure.words)?;
+        // A saved sign-in didn't pay here, so it stays.
+        if is_printed && blink_key::sign_out(&here.config) {
+            return Ok(
+                "Signed out. `apiKeyHelper` in the settings isn't asked again before you start Blink Code \
+                       again."
+                    .into(),
+            );
+        }
+        let said = logout::forget(&here, profile).map_err(|failure| failure.words)?;
         Ok([said.done, said.notes].concat().join(" "))
     }
 
@@ -213,7 +226,7 @@ impl Paying {
                 () = waits.cancelled() => None,
                 result = payer.money() => Some(match result {
                     Ok(_) => Ok(()),
-                    Err(AccountError::StillWaiting) => {
+                    Err(Trouble::Service(AccountError::StillWaiting)) => {
                         Err("Nothing changed in 10 minutes. Write “go on” when it is done".into())
                     }
                     Err(error) => Err(error.to_string()),
@@ -242,7 +255,7 @@ impl Paying {
         tell(News::Payer(if payer.is_ai_only() { shown::Payer::BlinkKey } else { shown::Payer::Blink }));
         tell(match runtime.block_on(payer.account()) {
             Ok(account) => News::Account(Some(account)),
-            Err(error) if is_offline(&error) => News::Offline,
+            Err(Trouble::Service(error)) if is_offline(&error) => News::Offline,
             Err(_) => News::Account(None),
         });
     }

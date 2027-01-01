@@ -77,7 +77,8 @@ impl Switch {
             new.client.refresh_models().await.ok();
         }
         if new.name == BLINK {
-            let payer = Payer::of(&new.client, &[], &new.net, &config, self.cli.profile.as_deref());
+            let payer =
+                Payer::of(&new.client, &[], &new.net, &config, self.cli.profile.as_deref(), &notes.live);
             *self.payer.lock().unwrap_or_else(PoisonError::into_inner) =
                 payer.map_err(|failure| failure.message)?;
         }

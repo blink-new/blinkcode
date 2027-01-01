@@ -1,6 +1,11 @@
 ### Added
 
 - `providers.<name>.apiKeyHelper` runs a command that prints the key of a provider. It runs again when the key is older than `apiKeyHelperTtlMs`, and when the provider refuses the key.
+- `apiKeyHelper` at the top of the settings runs a command that prints the key for Blink. It counts after `BLINK_API_KEY` and before a saved sign-in.
+
+### Changed
+
+- After `/login` passed over the key in `BLINK_API_KEY`, it stays passed over when you change to another model and back.
 
 ### Security
 

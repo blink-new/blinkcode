@@ -24,10 +24,6 @@ const fn idle(path: &'static str) -> Idle {
 /// Take one out of here with the change that makes it count. A test compares the list with the code.
 pub const IDLE: &[Idle] = &[
     idle("smallModel"),
-    Idle {
-        says: Some("`apiKeyHelper` has an effect only at a provider: `providers.<name>.apiKeyHelper`."),
-        ..idle("apiKeyHelper")
-    },
     idle("pluginOptions"),
     idle("announcements"),
     idle("language"),

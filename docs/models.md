@@ -70,6 +70,8 @@ Any address that speaks Chat Completions, Responses or Anthropic's Messages work
 
 `--model work:quick` uses it. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable, or a command that prints it with `apiKeyHelper`, such as `op read op://work/llm/key`. The command runs again when the key is older than `apiKeyHelperTtlMs` (five minutes when nothing is said; the one of the provider counts before the one at the top) and when the provider refuses the key. It is asked with every start and for the list of `/model`. `docs/settings.schema.json` has every field.
 
+`apiKeyHelper` at the top of the settings prints the key for Blink. `BLINK_API_KEY` counts before it, and a saved sign-in after it. When the command gives no key, nothing is sent: the saved sign-in may belong to another workspace. `/logout` ends it until you start Blink Code again, and `/login` passes it over for as long as the program runs, unless your company has set it.
+
 ## How hard a model thinks
 
 The levels are off, minimal, low, medium, high, xhigh and max, and no model knows all of them. A missing one becomes the next lower one, so nobody pays for more than they asked for. The exception is a level whose meaning the maker documents: for DeepSeek, medium and xhigh are high. The screen shows the level that is really used, and a line says when it isn't the one you chose.

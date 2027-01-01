@@ -23,7 +23,7 @@ mod own_providers;
 mod parts;
 pub mod payer;
 mod plan_model;
-mod printed;
+pub mod printed;
 mod prompt;
 mod provider;
 mod rules;

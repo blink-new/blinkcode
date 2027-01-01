@@ -33,6 +33,7 @@ use crate::{
     history::Origin,
     json::Read,
     names::Names,
+    printed::{PRINTED_LASTS, PrintedKey, Renews},
     profile::other_effort,
     reading::{Reading, was_cut},
     wire::{Call, Emitter, rough_size},
@@ -56,8 +57,6 @@ const WAIT_FOR_END: Duration = Duration::from_secs(2);
 const WAIT_AFTER_SLEEP: Duration = Duration::from_secs(10);
 /// How long a server on this machine may take to list its models.
 const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
-/// What a program printed is used this long, when nobody said another time.
-const PRINTED_LASTS: Duration = Duration::from_secs(5 * 60);
 /// Keys of ours that a program for another provider has no business with.
 const OUR_KEYS: [&str; 3] = ["BLINK_API_KEY", "BLINK_PROJECT_KEY", "BLINKCODE_API_KEY"];
 
@@ -189,8 +188,8 @@ struct Inner {
     /// after a change the old one is gone.
     signed_in: Mutex<Option<SignedIn>>,
     is_signed_out: AtomicBool,
-    /// A key a program gave us, and when.
-    command_key: tokio::sync::Mutex<Option<(Secret, Instant)>>,
+    /// A key a program gave us.
+    command_key: PrintedKey,
     /// Headers a program gave us, and when.
     headers: Mutex<BTreeMap<String, String>>,
     headers_asked: tokio::sync::Mutex<Option<Instant>>,
@@ -202,8 +201,20 @@ struct Inner {
 
 #[derive(Clone)]
 struct SignedIn {
-    key: Secret,
+    /// Absent until the program in `renews` was asked for the first time.
+    key: Option<Secret>,
     account: Option<String>,
+    renews: Option<Renews>,
+}
+
+impl SignedIn {
+    /// Nobody signed in or out since.
+    fn is_still(&self, now: Option<&Self>) -> bool {
+        match (&self.renews, now.and_then(|now| now.renews.as_ref())) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
 }
 
 /// What this server refused, so that it isn't asked for the same twice.
@@ -322,7 +333,7 @@ impl Client {
         let signed_in = match std::mem::take(&mut endpoint.key) {
             Key::Value(key) => {
                 options.masker.add([key.clone()]);
-                Some(SignedIn { key, account: endpoint.account.take() })
+                Some(SignedIn { key: Some(key), account: endpoint.account.take(), renews: None })
             }
             other => {
                 endpoint.key = other;
@@ -339,7 +350,7 @@ impl Client {
             learned: Mutex::default(),
             signed_in: Mutex::new(signed_in),
             is_signed_out: AtomicBool::default(),
-            command_key: tokio::sync::Mutex::default(),
+            command_key: PrintedKey::new(),
             headers: Mutex::default(),
             headers_asked: tokio::sync::Mutex::default(),
         }))
@@ -386,8 +397,27 @@ impl Client {
     /// with the key it has. `account` is who pays, when that is known.
     pub fn sign_in(&self, key: Secret, account: Option<String>) {
         self.0.options.masker.add([key.clone()]);
-        *self.signed_in() = Some(SignedIn { key, account });
+        self.signs_in(SignedIn { key: Some(key), account, renews: None });
+    }
+
+    /// The same with a key that comes from somewhere else each time it is too old or refused. Nobody is asked
+    /// before the first request needs it.
+    pub fn sign_in_by(&self, renews: Renews) {
+        self.signs_in(SignedIn { key: None, account: None, renews: Some(renews) });
+    }
+
+    fn signs_in(&self, new: SignedIn) {
+        *self.signed_in() = Some(new);
         self.0.is_signed_out.store(false, Ordering::SeqCst);
+    }
+
+    /// The key that the next request carries. `was_refused` is about the last one.
+    pub async fn key_to_send(&self, was_refused: bool) -> Result<Option<Secret>, ModelError> {
+        self.key(was_refused).await
+    }
+
+    pub fn is_signed_out(&self) -> bool {
+        self.0.is_signed_out.load(Ordering::SeqCst)
     }
 
     /// From now on no request goes out, from no clone of this client, until somebody signs in.
@@ -398,7 +428,7 @@ impl Client {
 
     /// The key that pays now, for another service of the same account.
     pub fn signed_in_key(&self) -> Option<Secret> {
-        self.signed_in().as_ref().map(|now| now.key.clone())
+        self.signed_in().as_ref().and_then(|now| now.key.clone())
     }
 
     fn signed_in(&self) -> MutexGuard<'_, Option<SignedIn>> {
@@ -648,6 +678,9 @@ impl Client {
 
     fn how_to_sign_in(&self, has_key: bool) -> String {
         let id = &self.0.endpoint.id;
+        if self.signed_in().as_ref().is_some_and(|now| now.renews.is_some()) {
+            return "The key comes from `apiKeyHelper` in your settings. Run that command to check for errors.".into();
+        }
         match &self.0.endpoint.key {
             // Never the command itself, which can hold a secret: these words end up in logs.
             Key::Command(_) => format!(
@@ -666,8 +699,18 @@ impl Client {
     }
 
     async fn key(&self, renew: bool) -> Result<Option<Secret>, ModelError> {
-        if let Some(now) = &*self.signed_in() {
-            return Ok(Some(now.key.clone()));
+        loop {
+            let Some(now) = self.signed_in().clone() else { break };
+            let Some(renews) = &now.renews else { return Ok(now.key) };
+            let key = renews(renew).await;
+            let mut signed_in = self.signed_in();
+            // While the program ran, somebody may have signed out, or in with another key.
+            if let Some(held) = signed_in.as_mut().filter(|held| now.is_still(Some(held))) {
+                let key = key.map_err(|message| ModelError::SignIn { message })?;
+                self.0.options.masker.add([key.clone()]);
+                held.key = Some(key.clone());
+                return Ok(Some(key));
+            }
         }
         let endpoint = &self.0.endpoint;
         if self.0.is_signed_out.load(Ordering::SeqCst) {
@@ -698,24 +741,12 @@ impl Client {
         }
     }
 
-    /// The lock is held while the program runs, so many agents ask it once.
     async fn key_from(&self, command: &[String], renew: bool) -> Result<Secret, ModelError> {
-        let mut held = self.0.command_key.lock().await;
-        let usual = self.0.endpoint.key_lasts_ms.map_or(PRINTED_LASTS, Duration::from_millis);
-        if let Some((key, since)) = held.as_ref()
-            && since.elapsed() < if renew { usual.min(Duration::from_secs(5)) } else { usual }
-        {
-            return Ok(key.clone());
-        }
-        let printed = self.printed_by(command, "key").await?;
-        let key = printed.trim();
-        // What it printed is not shown, because it may be half a key.
-        if key.is_empty() || key.contains(char::is_whitespace) {
-            return Err(self.gave_none("key", "the output must be a single word"));
-        }
-        let key = Secret::new(key);
+        let lasts = self.0.endpoint.key_lasts_ms;
+        let print = self.printed_by(command, "key");
+        let key = self.0.command_key.get("", lasts, renew, print).await;
+        let key = key.map_err(|why| self.gave_none("key", &why))?;
         self.0.options.masker.add([key.clone()]);
-        *held = Some((key.clone(), Instant::now()));
         Ok(key)
     }
 
@@ -725,13 +756,12 @@ impl Client {
         ModelError::SignIn { message }
     }
 
-    /// What a program of the person prints.
-    async fn printed_by(&self, command: &[String], what: &'static str) -> Result<String, ModelError> {
-        let failed = |why: &str| self.gave_none(what, why);
+    /// What a program of the person prints, or why there is nothing.
+    async fn printed_by(&self, command: &[String], what: &'static str) -> Result<String, String> {
         let too_long = "the command timed out after 30 s";
         if let (Some(prints), Some(line)) = (&self.0.options.prints, command.last()) {
             let printed = tokio::time::timeout(Duration::from_secs(30), prints(what, line.clone())).await;
-            return printed.map_err(|_| failed(too_long))?.map_err(|why| failed(&why));
+            return printed.map_err(|_| too_long)?;
         }
         let mut run = program(command);
         run.stdin(std::process::Stdio::null()).kill_on_drop(true);
@@ -741,10 +771,10 @@ impl Client {
         let run = run.output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
-            .map_err(|_| failed(too_long))?
-            .map_err(|error| failed(&error.to_string()))?;
+            .map_err(|_| too_long)?
+            .map_err(|error| error.to_string())?;
         if !output.status.success() {
-            return Err(failed(&format!("the command exited with {}", output.status)));
+            return Err(format!("the command exited with {}", output.status));
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -761,7 +791,8 @@ impl Client {
         if asked.is_some_and(|since| since.elapsed() < lasts) {
             return Ok(());
         }
-        let printed = self.printed_by(command, "headers").await?;
+        let printed = self.printed_by(command, "headers").await;
+        let printed = printed.map_err(|why| self.gave_none("headers", &why))?;
         let headers: BTreeMap<String, String> = serde_json::from_str(&printed).map_err(|_| {
             self.gave_none(
                 "headers",
@@ -1081,10 +1112,12 @@ impl Client {
                 }
                 Err(refused) => {
                     // Somebody may have signed in while this call was on its way.
-                    let has_another =
-                        self.signed_in().as_ref().is_some_and(|now| Some(&now.key) != key.as_ref())
-                            || matches!(self.0.endpoint.key, Key::Command(_))
-                            || !self.0.endpoint.headers_command.is_empty();
+                    let has_another = self
+                        .signed_in()
+                        .as_ref()
+                        .is_some_and(|now| now.renews.is_some() || now.key.as_ref() != key.as_ref())
+                        || matches!(self.0.endpoint.key, Key::Command(_))
+                        || !self.0.endpoint.headers_command.is_empty();
                     let expired = has_another && matches!(refused.error, ModelError::SignIn { .. });
                     if expired && !std::mem::replace(&mut renewed, true) {
                         self.fetch_headers(true).await?;
