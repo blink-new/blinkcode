@@ -137,7 +137,7 @@ impl Store {
         })
     }
 
-    fn register(&self) -> PathBuf {
+    pub(crate) fn register(&self) -> PathBuf {
         self.sessions().join(REGISTER)
     }
 
