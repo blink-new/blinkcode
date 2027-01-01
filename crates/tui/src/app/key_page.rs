@@ -38,16 +38,21 @@ fn defaults(mac: bool) -> Vec<Binding> {
     let paste = if mac { "paste an image" } else { "paste text or an image" };
     let newline = "start a new line";
     vec![
-        key("enter", "send", "add to the current task while it's running"),
+        key("enter", "send", "while it works: the next step reads it"),
+        key("ctrl+enter", "send now", "while it works: a command goes on in the background"),
+        key("tab", "send later", "while it works: after this turn"),
         key("shift+enter", newline, "or type \\ then press enter"),
-        key("tab", "queue a follow-up", "move to the next question when several are waiting"),
         key("esc", "stop or close", ""),
         key(
             "esc esc",
             "clear or go back",
             "↑ restores a cleared prompt. If the prompt is empty, choose an earlier one.",
         ),
-        key("up", "browse prompts", "down moves forward"),
+        key(
+            "up",
+            "browse prompts",
+            "down moves forward    while it works: change, move or remove what waits",
+        ),
         key("/", "show commands", ""),
         key("@", "find files", "folders work too"),
         key("!", "run a command", "outside the sandbox    tab complete    backspace exit when empty"),
@@ -58,9 +63,9 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("ctrl+t", "show agents", "open, answer or stop a running agent    again for the steps"),
         key("ctrl+r", "search prompts", ""),
         key("ctrl+g", "open your editor", "ctrl+x ctrl+e does the same"),
+        key("ctrl+s", "save draft", "press again at an empty prompt to restore it"),
         key("cmd+v", "paste text", ""),
         key("ctrl+v", paste, ""),
-        key("ctrl+s", "save draft", "press again at an empty prompt to restore it"),
         key("ctrl+b", "run in background", "press twice in tmux"),
         #[cfg(unix)]
         key("ctrl+z", "pause and go to the shell", "type fg to resume"),
@@ -69,6 +74,8 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("alt+s", "show or hide steps", ""),
         key("alt+o", "switch views", "normal, verbose or focus"),
         extra("ctrl+p", "show commands", "move up in a multiline prompt · esc restores your draft"),
+        extra("ctrl+x ctrl+s", "send now", "also in terminals that don't know ctrl+enter"),
+        extra("ctrl+x enter", "send later", "works for a command after ! too"),
         extra("drag", "copy selected text", "hold Shift (Option on Mac) to select in the terminal"),
         extra("ctrl+j", newline, ""),
         extra("ctrl+_", "undo typing", ""),

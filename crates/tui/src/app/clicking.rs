@@ -35,6 +35,7 @@ impl App {
                     self.menu_key(Key::new(Code::Enter));
                 }
             }
+            Hit::InLine(at) => self.click_in_line(at),
             Hit::Agent(id) => {
                 self.open_listed(id);
             }

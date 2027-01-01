@@ -8,6 +8,9 @@ pub type Entry = (String, Option<String>);
 
 /// What Claude Code calls it, and what we call it.
 const CLAUDE_CODE: &[(&str, &str)] = &[
+    ("chat:submit", "send"),
+    ("chat:sendNow", "send-now"),
+    ("chat:queueSubmit", "send-later"),
     ("chat:cycleMode", "mode"),
     ("chat:modelPicker", "model"),
     ("chat:thinkingToggle", "effort"),

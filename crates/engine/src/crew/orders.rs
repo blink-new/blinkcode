@@ -39,6 +39,22 @@ impl AgentHost {
         Ok((id, work))
     }
 
+    /// Nobody waits for this work any more. What came of it wakes the one who gave the order.
+    pub(crate) fn leave_order(self: &Arc<Self>, id: &str, about: &str, work: Working) {
+        lock(&self.background).insert(id.to_owned(), format!("agent {id}: {about}"));
+        let (host, id) = (Arc::clone(self), id.to_owned());
+        tokio::spawn(async move {
+            let done = work.await;
+            lock(&host.background).remove(&id);
+            let how = match (done.outcome, done.error) {
+                (TurnOutcome::Done, _) => "is done. Its answer:".to_owned(),
+                (_, Some(error)) => format!("failed: {error}"),
+                (_, None) => "was stopped before it was done. What it had so far:".to_owned(),
+            };
+            host.deliver(Input::Note(format!("Agent {id} {how}\n\n{}", done.words).trim_end().to_owned()));
+        });
+    }
+
     /// Gives an agent that rests more to do. It remembers its work. One that is still at work
     /// reads the words before its next step, and the error says so.
     pub(crate) fn go_on(

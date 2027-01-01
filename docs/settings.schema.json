@@ -1160,6 +1160,20 @@
       "additionalProperties": false,
       "description": "How the screen looks and behaves. Ignored in a project's file."
     },
+    "whileWorking": {
+      "type": "object",
+      "properties": {
+        "enter": {
+          "enum": [
+            "steer",
+            "queue"
+          ],
+          "description": "What Enter does with a message: `steer` sends it into the work, where it is read at the next step, and `queue` keeps it for after this turn. Tab does the other one. Ctrl+Enter sends at once. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "What keys do while the agent works. Ignored in a project's file."
+    },
     "statusLine": {
       "type": "object",
       "properties": {

@@ -19,6 +19,7 @@ mod beside;
 mod clicking;
 mod draw;
 mod in_background;
+mod in_line;
 mod key_page;
 mod keys;
 mod models;
@@ -33,6 +34,8 @@ mod selecting;
 mod skills_page;
 mod steady;
 mod waiting;
+
+pub use in_line::Waits;
 
 use again::{Again, Once};
 pub use beside::Aside;
@@ -157,6 +160,8 @@ pub struct Look {
     pub text_width: Option<usize>,
     /// Rows for each event of the wheel. Without it a notch moves three, as far as the terminal is known.
     pub wheel_rows: Option<usize>,
+    /// While it works Enter sends for after this turn, and Tab for the next step.
+    pub enter_waits: bool,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
     /// The window keeps the name it has.
@@ -312,17 +317,15 @@ pub struct App {
     /// one waits in `parked`, together with its prompt.
     shown_agent: Option<String>,
     parked: (Transcript, Prompt),
-    /// What the model hasn't read yet.
-    sent: Vec<prompts::Sent>,
+    /// What the model hasn't read yet, and what is for after this turn. This and the rest of what is in [`Prompt`]
+    /// belong to the conversation on the screen.
+    line: in_line::InLine,
     /// What came back into the line because there was no network.
     again: Option<Words>,
     /// The turn is ending for that reason.
     is_offline: bool,
     /// The server on this computer that has the model isn't running.
     server_down: Option<String>,
-    /// Prompts for after this turn. They are here until then, so they can still be changed. This and the rest of
-    /// what is in [`Prompt`] belong to the conversation on the screen.
-    queue: Vec<Composer>,
     draft: Composer,
     commands: Vec<Command>,
     effects: Vec<Effect>,
@@ -381,6 +384,8 @@ pub struct App {
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
     /// unless somebody has set them otherwise.
     has_alt: bool,
+    /// Ctrl+Enter reaches us as a key of its own.
+    has_ctrl_enter: bool,
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
@@ -441,6 +446,8 @@ pub struct App {
     /// The session couldn't start, and this is what somebody hears who wants something from it.
     no_session: Option<&'static str>,
     shortcuts: Shortcuts,
+    /// The file of keys that the person has for Claude Code.
+    keys_elsewhere: String,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
     pull_request: Option<PullRequest>,
@@ -781,11 +788,10 @@ impl App {
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
-            sent: Vec::new(),
+            line: in_line::InLine::default(),
             again: None,
             is_offline: false,
             server_down: None,
-            queue: Vec::new(),
             draft: Composer::default(),
             commands: Vec::new(),
             effects: Vec::new(),
@@ -819,6 +825,7 @@ impl App {
             key_waits: None,
             themes_come: false,
             has_alt: true,
+            has_ctrl_enter: false,
             payer: String::new(),
             is_signed_out: false,
             name: String::new(),
@@ -855,6 +862,7 @@ impl App {
             answered_one: None,
             last_asked: Vec::new(),
             shortcuts: Shortcuts::default(),
+            keys_elsewhere: String::new(),
             rekeying: None,
             pull_request: None,
             work: (Vec::new(), 0),
@@ -1225,11 +1233,17 @@ impl App {
                 self.was_refused(Some(id), reason.clone());
                 self.in_prompt_of(Some(id), |app| app.was_returned(prompts));
             }
+            EventBody::Unread { request_id, changed, prompts } if is_known => {
+                self.in_prompt_of(Some(id), |app| {
+                    app.heard_what_waits(request_id, *changed, prompts.clone())
+                });
+            }
             _ => {}
         }
         let transcript = self.transcript_of(Some(id));
         match body {
             EventBody::MessageAdded { message } => transcript.message(&message, now),
+            EventBody::AnswerCut => transcript.was_cut(),
             EventBody::TextDelta { text } => transcript.text_delta(&text, now),
             EventBody::ReasoningDelta { text } => transcript.reasoning_delta(&text, now),
             EventBody::ToolCallDelta { call_id, name, .. } => transcript.tool_delta(&call_id, &name, now),
@@ -1296,6 +1310,7 @@ impl App {
                 self.models_again();
             }
             EventBody::TurnStarted { .. } => {
+                self.turn_begins();
                 self.refused.remove(&None);
                 if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
                     self.panel = None;
@@ -1319,6 +1334,10 @@ impl App {
                 self.was_refused(None, reason);
                 self.was_returned(&prompts);
             }
+            EventBody::Unread { request_id, changed, prompts } => {
+                self.heard_what_waits(&request_id, changed, prompts);
+            }
+            EventBody::AnswerCut => self.transcript_of(None).was_cut(),
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
             EventBody::ToolCallDelta { call_id, name, .. } => {
@@ -1486,7 +1505,14 @@ impl App {
         let was_waiting = self.turn.as_ref().is_some_and(|turn| {
             turn.retry.is_some() || turn.silent.as_ref().is_some_and(|(_, is_connecting)| *is_connecting)
         });
+        // After a stop nothing goes out by itself: the person had a reason. The turn may have been done just then.
+        let was_stopped = self.turn.as_ref().is_some_and(|turn| turn.is_stopping);
         (self.turn, self.goes_behind) = (None, None);
+        if outcome == TurnOutcome::Done && !was_stopped {
+            self.next_in_line();
+        } else {
+            self.take_back_line();
+        }
         let now = self.now;
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
@@ -1550,7 +1576,7 @@ impl App {
     fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         if self.goals.is_round() {
             // The end of the goal is told, and not that of each round.
-        } else if outcome == TurnOutcome::Done && self.queue.is_empty() {
+        } else if outcome == TurnOutcome::Done && self.line.later.is_empty() {
             let more = match self.agents.running() {
                 0 => String::new(),
                 1 => ". 1 agent still works".to_owned(),
@@ -1559,19 +1585,6 @@ impl App {
             self.notify(format!("Done after {}{more}", format::took(ms)));
         } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
             self.notify("Stopped before the work was done".to_owned());
-        }
-        // After a stop nothing goes out by itself: the person had a reason. The turn may have been done just then.
-        let was_stopped = self.turn.as_ref().is_some_and(|turn| turn.is_stopping);
-        if outcome == TurnOutcome::Done && !was_stopped && !self.queue.is_empty() {
-            let mut next = self.queue.remove(0);
-            // It goes out by itself, so that is no sign of somebody who writes.
-            let typed_at = self.typed_at;
-            self.send_parts(next.take());
-            self.typed_at = typed_at;
-            // The turn it begins is the next one, and that comes at once.
-            self.sent.iter_mut().for_each(|sent| sent.waits = false);
-        } else {
-            self.take_back_queue();
         }
     }
 
@@ -1816,6 +1829,11 @@ impl App {
         self.has_alt = false;
     }
 
+    /// The terminal has a key of its own for Ctrl+Enter.
+    pub fn tells_ctrl_enter(&mut self) {
+        self.has_ctrl_enter = true;
+    }
+
     /// Let the large name of the first screen light up, once. A key ends it, and so does a slow line.
     pub fn let_name_move(&mut self, may: bool) {
         self.may_move = may;
@@ -1871,9 +1889,15 @@ impl App {
     }
 
     /// The person's own keys, as their file has them.
+    /// True when they are new. They count with the next [`App::set_shortcuts`].
+    pub fn set_keys_elsewhere(&mut self, text: String) -> bool {
+        std::mem::replace(&mut self.keys_elsewhere, text) != self.keys_elsewhere
+    }
+
     pub fn set_shortcuts(&mut self, text: &str) {
         let (shortcuts, problems) = Shortcuts::read(text);
         self.shortcuts = shortcuts;
+        self.shortcuts.also_send_with(&self.keys_elsewhere);
         for problem in problems {
             self.transcript.note(&problem, WARN);
         }
@@ -2147,7 +2171,11 @@ impl App {
             Err(why) if why.contains('\n') => {
                 self.open_words("Which session?", &why.replace('\n', "  \n"));
             }
-            Err(why) => self.say(&why),
+            Err(why) => {
+                // What waited behind it was meant for that session.
+                self.take_back_line();
+                self.say(&why);
+            }
         }
     }
 

@@ -95,7 +95,7 @@ impl Tool for McpTool {
                 call.await.map_err(stopped)?
             }
             result = &mut call => result.map_err(stopped)?,
-            () = after(background_after) => {
+            why = nobody_waits(&context, background_after) => {
                 let number = inner.in_background.fetch_add(1, Ordering::Relaxed) + 1;
                 let id = format!("mcp_{number}");
                 let session = Arc::clone(&context.session);
@@ -110,8 +110,8 @@ impl Tool for McpTool {
                     session.background_event(&note_id, note, true);
                 });
                 Ok(ToolOutput::text(format!(
-                    "This takes long, so it goes on in the background as {id}. You will be told when it is done. Go on \
-                     with other work and don't call it again."
+                    "{why}, so it goes on in the background as {id}. You will be told when it is done. Go on with other \
+                     work and don't call it again."
                 )))
             }
         }
@@ -149,10 +149,17 @@ impl Work {
     }
 }
 
-async fn after(limit: Option<Duration>) {
-    match limit {
-        Some(limit) => tokio::time::sleep(limit).await,
-        None => std::future::pending().await,
+/// Returns when nobody waits for the call any longer, with the reason.
+async fn nobody_waits(context: &ToolContext, limit: Option<Duration>) -> &'static str {
+    let out_of_time = async {
+        match limit {
+            Some(limit) => tokio::time::sleep(limit).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        () = out_of_time => "This takes long",
+        () = context.session.sent_to_background(&context.call_id) => "The person doesn't want to wait for it",
     }
 }
 

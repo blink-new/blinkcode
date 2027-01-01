@@ -57,6 +57,16 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// The answer to `Command::ChangeUnread`: what waits to be read now, in its order. Not in the session's file.
+    Unread {
+        request_id: String,
+        /// False when it came too late, and then nothing was changed.
+        changed: bool,
+        prompts: Vec<Vec<Part>>,
+    },
+    /// The person didn't want to wait for the end of this answer, so it ends here and the turn goes on with their
+    /// words. What was written of it is the message before this, unless it was nothing yet.
+    AnswerCut,
     /// Live text. Never written to the session file: `MessageAdded` holds the result.
     TextDelta {
         text: String,
@@ -455,6 +465,7 @@ impl EventBody {
         !matches!(
             self,
             Self::TextDelta { .. }
+                | Self::Unread { .. }
                 | Self::ReasoningDelta { .. }
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }

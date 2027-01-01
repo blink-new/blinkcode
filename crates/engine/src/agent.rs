@@ -58,6 +58,9 @@ pub(crate) const NO_TOOLS: &str =
 /// An agent that ends in the middle of its work leaves nothing to whoever started it.
 const LAST_STEP: &str = "This is your last step. Make no call any more: give your whole answer now, in the form you \
                          were asked for, with what you know.";
+/// For an answer that the person cut short to be read. Its words stand before this.
+const CUT_SHORT: &str = "The person did not wait for the end of your last answer, so it stops where it is. Read what they \
+                         say, then go on with what is still to be done.";
 /// Answers in a row in which no call could be read.
 const UNREADABLE_AGAIN: u32 = 10;
 /// How often a provider may say that a request is too long before that is the answer. Each time
@@ -133,6 +136,8 @@ pub(crate) struct Agent {
     pub is_planning: bool,
     /// Whether a turn has run since the program started.
     has_begun: bool,
+    /// The next turn begins because something waits to be read, and not to go on where the last one stopped.
+    pub has_words: bool,
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
@@ -213,6 +218,7 @@ impl Agent {
             told: Told::default(),
             is_planning: false,
             has_begun: false,
+            has_words: false,
             began: None,
             review: None,
             not_reviewed: None,
@@ -397,6 +403,8 @@ impl Agent {
 
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
+        // False until a model was asked, also when that answer was cut short.
+        let mut has_asked = false;
         self.get_ready(cancel).await?;
         self.host.hear_of_hooks().await;
         self.run_late_hooks(cancel).await?;
@@ -406,19 +414,22 @@ impl Agent {
                 self.show_filling();
             }
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
+            if std::mem::take(&mut self.has_words) && !inbox.iter().any(Input::is_to_be_answered) {
+                return self.end_unasked(inbox, cancel).await;
+            }
             let came = inbox.len();
             let inbox = self.take_out_unseen(inbox);
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
             let inbox = self.bring_skills(inbox, cancel).await?;
             let inbox = self.bring_mentions(inbox).await;
-            if tries.calls == 0 {
+            if !has_asked {
                 self.hear_changes().await;
             } else {
                 // A server can bring tools because one of its tools was asked to.
                 self.notes.extend(self.host.tools.update());
             }
             self.hear_of_plan_mode();
-            if tries.calls == 0 && came > 0 && inbox.is_empty() {
+            if !has_asked && came > 0 && inbox.is_empty() {
                 return Ok(TurnOutcome::Done);
             }
             let wishes = self.add_inputs(inbox);
@@ -429,7 +440,9 @@ impl Agent {
             if self.limits.turns.is_some_and(|most| tries.calls >= most) {
                 return Ok(TurnOutcome::TurnLimit);
             }
-            let answer = self.ask(cancel).await?;
+            has_asked = true;
+            // Without an answer the person has something to say first.
+            let Some(answer) = self.ask(cancel).await? else { continue };
             tries.calls += 1;
             match self.digest(answer, &mut tries, cancel).await {
                 Step::Again => {}
@@ -446,6 +459,25 @@ impl Agent {
                 Step::Stop(stop) => return Err(stop),
             }
         }
+    }
+
+    /// What the turn was begun for was taken back before anybody read it, so no model is asked.
+    async fn end_unasked(
+        &mut self,
+        inbox: Vec<Input>,
+        cancel: &CancellationToken,
+    ) -> Result<TurnOutcome, Stop> {
+        let mut wishes = Vec::new();
+        for input in inbox {
+            match input {
+                Input::Compact(wish) => wishes.push(wish),
+                other => self.host.deliver(other),
+            }
+        }
+        if !wishes.is_empty() {
+            self.shrink(Why::asked(wishes), cancel).await?;
+        }
+        Ok(TurnOutcome::Done)
     }
 
     /// Starts the hooks of a new, resumed or compacted conversation.
@@ -685,8 +717,24 @@ impl Agent {
     /// Lets an agent do what the person asked for, and makes its report our answer.
     async fn answer_through(&mut self, order: Order, cancel: &CancellationToken) -> Result<(), Stop> {
         let is_review = order.kind.name == REVIEW;
-        let (_, work) = self.host.start_order(order).map_err(cant_be_done)?;
-        let done = work.await;
+        let about = order.title.clone();
+        let (id, mut work) = self.host.start_order(order).map_err(cant_be_done)?;
+        let answering = lock(&self.host.answering).clone();
+        let done = tokio::select! {
+            biased;
+            done = &mut work => done,
+            () = answering.cancelled() => {
+                if cancel.is_cancelled() {
+                    work.await
+                } else {
+                    self.host.leave_order(&id, &about, work);
+                    let text = format!("Agent {id} goes on with this in the background.");
+                    self.host.emit(EventBody::TextDelta { text: text.clone() });
+                    self.add(Message::assistant(text));
+                    return Ok(());
+                }
+            }
+        };
         if cancel.is_cancelled() {
             return Err(Stop::Interrupted);
         }
@@ -949,9 +997,14 @@ impl Agent {
         self.host.emit(EventBody::Notice { text });
     }
 
-    /// Gets one whole answer, sending the call again when that can help.
-    async fn ask(&mut self, cancel: &CancellationToken) -> Result<Answer, Stop> {
+    /// Gets one whole answer, sending the call again when that can help. `None` when the person wants to be read
+    /// before there is one.
+    async fn ask(&mut self, cancel: &CancellationToken) -> Result<Option<Answer>, Stop> {
         self.host.is_ending.store(false, Ordering::Relaxed);
+        // Every wait here ends with it. What makes room goes on to its end, because it would be paid again.
+        let answering = lock(&self.host.answering).clone();
+        // Esc wins, whatever else came at the same time.
+        let cut = || if cancel.is_cancelled() { Err(Stop::Interrupted) } else { Ok(None) };
         let shared = Arc::clone(&self.host.shared);
         let mut failures = Failures::default();
         let mut overflows = 0;
@@ -971,7 +1024,9 @@ impl Agent {
                     format!("The session can't be saved: {error}. Nothing more is sent until it can.");
                 return Err(Stop::Failed { kind: ErrorKind::Storage, message, url: None });
             }
-            self.wait_for_quiet(cancel).await?;
+            if !self.wait_for_quiet(&answering).await {
+                return cut();
+            }
             if self.history.limit_pictures(PICTURES, PICTURE_BYTES) > 0 {
                 let text =
                     "There are more pictures here than a provider reads, so the older ones were left out.";
@@ -981,14 +1036,14 @@ impl Agent {
             if info.price.is_none() && self.host.purses.need_a_price() {
                 tokio::select! {
                     biased;
-                    () = cancel.cancelled() => return Err(Stop::Interrupted),
+                    () = answering.cancelled() => return cut(),
                     () = shared.parts.catalog.look_for_price(&self.using.model) => info = self.info(),
                 }
             }
             let has_limit = self.host.purses.need_a_price();
             tokio::select! {
                 biased;
-                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                () = answering.cancelled() => return cut(),
                 () = shared.parts.catalog.look_who_pays(&self.using.model, has_limit) => {}
             }
             let cached = self.surely_cached(input);
@@ -996,7 +1051,7 @@ impl Agent {
             let wish = self.host.wish(&self.using.model, (input, cached), output);
             let reservation = tokio::select! {
                 biased;
-                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                () = answering.cancelled() => return cut(),
                 reserved = self.host.set_aside(&self.using.model, wish) => reserved.map_err(Stop::Budget)?,
             };
             let mut request = self.request(&info, input);
@@ -1005,7 +1060,7 @@ impl Agent {
             let asked_for = input + request.max_output_tokens.map_or(0, u64::from);
             *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
-            match call.make(request, reservation, cancel).await {
+            match call.make(request, reservation, &answering).await {
                 Heard::Finished { draft, reason, usage, model } => {
                     self.say_who_answered(model);
                     self.see_where_the_window_ends(reason, usage);
@@ -1016,12 +1071,16 @@ impl Agent {
                     }
                     let answer = draft.finish(reason);
                     self.add_answer(&answer, usage);
-                    return Ok(answer);
+                    return Ok(Some(answer));
                 }
                 Heard::Interrupted(draft) => {
                     withheld.into_iter().for_each(|withheld| self.history.give_back(withheld));
-                    self.keep_partial(draft);
-                    return Err(Stop::Interrupted);
+                    let has_words = self.keep_partial(draft);
+                    if !cancel.is_cancelled() {
+                        self.host.emit(EventBody::AnswerCut);
+                        self.notes.extend(has_words.then(|| CUT_SHORT.to_owned()));
+                    }
+                    return cut();
                 }
                 // What a tool read can be refused for ever, and with it every request from now on.
                 Heard::Failed { error: ModelError::Refused { about_content: true, .. }, .. }
@@ -1063,8 +1122,8 @@ impl Agent {
                                 status: error.status(),
                                 offline: matches!(error, ModelError::Offline { .. }),
                             });
-                            if !wait(delay, asked, cancel).await {
-                                return Err(Stop::Interrupted);
+                            if !wait(delay, asked, &answering).await {
+                                return cut();
                             }
                         }
                         Next::GiveUp(more) => {
@@ -1117,18 +1176,15 @@ impl Agent {
         }
     }
 
-    async fn wait_for_quiet(&self, cancel: &CancellationToken) -> Result<(), Stop> {
+    /// False when somebody ended the wait.
+    async fn wait_for_quiet(&self, cancel: &CancellationToken) -> bool {
         let shared = &self.host.shared;
         let until = *lock(&shared.quiet_until);
         let Some(left) = until.and_then(|until| until.duration_since(SystemTime::now()).ok()) else {
-            return Ok(());
+            return true;
         };
         let spread = shared.retry.first_wait.mul_f64(random() * 3.0);
-        if wait(left + spread, shared.retry_now.notified(), cancel).await {
-            Ok(())
-        } else {
-            Err(Stop::Interrupted)
-        }
+        wait(left + spread, shared.retry_now.notified(), cancel).await
     }
 
     pub fn info(&self) -> ModelInfo {
@@ -1184,11 +1240,12 @@ impl Agent {
         }
     }
 
-    /// Keeps the words of an answer that never came to its end.
-    fn keep_partial(&mut self, draft: Draft) {
-        if let Some(text) = draft.into_partial_text() {
-            self.add(Message::assistant(text));
-        }
+    /// Keeps the words of an answer that never came to its end. True when there are some.
+    fn keep_partial(&mut self, draft: Draft) -> bool {
+        let text = draft.into_partial_text();
+        let has_words = text.is_some();
+        text.into_iter().for_each(|text| self.add(Message::assistant(text)));
+        has_words
     }
 
     /// Does what an answer asks for and says how the turn goes on.
@@ -1328,7 +1385,8 @@ impl Agent {
         } else if tries.empty == EMPTY_AGAIN {
             self.notes.push("Your last answer was empty. Go on with the task, or say what you found.".into());
         }
-        if !wait(delay, asked, cancel).await {
+        let answering = lock(&self.host.answering).clone();
+        if !wait(delay, asked, &answering).await && cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);
         }
         Step::Again

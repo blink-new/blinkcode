@@ -45,7 +45,7 @@ fn nothing_goes_out_by_itself_after_a_stop() {
         assert_eq!(person.sent(), [Command::Interrupt]);
         // It may have been done just then. Somebody wanted it to stop all the same.
         let screen = ends(&mut person, outcome);
-        assert!(screen.marks("wait, wh") && !screen.contains("Next   "), "{outcome}: {screen}");
+        assert!(screen.marks("wait, wh") && !screen.contains("Waiting"), "{outcome}: {screen}");
         assert_eq!(prompts(&mut person), Vec::<String>::new(), "{outcome}");
         person.types("y that one?");
         person.press(Code::Enter);
@@ -63,7 +63,7 @@ fn nothing_goes_out_by_itself_after_a_stop() {
 fn a_queued_prompt_belongs_to_the_main_agent() {
     let mut person = Person::with_agents(1);
     person.types("then run the tests");
-    assert!(person.press(Code::Tab).contains("Next        then run the tests"));
+    assert!(person.press(Code::Tab).contains("Waiting     then run the tests"));
     let screen = goes_to_agent(&mut person);
     assert!(!screen.contains("then run the tests"), "{screen}");
     person.types("be brief");
@@ -71,7 +71,13 @@ fn a_queued_prompt_belongs_to_the_main_agent() {
     assert!(screen.marks("be brief") && screen.contains("enter send now"), "{screen}");
     person.press(Code::Enter);
     assert_eq!(person.sent(), [Command::AgentMessage { agent_id: "a1".into(), text: "be brief".into() }]);
+    // Here Up is about what this agent hasn't read, and about nothing else.
     person.press(Code::Up);
+    let asked = person.sent();
+    assert!(
+        matches!(&asked[..], [Command::ChangeUnread { agent_id: Some(id), .. }] if id == "a1"),
+        "{asked:?}"
+    );
     ends(&mut person, "done");
     assert_eq!(prompts(&mut person), ["then run the tests"]);
 }
@@ -91,6 +97,8 @@ fn a_draft_never_gets_into_the_conversation_of_another_agent() {
         let mut person = Person::with_agents(1);
         person.types("an earlier one");
         person.press(Code::Enter);
+        // It was read, so Up finds it among the earlier prompts and not above the line.
+        person.sees(None, message("user", "an earlier one"));
         person.sent();
         person.types("for the main one");
         cover(&mut person);
@@ -579,27 +587,32 @@ fn what_was_sent_is_seen_until_it_is_read() {
     };
     let screen = send(&mut person, "also the docs");
     let waits = row(&screen, "also the docs");
-    assert!(waits.contains("Sent  ") && waits.trim_end().ends_with("read after this step"), "{screen}");
+    assert!(waits.contains("Waiting  ") && waits.trim_end().ends_with("after this answer"), "{screen}");
     send(&mut person, "and the docs again");
     person.types("then the tests");
     let screen = person.press(Code::Tab);
     let at = |words: &str| screen.lines().position(|row| row.contains(words)).unwrap();
-    assert!(at("also the docs") < at("the docs again") && at("the docs again") < at("Next  "), "{screen}");
-    assert!(!goes_to_agent(&mut person).contains("Sent  "), "{}", person.screen());
+    assert!(
+        at("also the docs") < at("the docs again") && at("the docs again") < at("then the tests"),
+        "{screen}"
+    );
+    assert!(!goes_to_agent(&mut person).contains("Waiting  "), "{}", person.screen());
     person.press(Code::Escape);
 
     // The first one was read, and the second came a moment too late for that.
     person.sees(None, read(&["also the docs"]));
     let screen = person.screen();
     assert_eq!(screen.matches("also the docs").count(), 1, "{screen}");
-    assert!(!row(&screen, "also the docs").contains("Sent") && row(&screen, "docs again").contains("Sent"));
+    assert!(
+        !row(&screen, "also the docs").contains("Waiting") && row(&screen, "docs again").contains("Waiting")
+    );
     // A hook says something beside it, and the program has taken an unseen letter out of it.
     person.sees(
         None,
         read(&["<program-note>\nFrom a hook of the person: hm\n</program-note>", "and the docs, again"]),
     );
     let screen = person.screen();
-    assert!(!screen.contains("Sent  ") && screen.contains("and the docs, again"), "{screen}");
+    assert!(!screen.contains("after this answer") && screen.contains("and the docs, again"), "{screen}");
     // Taking back is only for what is still here.
     assert!(person.press(Code::Up).marks("then the tests"));
     person.ctrl('u');
@@ -608,11 +621,11 @@ fn what_was_sent_is_seen_until_it_is_read() {
     let part = json!({"type": "text", "text": "one more thing"});
     person.sees(None, json!({"type": "prompts_returned", "prompts": [[part]]}));
     let screen = ends(&mut person, "interrupted");
-    assert!(screen.marks("one more thing") && !screen.contains("Sent  "), "{screen}");
+    assert!(screen.marks("one more thing") && !screen.contains("Waiting  "), "{screen}");
     // Nobody waits for the first words of a turn.
-    assert!(!person.press(Code::Enter).contains("Sent  "), "{}", person.screen());
+    assert!(!person.press(Code::Enter).contains("Waiting  "), "{}", person.screen());
     person.sees(None, json!({"type": "turn_started", "turn": 2}));
-    assert!(!person.screen().contains("Sent  "), "{}", person.screen());
+    assert!(!person.screen().contains("Waiting  "), "{}", person.screen());
 }
 
 /// 2A15: what was emptied or refused, and so never sent, isn't among the earlier prompts. Up still brings it back.
@@ -658,7 +671,7 @@ fn what_was_sent_to_an_agent_is_seen_until_it_is_read() {
     person.types("be brief");
     let screen = person.press(Code::Enter);
     let row = |screen: &str| screen.lines().find(|row| row.contains("be brief")).unwrap_or("").to_owned();
-    assert!(row(&screen).contains("Sent  ") && screen.contains("read after this step"), "{screen}");
+    assert!(row(&screen).contains("Waiting  ") && screen.contains("after this answer"), "{screen}");
     assert_eq!(person.sent(), [Command::AgentMessage { agent_id: "a1".into(), text: "be brief".into() }]);
     assert!(!person.press(Code::Escape).contains("be brief"), "{}", person.screen());
 
@@ -666,7 +679,7 @@ fn what_was_sent_to_an_agent_is_seen_until_it_is_read() {
     person.sees(Some("a1"), message("user", "be brief"));
     let screen = goes_to_agent(&mut person);
     assert_eq!(screen.matches("be brief").count(), 1, "{screen}");
-    assert!(!screen.contains("Sent  "), "{screen}");
+    assert!(!screen.contains("Waiting  "), "{screen}");
 
     person.types("and use tabs");
     person.press(Code::Enter);
@@ -675,7 +688,7 @@ fn what_was_sent_to_an_agent_is_seen_until_it_is_read() {
     person.sees(Some("a1"), json!({"type": "prompts_returned", "prompts": [[part]]}));
     assert!(!person.screen().contains("and use tabs"), "{}", person.screen());
     let screen = goes_to_agent(&mut person);
-    assert!(screen.marks("and use tabs") && !screen.contains("Sent  "), "{screen}");
+    assert!(screen.marks("and use tabs") && !screen.contains("Waiting  "), "{screen}");
 }
 
 /// S26: reading a file or the clipboard takes a moment. What comes of it belongs to the conversation in which it was

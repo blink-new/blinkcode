@@ -596,8 +596,10 @@ mod several_agents {
         };
         queue(&mut app, "first");
         let both = queue(&mut app, "second");
-        assert!(both.contains("Next        first") && both.contains("Then        second"), "{both}");
-        assert!(press(&mut app, Code::Up, false).marks("second"));
+        assert!(both.contains("Waiting     first") && both.contains("            second"), "{both}");
+        // The last one is marked, and Enter brings it into the prompt.
+        press(&mut app, Code::Up, false);
+        assert!(press(&mut app, Code::Enter, false).marks("second"));
         press(&mut app, Code::Char('c'), true);
         assert_eq!(app.take_commands(), [Command::Interrupt]);
         let end = |outcome: &str| {

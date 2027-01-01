@@ -14,8 +14,8 @@ pub(super) enum Again {
     Discard,
     StopAgent(String),
     StopAllAgents,
-    /// Ctrl+X Ctrl+E opens the editor, as in a shell.
-    Editor,
+    /// Ctrl+X begins several: Ctrl+E opens the editor, as in a shell, Ctrl+S sends at once, and Enter after this turn.
+    CtrlX,
     /// `x` takes a rule away that protects something.
     RemoveRule(crate::rules_page::RuleRow),
 }

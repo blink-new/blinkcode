@@ -239,6 +239,13 @@ impl Host for Folder {
         look::shortcuts().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
     }
 
+    fn keys_elsewhere(&self) -> String {
+        let Ok(config) = look::load(&self.path) else { return String::new() };
+        let home = config.paths().home.as_ref().filter(|_| config.settings().claude_files != Some(false));
+        let file = home.map(|home| home.join(".claude/keybindings.json"));
+        file.and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
+    }
+
     fn save_shortcuts(&self, text: &str) -> Result<(), String> {
         let file = look::shortcuts().ok_or("your home folder isn't known")?;
         look::replace(&file, text).map_err(|error| error.to_string())

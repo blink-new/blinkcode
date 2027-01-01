@@ -41,7 +41,7 @@ impl AgentHost {
         self.emit(EventBody::OwnStarted { id: id.clone(), command: command.clone() });
         let started = Instant::now();
         let began = self.shared.evidence.now();
-        let held = self.shared.switches.hold(None, &id, CancellationToken::new());
+        let held = self.shared.switches.hold_own(&id, CancellationToken::new());
         // Nobody watches what the person does with their files, so what isn't known to be harmless counts as a
         // change. For Git, which they call most, it is worth a look.
         let only_tells_git = only_tells_git(&command);

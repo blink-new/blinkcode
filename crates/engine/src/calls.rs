@@ -83,7 +83,10 @@ impl AgentHost {
         }
         let mut plans = self.plan(&calls);
         let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
-        self.ask_about_many(&mut plans).await;
+        // Nobody is asked about what won't run.
+        if !self.is_hurried.load(Ordering::SeqCst) {
+            self.ask_about_many(&mut plans).await;
+        }
         let mut results: Vec<Option<ToolResult>> = vec![None; calls.len()];
         let mut at = 0;
         while at < plans.len() {
@@ -184,6 +187,12 @@ impl AgentHost {
         // From here on it can also be ended alone.
         let held = self.shared.switches.hold(self.id.as_deref(), &id, cancel.child_token());
         let cancel = held.stop.clone();
+        if self.is_hurried.load(Ordering::SeqCst) {
+            // What ran before it may not be over, and the person may want something else by now.
+            let text = "Not run: the person wrote something before it began. Read that first. Then call it again if it is \
+                        still wanted.";
+            return self.finish(&id, refused(text.into()), Duration::ZERO, None);
+        }
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(&id, live, &cancel);
         let mut access = match ready.tool.access(&ready.input, &context) {

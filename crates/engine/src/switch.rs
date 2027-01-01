@@ -14,6 +14,8 @@ use crate::lock;
 struct Switch {
     stop: CancellationToken,
     behind: CancellationToken,
+    /// An agent waits for its end. Nobody waits for what the person runs.
+    is_waited_for: bool,
 }
 
 /// The switches of everything that runs, by the agent and the id of its call. Some models count
@@ -33,8 +35,24 @@ pub(crate) struct Held {
 }
 
 impl Switches {
+    /// For a call of this agent.
     pub fn hold(self: &Arc<Self>, agent: Option<&str>, id: &str, stop: CancellationToken) -> Held {
-        let switch = Switch { stop: stop.clone(), behind: CancellationToken::new() };
+        self.hold_as(agent, id, stop, true)
+    }
+
+    /// For a command of the person.
+    pub fn hold_own(self: &Arc<Self>, id: &str, stop: CancellationToken) -> Held {
+        self.hold_as(None, id, stop, false)
+    }
+
+    fn hold_as(
+        self: &Arc<Self>,
+        agent: Option<&str>,
+        id: &str,
+        stop: CancellationToken,
+        is_waited_for: bool,
+    ) -> Held {
+        let switch = Switch { stop: stop.clone(), behind: CancellationToken::new(), is_waited_for };
         let of = (agent.map(str::to_owned), id.to_owned());
         lock(&self.0).insert(of.clone(), switch);
         Held { all: Arc::clone(self), of, stop }
@@ -60,6 +78,13 @@ impl Switches {
 
     pub fn send_behind(&self, id: &str) -> bool {
         self.get(id).map(|switch| switch.behind.cancel()).is_some()
+    }
+
+    /// Nobody waits any longer for the calls of this agent, as far as they can go on alone.
+    pub fn send_all_behind(&self, agent: Option<&str>) {
+        let all = lock(&self.0);
+        let its = all.iter().filter(|((of, _), switch)| of.as_deref() == agent && switch.is_waited_for);
+        its.for_each(|(_, switch)| switch.behind.cancel());
     }
 
     /// Until the call is stopped alone. Never for one that isn't there.
@@ -102,5 +127,17 @@ mod tests {
         assert!(all.stop("1") && main.stop.is_cancelled() && !agent.stop.is_cancelled());
         drop((second, agent, main));
         assert!(!all.stop("0") && !all.stop("1"));
+    }
+
+    #[test]
+    fn only_what_an_agent_waits_for_goes_behind() {
+        let all = Arc::new(Switches::default());
+        let ours = all.hold(None, "0", CancellationToken::new());
+        let other = all.hold(Some("a1"), "0", CancellationToken::new());
+        let own = all.hold_own("own1", CancellationToken::new());
+        all.send_all_behind(None);
+        let is_behind = |agent, id: &str| all.of(agent, id).unwrap().behind.is_cancelled();
+        assert!(is_behind(None, "0") && !is_behind(Some("a1"), "0") && !is_behind(None, "own1"));
+        drop((ours, other, own));
     }
 }

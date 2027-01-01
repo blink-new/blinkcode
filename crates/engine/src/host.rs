@@ -390,6 +390,15 @@ impl Input {
     pub fn wakes(&self) -> bool {
         !matches!(self, Self::Aside(_) | Self::Own(_) | Self::Look)
     }
+
+    fn prompt(&self) -> Option<&Vec<Part>> {
+        if let Self::Prompt(parts) = self { Some(parts) } else { None }
+    }
+
+    /// Whether it is a reason to ask a model.
+    pub fn is_to_be_answered(&self) -> bool {
+        matches!(self, Self::Prompt(_) | Self::Note(_))
+    }
 }
 
 /// One agent, as its tools and the session see it while it works.
@@ -418,6 +427,13 @@ pub(crate) struct AgentHost {
     pub behind: Mutex<BTreeMap<String, Box<dyn Watch>>>,
     /// The turn that runs now.
     pub turn: Mutex<CancellationToken>,
+    /// The answer that is waited for now, with every pause before it. It ends with the turn, or alone when the person
+    /// wants to be read.
+    pub answering: Mutex<CancellationToken>,
+    /// The person wants to be read before anything new begins. Until the next look at the inbox.
+    pub is_hurried: AtomicBool,
+    /// Its inbox holds what another agent wants from it, which the person can't take back.
+    has_new_task: AtomicBool,
     /// A hook wants the turn to end, with its words for the person.
     pub stopped: Mutex<Option<String>>,
     /// The agent that started this one.
@@ -474,6 +490,9 @@ impl AgentHost {
                 background: Mutex::default(),
                 behind: Mutex::default(),
                 turn: Mutex::new(CancellationToken::new()),
+                answering: Mutex::default(),
+                is_hurried: AtomicBool::new(false),
+                has_new_task: AtomicBool::new(false),
                 stopped: Mutex::default(),
                 parent: None,
                 depth: 0,
@@ -603,7 +622,28 @@ impl AgentHost {
     /// an interrupt belong to the next turn.
     pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
         let mut inbox = lock(&self.inbox);
-        (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
+        if turn.is_cancelled() {
+            return None;
+        }
+        // Whoever was in a hurry is read now.
+        *lock(&self.answering) = turn.child_token();
+        self.is_hurried.store(false, Ordering::SeqCst);
+        self.has_new_task.store(false, Ordering::SeqCst);
+        Some(inbox.drain(..).collect())
+    }
+
+    /// The person doesn't want to wait until what they wrote is read: what runs goes on without us, nothing new
+    /// begins, and an answer ends where it is. Nothing happens when all of it was read.
+    pub fn hurry(&self) {
+        // Nobody takes the words out meanwhile, so none is hurried for that was read.
+        let inbox = lock(&self.inbox);
+        if !inbox.iter().any(|input| matches!(input, Input::Prompt(_))) {
+            return;
+        }
+        // First this: a call that begins now either sees it, or has its switch already.
+        self.is_hurried.store(true, Ordering::SeqCst);
+        self.shared.switches.send_all_behind(self.id.as_deref());
+        lock(&self.answering).cancel();
     }
 
     /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
@@ -642,6 +682,37 @@ impl AgentHost {
 
     pub fn take_back_prompts(&self) -> Vec<Vec<Part>> {
         take_prompts(&mut lock(&self.inbox))
+    }
+
+    /// Puts `now` in the place of the prompts nobody has read, if those are still `was`, and says what waits after
+    /// that. Everything else in the inbox keeps its place.
+    pub fn change_unread(&self, request_id: String, was: &[Vec<Part>], now: Vec<Vec<Part>>) {
+        let mut inbox = lock(&self.inbox);
+        let unread = || inbox.iter().filter_map(Input::prompt);
+        // A task is no word of the person. It is read in a moment, and they can't change it.
+        let changed = !self.has_new_task.load(Ordering::SeqCst) && unread().eq(was);
+        let prompts = if changed {
+            let mut next = now.iter().cloned().map(Input::Prompt);
+            let keep = |input: Input| if input.prompt().is_some() { next.next() } else { Some(input) };
+            let kept: Vec<Input> = inbox.drain(..).filter_map(keep).collect();
+            inbox.extend(kept);
+            inbox.extend(next);
+            now
+        } else {
+            unread().cloned().collect()
+        };
+        // Before the inbox is free: else the words could be told as read first, and as waiting after that.
+        self.emit(EventBody::Unread { request_id, changed, prompts });
+    }
+
+    /// What another agent, or the program, wants this one to do.
+    pub fn give_task(&self, parts: Vec<Part>) {
+        let mut inbox = lock(&self.inbox);
+        self.has_new_task.store(true, Ordering::SeqCst);
+        inbox.push_back(Input::Prompt(parts));
+        drop(inbox);
+        self.woken.notify_one();
+        self.spoken.notify_waiters();
     }
 
     /// Whether something waits that should start a turn.

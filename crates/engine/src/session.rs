@@ -590,6 +590,7 @@ impl Desk {
         if matches!(
             command,
             Command::Prompt { .. }
+                | Command::ReadNow { .. }
                 | Command::Permission { .. }
                 | Command::Answer { .. }
                 | Command::AnswerPlan { .. }
@@ -617,6 +618,22 @@ impl Desk {
                 }
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
+            }
+            Command::ReadNow { agent_id: None } => self.host.hurry(),
+            Command::ReadNow { agent_id: Some(id) } => {
+                if let Some(host) = shared.crew.host_of(&id) {
+                    host.hurry();
+                }
+            }
+            Command::ChangeUnread { request_id, was, now, agent_id } => {
+                let host = match &agent_id {
+                    None => Some(Arc::clone(&self.host)),
+                    Some(id) => shared.crew.host_of(id),
+                };
+                match host {
+                    Some(host) => host.change_unread(request_id, &was, now),
+                    None => self.host.emit(EventBody::Unread { request_id, changed: false, prompts: vec![] }),
+                }
             }
             Command::Loop { words } => {
                 let read = self.schedules.read_loop(&words);
@@ -827,6 +844,7 @@ impl Desk {
     fn start(&mut self) {
         let Some(mut agent) = self.resting.take() else { return };
         self.held = false;
+        agent.has_words = self.host.has_work();
         let cancel = CancellationToken::new();
         *lock(&self.host.turn) = cancel.clone();
         // Between two turns a wish to make room is no turn of its own.
@@ -921,7 +939,7 @@ impl Desk {
             self.host.purses.limit_round(Some(purse));
             self.host.shared.is_alone.store(true, Ordering::Relaxed);
             let parts = [prompt, from_program(&note)].map(|text| Part::Text { text });
-            self.host.deliver(Input::Prompt(parts.into()));
+            self.host.give_task(parts.into());
             self.start();
         }
     }
@@ -1069,6 +1087,8 @@ impl Desk {
                 agent.say_end();
             }
         }
+        // Nobody reads them any more. So the session's file has them, and whoever opens it again finds them.
+        self.give_back(self.host.take_back_prompts());
         self.swarm.close(SHUTDOWN).await;
         self.host.shared.switches.stop_all();
         let own = async { while self.own.join_next().await.is_some() {} };

@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::event::{Todo, TodoStatus};
 
-use super::*;
+use super::{in_line::When, *};
 use crate::{
     areas::Hit,
     choices::{self, Keyboard},
@@ -34,14 +34,15 @@ const START: usize = 14;
 /// More that the program has to say about the start goes before it.
 const MOST_NOTES: usize = 6;
 
-/// What the two keys do with a prompt while the model works.
-const NOW_OR_LATER: &str = "enter send now    tab after this";
-/// Behind the words that a step back brought.
+/// What `send-now` is, wherever it is bound to.
+const NOW: Key = Key { ctrl: true, ..Key::new(Code::Enter) };
+/// When a prompt is read that was sent while it works.
+const NEXT: &str = "next step";
+const AFTER: &str = "after this";
 /// A name in the row of keys.
 const LONGEST_TO_STOP: usize = 24;
 /// An opened paste goes back into one word.
 const FOLDS: &str = "ctrl+o fold";
-const MARKED: &str = "type to replace    → edit";
 /// Cells for what the model thinks right now.
 const LEAST_THOUGHT: usize = 16;
 
@@ -192,8 +193,8 @@ impl App {
             panel.in_frame = false;
         }
         let above = bottom;
-        if !self.queue.is_empty() || self.on_its_way().next().is_some() {
-            bottom = self.draw_queue(screen, place, bottom.saturating_sub(1));
+        if self.count_in_line() > 0 {
+            bottom = self.draw_line(screen, place, bottom.saturating_sub(1));
         }
         bottom = self.draw_steps(screen, place, bottom);
         bottom = self.draw_goal(screen, place, bottom);
@@ -217,7 +218,7 @@ impl App {
             && self.reading.is_none()
             && self.shown_agent.is_none()
             && self.turn.is_none()
-            && self.queue.is_empty()
+            && self.line.later.is_empty()
             // Its row has no place there, and a goal that rests is what one came back for.
             && !self.goals.has_goal()
             && self.waits_for_money().is_none();
@@ -482,42 +483,74 @@ impl App {
         row
     }
 
-    /// Over the line, where they were typed: what was sent and nobody has read, and then the prompts for after this
-    /// turn.
-    fn draw_queue(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+    /// Over the prompt, where they were typed: what nobody has read yet, each with the word for when that will be.
+    fn draw_line(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         const MOST: usize = 3;
-        const TAKES_BACK: &str = "up takes it back";
-        // It has gone out, so nothing here takes it back.
-        let sent = self.on_its_way().map(|sent| {
-            let words = Words::of(&sent.parts.iter().collect::<Vec<_>>()).into_text();
-            (
-                "Sent",
-                if words.trim().is_empty() { "a picture".to_owned() } else { words },
-                "read after this step",
-            )
-        });
-        let queued = self.queue.iter().enumerate().map(|(at, queued)| {
-            let hint = if at + 1 == self.queue.len() { TAKES_BACK } else { "" };
-            (if at == 0 { "Next" } else { "Then" }, queued.for_editor(), hint)
-        });
-        let all: Vec<_> = sent.chain(queued).collect();
-        let mut row = bottom;
-        for (name, words, hint) in all.iter().rev().take(MOST.min(bottom / 4)) {
-            row -= 1;
-            let mut line = frame::label(name, SOFT);
+        let rows = self.rows_in_line();
+        let marked = self.marked_in_line();
+        let count = rows.len().min(MOST.min(bottom / 4).max(1));
+        let hidden = rows.len() - count;
+        // What comes first matters most, unless the keys are somewhere else.
+        let first = marked.map_or(0, |at| (at + 1).saturating_sub(count));
+        let top = bottom.saturating_sub(count);
+        let mut before = String::new();
+        for (row, (at, item)) in (top..bottom).zip(rows.iter().enumerate().skip(first)) {
+            let name = match row {
+                _ if row == top && count == 1 && hidden > 0 => format!("{} waiting", rows.len()),
+                _ if row == top => "Waiting".to_owned(),
+                _ if row + 1 == bottom && hidden > 0 => format!("{hidden} more"),
+                _ => String::new(),
+            };
+            let when = self.when_in_words(item.when);
+            // Those that are read together say it once.
+            let hint = if when == before { "" } else { &*when };
+            let mut line = frame::label(&name, SOFT);
             // Of a paste of megabytes only the beginning is seen.
-            let end = words.char_indices().nth(1_000).map_or(words.len(), |(at, _)| at);
-            let text = text::prose(&words[..end]).replace('\n', " ");
-            line.push(&text::shorten(&text, place.width.saturating_sub(VERBS + hint.len() + 2)), TEXT);
-            line.push(&" ".repeat(place.width.saturating_sub(line.width() + hint.len())), TEXT);
+            let end = item.words.char_indices().nth(1_000).map_or(item.words.len(), |(at, _)| at);
+            let words = text::prose(&item.words[..end]).replace('\n', " ");
+            let room = place.width.saturating_sub(VERBS + text::width(&when) + 2);
+            line.push(&text::shorten(&words, room), if marked == Some(at) { TEXT } else { SOFT });
+            line.push(&" ".repeat(place.width.saturating_sub(line.width() + text::width(hint))), SOFT);
             line.push(hint, SOFT);
             screen.put_line(place.left, row, place.right, &line);
-            if *hint == TAKES_BACK {
-                let cols = place.right.saturating_sub(hint.len())..place.right;
-                screen.areas.push(Area::new(row, cols, Hit::Key(Code::Up.into())));
+            if marked == Some(at) {
+                frame::choose(screen, place, row, signs::CHOSEN);
             }
+            screen.areas.push(Area::new(row, place.left..place.right, Hit::InLine(at)));
+            before = when;
         }
-        row
+        top
+    }
+
+    fn when_in_words(&self, when: When) -> String {
+        const LONGEST: usize = 20;
+        match when {
+            When::AfterTurn => "after this turn".to_owned(),
+            When::Leaves => "after this turn, leaves this session".to_owned(),
+            When::Next => match self.transcript.runs_now().as_slice() {
+                _ if self.turn.as_ref().is_some_and(|turn| turn.retry.is_some()) => {
+                    "when it goes on".to_owned()
+                }
+                [] => "after this answer".to_owned(),
+                [(what, since)] => {
+                    let took = format::elapsed(self.now.saturating_sub(*since));
+                    // Half a command says less than none.
+                    let what = Some(one_line(what)).filter(|what| text::width(what) <= LONGEST);
+                    format!("after {}, {took}", what.as_deref().unwrap_or("this command"))
+                }
+                several => format!("after {} calls", several.len()),
+            },
+        }
+    }
+
+    /// What the keys do with the one that is marked above.
+    fn draw_keys_of_line(&self, screen: &mut Screen, place: &Place, row: usize) {
+        let now = self.key_for_now();
+        let keys =
+            [("enter", "edit"), ("delete", "remove"), ("shift+↑↓", "move"), (&*now, "now"), ("esc", "back")];
+        let line = choices::keys_without(&keys, &[3, 4, 2], place.width.saturating_sub(2));
+        let end = screen.put_line(place.left, row, place.right, &line);
+        screen.highlight(place.left, row, end, Paper::Field);
     }
 
     /// All steps, or in a small window one row with how far it is.
@@ -571,14 +604,18 @@ impl App {
         let first = frame::field(screen, place, bottom, (count, pad), sign);
         let top = first + pad;
         screen.put(place.left, bottom.saturating_sub(1), place.right, &facts, WARN.on(Paper::Field));
-        for (at, row) in rows.iter().skip(skipped).take(count).enumerate() {
+        // While the keys are for what waits above, they stand here, and what was being written comes back after that.
+        let is_covered = self.marked_in_line().is_some();
+        for (at, row) in rows.iter().skip(skipped).take(count).enumerate().filter(|_| !is_covered) {
             frame::put_in_field(screen, place, top + at, &row.line);
             if is_marked {
                 let end = place.left + row.line.width();
                 screen.highlight(place.left, top + at, end, Paper::Selected);
             }
         }
-        if self.draft.is_empty() {
+        if is_covered {
+            self.draw_keys_of_line(screen, place, top);
+        } else if self.draft.is_empty() {
             self.draw_hint(screen, place, top, is_start);
         } else if let Some(hint) =
             self.what_may_follow().filter(|_| self.menu.is_none() && place.width > col + 1)
@@ -617,30 +654,69 @@ impl App {
                 taken = Some(at);
             }
         }
-        let ways = if is_marked { MARKED } else { NOW_OR_LATER };
-        let has_room = |wide: usize| place.left + wide + text::width(ways) + 5 < place.right;
-        let mut shown = (top..).zip(rows.iter().skip(skipped).take(count));
-        // Beside the words, and below them when they are as wide as the window.
-        let beside =
-            shown.find(|(at, row)| taken != Some(*at) && has_room(row.line.width())).map(|(at, _)| at);
-        let below = (pad > 0 && facts.is_empty() && has_room(0)).then_some(top + count);
-        if let Some(at) = beside.or(below).filter(|_| is_marked || self.has_two_ways()) {
-            let mut from = place.right - text::width(ways) - 2;
-            for part in ways.split_inclusive(' ') {
-                let is_key = matches!(part.trim(), "enter" | "tab" | "→");
-                let style = if is_key { ACCENT.bold() } else { SOFT };
-                from = screen.put(from, at, place.right, part, style.on(Paper::Field));
+        // Beside the words, and below them when they are as wide as the window. As many keys as there is room for.
+        for ways in self.ways_of_prompt(is_marked).iter().filter(|ways| !ways.is_empty() && !is_covered) {
+            let wide = ways.iter().map(|(key, does)| text::width(key) + 1 + text::width(does)).sum::<usize>()
+                + 4 * (ways.len() - 1);
+            let has_room = |words: usize| place.left + words + wide + 5 < place.right;
+            let mut shown = (top..).zip(rows.iter().skip(skipped).take(count));
+            let beside = shown.find(|(at, row)| taken != Some(*at) && has_room(row.line.width()));
+            let below = (pad > 0 && facts.is_empty() && has_room(0)).then_some(top + count);
+            let Some(at) = beside.map(|(at, _)| at).or(below) else { continue };
+            let mut from = place.right - wide - 2;
+            for (key, does) in ways {
+                let style = if *key == "type" { SOFT } else { ACCENT.bold() };
+                let after = screen.put(from, at, place.right, key, style.on(Paper::Field));
+                from = screen.put(after, at, place.right, &format!(" {does}"), SOFT.on(Paper::Field)) + 4;
             }
+            break;
         }
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
         let above = self.draw_pictures(screen, place, first);
-        screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
+        let cursor = ((place.left + col).min(screen.cols() - 1), top + row - skipped);
+        screen.cursor = (!is_covered).then_some(cursor);
         above
     }
 
+    /// What the keys do with the words in the prompt, where that isn't what everybody expects. The longest first.
+    fn ways_of_prompt(&self, is_marked: bool) -> Vec<Vec<(String, &'static str)>> {
+        let ways = |keys: &[(&str, &'static str)]| -> Vec<(String, &'static str)> {
+            keys.iter().map(|(key, does)| ((*key).to_owned(), *does)).collect()
+        };
+        if is_marked {
+            return vec![ways(&[("type", "to replace"), ("→", "edit")])];
+        }
+        if self.is_editing_in_line() {
+            return vec![
+                ways(&[("enter", "put it back"), ("esc", "leave it as it was")]),
+                ways(&[("enter", "put it back")]),
+            ];
+        }
+        if self.has_come_back() {
+            return vec![ways(&[("enter", "send"), ("ctrl+c", "clear")])];
+        }
+        if !self.has_ways_to_send() {
+            return Vec::new();
+        }
+        let (enter, tab) = if self.look.enter_waits { (AFTER, NEXT) } else { (NEXT, AFTER) };
+        let now = self.key_for_now();
+        vec![
+            ways(&[("enter", enter), (&now, "now"), ("tab", tab)]),
+            ways(&[(&now, "now"), ("tab", tab)]),
+            ways(&[(&now, "now")]),
+        ]
+    }
+
+    /// Ctrl+Enter, or what does the same where the terminal doesn't tell that from Enter.
+    pub(super) fn key_for_now(&self) -> String {
+        const ALWAYS: &str = "ctrl+x ctrl+s";
+        let key = self.key_for("send-now").filter(|key| *key != "ctrl+enter" || self.has_ctrl_enter);
+        key.unwrap_or_else(|| ALWAYS.to_owned())
+    }
+
     /// While it works a prompt can go out at once or wait for the end, and nothing else has the end of its first row.
-    fn has_two_ways(&self) -> bool {
+    fn has_ways_to_send(&self) -> bool {
         let is_prompt = !self.draft.is_blank() && !self.draft.is_own() && !self.is_command;
         let is_free = self.menu.is_none() && self.panel.is_none() && !self.has_covered_draft();
         self.turn.is_some() && self.shown_agent.is_none() && is_prompt && is_free
@@ -732,6 +808,21 @@ impl App {
             return;
         }
         let mut right = place.right.saturating_sub(2);
+        if self.count_in_line() > 0 {
+            // Nothing is nearer now than what waits right above.
+            let now = self.key_for_now();
+            for (key, does, hit) in [(&*now, " now", NOW), ("↑", " change", Code::Up.into())] {
+                let from = right.saturating_sub(text::width(key) + does.len());
+                if from < end + 4 {
+                    break;
+                }
+                let after = screen.put(from, row, right, key, ACCENT.bold().on(Paper::Field));
+                screen.put(after, row, right, does, SOFT.on(Paper::Field));
+                screen.areas.push(Area::new(row, from..right, Hit::Key(hit)));
+                right = from.saturating_sub(4);
+            }
+            return;
+        }
         for (key, does) in [("?", " help"), ("/", " commands"), ("@", " files")] {
             let from = right.saturating_sub(key.len() + does.len());
             if from < end + 4 {

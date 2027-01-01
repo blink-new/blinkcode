@@ -49,9 +49,11 @@ use windows as system;
 pub use system::window;
 
 use crate::{
-    Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme,
+    Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme, Waits,
     app::{Effect, key_name},
-    attach, drafts, history,
+    attach,
+    composer::Kept,
+    drafts, history,
     input::Input,
     look::foot::effort_name,
     own, shortcuts, small,
@@ -154,6 +156,8 @@ pub enum Ended {
     Switched {
         session: Option<String>,
         draft: Words,
+        /// What waited behind the command that leads there.
+        later: Vec<Waits>,
         /// The next one is on the same screen.
         look: Look,
         /// What stands on it.
@@ -425,6 +429,7 @@ impl Window<'_> {
                 self.is_dirty = true;
             }
             if let Some(ended) = self.handle(app, batch)? {
+                self.keep_line(app);
                 return Ok(ended);
             }
             app.take_commands().into_iter().for_each(&mut *send);
@@ -433,7 +438,9 @@ impl Window<'_> {
                     Effect::Quit => return Ok(Ended::Left),
                     Effect::Switch(session) => {
                         let (draft, _) = app.left_behind();
-                        return Ok(Ended::Switched { session, draft, look: app.look(), mode: app.mode() });
+                        let later = app.rest_of_line();
+                        let (look, mode) = (app.look(), app.mode());
+                        return Ok(Ended::Switched { session, draft, later, look, mode });
                     }
                     Effect::Session(wish) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -467,10 +474,7 @@ impl Window<'_> {
                         });
                     }
                     Effect::Remember { words, is_own } => self.remember(app, words, is_own),
-                    Effect::KeepDraft { name, draft } => {
-                        let folder = app.folder().to_owned();
-                        self.write_beside_history(move |path| drafts::keep(path, &folder, &name, draft));
-                    }
+                    Effect::KeepDraft { name, draft } => self.keep_draft(app, name, draft),
                     Effect::DropDraft(name) => {
                         self.write_beside_history(move |path| drafts::drop_one(path, &name));
                     }
@@ -898,6 +902,11 @@ impl Window<'_> {
                     app.show_changes(&since, found);
                     self.is_dirty = true;
                 }
+                Message::KeysElsewhere(text) => {
+                    if app.set_keys_elsewhere(text) {
+                        app.set_shortcuts(&self.shortcuts);
+                    }
+                }
                 Message::Shortcuts(text, said) => {
                     // Read again whenever the window comes to the front, and seldom different.
                     if text != self.shortcuts {
@@ -1062,7 +1071,12 @@ impl Window<'_> {
                 }
                 Report::Answer(Answer::Cursor(row, col)) => self.cursor(app, (row, col)),
                 Report::Answer(Answer::Name(name)) => app.set_wheel(events_for_a_notch(&name)),
-                Report::Answer(answer) => self.answer(answer),
+                Report::Answer(answer) => {
+                    if answer == Answer::Keyboard {
+                        app.tells_ctrl_enter();
+                    }
+                    self.answer(answer);
+                }
             }
         }
     }
@@ -1223,7 +1237,10 @@ impl Window<'_> {
 
     fn read_shortcuts(&self) {
         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-        thread::spawn(move || inbox.system(Message::Shortcuts(host.shortcuts(), None)));
+        thread::spawn(move || {
+            inbox.system(Message::KeysElsewhere(host.keys_elsewhere()));
+            inbox.system(Message::Shortcuts(host.shortcuts(), None));
+        });
     }
 
     /// The first frame doesn't wait for a file.
@@ -1239,6 +1256,21 @@ impl Window<'_> {
     }
 
     /// A full disk costs the history, not the work.
+    /// The window is gone, and with it what waited on it.
+    fn keep_line(&self, app: &mut App) {
+        app.keep_line();
+        for effect in app.take_effects() {
+            if let Effect::KeepDraft { name, draft } = effect {
+                self.keep_draft(app, name, draft);
+            }
+        }
+    }
+
+    fn keep_draft(&self, app: &App, name: String, draft: Kept) {
+        let folder = app.folder().to_owned();
+        self.write_beside_history(move |path| drafts::keep(path, &folder, &name, draft));
+    }
+
     fn write_beside_history(&self, write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static) {
         if let Some(path) = self.history.clone() {
             self.saver.add(move || drop(write(&path)));

@@ -384,6 +384,10 @@ impl Crew {
         }
     }
 
+    pub fn host_of(&self, id: &str) -> Option<Arc<AgentHost>> {
+        lock(&self.members).get(id).map(|member| Arc::clone(&member.host))
+    }
+
     pub fn no_agent(&self, id: &str) -> String {
         let known = lock(&self.members).keys().cloned().collect::<Vec<_>>().join(", ");
         let known =
@@ -724,7 +728,7 @@ impl AgentHost {
         if let Some(messages) = remembers {
             agent.resume(messages, 0);
         }
-        host.deliver(Input::Prompt(parts));
+        host.give_task(parts);
         let member = Member {
             host,
             resting: Some(agent),
@@ -852,7 +856,7 @@ impl AgentHost {
                 "There is no agent {id} to go on with. There are: {known}. Start a new one and tell it what it needs."
             ));
         };
-        member.host.deliver(Input::Prompt(vec![Part::Text { text: words.to_owned() }]));
+        member.host.give_task(vec![Part::Text { text: words.to_owned() }]);
         if !member.begin(stop) {
             return Err(format!("Agent {id} is still at work. It reads your words before its next step."));
         }
@@ -963,6 +967,7 @@ impl AgentHost {
         loop {
             let turn = halt.child_token();
             *lock(&host.turn) = turn.clone();
+            agent.has_words = true;
             let outcome = agent.turn(turn).await;
             agent.say_end();
             if outcome != TurnOutcome::Done || lock(&host.background).is_empty() {

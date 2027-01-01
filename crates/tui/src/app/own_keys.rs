@@ -70,12 +70,13 @@ impl App {
         true
     }
 
-    /// The only place that makes such a command, and only Enter leads here.
-    pub(super) fn run_own(&mut self) {
+    /// The line in the prompt, when it may run as it stands there. Otherwise it says why not.
+    pub(super) fn checked_own(&mut self) -> Option<String> {
         let text = self.draft.full_text();
         let command = text.trim();
         if self.shown_agent.is_some() {
-            return self.say("Run commands in the main conversation    esc back");
+            self.say("Run commands in the main conversation    esc back");
+            return None;
         }
         let seen = text::exact(command);
         if seen != command {
@@ -85,22 +86,36 @@ impl App {
                 .filter(|letter| text::exact(&letter.to_string()) == letter.to_string())
                 .collect();
             self.draft.set(&visible.into());
-            return self.say("Removed hidden characters. Press Enter to run the rest.");
+            self.say("Removed hidden characters. Press Enter to run the rest.");
+            return None;
         }
         if let Some(program) = own::wants_terminal(command)
             && !self.is_confirmed(command)
         {
-            return self.say(&format!(
+            self.say(&format!(
                 "{program} needs an interactive terminal    ctrl+z open shell    enter run anyway"
             ));
+            return None;
         }
+        Some(command.to_owned())
+    }
+
+    pub(super) fn run_own(&mut self) {
+        let Some(command) = self.checked_own() else { return };
         self.remember();
         self.draft.take();
         self.menu = None;
         self.transcript.go_to_end();
+        self.start_own(&command);
+    }
+
+    /// The only place that makes such a command. Only Enter leads here, at once or when its turn in the line has come.
+    /// Gives its id.
+    pub(super) fn start_own(&mut self, command: &str) -> String {
         self.own_count += 1;
-        let own = OwnCommand::typed_by_the_person(format!("own{}", self.own_count), command);
-        self.commands.push(Command::RunOwn(own));
+        let id = format!("own{}", self.own_count);
+        self.commands.push(Command::RunOwn(OwnCommand::typed_by_the_person(&*id, command)));
+        id
     }
 
     pub(super) fn own_started(&mut self, id: String, command: String) {
@@ -120,7 +135,9 @@ impl App {
         ms: u64,
     ) {
         self.own.retain(|own| own.id != id);
+        let was_stopped = end.0 == OwnEnd::Stopped;
         self.transcript_of(None).own_finished(id, end, output, ms);
+        self.own_in_line_ended(id, was_stopped);
     }
 
     pub(super) fn stop_own(&mut self) {

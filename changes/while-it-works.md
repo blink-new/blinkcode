@@ -1,0 +1,20 @@
+### Added
+
+- Ctrl+Enter sends a message at once while the agent works. A command, a call of a server or an agent that runs goes on in the background, and the agent reads your words in the same turn. When it is only writing, its answer stops where it is. In terminals that don't tell Ctrl+Enter from Enter, ctrl+x ctrl+s does the same, and the hint beside your words names the key that works in yours.
+- What you have sent and nobody has read yet can be changed. ↑ goes to it: enter edits one, delete removes it, shift+↑↓ moves it, and ctrl+enter sends it now. A click works too.
+- `/new`, `/resume` and `/fork` wait for the end of the turn, in their order, in place of "Still working". Ctrl+x enter does the same for a message and for a `!` command.
+- `whileWorking.enter`, also in `/config`: with `queue` Enter keeps a message for after this turn, and Tab sends it into the work.
+- The names `chat:submit`, `chat:sendNow` and `chat:queueSubmit` of Claude Code's keys work.
+- With `--plain`, `/now` and your words are read at once, and `/later` and your words after this turn.
+- For programs: two new orders for `--input-format stream-json` and the app server: `read_now`, and `change_unread` with `was` and `now`, answered by the event `unread`. The event `answer_cut` says that an answer was stopped to read something. An editor that speaks ACP steers the running turn with every prompt, as before.
+- Ctrl+b works for the call of a server too. It went to the background only by itself, after two minutes.
+
+### Changed
+
+- What waits says for what: "after npm test, 12s", "after this answer" or "after this turn".
+- After Esc everything that waited stands in the prompt, in the order in which you wrote it. A part of it became a saved draft.
+
+### Fixed
+
+- When the window closes while a message waits, the message is there again when you open the session. It was only among the earlier prompts.
+- A command that is queued with Tab, such as `/compact`, runs. It was sent to the model as words.

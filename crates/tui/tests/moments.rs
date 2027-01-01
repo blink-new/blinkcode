@@ -616,9 +616,9 @@ fn a_stop_gives_back_what_was_queued() {
     };
     let mut person = working();
     queue(&mut person, "then run the tests");
-    assert!(queue(&mut person, "and say how it went").contains("up takes it back"));
+    assert!(queue(&mut person, "and say how it went").contains("after this turn"));
     let screen = stopped(&mut person);
-    assert!(!screen.contains("takes it back") && !screen.contains("Next   "), "{screen}");
+    assert!(!screen.contains("after this turn") && !screen.contains("Waiting"), "{screen}");
     assert!(screen.marks("then run the tests") && screen.contains("and say how it went"), "{screen}");
     person.press(Code::Enter);
     let sent = format!("{:?}", person.sent());
@@ -630,7 +630,7 @@ fn a_stop_gives_back_what_was_queued() {
     person.types("half a tho");
     let screen = stopped(&mut person);
     assert!(screen.marks("half a tho") && screen.contains("Saved the unsent message"), "{screen}");
-    assert!(!screen.contains("Next   "), "{screen}");
+    assert!(!screen.contains("Waiting"), "{screen}");
     person.ctrl('u');
     let screen = person.ctrl('s');
     assert!(screen.marks("later"), "{screen}");
