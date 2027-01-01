@@ -344,7 +344,7 @@ impl Bash {
         let alone = alone(&context.confinement);
         let note = format!("[{id} runs in the background. You are told when it ends{on}{alone}.{file}]");
         let goes_on = Some(GoesOn { id: id.clone(), began_there: true });
-        Ok(ToolOutput { goes_on, ..output(&said, &note, gap, None, running) })
+        Ok(ToolOutput { goes_on, ..in_background(&said, &note, gap, running) })
     }
 
     fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
@@ -388,7 +388,7 @@ impl Bash {
         let note = format!("[{why} as {id}. {then}]", id = running.id);
         let (said, gap) = running.text();
         let goes_on = Some(GoesOn { id: running.id.clone(), began_there: false });
-        ToolOutput { goes_on, ..output(&said, &note, gap, None, running) }
+        ToolOutput { goes_on, ..in_background(&said, &note, gap, running) }
     }
 
     /// Follow the shell to where it ended, and say so.
@@ -496,6 +496,14 @@ fn output(said: &str, notes: &str, gap: Option<Gap>, code: Option<i32>, running:
     let display = about(said, &notes, gap, code, running);
     let steps = running.steps();
     ToolOutput { display: Some(display), exit_code: code, steps, ..ToolOutput::text(join(said, &notes)) }
+}
+
+/// It goes on. How to look at it and how to stop it is for the model: the screen shows what was printed so far, and
+/// has its own words for the rest.
+fn in_background(said: &str, notes: &str, gap: Option<Gap>, running: &Running) -> ToolOutput {
+    let mut display = about(said, "", gap, None, running);
+    (display["words"], display["summary"]) = (said.into(), "in the background".into());
+    ToolOutput { display: Some(display), ..output(said, notes, gap, None, running) }
 }
 
 /// For the screen: it shows the end, says how much there is before it, and finds all of it in the file. `notes` are
