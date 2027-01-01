@@ -1137,6 +1137,46 @@ async fn the_model_list_is_fetched_kept_and_not_needed() {
     assert_eq!(second.catalog().list().len(), 2, "the old list stays");
 }
 
+/// The first answer is held back until the second is in use: what it lists is older, also on disk.
+#[tokio::test]
+async fn a_slow_answer_never_replaces_a_newer_list() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let endpoint = preset("blink", &format!("http://{}", listener.local_addr().unwrap()));
+    let with_cache = || ClientOptions { cache_folder: Some(folder.path().to_owned()), ..options(&[]) };
+    let client = Client::new(endpoint.clone(), Net::new(Settings::default()), with_cache());
+    let fetch = || {
+        let client = client.clone();
+        tokio::spawn(async move { client.refresh_models().await })
+    };
+    let lists = |model: &str| {
+        let body = json!({"data": [{"id": model}]}).to_string();
+        format!("HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+    };
+    let names =
+        |client: &Client| client.catalog().list().iter().map(|model| model.id.clone()).collect::<Vec<_>>();
+    // A question has no body, so it ends with its head.
+    let asked = async || {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        stream
+    };
+    let slow = fetch();
+    let mut first = asked().await;
+    let quick = fetch();
+    let mut second = asked().await;
+    second.write_all(lists("ours/of-today").as_bytes()).await.unwrap();
+    assert_eq!(quick.await.unwrap(), Ok(1));
+    first.write_all(lists("ours/of-yesterday").as_bytes()).await.unwrap();
+    assert_eq!(slow.await.unwrap(), Ok(1));
+    assert_eq!(names(&client), ["ours/of-today"]);
+    let later = Client::new(endpoint, Net::new(Settings::default()), with_cache());
+    assert_eq!(names(&later), ["ours/of-today"], "the one on disk");
+}
+
 /// A model that was pulled in Ollama appears without any setting.
 #[tokio::test]
 async fn servers_on_this_machine_are_found_with_their_models() {
