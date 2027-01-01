@@ -42,7 +42,7 @@ async fn usage(here: Here, json: bool) -> Result<Exit, Failure> {
     let last = last_session(&here);
     let (standing, exit) = match blink_key::key(&here.config, None).await {
         Err(reason) => (Err(reason.to_string()), Exit::SignIn),
-        Ok(chosen) => match here.account.standing(&chosen.key).await {
+        Ok(chosen) => match here.account.standing(&chosen.key, chosen.workspace_id.as_deref()).await {
             Ok(standing) => (Ok(standing), Exit::Done),
             Err(error) => {
                 let exit = match &error {

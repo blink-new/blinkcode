@@ -275,6 +275,8 @@ pub struct Model {
     pub place: usize,
     /// It stands folded at the end of its maker.
     pub is_older: bool,
+    /// For a faster and dearer way to the same model: the id of that model. Empty for the model itself.
+    pub faster_than: String,
     /// The person has marked it.
     pub is_favorite: bool,
     /// Why it can't be used right now.

@@ -217,9 +217,22 @@ pub struct Standing {
     pub credits: Option<Credits>,
     /// `None` when the service would not say, which stops nothing.
     pub workspace: Option<Workspace>,
+    /// Who pays, also where nobody asked for the name.
+    pub workspace_id: Option<String>,
 }
 
 impl Standing {
+    pub(crate) fn of(mut self, workspace: Option<Workspace>) -> Self {
+        self.workspace_id = workspace.as_ref().map(|workspace| workspace.id.clone());
+        self.workspace = workspace;
+        self
+    }
+
+    /// What is said about it has the page to add money in it.
+    pub(crate) fn names_the_page(&self) -> bool {
+        self.credits.is_some_and(|credits| credits.balance.0 <= 0.0)
+    }
+
     /// What is missing before a model can answer. `None` means ready.
     pub fn next_step(&self, hosts: &Hosts) -> Option<NextStep> {
         if self.key.is_free {
@@ -246,7 +259,7 @@ impl Standing {
     }
 
     fn add_money_page(&self, hosts: &Hosts) -> Url {
-        hosts.add_money_page(self.workspace.as_ref().map(|workspace| workspace.id.as_str()))
+        hosts.add_money_page(self.workspace_id.as_deref())
     }
 }
 

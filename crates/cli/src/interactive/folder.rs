@@ -21,12 +21,17 @@ use blinkcode_tui::{
     RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile,
     Trusted, is_usual_file,
     settings::{Configured, Kept},
-    usage::News,
+    usage::{Known, News},
 };
 use ignore::WalkBuilder;
 
 use super::{
-    changes, favorites, ideas, look, model_list, news, paying::Paying, reviews, settings, trust::Waiting,
+    changes, favorites, ideas, look,
+    model_list::{self, Ordered},
+    news,
+    paying::Paying,
+    reviews, settings,
+    trust::Waiting,
 };
 use crate::{
     debug_log,
@@ -38,7 +43,6 @@ use crate::{
         zero_retention,
     },
     sessions,
-    usage::spent,
 };
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -286,9 +290,17 @@ impl Host for Folder {
             known.map(|(_, value)| value).unwrap_or_default()
         };
         std::thread::scope(|scope| {
-            days.then(|| scope.spawn(|| tell(News::Week(spent::week()))));
-            self.paying.usage(sign_in, tell);
+            days.then(|| scope.spawn(|| tell(News::Week(self.paying.week()))));
+            self.paying.usage(sign_in, !days, tell);
         });
+    }
+
+    fn known_usage(&self) -> Option<Known> {
+        self.paying.known_usage()
+    }
+
+    fn favorite(&self, model: &str, is_on: bool) -> Result<(), String> {
+        favorites::mark(model, is_on)
     }
 
     fn hooks(&self) -> Vec<HookRow> {
@@ -528,7 +540,7 @@ fn chosen(wanted: &[String], all: Vec<Choice>) -> Vec<Choice> {
     for model in chosen.iter_mut().filter_map(|choice| choice.model.as_mut()) {
         // They chose the order as well, so nothing goes before the others.
         (model.is_known, model.is_own, model.is_older) = (false, false, false);
-        (model.good_for, model.maker) = (String::new(), String::new());
+        (model.good_for, model.maker, model.faster_than) = Default::default();
     }
     chosen
 }
@@ -543,7 +555,7 @@ fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, marks: &Marks) -> Vec
     models.retain(|model| {
         !model_list::is_for_later(&model.id) && (!model_list::is_moving(&model.id) || marks.names(&model.id))
     });
-    let old = model_list::by_maker(&mut models);
+    let Ordered { models, old, faster_than } = model_list::by_maker(models);
     let marked = |model: &ModelInfo| {
         let mut choice = choice(&model.id, model, &blink);
         if let Some(about) = &mut choice.model {
@@ -551,6 +563,7 @@ fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, marks: &Marks) -> Vec
             let recommended = RECOMMENDED.iter().position(|(id, _)| *id == model.id);
             about.maker = model_list::maker_name(&model.id);
             about.is_older = old.contains(&model.id);
+            about.faster_than = faster_than.get(&model.id).cloned().unwrap_or_default();
             about.is_favorite = Marks::has(&marks.favorites, &model.id);
             about.is_known = lately.is_some();
             about.place = lately.or(recommended).unwrap_or_default();

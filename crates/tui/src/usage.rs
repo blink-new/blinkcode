@@ -11,6 +11,11 @@ pub enum News {
     Account(Option<Account>),
     /// It couldn't be asked, because this computer has no network.
     Offline,
+    /// What was known the last time, for a page that opened before the session was there.
+    Known {
+        account: Account,
+        at: u64,
+    },
     /// `None` when there is nothing to tell.
     Week(Option<Week>),
 }
@@ -115,6 +120,11 @@ impl Usage {
     pub fn learn(&mut self, news: News) {
         match news {
             News::Payer(payer) => self.payer = Some(payer),
+            News::Known { account, at } => {
+                if self.account.is_none() {
+                    (self.account, self.known_at) = (Some(Some(account)), Some(at));
+                }
+            }
             News::Account(Some(account)) => {
                 if account.is_whole {
                     self.known_at = None;

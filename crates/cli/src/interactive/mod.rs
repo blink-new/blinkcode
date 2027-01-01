@@ -630,6 +630,8 @@ fn look_at_account(
     who_pays: &Arc<WhoPays>,
 ) -> impl Future<Output = Option<Help>> + Send + 'static {
     let (paying, inbox, who_pays) = (paying.clone(), inbox.clone(), Arc::clone(who_pays));
+    let of_plan = paying.clone();
+    tokio::spawn(async move { of_plan.look_at_plan().await });
     async move {
         let help = paying.trouble().await;
         // The answer names the plan as well.
@@ -713,6 +715,8 @@ async fn relay(
     let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
     let answered = inbox.clone();
     tokio::spawn(async move { asked.await.into_iter().for_each(|help| answered.trouble(help)) });
+    let of_week = paying.clone();
+    let _ = std::thread::Builder::new().name("week".into()).spawn(move || of_week.week());
     // Lists of all folders and their search have the sessions of programs that were killed, too. Nobody waits for it, and
     // neither does the end of the program.
     let refresh = || Store::open(Paths::from_env().ok()?.data).ok()?.refresh_index().ok();
@@ -722,7 +726,7 @@ async fn relay(
     let mut switching: Option<JoinHandle<Command>> = None;
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
-    tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
+    tokio::spawn(async move { warner.watch(calls, |text| warned.send(notice(text))).await });
     let mut server_here = ServerHere::default();
     server_here.look(now.started.effort.who_answers(), inbox.clone());
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);

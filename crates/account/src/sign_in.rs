@@ -377,7 +377,7 @@ impl Flow {
             answer.get(name).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned)
         };
         let key = clean_pasted_key(&text("key").unwrap_or_default()).map_err(|_| SignInError::NoKey)?;
-        let standing = self.account.standing(&key).await;
+        let standing = self.account.standing(&key, text("workspace_id").as_deref()).await;
         Ok(SignedIn {
             key,
             workspace_id: text("workspace_id"),

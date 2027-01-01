@@ -1,9 +1,9 @@
 //! Everything there is to choose from, in one list: each model once, maker by maker, the newest first. Which ones a maker
 //! has replaced is told by their names and dates, so nobody keeps a list of them by hand.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use blinkcode_models::ModelInfo;
+use blinkcode_models::{ModelInfo, RECOMMENDED};
 
 /// What people call those who make models, in the order in which the list has them: by how much they are used for code.
 /// All others follow by name.
@@ -34,9 +34,18 @@ const MAKERS: [(&str, &str); 22] = [
 ];
 const FIRST: usize = 10;
 /// A model that came so long before the newest one of its maker is an old one, also without a successor.
-const HALF_A_YEAR: u64 = 183 * 24 * 60 * 60;
+const FOUR_MONTHS: u64 = 120 * 24 * 60 * 60;
 /// The same model, which answers faster and costs more.
-const FASTER: [&str; 3] = ["-fast", "-ultrafast", "-highspeed"];
+const FASTER: [&str; 5] = ["-fast", "-ultrafast", "-highspeed", "-ultraspeed", "-prime"];
+
+/// The models of all makers, in the order of the list, and what is known of some.
+pub struct Ordered {
+    pub models: Vec<ModelInfo>,
+    /// A newer one has taken their place.
+    pub old: HashSet<String>,
+    /// For a faster way to the same model: the model.
+    pub faster_than: HashMap<String, String>,
+}
 
 /// `anthropic` of `anthropic/claude-opus-5.6`. Empty for a name without one.
 fn maker(id: &str) -> &str {
@@ -92,37 +101,52 @@ fn family(id: &str) -> String {
     parts.collect::<Vec<_>>().join("-")
 }
 
-/// Puts the models of each maker together, the newest first, and the makers in their order. The others of the answer
-/// say which ones a newer one has replaced.
-pub fn by_maker(models: &mut [ModelInfo]) -> Vec<String> {
+/// Puts the models of each maker together, the recommended ones first and then the newest, and the makers in their order.
+pub fn by_maker(mut models: Vec<ModelInfo>) -> Ordered {
+    let ids: HashSet<&str> = models.iter().map(|model| model.id.as_str()).collect();
+    let faster_than: HashMap<String, String> = models
+        .iter()
+        .map(|model| (model.id.clone(), without_speed(&model.id)))
+        .filter(|(id, model)| id != model && ids.contains(model))
+        .map(|(id, model)| (id, model.to_owned()))
+        .collect();
     let dates: HashMap<&str, u64> =
         models.iter().filter_map(|model| Some((model.id.as_str(), model.released?))).collect();
     // A faster way to the same model is as old as the model.
     let date = |model: &ModelInfo| dates.get(without_speed(&model.id)).copied().or(model.released);
-    let (mut of_family, mut of_maker) = (HashMap::new(), HashMap::new());
-    for (model, date) in models.iter().filter_map(|model| Some((model, date(model)?))) {
-        let maker = maker(&model.id);
-        let newest: &mut u64 = of_family.entry((maker, family(&model.id))).or_default();
-        *newest = date.max(*newest);
-        let newest: &mut u64 = of_maker.entry(maker).or_default();
-        *newest = date.max(*newest);
+    let mut families: HashMap<&str, HashMap<String, u64>> = HashMap::new();
+    for model in &models {
+        let of_maker = families.entry(maker(&model.id)).or_default();
+        let newest = of_maker.entry(family(&model.id)).or_default();
+        *newest = date(model).unwrap_or_default().max(*newest);
     }
     let is_old = |model: &ModelInfo| {
-        let Some(date) = date(model) else { return model.successor.is_some() };
-        let maker = maker(&model.id);
-        model.successor.is_some()
-            || date < of_family[&(maker, family(&model.id))]
-            || date + HALF_A_YEAR < of_maker[maker]
+        let (families, own) = (&families[maker(&model.id)], family(&model.id));
+        let newest = families.values().copied().max().unwrap_or_default();
+        let is_replaced =
+            date(model).is_some_and(|date| date < families[&own] || date + FOUR_MONTHS < newest);
+        model.successor.is_some() || is_replaced || is_very_special(&own, families)
     };
     let old = models.iter().filter(|model| is_old(model)).map(|model| model.id.clone()).collect();
-    let place = |maker: &str| MAKERS[..FIRST].iter().position(|(known, _)| *known == maker).unwrap_or(FIRST);
     let key = |model: &ModelInfo| {
+        let maker = maker(&model.id);
+        let place = MAKERS[..FIRST].iter().position(|(known, _)| *known == maker).unwrap_or(FIRST);
+        let recommended = RECOMMENDED.iter().position(|(id, _)| *id == model.id).unwrap_or(RECOMMENDED.len());
         let date = std::cmp::Reverse(date(model));
-        (place(maker(&model.id)), maker_name(&model.id).to_lowercase(), date, model.name.clone())
+        (place, maker_name(&model.id).to_lowercase(), recommended, date, model.name.clone())
     };
-    let mut keys: HashMap<String, _> = models.iter().map(|model| (model.id.clone(), key(model))).collect();
-    models.sort_by_cached_key(|model| keys.remove(&model.id));
-    old
+    let keys: HashMap<String, _> = models.iter().map(|model| (model.id.clone(), key(model))).collect();
+    models.sort_by(|a, b| keys[&a.id].cmp(&keys[&b.id]));
+    Ordered { models, old, faster_than }
+}
+
+/// A special kind of a special kind, such as `glm-flashx-legal` beside `glm-flashx` and `glm`. Who needs it knows its
+/// name, and `glm-flashx` is what others look for.
+fn is_very_special(own: &str, families: &HashMap<String, u64>) -> bool {
+    let holds = |whole: &str, part: &str| {
+        whole != part && part.split('-').all(|word| whole.split('-').any(|other| other == word))
+    };
+    families.keys().any(|kind| holds(own, kind) && families.keys().any(|whole| holds(kind, whole)))
 }
 
 #[cfg(test)]
@@ -169,8 +193,7 @@ mod tests {
 
     #[test]
     fn the_real_list_has_every_maker_once_and_folds_what_was_replaced() {
-        let mut models = today();
-        let old = by_maker(&mut models);
+        let Ordered { models, old, faster_than } = by_maker(today());
         let mut makers: Vec<String> = models.iter().map(|model| maker_name(&model.id)).collect();
         makers.dedup();
         let first = [
@@ -188,27 +211,32 @@ mod tests {
         assert_eq!(makers[..10], first);
         assert!(makers[10..].is_sorted_by_key(|name| name.to_lowercase()), "{makers:?}");
         let current = |of: &str| -> Vec<&str> {
-            let of = models.iter().filter(|model| maker(&model.id) == of && !old.contains(&model.id));
+            let is_shown = |id: &str| maker(id) == of && !old.contains(id) && !faster_than.contains_key(id);
+            let of = models.iter().filter(|model| is_shown(&model.id));
             of.map(|model| model.id.split_once('/').unwrap().1).collect()
         };
-        assert_eq!(
-            current("anthropic"),
-            [
-                "claude-opus-5.6",
-                "claude-sonnet-5.6",
-                "claude-fable-5.2",
-                "claude-fable-5.2-fast",
-                "claude-haiku-5.5"
-            ]
-        );
-        assert_eq!(current("deepseek")[..1], ["deepseek-v4.1-flash-1214"]);
-        assert!(old.contains(&"openai/gpt-5.5".to_owned()) && old.contains(&"openai/gpt-oss-20b".to_owned()));
+        let five = [
+            (
+                "anthropic",
+                &["claude-opus-5.6", "claude-sonnet-5.6", "claude-fable-5.2", "claude-haiku-5.5"][..],
+            ),
+            ("openai", &["gpt-6.3-astra", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-terra"]),
+            ("deepseek", &["deepseek-v4.1-flash-1214"]),
+            ("zai", &["glm-5.4", "glm-5.3-flashx", "glm-5.3-flash"]),
+            ("moonshotai", &["kimi-k3.2-flash", "kimi-k3.1-pro"]),
+        ];
+        for (maker, ids) in five {
+            assert_eq!(current(maker), ids);
+        }
+        assert_eq!(current("google")[0], "gemini-4-neon", "the recommended one goes first");
+        assert!(!current("google").contains(&"gemini-3.5-flash-lite"));
+        assert_eq!(faster_than["openai/gpt-6.3-astra-fast"], "openai/gpt-6.3-astra");
         // Nobody is left with nothing but a fold.
         for model in &models {
             assert!(!current(maker(&model.id)).is_empty(), "{}", model.id);
         }
         for (id, _) in blinkcode_models::RECOMMENDED {
-            assert!(!old.contains(&id.to_owned()), "{id} is recommended and stands folded");
+            assert!(!old.contains(id), "{id} is recommended and stands folded");
         }
     }
 
@@ -216,7 +244,6 @@ mod tests {
     #[test]
     fn without_dates_nothing_is_old() {
         let rows = ["a/big-2", "a/big-1", "small"].map(|id| ModelInfo::from_row(&json!({"id": id})).unwrap());
-        let mut models = rows.to_vec();
-        assert!(by_maker(&mut models).is_empty());
+        assert!(by_maker(rows.to_vec()).old.is_empty());
     }
 }
