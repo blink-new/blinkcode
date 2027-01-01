@@ -307,6 +307,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "jsonschema",
+ "libmimalloc-sys",
  "rcgen",
  "rusqlite",
  "rustix",
@@ -556,6 +557,7 @@ dependencies = [
  "blinkcode-net",
  "blinkcode-protocol",
  "libc",
+ "libmimalloc-sys",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
@@ -2563,6 +2565,16 @@ name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+
+[[package]]
+name = "libmimalloc-sys"
+version = "3.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c332fe7553efa50a4235f786c4d1c4f84c7d22ad125e0d5eeaaaf2bea28bbd2"
+dependencies = [
+ "cc",
+ "rustversion",
+]
 
 [[package]]
 name = "libsqlite3-sys"

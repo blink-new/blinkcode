@@ -15,6 +15,11 @@ use std::{
 use blinkcode_api::{CommandRequest, CommandRunner, Confinement, RunningCommand, Stream};
 use blinkcode_sandbox::{Grant, SandboxOptions, SandboxRunner};
 
+/// What is published has this memory, and at each `fork` it takes its locks.
+#[cfg(target_env = "musl")]
+#[used]
+static MEMORY: unsafe extern "C" fn() -> std::ffi::c_int = libmimalloc_sys::mi_version;
+
 /// Far more than any of these commands takes.
 pub const LONG: Duration = Duration::from_secs(25);
 
