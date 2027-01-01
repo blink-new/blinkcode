@@ -171,6 +171,10 @@ fn in_full(files: &ServerFiles, server: &ServerStatus) {
             }
         }
     }
+    if !server.left_out.is_empty() {
+        let names = server.left_out.join(", ");
+        out::advice(&format!("Left out: {names}. It gets a key only when its own `env` names it"));
+    }
     for file in unused(files, server) {
         out::line(&format!("Overridden server definition: {}", file.display()));
     }

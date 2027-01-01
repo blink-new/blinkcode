@@ -42,6 +42,9 @@ pub struct Options {
     /// More variables for every server that is a program, and for a command that prints headers.
     /// What an entry says itself counts more, and `${NAME}` doesn't look here.
     pub variables: BTreeMap<String, String>,
+    /// More that look like keys. Only a server whose entry names one with `${NAME}` gets it, and its status names the
+    /// others.
+    pub named_only: BTreeMap<String, String>,
     /// Keeps what servers offered last time.
     pub data_dir: PathBuf,
     /// Where results go that are too large for the model. The tools that read files must be allowed
@@ -79,6 +82,7 @@ impl Options {
             roots: Vec::new(),
             environment: std::env::vars_os().map(|(name, value)| (text(name), text(value))).collect(),
             variables: BTreeMap::new(),
+            named_only: BTreeMap::new(),
             data_dir,
             results: None,
             // The first start of many downloads them.
@@ -138,6 +142,7 @@ impl Mcp {
             variables: Arc::new(Variables {
                 environment: options.environment,
                 added: options.variables,
+                named_only: options.named_only,
                 project: options.roots.first().cloned(),
                 keys: BTreeMap::new(),
             }),

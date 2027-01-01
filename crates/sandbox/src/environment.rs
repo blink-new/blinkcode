@@ -140,7 +140,9 @@ fn is_same(name: &OsStr, other: impl AsRef<OsStr>) -> bool {
     if cfg!(windows) { name.eq_ignore_ascii_case(other) } else { name == other.as_ref() }
 }
 
-fn is_left_out(name: &OsStr, value: &OsStr) -> bool {
+/// Whether a command doesn't get this variable of the person by itself: its name or its value says that it is a key, or
+/// it would steer the shell.
+pub fn is_left_out(name: &OsStr, value: &OsStr) -> bool {
     let name = name.to_string_lossy().to_uppercase();
     let value = value.to_string_lossy();
     // `SSH_AUTH_SOCK` sounds like a secret and is only a path.

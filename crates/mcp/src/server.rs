@@ -262,6 +262,12 @@ impl Server {
             changed_tools: live.offer.held.iter().map(Held::change).collect(),
             resources: live.offer.resources.len(),
             prompts: live.offer.prompts.len(),
+            left_out: match config.map(|config| &config.transport) {
+                Some(Transport::Stdio(launch)) => {
+                    self.shared.context.variables.left_out(launch, &self.entry.definition)
+                }
+                _ => Vec::new(),
+            },
             last_output: if matches!(state, ServerState::Failed { .. }) {
                 live.output.clone()
             } else {

@@ -247,6 +247,7 @@ pub fn view(status: ServerStatus, root: &Path) -> Server {
         tools: tools.map(|tool| ServerTool { name: tool.name, description: tool.description }).collect(),
         changed_tools: status.changed_tools.into_iter().map(changed).collect(),
         skipped_tools: status.skipped_tools,
+        left_out: status.left_out,
         last_output: status.last_output,
         folder: String::new(),
         is_leaving: false,

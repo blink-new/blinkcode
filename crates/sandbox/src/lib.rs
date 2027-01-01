@@ -47,6 +47,8 @@ mod spawn;
 #[cfg(unix)]
 mod upstream;
 
+pub use environment::is_left_out;
+
 /// Whether this is one of the empty folders, or files that say nothing, which the sandbox puts into
 /// a project on Linux while a command runs, also one of another session. Nobody has made it and it
 /// goes by itself, so what looks for changes in a project counts it as not there.

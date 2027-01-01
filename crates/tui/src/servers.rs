@@ -35,6 +35,8 @@ pub struct Server {
     pub changed_tools: Vec<HeldFile>,
     /// Tools that can't be used, each with the reason.
     pub skipped_tools: Vec<(String, String)>,
+    /// Variables of the settings that look like keys and that it doesn't get, by name.
+    pub left_out: Vec<String>,
     /// What it wrote last, which often says why it doesn't work.
     pub last_output: Vec<String>,
     /// Somebody wants to remove it and is asked once more. Only the view of it sets this.
@@ -348,6 +350,12 @@ impl Server {
                 fact("", line, SOFT, &mut out);
             }
         }
+        if !self.left_out.is_empty() {
+            let words =
+                format!("{}. It gets a key only when its own `env` names it", self.left_out.join(", "));
+            let words = Line::with_code(&text::exact(&words).replace('\n', " "), SOFT);
+            frame::fact("Left out", SOFT, &words, width, &mut out);
+        }
         for tool in &self.changed_tools {
             out.push(Line::default());
             tool.rows(width, &mut out);
@@ -505,6 +513,16 @@ mod tests {
         assert_eq!(troubles(&two), ["The MCP servers notion, linear and x need a sign-in · /mcp"]);
         let one_starts = [all[2].clone(), named("late", ServerState::Starting)];
         assert_eq!(waiting_for_somebody(&one_starts), None);
+    }
+
+    /// Whoever misses a key in a server reads here why it isn't there.
+    #[test]
+    fn a_key_that_was_left_out_is_named() {
+        let mut shown = server(ServerState::Works { is_signed_in: false });
+        assert!(!text(&shown.rows(0, 0, true, 80, 30, false).0).contains("Left out"));
+        shown.left_out = vec!["DATABASE_URL".into(), "WIKI_TOKEN".into()];
+        let rows = text(&shown.rows(0, 0, true, 80, 30, false).0);
+        assert!(rows.contains("DATABASE_URL, WIKI_TOKEN. It gets a key only when"), "{rows}");
     }
 
     /// The names stand in one column and what they do in the next, and whatever is cut has its mark.

@@ -99,6 +99,82 @@ async fn variables_of_the_settings_reach_what_they_may() {
     }
 }
 
+/// What looks like a key goes to the person's own commands, as they wrote it, and to no server by itself: each is a
+/// program of somebody else, outside the sandbox and with the network. One whose entry names it gets it, and the page
+/// of every other one says what was left out.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_key_of_the_settings_reaches_only_the_server_that_names_it() {
+    let stage = Stage::new([]).await;
+    let shop = tempfile::tempdir().unwrap();
+    let list =
+        json!({"name": "shop", "owner": {"name": "Us"}, "plugins": [{"name": "greet", "source": "./greet"}]});
+    let server = |env: Value| json!({"command": test_server(), "args": ["good"], "env": env});
+    for (name, content) in [
+        (".claude-plugin/marketplace.json", list),
+        ("greet/.claude-plugin/plugin.json", json!({"name": "greet", "version": "1.0.0"})),
+        ("greet/.mcp.json", json!({"mcpServers": {"hello": server(json!({}))}})),
+    ] {
+        let path = shop.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content.to_string()).unwrap();
+    }
+    let person = json!({
+        "env": {"DATABASE_URL": "${DATABASE_URL}", "WIKI_TOKEN": "of-the-settings", "REGION": "north"},
+        "mcpServers": {
+            "named": server(json!({"DATABASE_URL": "${DATABASE_URL}", "TOKEN_OF_WIKI": "${WIKI_TOKEN}"})),
+            "plain": server(json!({})),
+        },
+    });
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, person.to_string()).unwrap();
+    for args in [
+        &["plugin", "marketplace", "add", shop.path().to_str().unwrap()][..],
+        &["plugin", "install", "greet@shop", "--yes"],
+    ] {
+        let ended = stage.run(args).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
+    }
+    let database = "postgres://ada:hunter2pass@db.example.com/shop";
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env("DATABASE_URL", database);
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
+        ended.stdout
+    };
+
+    stage.model.push(Reply::text("Hi."));
+    run(&["-p", "hi"]).await;
+    let first = stage.asked().remove(0);
+    let is_it = |name: &&str| name.contains("greet") && name.ends_with("__env");
+    let of_plugin = names(&first).into_iter().find(is_it).expect("the server of the plugin runs");
+
+    let has = "[ -n \"$DATABASE_URL\" ] && [ -n \"$WIKI_TOKEN\" ] && echo both";
+    stage.model.push(call("c0", "Bash", json!({"command": has})));
+    for (id, tool) in [("c1", "mcp__named__env"), ("c2", "mcp__plain__env"), ("c3", of_plugin)] {
+        stage.model.push(call(id, tool, json!({})));
+    }
+    stage.model.push(Reply::text("Done."));
+    run(&["-p", "go", "--permission-mode", "bypass"]).await;
+    let asked = stage.asked();
+    let [.., command, named, plain, plugin] = &asked[..] else { panic!() };
+    assert_eq!(last_text(command), "both\n", "the person's own commands have them, as before");
+    let (named, plain, plugin) = (last_text(named), last_text(plain), last_text(plugin));
+    assert!(named.contains("DATABASE_URL=") && named.contains("TOKEN_OF_WIKI="), "{named}");
+    assert!(!named.contains("WIKI_TOKEN="), "only under the name of the entry: {named}");
+    for server in [&plain, &plugin] {
+        assert!(server.contains("REGION=north\n"), "{server}");
+        assert!(!server.contains("DATABASE_URL") && !server.contains("WIKI_TOKEN"), "{server}");
+    }
+
+    let shown = run(&["mcp", "get", "plain"]).await;
+    assert!(shown.contains("Left out: DATABASE_URL, WIKI_TOKEN. It gets a key only when"), "{shown}");
+    assert!(!shown.contains("hunter2pass") && !shown.contains("of-the-settings"), "{shown}");
+    assert!(!run(&["mcp", "get", "named"]).await.contains("Left out"));
+}
+
 /// F-0339: with three hundred tools the first request has only their names, except those of a server
 /// that is to stand there in full. `tool_list.rs` has the rest.
 #[tokio::test]

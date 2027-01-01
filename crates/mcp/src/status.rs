@@ -21,6 +21,9 @@ pub struct ServerStatus {
     pub changed_tools: Vec<ToolChange>,
     pub resources: usize,
     pub prompts: usize,
+    /// Variables of the settings that look like keys and that it doesn't get, because its entry doesn't name them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     /// The last lines it wrote to its error output, when it failed.
     pub last_output: Vec<String>,
 }

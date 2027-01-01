@@ -367,10 +367,15 @@ pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
     all
 }
 
-/// Those that hold outside the sandbox, for MCP servers. What is wrong with one is said when a
-/// session begins.
-pub fn own_variables(config: &Config) -> BTreeMap<String, String> {
-    variables(config, &Notes::new(true)).own.into_iter().collect()
+/// Those that hold outside the sandbox, for MCP servers: what each of them gets, and what only one gets whose entry
+/// names it. A person lets a key through to their own commands, and each server is somebody else's program with the
+/// network open. What is wrong with one is said when a session begins.
+pub fn own_variables(config: &Config) -> [BTreeMap<String, String>; 2] {
+    let is_key =
+        |(name, value): &(String, String)| blinkcode_sandbox::is_left_out(name.as_ref(), value.as_ref());
+    let (keys, plain): (Vec<_>, Vec<_>) =
+        variables(config, &Notes::new(true)).own.into_iter().partition(is_key);
+    [plain, keys].map(|all| all.into_iter().collect())
 }
 
 /// Fills in `${NAME}` and nothing else, because a password can have a `$` in it. `Err` is a name

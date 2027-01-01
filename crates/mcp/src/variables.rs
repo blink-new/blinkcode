@@ -14,6 +14,8 @@ pub(crate) struct Variables {
     pub(crate) environment: BTreeMap<String, String>,
     /// For every program, unless its entry says something else.
     pub(crate) added: BTreeMap<String, String>,
+    /// Only for a server whose entry names them.
+    pub(crate) named_only: BTreeMap<String, String>,
     pub(crate) project: Option<PathBuf>,
     /// The keys of one server, by what `${secret:…}` calls them.
     pub(crate) keys: BTreeMap<String, String>,
@@ -121,6 +123,13 @@ impl Variables {
         })
     }
 
+    /// The names of those that this program doesn't get, because its entry doesn't name them.
+    pub(crate) fn left_out(&self, launch: &Launch, definition: &Value) -> Vec<String> {
+        let named = names_in(definition);
+        let is_given = |name: &String| launch.env.contains_key(name) || named.contains(name);
+        self.named_only.keys().filter(|name| !is_given(name)).cloned().collect()
+    }
+
     pub(crate) fn remote(&self, remote: &Remote) -> Result<ReadyRemote, String> {
         let headers = remote.headers.iter().map(|(name, value)| Ok((name.clone(), self.fill(value)?)));
         let url = self.fill(&remote.url)?;
@@ -171,7 +180,7 @@ impl Variables {
             "BLINKCODE_PROJECT_DIR" | "CLAUDE_PROJECT_DIR" => {
                 self.project.as_ref().map(|project| project.to_string_lossy().into_owned())
             }
-            _ => self.environment.get(name).cloned(),
+            _ => self.environment.get(name).or_else(|| self.named_only.get(name)).cloned(),
         }
     }
 }
@@ -260,9 +269,29 @@ mod tests {
         Variables {
             environment: environment.map(|(name, value)| (name.to_owned(), value.to_owned())).into(),
             added: [("TOKEN", "weaker"), ("PLAIN", "seen")].map(|(n, v)| (n.to_owned(), v.to_owned())).into(),
+            named_only: [("OF_SETTINGS", "s1"), ("KEY", "other")]
+                .map(|(n, v)| (n.to_owned(), v.to_owned()))
+                .into(),
             project: Some("/work".into()),
             ..Variables::default()
         }
+    }
+
+    /// What looks like a key goes to nobody who doesn't ask for it by name.
+    #[test]
+    fn a_key_of_the_settings_reaches_only_who_names_it() {
+        let env_of = |definition: Value| {
+            let config = ServerConfig::parse("a", &definition).unwrap();
+            let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
+            let env = variables().launch(launch, Path::new("/own"), None).unwrap().env;
+            (env.get("OF_SETTINGS").cloned(), variables().left_out(launch, &definition))
+        };
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert_eq!(env_of(json!({"command": "a"})), (None, names(&["KEY", "OF_SETTINGS"])));
+        let named = json!({"command": "a", "env": {"OF_SETTINGS": "${OF_SETTINGS}", "KEY": "mine"}});
+        assert_eq!(env_of(named), (Some("s1".into()), names(&[])));
+        let in_an_argument = json!({"command": "a", "args": ["--key=${OF_SETTINGS}"]});
+        assert_eq!(env_of(in_an_argument), (None, names(&["KEY"])));
     }
 
     /// A `PATH` of the settings leads into the project as little as the one of the terminal.

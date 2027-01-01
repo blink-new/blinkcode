@@ -124,6 +124,7 @@ fn waiting(question: HeldBack) -> ServerStatus {
         changed_tools: Vec::new(),
         resources: 0,
         prompts: 0,
+        left_out: Vec::new(),
         last_output: Vec::new(),
     }
 }

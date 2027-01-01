@@ -310,7 +310,7 @@ pub fn options(config: &Config) -> Options {
     for name in SECRET_VARIABLES {
         options.environment.remove(name);
     }
-    options.variables = own_variables(config);
+    [options.variables, options.named_only] = own_variables(config);
     options.secrets = Some(SecretPlace::of_this_computer(&config.paths().data));
     options
 }
