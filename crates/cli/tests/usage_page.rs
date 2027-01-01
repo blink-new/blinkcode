@@ -221,6 +221,21 @@ async fn what_an_old_version_did_not_write_down_is_not_made_up() {
     assert!(screen.contains("Last 7 days: 0.1 credits, some not recorded"), "{screen}");
 }
 
+/// 4P14: whoever is quicker than the session that goes on still gets its numbers, on the screen and in plain lines.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_is_asked_for_at_once_has_what_was_used_before() {
+    let stage = Stage::new([paid_in_credits("Hello.")]).await;
+    has_plan(&stage, max());
+    stage.run(&["-p", "hi"]).await;
+    let plain = open(&stage, &["--plain", "--continue", "--permission-mode", "default"], &[]);
+    plain.type_text("/usage\r").unwrap();
+    let screen = plain.wait_for("This session: ").unwrap();
+    assert!(screen.contains("This session: 0.1 credits, 1 prompt"), "{screen}");
+    let terminal = open(&stage, &[ASKS, &["--continue"]].concat(), &[]);
+    say(&terminal, "/usage");
+    terminal.wait_for("0.1 credits   1 prompt").unwrap();
+}
+
 /// The same for somebody who hears the screen.
 #[tokio::test(flavor = "multi_thread")]
 async fn plain_lines_have_the_same_numbers() {
