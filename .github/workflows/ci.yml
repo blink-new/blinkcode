@@ -228,3 +228,11 @@ jobs:
             echo "== $IMAGE"
             docker run --rm -e FIRST=first -v "$PWD:/work:ro" -w /work "$IMAGE" node packaging/npm/prove.mjs packed newer npm
           done
+      # `limits` measures a program that is built in another way, for another libc. First only the numbers.
+      - continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          mkdir before && (cd before && npm pack --silent @blinkdotnew/blinkcode-linux-x64@latest)
+          node packaging/npm/start.mjs "on npm=$(ls before/*.tgz)" "this=$(ls packed/blinkdotnew-blinkcode-linux-x64-*.tgz)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"

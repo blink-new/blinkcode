@@ -47,6 +47,7 @@ Write `secure` for `secure_checked` in the line `libmimalloc-sys` of `Cargo.toml
 - **Nothing runs during the installation.** npm 12, pnpm and Bun allow no install scripts by default, and an agent with access to your files shouldn't need one.
 - **Node.js stands in front of each start,** which costs about 30 ms. The program can't take the place of the starter at the first start: another start at that moment would read a program as a script. `measure.mjs` says what it costs on a machine.
 - **The program for Linux is static.** It needs no libraries of the system. Its memory comes from mimalloc, because what musl has for that serves one thread after the other: 50 agents took more than twice as long with it.
+- **`start.mjs` says how long a start takes on every system,** from the packages, beside the version that npm has. The limits in [performance.md](performance.md) are measured with a program that is built in another way. Its numbers stand in the summary of the run. They stop no release.
 - **A download may have 20 MB at most.** `pack.mjs` refuses more, and warns above 19.5 MB. The job `release` packs the largest one, for Linux on Intel, at every pull request.
 
 `node packaging/npm/prove.mjs` installs the packed files with npm, pnpm, Yarn and Bun from a registry on this computer, starts them, has one turn with a scripted model, updates with the line that `blinkcode update` says, and uninstalls with the one of `blinkcode uninstall`. It does so for both names, and from 0.1.0 as npm has it. The job `release` runs it for Linux on Intel at every pull request.

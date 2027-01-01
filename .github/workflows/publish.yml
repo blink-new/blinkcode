@@ -187,6 +187,8 @@ jobs:
           mkdir first && cd first
           npm pack --silent @blinkdotnew/blinkcode@0.1.0 "@blinkdotnew/blinkcode-$(node -p 'process.platform + "-" + process.arch')@0.1.0"
           echo FIRST=first >> "$GITHUB_ENV"
+          mkdir ../before && cd ../before
+          npm pack --silent "@blinkdotnew/blinkcode-$(node -p 'process.platform + "-" + process.arch')@latest" || true
       - run: node packaging/npm/prove.mjs packed/packages packed/newer
       # npm 12 runs no install scripts and is stricter with options.
       - run: npm install -g npm@12.2.3 && node packaging/npm/prove.mjs packed/packages packed/newer npm
@@ -202,6 +204,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         run: node packaging/npm/measure.mjs packed/packages 2>&1 | tee measured.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      # Beside the version that people have now. First only the numbers.
+      - continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          SYSTEM=$(node -p 'process.platform + "-" + process.arch')
+          node packaging/npm/start.mjs "on npm=$(ls before/*.tgz)" "this=$(ls packed/packages/blinkdotnew-blinkcode-"$SYSTEM"-*.tgz)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - if: steps.measure.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: 'stuck-${{ matrix.os }}', path: measured.txt, retention-days: 30 }
