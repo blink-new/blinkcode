@@ -39,7 +39,7 @@ export default defineConfig({
       ],
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/blink-new/blinkcode' }],
       editLink: { baseUrl: 'https://github.com/blink-new/blinkcode/edit/main/site/' },
-      routeMiddleware: './src/pictures.ts',
+      routeMiddleware: './src/head.ts',
       customCss: ['./src/styles/site.css'],
       expressiveCode: { defaultProps: { frame: 'none' }, styleOverrides: { borderRadius: '0.5rem' } },
       sidebar: [
