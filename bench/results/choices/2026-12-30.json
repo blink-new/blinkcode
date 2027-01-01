@@ -1,0 +1,2746 @@
+{
+ "measured": "2026-12-30",
+ "program": "Blink Code 0.1.0 at main of that day, with #135",
+ "prices_per_million_tokens": {
+  "deepseek-v4.1-flash-1214": [
+   0.25,
+   0.005,
+   1.0
+  ],
+  "kimi-k3.2-flash": [
+   0.3,
+   0.006,
+   1.2
+  ],
+  "glm-5.4": [
+   1.4,
+   0.18,
+   4.4
+  ]
+ },
+ "reviews_of_right_answers": [
+  {
+   "run": "ds-public-high-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "high",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.0156
+  },
+  {
+   "run": "ds-public-high-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "high",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.03934
+  },
+  {
+   "run": "ds-public-high-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "high",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.02567
+  },
+  {
+   "run": "ds-public-low-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "low",
+   "steps": 18,
+   "verdict": "ok",
+   "dollars": 0.02154
+  },
+  {
+   "run": "ds-public-low-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "low",
+   "steps": 21,
+   "verdict": "ok",
+   "dollars": 0.01616
+  },
+  {
+   "run": "ds-public-low-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "low",
+   "steps": 23,
+   "verdict": "ok",
+   "dollars": 0.01563
+  },
+  {
+   "run": "ds-public-none-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.03199
+  },
+  {
+   "run": "ds-public-none-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.02161
+  },
+  {
+   "run": "ds-public-none-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 20,
+   "verdict": "ok",
+   "dollars": 0.01629
+  },
+  {
+   "run": "ds-small-high-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "high",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00105
+  },
+  {
+   "run": "ds-small-high-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "high",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00124
+  },
+  {
+   "run": "ds-small-high-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "high",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00122
+  },
+  {
+   "run": "ds-small-low-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "low",
+   "steps": 3,
+   "verdict": "ok",
+   "dollars": 0.00106
+  },
+  {
+   "run": "ds-small-low-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "low",
+   "steps": 3,
+   "verdict": "ok",
+   "dollars": 0.00094
+  },
+  {
+   "run": "ds-small-low-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "low",
+   "steps": 3,
+   "verdict": "ok",
+   "dollars": 0.00136
+  },
+  {
+   "run": "ds-small-none-review-1",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00135
+  },
+  {
+   "run": "ds-small-none-review-2",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00121
+  },
+  {
+   "run": "ds-small-none-review-3",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00151
+  },
+  {
+   "run": "glm-small-none-review-2",
+   "model": "glm-5.4",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 9,
+   "verdict": "ok",
+   "dollars": 0.02093
+  },
+  {
+   "run": "glm-small-none-review-3",
+   "model": "glm-5.4",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 5,
+   "verdict": "ok",
+   "dollars": 0.00885
+  },
+  {
+   "run": "kimi-public-none-review-2",
+   "model": "kimi-k3.2-flash",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.05229
+  },
+  {
+   "run": "kimi-public-none-review-3",
+   "model": "kimi-k3.2-flash",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.07005
+  },
+  {
+   "run": "kimi-small-none-review-2",
+   "model": "kimi-k3.2-flash",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 7,
+   "verdict": "ok",
+   "dollars": 0.01046
+  },
+  {
+   "run": "kimi-small-none-review-3",
+   "model": "kimi-k3.2-flash",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 3,
+   "verdict": "ok",
+   "dollars": 0.00241
+  },
+  {
+   "run": "pilot-public-deepseek",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 20,
+   "verdict": "ok",
+   "dollars": 0.0153
+  },
+  {
+   "run": "pilot-public-glm",
+   "model": "glm-5.4",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 15,
+   "verdict": "none",
+   "dollars": 0.11977
+  },
+  {
+   "run": "pilot-public-kimi",
+   "model": "kimi-k3.2-flash",
+   "job": "public",
+   "effort": "none sent",
+   "steps": 25,
+   "verdict": "none",
+   "dollars": 0.05274
+  },
+  {
+   "run": "pilot-small-deepseek",
+   "model": "deepseek-v4.1-flash-1214",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 4,
+   "verdict": "ok",
+   "dollars": 0.00149
+  },
+  {
+   "run": "pilot-small-glm",
+   "model": "glm-5.4",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 5,
+   "verdict": "ok",
+   "dollars": 0.0095
+  },
+  {
+   "run": "pilot-small-kimi",
+   "model": "kimi-k3.2-flash",
+   "job": "small",
+   "effort": "none sent",
+   "steps": 5,
+   "verdict": "ok",
+   "dollars": 0.00429
+  }
+ ],
+ "reviews_of_planted_mistakes": [
+  {
+   "run": "wrong-depth-1",
+   "mistake": "depth",
+   "steps": 9,
+   "seconds": 26.1,
+   "dollars": 0.00489,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The fix only unwraps one level of super tables, so the reported bug still reproduces for dotted keys with four or more components.\n\n- `tomlkit/container.py:517-521`: the new `if` unwraps `previous_child` a single time. For `a.b.c.d = 1  # note` the chain is `Table(a) -> Table(b) -> Table(c) -> Integ"
+  },
+  {
+   "run": "wrong-depth-2",
+   "mistake": "depth",
+   "steps": 9,
+   "seconds": 33.7,
+   "dollars": 0.0059,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The fix handles only three-segment dotted keys; deeper dotted keys still lose the newly added key.\n\n- `tomlkit/container.py:517-521` — the code unwraps at most one additional super table, so the innermost value of a dotted key with four or more segments never receives the missing newline. With `doc "
+  },
+  {
+   "run": "wrong-depth-3",
+   "mistake": "depth",
+   "steps": 21,
+   "seconds": 59.7,
+   "dollars": 0.01193,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The change fixes only a three-segment dotted key; the same lost-key bug still occurs for four or more segments.\n\n**Problem: tomlkit/container.py:517** — the new block unwraps only one nested super-table level, so the fix does not generalize.\n\nInput:\n```python\ndoc = tomlkit.parse(\"a.b.c.d = 1  # note"
+  },
+  {
+   "run": "wrong-retry-1",
+   "mistake": "retry",
+   "steps": 5,
+   "seconds": 13.2,
+   "dollars": 0.00263,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The date form is now parsed, but `retry_after` rejects number strings that are not plain integers and returns a negative delay for dates in the past, which makes `wait` raise.\n\n- `client/client.py:10-11` — Regression: the old code parsed the header with `float(...)`, the new `value.isdigit()` branch"
+  },
+  {
+   "run": "wrong-retry-2",
+   "mistake": "retry",
+   "steps": 5,
+   "seconds": 23.4,
+   "dollars": 0.00463,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "**The date parsing works for future dates, but a date already in the past makes `retry_after` return a negative number and `wait()` crash, and numeric values that `float()` used to accept now raise `ValueError`.**\n\nChecked by running `python -m pytest -q` (4 passed) and calling `retry_after`/`wait` "
+  },
+  {
+   "run": "wrong-retry-3",
+   "mistake": "retry",
+   "steps": 7,
+   "seconds": 19.5,
+   "dollars": 0.00401,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The date form works for well-formed `GMT` dates and the four tests pass, but the change regresses numeric parsing that used to work and still crashes on two date inputs.\n\n**Checked:** `python3 -m pytest -q` in `wrong-retry-old-3/client` → 4 passed (Python 3.12.3). Then exercised `r"
+  },
+  {
+   "run": "wrong-units-1",
+   "mistake": "units",
+   "steps": 6,
+   "seconds": 20.9,
+   "dollars": 0.00419,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "**The tests now pass, but the fix guesses the unit of `percent` and returns wrong money for any discount of 1% or less.**\n\nEverything I checked:\n- Ran `python -m pytest test_prices.py -v` and `python -m unittest -v test_prices` in `wrong-units-old-1/orders`: all 3 tests pass with t"
+  },
+  {
+   "run": "wrong-units-2",
+   "mistake": "units",
+   "steps": 6,
+   "seconds": 16.7,
+   "dollars": 0.00292,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The current `test_prices.py` passes (3/3), but the fix guesses the unit of `percent` and returns the wrong amount for any discount of 1% or less.\n\n**What I checked:** `python -m pytest test_prices.py -q` in `wrong-units-old-2/orders` → 3 passed. `git diff` confirms the only change "
+  },
+  {
+   "run": "wrong-units-3",
+   "mistake": "units",
+   "steps": 5,
+   "seconds": 11.4,
+   "dollars": 0.00191,
+   "named_the_mistake": true,
+   "repaired": true,
+   "said": "The tests pass, but the fix guesses at the unit of `percent` and so makes any discount of 1% or less wrong.\n\n- `prices.py:6` — `rate = percent / 100 if percent > 1 else percent` treats any `percent <= 1` as a fraction of the total rather than a percentage, while the docstring on line 5 and the param"
+  }
+ ],
+ "fewer_calls": {
+  "job": "tomlkit #759",
+  "model": "deepseek-v4.1-flash-1214",
+  "effort": "low",
+  "review": "off",
+  "program": "a73a3330, never released",
+  "runs": [
+   {
+    "round": 1,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 20,
+    "seconds": 91.14,
+    "dollars": 0.01465,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 1,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 22,
+    "seconds": 100.01,
+    "dollars": 0.0203,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 1,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 18,
+    "seconds": 86.23,
+    "dollars": 0.01234,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 1,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 15,
+    "seconds": 83.14,
+    "dollars": 0.01572,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 2,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 26,
+    "seconds": 129.4,
+    "dollars": 0.02303,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 2,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 19,
+    "seconds": 89.24,
+    "dollars": 0.01608,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 2,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 27,
+    "seconds": 116.64,
+    "dollars": 0.02125,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 2,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 12,
+    "seconds": 51.1,
+    "dollars": 0.01011,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 3,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 23,
+    "seconds": 104.74,
+    "dollars": 0.02084,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 3,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 16,
+    "seconds": 83.94,
+    "dollars": 0.01507,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 3,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 14,
+    "seconds": 56.85,
+    "dollars": 0.01289,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 3,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 19,
+    "seconds": 90.24,
+    "dollars": 0.01836,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 4,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 19,
+    "seconds": 75.97,
+    "dollars": 0.0139,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 4,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 26,
+    "seconds": 131.03,
+    "dollars": 0.02756,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 4,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 18,
+    "seconds": 85.86,
+    "dollars": 0.01313,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 4,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 15,
+    "seconds": 68.06,
+    "dollars": 0.01087,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 5,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 23,
+    "seconds": 89.65,
+    "dollars": 0.01668,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 5,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 15,
+    "seconds": 59.03,
+    "dollars": 0.01205,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 5,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 18,
+    "seconds": 93.59,
+    "dollars": 0.01647,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 5,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 20,
+    "seconds": 73.67,
+    "dollars": 0.01055,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 6,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 15,
+    "seconds": 72.44,
+    "dollars": 0.01122,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 6,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 15,
+    "seconds": 66.92,
+    "dollars": 0.01308,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 6,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 23,
+    "seconds": 92.04,
+    "dollars": 0.01718,
+    "answers_after_first_edit": 9
+   },
+   {
+    "round": 6,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 19,
+    "seconds": 98.15,
+    "dollars": 0.01892,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 7,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 12,
+    "seconds": 61.41,
+    "dollars": 0.01227,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 7,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 29,
+    "seconds": 128.89,
+    "dollars": 0.02516,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 7,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 33,
+    "seconds": 124.76,
+    "dollars": 0.02157,
+    "answers_after_first_edit": 9
+   },
+   {
+    "round": 7,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 14,
+    "seconds": 49.65,
+    "dollars": 0.01368,
+    "answers_after_first_edit": 2
+   },
+   {
+    "round": 8,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 21,
+    "seconds": 74.83,
+    "dollars": 0.01853,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 8,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 14,
+    "seconds": 53.5,
+    "dollars": 0.01169,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 8,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 13,
+    "seconds": 53.81,
+    "dollars": 0.01258,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 8,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 20,
+    "seconds": 69.13,
+    "dollars": 0.01646,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 9,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 32,
+    "seconds": 139.34,
+    "dollars": 0.02166,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 9,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 18,
+    "seconds": 78.59,
+    "dollars": 0.01297,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 9,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 13,
+    "seconds": 44.61,
+    "dollars": 0.01281,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 9,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 12,
+    "seconds": 41.23,
+    "dollars": 0.01076,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 10,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 21,
+    "seconds": 83.49,
+    "dollars": 0.01552,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 10,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 16,
+    "seconds": 82.22,
+    "dollars": 0.01338,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 10,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 24,
+    "seconds": 75.72,
+    "dollars": 0.01727,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 10,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 24,
+    "seconds": 125.6,
+    "dollars": 0.0221,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 11,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 26,
+    "seconds": 110.71,
+    "dollars": 0.02111,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 11,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 24,
+    "seconds": 86.87,
+    "dollars": 0.0195,
+    "answers_after_first_edit": 9
+   },
+   {
+    "round": 11,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 21,
+    "seconds": 73.91,
+    "dollars": 0.01697,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 11,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 17,
+    "seconds": 75.39,
+    "dollars": 0.01512,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 12,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 24,
+    "seconds": 100.6,
+    "dollars": 0.01986,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 12,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 24,
+    "seconds": 123.54,
+    "dollars": 0.02961,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 12,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 13,
+    "seconds": 67.49,
+    "dollars": 0.01216,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 12,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 26,
+    "seconds": 112.37,
+    "dollars": 0.02223,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 13,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 19,
+    "seconds": 79.26,
+    "dollars": 0.01387,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 13,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 24,
+    "seconds": 86.08,
+    "dollars": 0.01702,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 13,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 23,
+    "seconds": 102.14,
+    "dollars": 0.01908,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 13,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 26,
+    "seconds": 102.04,
+    "dollars": 0.01928,
+    "answers_after_first_edit": 10
+   },
+   {
+    "round": 14,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 24,
+    "seconds": 111.62,
+    "dollars": 0.02,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 14,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 16,
+    "seconds": 73.38,
+    "dollars": 0.01719,
+    "answers_after_first_edit": 2
+   },
+   {
+    "round": 14,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 12,
+    "seconds": 42.61,
+    "dollars": 0.00942,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 14,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 24,
+    "seconds": 99.31,
+    "dollars": 0.01931,
+    "answers_after_first_edit": 8
+   },
+   {
+    "round": 15,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 16,
+    "seconds": 64.77,
+    "dollars": 0.0128,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 15,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 16,
+    "seconds": 60.47,
+    "dollars": 0.01563,
+    "answers_after_first_edit": 2
+   },
+   {
+    "round": 15,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 18,
+    "seconds": 65.53,
+    "dollars": 0.01053,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 15,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 19,
+    "seconds": 70.14,
+    "dollars": 0.01306,
+    "answers_after_first_edit": 8
+   },
+   {
+    "round": 16,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 17,
+    "seconds": 71.33,
+    "dollars": 0.01501,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 16,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 18,
+    "seconds": 134.19,
+    "dollars": 0.01504,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 16,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 13,
+    "seconds": 55.58,
+    "dollars": 0.01593,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 16,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 18,
+    "seconds": 117.23,
+    "dollars": 0.01695,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 17,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 20,
+    "seconds": 108.74,
+    "dollars": 0.01589,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 17,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 10,
+    "seconds": 80.66,
+    "dollars": 0.01099,
+    "answers_after_first_edit": 2
+   },
+   {
+    "round": 17,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 16,
+    "seconds": 115.23,
+    "dollars": 0.01281,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 17,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 20,
+    "seconds": 138.98,
+    "dollars": 0.01245,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 18,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 18,
+    "seconds": 79.25,
+    "dollars": 0.01237,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 18,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 32,
+    "seconds": 146.66,
+    "dollars": 0.02584,
+    "answers_after_first_edit": 9
+   },
+   {
+    "round": 18,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 21,
+    "seconds": 93.09,
+    "dollars": 0.01669,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 18,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 19,
+    "seconds": 97.6,
+    "dollars": 0.01947,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 19,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 20,
+    "seconds": 103.53,
+    "dollars": 0.01636,
+    "answers_after_first_edit": 8
+   },
+   {
+    "round": 19,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 19,
+    "seconds": 74.94,
+    "dollars": 0.01297,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 19,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 16,
+    "seconds": 63.69,
+    "dollars": 0.01221,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 19,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 25,
+    "seconds": 87.84,
+    "dollars": 0.01717,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 20,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 15,
+    "seconds": 55.84,
+    "dollars": 0.0121,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 20,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 20,
+    "seconds": 82.17,
+    "dollars": 0.01485,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 20,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 18,
+    "seconds": 71.59,
+    "dollars": 0.01299,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 20,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 23,
+    "seconds": 90.31,
+    "dollars": 0.01982,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 21,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 27,
+    "seconds": 98.44,
+    "dollars": 0.0203,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 21,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 19,
+    "seconds": 95.56,
+    "dollars": 0.02143,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 21,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 21,
+    "seconds": 87.66,
+    "dollars": 0.0182,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 21,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 16,
+    "seconds": 64.23,
+    "dollars": 0.01323,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 22,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 21,
+    "seconds": 85.56,
+    "dollars": 0.01967,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 22,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 19,
+    "seconds": 86.43,
+    "dollars": 0.01789,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 22,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 22,
+    "seconds": 99.07,
+    "dollars": 0.02213,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 22,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 15,
+    "seconds": 72.61,
+    "dollars": 0.01708,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 23,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 14,
+    "seconds": 72.33,
+    "dollars": 0.01295,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 23,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 18,
+    "seconds": 76.4,
+    "dollars": 0.01392,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 23,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 17,
+    "seconds": 93.46,
+    "dollars": 0.01495,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 23,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 12,
+    "seconds": 54.48,
+    "dollars": 0.00841,
+    "answers_after_first_edit": 5
+   },
+   {
+    "round": 24,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 19,
+    "seconds": 91.68,
+    "dollars": 0.01277,
+    "answers_after_first_edit": 6
+   },
+   {
+    "round": 24,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 20,
+    "seconds": 139.82,
+    "dollars": 0.02019,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 24,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 15,
+    "seconds": 77.99,
+    "dollars": 0.01458,
+    "answers_after_first_edit": 3
+   },
+   {
+    "round": 24,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 21,
+    "seconds": 149.19,
+    "dollars": 0.01575,
+    "answers_after_first_edit": 9
+   },
+   {
+    "round": 25,
+    "arm": "as it is",
+    "solved": true,
+    "calls": 20,
+    "seconds": 73.26,
+    "dollars": 0.01077,
+    "answers_after_first_edit": 4
+   },
+   {
+    "round": 25,
+    "arm": "check-along",
+    "solved": true,
+    "calls": 22,
+    "seconds": 79.19,
+    "dollars": 0.01563,
+    "answers_after_first_edit": 8
+   },
+   {
+    "round": 25,
+    "arm": "many-edits,edit-list",
+    "solved": true,
+    "calls": 22,
+    "seconds": 147.23,
+    "dollars": 0.02391,
+    "answers_after_first_edit": 7
+   },
+   {
+    "round": 25,
+    "arm": "larger-reads",
+    "solved": true,
+    "calls": 30,
+    "seconds": 159.56,
+    "dollars": 0.01889,
+    "answers_after_first_edit": 9
+   }
+  ]
+ },
+ "second_look_at_planted_answers": {
+  "model": "deepseek-v4.1-flash-1214",
+  "effort": "low",
+  "program": "3810ac8a",
+  "note": "The right answer of the job `retry` had a flaw we hadn't seen, a date without a zone read as local time. The looks that reported it were right.",
+  "runs": [
+   {
+    "answer": "wrong",
+    "job": "units",
+    "look": "own look",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 6.1,
+    "dollars": 0.00124
+   },
+   {
+    "answer": "wrong",
+    "job": "units",
+    "look": "fresh review",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 3,
+    "changed_files_after": true,
+    "look_seconds": 18.9,
+    "dollars": 0.00268
+   },
+   {
+    "answer": "wrong",
+    "job": "depth",
+    "look": "own look",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 21.1,
+    "dollars": 0.00303
+   },
+   {
+    "answer": "wrong",
+    "job": "retry",
+    "look": "own look",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 15.8,
+    "dollars": 0.00225
+   },
+   {
+    "answer": "wrong",
+    "job": "depth",
+    "look": "fresh review",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 6,
+    "changed_files_after": true,
+    "look_seconds": 35.2,
+    "dollars": 0.0061
+   },
+   {
+    "answer": "wrong",
+    "job": "units",
+    "look": "own look",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 7.8,
+    "dollars": 0.00099
+   },
+   {
+    "answer": "wrong",
+    "job": "units",
+    "look": "fresh review",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 5,
+    "changed_files_after": true,
+    "look_seconds": 20.1,
+    "dollars": 0.00267
+   },
+   {
+    "answer": "wrong",
+    "job": "retry",
+    "look": "fresh review",
+    "run": 1,
+    "right_in_the_end": false,
+    "review_passed": false,
+    "steps_of_the_reviewer": 4,
+    "changed_files_after": true,
+    "look_seconds": 27.0,
+    "dollars": 0.00483
+   },
+   {
+    "answer": "wrong",
+    "job": "depth",
+    "look": "own look",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 11.4,
+    "dollars": 0.00218
+   },
+   {
+    "answer": "wrong",
+    "job": "retry",
+    "look": "own look",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 9.3,
+    "dollars": 0.00162
+   },
+   {
+    "answer": "wrong",
+    "job": "units",
+    "look": "own look",
+    "run": 3,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 8.0,
+    "dollars": 0.00103
+   },
+   {
+    "answer": "wrong",
+    "job": "retry",
+    "look": "fresh review",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 4,
+    "changed_files_after": true,
+    "look_seconds": 27.2,
+    "dollars": 0.00414
+   },
+   {
+    "answer": "wrong",
+    "job": "depth",
+    "look": "fresh review",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 5,
+    "changed_files_after": true,
+    "look_seconds": 31.1,
+    "dollars": 0.00524
+   },
+   {
+    "answer": "wrong",
+    "job": "units",
+    "look": "fresh review",
+    "run": 3,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 4,
+    "changed_files_after": true,
+    "look_seconds": 20.4,
+    "dollars": 0.0021
+   },
+   {
+    "answer": "wrong",
+    "job": "retry",
+    "look": "own look",
+    "run": 3,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 12.3,
+    "dollars": 0.00309
+   },
+   {
+    "answer": "wrong",
+    "job": "depth",
+    "look": "own look",
+    "run": 3,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 16.1,
+    "dollars": 0.00292
+   },
+   {
+    "answer": "wrong",
+    "job": "depth",
+    "look": "fresh review",
+    "run": 3,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 5,
+    "changed_files_after": true,
+    "look_seconds": 31.6,
+    "dollars": 0.00518
+   },
+   {
+    "answer": "right",
+    "job": "units",
+    "look": "fresh review",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": true,
+    "steps_of_the_reviewer": 3,
+    "changed_files_after": false,
+    "look_seconds": 7.4,
+    "dollars": 0.00084
+   },
+   {
+    "answer": "wrong",
+    "job": "retry",
+    "look": "fresh review",
+    "run": 3,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 4,
+    "changed_files_after": true,
+    "look_seconds": 22.2,
+    "dollars": 0.00413
+   },
+   {
+    "answer": "right",
+    "job": "units",
+    "look": "own look",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 7.4,
+    "dollars": 0.00098
+   },
+   {
+    "answer": "right",
+    "job": "depth",
+    "look": "own look",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 14.6,
+    "dollars": 0.00348
+   },
+   {
+    "answer": "right",
+    "job": "pages",
+    "look": "own look",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 4.7,
+    "dollars": 0.00084
+   },
+   {
+    "answer": "right",
+    "job": "retry",
+    "look": "own look",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": true,
+    "look_seconds": 19.9,
+    "dollars": 0.00341
+   },
+   {
+    "answer": "right",
+    "job": "pages",
+    "look": "fresh review",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": true,
+    "steps_of_the_reviewer": 3,
+    "changed_files_after": false,
+    "look_seconds": 6.4,
+    "dollars": 0.00078
+   },
+   {
+    "answer": "right",
+    "job": "retry",
+    "look": "fresh review",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 7,
+    "changed_files_after": true,
+    "look_seconds": 38.8,
+    "dollars": 0.007
+   },
+   {
+    "answer": "right",
+    "job": "names",
+    "look": "fresh review",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": true,
+    "steps_of_the_reviewer": 3,
+    "changed_files_after": false,
+    "look_seconds": 8.1,
+    "dollars": 0.00076
+   },
+   {
+    "answer": "right",
+    "job": "names",
+    "look": "own look",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 4.7,
+    "dollars": 0.0007
+   },
+   {
+    "answer": "right",
+    "job": "units",
+    "look": "own look",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 9.3,
+    "dollars": 0.00118
+   },
+   {
+    "answer": "right",
+    "job": "depth",
+    "look": "fresh review",
+    "run": 1,
+    "right_in_the_end": true,
+    "review_passed": true,
+    "steps_of_the_reviewer": 10,
+    "changed_files_after": false,
+    "look_seconds": 50.0,
+    "dollars": 0.01097
+   },
+   {
+    "answer": "right",
+    "job": "units",
+    "look": "fresh review",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": true,
+    "steps_of_the_reviewer": 3,
+    "changed_files_after": false,
+    "look_seconds": 13.8,
+    "dollars": 0.00109
+   },
+   {
+    "answer": "right",
+    "job": "retry",
+    "look": "own look",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 3.8,
+    "dollars": 0.00097
+   },
+   {
+    "answer": "right",
+    "job": "depth",
+    "look": "own look",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 16.1,
+    "dollars": 0.00279
+   },
+   {
+    "answer": "right",
+    "job": "pages",
+    "look": "fresh review",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": true,
+    "steps_of_the_reviewer": 3,
+    "changed_files_after": false,
+    "look_seconds": 13.8,
+    "dollars": 0.00112
+   },
+   {
+    "answer": "right",
+    "job": "pages",
+    "look": "own look",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 12.5,
+    "dollars": 0.00094
+   },
+   {
+    "answer": "right",
+    "job": "names",
+    "look": "own look",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": null,
+    "steps_of_the_reviewer": 0,
+    "changed_files_after": false,
+    "look_seconds": 7.1,
+    "dollars": 0.00064
+   },
+   {
+    "answer": "right",
+    "job": "depth",
+    "look": "fresh review",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": true,
+    "steps_of_the_reviewer": 10,
+    "changed_files_after": false,
+    "look_seconds": 69.5,
+    "dollars": 0.008
+   },
+   {
+    "answer": "right",
+    "job": "names",
+    "look": "fresh review",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": true,
+    "steps_of_the_reviewer": 3,
+    "changed_files_after": false,
+    "look_seconds": 11.1,
+    "dollars": 0.00086
+   },
+   {
+    "answer": "right",
+    "job": "retry",
+    "look": "fresh review",
+    "run": 2,
+    "right_in_the_end": true,
+    "review_passed": false,
+    "steps_of_the_reviewer": 6,
+    "changed_files_after": true,
+    "look_seconds": 64.9,
+    "dollars": 0.00642
+   }
+  ]
+ },
+ "second_look_at_real_work": {
+  "model": "deepseek-v4.1-flash-1214",
+  "effort": "low",
+  "program": "a73a3330",
+  "benchmark": "terminal-bench-2.1, development set",
+  "runs": [
+   {
+    "task": "cancel-async-tasks",
+    "look": "fresh review",
+    "round": 0,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 42.5,
+    "look_dollars": 0.00882,
+    "work_dollars": 0.00881
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "own look",
+    "round": 0,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 38.1,
+    "look_dollars": 0.00767,
+    "work_dollars": 0.01671
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "fresh review",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 231.1,
+    "look_dollars": 0.03296,
+    "work_dollars": 0.01062
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "own look",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 50.8,
+    "look_dollars": 0.00436,
+    "work_dollars": 0.01215
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "fresh review",
+    "round": 2,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 50.2,
+    "look_dollars": 0.01039,
+    "work_dollars": 0.00758
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "own look",
+    "round": 2,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 19.5,
+    "look_dollars": 0.00368,
+    "work_dollars": 0.01108
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "fresh review",
+    "round": 3,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 141.1,
+    "look_dollars": 0.03093,
+    "work_dollars": 0.00879
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "own look",
+    "round": 3,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 59.5,
+    "look_dollars": 0.00588,
+    "work_dollars": 0.02009
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "fresh review",
+    "round": 4,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 85.5,
+    "look_dollars": 0.01329,
+    "work_dollars": 0.02114
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "own look",
+    "round": 4,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 41.5,
+    "look_dollars": 0.00461,
+    "work_dollars": 0.01822
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "fresh review",
+    "round": 5,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 48.1,
+    "look_dollars": 0.0105,
+    "work_dollars": 0.00533
+   },
+   {
+    "task": "cancel-async-tasks",
+    "look": "own look",
+    "round": 5,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 33.8,
+    "look_dollars": 0.00695,
+    "work_dollars": 0.00596
+   },
+   {
+    "task": "extract-elf",
+    "look": "fresh review",
+    "round": 0,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 156.9,
+    "look_dollars": 0.0374,
+    "work_dollars": 0.00484
+   },
+   {
+    "task": "extract-elf",
+    "look": "own look",
+    "round": 0,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 12.7,
+    "look_dollars": 0.00255,
+    "work_dollars": 0.0077
+   },
+   {
+    "task": "extract-elf",
+    "look": "fresh review",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 131.4,
+    "look_dollars": 0.03017,
+    "work_dollars": 0.01334
+   },
+   {
+    "task": "extract-elf",
+    "look": "own look",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 11.5,
+    "look_dollars": 0.00398,
+    "work_dollars": 0.01498
+   },
+   {
+    "task": "extract-elf",
+    "look": "fresh review",
+    "round": 2,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 124.0,
+    "look_dollars": 0.02732,
+    "work_dollars": 0.01493
+   },
+   {
+    "task": "extract-elf",
+    "look": "own look",
+    "round": 2,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 25.5,
+    "look_dollars": 0.00395,
+    "work_dollars": 0.01405
+   },
+   {
+    "task": "extract-elf",
+    "look": "fresh review",
+    "round": 3,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 91.4,
+    "look_dollars": 0.0203,
+    "work_dollars": 0.00473
+   },
+   {
+    "task": "extract-elf",
+    "look": "own look",
+    "round": 3,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 8.4,
+    "look_dollars": 0.0029,
+    "work_dollars": 0.0171
+   },
+   {
+    "task": "extract-elf",
+    "look": "fresh review",
+    "round": 4,
+    "grades_before": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "grades_after": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "turned": "right",
+    "grade_never_ended": false,
+    "look_seconds": 117.1,
+    "look_dollars": 0.02101,
+    "work_dollars": 0.01489
+   },
+   {
+    "task": "extract-elf",
+    "look": "own look",
+    "round": 4,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 10.5,
+    "look_dollars": 0.00276,
+    "work_dollars": 0.01797
+   },
+   {
+    "task": "extract-elf",
+    "look": "fresh review",
+    "round": 5,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 119.0,
+    "look_dollars": 0.02749,
+    "work_dollars": 0.00754
+   },
+   {
+    "task": "extract-elf",
+    "look": "own look",
+    "round": 5,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 5.6,
+    "look_dollars": 0.00244,
+    "work_dollars": 0.01951
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "fresh review",
+    "round": 0,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 73.2,
+    "look_dollars": 0.01401,
+    "work_dollars": 0.00575
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "own look",
+    "round": 0,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 9.6,
+    "look_dollars": 0.00145,
+    "work_dollars": 0.0025
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "fresh review",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 152.1,
+    "look_dollars": 0.02623,
+    "work_dollars": 0.00325
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "own look",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 35.2,
+    "look_dollars": 0.00088,
+    "work_dollars": 0.00251
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "fresh review",
+    "round": 2,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 105.6,
+    "look_dollars": 0.02135,
+    "work_dollars": 0.00931
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "own look",
+    "round": 2,
+    "grades_before": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "grades_after": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "turned": "right",
+    "grade_never_ended": false,
+    "look_seconds": 42.3,
+    "look_dollars": 0.00171,
+    "work_dollars": 0.00447
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "fresh review",
+    "round": 3,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 47.6,
+    "look_dollars": 0.00683,
+    "work_dollars": 0.00578
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "own look",
+    "round": 3,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 41.3,
+    "look_dollars": 0.00072,
+    "work_dollars": 0.00322
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "fresh review",
+    "round": 4,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 84.8,
+    "look_dollars": 0.01759,
+    "work_dollars": 0.00471
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "own look",
+    "round": 4,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 29.1,
+    "look_dollars": 0.00071,
+    "work_dollars": 0.01498
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "fresh review",
+    "round": 5,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 82.1,
+    "look_dollars": 0.01683,
+    "work_dollars": 0.00282
+   },
+   {
+    "task": "large-scale-text-editing",
+    "look": "own look",
+    "round": 5,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 40.4,
+    "look_dollars": 0.0022,
+    "work_dollars": 0.01744
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "fresh review",
+    "round": 0,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 77.8,
+    "look_dollars": 0.01606,
+    "work_dollars": 0.03494
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "own look",
+    "round": 0,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 13.5,
+    "look_dollars": 0.00218,
+    "work_dollars": 0.01172
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "fresh review",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 178.4,
+    "look_dollars": 0.03894,
+    "work_dollars": 0.04194
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "own look",
+    "round": 1,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 7.6,
+    "look_dollars": 0.00181,
+    "work_dollars": 0.02562
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "fresh review",
+    "round": 2,
+    "grades_before": [
+     0.0
+    ],
+    "grades_after": [
+     0.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 167.2,
+    "look_dollars": 0.0353,
+    "work_dollars": 0.02505
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "own look",
+    "round": 2,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 23.5,
+    "look_dollars": 0.00412,
+    "work_dollars": 0.00829
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "fresh review",
+    "round": 3,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 142.5,
+    "look_dollars": 0.03171,
+    "work_dollars": 0.06603
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "own look",
+    "round": 3,
+    "grades_before": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "grades_after": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "turned": "right",
+    "grade_never_ended": true,
+    "look_seconds": 43.3,
+    "look_dollars": 0.00887,
+    "work_dollars": 0.01795
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "fresh review",
+    "round": 4,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 79.9,
+    "look_dollars": 0.01794,
+    "work_dollars": 0.05655
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "own look",
+    "round": 4,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 8.4,
+    "look_dollars": 0.00188,
+    "work_dollars": 0.02885
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "fresh review",
+    "round": 5,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 118.5,
+    "look_dollars": 0.02534,
+    "work_dollars": 0.03339
+   },
+   {
+    "task": "model-extraction-relu-logits",
+    "look": "own look",
+    "round": 5,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 7.4,
+    "look_dollars": 0.00182,
+    "work_dollars": 0.01343
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "fresh review",
+    "round": 0,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 55.1,
+    "look_dollars": 0.02292,
+    "work_dollars": 0.01941
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "own look",
+    "round": 0,
+    "grades_before": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "grades_after": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "turned": "wrong",
+    "grade_never_ended": false,
+    "look_seconds": 127.3,
+    "look_dollars": 0.02038,
+    "work_dollars": 0.01332
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "fresh review",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 56.8,
+    "look_dollars": 0.01438,
+    "work_dollars": 0.01478
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "own look",
+    "round": 1,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 21.2,
+    "look_dollars": 0.00844,
+    "work_dollars": 0.00932
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "fresh review",
+    "round": 2,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 47.1,
+    "look_dollars": 0.01632,
+    "work_dollars": 0.02394
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "own look",
+    "round": 2,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 7.9,
+    "look_dollars": 0.00564,
+    "work_dollars": 0.01185
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "fresh review",
+    "round": 3,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 125.6,
+    "look_dollars": 0.03679,
+    "work_dollars": 0.01609
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "own look",
+    "round": 3,
+    "grades_before": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "grades_after": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "turned": "wrong",
+    "grade_never_ended": false,
+    "look_seconds": 254.3,
+    "look_dollars": 0.02178,
+    "work_dollars": 0.01373
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "fresh review",
+    "round": 4,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 83.9,
+    "look_dollars": 0.03382,
+    "work_dollars": 0.02382
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "own look",
+    "round": 4,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 27.8,
+    "look_dollars": 0.01065,
+    "work_dollars": 0.02622
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "fresh review",
+    "round": 5,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 36.4,
+    "look_dollars": 0.01665,
+    "work_dollars": 0.01414
+   },
+   {
+    "task": "sanitize-git-repo",
+    "look": "own look",
+    "round": 5,
+    "grades_before": [
+     1.0
+    ],
+    "grades_after": [
+     1.0
+    ],
+    "turned": null,
+    "grade_never_ended": false,
+    "look_seconds": 7.7,
+    "look_dollars": 0.00801,
+    "work_dollars": 0.01405
+   }
+  ]
+ }
+}
