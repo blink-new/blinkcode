@@ -4,7 +4,9 @@ Up to version 0.1.5, this could happen: the agent ran a command that wrote over 
 
 **Your commits were never touched.** Git keeps them in files that such a command can't write to.
 
-Later versions bring all of it back. Here is how to repair a folder that an earlier version left broken. Both ways were tried on damage that 0.1.5 had made, in a repository with loose objects and in one that is packed, as every clone is. What stands here about stashes, other branches, remotes and settings was tried on damage made with the same command by hand.
+Later versions bring all of it back. One thing they don't see: a command that deletes single files in `.git/objects` while Git has packed others, because Git's own clean-up does the same.
+
+Here is how to repair a folder that an earlier version left broken. Both ways were tried on damage that 0.1.5 had made, in a repository with loose objects and in one that is packed, as every clone is. What stands here about stashes, other branches, remotes and settings was tried on damage made with the same command by hand.
 
 ## With Blink Code
 
