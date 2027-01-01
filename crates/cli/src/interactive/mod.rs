@@ -6,7 +6,7 @@
 mod changes;
 mod chosen;
 mod commands;
-mod earlier;
+pub mod earlier;
 mod effort;
 mod folder;
 mod hooks;
