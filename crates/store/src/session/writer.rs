@@ -13,6 +13,7 @@ use super::{Header, Paths, Record, SessionId, SessionReader, line, lock::Lock, l
 use crate::{
     Result, StoreError, fsio,
     index::{Index, IndexState},
+    live::Registered,
 };
 
 /// What is not urgent reaches the disk itself at least this often.
@@ -104,6 +105,8 @@ enum Ended {
 }
 
 struct Files {
+    /// Goes before the lock: who finds the entry finds it locked.
+    _open: Option<Registered>,
     _lock: Lock,
     log: Arc<Disk>,
     pack: Arc<Disk>,
@@ -530,7 +533,7 @@ impl State {
         });
         let offsets = reader.and_then(|reader| write_all_offsets(paths, reader));
         self.synced_pack = pack_end;
-        self.files = Some(Files { _lock: lock, log, pack, pack_end, offsets });
+        self.files = Some(Files { _open: Registered::new(paths), _lock: lock, log, pack, pack_end, offsets });
         Ok(())
     }
 
@@ -702,12 +705,7 @@ impl Shared {
             // The index is a help. What it misses now it finds at its next refresh.
             let _ = index.update(&self.paths);
         }
-        let state = self.lock();
-        if let (Some(Ended::Discarded), Some(index)) = (state.ended, &self.index) {
-            // It was read just before it went.
-            let _ = index.remove(self.paths.id());
-        }
-        state
+        self.lock()
     }
 
     fn sync<'a>(&'a self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {

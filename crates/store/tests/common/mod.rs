@@ -46,6 +46,8 @@ pub fn started(cwd: &Path) -> EventBody {
         cwd: cwd.display().to_string(),
         model: "model-a".into(),
         permission_mode: PermissionMode::Default,
+        effort: None,
+        provider: None,
         version: "0.1.0".into(),
         forked_from: None,
     }

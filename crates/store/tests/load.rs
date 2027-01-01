@@ -298,6 +298,25 @@ fn fifty_thousand_sessions_are_listed_and_searched_at_once() {
         best(3, || fresh().refresh_index().unwrap()),
         Duration::from_secs(2),
     );
+
+    // F-0635: the live list, while ten of them are open and write.
+    let open: Vec<_> = (0..10)
+        .map(|i| {
+            let session = place.start();
+            add(&session, user(&format!("open {i}")));
+            session
+        })
+        .collect();
+    let mut list = store.live(None);
+    let first = best(1, || assert_eq!(list.look(50).unwrap().len(), 50));
+    within("the first look at what is live", first, Duration::from_millis(250));
+    let look = || {
+        for session in &open {
+            add(session, assistant("one more line"));
+        }
+        list.look(50).unwrap()
+    };
+    within("a look after ten sessions wrote", best(5, look), Duration::from_millis(50));
 }
 
 /// Other agents keep years of sessions as well.

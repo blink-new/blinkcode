@@ -1819,6 +1819,10 @@ impl App {
             Ok(SessionReply::Go(_)) if !self.own.is_empty() => self.say("Not now: your command still runs"),
             Ok(SessionReply::Go(id)) => self.go(Some(id)),
             Ok(SessionReply::Said(words)) => self.say(&words),
+            // Several fit, one on each line, which in Markdown takes two spaces.
+            Err(why) if why.contains('\n') => {
+                self.open_words("Which session?", &why.replace('\n', "  \n"));
+            }
             Err(why) => self.say(&why),
         }
     }

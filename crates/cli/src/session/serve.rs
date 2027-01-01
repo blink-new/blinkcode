@@ -67,10 +67,10 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     config.may_use_mode(mode).map_err(usage)?;
     // `--continue` must not find an empty session later, so nothing is written to the sessions.
     let unsaved = RunArgs { no_session_persistence: true, ..args.clone() };
-    let saved = open_session(&unsaved, &config.paths().data, cwd.clone())?;
+    let saved = open_session(&unsaved, &config.paths().data, cwd.clone(), false)?;
     let roots = roots(&config, &cwd);
     let work = Work::new(&roots);
-    let journal = saved.store.journal(&saved.writer, roots, undo_limits(config.paths())).map_err(failed)?;
+    let journal = saved.store.journal(&saved.writer, roots, undo_limits(&config)).map_err(failed)?;
     let outputs = saved.writer.output_folder();
     let build = |cautious| Walls::new(&config, &trial, &cwd, &outputs, cautious);
     if let Some(why) = build(false).needs_questions().filter(|_| mode == PermissionMode::Bypass) {

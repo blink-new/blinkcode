@@ -418,6 +418,17 @@ impl SessionReader {
         Ok(prompts)
     }
 
+    /// The folder it worked in last.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let states = (0..self.len()).rev().filter(|&p| self.kind(p) == Some(EventKind::State));
+        states.filter_map(|at| self.records(at..at + 1).ok()?.pop()).find_map(|record| {
+            match record.known()? {
+                EventBody::SessionStarted { cwd, .. } => Some(cwd.into()),
+                _ => None,
+            }
+        })
+    }
+
     /// Everything needed to go on with this session, or with one of its subagents.
     pub fn replay(&self, agent_id: Option<&str>) -> Result<Replay> {
         replay::replay(self, self.len(), agent_id)

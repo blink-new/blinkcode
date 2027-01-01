@@ -152,7 +152,7 @@ async fn a_session_comes_back_to_the_provider_it_was_with() {
     assert_eq!((asked(&stage.model).len(), asked(&openai).len()), (1, 2));
 
     let terminal = open(&stage, &["-c"], &[]);
-    terminal.wait_for("The model stays as it was.").unwrap();
+    terminal.wait_for("Not openai:gpt-6-luna as before, but").unwrap();
     turn(&terminal, "fourth question", "The fourth answer.");
     assert_eq!(leave(terminal), 0);
     assert_eq!((asked(&stage.model).len(), asked(&openai).len()), (2, 2));

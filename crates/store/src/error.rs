@@ -21,7 +21,7 @@ pub enum StoreError {
     #[error("Session {0} already exists")]
     SessionExists(String),
     /// Reading and forking still work.
-    #[error("This session is open in another program{}. Read it here or fork it to continue.", holder.as_deref().map(|h| format!(" ({h})")).unwrap_or_default())]
+    #[error("This session is open in another program{}.", holder.as_deref().map(|h| format!(" ({h})")).unwrap_or_default())]
     InUse { holder: Option<String> },
     #[error(
         "This disk can't lock files, so two programs could write to the same session. Fork the session or move the data folder with BLINKCODE_HOME."

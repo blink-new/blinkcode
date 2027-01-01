@@ -15,6 +15,7 @@ pub mod look;
 mod news;
 mod own_line;
 mod paying;
+mod place;
 mod preview;
 mod pull_request;
 mod reviews;
@@ -47,6 +48,7 @@ use chosen::{Chosen, Source};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
+pub use folder::{ago, branch};
 use paying::Paying;
 use serde_json::Value;
 use server_here::ServerHere;
@@ -69,6 +71,7 @@ use crate::{
     out, plan_credits,
     servers::Servers,
     session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
+    sessions,
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -115,7 +118,13 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             args.resume = None;
             (!folder::has_sessions(&here)).then(|| "No session to resume in this folder".to_owned())
         }
-        Some(text) => folder::session_named(text, &here).err(),
+        Some(text) => match sessions::look_for(text, &here) {
+            Ok(()) => None,
+            Err(why) => {
+                out::error(&why);
+                return Exit::Usage;
+            }
+        },
         None if args.continue_last && !folder::has_sessions(&here) => {
             Some("No session to resume in this folder".to_owned())
         }
@@ -163,6 +172,11 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let begins_with_earlier = args.resume.is_some() || args.continue_last;
     let mut chosen = if begins_with_earlier { Source::File(None) } else { Source::Start };
     loop {
+        place::settle(&args);
+        // It can go on in another folder than it was started in.
+        if let Ok(here) = std::env::current_dir() {
+            (wanted.entrance.folder, wanted.entrance.branch) = (folder::name(&here), folder::branch(&here));
+        }
         let begins = Begins {
             waits: waits.take(),
             goes_on: std::mem::take(&mut goes_on),
@@ -175,9 +189,12 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 wanted.entrance.look = look;
                 chosen = Source::Before(before);
                 args.model = model.or(args.model);
-                args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
-                (args.continue_last, args.fork_session) = (false, false);
+                // A copy in which nothing was said is gone, and the one it was made of opens again.
+                if session.is_some() {
+                    args.resume = session;
+                    (args.continue_last, args.fork_session) = (false, false);
+                }
                 goes_on = waits_for_answer && args.resume.is_some();
                 waits = Some(draft);
             }
@@ -286,6 +303,9 @@ fn make_folder_of(file: &std::path::Path) -> bool {
     file.parent().is_some_and(|folder| std::fs::create_dir_all(folder).is_ok())
 }
 
+/// Below the line that says how the copy is called.
+const IN_A_COPY: &str = "The original is open in another window, which doesn't see what you say here";
+
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Arc<Session>,
@@ -301,7 +321,9 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
-    /// The mode it has from its first moment, when that isn't the one in `start`.
+    /// The mode of the command line or the settings, to which the person can go.
+    begins_in: PermissionMode,
+    /// The mode it has from its first moment, when that isn't the same one.
     goes_on_in: Option<PermissionMode>,
     /// The kinds of agents, those of the person and ours.
     kinds: [Vec<(String, String)>; 2],
@@ -321,6 +343,8 @@ struct Started {
     /// The commands of the session.
     background: Background,
     writer: SessionWriter,
+    /// A copy that goes again when nothing was done in it.
+    is_copy: bool,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -361,8 +385,10 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
+    // Of two modes this is the one that tells how far the person may go. The session says the other one itself.
+    let begins_in = serde_json::json!(handles.begins_in);
     for (kind, field) in facts {
-        let value = &start[if field == "mode" { "permission_mode" } else { field }];
+        let value = if field == "mode" { &begins_in } else { &start[field] };
         let event = serde_json::json!({"seq": 0, "at": 0, "type": kind, field: value});
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
@@ -370,6 +396,9 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     let mut facts = own_line::Facts::new(&start, &config);
     for event in &before {
         facts.event(event);
+    }
+    if handles.is_copy {
+        before.push(notice(IN_A_COPY.into()));
     }
     Ok(Started {
         session: Arc::new(session),
@@ -386,6 +415,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         has_stand_in: handles.has_stand_in,
         switch: handles.switch,
         start,
+        begins_in: handles.begins_in,
         goes_on_in: handles.goes_on_in,
         kinds,
         is_bare: args.bare,
@@ -396,6 +426,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         servers: handles.servers,
         background: handles.background,
         writer: handles.writer,
+        is_copy: handles.is_copy,
         _scratch: scratch,
     })
 }
@@ -594,14 +625,18 @@ async fn relay(
     };
     background.is_now(&now.started);
     let mut chosen = background.chosen().clone();
+    if is_its_own && now.started.has_stand_in {
+        // The start has said so already.
+        chosen = chosen.with_another_model();
+    }
     let refused = chosen.take_refused(&now.started.live, &now.started.switch).await;
     refused.into_iter().for_each(|why| inbox.send(notice(why)));
     paying.goes_on(now.started.switch.new_payer(), now.started.switch.is_on_blink());
-    chosen.goes_on_in(now.started.goes_on_in);
+    chosen.goes_on_in(now.started.goes_on_in, is_its_own);
     *background.chosen() = chosen.clone();
     if is_its_own {
         // Nobody should find out by a file that was changed.
-        let begins = serde_json::from_value(now.started.start["permission_mode"].clone()).unwrap_or_default();
+        let begins = now.started.begins_in;
         let (before, after) = (shown.unwrap_or(begins), chosen.mode().unwrap_or(begins));
         if after != before {
             let whose = if chosen.mode().is_some() { ", as in that session" } else { " in this session" };
@@ -704,6 +739,7 @@ async fn relay(
                         | Command::Schedule { .. }
                 );
                 now.was_used |= begins_work;
+                now.started.is_copy &= changes_nothing(&command);
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -745,7 +781,28 @@ async fn relay(
     inbox.close();
     // The program would end before this does, and leave a session nobody asked for.
     takeover.withdraw().await;
-    Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used), cut_off }
+    let Started { id, is_copy, writer, .. } = now.started;
+    if is_copy {
+        tokio::task::spawn_blocking(move || writer.discard()).await.ok();
+    }
+    Over { exit: Exit::Done, again: id.filter(|_| now.was_used && !is_copy), cut_off }
+}
+
+/// After these alone nobody misses the session. A new one is on the other side: it counts as work.
+fn changes_nothing(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Shutdown
+            | Command::Interrupt
+            | Command::Usage
+            | Command::Context
+            | Command::SetModel { .. }
+            | Command::SetEffort { .. }
+            | Command::SetPermissionMode { .. }
+            | Command::PlanRewind { .. }
+            | Command::ShowTakeover { .. }
+            | Command::DeclineTakeover { .. }
+    )
 }
 
 /// The session on the screen.
