@@ -39,7 +39,9 @@ Blink Code is an open-source AI coding agent that runs in your terminal. It read
 npm install -g blinkcode
 ```
 
-Or try it without installing: `npx blinkcode`. Needs Node.js 16 or newer.
+Or try it without installing: `npx blinkcode`.
+
+Blink Code is a native program, written in Rust. Node.js 16 or newer installs and starts it.
 
 ## Quick start
 
@@ -55,13 +57,12 @@ blinkcode
 On the first start you choose where your models come from:
 
 - **Your own API key:** paste it, or run `blinkcode login anthropic` (or `openai`, `google`, `openrouter` and others).
-- **A model on your computer:** Ollama, LM Studio, llama.cpp and vLLM.
+- **A model on your computer:** `blinkcode --model ollama:<name>`, or LM Studio, llama.cpp and vLLM.
 - **Blink:** sign in, and use more than 300 models with one account.
 
 Then ask for something:
 
 - "Explain how login works in this project"
-- "Add a dark mode toggle to the settings page"
 - "Fix the failing test"
 - "Review my changes before I commit"
 
@@ -87,7 +88,7 @@ It asks before commands that change something. Press `shift+tab` to give it more
 
 ### Connect your tools with MCP
 
-GitHub, Figma, Playwright, Sentry and any other MCP server. Type `/mcp` to see them.
+Let it use GitHub, Figma, Playwright, Sentry and any other tool that has an MCP server. Type `/mcp` to see yours.
 
 <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/mcp-dark.png" width="100%" alt="The MCP servers in Blink Code: Chrome DevTools, Context7, Figma, GitHub, Playwright and Sentry, all connected.">
 
@@ -95,7 +96,7 @@ GitHub, Figma, Playwright, Sentry and any other MCP server. Type `/mcp` to see t
 
 <table>
 <tr><td><b>Diffs</b></td><td>Every change is shown as a diff. It runs your tests and tells you if they pass.</td></tr>
-<tr><td><b>Undo</b></td><td><code>/undo</code> takes back a whole turn, including files that a command changed or deleted.</td></tr>
+<tr><td><b>Undo</b></td><td><code>/undo</code> takes back a whole turn. Your project is saved before a command changes it, so even deleted files come back.</td></tr>
 <tr><td><b>Sandbox</b></td><td>On macOS and Linux, commands write only in your project, can't read places like <code>~/.ssh</code> and <code>~/.aws</code>, and have no network unless you allow it.</td></tr>
 <tr><td><b>Project instructions</b></td><td>It reads your <code>AGENTS.md</code> and <code>CLAUDE.md</code>.</td></tr>
 <tr><td><b>Skills, plugins, hooks</b></td><td>It reads them from the same folders as Claude Code, and has its own.</td></tr>
@@ -113,7 +114,7 @@ GitHub, Figma, Playwright, Sentry and any other MCP server. Type `/mcp` to see t
 | **Your company's cloud** | Amazon Bedrock, Google Vertex AI, Microsoft Foundry |
 | **Your own computer** | Ollama, LM Studio, llama.cpp, vLLM |
 | **Your own server** | Any address that speaks the OpenAI or Anthropic API |
-| **Blink** | More than 300 models with one account, on a paid [Blink](https://blink.new) plan |
+| **Blink** | More than 300 models with one account, on a paid [Blink plan](https://blink.new/pricing) |
 
 [How to connect each one](https://github.com/blink-new/blinkcode/blob/main/docs/start.md#models)
 
@@ -125,10 +126,10 @@ GitHub, Figma, Playwright, Sentry and any other MCP server. Type `/mcp` to see t
 | Any model | ✓ | – | partly | ✓ |
 | Local models | ✓ | – | ✓ | ✓ |
 | Sandbox | ✓ ¹ | opt-in | ✓ | – |
-| Undo commands | ✓ | partly | – | ✓ ² |
+| Undo commands | ✓ | partly | – | ✓ |
 | Reads `CLAUDE.md` | ✓ | ✓ | opt-in | ✓ |
 
-<sub>¹ macOS and Linux. Codex has one on Windows, too. ² In Git projects. From each project's documentation, January 1, 2027. [Something wrong?](https://github.com/blink-new/blinkcode/issues/new/choose)</sub>
+<sub>¹ macOS and Linux. Codex has one on Windows, too. OpenCode's undo needs a Git project. From each project's documentation, January 1, 2027. [Something wrong?](https://github.com/blink-new/blinkcode/issues/new/choose)</sub>
 
 ## Coming from Claude Code, Codex or OpenCode?
 
@@ -136,7 +137,7 @@ Run `blinkcode` in the same folder. It finds your MCP servers and settings, and 
 
 ## For teams
 
-- **Open source:** Apache-2.0, written in Rust, and the whole agent is in this repository.
+- **Open source:** Apache-2.0, and the whole agent is in this repository.
 - **No telemetry:** prompts go to the model provider you choose. There is no Blink server in between unless you use a Blink account.
 - **Your own cloud or gateway:** Amazon Bedrock, Google Vertex AI, Microsoft Foundry, or any address of your own.
 - **Company rules:** one [managed file](https://github.com/blink-new/blinkcode/blob/main/docs/spec.md) decides which models, commands and servers are allowed. Your device management can deliver it.
@@ -179,5 +180,3 @@ If Blink Code helps you, [give it a star](https://github.com/blink-new/blinkcode
 ## License
 
 [Apache-2.0](https://github.com/blink-new/blinkcode/blob/main/LICENSE). Made by [Blink](https://blink.new).
-
-<sub>Installed it as `@blinkdotnew/blinkcode`? Run `npm uninstall -g @blinkdotnew/blinkcode` first, since npm lets only one package own the command.</sub>
