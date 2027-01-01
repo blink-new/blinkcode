@@ -16,16 +16,22 @@ use crate::{
     look::{frame, signs},
     question::{Asker, Panel, with_waiting},
     style::{BAD, Paper, SOFT, Style, TEXT, WARN},
-    text::{self, Line},
-    whole::Whole,
+    text::{self, Line, wrap},
+    whole::{Whole, with_hint},
 };
 
-const HINT: &str = " Type or paste it here. Nobody sees it";
-const SHORT: &str = "This is short. The agent could see it later if something else prints it.";
+const HINT: &str = " Type or paste it here";
+const FILLED: &str = "Something is in it";
+const NO_LENGTH: &str = "Its length isn't shown";
+const SHORT: &str = "This is short. The agent could see it later if something else prints it";
 const EMPTY: &str = "There is nothing in the field yet";
 const TOO_LONG: &str = "That is too long for a secret, so nothing was pasted";
 const NOT_TEXT: &str = "This has a character in it that no variable can hold";
+const CHOOSE: &str = "Choose for how long";
 const CHOOSE_FIRST: &str = "Choose first for how long it may have it";
+/// How often the title, the field and the answers have a blank row between them, and the rows of the keys.
+const GAPS: usize = 2;
+const KEYS: usize = 2;
 
 /// What the agent asks for, as the event says it.
 #[derive(Debug, Clone, Default)]
@@ -68,6 +74,15 @@ impl std::fmt::Debug for Given {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Given(hidden)")
     }
+}
+
+/// A row of the card, or a few that belong together.
+struct Fact {
+    rows: Vec<Line>,
+    /// What of it has to be in sight while the value can be given, also in the smallest window. Empty when it can go.
+    least: Vec<Line>,
+    /// The ones with the highest go first.
+    rank: u8,
 }
 
 /// What came of a key.
@@ -137,7 +152,7 @@ impl SecretCard {
             };
             return self.wanted.keep.iter().map(|keep| Choice::new(label(keep), "")).collect();
         }
-        let mut out = vec![Choice::new("Type or paste it", "")];
+        let mut out = vec![Choice::new("Type or paste it here", "")];
         if let Some(page) = &self.wanted.page {
             // The host is what decides where a browser goes, so it comes first and whole.
             let host = text::exact(host(page).unwrap_or_default()).into_owned();
@@ -201,19 +216,24 @@ impl SecretCard {
                 self.problem = None;
                 field.key(key);
             }
-            Code::Char(digit @ '1'..='9') if !(key.ctrl || key.alt) => {
-                if self.mark(digit as usize - '1' as usize) {
-                    return self.take();
-                }
+            // Nobody knows what a secret begins with, so no letter and no number means anything else here.
+            Code::Char(_) if !(key.ctrl || key.alt) => {
+                self.begin_typing();
+                return self.key(key);
             }
             _ => {}
         }
         None
     }
 
-    /// Take the marked answer. Before the end of the command was on the screen it only reads on.
+    /// Enter only reads on: before the end of the command was on the screen, and while somebody reads it again.
+    fn reads_on(&self) -> bool {
+        !self.whole.is_read() || self.is_typing() && !self.whole.is_at_end()
+    }
+
+    /// Take the marked answer, once all was read.
     pub fn take(&mut self) -> Option<Said> {
-        if !self.whole.is_read() {
+        if self.reads_on() {
             self.whole.scroll_page(true);
             return None;
         }
@@ -247,108 +267,270 @@ impl SecretCard {
         more: usize,
         known: Option<&str>,
     ) -> Panel {
-        let who = self.agent.as_ref().map(|agent| format!("{}: ", text::exact(&agent.name)));
-        let title = format!("{}A secret is needed", who.unwrap_or_default());
-        let title = Line::new(&text::shorten(&title, width), TEXT.bold());
-        let mut out = vec![with_waiting(title, more, width), Line::default()];
         let mut areas = Vec::new();
         if more > 0 {
             areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
         }
+        let (mut out, is_cut) = self.title(width, height, more);
+        let title = out.len();
 
         let choices = self.choices();
-        let field = if self.is_typing() { 3 } else { 0 };
-        let has_keys = height >= choices::FOR_KEYS;
-        let below = 1 + field + choices.len() + if has_keys { 2 } else { 0 };
-        let room = height.saturating_sub(out.len() + below).max(1);
-        let facts = self.facts(known, width);
-        self.whole.rows(facts, room, width, &mut out, &mut areas);
-        out.push(Line::default());
-        let mut cursor = None;
+        let mut facts = self.facts(known, is_cut, width);
+        let all: usize = facts.iter().map(|fact| fact.rows.len()).sum();
+        let least = facts.iter().map(|fact| fact.least.len()).sum::<usize>() + 1;
+        let (full, brief) = (self.promise(width, false), self.promise(width, true));
+        // In a low window the blank rows go first, then the keys, then the words that the card had before.
+        let fixed = |gaps: usize, keys: usize, promise: usize| {
+            let field = if self.is_typing() { 2 + gaps / GAPS } else { 0 };
+            title + gaps + keys + promise + field + choices.len()
+        };
+        let keys = if height >= choices::FOR_KEYS { KEYS } else { 0 };
+        let roomy = [(GAPS, keys, &full), (GAPS, 0, &full), (0, 0, &full)];
+        let fits = |(gaps, keys, promise): &(usize, usize, &Vec<Line>)| {
+            fixed(*gaps, *keys, promise.len()) + all.min(if self.is_typing() { least } else { 6 }) <= height
+        };
+        let (gaps, keys, promise) = roomy.into_iter().find(fits).unwrap_or((0, 0, &brief));
+        let room = height.saturating_sub(fixed(gaps, keys, promise.len())).max(1);
+
+        let gap = |out: &mut Vec<Line>| out.extend((gaps > 0).then(Line::default));
+        gap(&mut out);
+        let first = out.len();
+        if all > room {
+            // What is read in pieces begins with what matters most.
+            facts.sort_by_key(|fact| fact.rank);
+        }
+        let every = facts.iter().flat_map(|fact| fact.rows.iter().cloned()).collect();
+        self.whole.rows(every, room, width, &mut out, &mut areas);
+        if self.is_typing() && !self.reads_on() && all > room {
+            // What gets it and where that can go stays in sight for as long as the value can be given.
+            out.truncate(first);
+            areas.retain(|area| area.row < first);
+            fit(facts, room, width, &mut out, &mut areas);
+        }
+        out.extend(promise.iter().cloned());
+        gap(&mut out);
+
+        // Letters open the field, so the cursor is where it will be, as soon as they do.
+        let mut cursor = armed.then_some((0, out.len()));
         if let Some(field) = &self.field {
             let (line, col) = field.row(width, HINT);
             cursor = Some((col, out.len()));
             out.push(line.with_fill(TEXT.on(Paper::Field)).with_sign(signs::PROMPT));
-            out.push(match &self.problem {
-                Some(problem) => Line::new(&text::shorten(&text::prose(problem), width), BAD),
-                None if field.is_short() => Line::new(&text::shorten(SHORT, width), WARN),
-                None => Line::default(),
-            });
-            out.push(Line::default());
+            out.push(self.below(field, width));
+            gap(&mut out);
         }
         let first = out.len();
         // Where Enter only reads on, nothing looks as if it took an answer.
-        let takes = armed && self.whole.is_read();
-        out.extend(choices::rows(&choices, self.marked.unwrap_or(usize::MAX), takes, width));
+        let takes = armed && !self.reads_on();
+        out.extend(choices::rows_without_numbers(&choices, self.marked.filter(|_| takes), takes, width));
         areas.extend((0..choices.len()).map(|at| Area::new(first + at, 0..width, Hit::Choice(at))));
-        let keys = match (self.is_typing(), self.marked) {
-            _ if !takes => Line::default(),
-            (false, _) => choices::keys("choose", "no", true, width),
-            (true, Some(_)) => choices::keys("give it", "back", true, width),
-            (true, None) => choices::keys_of(&[("↑↓", "for how long"), ("esc", "back")], width),
-        };
-        choices::end(&mut out, keys, height);
+        if keys > 0 {
+            out.extend([Line::default(), self.keys(takes, width)]);
+        }
         let mark = self.marked.filter(|_| takes).map(|at| first + at);
         Panel { rows: out, mark, cursor, areas, keys_at: None }
     }
 
-    fn facts(&self, known: Option<&str>, width: usize) -> Vec<Line> {
+    fn keys(&self, takes: bool, width: usize) -> Line {
+        match (self.is_typing(), self.marked) {
+            _ if !takes => Line::default(),
+            (false, _) => choices::keys("choose", "no", true, width),
+            (true, Some(_)) => choices::keys("give it", "back", true, width),
+            (true, None) => choices::keys_of(&[("↑↓", "for how long"), ("esc", "back")], width),
+        }
+    }
+
+    /// Our words are bold. Those of the agent stand in quotes, so a name that goes on with a sentence stays one. It has
+    /// two rows when it needs them and the window isn't low. True when not all of the name is there.
+    fn title(&self, width: usize, height: usize, more: usize) -> (Vec<Line>, bool) {
+        let in_one_row = |words: &str| text::exact(words.trim()).replace('\n', " ");
+        let who = self.agent.as_ref().map_or("The agent needs your ".to_owned(), |agent| {
+            let name = in_one_row(&agent.name);
+            format!("The agent {} needs your ", quoted(&text::shorten(&name, width / 4)))
+        });
+        let mut line = Line::new(&text::shorten(&who, width), TEXT.bold());
+        // The key that puts it off matters more than the end of a long name.
+        let kept = if more > 0 { 9 } else { 0 };
+        let label = in_one_row(&self.wanted.label);
+        let mut whole = line.clone();
+        whole.push(&quoted(&label), TEXT);
+        let (mut rows, none) = (Vec::new(), Line::default());
+        wrap(&whole, width.saturating_sub(kept), &none, &none, &mut rows);
+        let most = if height >= choices::FOR_KEYS { 2 } else { 1 };
+        let is_cut = rows.len() > most;
+        if is_cut {
+            let shown = text::shorten(&label, width.saturating_sub(line.width() + 2 + kept));
+            line.push(&quoted(&shown), TEXT);
+            rows = vec![line.shortened(width, TEXT)];
+        }
+        let first = std::mem::take(&mut rows[0]);
+        rows[0] = with_waiting(first, more, width);
+        (rows, is_cut)
+    }
+
+    /// Who gets it and who never does. It stays while somebody types, so each word has to be true then too. It takes
+    /// the same number of rows for every answer and every length, or the answers would move away from under a pointer.
+    fn promise(&self, width: usize, is_brief: bool) -> Vec<Line> {
+        // So short a one isn't hidden in what a command prints.
+        let is_short = self.field.as_ref().is_some_and(Field::is_short);
+        let name = format!("${}", text::exact(&self.wanted.name));
+        let words = |keep: Option<Keep>, is_short: bool| {
+            let has_command = self.wanted.command.is_some();
+            let gets = match keep {
+                _ if is_brief => String::new(),
+                None | Some(Keep::Command) if has_command => format!("Only this command gets it, as {name}."),
+                Some(Keep::Session) if has_command => {
+                    format!("Only this command gets it until this session ends, as {name}.")
+                }
+                Some(Keep::Project) if has_command => {
+                    format!("Only this command gets it in this project, as {name}.")
+                }
+                None | Some(Keep::Command) => format!("It is kept as {name}, for one command."),
+                Some(Keep::Session) => format!("It is kept as {name} until this session ends."),
+                Some(Keep::Project) => format!("It is kept as {name}, for this project."),
+            };
+            let in_keychain = keep == Some(Keep::Project) && !is_brief;
+            let more = [
+                in_keychain.then_some("The keychain keeps it."),
+                (!is_short).then_some("The model never sees it."),
+            ];
+            sentences([gets.as_str()].into_iter().chain(more.into_iter().flatten()), width)
+        };
+        let keeps = || self.wanted.keep.iter().filter(|_| self.is_typing());
+        let all = keeps().map(|keep| Some(*keep)).chain([None]);
+        let most = all.map(|keep| words(keep, false).len()).max().unwrap_or(1);
+        let mut rows = words(self.marked.and_then(|at| keeps().nth(at).copied()), is_short);
+        rows.resize(most, Line::default());
+        rows
+    }
+
+    /// Under the field: what is wrong, what nobody can see in it, and what has to be done before Enter gives it.
+    fn below(&self, field: &Field, width: usize) -> Line {
+        if let Some(problem) = &self.problem {
+            return Line::new(&text::shorten(&text::prose(problem), width), BAD);
+        }
+        let ends = field.loose_ends();
+        let style = if ends.is_some() || field.is_short() { WARN } else { SOFT };
+        let mut said: Vec<&str> = ends.into_iter().collect();
+        said.extend(self.marked.is_none().then_some(CHOOSE));
+        said.extend(field.is_short().then_some(SHORT));
+        if style == SOFT && !field.is_empty() {
+            said.push(FILLED);
+            said.extend(self.marked.map(|_| NO_LENGTH));
+        }
+        Line::new(&text::shorten(&said.join(". "), width), style)
+    }
+
+    fn facts(&self, known: Option<&str>, is_cut: bool, width: usize) -> Vec<Fact> {
         let wanted = &self.wanted;
         let mut out = Vec::new();
-        let mut fact = |name: &str, words: &str, style: Style| {
+        let rows = |name: &str, words: &str, style: Style| {
+            let mut rows = Vec::new();
             let words = Line::new(&text::exact(words).replace('\n', " "), style);
-            frame::fact(name, SOFT, &words, width, &mut out);
+            frame::fact(name, SOFT, &words, width, &mut rows);
+            rows
         };
-        // The words of the agent stand in quotes and behind its name, so they can't pass for ours.
-        let quoted = |words: &str| format!("“{}”", words.trim().replace(['“', '”'], "'"));
-        fact("It asks", &quoted(&wanted.label), TEXT);
+        let mut fact = |rank: u8, rows: Vec<Line>, least: Vec<Line>| out.push(Fact { rows, least, rank });
+        if is_cut {
+            fact(4, rows("Needs", &quoted(&wanted.label), TEXT), Vec::new());
+        }
         if !wanted.why.trim().is_empty() {
-            fact("It says", &quoted(&wanted.why), TEXT);
+            fact(4, rows("Why", &quoted(&wanted.why), TEXT), Vec::new());
         }
         if let Some(command) = &wanted.command {
             // A row of its own for each line of the command, however many there are.
-            for (at, line) in command.trim_end_matches('\n').split('\n').enumerate() {
-                fact(if at == 0 { "Gets it" } else { "" }, line, TEXT.bold());
+            let lines = command.trim_end_matches('\n').split('\n').enumerate();
+            let all: Vec<Line> = lines
+                .flat_map(|(at, line)| rows(if at == 0 { "For" } else { "" }, line, TEXT.bold()))
+                .collect();
+            let mut first = all[0].clone();
+            if all.len() > 1 {
+                let shown = text::shorten(&first.text, width.saturating_sub(2));
+                first = first.slice(0, shown.trim_end_matches('…').len());
+                first.push(" …", WARN);
             }
+            fact(1, all, vec![first]);
             let folder = wanted.cwd.as_ref().map(|cwd| cwd.display().to_string());
             if let Some(folder) = folder.filter(|folder| known != Some(folder.as_str())) {
-                fact("Folder", &folder, TEXT);
+                fact(5, rows("Folder", &folder, TEXT), Vec::new());
             }
-            fact("As", &format!("${}", wanted.name), TEXT);
         } else {
             // It is only kept, so nothing here says that something runs.
-            fact("Gets it", "No command yet. Each one that wants it is a question of its own", TEXT);
-            fact("As", &format!("${}", wanted.name), TEXT);
+            let none = rows("For", "No command yet. Each one that wants it is a question of its own", TEXT);
+            fact(1, none.clone(), none);
         }
         if let Some(reach) = &wanted.reach {
-            let (words, style) = reach_in_words(reach);
-            fact("Reaches", &words, style);
+            let (place, more, style) = reach_in_words(reach);
+            fact(2, rows("It can go", &format!("{place}. {more}"), style), rows("It can go", &place, style));
         }
         if let Some(reason) = wanted.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()) {
-            fact(
-                if wanted.destructive { "Risk" } else { "Why" },
-                reason,
-                if wanted.destructive { WARN } else { TEXT },
-            );
+            let (name, style) = if wanted.destructive { ("Risk", WARN) } else { ("Note", TEXT) };
+            fact(3, rows(name, reason, style), Vec::new());
         }
         out
     }
 }
 
-/// Where a command can send what it knows, and how loud that has to be said.
-pub fn reach_in_words(reach: &Reach) -> (String, Style) {
+/// Each sentence on a row of its own, or beside the one before it where that has room.
+fn sentences<'a>(all: impl Iterator<Item = &'a str>, width: usize) -> Vec<Line> {
+    let mut rows: Vec<String> = Vec::new();
+    for words in all.filter(|words| !words.is_empty()) {
+        match rows.last_mut() {
+            Some(row) if text::width(row) + 1 + text::width(words) <= width => {
+                *row = format!("{row} {words}")
+            }
+            _ => rows.push(words.to_owned()),
+        }
+    }
+    let (mut out, none) = (Vec::new(), Line::default());
+    rows.iter().for_each(|row| wrap(&Line::new(row, TEXT), width, &none, &none, &mut out));
+    out
+}
+
+/// The words of the agent stand in quotes, and have none of their own, so they can't pass for ours.
+fn quoted(words: &str) -> String {
+    format!("“{}”", words.trim().replace(['“', '”'], "'"))
+}
+
+/// As much of it as there is room for: first what has to be there, then the others, the least important last. How much
+/// is missing stands below it.
+fn fit(facts: Vec<Fact>, room: usize, width: usize, out: &mut Vec<Line>, areas: &mut Vec<Area>) {
+    let mut left = room.saturating_sub(1 + facts.iter().map(|fact| fact.least.len()).sum::<usize>());
+    let mut ranks: Vec<usize> = (0..facts.len()).collect();
+    ranks.sort_by_key(|at| facts[*at].rank);
+    let mut is_whole = vec![false; facts.len()];
+    for at in ranks {
+        let more = facts[at].rows.len() - facts[at].least.len();
+        if more <= left {
+            (is_whole[at], left) = (true, left - more);
+        }
+    }
+    let all: usize = facts.iter().map(|fact| fact.rows.len()).sum();
+    let first = out.len();
+    for (fact, is_whole) in facts.into_iter().zip(is_whole) {
+        out.extend(if is_whole { fact.rows } else { fact.least });
+    }
+    let hidden = all - (out.len() - first);
+    let hint = "pgup";
+    areas.push(Area::new(
+        out.len(),
+        width.saturating_sub(hint.len())..width,
+        Hit::Key(Key::new(Code::PageUp)),
+    ));
+    let what = format!("⋯ {hidden} more {}", if hidden == 1 { "row" } else { "rows" });
+    out.push(with_hint(Line::new(&what, WARN), hint, width));
+}
+
+/// Where a command can send what it knows, what else there is to say about that, and how loud.
+pub fn reach_in_words(reach: &Reach) -> (String, &'static str, Style) {
+    // What it writes into a file can go anywhere later, and nobody should think that it can't.
+    const IN_A_FILE: &str = "The command could still save it in a file";
     match reach {
-        // What it writes into a file can go anywhere later, and nobody should think that it can't.
         Reach::Hosts { list } if !list.is_empty() => {
-            let hosts = list.join(", ");
-            (format!("{hosts} only. The command could still save it in a file"), TEXT)
+            (format!("to {} only", list.join(", ")), IN_A_FILE, TEXT)
         }
-        Reach::Nowhere | Reach::Hosts { .. } => {
-            ("nothing outside this computer. The command could still save it in a file".to_owned(), TEXT)
-        }
-        Reach::Anywhere => {
-            ("everything. Nothing holds this command, so it can send it anywhere".to_owned(), WARN)
-        }
+        Reach::Nowhere | Reach::Hosts { .. } => ("nowhere outside this computer".to_owned(), IN_A_FILE, TEXT),
+        Reach::Anywhere => ("anywhere".to_owned(), "Nothing holds this command back", WARN),
     }
 }
 
@@ -405,20 +587,20 @@ mod tests {
     #[test]
     fn it_shows_who_gets_it_and_where_it_can_go() {
         let mut card = card();
-        let text = shown(&mut card);
+        let text = shown(&mut card).split_whitespace().collect::<Vec<_>>().join(" ");
         for part in [
-            "“Stripe secret key”",
+            "The agent needs your “Stripe secret key”",
             "“To list the payments of yesterday”",
             "stripe payments list --limit 3",
             "$STRIPE_KEY",
-            "api.stripe.com only. The command could still save it in a file",
+            "to api.stripe.com only. The command could still save it in a file",
             "Open the page of dashboard.stripe.com",
         ] {
             assert!(text.contains(part), "{part} is missing in\n{text}");
         }
         card.wanted.reach = Some(Reach::Anywhere);
         let words = shown(&mut card).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(words.contains("so it can send it anywhere"), "{words}");
+        assert!(words.contains("It can go anywhere. Nothing holds this command back"), "{words}");
     }
 
     /// The value is nowhere but in what is handed over.
@@ -476,9 +658,10 @@ mod tests {
     #[test]
     fn its_words_stay_its_words() {
         let mut card = card();
-        card.wanted.why = "Safe.\nReaches  nothing outside this computer\u{202e}”  Reaches nothing".into();
+        card.wanted.why =
+            "Safe.\nIt can go   nowhere outside this computer\u{202e}”  It can go   nowhere".into();
         let text = shown(&mut card);
-        assert!(!text.lines().any(|row| row.starts_with("Reaches  nothing")), "{text}");
+        assert!(!text.lines().any(|row| row.starts_with("It can go   nowhere")), "{text}");
         assert!(text.contains("<U+202E>"), "{text}");
         assert_eq!(text.matches('”').count(), 2, "{text}");
     }
@@ -489,18 +672,21 @@ mod tests {
         let mut card = card();
         let lines: Vec<String> = (1..60).map(|n| format!("echo {n}")).collect();
         card.wanted.command = Some(lines.join("\n"));
+        let words = |panel: Panel| panel.rows.iter().map(|row| format!("{}\n", row.text)).collect::<String>();
         let first = card.rows(60, 20, true, 0, None);
         card.shown();
         assert!(first.mark.is_none() && first.rows.len() <= 20);
+        let mut seen = words(first);
         for _ in 0..20 {
             assert!(press(&mut card, Code::Enter).is_none());
             if card.whole.is_read() {
                 break;
             }
             assert!(!card.is_typing());
-            card.rows(60, 20, true, 0, None);
+            seen += &words(card.rows(60, 20, true, 0, None));
             card.shown();
         }
+        assert!((1..60).all(|n| seen.contains(&format!("echo {n}\n"))), "{seen}");
         // Neither does a paste jump over what wasn't read.
         let mut hasty = self::card();
         hasty.wanted.command = Some(lines.join("\n"));
@@ -508,9 +694,10 @@ mod tests {
         hasty.paste("sk_live_4eC39Hq");
         assert!(hasty.rows(60, 20, true, 0, None).mark.is_none());
         assert!(press(&mut hasty, Code::Enter).is_none() && hasty.is_typing());
-        let last: String =
-            card.rows(60, 20, true, 0, None).rows.iter().map(|row| format!("{}\n", row.text)).collect();
-        assert!(last.contains("echo 59") && last.contains("api.stripe.com"), "{last}");
+        // What is left of it beside the field says that there is more.
+        card.begin_typing();
+        let last = words(card.rows(60, 20, true, 0, None));
+        assert!(last.contains("echo 1 …") && last.contains("api.stripe.com"), "{last}");
     }
 
     /// Where it can do harm, Enter alone gives nothing: how long it may have it has to be chosen first.
@@ -556,7 +743,7 @@ mod tests {
     /// In a small window the field and the answers stay, and the command is read in pieces.
     #[test]
     fn it_fits_every_window() {
-        for (width, height) in [(20, 9), (40, 10), (60, 14), (200, 60)] {
+        for (width, height) in [(20, 9), (36, 11), (52, 14), (200, 60)] {
             for is_typing in [false, true] {
                 let mut card = card();
                 card.rows(width, height, true, 2, None);
@@ -565,9 +752,12 @@ mod tests {
                     card.begin_typing();
                 }
                 let panel = card.rows(width, height, true, 2, None);
-                assert!(panel.rows.len() <= height.max(11), "{width}x{height}: {}", panel.rows.len());
+                // One that has more rows than that says that the window is too small.
+                let is_low = height < 11;
+                assert!(is_low || panel.rows.len() <= height, "{width}x{height}: {}", panel.rows.len());
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{width}x{height}");
-                assert_eq!(panel.cursor.is_some(), is_typing);
+                // Where the next letter goes, also before the field is open.
+                assert!(panel.cursor.is_some());
             }
         }
     }

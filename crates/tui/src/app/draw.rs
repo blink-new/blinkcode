@@ -795,7 +795,7 @@ impl App {
             self.last_asked[at] = Line::default();
         }
         if let Some(title) = self.last_asked.first_mut()
-            && let Some(at) = title.text.find("Waiting for you")
+            && let Some(at) = title.text.rfind("Waiting for you")
         {
             *title = title.slice(0, at);
         }
@@ -856,17 +856,30 @@ impl App {
     /// The question in `height` rows: at least a little of the conversation stays above it.
     fn question_panel(&mut self, place: &Place, height: usize) -> question::Panel {
         self.questions.draw();
-        let mut below = Vec::new();
+        // Whether the next letter goes into the draft or into the field of a secret.
+        let gets_letters = self.questions.secret().is_some().then(|| !self.card_gets_letters());
+        let (mut below, mut cursor) = (Vec::new(), None);
         if !self.draft.is_empty() {
             // What was typed meanwhile isn't lost, and isn't an answer.
-            let draft = text::prose(&self.draft.full_text()).replace('\n', " ");
             let mut line = frame::label("Draft", SOFT);
             let sign = if self.draft.is_own() { "! " } else { "" };
             line.push(sign, WARN);
-            line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS + sign.len())), TEXT);
+            let room = place.width.saturating_sub(VERBS + sign.len());
+            if let Some(gets_letters) = gets_letters {
+                let rows = self.draft.rows(room);
+                let (col, row) = self.draft.place(&rows);
+                cursor = gets_letters.then_some(line.width() + col);
+                line.push(&rows[row].line.text, if gets_letters { TEXT } else { SOFT });
+            } else {
+                let draft = text::prose(&self.draft.full_text()).replace('\n', " ");
+                line.push(&text::shorten(&draft, room), TEXT);
+            }
             below.extend([Line::default(), line]);
         }
         let mut panel = self.questions.rows(place.width, height.saturating_sub(below.len()));
+        if let Some(col) = cursor {
+            panel.cursor = Some((col, panel.rows.len() + 1));
+        }
         panel.rows.extend(below);
         panel
     }

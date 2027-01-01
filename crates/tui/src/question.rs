@@ -1047,9 +1047,10 @@ impl Permission {
     pub fn secrets(&self, width: usize, out: &mut Vec<Line>) {
         let Some(secret) = &self.secret else { return };
         let names: Vec<_> = secret.names.iter().map(|name| format!("${}", text::exact(name))).collect();
-        let (reach, style) = reach_in_words(&secret.reach);
+        let (place, more, style) = reach_in_words(&secret.reach);
         frame::fact("Gets", TEXT.bold(), &Line::new(&names.join(", "), TEXT), width, out);
-        frame::fact("Reaches", TEXT.bold(), &Line::new(&text::exact(&reach), style), width, out);
+        let words = Line::new(&text::exact(&format!("{place}. {more}")), style);
+        frame::fact("It can go", TEXT.bold(), &words, width, out);
     }
 
     pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {

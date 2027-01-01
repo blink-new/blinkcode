@@ -107,6 +107,12 @@ fn holds(played: &Played, words: &str) -> Vec<String> {
     found
 }
 
+/// The field says that something is in it, and never how much. So the rest gets a moment.
+fn all_has_arrived(terminal: &Terminal) {
+    terminal.wait_for("Something is in it").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+}
+
 /// A secret that is typed on its card is in no byte the terminal gets, no command and no file: neither when it is
 /// given, nor when the session refuses it.
 #[test]
@@ -115,17 +121,17 @@ fn a_typed_secret_is_written_nowhere() {
     let terminal = &played.terminal;
     terminal.wait_until("the card takes a key", |screen| screen.contains("enter choose")).unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Nobody sees it").unwrap();
+    terminal.wait_for("enter give it").unwrap();
     terminal.type_text("refused_4eC39HqLyjW").unwrap();
-    terminal.wait_for("•••••••••••••••••••").unwrap();
+    all_has_arrived(terminal);
     terminal.press(Key::Enter).unwrap();
     // The card stays, because the agent still waits.
     terminal.wait_for("The session is full").unwrap();
     assert!(!terminal.screen().contains('•'), "{}", terminal.screen());
     terminal.type_text("sk_live_4eC39HqLyjW").unwrap();
-    terminal.wait_for("•••••••••••••••••••").unwrap();
+    all_has_arrived(terminal);
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_until("the card is gone", |screen| !screen.contains("A secret is needed")).unwrap();
+    terminal.wait_until("the card is gone", |screen| !screen.contains("needs your")).unwrap();
     // Something that is written down, so the search looks at the right places.
     terminal.type_text("thank you").unwrap();
     terminal.wait_for_marked("thank you").unwrap();
@@ -143,9 +149,9 @@ fn a_typed_secret_is_in_no_crash_report() {
     let terminal = &played.terminal;
     terminal.wait_until("the card takes a key", |screen| screen.contains("enter choose")).unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Nobody sees it").unwrap();
+    terminal.wait_for("enter give it").unwrap();
     terminal.type_text("sk_live_4eC39HqLyjW").unwrap();
-    terminal.wait_for("•••••••••••••••••••").unwrap();
+    all_has_arrived(terminal);
     // It stops the turn, and with that order the program breaks. The card is still there.
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("broken on purpose").unwrap();

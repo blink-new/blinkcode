@@ -16,6 +16,8 @@ use crate::{
 /// More than any key or address, and less than a file that was pasted by mistake.
 const LONGEST: usize = 64 * 1024;
 const DOTS: usize = 24;
+/// For a password, whatever its length is.
+const QUIET_DOTS: usize = 12;
 
 #[derive(Default)]
 pub struct Field {
@@ -91,6 +93,18 @@ impl Field {
         !self.is_empty() && self.text.trim().len() < Secret::SHORTEST_HIDDEN
     }
 
+    /// A space at one end of it. Nobody sees it, and a copy from a page often brings one.
+    pub fn loose_ends(&self) -> Option<&'static str> {
+        // That of the last line goes by itself, as in [`Self::take_exactly`].
+        let text = self.text.trim_end_matches(['\r', '\n']);
+        match (text.starts_with(char::is_whitespace), text.ends_with(char::is_whitespace)) {
+            (true, true) => Some("There is a space at the start and at the end"),
+            (true, false) => Some("There is a space at the start"),
+            (false, true) => Some("There is a space at the end"),
+            (false, false) => None,
+        }
+    }
+
     pub fn has_nul(&self) -> bool {
         self.text.contains('\0')
     }
@@ -164,8 +178,12 @@ impl Field {
         }
         if self.is_hidden {
             let count = self.text.trim().graphemes(true).count();
-            let mut line =
-                Line::new(&signs::HIDDEN.repeat(count.min(DOTS).min(width.saturating_sub(27))), TEXT);
+            let dots = if self.is_quiet {
+                QUIET_DOTS.min(width.saturating_sub(1))
+            } else {
+                count.min(DOTS).min(width.saturating_sub(27))
+            };
+            let mut line = Line::new(&signs::HIDDEN.repeat(dots), TEXT);
             let cursor = line.width();
             if !self.is_quiet {
                 line.push(

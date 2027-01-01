@@ -2014,6 +2014,14 @@ impl Tool {
             if answer != "answered" {
                 self.detail = words.map_or(Detail::None, |words| Detail::output(words, None));
             }
+        } else if let Some(needs) = display.and_then(|display| display.get("needs")?.as_array()) {
+            // Nothing went wrong, and how to ask for it is for the model alone.
+            let names = needs.iter().filter_map(Value::as_str).map(|name| format!("${}", text::exact(name)));
+            let what = match self.verb.as_str() {
+                "Ask" => "not given".to_owned(),
+                _ => format!("not run, needs {}", names.collect::<Vec<_>>().join(", ")),
+            };
+            (self.state, self.result, self.detail) = (State::Done, Line::new(&what, SOFT), Detail::None);
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
             self.detail = Detail::Output(Printed::message(reason));

@@ -1799,18 +1799,20 @@ impl App {
         self.commands.push(Command::Answer { request_id, answers });
     }
 
+    /// Letters are for the field of a secret: the card takes answers, or its field is open. The cursor stands there then.
+    pub(super) fn card_gets_letters(&mut self) -> bool {
+        let is_seen = self.questions.is_armed();
+        self.questions.secret().is_some_and(|card| is_seen || card.is_typing())
+    }
+
     /// A key for the card of a secret. False when it is for something else.
     fn secret_key(&mut self, key: Key) -> bool {
         let is_seen = self.questions.is_armed();
-        // Whoever just types the secret must not find it in the prompt, where everybody can read it.
-        let is_text = match key.code {
-            Code::Char('1'..='9') => key.burst,
-            Code::Char(_) => !(key.ctrl || key.alt),
-            _ => false,
-        };
-        let begins = is_seen && is_text && self.draft.is_empty();
+        // Whoever just types the secret must not find it in the prompt, where everybody can read it. Until the card
+        // takes answers, the keys go on with the sentence that stands there.
+        let is_text = matches!(key.code, Code::Char(_)) && !(key.ctrl || key.alt);
         let Some(card) = self.questions.secret() else { return false };
-        if begins {
+        if is_seen && is_text {
             card.begin_typing();
         }
         if card.is_typing() {
@@ -1828,12 +1830,10 @@ impl App {
             }
             return true;
         }
-        let is_answer = match key.code {
-            Code::Enter | Code::Escape | Code::Up | Code::Down | Code::PageUp | Code::PageDown => true,
-            // As with every question: with words in the prompt they count after the longer pause.
-            Code::Char('1'..='9') => true,
-            _ => false,
-        };
+        let is_answer = matches!(
+            key.code,
+            Code::Enter | Code::Escape | Code::Up | Code::Down | Code::PageUp | Code::PageDown
+        );
         // Esc gives nothing away, so it counts at once.
         let is_no = key.code == Code::Escape && !key.repeat;
         let counts = is_answer && (is_no || is_seen && key.is_alone());
