@@ -190,6 +190,7 @@ fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
         format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{lines} @@\n{added}")
     };
     let mut person = Person::with_agents(0);
+    person.size = (90, 30);
     let files: String = (1..=40).map(|n| file(&format!("f{n}.txt"), 2)).collect();
     person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file("long.txt", 80) + &files)));
     person.screen();
@@ -213,7 +214,7 @@ fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
 
     let end = person.press(Code::End);
     assert!(end.contains("f40.txt") && !end.contains("long.txt"), "{end}");
-    (0..2).for_each(|_| drop(person.press(Code::PageUp)));
+    person.press(Code::PageUp);
     let above = person.press(Code::Up);
     assert!(
         !above.contains("f40.txt") && !above.contains("long.txt"),

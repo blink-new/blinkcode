@@ -398,3 +398,83 @@ fn what_is_hidden_counts_down() {
     assert!(!hidden(&screen).1 && screen.contains("PgUp to go back"), "{screen}");
     assert!(screen.contains("line 27") && screen.contains("line 30"), "{screen}");
 }
+
+fn goes_to_agent(person: &mut Person) {
+    person.ctrl('t');
+    person.press(Code::Enter);
+}
+
+/// 4S3: words in the prompt take no answer away. Somebody was writing when the question came, so their keys belong to
+/// the sentence for a while. Then every key that stands there counts, whatever the question came upon.
+#[test]
+fn a_number_answers_with_words_in_the_prompt() {
+    type Before = fn(&mut Person);
+    let before: [(&str, Before); 5] = [
+        ("a sentence", |person| drop(person.types("and a line in"))),
+        ("a list", |person| drop(person.types("look at /he"))),
+        ("a page", |person| {
+            person.types("half a sentence");
+            person.press(Key { alt: true, ..Key::new(Code::Char('p')) });
+        }),
+        ("another agent", |person| {
+            person.types("for the main one");
+            goes_to_agent(person);
+            person.types("for the agent");
+        }),
+        ("a question", |person| {
+            person.types("half a sentence");
+            person.asks(None, "r0", "ls");
+            person.screen();
+            person.waits(3_000);
+            person.press(Code::Char('1'));
+            assert_eq!(person.sent(), allowed("r0"));
+        }),
+    ];
+    for (what, before) in before {
+        let mut person = Person::with_agents(1);
+        before(&mut person);
+        let written = person.screen();
+        person.asks(None, "r1", "make test");
+        person.screen();
+        person.waits(600);
+        let is_ready = person.screen().contains("enter choose");
+        assert!(!is_ready, "{what}: the keys stand there once they count\n{written}");
+        person.waits(2_000);
+        let screen = person.screen();
+        assert!(screen.contains("enter choose") && screen.contains("make test"), "{what}: {screen}");
+        person.press(Code::Char('1'));
+        assert_eq!(person.sent(), allowed("r1"), "{what}: {}", person.screen());
+    }
+}
+
+/// 4S3: a pause in the middle of a sentence is longer than the one between two words. What is typed then is no yes.
+#[test]
+fn a_number_in_a_sentence_answers_nothing() {
+    for pause in [100, 600, 1_500] {
+        let mut person = Person::new();
+        person.types("please do ");
+        person.asks(None, "r1", "make test");
+        person.screen();
+        person.waits(pause);
+        person.screen();
+        let screen = person.types("2 and 3");
+        assert_eq!(person.sent(), [], "{pause}");
+        assert!(screen.contains("please do 2 and 3"), "{pause}: {screen}");
+    }
+    // Somebody stopped to think, and the question came just before they went on. Nobody has read it yet.
+    for (before, after) in [(1_900, 500), (1_900, 1_500), (60_000, 500), (60_000, 1_500)] {
+        for (goes_on, written) in [(&[Code::Char('1')][..], "please do 1"), (&[Code::Enter], "please do")] {
+            let mut person = Person::new();
+            person.types("please do ");
+            person.waits(before);
+            person.asks(None, "r1", "make test");
+            person.screen();
+            person.waits(after);
+            person.screen();
+            goes_on.iter().for_each(|key| drop(person.press(*key)));
+            let screen = person.types(" more thing");
+            assert_eq!(person.sent(), [], "{before} {after} {goes_on:?}");
+            assert!(screen.contains(written) && screen.contains("more thing"), "{before} {after}: {screen}");
+        }
+    }
+}

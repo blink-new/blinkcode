@@ -150,10 +150,10 @@ fn hints_can_be_clicked() {
     person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": plan}));
     person.screen();
     person.waits(1_000);
-    assert!(!person.screen().contains("Step 12"));
+    assert!(!person.screen().contains("Step 25"));
     click(&mut person, "enter reads on");
     click(&mut person, "enter reads on");
-    assert!(person.screen().contains("Step 12"), "{}", person.screen());
+    assert!(person.screen().contains("Step 25"), "{}", person.screen());
     click(&mut person, "ctrl+g opens it");
     assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Edit(_))));
 }
@@ -162,6 +162,7 @@ fn hints_can_be_clicked() {
 #[test]
 fn the_head_counts_without_a_receipt() {
     let mut person = Person::with_agents(0);
+    person.size = (90, 30);
     person.turn_ends();
     let files = |changed: u64| {
         serde_json::from_value(json!({"changed": changed, "created": 0, "deleted": 0, "lines_added": changed,
@@ -179,6 +180,7 @@ fn the_head_counts_without_a_receipt() {
 #[test]
 fn a_clicked_command_leaves_the_draft_alone() {
     let mut person = Person::with_agents(0);
+    person.size = (90, 30);
     let files = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 1, "lines_removed": 0});
     let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
     let receipt = json!({"checks": [], "unproved": [], "files": files.clone(), "usage": usage});

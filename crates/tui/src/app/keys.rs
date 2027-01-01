@@ -36,6 +36,17 @@ impl App {
             self.is_answering = false;
             self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
             self.take_again();
+            if !self.questions.is_armed() || !matches!(input, Input::Key(_)) {
+                self.wrote_at = self.now;
+            }
+        }
+        // Writing moves nothing. Whatever else somebody does may have made the conversation shorter.
+        if !matches!(
+            input,
+            Input::Key(Key { code: Code::Char(_) | Code::Backspace, ctrl: false, alt: false, .. })
+        ) && !matches!(input, Input::Mouse(Mouse { kind: MouseKind::Move, .. }) | Input::Focus(_))
+        {
+            self.transcript.let_go();
         }
         match input {
             Input::Key(key) => self.key(key),
@@ -130,6 +141,8 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
+        } else if self.is_between() && matches!(key.code, Code::Char('1'..='9') | Code::Enter) {
+            // Meant for the question that is about to come, which nobody has read yet.
         } else if self.has_page() {
             self.page_key(key);
         } else if self.agent_list.is_some() {
@@ -1734,7 +1747,6 @@ impl App {
         if key.code == Code::Tab && !key.shift && !key.burst && self.questions.put_off() {
             return;
         }
-        let is_first = self.draft.is_empty();
         let answer = match key.code {
             _ if !matches!(
                 key,
@@ -1762,18 +1774,20 @@ impl App {
             Code::Enter if counts && self.questions.words().is_some() => self.questions.send_words(),
             Code::Enter if counts => self.questions.choose(),
             Code::Escape if counts => self.questions.step_back(),
-            Code::Char(digit @ '1'..='9') if counts && is_first => {
+            Code::Char(digit @ '1'..='9') if counts => {
                 let index = digit as usize - '1' as usize;
                 if self.questions.mark(index) { self.questions.choose() } else { None }
             }
-            Code::Char('y') if counts && is_first && self.questions.takes_y() => {
+            // The first letter of a word, when something stands there.
+            Code::Char('y') if counts && self.draft.is_empty() && self.questions.takes_y() => {
                 self.questions.answer(Decision::Allow)
             }
-            Code::Char('1'..='9') if is_first && self.questions.is_next_step() => {
+            Code::Char('1'..='9') if self.questions.is_next_step() => {
                 self.questions.key_pressed(self.now);
                 None
             }
             _ => {
+                self.wrote_at = self.now;
                 self.questions.key_pressed(self.now);
                 // Alt+y is also how Esc and a quick y arrive.
                 if !(key.alt || key.code == Code::Enter) {
@@ -1784,6 +1798,8 @@ impl App {
             }
         };
         if let Some(question::Answered { request_id, decision, frees_edits }) = answer {
+            let has_more = self.questions.is_empty() && self.transcript.has_waiting(2);
+            self.answered_one = (has_more && !frees_edits).then_some(self.now);
             if frees_edits {
                 // Before the answer, so that it holds for the next edit already.
                 self.commands.push(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits });
