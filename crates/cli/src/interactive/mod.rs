@@ -20,6 +20,7 @@ mod preview;
 mod pull_request;
 mod reviews;
 mod rules_page;
+mod secrets;
 mod server_here;
 pub mod servers;
 mod settings;
@@ -850,6 +851,7 @@ impl Current {
             rules: started.rules.clone(),
             providers: started.providers.clone(),
         };
+        waiting.secrets().are_in(&started.session);
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));
         inbox.agents(std::mem::take(&mut started.kinds));

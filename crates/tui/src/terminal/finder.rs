@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_protocol::ErrorKind;
+use blinkcode_protocol::{ErrorKind, Keep, Secret};
 
 use super::inbox::{Inbox, Message};
 use crate::{
@@ -18,7 +18,9 @@ use crate::{
     changes::Since,
     commands::{Choice, SessionReply, SessionWish},
     fuzzy,
+    held_secrets::HeldSecret,
     hooks::HookRow,
+    keep_key::FindsKeys,
     names,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
@@ -227,6 +229,32 @@ pub trait Host: Send + Sync {
     /// What of the project waits for a yes right now. `None` when nothing new is known.
     fn held(&self) -> Option<HeldBack> {
         None
+    }
+
+    /// What the person typed on the card of this request, and for how long, or `None` for a no. Nothing else
+    /// has the value.
+    fn give_secret(&self, _request_id: &str, _given: Option<(Secret, Keep)>) -> Result<(), String> {
+        Err("There is nobody here to give it to".into())
+    }
+
+    /// How a key is known in a prompt.
+    fn finds_keys(&self) -> FindsKeys {
+        |_| Vec::new()
+    }
+
+    /// Keep a key that stood in a prompt, until the session ends. Every command that wants it is a question.
+    fn add_secret(&self, _name: &str, _value: Secret) -> Result<(), String> {
+        Err("There is no place here to keep it".into())
+    }
+
+    /// The secrets of this session, without their values.
+    fn secrets(&self) -> Result<Vec<HeldSecret>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Take one away, from the keychain too.
+    fn forget_secret(&self, _name: &str) -> Result<(), String> {
+        Err("It isn't there any more".into())
     }
 
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] or [`Host::held`] gave.

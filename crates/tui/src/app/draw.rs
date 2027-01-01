@@ -167,6 +167,11 @@ impl App {
                 choices::end(&mut rows, choices::keys("choose", "leave it", armed, place.width), height);
                 asks(screen, (rows, mark), *selected)
             }
+            Some(Panel { what: What::Key(question), selected, .. }) => {
+                let (mut rows, mark) = question.rows(*selected, armed, place.width);
+                choices::end(&mut rows, choices::keys("choose", "back", armed, place.width), height);
+                asks(screen, (rows, mark), *selected)
+            }
             _ if self.agent_list.is_some() => {
                 let first = if self.is_inline || screen.rows() < HIGH { 0 } else { 4 };
                 if self.draw_side(screen, place, first, bottom) {
@@ -194,7 +199,10 @@ impl App {
         self.draw_transcript(screen, place, first, bottom);
         self.draw_request(screen, place, first);
         self.draw_way_down(screen, place, bottom);
-        if matches!(&self.panel, Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_), .. })) {
+        if matches!(
+            &self.panel,
+            Some(Panel { what: What::Undo(_) | What::Trust(_) | What::Payer(_) | What::Key(_), .. })
+        ) {
             screen.fade(bottom);
         }
         self.draw_menu(screen, place, above, above..above);

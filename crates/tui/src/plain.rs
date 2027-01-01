@@ -22,6 +22,7 @@ use crate::{
     commands::{self, Asked, BUILTINS},
     format,
     goals::{self, Goals},
+    held_secrets::kept_in_words,
     look::{start::notes_in_words, usage::read_out},
     meter::Meter,
     own_folder::without_cd,
@@ -71,6 +72,8 @@ pub struct Plain {
     asked_about: Vec<(String, String)>,
     /// Calls the person said no to, or nothing until now.
     declined: Vec<String>,
+    /// Requests for a secret, which nobody can give here without showing it.
+    no_secrets: Vec<String>,
     out: Vec<String>,
     commands: Vec<Command>,
     meter: Meter,
@@ -171,7 +174,7 @@ impl Plain {
                 suggested_rule,
                 destructive,
                 leaves_sandbox,
-                secret: _,
+                secret,
             } => {
                 let permission = Permission {
                     request_id: request_id.clone(),
@@ -182,6 +185,7 @@ impl Plain {
                     rule: suggested_rule.clone(),
                     destructive: *destructive,
                     leaves_sandbox: *leaves_sandbox,
+                    secret: secret.clone(),
                     may_free_edits: false,
                     preview: None,
                     is_new: false,
@@ -195,6 +199,15 @@ impl Plain {
                 let (request_id, questions) = (request_id.clone(), questions.clone());
                 self.waiting.push(Waiting::Questions { request_id, questions, answers: Vec::new() });
                 self.ask_first(now, 1);
+            }
+            // What is typed here can be read on the screen and stays in its scrollback.
+            EventBody::SecretRequested { request_id, name, .. } => {
+                let name = text::exact(name).into_owned();
+                self.say(format!(
+                    "The agent asks for the secret ${name}, and there is no hidden field here. To give it, start \
+                     with --secret-env {name}."
+                ));
+                self.no_secrets.push(request_id.clone());
             }
             EventBody::PlanProposed { request_id, plan } => {
                 let mut lines = vec!["The plan:".to_owned()];
@@ -512,7 +525,7 @@ impl Plain {
                 }
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
-                asked @ (Asked::Status | Asked::Hooks | Asked::Rules | Asked::Usage) => {
+                asked @ (Asked::Status | Asked::Hooks | Asked::Rules | Asked::Usage | Asked::Secrets) => {
                     self.wants = Some(asked);
                     return;
                 }
@@ -588,6 +601,7 @@ impl Permission {
         let mut lines = vec![format!("Permission needed: {}", self.title("", 400, 0).text.trim())];
         let mut subject = Vec::new();
         self.places("", 100_000, &mut subject);
+        self.secrets(100_000, &mut subject);
         subject.extend(self.purpose(one_row(columns)));
         self.subject(None, 100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
@@ -669,6 +683,17 @@ pub fn run_plain(
                 rows.iter().for_each(|row| plain.say(text::exact(&sentence(&row.in_words()))));
                 Vec::new()
             }
+            Some(Asked::Secrets) => {
+                match host.secrets() {
+                    Ok(secrets) if secrets.is_empty() => plain.say("There are no secrets."),
+                    Ok(secrets) => secrets.iter().for_each(|secret| {
+                        let kept = kept_in_words(secret.keep);
+                        plain.say(format!("The secret ${}, {kept}.", text::exact(&secret.name)));
+                    }),
+                    Err(why) => plain.say(text::prose(&why)),
+                }
+                Vec::new()
+            }
             Some(Asked::Usage) => {
                 let usage = Mutex::new(Usage::default());
                 let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
@@ -688,6 +713,11 @@ pub fn run_plain(
         }
         out.flush()?;
         plain.commands.drain(..).for_each(&mut send);
+        for request_id in plain.no_secrets.drain(..) {
+            if let Err(why) = host.give_secret(&request_id, None) {
+                writeln!(out, "{}", text::prose(&why))?;
+            }
+        }
         if plain.is_done {
             return Ok(Ended::Left);
         }

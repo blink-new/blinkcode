@@ -8,8 +8,8 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Role,
-    Takeover, event::TurnOutcome, report::FileCount,
+    Command, Decision, Effort, ErrorKind, Event, EventBody, Keep, Part, PermissionMode, Receipt, RewindPlan,
+    Role, Takeover, event::TurnOutcome, report::FileCount,
 };
 use serde::Deserialize;
 
@@ -54,6 +54,7 @@ use crate::{
     history::Past,
     hooks::{self, HookRow},
     input::{Code, Input, Key},
+    keep_key::{self, FindsKeys},
     look::{foot, frame::Place, signs, wordmark},
     menu::{Kind, Menu},
     meter::Meter,
@@ -65,6 +66,7 @@ use crate::{
     quiet::{Quiet, WRITING_MS},
     rules_page::{self, RuleRow},
     screen::Screen,
+    secret::{Given, SecretCard, Wanted},
     servers::{OtherServer, Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
@@ -389,6 +391,11 @@ pub struct App {
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
+    /// The clipboard was asked for in the field of a secret. What it holds may go nowhere else.
+    is_secret_on_its_way: bool,
+    finds_keys: FindsKeys,
+    /// Keys that the person wants to send as they are, without the keys.
+    let_through: Vec<u64>,
     pull_request: Option<PullRequest>,
     /// What isn't committed in the folder. Nothing where Git can't tell.
     in_folder: Option<FileCount>,
@@ -541,6 +548,19 @@ pub enum Effect {
         /// Also what was spent in the last days.
         days: bool,
     },
+    /// The answer to a request for a secret. `None` is a no. It goes to the session by a call.
+    GiveSecret {
+        request_id: String,
+        given: Option<(Given, Keep)>,
+    },
+    /// Keep these keys, which stood in a prompt, under these names.
+    KeepKeys {
+        keys: Vec<(String, Given)>,
+        is_for_later: bool,
+    },
+    /// List what the person gave, for `/secrets`.
+    Secrets,
+    ForgetSecret(String),
     /// Show what is new.
     Changelog,
     /// Look for servers of other tools; answer with [`App::set_more_servers`].
@@ -648,6 +668,8 @@ enum What {
     Undo(RewindPlan),
     Trust(trust::Question),
     Payer(payer::Question),
+    /// A key stands in the prompt.
+    Key(keep_key::Question),
     /// One server, and how far its tools are scrolled.
     Server(Box<Server>, usize),
 }
@@ -660,6 +682,7 @@ impl What {
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
             Self::Payer(question) => question.answers().len(),
+            Self::Key(_) => keep_key::COUNT,
             Self::Server(server, _) => server.choices().0.len(),
         }
     }
@@ -754,6 +777,9 @@ impl App {
             last_asked: Vec::new(),
             shortcuts: Shortcuts::default(),
             rekeying: None,
+            is_secret_on_its_way: false,
+            finds_keys: |_| Vec::new(),
+            let_through: Vec::new(),
             pull_request: None,
             in_folder: None,
             is_counting: false,
@@ -902,7 +928,7 @@ impl App {
                 suggested_rule,
                 destructive,
                 leaves_sandbox,
-                secret: _,
+                secret,
             } => {
                 let agent = self.asker(event.agent_id);
                 self.asked_about.push((request_id.clone(), call.id.clone()));
@@ -916,6 +942,7 @@ impl App {
                     rule: suggested_rule,
                     destructive,
                     leaves_sandbox,
+                    secret,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
                     is_new: false,
@@ -942,6 +969,30 @@ impl App {
                 let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
+            }
+            EventBody::SecretRequested {
+                request_id,
+                name,
+                label,
+                why,
+                page,
+                command,
+                cwd,
+                reach,
+                reason,
+                destructive,
+                keep,
+            } => {
+                let agent = self.asker(event.agent_id);
+                self.notify("A secret is needed".to_owned());
+                let wanted =
+                    Wanted { name, label, why, page, command, cwd, reach, reason, destructive, keep };
+                self.questions.add(Pending::Secret(Box::new(SecretCard::new(request_id, agent, wanted))));
+            }
+            EventBody::SecretAnswered { request_id, name, given } => {
+                self.withdraw(&request_id);
+                let how = if given { "was given" } else { "was not given" };
+                self.transcript.note(&format!("${} {how}", text::exact(&name)), SOFT);
             }
             EventBody::PlanProposed { request_id, plan } => {
                 self.notify("A plan needs your approval".to_owned());
@@ -1474,12 +1525,22 @@ impl App {
     /// `whose` is the agent whose conversation they were dropped into, because somebody may have gone to another one
     /// since.
     pub fn dropped(&mut self, whose: Option<&str>, text: &str, files: Option<Vec<Dropped>>) {
+        // Out of the clipboard, and it was meant for the field of a secret.
+        if text.is_empty() && std::mem::take(&mut self.is_secret_on_its_way) {
+            return self.say("The clipboard holds a picture, so nothing was pasted");
+        }
         self.in_prompt_of(whose, |app| app.take_dropped(text, files));
     }
 
     /// Text from the clipboard, which takes a moment to be read. It is a paste, and never of another conversation.
+    /// What was meant for the field of a secret goes there or nowhere, whoever is on the screen now.
     pub fn pasted(&mut self, whose: Option<&str>, text: String) {
-        if self.shown_agent.as_deref() == whose {
+        if std::mem::take(&mut self.is_secret_on_its_way) {
+            if self.questions.secret().is_none() {
+                return self.say("The card is gone, so nothing was pasted");
+            }
+            self.input(Input::Paste(text));
+        } else if self.shown_agent.as_deref() == whose {
             self.input(Input::Paste(text));
         } else {
             self.in_prompt_of(whose, |app| app.draft.paste(&text));
@@ -1587,6 +1648,16 @@ impl App {
     /// it aren't shown until the first one comes.
     pub fn without_alt(&mut self) {
         self.has_alt = false;
+    }
+
+    /// How a key is known in a prompt. Until somebody says so, none is.
+    pub fn set_finds_keys(&mut self, finds: FindsKeys) {
+        self.finds_keys = finds;
+    }
+
+    /// Somebody types a secret right now, so nothing that is still on its way may reach a prompt.
+    pub fn is_typing_secret(&mut self) -> bool {
+        self.questions.secret().is_some_and(|card| card.is_typing())
     }
 
     /// Let the large name of the first screen light up, once. A key ends it, and so does a slow line.

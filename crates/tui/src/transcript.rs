@@ -2131,6 +2131,7 @@ pub fn describe(call: &ToolCall, title: &str, folder: &str) -> (String, String) 
         "WebSearch" => ("Web", argument(&["query"])),
         "TodoWrite" => ("Plan", None),
         "AskUserQuestion" => ("Ask", None),
+        "RequestSecret" => ("Ask", argument(&["name"]).map(|name| format!("for ${name}"))),
         "ExitPlanMode" => ("Plan", arguments.get("plan").and_then(Value::as_str).map(heading)),
         "Task" => ("Agent", argument(&["description", "prompt"])),
         "Skill" => ("Skill", argument(&["skill"])),

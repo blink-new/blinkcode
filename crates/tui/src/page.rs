@@ -8,6 +8,7 @@ use crate::{
     app::Call,
     changes::Since,
     composer::Composer,
+    held_secrets::HeldSecrets,
     look::context::Context,
     markdown::Document,
     quiet::Quiet,
@@ -50,6 +51,8 @@ pub enum About {
     Settings(Settings),
     /// What fills the conversation.
     Context(Box<Context>),
+    /// The keys and passwords the person gave, by their names.
+    Secrets(HeldSecrets),
 }
 
 /// What changed since some moment, with keys for the other moments.
