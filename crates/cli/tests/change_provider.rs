@@ -125,6 +125,23 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
     assert!(blink.iter().all(|request| has(request, "Edit") && !has(request, "apply_patch")));
 }
 
+/// 6P6: beside the model at the start stands who is paid for it, and not the plan that pays for others.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_page_names_who_is_paid_for_this_model() {
+    let stage = Stage::new([]).await;
+    let openai = other().await;
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
+    let terminal = open(&stage, ASKS, &[("OPENAI_API_KEY", OTHER_KEY)]);
+    terminal.wait_for("model   Blink Pro").unwrap();
+    say(&terminal, "/model openai:gpt-6-luna");
+    let is_openai = |screen: &str| screen.contains("gpt-6-luna   OpenAI ") && !screen.contains("Blink Pro");
+    terminal.wait_until("OpenAI beside its model", is_openai).unwrap();
+    // The plan was heard of before, so it stands there again at once.
+    say(&terminal, "/model blink:test/model");
+    terminal.wait_for("model   Blink Pro").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// 2F2: a session comes back to its model, also when that is one of another provider than the start has. Its provider is
 /// made ready before anything is sent. Without its key it is said, once, and the model of the start answers.
 #[tokio::test(flavor = "multi_thread")]

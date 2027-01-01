@@ -603,6 +603,11 @@ impl OnScreen {
     }
 }
 
+/// Who is paid for the model of now: the plan, or the provider while nobody has said which plan it is.
+fn name_payer(paying: &Paying, switch: &Switch, inbox: &Inbox) {
+    inbox.payer(Some(paying.plan().unwrap_or_else(|| switch.title())));
+}
+
 /// Asks the account who it is and what it has left, and tells the screen. Gives what is wrong with it.
 fn look_at_account(
     paying: &Paying,
@@ -647,7 +652,6 @@ async fn relay(
                 let chosen = Chosen::of(&started.before, &started.switch);
                 *background.chosen() = if shown.is_none() { chosen.without(&args) } else { chosen };
             }
-            inbox.payer(Some(started.client.endpoint().title().to_owned()));
             paying.hold(started.payer.take(), started.switch.is_on_blink());
             Current::show(started, &inbox, &waiting)
         }
@@ -675,6 +679,7 @@ async fn relay(
     let refused = chosen.take_refused(&now.started.live, &now.started.switch).await;
     refused.into_iter().for_each(|why| inbox.send(notice(why)));
     paying.goes_on(now.started.switch.new_payer(), now.started.switch.is_on_blink());
+    name_payer(&paying, &now.started.switch, &inbox);
     chosen.goes_on_in(now.started.goes_on_in, is_its_own);
     *background.chosen() = chosen.clone();
     if is_its_own {
@@ -725,6 +730,7 @@ async fn relay(
                     let payer = switch.new_payer();
                     let is_new = payer.is_some();
                     paying.goes_on(payer, switch.is_on_blink());
+                    name_payer(&paying, switch, &inbox);
                     if is_new {
                         let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
                         tokio::spawn(async move { asked.await; });

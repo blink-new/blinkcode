@@ -169,10 +169,10 @@ impl Paying {
         payer.trouble().await
     }
 
-    /// `Blink Max`, once the account has said so.
+    /// `Blink Max`, once the account has said so. `None` while the model is one that the account doesn't pay for.
     pub fn plan(&self) -> Option<String> {
         match &*self.lock() {
-            State::Blink(held) => held.payer.plan(),
+            State::Blink(held) if !self.0.is_elsewhere.load(Ordering::SeqCst) => held.payer.plan(),
             _ => None,
         }
     }
