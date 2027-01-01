@@ -1419,6 +1419,35 @@ fn all_models_are_in_one_list() {
     assert!(app.take_commands().contains(&asked));
 }
 
+/// The row that Enter takes can be seen, whatever the height of the window is.
+#[test]
+fn the_marked_model_is_in_sight_in_every_window() {
+    use blinkcode_tui::Code;
+    let mut pages = 0;
+    for height in 18..=44 {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        app.set_models(models_of_makers(), false);
+        typed(&mut app, "/model ");
+        shown(&mut app, 100, height);
+        press(&mut app, Code::End);
+        let screen = shown(&mut app, 100, height);
+        if !screen.contains("Choose a model") {
+            // So low that the list stands at the prompt.
+            continue;
+        }
+        pages += 1;
+        assert!(screen.marks("+6 older"), "{height} rows:\n{screen}");
+        for _ in 0..12 {
+            press(&mut app, Code::Up);
+            let screen = shown(&mut app, 100, height);
+            let marked = screen.lines().filter(|row| row.trim_start().starts_with('›')).count();
+            // The field to write in, and the marked one.
+            assert_eq!(marked, 2, "{height} rows:\n{screen}");
+        }
+    }
+    assert!(pages > 20, "{pages}");
+}
+
 /// The wheel goes through the list, and no amount below it is cut in the middle.
 #[test]
 fn the_wheel_goes_through_the_models() {
