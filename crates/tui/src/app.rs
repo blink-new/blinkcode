@@ -1564,7 +1564,10 @@ impl App {
         let was_stopped = self.turn.as_ref().is_some_and(|turn| turn.is_stopping);
         if outcome == TurnOutcome::Done && !was_stopped && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
+            // It goes out by itself, so that is no sign of somebody who writes.
+            let typed_at = self.typed_at;
             self.send_parts(next.take());
+            self.typed_at = typed_at;
             // The turn it begins is the next one, and that comes at once.
             self.sent.iter_mut().for_each(|sent| sent.waits = false);
         } else {

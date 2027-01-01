@@ -349,6 +349,19 @@ fn a_command_that_fails_says_so_once() {
     person.waits(60_000);
     assert!(!person.screen().contains(SAID), "{}", person.screen());
 
+    // A prompt that waited goes out by itself. Nobody writes then.
+    let mut person = Person::with_agents(0);
+    person.size = (80, 24);
+    starts(&mut person, None, "shell_1", "cargo test --workspace");
+    person.types("go on");
+    person.press(Code::Tab);
+    person.waits(3_600_000);
+    person.turn_ends();
+    assert_eq!(person.sent().len(), 1, "it is on its way");
+    ends(&mut person, "shell_1", "101");
+    person.waits(60_000);
+    assert!(person.screen().contains(SAID), "{}", person.screen());
+
     // The agent waited for it and says it itself, or somebody is looking at it.
     let mut person = begins();
     ends(&mut person, "shell_1", "");
