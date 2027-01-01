@@ -189,7 +189,7 @@ impl App {
         {
             return plan.paste(text);
         }
-        if self.questions.keyboard() != Keyboard::Words
+        if !self.questions.keyboard().is_for_words()
             && let Some(words) = self.questions.words()
         {
             return words.paste(text);
@@ -1778,7 +1778,9 @@ impl App {
             return self.stop();
         }
         match self.questions.keyboard() {
-            Keyboard::Words if key.code != Code::Escape => return self.key_beside_question(key),
+            keyboard if keyboard.is_for_words() && key.code != Code::Escape => {
+                return self.key_beside_question(key);
+            }
             // What was written is nearer than a no.
             Keyboard::Lent if is_no => return self.questions.give_back(),
             _ => {}
@@ -1892,10 +1894,23 @@ impl App {
         // One more Enter right after an answer was for a question, too. Half a sentence doesn't go out with it.
         let is_for_a_question = self.answered_at.is_some_and(|at| self.now.saturating_sub(at) < FOLLOWS_MS);
         let is_command = self.is_command && commands::find(self.command_name()).is_some();
-        if is_command {
+        let text = self.draft.text().trim().to_lowercase();
+        // Most likely an answer, and as words it would only reach the agent after one.
+        let is_answer = matches!(text.as_str(), "y" | "n" | "yes" | "no")
+            || text.len() == 1 && matches!(text.as_bytes()[0], b'1'..=b'9');
+        if key.repeat || key.burst || is_for_a_question {
+            // Nobody pressed it for these words.
+        } else if text.is_empty() {
+            self.say("↑ goes to the question");
+        } else if is_command {
             self.say("Answer the question first    enter then runs this command");
-        } else if !(key.repeat || key.burst || is_for_a_question) {
+        } else if is_answer && !self.is_confirmed(&text) {
+            self.say("↑ goes to the question    enter sends this as a message");
+        } else {
             self.prompt_key(key);
+            if self.draft.is_empty() {
+                self.questions.was_written_beside();
+            }
         }
         self.questions.key_pressed(self.now);
     }
@@ -1909,8 +1924,8 @@ impl App {
             What::Undo(plan) if plan.new_work.is_some() => what.count() - 1,
             _ => 0,
         };
-        let (quiet, is_lent) = (Quiet::default(), false);
-        self.panel = Some(Panel { what, selected, quiet, number, in_frame, is_lent });
+        let (quiet, is_lent, is_written_beside) = (Quiet::default(), false, false);
+        self.panel = Some(Panel { what, selected, quiet, number, in_frame, is_lent, is_written_beside });
     }
 
     /// What going back would do is known. A redo that takes nothing away but what it redoes needs no question.
@@ -1934,16 +1949,18 @@ impl App {
 
     /// Who gets the next key while a panel stands there. The same as with a question of the agent.
     pub(super) fn keyboard_of_panel(&self) -> Keyboard {
-        match &self.panel {
-            _ if self.draft.is_blank() => Keyboard::Question,
-            Some(panel) if panel.is_lent => Keyboard::Lent,
-            _ => Keyboard::Words,
+        let Some(panel) = &self.panel else { return Keyboard::Question };
+        match (!self.draft.is_blank(), panel.is_lent) {
+            (true, true) => Keyboard::Lent,
+            (true, false) => Keyboard::Words,
+            (false, false) if panel.is_written_beside => Keyboard::NextWords,
+            (false, _) => Keyboard::Question,
         }
     }
 
     /// Will a key count as its answer?
     pub(super) fn panel_takes_keys(&self) -> bool {
-        self.panel_is_armed() && self.keyboard_of_panel() != Keyboard::Words
+        self.panel_is_armed() && !self.keyboard_of_panel().is_for_words()
     }
 
     /// Undo and trust stand where the prompt is.
@@ -1995,7 +2012,7 @@ impl App {
             return;
         }
         match (key.code, keyboard) {
-            (Code::Up | Code::Down, Keyboard::Words) => {
+            (Code::Up | Code::Down, keyboard) if keyboard.is_for_words() => {
                 panel.is_lent = true;
                 if !panel.quiet.is_armed() {
                     panel.quiet.begin_again(self.now);
@@ -2031,7 +2048,7 @@ impl App {
             return self.take_panel(choice);
         }
         panel.quiet.begin_again(self.now);
-        let goes_on_writing = keyboard == Keyboard::Words && matches!(key.code, Code::Char(_));
+        let goes_on_writing = keyboard.is_for_words() && matches!(key.code, Code::Char(_));
         if covers && answer.is_some() && !key.burst && !goes_on_writing {
             // Too early to be an answer, and nobody would see it in the prompt.
             return;
@@ -2039,8 +2056,16 @@ impl App {
         if matches!(key.code, Code::Char(_)) {
             self.uncover_prompt();
         }
-        if !self.panel_covers_prompt() {
-            self.prompt_key(key);
+        if self.panel_covers_prompt() {
+            return;
+        }
+        if key.code == Code::Enter && keyboard == Keyboard::NextWords {
+            return self.say("↑ goes to the question");
+        }
+        self.prompt_key(key);
+        let was_sent = key.code == Code::Enter && keyboard == Keyboard::Words && self.draft.is_empty();
+        if let Some(panel) = self.panel.as_mut().filter(|_| was_sent) {
+            panel.is_written_beside = true;
         }
     }
 

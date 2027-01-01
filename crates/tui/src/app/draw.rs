@@ -851,7 +851,8 @@ impl App {
         self.questions.draw();
         self.questions.has_words = !self.draft.is_blank();
         let (mut below, mut cursor) = (Vec::new(), None);
-        if !self.draft.is_empty() {
+        let keyboard = self.questions.keyboard();
+        if !self.draft.is_empty() || keyboard == Keyboard::NextWords {
             // What was typed meanwhile isn't lost, and isn't an answer. Its row is the one that is written in, and it
             // is as bright as the next letter is for it.
             let mut line = frame::label("Draft", SOFT);
@@ -864,7 +865,7 @@ impl App {
                 row -= 1;
                 col = rows[row].line.width();
             }
-            let is_written = self.questions.keyboard() == Keyboard::Words;
+            let is_written = keyboard.is_for_words();
             cursor = is_written.then_some(line.width() + col);
             line.push(&rows[row].line.text, if is_written { TEXT } else { SOFT });
             below.extend([Line::default(), line]);

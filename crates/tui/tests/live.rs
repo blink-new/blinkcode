@@ -478,8 +478,9 @@ fn a_question_is_answered_only_after_a_quiet_moment() {
     terminal.wait_for("enter send after this").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(1)[0]["parts"][0]["text"], "yes 1");
-    // With nothing in the prompt the keys of the question stand there once one counts. This one asks to leave the
+    // The next words may come, so the question has its keys once somebody goes there. This one asks to leave the
     // sandbox, so Enter says no.
+    terminal.press(Key::Up).unwrap();
     terminal.wait_for("enter choose").unwrap();
     terminal.press(Key::Enter).unwrap();
     let commands = played.commands(2);

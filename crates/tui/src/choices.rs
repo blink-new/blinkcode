@@ -75,14 +75,22 @@ pub enum Keyboard {
     /// The question, since somebody went there. Esc goes back to the words.
     Lent,
     Words,
+    /// Nothing is written now, but words were sent while this question stood there. Who has done that goes on writing.
+    NextWords,
 }
 
 impl Keyboard {
+    /// The next letter goes into the prompt.
+    pub fn is_for_words(self) -> bool {
+        matches!(self, Self::Words | Self::NextWords)
+    }
+
     /// The row that says what the keys do at this moment. `sends` is what Enter does with the words, if anything.
     pub fn keys(self, (enter, esc): (&str, &str), sends: &str, armed: bool, width: usize) -> Line {
         match self {
             Self::Question => keys(enter, esc, armed, width),
             Self::Lent => keys(enter, "back", armed, width),
+            Self::NextWords => keys_of(&[("↑↓", "answer")], width),
             Self::Words if sends.is_empty() => keys_of(&[("↑↓", "answer")], width),
             Self::Words => keys_of(&[("↑↓", "answer"), ("enter", sends)], width),
         }

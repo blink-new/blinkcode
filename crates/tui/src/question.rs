@@ -119,6 +119,8 @@ pub struct Questions {
     pub has_words: bool,
     /// The question that somebody went to from those words. Another one doesn't have the keyboard yet.
     lent_to: Option<String>,
+    /// The question beside which words were sent.
+    written_beside: Option<String>,
     /// Changes of questions that haven't come yet.
     previews: Vec<(String, Diff, bool)>,
     /// The page of a form with all its answers is in the last frame that was drawn. Each time it comes
@@ -356,11 +358,18 @@ impl Questions {
 
     /// Who gets the next key.
     pub fn keyboard(&self) -> Keyboard {
-        match self.id() {
-            _ if !self.has_words => Keyboard::Question,
-            Some(id) if self.lent_to.as_deref() == Some(id) => Keyboard::Lent,
-            _ => Keyboard::Words,
+        let is = |question: &Option<String>| question.is_some() && question.as_deref() == self.id();
+        match (self.has_words, is(&self.lent_to)) {
+            (true, true) => Keyboard::Lent,
+            (true, false) => Keyboard::Words,
+            (false, false) if is(&self.written_beside) => Keyboard::NextWords,
+            (false, _) => Keyboard::Question,
         }
+    }
+
+    /// Words went out while this question stands there. The next ones may begin with a number.
+    pub fn was_written_beside(&mut self) {
+        self.written_beside = self.id().map(str::to_owned);
     }
 
     /// Somebody goes to the question. When it has just come, they have to read it first.
@@ -404,7 +413,7 @@ impl Questions {
 
     /// Will a key count as an answer?
     pub fn is_armed(&self) -> bool {
-        self.quiet.is_armed() && self.keyboard() != Keyboard::Words
+        self.quiet.is_armed() && !self.keyboard().is_for_words()
     }
 
     /// Will a click? That is an answer whoever has the keyboard.

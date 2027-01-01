@@ -766,8 +766,8 @@ mod answering {
         vec![Command::Permission { request_id: id.into(), decision: Decision::Allow }]
     }
 
-    /// TUI-259: `yes please do 1 and 2`, ten keys a second, then Enter. That sends the words. The next one, with nothing
-    /// in the prompt, answers.
+    /// TUI-259: `yes please do 1 and 2`, ten keys a second, then Enter. That sends the words. The next one answers only
+    /// after an arrow.
     #[test]
     fn typing_goes_to_the_draft_and_answers_nothing() {
         let mut app = App::new(Options::default());
@@ -780,6 +780,9 @@ mod answering {
         assert!(draw(&mut app).contains(&format!("Draft       {text}")));
         press(&mut app, Code::Enter, 1_010 + text.len() as u64 * 100);
         assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
+        press(&mut app, Code::Enter, 8_000);
+        assert_eq!(app.take_commands(), []);
+        press(&mut app, Code::Up, 8_100);
         press(&mut app, Code::Enter, 9_000);
         assert_eq!(app.take_commands(), answer("a"));
     }

@@ -636,6 +636,8 @@ struct Panel {
     in_frame: bool,
     /// Somebody went to it from the words in the prompt.
     is_lent: bool,
+    /// Words were sent beside it.
+    is_written_beside: bool,
 }
 
 /// What stands in a frame for somebody to read before they answer. Two are equal only when nothing has
