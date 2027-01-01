@@ -498,7 +498,7 @@ mod tests {
         }
     }
 
-    const FOOT: &str = "Filter  type to search                              1 chosen";
+    const FOOT: &str = "Filter  type to search                     1 of 3   1 chosen";
 
     fn several() -> Pick {
         let mut pick = Pick::new(true, Some("Another one".into()));
