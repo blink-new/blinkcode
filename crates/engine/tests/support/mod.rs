@@ -20,7 +20,7 @@ use blinkcode_api::{
     ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan,
+    Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan, MayUse,
     ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume,
     RetryPolicy, ReviewOptions, Servers, Session, SessionLog, SessionOptions, StartHook, Started,
     Surroundings, SwarmSetup, ToolSource, Unrecorded, Verdict, Watch,
@@ -1045,7 +1045,7 @@ impl Servers for FakeServers {
         Vec::new()
     }
 
-    fn for_agent(&self, _: &ModelInfo) -> Arc<dyn ToolSource> {
+    fn for_agent(&self, _: &ModelInfo, _: Option<MayUse>) -> Arc<dyn ToolSource> {
         Arc::new(FakeSource::default())
     }
 

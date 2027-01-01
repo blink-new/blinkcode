@@ -40,6 +40,24 @@ async fn done(stage: &Stage, args: &[&str]) -> Ended {
     ended
 }
 
+/// Without the `--` it was a guess where the command begins, so it is said, and no key with it.
+#[tokio::test]
+async fn a_guessed_command_is_shown() {
+    let stage = Stage::new([]).await;
+    let key = ["--api-key", "hunter2arg"];
+    let add = |name: &'static str, rest: &[&'static str]| [&["mcp", "add", name][..], rest].concat();
+    let guessed = done(&stage, &[add("think", &["npx", "-y", "server"]), key.to_vec()].concat()).await;
+    let line = guessed.stdout.lines().find(|line| line.starts_with("Runs: ")).expect(&guessed.stdout);
+    assert!(
+        line.starts_with("Runs: npx -y server --api-key ") && !guessed.stdout.contains("hunter2"),
+        "{line}"
+    );
+    for clear in [add("files", &["--", "npx", "-y", "server"]), add("web", &["https://example.com/mcp"])] {
+        let ended = done(&stage, &clear).await;
+        assert!(!ended.stdout.contains("Runs: "), "{}", ended.stdout);
+    }
+}
+
 /// F-0333
 #[tokio::test]
 async fn a_server_is_added_looked_at_and_removed() {

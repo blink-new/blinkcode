@@ -2,9 +2,9 @@ name: Real skills
 
 # 526 public skills and 151 public plugins, as they were published, through the program of this
 # checkout with a scripted model. Never on a pull request: a bad day of GitHub's must not stop other
-# work, and files of strangers never run beside anything of ours.
+# work, and files of strangers never run beside anything of ours. Started by hand before each release:
+# docs/release.md.
 on:
-  schedule: [{ cron: "47 9 * * *" }]
   workflow_dispatch:
 
 concurrency:

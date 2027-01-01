@@ -688,12 +688,12 @@
           "timeout": {
             "type": "integer",
             "minimum": 0,
-            "description": "Milliseconds until a call is stopped. In a project's file it counts once you trust it."
+            "description": "Milliseconds until a call is stopped. A number below 1,000 is seconds. In a project's file it counts once you trust it."
           },
           "startupTimeout": {
             "type": "integer",
             "minimum": 0,
-            "description": "Milliseconds it may take to start. In a project's file it counts once you trust it."
+            "description": "Milliseconds it may take to start. A number below 1,000 is seconds. In a project's file it counts once you trust it."
           },
           "enabledTools": {
             "type": "array",

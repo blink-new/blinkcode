@@ -343,9 +343,9 @@ settings! {
         headers_helper "headersHelper": Option<String> = Replace, Trusted;
         /// Settings for its sign-in.
         oauth "oauth": Option<Value> = Replace, Trusted;
-        /// Milliseconds until a call is stopped.
+        /// Milliseconds until a call is stopped. A number below 1,000 is seconds.
         timeout "timeout": Option<u64> = Replace, Trusted;
-        /// Milliseconds it may take to start.
+        /// Milliseconds it may take to start. A number below 1,000 is seconds.
         startup_timeout "startupTimeout": Option<u64> = Replace, Trusted;
         /// The only tools to take from it.
         enabled_tools "enabledTools": Option<Vec<String>> = Replace, Trusted;
