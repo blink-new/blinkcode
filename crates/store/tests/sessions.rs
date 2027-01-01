@@ -14,7 +14,8 @@ use blinkcode_protocol::{
     ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolCall, ToolResult,
 };
 use blinkcode_store::{
-    EventKind, ForkPoint, ListQuery, NewSession, RecordBody, SessionId, Store, StoreError,
+    EventKind, ExportFormat, ExportOptions, ForkPoint, ListQuery, NewSession, RecordBody, SessionId,
+    SessionWriter, Store, StoreError,
 };
 use common::*;
 
@@ -1042,6 +1043,55 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
 
     let fork = place.store.fork(session.id(), ForkPoint::End, new_in(&place.project)).unwrap();
     assert_eq!(fork.reader().unwrap().replay(None).unwrap().swarm, None);
+}
+
+/// A planned prompt comes in the session it was planned in and nowhere else: not in a copy, which can
+/// plan its own, and not from a file that somebody else may have written. A swarm of theirs neither.
+#[test]
+fn a_planned_prompt_stays_in_its_session() {
+    use blinkcode_protocol::{Schedule, SwarmStep, When};
+    let place = Place::new();
+    let plan = |prompt: &str| {
+        let (id, prompt, when, next) = ("s1".to_owned(), prompt.to_owned(), When::Once, Some(u64::MAX));
+        let schedule = Schedule {
+            id,
+            prompt,
+            when,
+            next,
+            rounds: 0,
+            spent_usd: 0.0,
+            budget_usd: 5.0,
+            own_budget: false,
+            until: None,
+        };
+        EventBody::Scheduled { schedule }
+    };
+    let planned = |session: &SessionWriter| -> Vec<String> {
+        let known = session.reader().unwrap().replay(None).unwrap().schedules;
+        known.into_iter().map(|schedule| schedule.prompt).collect()
+    };
+    let session = place.start();
+    add(&session, user("hello"));
+    add(&session, plan("call them"));
+    let step = SwarmStep::Planning { id: "s1".into(), job: "all".into(), agent: "a1".into() };
+    add(&session, EventBody::Swarm(step));
+    assert_eq!(planned(&session), ["call them"]);
+
+    let fork = place.store.fork(session.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    assert_eq!(planned(&fork), [""; 0]);
+    add(&fork, plan("its own"));
+    assert_eq!((planned(&fork), planned(&session)), (vec!["its own".into()], vec!["call them".into()]));
+
+    let json = ExportOptions { format: ExportFormat::Json, ..ExportOptions::default() };
+    let file = place.project.join("session.json");
+    place.store.export_to(session.id(), &json, &file).unwrap();
+    assert!(fs::read_to_string(&file).unwrap().contains("call them"));
+    let imported = place.store.import_export(&file, new_in(&place.project)).unwrap();
+    let replay = imported.reader().unwrap().replay(None).unwrap();
+    assert_eq!(
+        (said(&replay.messages), replay.schedules, replay.swarm),
+        (vec!["User: hello".into()], vec![], None)
+    );
 }
 
 /// Two programs copy two sessions under the same id at the same moment. One of them gets it, whole, and the

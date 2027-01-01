@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use blinkcode_config::Paths;
-use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, Role, ToolContent, event::TurnOutcome};
+use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, Part, Role, ToolContent, event::TurnOutcome};
 use blinkcode_store::{Record, RecordBody, SessionId, SessionReader, Store};
 
 use crate::plan_credits;
@@ -28,6 +28,7 @@ pub fn events(session_id: &str) -> Vec<Event> {
     for from in (0..reader.len()).step_by(PIECE) {
         records.extend(reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default());
     }
+    records.iter_mut().for_each(|record| bring_words_back(&reader, record));
     bring_outputs_back(&reader, &mut records);
     let mut out: Vec<Event> = records.into_iter().filter_map(to_event).collect();
     leave_out_what_was_given_back(&mut out, reader.copied());
@@ -42,7 +43,37 @@ pub fn events(session_id: &str) -> Vec<Event> {
     out
 }
 
-/// The file has only the beginning of a long text in its place, and what a command printed is read at its end.
+/// The file has only the beginning of a long text in its place. What somebody said or was told is there in full,
+/// however old it is: it is read, searched and copied, a prompt can be sent again, and its last line tells whose
+/// words it holds.
+fn bring_words_back(reader: &SessionReader, record: &mut Record) {
+    let RecordBody::Known(body) = &mut record.body else { return };
+    for long in &record.long {
+        let text = match &mut **body {
+            EventBody::MessageAdded { message } if matches!(message.role, Role::User | Role::Assistant) => {
+                let number = long.at.strip_prefix("/message/parts/").and_then(|at| at.strip_suffix("/text"));
+                match number.and_then(|at| message.parts.get_mut(at.parse::<usize>().ok()?)) {
+                    Some(Part::Text { text } | Part::Reasoning { text, .. }) => text,
+                    _ => continue,
+                }
+            }
+            EventBody::PlanProposed { plan, .. } if long.at == "/plan" => plan,
+            EventBody::PlanAnswered { plan: Some(plan), .. } if long.at == "/plan" => plan,
+            _ => return,
+        };
+        match reader.long_text(long, 0..long.bytes) {
+            Ok(whole) => *text = whole,
+            Err(_) => text.push_str(&left_out(long.bytes)),
+        }
+    }
+}
+
+fn left_out(bytes: u64) -> String {
+    let kilobytes = bytes.div_ceil(1_000);
+    format!("\n[… the rest of {kilobytes} KB left out here. The session's file has it. …]")
+}
+
+/// What a command printed is read at its end.
 fn bring_outputs_back(reader: &SessionReader, records: &mut [Record]) {
     let is_output = |record: &Record| {
         let RecordBody::Known(body) = &record.body else { return false };
@@ -74,10 +105,7 @@ fn say_what_is_missing(record: &mut Record) {
         _ => return,
     };
     if let (Some(text), 1..) = (text, bytes) {
-        let kilobytes = bytes.div_ceil(1_000);
-        text.push_str(&format!(
-            "\n[… the rest of {kilobytes} KB left out here. The session's file has it. …]"
-        ));
+        text.push_str(&left_out(bytes));
         // It told where in the whole text something is missing.
         if let Some(display) = display.as_mut().and_then(|display| display.as_object_mut()) {
             display.remove("left_out");
@@ -124,9 +152,11 @@ fn leave_open_requests_out(events: &mut Vec<Event>) {
         match &event.body {
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. }
-            | EventBody::PlanAnswered { request_id, .. } => drop(answered.insert(request_id.clone())),
+            | EventBody::PlanAnswered { request_id, .. }
+            | EventBody::SecretAnswered { request_id, .. } => drop(answered.insert(request_id.clone())),
             EventBody::PermissionRequested { request_id, .. }
             | EventBody::QuestionAsked { request_id, .. }
+            | EventBody::SecretRequested { request_id, .. }
                 if !answered.remove(request_id) =>
             {
                 continue;
@@ -238,6 +268,9 @@ mod tests {
             json!({"type": "question_asked", "request_id": "2", "questions": []}),
             json!({"type": "question_asked", "request_id": "2", "questions": []}),
             json!({"type": "question_answered", "request_id": "2", "answers": []}),
+            json!({"type": "secret_requested", "request_id": "3", "name": "A", "label": "", "why": "", "keep": []}),
+            json!({"type": "secret_requested", "request_id": "3", "name": "B", "label": "", "why": "", "keep": []}),
+            json!({"type": "secret_answered", "request_id": "3", "name": "B", "given": true}),
         ];
         let mut events: Vec<Event> = bodies
             .into_iter()
@@ -251,10 +284,13 @@ mod tests {
                 EventBody::PlanAnswered { approved, .. } => format!("approved: {approved}"),
                 EventBody::QuestionAsked { .. } => "asked".into(),
                 EventBody::QuestionAnswered { .. } => "answered".into(),
+                EventBody::SecretRequested { name, .. } => format!("needs {name}"),
+                EventBody::SecretAnswered { name, .. } => format!("has {name}"),
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(left, ["first", "approved: false", "second", "approved: true", "asked", "answered"]);
+        let plans = ["first", "approved: false", "second", "approved: true"];
+        assert_eq!(left, [&plans[..], &["asked", "answered", "needs B", "has B"]].concat());
     }
 
     #[test]

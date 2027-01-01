@@ -232,6 +232,9 @@ impl Tool {
             }
         }
         if let (State::Running { .. }, Detail::Output(printed)) = (self.state, &self.detail) {
+            if !self.is_long && !all && self.open.is_none() {
+                return;
+            }
             let limit = self.limit(LIVE_PREVIEW, all);
             return output_rows(printed, (width, self.margin(width)), (0, limit), false, out);
         }

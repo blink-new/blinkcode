@@ -24,8 +24,9 @@ use crate::{
 
 /// In a window with fewer rows no blank rows stand around the field.
 const LOW: usize = 20;
-/// From this height on there is a header, and air inside the field.
-pub const HIGH: usize = 24;
+/// From this height on there is a header, and air inside the field. In the 24 rows that most windows begin with they
+/// would take half of the window.
+pub const HIGH: usize = 30;
 /// Shows what the numbers at the top of the window count: what isn't committed, or without Git the last turn.
 const DIFF: &str = "/diff";
 const DIFF_TURN: &str = "/diff turn";
@@ -90,6 +91,7 @@ impl App {
             self.go_on_searching();
         }
         self.rest_the_clock();
+        self.keep_steady();
         let is_free = self.questions.is_empty();
         if let Some(panel) = &mut self.panel {
             // The offer stands where the conversation is, and the others where the prompt is.
@@ -151,6 +153,7 @@ impl App {
         };
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => return self.draw_asked(screen, place, bottom),
+            None if self.is_between() => return self.draw_between(screen, place, bottom),
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
                 let rows = undo::rows(plan, *selected, armed, place.width, height);
                 asks(screen, rows, *selected)
@@ -385,7 +388,9 @@ impl App {
         let Some(row) = bottom.checked_sub(1 + air_below(screen)) else { return 0 };
         // Nothing may move under a pointer that is about to click an answer a second time. So what is said
         // under a question takes this row, and none of its own.
-        match self.said_now(true).filter(|_| !self.questions.is_empty()) {
+        // The same while something goes on: the row that says so, and how to stop it, is never covered.
+        let has_no_row = !self.questions.is_empty() || self.is_busy();
+        match self.said_now(true).filter(|_| has_no_row) {
             Some(said) => {
                 screen.put_line(place.left, row, place.right, &said.shortened(place.width, SOFT));
             }
@@ -776,6 +781,34 @@ impl App {
         frame::put_rows(screen, place, top, &panel.rows);
         put_sign(screen, place, top, signs::QUESTION);
         screen.areas.extend(panel.areas.into_iter().map(|area| area.moved(place.left, top)));
+        self.last_asked = panel.rows;
+        // Once it is answered it waits for nobody, and its keys do nothing.
+        if let Some(at) = panel.keys_at {
+            self.last_asked[at] = Line::default();
+        }
+        if let Some(title) = self.last_asked.first_mut()
+            && let Some(at) = title.text.find("Waiting for you")
+        {
+            *title = title.slice(0, at);
+        }
+    }
+
+    /// One question of this step is answered, and the next one comes in a moment or not at all.
+    pub(super) fn is_between(&self) -> bool {
+        let is_new = self.answered_one.is_some_and(|at| self.now.saturating_sub(at) < BETWEEN_MS);
+        is_new && self.questions.is_empty() && self.turn.is_some()
+    }
+
+    /// The answered question stays where it is until then, pale. Without it the prompt and the conversation would
+    /// come back for a few frames between any two questions.
+    fn draw_between(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
+        let first = self.draw_header(screen, place);
+        let top = bottom.saturating_sub(self.last_asked.len());
+        self.draw_transcript(screen, place, first, top);
+        self.draw_request(screen, place, first);
+        frame::put_rows(screen, place, top, &self.last_asked);
+        put_sign(screen, place, top, signs::QUESTION);
+        screen.fade(bottom);
     }
 
     /// What the turn on the screen began with, in one row beside the face, when its first row is above the
@@ -836,7 +869,7 @@ impl App {
         // A blank row stands below it, where there is room.
         let air = usize::from(screen.rows() >= LOW);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
-        if let Some(said) = self.passing() {
+        if let Some(said) = self.passing().filter(|_| !self.is_busy()) {
             let none = Line::default();
             let mut rows = Vec::new();
             wrap(&said, place.width, &none, &none, &mut rows);
@@ -867,6 +900,8 @@ impl App {
             // Nothing is said here when nothing goes on.
             _ => return bottom,
         };
+        let steady = own.is_none().then_some(&self.steady);
+        let what = steady.and_then(|steady| steady.word()).map_or(what, str::to_owned);
         let alive = self.options.still || self.now.saturating_sub(heard) < BEAT_MS;
         put_sign(screen, place, row, if alive { signs::ALIVE } else { signs::SILENT });
 
@@ -901,8 +936,8 @@ impl App {
         // Behind the clock and the keys, so that those never move while it writes. Less than this says nothing.
         let from = end + GAP.len() + 1;
         let room = place.right.saturating_sub(from);
-        if let Some(thought) = self.transcript.thought().filter(|_| own.is_none() && room >= LEAST_THOUGHT) {
-            screen.put(from, row, place.right, &text::shorten_words(&thought, room), SOFT.italic());
+        if let Some(thought) = steady.and_then(|one| one.sentence()).filter(|_| room >= LEAST_THOUGHT) {
+            screen.put(from, row, place.right, &text::shorten_words(thought, room), SOFT.italic());
         }
         row
     }
@@ -932,6 +967,23 @@ impl App {
         let page = Line::new(&text::shorten(page, place.width), TEXT.underline());
         screen.put_line(place.left, row - 1, place.right, &page);
         row - 1
+    }
+
+    /// The row above the prompt says what goes on.
+    fn is_busy(&self) -> bool {
+        self.is_at_work() || self.shown_agent.is_none() && !self.own.is_empty()
+    }
+
+    fn keep_steady(&mut self) {
+        let what = match (self.agent_in_view(), &self.turn) {
+            (Some(agent), _) if agent.ended.is_none() => {
+                self.state(Some(&agent.id), agent.started, agent.heard).0
+            }
+            (None, Some(turn)) => self.doing(turn).0,
+            _ => String::new(),
+        };
+        let thought = self.transcript.thought();
+        self.steady.see(self.shown_agent.as_deref(), &what, thought, self.now);
     }
 
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {
@@ -1024,6 +1076,8 @@ impl App {
             place: self.reading.as_ref().and_then(|reading| reading.place),
             selected: None,
         };
+        self.transcript.at_time(self.now);
+        self.transcript.holds = !self.is_inline && (self.turn.is_some() || !self.own.is_empty());
         let rows = self.transcript.view(place.width, height);
         // It begins at the top as on a page. In the terminal's own scrollback it stands next to the prompt.
         let top = first + if self.is_inline { height - rows.len() } else { 0 };

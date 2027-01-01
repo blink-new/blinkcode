@@ -183,10 +183,11 @@ impl Files for ProjectFiles {
         let to_event = to_event.ok_or("Nothing to undo")?;
         let is_only = prompts.len() < 2;
         // Redo goes to an event that is no prompt.
-        let prompt = prompts.into_iter().find(|prompt| prompt.seq == to_event);
+        let at = prompts.iter().position(|prompt| prompt.seq == to_event);
+        let text = at.map(|at| prompts[at].text.clone()).unwrap_or_default();
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
-        let prompt = prompt.map(|prompt| prompt.text).unwrap_or_default();
-        Ok(report::RewindPlan { is_only, ..self.journal.describe(&plan, prompt, SHOWN) })
+        let plan = self.journal.describe(&plan, text, SHOWN);
+        Ok(report::RewindPlan { is_only, prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
@@ -215,7 +216,7 @@ impl Files for ProjectFiles {
             Some(Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body })
         });
         let event = event.ok_or("The session file is missing the undo record")?;
-        Ok(WentBack { event, now: super::saved::replay(&self.session).map_err(words)?.0 })
+        Ok(WentBack { event, now: super::saved::replay(&self.session).map_err(words)?.resume })
     }
 }
 

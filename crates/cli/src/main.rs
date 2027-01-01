@@ -3,6 +3,7 @@
 
 mod account;
 mod acp;
+mod agents;
 mod app_server;
 mod auth;
 mod company_rules;
@@ -32,6 +33,7 @@ mod review;
 mod secret_field;
 mod servers;
 mod session;
+mod sessions;
 mod streams;
 mod swarm;
 mod typos;
@@ -102,6 +104,10 @@ enum Command {
     /// Manage plugins and marketplaces
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
+    /// List, find, name, export, import, archive and delete sessions
+    Sessions(sessions::Arguments),
+    /// Show what is open in every window and script, and what it waits for
+    Agents(agents::Arguments),
     /// Preview and import settings from OpenCode and Codex
     Import(import::Arguments),
     /// Check for updates, install a version or restore the previous one
@@ -184,6 +190,8 @@ fn main() -> Exit {
         Some(Command::Swarm(arguments)) => swarm::run(arguments),
         Some(Command::Dare(arguments)) => dare::run(&arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
+        Some(Command::Sessions(arguments)) => sessions::run(arguments),
+        Some(Command::Agents(arguments)) => agents::run(arguments),
         Some(Command::Import(arguments)) => import::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Purge(arguments)) => purge::run(&arguments),

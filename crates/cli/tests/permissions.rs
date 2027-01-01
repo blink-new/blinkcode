@@ -10,14 +10,18 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use blinkcode_testkit::{
     Answers, Key, Reply, Terminal, TerminalOptions,
-    look::{has_choice, is_chosen, is_idle},
+    look::{Marks as _, has_choice, is_chosen, is_idle},
 };
 use serde_json::{Value, json};
 use support::{calls::*, *};
+use tokio::sync::Barrier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Came {
@@ -664,6 +668,29 @@ async fn a_command_that_leaves_the_sandbox_shows_why() {
     terminal.type_text("y").unwrap();
     terminal.wait_for("Done.").unwrap();
     assert!(stage.home.path().join("made").exists());
+}
+
+/// 4S3: the question comes in the middle of a sentence. Once its keys stand there its number answers, and the words
+/// are in the prompt as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_number_answers_while_words_wait_in_the_prompt() {
+    let stage = Stage::apart().await;
+    let gate = Arc::new(Barrier::new(2));
+    let call = json!({"command": "touch ~/made", "unconfined_reason": "the test wants it"});
+    stage.model.push(Reply::tool_calls(&[("c", "Bash", call)]).waits_at(&gate));
+    stage.model.push(Reply::text("Done."));
+    let terminal = open(&stage, &[]);
+    say(&terminal, "make it");
+    terminal.wait_for("esc stop").unwrap();
+    terminal.type_text("and a line in").unwrap();
+    terminal.wait_for_marked("and a line in").unwrap();
+    gate.wait().await;
+    wait_for_a_question(&terminal);
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("Done.").unwrap();
+    assert!(stage.home.path().join("made").exists());
+    let is_as_it_was = |row: &str| row.marks("and a line in") && !row.contains("in1");
+    terminal.wait_until("the words", |screen| screen.lines().any(is_as_it_was)).unwrap();
 }
 
 /// "Don't ask again" writes a rule into the settings of this project, and the next run doesn't ask.

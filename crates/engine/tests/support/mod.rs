@@ -878,6 +878,7 @@ impl Stage {
                 conversation: Some("c1".into()),
                 cwd: self.cwd.clone(),
                 model: "main".into(),
+                provider: None,
                 plan_model: self.plan_model.clone(),
                 effort: None,
                 permission_mode: self.mode,

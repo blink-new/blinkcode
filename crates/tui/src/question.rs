@@ -352,6 +352,11 @@ impl Questions {
         [self.quiet.arms_at(), page].into_iter().flatten().min()
     }
 
+    /// Since when it can be read and nothing was pressed.
+    pub fn quiet_since(&self) -> Option<u64> {
+        self.quiet.since()
+    }
+
     /// Whoever looks at the terminal has seen it, for however short a time.
     pub fn was_shown(&self) -> bool {
         self.quiet.was_shown() || self.is_cut
@@ -462,6 +467,11 @@ impl Questions {
     /// a key counts.
     fn go_to_step(&mut self) {
         self.arrive();
+        self.is_next_step = true;
+    }
+
+    /// It stands where another one was answered a moment ago.
+    pub fn follows(&mut self) {
         self.is_next_step = true;
     }
 
@@ -582,11 +592,12 @@ impl Questions {
             areas.extend((0..choice.len()).map(|row| Area::new(head.len() + row, 0..width, Hit::Choice(at))));
             head.extend(choice);
         }
+        let keys_at = has_keys.then_some(head.len() + 1);
         if has_keys {
             head.extend([Line::default(), keys]);
         }
         let cursor = cursor.map(|(col, row)| (col, mark + row));
-        Panel { rows: head, mark: armed.then_some(mark), cursor, areas }
+        Panel { rows: head, mark: armed.then_some(mark), cursor, areas, keys_at }
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Vec<Line>> {
@@ -755,6 +766,8 @@ pub struct Panel {
     pub cursor: Option<(usize, usize)>,
     /// What a click on it means.
     pub areas: Vec<Area>,
+    /// The row that names the keys.
+    pub keys_at: Option<usize>,
 }
 
 /// Rows of a text that doesn't fit: one to read it in, one that says how much is hidden, and its end.

@@ -523,6 +523,7 @@ impl Plain {
                 Asked::Copy
                 | Asked::Search(_)
                 | Asked::Redo
+                | Asked::Rewind
                 | Asked::Plan
                 | Asked::Agents
                 | Asked::Kinds

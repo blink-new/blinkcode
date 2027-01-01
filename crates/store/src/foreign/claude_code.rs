@@ -14,7 +14,7 @@ use super::{
     story::{Step, Story, our_call, stopped_by},
     text, time,
 };
-use crate::{Result, StoreError};
+use crate::{Result, StoreError, fsio};
 
 pub(super) fn sessions(home: &Path, project: Option<&Path>, limit: usize) -> Vec<ForeignSession> {
     // The folder is the path with everything but letters and digits replaced, so it says
@@ -94,7 +94,7 @@ pub(super) fn is_open(home: &Path, id: &str) -> Option<bool> {
         if text(&about, "sessionId") == Some(id)
             && let Some(process) = about.get("pid").and_then(Value::as_i64)
         {
-            return is_running(process).map(|runs| runs && is_same(process, text(&about, "procStart")));
+            return fsio::is_running(process).map(|runs| runs && is_same(process, text(&about, "procStart")));
         }
     }
     Some(false)
@@ -108,22 +108,6 @@ fn is_same(process: i64, began: Option<&str>) -> bool {
     // The name of the program, in brackets, can have spaces in it.
     let now = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(19));
     now.is_none_or(|now| now == began)
-}
-
-#[cfg(unix)]
-fn is_running(process: i64) -> Option<bool> {
-    let process = rustix::process::Pid::from_raw(i32::try_from(process).ok()?)?;
-    match rustix::process::test_kill_process(process) {
-        Ok(()) => Some(true),
-        // It runs, and belongs to somebody else.
-        Err(rustix::io::Errno::PERM) => Some(true),
-        Err(_) => Some(false),
-    }
-}
-
-#[cfg(not(unix))]
-fn is_running(_: i64) -> Option<bool> {
-    None
 }
 
 pub(super) fn read(path: &Path) -> Result<Story> {

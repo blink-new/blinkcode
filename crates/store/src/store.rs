@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use crate::{
@@ -22,6 +22,9 @@ use crate::{
     meta, project,
     session::{self, Builder, Header, Imported, Lock, Origin, Paths},
 };
+
+/// How long a search waits for another program that reads all sessions for the first time.
+const LONGEST_READING: Duration = Duration::from_secs(60);
 
 /// All sessions of this person. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -46,7 +49,7 @@ impl Store {
         &self.data
     }
 
-    fn sessions(&self) -> PathBuf {
+    pub(crate) fn sessions(&self) -> PathBuf {
         self.data.join("sessions")
     }
 
@@ -84,6 +87,21 @@ impl Store {
             .chain(project::folders(&self.sessions()).iter().map(place))
             .find(|paths| fs::symlink_metadata(paths.log()).is_ok_and(|meta| meta.is_file()))
             .ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
+    }
+
+    /// The copies that were made of a session, the last used first.
+    pub fn forks(&self, id: &SessionId) -> Result<Vec<Fork>> {
+        let query = ListQuery { forked_from: Some(id.clone()), limit: 200, ..ListQuery::default() };
+        let forks = self.list(&query)?.sessions.into_iter().map(|session| {
+            let origin = self.read(&session.id).ok().and_then(|reader| reader.header().forked_from.clone());
+            Fork { at: origin.map_or(0, |origin| origin.seq), session }
+        });
+        Ok(forks.collect())
+    }
+
+    /// One session as lists show it.
+    pub fn summary(&self, id: &SessionId) -> Result<SessionSummary> {
+        self.index.summary(&self.locate(id)?).ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
     }
 
     fn change(&self, id: &SessionId, change: impl FnOnce(&mut meta::Meta)) -> Result<()> {
@@ -241,11 +259,6 @@ impl Store {
         Err(StoreError::NoSuchSession(text.into()))
     }
 
-    /// One session as lists show it.
-    pub fn summary(&self, id: &SessionId) -> Result<SessionSummary> {
-        self.index.summary(&self.locate(id)?).ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
-    }
-
     /// What a copy of this session is called: `the refund bug (fork)`, or `(fork 2)` when there is one.
     pub fn name_of_copy(&self, id: &SessionId) -> Result<String> {
         const LONGEST: usize = 60;
@@ -364,7 +377,7 @@ impl Store {
     pub fn erase_project(&self, project: &ProjectId) -> Result<()> {
         let all = self.sessions_of(project);
         for id in &all {
-            drop(Lock::take(&self.locate(id)?.lock())?);
+            drop(Lock::take_after_a_moment(&self.locate(id)?.lock())?);
         }
         for id in &all {
             self.erase(id)?;
@@ -386,7 +399,7 @@ impl Store {
     /// Remove a session's files now. There is no way back.
     pub fn erase(&self, id: &SessionId) -> Result<()> {
         let paths = self.locate(id)?;
-        let _ours = Lock::take(&paths.lock())?;
+        let _ours = Lock::take_after_a_moment(&paths.lock())?;
         session::remove(&paths, Some(&self.index))?;
         // An open file can't be removed on Windows; `clean` takes the empty lock later.
         let _ = fs::remove_file(paths.lock());
@@ -466,13 +479,23 @@ impl Store {
         self.index.list(query)
     }
 
-    /// Sessions with these words in a title, a prompt or an answer, newest match first.
+    /// Sessions with these words in a title, a prompt or an answer, newest match first. The first
+    /// search of all waits until every session was read: to find nothing before that would be a lie.
     pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
-        self.build_index_if_missing();
+        let start = Instant::now();
+        while matches!(self.index.state(), IndexState::Building { .. }) {
+            // It returns at once when another program does the reading.
+            if self.index.refresh().is_err() || start.elapsed() > LONGEST_READING {
+                break;
+            }
+            if matches!(self.index.state(), IndexState::Building { .. }) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         self.index.search(query)
     }
 
-    /// Lists and search work without waiting for it.
+    /// Lists work without waiting for it.
     fn build_index_if_missing(&self) {
         let missing = matches!(self.index.state(), IndexState::Building { .. });
         if !missing || self.building.swap(true, SeqCst) {
@@ -490,7 +513,7 @@ impl Store {
     }
 
     /// Bring the index up to date with the files, or make it again. Run it in the
-    /// background after the first frame; lists and search work meanwhile.
+    /// background after the first frame; lists work meanwhile.
     pub fn refresh_index(&self) -> Result<()> {
         self.index.refresh()
     }
@@ -625,6 +648,14 @@ fn copy_events(
     })?;
     fsio::sync_dir(&path);
     Ok(())
+}
+
+/// A copy of a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fork {
+    pub session: SessionSummary,
+    /// The last event of the original that it has.
+    pub at: u64,
 }
 
 #[derive(Debug, Clone)]

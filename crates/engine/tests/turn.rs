@@ -5,7 +5,8 @@ mod support;
 use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_engine::{Limits, ModelInfo};
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, TurnOutcome, Usage,
+    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, Schedule,
+    TurnOutcome, Usage, When,
 };
 use support::*;
 
@@ -581,6 +582,49 @@ async fn what_would_be_sent_is_what_is_sent() {
     session.send(prompt_of("again")).await;
     until_turn_ends(&session).await;
     assert_eq!(stage.requests()[1].messages.last().unwrap().plain_text(), "again");
+}
+
+/// Another model answers than before, and nobody chose that. What the person had planned would tell it the whole
+/// conversation, so it waits for their next word, or until they choose a model.
+#[tokio::test]
+async fn nothing_starts_by_itself_with_a_model_nobody_chose() {
+    let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    for waits_for_person in [false, true] {
+        let mut stage = Stage::new([say("called")]);
+        let next = now() + 300;
+        let schedule = Schedule {
+            id: "s1".into(),
+            prompt: "call them".into(),
+            when: When::Once,
+            next: Some(next),
+            rounds: 0,
+            spent_usd: 0.0,
+            budget_usd: 5.0,
+            own_budget: false,
+            until: None,
+        };
+        stage.resume = Some(blinkcode_engine::Resume {
+            messages: vec![Message::user("the task"), Message::assistant("half of it")],
+            turn: 1,
+            waits_for_person,
+            schedules: vec![schedule],
+            ..Default::default()
+        });
+        let session = stage.start();
+        if waits_for_person {
+            while now() < next {
+                tokio::task::yield_now().await;
+            }
+            // The list is the answer to this, so the session has seen that it is time.
+            session.send(Command::Schedule { words: String::new() }).await;
+            wait_for(&session, "the list", |body| matches!(body, EventBody::Schedules { .. })).await;
+            session.idle().await;
+            assert_eq!(stage.requests(), []);
+            session.send(Command::SetModel { model: "main".into() }).await;
+        }
+        until_turn_ends(&session).await;
+        assert!(stage.requests()[0].messages.last().unwrap().plain_text().contains("call them"));
+    }
 }
 
 /// Words that are larger than the window are cut, before a yes as after it, and never what the program

@@ -355,6 +355,44 @@ async fn a_wrong_message_is_refused_and_nothing_else_happens() {
     client.leave().await;
 }
 
+/// 4S2: a program doesn't have to name a mode. Then an earlier session isn't freer than it was left, whatever the
+/// settings say by now, and its first call asks. A mode that is named counts, and it can still go to the one of the start.
+#[tokio::test]
+async fn an_earlier_session_is_not_freer_than_it_was_left() {
+    let stage = Stage::new([Reply::text("One.")]).await;
+    let mut client = Client::new(&stage).await;
+    client.open(&stage, "a", OpenFrom::New).await;
+    client.prompt("a", "first").await;
+    client.until("turn_finished").await;
+    client.leave().await;
+
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let free = json!({"permissions": {"defaultMode": "bypass"}}).to_string();
+    std::fs::write(folder.join("settings.json"), free).unwrap();
+    let open = json!({"type": "open", "session": "a", "cwd": stage.project.path(), "from": "last"});
+    let mut client = Client::new(&stage).await;
+    client.say(open.clone()).await;
+    let opened = client.until("opened").await;
+    assert_eq!(opened["permission_mode"], "default", "{opened}");
+    assert!(opened["modes"].as_array().unwrap().contains(&json!("bypass")), "{opened}");
+    stage.model.push(write_call(&stage, "c1"));
+    client.prompt("a", "write it").await;
+    client.until("permission_requested").await;
+    assert!(!stage.project.path().join("new.txt").exists(), "it was written without a yes");
+    client.leave().await;
+
+    // What is named counts for that time, and the session stays as it was left.
+    let mut named = open.clone();
+    named["permission_mode"] = "bypass".into();
+    for (open, mode) in [(named, "bypass"), (open, "default")] {
+        let mut client = Client::new(&stage).await;
+        client.say(open).await;
+        assert_eq!(client.until("opened").await["permission_mode"], mode);
+        client.leave().await;
+    }
+}
+
 /// What a person types at a screen runs outside the sandbox and asks nobody. No client gets that.
 #[tokio::test]
 async fn no_client_runs_a_command_of_the_person() {

@@ -42,12 +42,15 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     if let Some(why) = walls.needs_questions().filter(|_| begins == PermissionMode::Bypass) {
         return Err(usage(why));
     }
-    let goes_on_in = goes_on_in(ground, begins);
+    let goes_on_in = goes_on_in(ground, begins, walls.is_trusted());
     let mode = goes_on_in.unwrap_or(begins);
     draft.options.permission_mode = begins;
     draft.options.second_look = second_look.filter(|_| goes_on_in.is_none());
     (draft.options.goes_on_in, draft.handles.goes_on_in) = (goes_on_in, goes_on_in);
-    if let Some(resume) = draft.options.resume.as_mut().filter(|_| ground.goes_on.is_some()) {
+    draft.handles.begins_in = begins;
+    // In another folder than before the file has to say it too, or the mode chosen there would count here next time.
+    let is_told = ground.goes_on.is_some() || !is_here(ground);
+    if let Some(resume) = draft.options.resume.as_mut().filter(|_| is_told) {
         resume.mode = ground.saved.left.map(|left| left.mode);
     }
     draft.tools.output_folder = walls.outputs().to_owned();
@@ -68,15 +71,37 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The mode of a session that a person comes back to, or goes on to, when it isn't the `usual` one of the command line
+/// Whether the session goes on in the folder it worked in last.
+fn is_here(ground: &Ground<'_>) -> bool {
+    ground.saved.before.as_ref().is_some_and(|before| before.was_in(&ground.cwd))
+}
+
+/// The mode of a session that somebody comes back to, or goes on to, when it isn't the `usual` one of the command line
 /// or the settings. It has it before anything can run: no turn begins with more than the person left it with.
-fn goes_on_in(ground: &Ground<'_>, usual: PermissionMode) -> Option<PermissionMode> {
-    let goes_on = ground.goes_on?;
+fn goes_on_in(ground: &Ground<'_>, usual: PermissionMode, is_trusted: bool) -> Option<PermissionMode> {
     let is_stricter = |mode: &PermissionMode| mode.is_stricter_than(usual);
+    let Some(goes_on) = ground.goes_on else {
+        // Nobody reads what a script may do by itself, so it never gets more than this start gives.
+        let left = ground.saved.left.filter(|_| ground.cli.mode().is_none())?;
+        if left.mode == PermissionMode::Bypass && usual != PermissionMode::Bypass {
+            ground.notes.speak_up(
+                "This session ran without questions before. That doesn't come back by itself: \
+                 --permission-mode bypass switches it on again.",
+            );
+        }
+        return Some(left.mode).filter(is_stricter);
+    };
+    // One that asks less was chosen for the folder in front of the person, as long as they trust it.
+    let may_ask_less = is_here(ground) && is_trusted && !ground.config.cautious();
+    let comes_back = |mode: &PermissionMode| {
+        may_ask_less || !matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Auto)
+    };
     let mode = match ground.saved.left.filter(|_| goes_on.as_left) {
         Some(Left { mode: PermissionMode::Bypass, .. }) => goes_on.shown.filter(is_stricter),
         // What nobody chose there was right for that start. It never gives more than this one.
-        Some(Left { mode, was_chosen }) => Some(mode).filter(|mode| was_chosen || is_stricter(mode)),
+        Some(Left { mode, was_chosen }) => {
+            Some(mode).filter(|mode| is_stricter(mode) || was_chosen && comes_back(mode))
+        }
         None => goes_on.chosen,
     };
     // Full access is there while the command line or the settings give it, and is never taken along.
