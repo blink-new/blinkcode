@@ -33,6 +33,7 @@ pub struct SessionSummary {
     pub title: String,
     pub named: bool,
     pub tags: Vec<String>,
+    /// The last one that answered the person. One that was only chosen, or failed, doesn't count.
     pub model: Option<String>,
     pub usd: f64,
     pub usage: Usage,
@@ -913,12 +914,12 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
                 }
                 texts.push((record.seq, command.clone()));
             }
-            Some(EventBody::UsageUpdated { usage, cost, .. }) if record.seq > header.copied() => {
+            Some(EventBody::UsageUpdated { usage, cost, model, .. }) if record.seq > header.copied() => {
                 summary.usage += *usage;
                 summary.usd += cost.map_or(0.0, |c| c.usd);
-            }
-            Some(EventBody::SessionStarted { model, .. } | EventBody::ModelChanged { model }) => {
-                summary.model = Some(model.clone());
+                if usage.output > 0 && !reader.of_agent(at) {
+                    summary.model = Some(model.clone());
+                }
             }
             _ => {}
         }

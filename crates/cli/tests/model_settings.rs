@@ -543,6 +543,27 @@ async fn models_from_the_settings_are_on_top_and_found_by_their_provider() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// 4P45: a model that failed at once was chosen and never used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_failed_was_not_used_lately() {
+    let gone = Reply::error(404, json!({"error": {"message": "No such model", "code": "model_not_found"}}));
+    let stage = Stage::new([Reply::text("Hi."), gone]).await;
+    let models = ["zai/glm-5.4", "a/used", "a/broken"].map(|id| (id, 200_000));
+    stage.has_models(&models);
+    for (model, works) in [("a/used", true), ("a/broken", false)] {
+        let ended = stage.run(&["-p", "go", "--model", model]).await;
+        assert_eq!(ended.code == Some(0), works, "{model}: {}", ended.stderr);
+    }
+    let terminal = open(&stage, &["--model", "zai/glm-5.4"], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    terminal.type_text("/model ").unwrap();
+    let is_there = |screen: &str| screen.contains("a/used") && screen.contains("glm-5.4  in use");
+    let screen = terminal.wait_until("what was used", is_there).unwrap();
+    assert!(!screen.contains("a/broken") && screen.contains("find 1 other"), "{screen}");
+    terminal.press(blinkcode_testkit::Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// A model that came out since the list was fetched works at once: the list is fetched again before a name is
 /// refused. Without a new list the old one decides.
 #[tokio::test(flavor = "multi_thread")]
