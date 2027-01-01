@@ -184,6 +184,11 @@ pub fn end_by(signal: i32) -> ! {
     system::end_by(signal)
 }
 
+/// End with this number, whatever other threads are doing. What was printed without the end of its line may be lost.
+pub fn end_now(code: i32) -> ! {
+    system::end_now(code)
+}
+
 /// Runs the screen until the person leaves. The terminal is as it was when this returns, and
 /// also after a panic or a signal.
 pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<Ended> {
@@ -291,7 +296,7 @@ fn restore_after_a_panic() {
             system::restore();
             before(info);
             if was_active {
-                std::process::exit(101);
+                end_now(101);
             }
         }));
     });

@@ -491,6 +491,10 @@ fn hear(signal: i32) {
     }
 }
 
+pub fn end_now(code: i32) -> ! {
+    std::process::exit(code)
+}
+
 /// End the way the signal would have ended us, so that whoever started us can see it.
 pub fn end_by(signal: i32) -> ! {
     restore();
