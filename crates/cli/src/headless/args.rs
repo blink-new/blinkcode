@@ -1,6 +1,9 @@
 //! The arguments of a run and of a session, without the subcommands of the program.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use blinkcode_protocol::{Effort, PermissionMode};
 use clap::{Args, ValueEnum};
@@ -89,11 +92,11 @@ pub struct RunArgs {
     #[arg(long, value_parser = effort, value_name = "LEVEL")]
     pub effort: Option<Effort>,
 
-    /// Choose a permission mode from default, acceptEdits, plan, auto, dontAsk or bypass
+    /// Choose a permission mode: ask-first, accept-edits, plan, auto, allowed-only or full-access
     #[arg(long, value_parser = permission_mode, value_name = "MODE")]
     pub permission_mode: Option<PermissionMode>,
 
-    /// Use --permission-mode bypass. Commands can leave the sandbox without asking if settings allow.
+    /// Use --permission-mode full-access. Commands can leave the sandbox without asking if settings allow.
     #[arg(long, conflicts_with = "permission_mode")]
     pub dangerously_skip_permissions: bool,
 
@@ -157,6 +160,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE")]
     pub append_system_prompt_file: Option<PathBuf>,
 
+    /// Add this text to the instructions of every agent, and not to those of the main one
+    #[arg(long, visible_alias = "append-subagent-system-prompt", value_name = "TEXT")]
+    pub append_agent_prompt: Option<String>,
+
+    /// The same, from a file. Its text comes first
+    #[arg(long, visible_alias = "append-subagent-system-prompt-file", value_name = "FILE")]
+    pub append_agent_prompt_file: Option<PathBuf>,
+
     /// Load additional settings from a file or inline JSON for this run
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
@@ -203,6 +214,38 @@ pub struct RunArgs {
     /// Print progress to stderr
     #[arg(long)]
     pub verbose: bool,
+
+    /// What the person should know that happened before the session, such as a new worktree.
+    #[arg(skip)]
+    pub began: Vec<String>,
+
+    /// The program went into a worktree, so the person is somewhere else than the session.
+    #[arg(skip)]
+    pub in_worktree: bool,
+}
+
+impl RunArgs {
+    /// Names every file from the folder the person is in, because the program is about to go
+    /// into another one.
+    pub fn name_from(&mut self, folder: &Path) {
+        let files = [
+            &mut self.output_last_message,
+            &mut self.system_prompt_file,
+            &mut self.append_system_prompt_file,
+            &mut self.append_agent_prompt_file,
+        ];
+        let files = files.into_iter().filter_map(Option::as_mut);
+        for path in files.chain(&mut self.add_dir).chain(&mut self.file).chain(&mut self.image) {
+            *path = folder.join(&*path);
+        }
+        // These are a file or JSON.
+        let texts = self.output_schema.iter_mut().chain(&mut self.agents);
+        for text in texts.chain(&mut self.settings).chain(&mut self.mcp_config) {
+            if let Some(path) = Some(folder.join(&*text)).filter(|path| path.is_file()) {
+                *text = path.to_string_lossy().into_owned();
+            }
+        }
+    }
 }
 
 /// Said where nobody can choose from the list.
@@ -210,6 +253,11 @@ pub const WHICH_SESSION: &str =
     "--resume needs a session here: --resume <ID or name>. Use --continue for the most recent one.";
 
 impl RunArgs {
+    /// The command that goes on with this session, from the folder the person is in.
+    pub fn to_come_back(&self, id: &str) -> String {
+        format!("blinkcode {}--resume {id}", if self.in_worktree { "--worktree " } else { "" })
+    }
+
     /// `--resume` alone: the person wants to choose from the list.
     pub fn wants_the_list(&self) -> bool {
         self.resume.as_deref().is_some_and(|text| text.trim().is_empty())
@@ -243,16 +291,16 @@ fn effort(text: &str) -> Result<Effort, String> {
     word(text).ok_or_else(|| "use off, minimal, low, medium, high, xhigh or max".into())
 }
 
-/// Takes our names and the ones scripts for other tools use.
+/// Takes the names on the screen and the ones that settings and scripts for other tools use.
 pub fn permission_mode(text: &str) -> Result<PermissionMode, String> {
     match text.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
-        "default" | "manual" => Ok(PermissionMode::Default),
+        "default" | "manual" | "askfirst" => Ok(PermissionMode::Default),
         "acceptedits" => Ok(PermissionMode::AcceptEdits),
         "plan" => Ok(PermissionMode::Plan),
         "auto" => Ok(PermissionMode::Auto),
-        "dontask" => Ok(PermissionMode::DontAsk),
-        "bypass" | "bypasspermissions" => Ok(PermissionMode::Bypass),
-        _ => Err("use default, acceptEdits, plan, auto, dontAsk or bypass".into()),
+        "dontask" | "allowedonly" => Ok(PermissionMode::DontAsk),
+        "bypass" | "bypasspermissions" | "fullaccess" => Ok(PermissionMode::Bypass),
+        _ => Err("use ask-first, accept-edits, plan, auto, allowed-only or full-access".into()),
     }
 }
 

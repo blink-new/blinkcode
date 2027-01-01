@@ -36,7 +36,7 @@ async fn every_screen_can_be_clicked_through() {
     // The words of the last row open their lists, and a click takes a row of a list.
     click(&terminal, "Ask first");
     terminal.wait_for_marked("Ask first").unwrap();
-    click(&terminal, if cfg!(windows) { "Edits project files" } else { "asks to read elsewhere" });
+    click(&terminal, if cfg!(windows) { "Edits project files" } else { "asks to edit elsewhere" });
     terminal.wait_for("+  Accept edits on").unwrap();
     click(&terminal, "+  Accept edits on");
     terminal.wait_for("Asks before edits").unwrap();
@@ -100,7 +100,7 @@ async fn every_screen_can_be_clicked_through() {
     a_moment();
     assert_eq!(stage.read("a.txt"), "two\n");
     click(&terminal, "Undo files and conversation");
-    terminal.wait_for("1 file is back").unwrap();
+    terminal.wait_for("1 file restored").unwrap();
     assert_eq!(stage.read("a.txt"), "one\n");
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();

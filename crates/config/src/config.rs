@@ -160,6 +160,16 @@ pub enum WriteError {
     Policy(#[from] PolicyError),
 }
 
+/// The commands that print a key or headers for a provider, each with its place in the settings.
+fn lines_of_providers(settings: &Settings) -> impl Iterator<Item = ([String; 3], &str)> {
+    settings.providers.iter().flat_map(|(name, own)| {
+        let lines = [("apiKeyHelper", &own.api_key_helper), ("headersHelper", &own.headers_helper)];
+        lines.into_iter().filter_map(move |(key, line)| {
+            Some((["providers", name.as_str(), key].map(str::to_owned), line.as_deref()?))
+        })
+    })
+}
+
 impl Config {
     /// Reads everything. Fails only when a company policy is there and can't be followed.
     pub fn load(options: Options) -> Result<Self, PolicyError> {
@@ -361,6 +371,15 @@ impl Config {
         self.merged.at(&key.split('.').collect::<Vec<_>>()).map(Node::to_value)
     }
 
+    /// The settings files of the person and of the project that were read, also those of `.claude`, in the order in
+    /// which they count.
+    pub fn files_read(&self) -> Vec<&Path> {
+        let own = [Level::User, Level::Project, Level::ProjectLocal];
+        let read =
+            self.sources.iter().filter(|source| own.contains(&source.level) && source.file.is_absolute());
+        read.map(|source| &*source.file).collect()
+    }
+
     pub(crate) fn text_of(&self, origin: &Origin) -> Option<&str> {
         let is_it = |source: &&Source| source.level == origin.level && source.file == origin.file;
         self.sources.iter().find(is_it).map(|source| &*source.text)
@@ -494,6 +513,10 @@ impl Config {
             ("apiKeyHelper", settings.api_key_helper.clone()),
         ];
         named.extend(lines.into_iter().filter_map(|(key, line)| Some((key.into(), line?, self.origin(key)))));
+        for (path, line) in lines_of_providers(settings) {
+            let origin = self.origin_at(&path.each_ref().map(String::as_str));
+            named.push((path.join("."), line.to_owned(), origin));
+        }
         named
             .into_iter()
             .filter_map(|(key, line, origin)| {
@@ -530,11 +553,26 @@ impl Config {
         self.write_with(level, |_| edits.to_vec())
     }
 
+    /// The same for something that stood there before and comes back. That is no yes to it: what waited for one goes
+    /// on waiting, and what had one still has it.
+    pub fn write_back(&self, level: Level, edits: &[Edit]) -> Result<Self, WriteError> {
+        self.change(level, |_| edits.to_vec(), false)
+    }
+
     /// The same with changes that depend on what the file says at that moment.
     pub(crate) fn write_with(
         &self,
         level: Level,
         edits: impl Fn(&str) -> Vec<Edit>,
+    ) -> Result<Self, WriteError> {
+        self.change(level, edits, true)
+    }
+
+    fn change(
+        &self,
+        level: Level,
+        edits: impl Fn(&str) -> Vec<Edit>,
+        is_yes: bool,
     ) -> Result<Self, WriteError> {
         let Some(file) = self.file_of(level) else {
             let message = format!("the {} settings can't be changed from here", level.name());
@@ -588,7 +626,7 @@ impl Config {
         if let Some(message) = refused {
             return Err(refuse(message));
         }
-        if !approved.is_empty() {
+        if is_yes && !approved.is_empty() {
             trust::change(&self.options.paths, &self.trust.folder, |folder| {
                 folder.approved.extend(approved)
             })?;
@@ -1149,6 +1187,10 @@ impl<'a> Loader<'a> {
         {
             items.push((vec![key.to_owned()], Item::of_line(key, line, origin(&[key]).unwrap_or_default())));
         }
+        for (path, line) in lines_of_providers(settings) {
+            let origin = origin(&path.each_ref().map(String::as_str)).unwrap_or_default();
+            items.push((path.to_vec(), Item::of_line(&path.join("."), line, origin)));
+        }
         let mut gone = Vec::new();
         for (path, item) in items {
             for file in checker.files_of(&item, &folders) {
@@ -1156,7 +1198,11 @@ impl<'a> Loader<'a> {
             }
             if let Err(held) = checker.check(&item, &folders) {
                 self.held.push(*held);
-                gone.push(path);
+                // Without its command a provider would be asked without a key, or another sign-in would pay at Blink,
+                // and nobody would hear why. Each start of the command looks for the yes itself.
+                if !["providers", "apiKeyHelper"].contains(&path[0].as_str()) {
+                    gone.push(path);
+                }
             }
         }
         // The last ones first, so that the places of the others stay right.

@@ -2,8 +2,6 @@
 source: crates/tui/tests/look.rs
 expression: "screen(\"permission\", 40, 20)"
 ---
-        Read        package…  48 lines
-        Run         curl -fsSL http…
 
     ?   Run this outside the sandbox?
 
@@ -15,7 +13,9 @@ expression: "screen(\"permission\", 40, 20)"
         --with-deps
 
         Risk        It downloads a
-                    script and runs …
+                    script and runs
+                    it, outside the
+                    sandbox. …
 
     1   Yes, run it once
     2   No

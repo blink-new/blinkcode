@@ -291,9 +291,21 @@ fn with_a_skill() -> Person {
 /// waits for Enter like a typed one, and does the same.
 #[test]
 fn a_pasted_command_is_that_command() {
-    for line in
-        ["/login", "/login\n", "  /usage ", "/model", "/rename the refund bug", "/view verbose", "/fix-it"]
-    {
+    for line in [
+        "/login",
+        "/login\n",
+        "  /usage ",
+        "/model",
+        "/rename the refund bug",
+        "/view verbose",
+        "/plan",
+        "/plan the move",
+        "/mention",
+        "/mention src",
+        "/import",
+        "/init",
+        "/fix-it",
+    ] {
         let does = |write: &dyn Fn(&mut Person)| {
             let mut person = with_a_skill();
             write(&mut person);
@@ -308,7 +320,8 @@ fn a_pasted_command_is_that_command() {
         let typed = does(&|person| drop(person.types(line.trim())));
         let pasted = does(&|person| person.app.input(Input::Paste(line.into())));
         assert_eq!(pasted, typed, "{line:?}");
-        assert!(line == "/fix-it" || !pasted.contains("Prompt"), "{pasted}");
+        let asks = ["/plan the move", "/init", "/fix-it"].contains(&line);
+        assert_eq!(pasted.contains("Prompt"), asks, "{pasted}");
     }
 }
 
@@ -335,12 +348,51 @@ fn pastes(person: &mut Person, text: &str) {
     }
 }
 
-/// A path, a text of several lines and a slash in a sentence are words, and so is a name that is no command.
+/// A name that we don't have, alone on the pasted line, is answered here as a typed one is, and costs nothing. Who
+/// means it as words presses Enter again.
+#[test]
+fn a_pasted_name_that_is_no_command_is_answered_first() {
+    for (text, says) in [
+        ("/voice", "Blink Code doesn't support this command"),
+        (" /vim\n", "Vim shortcuts aren't available"),
+        ("/nonsense", "Unknown command /nonsense."),
+        ("/loginx", "Did you mean /login?"),
+    ] {
+        let mut person = with_a_skill();
+        pastes(&mut person, text);
+        let screen = person.press(Code::Enter);
+        assert!(screen.contains(says) && screen.contains("enter send as a"), "{text:?}: {screen}");
+        assert!(screen.marks(text.trim()) && person.sent().is_empty(), "{text:?}: {screen}");
+        person.press(Code::Enter);
+        assert_eq!(sent(&mut person), [(text.trim().to_owned(), false)], "{text:?}");
+    }
+    // Any key between them, and it is answered once more.
+    let mut person = with_a_skill();
+    pastes(&mut person, "/voice");
+    person.press(Code::Enter);
+    person.press(Code::Left);
+    assert!(person.press(Code::Enter).contains("doesn't support") && person.sent().is_empty());
+    // Typed afterwards, it leaves the line free, as it always did.
+    person.press(Code::End);
+    person.ctrl('u');
+    person.types("/voice");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("doesn't support") && !screen.contains("enter send as a"), "{screen}");
+    assert!(!screen.contains("/voice"), "{screen}");
+}
+
+/// A path, a text of several lines and a slash in a sentence are words, and so is such a name with words behind it.
 #[test]
 fn a_pasted_path_is_no_command() {
-    for text in
-        ["/usr/local/bin", "/usr/local/bin is missing", "/model\nopus", "see /login", "/nonsense", "/loginx"]
-    {
+    for text in [
+        "/usr/local/bin",
+        "/usr/local/bin is missing",
+        "/etc/hosts",
+        "/notes.txt",
+        "/voice is too quiet",
+        "/model\nopus",
+        "see /login",
+    ] {
         let mut person = with_a_skill();
         pastes(&mut person, text);
         person.press(Code::Enter);
@@ -352,4 +404,20 @@ fn a_pasted_path_is_no_command() {
     pastes(&mut person, "/login");
     person.press(Code::Enter);
     assert_eq!(sent(&mut person), [("what does /login".to_owned(), false)]);
+}
+
+/// A pasted line can be as long as it likes: the list looks for it once, and not for each of its letters.
+#[test]
+fn a_long_line_behind_a_command_is_looked_for_once() {
+    let mut person = Person::new();
+    let long = "a".repeat(50_000);
+    person.app.input(Input::Paste(format!("/resume {long}")));
+    let searches = person.app.take_effects();
+    let searches = searches.iter().filter(|effect| matches!(effect, Effect::FindSessions { .. })).count();
+    assert!(searches <= 2, "{searches}");
+    person.app.input(Input::Paste("x".into()));
+    let mut person = Person::new();
+    person.app.input(Input::Paste("/view verb".into()));
+    let screen = person.screen();
+    assert!(screen.contains("verbose") && !screen.contains("focus"), "the list fits the words\n{screen}");
 }

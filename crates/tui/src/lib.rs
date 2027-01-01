@@ -1,9 +1,10 @@
 //! The screen of Blink Code.
 //!
 //! [`App`] is all of its state: give it [`Event`](blinkcode_protocol::Event)s, draw it on a
-//! [`Screen`], and turn that into bytes with a [`Theme`]. Nothing in it blocks or reads a
-//! clock, so every screen can be tested as text. [`run`] connects it to the real terminal:
-//! put events into an [`Inbox`], and get the person's commands back.
+//! [`Screen`], and turn that into bytes with a [`Theme`]. Nothing in it reads a clock or waits
+//! for anybody, so every screen can be tested as text. The one file it asks is that of an earlier
+//! session, when somebody looks at long words that are still there ([`Unread`]). [`run`] connects it to
+//! the real terminal: put events into an [`Inbox`], and get the person's commands back.
 
 mod agents;
 mod all_output;
@@ -66,14 +67,15 @@ mod theme;
 mod transcript;
 mod trust;
 mod undo;
+mod unread;
 pub mod usage;
 mod whole;
 mod words;
 
 pub use all_output::AllOutput;
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight};
-pub use changes::{Before, Since};
-pub use commands::{Choice, CustomCommand, Model, Price, REVIEW, SessionReply, SessionWish};
+pub use changes::{Changed, Others, Since, read as read_diff};
+pub use commands::{Choice, CustomCommand, INIT, Model, Price, REVIEW, SessionReply, SessionWish};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};
 pub use format::{count, dollars, elapsed};
 pub use history::{Earlier, Past, count as count_prompts, forget as forget_prompts};
@@ -84,14 +86,15 @@ pub use names::is_usual as is_usual_file;
 pub use own_theme::ThemeFile;
 pub use payer::{Answer, Help, SignedIn};
 pub use plain::run_plain;
-pub use rules_page::RuleRow;
+pub use rules_page::{RuleDoes, RuleOrder, RulePlace, RuleRow, RuleTrouble};
 pub use screen::{Abilities, Screen};
 pub use servers::{
-    MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool, in_words as servers_in_words,
+    MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool, counted as servers_counted,
 };
-pub use terminal::{Door, Ended, Entrance, Host, Inbox, Setup, end_by, run};
+pub use terminal::{Door, Ended, Entrance, Host, Inbox, Setup, end_by, run, window};
 pub use text::{exact, prose};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use transcript::View;
 pub use trust::{Held, HeldBack, HeldFile, Trusted};
+pub use unread::Unread;
 pub use words::Words;

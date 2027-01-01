@@ -871,8 +871,8 @@ impl Walk<'_> {
             Piece::Unknown { quoted } => (unknown("…", *quoted, None), true),
             Piece::Below(place) => {
                 let text = self.texts.get(*place).cloned().unwrap_or_default();
-                self.fill(&text, cwds)?;
-                (vec![Vec::new()], true)
+                let text = self.fill(&text, cwds)?;
+                (vec![text.into_iter().flatten().flat_map(|word| word.parts).collect()], true)
             }
             Piece::Process(script) => {
                 self.nested(script, cwds)?;

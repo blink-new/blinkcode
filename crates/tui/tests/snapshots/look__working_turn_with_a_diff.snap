@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"working-turn\", 110, 44)"
 ---
 
-      B   Blink Code   ~/code/orders   on main                                              1 file changed
+      B   Blink Code   ~/code/orders   on main
 
 
       ›   The client ignores Retry-After when the server sends a date. Fix it and prove it with a test.

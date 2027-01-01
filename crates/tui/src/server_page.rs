@@ -17,6 +17,8 @@ const TICK: usize = 2;
 const LONGEST_NAME: usize = 24;
 /// A narrower window has no room to say whose a server is.
 const FOR_OWNERS: usize = 70;
+/// With less room than this a command begins further left.
+const FOR_A_COMMAND: usize = 40;
 
 #[derive(Debug, Default)]
 pub struct ServerPage {
@@ -284,7 +286,7 @@ struct Columns {
 }
 
 impl Columns {
-    /// `[first] name   middle          last`. Gives whether all of the name and the middle could be read.
+    /// `[first] name   middle          last`. Gives whether all of the middle could be read.
     fn row(self, first: (&str, Style), name: (&str, Style), middle: Line, last: &str) -> (Line, bool) {
         let mut line = Line::new(first.0, first.1);
         let short = text::shorten(name.0, self.name);
@@ -299,7 +301,7 @@ impl Columns {
             line.push(&" ".repeat(self.width.saturating_sub(line.width() + text::width(last))), TEXT);
             line.push(last, SOFT);
         }
-        (line, short == name.0 && fits)
+        (line, fits)
     }
 
     fn below(self, words: &str, style: Style, indent: usize, out: &mut Vec<Line>) {
@@ -355,15 +357,24 @@ impl Columns {
             [one, more @ ..] if !more.is_empty() => format!("{one} +{}", more.len()),
             tools => tools.concat(),
         });
-        let (line, is_whole) = self.row((&sign, color), (&name, name_style), middle, &from);
+        let row = |middle| self.row((&sign, color), (&name, name_style), middle, &from);
+        let (mut line, is_whole) = row(middle);
+        // Whoever is asked for a yes sees all of what would run, also when another row is marked by then.
+        let is_below = problem.is_none() && (is_marked || tick) && (!is_whole || is_suggested);
+        // Once, and under the words that it belongs to.
+        let has_reason = is_below && !is_suggested && !other.why_not.is_empty();
+        if has_reason {
+            line = row(Line::new(&format!("{}:", plain(&other.why_not)), TEXT)).0;
+        }
         out.push(line);
         let indent = TICK;
         if (is_marked || tick) && text::width(&name) > self.name {
             self.below(&name, TEXT, indent, out);
         }
-        // Whoever is asked for a yes sees all of what would run, also when another row is marked by then.
-        if problem.is_none() && (is_marked || tick) && (!is_whole || is_suggested) {
-            self.below(&target, TEXT, indent, out);
+        if is_below {
+            let column = TICK + self.name + GAP;
+            let has_room = has_reason && self.width >= column + FOR_A_COMMAND;
+            self.below(&target, TEXT, if has_room { column } else { indent }, out);
         }
         if is_marked {
             if let Some(why) = &problem {
@@ -438,6 +449,19 @@ mod tests {
             let whole: String = command.split_whitespace().collect();
             assert!(shown.contains(&whole), "{width}: ticked, while another one is marked");
         }
+    }
+
+    /// 4P46: cut in its row and whole below, it looked like a line too many.
+    #[test]
+    fn a_long_command_stands_there_once() {
+        let command = "npx -y @example/server-with-a-long-name /home/dev/projects/one /home/dev/projects/two";
+        let files = OtherServer { why_not: "runs on this computer".into(), ..other("files", command, true) };
+        let shown = drawn(&page(vec![other("web", "https://a.example/mcp", true), files]), &[], 0, 110);
+        let rows: Vec<&str> = shown.lines().collect();
+        let at = rows.iter().position(|row| row.contains("files")).unwrap();
+        assert!(rows[at].contains("runs on this computer:") && !rows[at].contains("npx"), "{shown}");
+        assert_eq!(rows[at + 1].find("npx"), rows[at].find("runs").map(|it| it - "✓".len() + 1), "{shown}");
+        assert!(rows[at + 1].trim() == command && shown.matches("npx").count() == 1, "{shown}");
     }
 
     /// The files of other tools can take long to read, and the page is looked at meanwhile.

@@ -7,7 +7,7 @@ use crate::{
     Access, Cost, Goal, GoalEnd, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep,
     Takeover, TakeoverText, ToolCall, ToolResult, Usage,
     model::Effort,
-    report::{CarriedPart, ContextReport, UsageReport},
+    report::{CarriedPart, ContextReport, FileCount, UsageReport},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +101,10 @@ pub enum EventBody {
         /// It can destroy something. A front end must not let one careless key say yes.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         destructive: bool,
+        /// Nobody asks but the mode: no rule, no hook, and nothing about the call itself. A front end that shows
+        /// the mode needn't repeat it in `reason`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_mode: bool,
     },
     PermissionResolved {
         request_id: String,
@@ -181,10 +185,33 @@ pub enum EventBody {
     /// What one model call used. The total of a session is the sum of these, over all agents.
     UsageUpdated {
         model: String,
+        /// Who was paid for it. The name of the model alone doesn't say that: one of the provider the session began with
+        /// goes without. Up to 0.1.4 nobody wrote it down.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
         usage: Usage,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<Cost>,
         context_window: u64,
+    },
+    /// When a call to a model got what, also when it failed. A slow answer can be explained with it:
+    /// `id` finds the call again at the provider.
+    CallTimed {
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// Until the server began to answer. Absent, it never did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_byte_ms: Option<u64>,
+        /// Until the first word, thought or tool call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+        duration_ms: u64,
+        /// How many connections were opened meanwhile. 0 when there was one already.
+        connections: u64,
+        /// How long it took to open the one that was used, when it was a new one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connected_ms: Option<u64>,
     },
     /// A provider refuses every request with the results in this message, so they are not sent any
     /// more. It is named by the number of its event, because ids of calls can come twice.
@@ -243,6 +270,12 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Nothing came back for a call for some seconds. It comes again when `is_connecting` changes.
+    Waiting {
+        provider: String,
+        /// The connection is still being opened. Else the request is on its way or being worked on.
+        is_connecting: bool,
+    },
     CompactionStarted,
     /// The conversation was made smaller, for the model only: every event stays in the file.
     Compacted {
@@ -286,6 +319,10 @@ pub enum EventBody {
         /// False when only files went back and the conversation goes on as it was.
         #[serde(default = "yes")]
         conversation: bool,
+        /// How many files of the work came back, changed or were removed by it. Absent in older sessions, and
+        /// when only the conversation went back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<FileCount>,
     },
     /// Another agent left a job half done in this folder. Never written to the session file.
     TakeoverFound {
@@ -298,6 +335,22 @@ pub enum EventBody {
     /// The answer to `PlanRewind`. Never written to the session file.
     RewindPlanned {
         plan: RewindPlan,
+    },
+    /// An answer to `CountRewinds`: the files that a rewind to this event would bring back. Never written to
+    /// the session file.
+    RewindCounted {
+        to_event: u64,
+        files: FileCount,
+    },
+    /// The answer to `DiffTurn`: each file as it was before `from` and as the last change before `until` left it,
+    /// as Git writes it. Without `diff` nothing is known of that time. Never written to the session file.
+    TurnDiffed {
+        from: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diff: Option<String>,
+        /// So many files more changed than `diff` has room for.
+        #[serde(default, skip_serializing_if = "crate::report::is_none")]
+        more: u64,
     },
     AgentStarted {
         id: String,
@@ -405,6 +458,9 @@ impl EventBody {
                 | Self::TakeoverFound { .. }
                 | Self::TakeoverShown { .. }
                 | Self::RewindPlanned { .. }
+                | Self::Waiting { .. }
+                | Self::RewindCounted { .. }
+                | Self::TurnDiffed { .. }
         )
     }
 }
@@ -545,7 +601,8 @@ mod tests {
 
     #[test]
     fn a_rewind_says_whether_the_conversation_went_back() {
-        let json = round_trip(EventBody::Rewound { to_event: 3, files: vec![], conversation: false });
+        let json =
+            round_trip(EventBody::Rewound { to_event: 3, files: vec![], conversation: false, count: None });
         assert_eq!(json["conversation"], false);
         let old = r#"{"seq":1,"at":1,"type":"rewound","to_event":3,"files":[]}"#;
         let event: Event = serde_json::from_str(old).unwrap();

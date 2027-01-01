@@ -203,6 +203,28 @@ fn wrong<T>(why: impl Into<String>, meant: Option<String>) -> Result<T, Wrong> {
     Err(Wrong { why: why.into(), meant })
 }
 
+/// Why a rule that somebody writes now isn't taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotTaken {
+    /// It can't be read, or is about nothing that is there.
+    Wrong(String),
+    /// A permission that lets anything run, or any file be changed, so nobody would be asked about anything any more.
+    TooWide,
+}
+
+/// A rule that can be written into a file of settings as it stands. What is in one already is read with more patience:
+/// there a misspelled refusal counts as the one that was meant.
+pub(crate) fn new_rule(behavior: Behavior, text: &str) -> Result<Rule, NotTaken> {
+    let covers = read(text).map_err(|wrong| {
+        let meant = wrong.meant.map(|meant| format!(" Did you mean {meant}?")).unwrap_or_default();
+        NotTaken::Wrong(format!("This rule can't be read: {}.{meant}", wrong.why))
+    })?;
+    if let Some(name) = names_nothing(&covers) {
+        return Err(NotTaken::Wrong(format!("There is no tool {name} here")));
+    }
+    Ok(Rule { behavior, text: text.trim().to_owned(), origin: Origin::default(), covers })
+}
+
 /// Names that a rule can have beside those of our tools. What two of them read, `Read` reads here.
 const ALSO: [&str; 4] = ["LS", "NotebookRead", "PowerShell", "apply_patch"];
 

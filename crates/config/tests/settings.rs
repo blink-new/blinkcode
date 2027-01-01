@@ -176,7 +176,7 @@ fn what_only_another_program_knows_is_no_mistake_in_its_own_file() {
     let config = world.load();
     assert_eq!(messages(&config), "");
     assert!(config.idle_settings().is_empty());
-    assert_eq!(config.settings().worktree.link, ["node_modules"], "it still counts once it does something");
+    assert_eq!(config.settings().worktree.link, ["node_modules"]);
 
     world.user(&ours.to_string());
     let config = world.load();
@@ -193,7 +193,7 @@ fn what_only_another_program_knows_is_no_mistake_in_its_own_file() {
         "screen.timeFormat",
         "screen.reasoning",
     ];
-    assert_eq!(idle, [&["announcements", "worktree.link"], &retired[..]].concat());
+    assert_eq!(idle, [&["announcements"], &retired[..]].concat());
 
     // A company's file with one of them was good before, and must not stop anybody now.
     world.user("{}");

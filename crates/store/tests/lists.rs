@@ -33,7 +33,7 @@ fn found(store: &Store, text: &str) -> Vec<String> {
 }
 
 fn index_file(place: &Place) -> std::path::PathBuf {
-    place.store.data().join("sessions/index-v2.sqlite")
+    place.store.data().join("sessions/index-v3.sqlite")
 }
 
 /// A program that is killed right after a prompt has saved it, and never told the index. Another store that writes the
@@ -87,6 +87,10 @@ fn the_session_used_last_is_found_when_its_program_was_killed() {
         // As the next start of the program finds it.
         let store = Store::open(&data).unwrap();
         fs::copy(file(&killed, &old), file(&store, &old)).unwrap();
+        // Without its index the files' times decide. A disk's clock goes in steps, and all copies were made within one.
+        let written = fs::File::options().append(true).open(file(&store, &old)).unwrap();
+        written.set_modified(std::time::SystemTime::now() + Duration::from_secs(1)).unwrap();
+        drop(written);
         assert_eq!(
             store.latest(&project).unwrap().unwrap().id,
             old,
@@ -339,6 +343,31 @@ fn what_an_earlier_version_made_is_made_again() {
     assert_eq!(fs::read(&offsets).unwrap()[7], 3, "whoever goes on writes it anew");
 }
 
+/// A damaged list that another window had open couldn't go when it was put aside. It goes later, and is never read.
+#[test]
+fn what_was_put_aside_goes_later() {
+    let place = Place::new();
+    talk(&place, &place.project, &["first question"]);
+    let gone = talk(&place, &place.project, &["erase me"]);
+    let numbered = |n: usize| index_file(&place).with_extension(format!("{n}.sqlite"));
+    let leave = || {
+        for path in [index_file(&place), numbered(1)] {
+            fs::write(path, "what was said").unwrap();
+        }
+    };
+    let is_gone = || !index_file(&place).exists() && fs::read(numbered(1)).unwrap().is_empty();
+    leave();
+    fs::write(numbered(2), "").unwrap();
+    let store = Store::open(place.store.data()).unwrap();
+    store.refresh_index().unwrap();
+    assert!(is_gone());
+    leave();
+    store.erase(&gone).unwrap();
+    assert!(is_gone());
+    assert_eq!(found(&store, "question"), ["first question"]);
+    assert!(numbered(2).exists() && !numbered(3).exists());
+}
+
 /// A version reads only what it wrote itself. One that knows more kinds of events was here, and is perhaps
 /// still open: this one lists the session whole, from its file, and leaves the other's list alone.
 #[test]
@@ -351,7 +380,7 @@ fn what_a_later_version_made_is_not_read() {
     let entries = bytes.len() / 24 - 1;
     (0..entries).for_each(|entry| bytes[24 + entry * 24 + 20] = 200);
     fs::write(&offsets, &bytes).unwrap();
-    let theirs = index_file(&place).with_file_name("index-v3.sqlite");
+    let theirs = index_file(&place).with_file_name("index-v4.sqlite");
     fs::write(&theirs, "of a later version").unwrap();
     for refreshed in [false, true] {
         if refreshed {
@@ -362,6 +391,40 @@ fn what_a_later_version_made_is_not_read() {
     }
     assert_eq!(place.store.read(&id).unwrap().prompts().unwrap().len(), 2);
     assert_eq!(fs::read(&theirs).unwrap(), b"of a later version");
+}
+
+/// What a step back took away isn't counted, and doesn't name the session. A return brings it back.
+#[test]
+fn prompts_that_were_taken_back_are_not_counted() {
+    let place = Place::new();
+    let session = place.store.create(new_in(&place.project)).unwrap();
+    add(&session, started(&place.project));
+    let listed = |refreshed: bool| {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+        }
+        let one = place.store.list(&ListQuery::default()).unwrap().sessions.remove(0);
+        (one.title, one.prompts)
+    };
+    let rewound =
+        |to_event: u64| EventBody::Rewound { to_event, files: Vec::new(), conversation: true, count: None };
+    let first = add(&session, user("a wrong start"));
+    add(&session, assistant("well"));
+    add(&session, user("and more of it"));
+    assert_eq!(listed(true), ("a wrong start".into(), 2));
+    let undo = add(&session, rewound(first));
+    for refreshed in [false, true] {
+        assert_eq!(
+            listed(refreshed).1,
+            if refreshed { 0 } else { 2 },
+            "the list knows it with the next look"
+        );
+    }
+    assert_eq!(listed(true).0, "a wrong start", "it can still be found");
+    add(&session, user("the right start"));
+    assert_eq!(listed(true), ("the right start".into(), 1));
+    add(&session, rewound(undo));
+    assert_eq!(listed(true), ("a wrong start".into(), 2));
 }
 
 /// A copy says that it is one, and each has a name of its own.
@@ -593,7 +656,7 @@ fn everything(place: &Place) -> SessionId {
     add(&session, tool_finished("c1", &output));
     add(&session, results(vec![ToolResult::ok("c1", output)]));
     let oops = add(&session, user("oops, never mind"));
-    add(&session, EventBody::Rewound { to_event: oops, files: vec![], conversation: true });
+    add(&session, EventBody::Rewound { to_event: oops, files: vec![], conversation: true, count: None });
     add(&session, user("thanks"));
     session.id().clone()
 }

@@ -17,7 +17,7 @@ use blinkcode_protocol::{
     RuleScope, Todo, ToolCall, ToolSpec,
     report::{ContextKind, UsageReport},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
     sync::{Notify, oneshot},
     task::spawn_blocking,
@@ -26,7 +26,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict, Watch,
+    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Surcharge, Verdict, Watch,
     asides::RunLimits,
     crew::{Crew, Touched, held_to},
     hooks::HookSet,
@@ -102,6 +102,8 @@ pub(crate) struct Shared {
     pub lists: Vec<String>,
     /// The instruction files alone.
     pub instructions: Option<String>,
+    /// More instructions for every agent.
+    pub for_agents: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
     pub own_addresses: bool,
@@ -221,6 +223,7 @@ impl Shared {
                 reason: question.reason,
                 suggested_rule: question.suggested_rule,
                 destructive: question.destructive,
+                by_mode: question.by_mode,
             },
         );
         let answered = tokio::select! {
@@ -361,6 +364,7 @@ pub(crate) struct PermissionQuestion<'a> {
     pub reason: String,
     pub suggested_rule: Option<String>,
     pub destructive: bool,
+    pub by_mode: bool,
 }
 
 /// Something that waits for an agent's next look at its inbox.
@@ -523,9 +527,18 @@ impl AgentHost {
         self.shared.outbox.emit(self.id.as_deref(), body)
     }
 
-    /// Sets money aside for a call, and says so when that has to wait.
-    pub async fn set_aside(&self, wish: Wish) -> Result<SetAside, String> {
-        self.purses.reserve(wish, &|reason| self.emit(EventBody::WaitsForMoney { reason })).await
+    /// What a call would like to do, at the dearest price that can apply.
+    pub fn wish(&self, model: &str, (input, cached): (u64, u64), output: u64) -> Wish {
+        let price = self.shared.parts.catalog.dearest(model, input);
+        Wish { price, input, cached, output, stands_in: false, surcharge: Surcharge::default() }
+    }
+
+    /// Sets money aside for a call, with what who pays takes on top, and says so when that has to wait.
+    pub async fn set_aside(&self, model: &str, wish: Wish) -> Result<SetAside, String> {
+        let claim = self.shared.parts.catalog.claim(model, wish.at_price());
+        let wish = Wish { surcharge: claim.surcharge, ..wish };
+        let tell = |reason| self.emit(EventBody::WaitsForMoney { reason });
+        Ok(self.purses.reserve(wish, &tell).await?.held_by(claim))
     }
 
     pub fn deliver(&self, input: Input) {
@@ -781,7 +794,13 @@ impl SessionHost for AgentHost {
 
     async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError> {
         let skill = match self.shared.skill(name, args, false).await {
-            None => return Err(ToolError::Failed(format!("There is no skill named {name}."))),
+            // It looked for one and hears what there is, so nothing went wrong.
+            None => {
+                let (around, name) = (Arc::clone(&self.shared.parts.surroundings), name.to_owned());
+                let text = spawn_blocking(move || around.no_skill(&name)).await.unwrap_or_default();
+                let display = Some(json!({"summary": "not found"}));
+                return Ok(ToolOutput { display, ..ToolOutput::text(text) });
+            }
             Some(Err(problem)) => return Err(ToolError::Failed(problem)),
             Some(Ok(skill)) => skill,
         };

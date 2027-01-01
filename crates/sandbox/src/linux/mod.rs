@@ -124,7 +124,11 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     // As a whole, also when the temporary folder of this session lies elsewhere.
     hidden.push(shared);
     // Nothing can be laid over what isn't there, and most of the list isn't.
-    hidden.retain(|place| confined.cwd.join(place).symlink_metadata().is_ok());
+    // What only stands in for a missing one has to stay as long as this command runs, so it is held like the others.
+    hidden.retain(|place| {
+        let place = confined.cwd.join(place);
+        place.symlink_metadata().is_ok() && !turn.as_ref().is_some_and(|turn| turn.is_placeholder(&place))
+    });
     hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden, &lookup)?);
     let mut plan = Plan::new(&Wanted {
         cwd: confined.cwd,
@@ -134,6 +138,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         shown: confined.shown,
         ours: confined.ours,
         at_home: confined.at_home,
+        on_path: confined.on_path,
         kept: confined.kept,
         is_placeholder: &|place| turn.as_ref().is_some_and(|turn| turn.is_placeholder(place)),
         lookup: &lookup,

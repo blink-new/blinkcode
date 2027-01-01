@@ -117,11 +117,16 @@ impl Waits {
             | EventBody::TakeoverFound { .. }
             | EventBody::TakeoverShown { .. }
             | EventBody::RewindPlanned { .. }
+            | EventBody::RewindCounted { .. }
+            | EventBody::TurnDiffed { .. }
             | EventBody::BackgroundStarted { .. }
             | EventBody::BackgroundFinished { .. }
             | EventBody::BackgroundLeft { .. }
             | EventBody::Notice { .. }
             | EventBody::Error { .. }
+            | EventBody::CallTimed { .. }
+            // The row of the turn says it itself.
+            | EventBody::Waiting { .. }
             | EventBody::TurnReceipt { .. } => {}
         }
     }

@@ -475,10 +475,12 @@ impl Connect {
             rows.extend(wrapped(&line, width).into_iter().map(Row::new));
         }
         if let Some(address) = &page.address {
-            let mut line = Line::default();
-            line.push_link(&text::exact(address), SOFT, Some(address.as_str().into()));
             rows.push(Row::new(Line::default()));
-            rows.extend(wrapped(&line, width).into_iter().map(Row::new));
+            for part in address_rows(&text::exact(address), width) {
+                let mut line = Line::default();
+                line.push_link(&part, SOFT, Some(address.as_str().into()));
+                rows.extend(wrapped(&line, width).into_iter().map(Row::new));
+            }
             if let Some(words) = &self.copied {
                 rows.push(Row::new(Line::default()));
                 rows.extend(wrapped(&Line::new(&text::exact(words), TEXT), width).into_iter().map(Row::new));
@@ -549,7 +551,8 @@ impl Connect {
                 count @ ..TENTH => format!("1 to {count}"),
                 _ => "1 to 9, 0".to_owned(),
             };
-            choices::keys_of(&[(&numbers, "choose"), ("↑↓", "move"), ("esc", leave)], width)
+            // The arrows mark a row, and so far none is marked.
+            choices::keys_of(&[(&numbers, "choose"), ("esc", leave)], width)
         } else {
             choices::keys("choose", leave, true, width)
         };
@@ -603,6 +606,21 @@ impl Dense {
 /// For a key of somebody whose keys we don't know.
 fn is_long_enough(text: &str) -> bool {
     text.len() >= SHORTEST_KEY && !text.contains(char::is_whitespace)
+}
+
+/// An address that is too long for one row goes on in the next where a new part of it begins.
+fn address_rows(address: &str, width: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for (at, part) in address.split('&').enumerate() {
+        let part = if at == 0 { part.to_owned() } else { format!("&{part}") };
+        match rows.last_mut() {
+            Some(row) if row.is_empty() || text::width(row) + text::width(&part) <= width => {
+                row.push_str(&part);
+            }
+            _ => rows.push(part),
+        }
+    }
+    rows
 }
 
 fn wrapped(line: &Line, width: usize) -> Vec<Line> {
@@ -670,6 +688,37 @@ mod tests {
             assert_eq!(found, Some(col), "{words} in row {row}:\n{}", rows.join("\n"));
         }
         assert!(rows[35].is_empty());
+    }
+
+    /// 4P42: in the middle of a word it looks like two addresses.
+    #[test]
+    fn an_address_is_broken_only_where_a_part_of_it_begins() {
+        let address = format!(
+            "https://blink.new/auth/cli?port=33557&state={}&code_challenge={}",
+            "s".repeat(32),
+            "c".repeat(43)
+        );
+        let page = Page { address: Some(address.clone()), has_a_page_before: true, ..Page::default() };
+        let whole = |cols| {
+            let rows = drawn(&connect(page.clone()), cols, 36);
+            let first = rows.iter().position(|row| row.contains("https://")).unwrap();
+            let rows = rows[first..].iter().map(|row| row.trim().to_owned());
+            rows.take_while(|row| !row.is_empty()).collect::<Vec<_>>()
+        };
+        let rows = whole(120);
+        assert_eq!(rows.concat(), address);
+        assert!(rows.len() == 2 && rows[1].starts_with("&code_challenge="), "{rows:?}");
+        // Where not even a part fits, it is all there.
+        assert_eq!(whole(40).concat(), address);
+    }
+
+    /// 4P42: where nothing is marked, nothing is there to move.
+    #[test]
+    fn the_keys_say_only_what_is_there() {
+        let keys = |page| drawn(&connect(page), 120, 36)[34].clone();
+        assert!(keys(page()).contains("move"));
+        let unmarked = keys(Page { starts_unmarked: true, ..page() });
+        assert!(unmarked.contains("1 to 3 choose") && !unmarked.contains("move"), "{unmarked}");
     }
 
     #[test]

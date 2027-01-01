@@ -3,17 +3,18 @@
 use std::{cmp::Reverse, collections::HashSet};
 
 use super::{prompts::Sent, *};
-use blinkcode_protocol::{message::BROUGHT, report::FileCount};
+use blinkcode_protocol::message::BROUGHT;
 
 use crate::{
     ask::Done,
     choices::Keyboard,
     commands::{Asked, BUILTINS, SessionWish},
+    fuzzy::Nearness,
     history::Earlier,
     input::{Mouse, MouseKind},
-    menu::{Item, Kind, Menu},
+    menu::{Fit, HEIGHT, Item, Kind, Menu},
     plan::Said,
-    receipt,
+    receipt, search,
 };
 
 /// How many rows the wheel moves when it turns by one notch.
@@ -26,8 +27,12 @@ const CLICK_MS: u64 = 300;
 const LONGEST_COMMAND: usize = 16 * 1024;
 /// How many files a list asks for.
 pub const RESULTS: usize = 50;
-/// Agents before the files, while nothing is typed behind `@`.
+/// Agents among the files, while nothing is typed behind `@`.
 const MOST_AGENTS: usize = 3;
+/// So many files stand before them, and both are in sight.
+const FILES_FIRST: usize = HEIGHT - MOST_AGENTS;
+/// Fewer letters than these begin a word in nearly every description.
+const LEAST_ABOUT: usize = 3;
 /// The level of a model for which nobody has chosen one.
 pub const OWN_LEVEL: &str = "default";
 
@@ -206,6 +211,7 @@ impl App {
         self.confirmed_message = None;
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
+        self.replace_marked_words();
         if self.draft.cursor() == 0 {
             self.is_command = false;
         }
@@ -243,18 +249,19 @@ impl App {
         let Some(word) = name.strip_prefix('/').filter(|_| !line.contains(['\n', '\r'])) else {
             return false;
         };
-        if commands::find(word).is_none() && !self.custom.iter().any(|custom| custom.name == word) {
+        let is_ours =
+            word == commands::INIT || !matches!(commands::read(word), Asked::Unknown | Asked::Elsewhere(_));
+        if !is_ours && !self.custom.iter().any(|custom| custom.name == word) {
             return false;
         }
         name.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
         if !rest.is_empty() {
             self.edit_draft(Code::Char(' ').into());
         }
-        // Words that a list looks for are typed. The others were written elsewhere, and stay marked as that.
-        if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) {
-            rest.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
-        } else if !rest.is_empty() {
+        // In one piece, so the list looks for it once. It was written elsewhere, and stays marked as that.
+        if !rest.is_empty() {
             self.draft.paste(rest);
+            self.complete(Code::Char(' ').into());
         }
         true
     }
@@ -387,6 +394,9 @@ impl App {
         if let Some(page) = self.page.as_mut().filter(|_| self.questions.is_empty()) {
             return page.scroll(by);
         }
+        if self.questions.scroll_whole(by) {
+            return;
+        }
         match &mut self.panel {
             Some(Panel { what: What::Takeover(_, Some(shown)), .. }) => shown.scroll(by),
             _ => self.transcript.scroll(by),
@@ -496,11 +506,16 @@ impl App {
     /// the two belong to the text, and arrive at once.
     fn ends_in_backslash(&self) -> bool {
         let before = &self.draft.text()[..self.draft.cursor()];
-        before.ends_with('\\') && self.now.saturating_sub(self.typed_at) > BY_HAND_MS
+        before.ends_with('\\') && self.typed_at.is_none_or(|at| self.now.saturating_sub(at) > BY_HAND_MS)
     }
 
     pub(super) fn edit_draft(&mut self, key: Key) {
-        self.typed_at = self.now;
+        self.typed_at = Some(self.now);
+        if matches!(key.code, Code::Char(_)) && !(key.ctrl || key.alt) {
+            self.replace_marked_words();
+        }
+        // Any other key moves in them or changes them, and then they are a prompt like any other.
+        self.is_marked = false;
         if self.begins_own(key) {
             return;
         }
@@ -518,6 +533,7 @@ impl App {
             Code::Char(letter) if !key.ctrl => {
                 if was_empty {
                     self.is_command = letter == '/' && !self.draft.is_own();
+                    self.pasted_name = None;
                 }
                 self.complete(key);
             }
@@ -626,7 +642,36 @@ impl App {
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;
         self.menu = Some(Menu::new(Kind::Turn, 0));
+        // The files can have changed since the last time.
+        self.rewinds.clear();
+        self.counts_asked.clear();
         self.search(String::new());
+    }
+
+    /// The prompts in the list get their numbers, so many at a time and from the first one that is in sight.
+    /// Once the list is closed nobody counts any more.
+    pub(super) fn count_what_is_shown(&mut self) {
+        const AT_ONCE: usize = 50;
+        let Some(menu) = self.menu.as_ref().filter(|menu| menu.kind == Kind::Turn) else {
+            let asked = std::mem::take(&mut self.counts_asked);
+            if asked.iter().any(|seq| !self.rewinds.contains_key(seq)) {
+                self.commands.push(Command::CountRewinds { prompts: Vec::new() });
+            }
+            return;
+        };
+        let has_none = |item: &Item| {
+            let seq = item.value.as_ref()?.parse::<u64>().ok()?;
+            (!self.rewinds.contains_key(&seq)).then_some(seq)
+        };
+        let mut in_sight = menu.shown().iter().filter_map(has_none);
+        if in_sight.all(|seq| self.counts_asked.contains(&seq)) {
+            return;
+        }
+        let mut prompts: Vec<u64> =
+            menu.items[menu.first()..].iter().filter_map(has_none).take(AT_ONCE).collect();
+        prompts.sort_unstable_by(|one, other| other.cmp(one));
+        self.counts_asked = prompts.iter().copied().collect();
+        self.commands.push(Command::CountRewinds { prompts });
     }
 
     /// The modes in the order of what may happen without a question. The one that never asks is there
@@ -647,12 +692,14 @@ impl App {
         self.commands.push(Command::SetPermissionMode { mode: *mode });
     }
 
-    fn may_choose(&self, mode: PermissionMode) -> bool {
+    pub(super) fn may_choose(&self, mode: PermissionMode) -> bool {
         !self.options.forbidden_modes.contains(&mode)
             && (mode != PermissionMode::Bypass || self.began_with_all)
     }
 
     fn send(&mut self) {
+        // Whoever has sent something waits for what comes of it, be it a command or what begins the work.
+        self.typed_at = None;
         self.send_draft();
         if self.draft.is_empty() {
             self.uncover_draft();
@@ -676,11 +723,12 @@ impl App {
         if self.sends_again() {
             return;
         }
-        let words = self.draft.words();
-        let text = words.text().to_owned();
+        let text = self.draft.text().to_owned();
         if self.is_command && text.starts_with('/') && self.run_command(&text) {
             return;
         }
+        let words = self.draft.words();
+        let text = words.text().to_owned();
         self.transcript.go_to_end();
         if let Some(agent_id) = self.shown_agent.clone() {
             let ended = self.agents.get(&agent_id).is_some_and(|agent| agent.ended.is_some());
@@ -692,9 +740,13 @@ impl App {
             self.draft.take();
             // It goes out as one text, so with a paste in it no word of it counts as the person's.
             let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
+            self.typed_at = Some(self.now);
             self.sent.push(Sent { parts: vec![Part::Text { text: text.clone() }], waits: true });
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
+        }
+        if let Some(why) = self.no_session {
+            return self.say(why);
         }
         if self.draft.has_pictures() && self.is_model_blind() && !self.is_confirmed(&text) {
             return self.say(&format!(
@@ -715,6 +767,8 @@ impl App {
         if parts.is_empty() {
             return self.say("Add text or choose a model that accepts images");
         }
+        // Into work that goes on people write one sentence after the other.
+        self.typed_at = self.turn.is_some().then_some(self.now);
         self.sent.push(Sent { parts: parts.clone(), waits: self.turn.is_some() });
         self.commands.push(Command::Prompt { parts });
     }
@@ -830,7 +884,8 @@ impl App {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
         (self.is_answering, self.has_asked) = (true, true);
-        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
+        let plans = matches!(&asked, Asked::Plan(what) if !what.is_empty());
+        if self.shown_agent.is_some() && (plans || matches!(asked, Asked::Engine(_) | Asked::Redo)) {
             self.say(&format!("Use /{name} in the main conversation    esc back"));
             return true;
         }
@@ -841,6 +896,8 @@ impl App {
         }
         match asked {
             _ if is_custom => return false,
+            // The engine has this one, also before the skills are read.
+            Asked::Unknown if name == commands::INIT => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 self.answered = Some(text.to_owned());
@@ -858,11 +915,27 @@ impl App {
                 self.say(&why);
                 return true;
             }
-            Asked::Elsewhere(why) => {
+            Asked::Elsewhere(why) if self.pasted_name.as_deref() != Some(text) => {
                 // No letter of it can be corrected, so the line is free again.
                 self.draft.take();
                 self.say(why);
                 return true;
+            }
+            // What somebody has copied can be meant as words all the same.
+            Asked::Elsewhere(_) if self.is_confirmed(text) => return false,
+            Asked::Elsewhere(why) => {
+                self.answered = Some(text.to_owned());
+                self.say(&format!("{why}    enter send as a message"));
+                return true;
+            }
+            // What stands behind it is a prompt like any other, with its pastes and pictures.
+            Asked::Plan(what) if plans => {
+                let goes_out = self.plans_first();
+                if goes_out {
+                    self.draft.drop_start(text.trim_end().len() - what.len());
+                    self.is_command = false;
+                }
+                return !goes_out;
             }
             _ => {}
         }
@@ -872,6 +945,17 @@ impl App {
             self.keeps_choice = true;
             self.say("Choose one from the list");
             return true;
+        }
+        if let Asked::Engine(Command::SetModel { model }) = &asked
+            && let Some(provider) = self.who_does_not_list(model)
+        {
+            // It may be new there, or a slip that would stay for all sessions.
+            let (name, provider) = (text::exact(model).into_owned(), text::exact(provider).into_owned());
+            if !self.is_confirmed(text) {
+                self.answered = Some(text.to_owned());
+                self.say(&format!("{provider} doesn't list a model {name}    enter use it anyway"));
+                return true;
+            }
         }
         if self.is_chosen {
             (self.browsing, self.unsent) = (None, None);
@@ -888,6 +972,9 @@ impl App {
 
     /// Do what a command asks for. It may have been clicked, so nothing here is about the draft.
     pub(super) fn carry_out(&mut self, asked: Asked) {
+        if let Some(why) = self.no_session.filter(|_| needs_session(&asked)) {
+            return self.say(why);
+        }
         match asked {
             Asked::Engine(Command::SetPermissionMode { mode })
                 if self.options.forbidden_modes.contains(&mode) =>
@@ -955,11 +1042,23 @@ impl App {
             }
             Asked::Copy => self.copy_answer(),
             Asked::Search(words) => self.search_conversation(&words),
-            Asked::Plan => match self.plan.clone() {
+            Asked::Plan(_) => match self.plan.clone() {
                 Some((plan, true)) => self.open_words("The plan you approved", &plan),
                 Some((plan, false)) => self.open_words("The last plan, not approved", &plan),
-                None => self.say("No plan yet    shift+tab switch to Plan mode"),
+                None if self.plans_first() => {
+                    self.say("No plan yet. Plan mode is on, so type what you want to do");
+                }
+                None => {}
             },
+            Asked::Mention(name) => {
+                // Behind what was being written before a key opened the commands.
+                self.uncover_draft();
+                let text = self.draft.text();
+                let space = if text.is_empty() || text.ends_with(char::is_whitespace) { "" } else { " " };
+                let letters = format!("{space}@{name}");
+                letters.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+            }
+            Asked::Import => self.effects.push(Effect::Import),
             // The plan tells whether it would take something away that came since. See `planned`.
             Asked::Redo => match self.redo {
                 Some(to_event) => self.commands.push(Command::PlanRewind { to_event: Some(to_event) }),
@@ -987,6 +1086,7 @@ impl App {
                 self.effects.push(Effect::SignOut);
             }
             Asked::Status => self.open_status(),
+            Asked::Doctor => self.open_doctor(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
             Asked::Rules => self.effects.push(Effect::Rules),
@@ -995,6 +1095,13 @@ impl App {
             Asked::Config(change) => self.effects.push(Effect::Configure(change)),
             Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
         }
+    }
+
+    /// Plan mode from now on. False where nobody may use it, and that is said.
+    fn plans_first(&mut self) -> bool {
+        let mode = PermissionMode::Plan;
+        self.carry_out(Asked::Engine(Command::SetPermissionMode { mode }));
+        self.may_choose(mode)
     }
 
     fn copy_answer(&mut self) {
@@ -1169,8 +1276,15 @@ impl App {
         ((is_one_word && is_known) || takes_words || finds).then(|| before.len() - rest.len())
     }
 
+    /// Opens the list for a command that stands in the prompt already.
+    pub(super) fn list_what_may_follow(&mut self) {
+        let Some(from) = self.argument_start(&self.draft.text()[..self.draft.cursor()]) else { return };
+        self.menu = Some(Menu::new(Kind::Argument, from));
+        self.search(self.draft.text()[from..].to_owned());
+    }
+
     /// Our review, and not a skill of the person with its name.
-    fn finds(&self, name: &str) -> bool {
+    pub(super) fn finds(&self, name: &str) -> bool {
         self.custom.iter().any(|custom| custom.finds && custom.name == name)
     }
 
@@ -1212,7 +1326,11 @@ impl App {
             let mut seen = HashSet::new();
             let row = |choice: &commands::Choice| {
                 let id = choice.model.as_ref().map_or("", |model| &model.id);
-                item(&choice.value, &choice.detail).that_is(id)
+                let credits = self.pays_in.zip(choice.model.as_ref());
+                let detail = credits.and_then(|(credits, model)| {
+                    crate::look::models::in_credits(&choice.detail, model, credits)
+                });
+                item(&choice.value, detail.as_deref().unwrap_or(&choice.detail)).that_is(id)
             };
             let all = self.models.iter();
             let once = all.filter(|choice| choice.model.as_ref().is_none_or(|model| seen.insert(&model.id)));
@@ -1364,6 +1482,11 @@ impl App {
         }
     }
 
+    fn is_choosing_session(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument)
+            && is("resume", self.command_name())
+    }
+
     pub(super) fn search(&mut self, query: String) {
         self.look_for(query, true);
     }
@@ -1383,14 +1506,18 @@ impl App {
             self.effects.push(Effect::FindFiles { asked: self.asked, query });
             return;
         }
-        if kind == Kind::Argument && is("resume", self.command_name()) {
+        if self.is_choosing_session() {
             let is_all = query.trim().is_empty();
             if let Some(menu) = &mut self.menu {
                 menu.searches();
-                menu.nothing =
-                    Some(if is_all { "No earlier sessions in this folder" } else { "No session matches" });
+                menu.nothing = Some(match (is_all, self.everywhere) {
+                    (true, false) => "No earlier sessions in this folder",
+                    (true, true) => "No earlier sessions",
+                    (false, _) => "No session matches",
+                });
+                menu.hint = Some(if self.everywhere { "ctrl+a this folder" } else { "ctrl+a all folders" });
             }
-            self.effects.push(Effect::FindSessions { asked: self.asked, query });
+            self.effects.push(Effect::FindSessions { asked: self.asked, query, everywhere: self.everywhere });
             return;
         }
         if kind == Kind::Argument && self.finds(self.command_name()) {
@@ -1405,11 +1532,14 @@ impl App {
             Kind::Skill => self.custom_commands().collect(),
             Kind::Argument => self.arguments(),
             Kind::Turn => {
-                let prompt = |(seq, text, files): (u64, &str, FileCount)| Item {
+                let prompt = |(seq, text): (u64, &str)| Item {
                     value: Some(seq.to_string()),
-                    ..Item::new(text::prose(text).replace('\n', " "), receipt::in_short(&files))
+                    ..Item::new(
+                        text::prose(text).replace('\n', " "),
+                        self.rewinds.get(&seq).map(receipt::in_short).unwrap_or_default(),
+                    )
                 };
-                self.transcript.turns().map(prompt).collect()
+                self.transcript.prompts().map(prompt).collect()
             }
             _ => {
                 // Among prompts a command has its sign, as it was typed.
@@ -1429,7 +1559,7 @@ impl App {
         let is_model = kind == Kind::Argument && is("model", self.command_name());
         let found = match kind {
             _ if is_model => Some(self.models_that_fit(&query, &all)),
-            Kind::Command | Kind::Skill => Some(nearest_first(&query, &all)),
+            Kind::Command | Kind::Skill | Kind::Argument => Some(nearest_first(&query, &all)),
             _ => fuzzy::best(&query, all.iter().map(Item::sought), all.len(), || false),
         };
         let is_choice = kind == Kind::Argument && query.is_empty();
@@ -1473,11 +1603,25 @@ impl App {
             let takes_words = !builtin.argument.is_empty();
             Item::new(format!("/{name}"), builtin.description).that_wants_more(takes_words)
         });
-        // One that is none here, for whoever typed the whole of it: else Enter took what begins like it.
+        // One that is none here, for whoever typed the whole of it. It takes the place of nothing that fits.
         let is_own = self.custom.iter().any(|custom| custom.name.eq_ignore_ascii_case(query));
         let elsewhere = commands::elsewhere(query).filter(|_| !is_own);
-        let elsewhere = elsewhere.map(|why| Item::new(format!("/{query}"), why));
-        builtin.chain(elsewhere).chain(self.custom_commands()).collect()
+        let elsewhere = elsewhere
+            .map(|why| Item::new(format!("/{query}"), why).that_fits(commands::fit_of_elsewhere(query)));
+        let mut all: Vec<Item> = builtin.chain(elsewhere).chain(self.custom_commands()).collect();
+        let has_name = all.iter().any(|item| item.fit(query) >= Some(Fit::Elsewhere));
+        if has_name || query.chars().count() < LEAST_ABOUT {
+            return all;
+        }
+        // No name fits, so what one of the person's own is for finds it. Further down a description also says what it
+        // is not for.
+        let (own, wanted) = (all.len() - self.custom.len(), search::query(query));
+        for (item, custom) in all[own..].iter_mut().zip(&self.custom) {
+            let about = search::word_at(first_sentence(&custom.description), &wanted);
+            let about = about.map(|at| Fit::About(Reverse(at)));
+            item.fits = item.fit(query).max(about);
+        }
+        all
     }
 
     /// The command somebody may have meant with this name that is none, with its slash.
@@ -1503,36 +1647,44 @@ impl App {
 
     /// Files that fit, for the list that asked. Answers to an older question are dropped.
     pub fn found(&mut self, asked: u64, files: Vec<String>, is_first: bool) {
-        let item = |file: String| Item::new(file, "").that_wants_more(true);
-        let [first, later] = self.agents_that_fit(&files);
-        let mut items: Vec<Item> = first.into_iter().chain(files.into_iter().map(item)).collect();
-        let at = items.len().min(MOST_AGENTS);
-        items.splice(at..at, later);
+        let agents = self.agents_that_fit(&files);
+        let mut items: Vec<Item> =
+            files.into_iter().map(|file| Item::new(file, "").that_wants_more(true)).collect();
+        // From the last one on, so that the places of the others stay.
+        for (at, agent) in agents.into_iter().rev() {
+            items.insert(at, agent);
+        }
         self.list_is_here(asked, Kind::File, items, is_first);
     }
 
-    /// The person's own agents, a few of them as long as nothing is typed, and ours for whoever types their name.
-    /// Those whose name begins like that stand before the files, and the others not at the top: `@` mostly means a
-    /// file. One with the very name goes before the agent, because that is what the name means then.
-    fn agents_that_fit(&self, files: &[String]) -> [Vec<Item>; 2] {
-        let Some(menu) = &self.menu else { return Default::default() };
+    /// The person's own agents, a few of them as long as nothing is typed, and ours for whoever types their name,
+    /// each with its place among the files. `@` mostly means a file, so those that fit as well stand before it, but
+    /// it stays in sight. What has the very name of a file is not the agent.
+    fn agents_that_fit(&self, files: &[String]) -> Vec<(usize, Item)> {
+        let Some(query) = self.menu.as_ref().map(|menu| &*menu.query) else { return Vec::new() };
         let [own, ours] = &self.kinds;
-        let is_file = |name: &str| files.iter().any(|file| file.strip_suffix('/').unwrap_or(file) == name);
-        let item = |(name, about): &(String, String)| {
+        let of_file = |file: &String| {
+            let file = file.trim_end_matches('/');
+            let name = file.rsplit('/').next().unwrap_or(file);
+            fuzzy::nearness(query, name).max(fuzzy::nearness(query, file))
+        };
+        let all = own.iter().chain(ours.iter().filter(|_| !query.is_empty()));
+        let free = all.filter(|(name, _)| !files.iter().any(|file| file.trim_end_matches('/') == name));
+        let near = free.filter_map(|kind| Some((fuzzy::nearness(query, &kind.0)?, kind)));
+        let mut near: Vec<_> = near.filter(|(near, _)| *near >= Nearness::Word).collect();
+        near.sort_by_key(|(near, _)| Reverse(*near));
+        if query.is_empty() {
+            near.truncate(MOST_AGENTS);
+        }
+        let row = |(near, (name, about)): (Nearness, &(String, String))| {
+            let before = files.iter().take_while(|file| of_file(file) >= Some(near)).count();
             // Its first sentence. The others are for the model, on when to use it.
             let about = text::prose(about.lines().next().unwrap_or_default());
-            let about = about.split_once(". ").map_or(&*about, |(first, _)| first).trim_end_matches('.');
-            Item::new(text::exact(name), format!("agent   {about}")).that_wants_more(true)
+            let about = first_sentence(&about).trim_end_matches('.');
+            let item = Item::new(text::exact(name), format!("agent   {about}")).that_wants_more(true);
+            (before.min(FILES_FIRST), item)
         };
-        let free = own.iter().filter(|(name, _)| !is_file(name));
-        if menu.query.is_empty() {
-            return [free.map(item).take(MOST_AGENTS).collect(), Vec::new()];
-        }
-        let near = |kind: &(String, String)| fuzzy::nearness(&menu.query, &kind.0);
-        let all = || free.clone().chain(ours.iter().filter(|(name, _)| !is_file(name)));
-        let begins = all().filter(|kind| near(kind) >= Some(fuzzy::Nearness::Start));
-        let has_word = all().filter(|kind| near(kind) == Some(fuzzy::Nearness::Word));
-        [begins.map(item).collect(), has_word.map(item).collect()]
+        near.into_iter().map(row).collect()
     }
 
     /// What a list asked for. A key that came before it counts now, unless somebody marked something in what was
@@ -1569,6 +1721,13 @@ impl App {
             self.next_level(!key.shift);
             return true;
         }
+        if key.code == Code::Char('a') && key.ctrl && self.is_choosing_session() {
+            self.everywhere = !self.everywhere;
+            if let Some(query) = self.menu.as_ref().map(|menu| menu.query.clone()) {
+                self.look_for(query, true);
+            }
+            return true;
+        }
         let has_no_models = self.is_choosing_model() && self.models.is_empty() && self.more_models_come;
         // One of the person's own is found a moment after the list opens. Those of ours are there at once.
         let has_none = self.menu.as_ref().is_some_and(|menu| menu.count() == 0);
@@ -1590,6 +1749,13 @@ impl App {
         }
         let finds = self.finds(self.command_name());
         let Some(menu) = &mut self.menu else { return false };
+        let is_slash = key.code == Code::Char('/') && !(key.ctrl || key.alt);
+        if is_slash && menu.kind == Kind::Turn && menu.query.is_empty() {
+            // Nobody looks for a prompt with it. What was being written comes back after the command.
+            self.close_list();
+            self.type_command("/");
+            return true;
+        }
         match key.code {
             Code::Up => menu.go(false),
             Code::Down => menu.go(true),
@@ -1666,6 +1832,7 @@ impl App {
             Kind::Turn => {
                 self.draft = self.unsent.take().unwrap_or_default();
                 let to_event = item.value.and_then(|seq| seq.parse().ok());
+                self.prompt_chosen = to_event;
                 self.commands.push(Command::PlanRewind { to_event });
             }
             Kind::File => {
@@ -1735,7 +1902,7 @@ impl App {
         match plan.key(key) {
             None => {}
             Some(Said::Answer(answer)) => {
-                self.answered_at = Some(self.now);
+                (self.answered_at, self.typed_at) = (Some(self.now), None);
                 self.questions.done();
                 self.commands.push(Command::AnswerPlan { request_id, answer });
             }
@@ -1765,12 +1932,15 @@ impl App {
             Some(Done::Leave) => Vec::new(),
         };
         let Some(request_id) = self.questions.asked().map(|ask| ask.request_id.clone()) else { return };
-        self.answered_at = Some(self.now);
+        (self.answered_at, self.typed_at) = (Some(self.now), None);
         self.questions.done();
         self.commands.push(Command::Answer { request_id, answers });
     }
 
     pub(super) fn question_key(&mut self, key: Key) {
+        if self.questions.reads(key) {
+            return;
+        }
         // Esc allows nothing, so nobody has to have read the question first, and it is never lost. The
         // question that isn't on the terminal yet is no question to anybody: Esc is for the work then.
         let is_no = key.code == Code::Escape && !key.repeat;
@@ -1858,7 +2028,7 @@ impl App {
             }
         };
         if let Some(question::Answered { request_id, decision, frees_edits }) = answer {
-            self.answered_at = Some(self.now);
+            (self.answered_at, self.typed_at) = (Some(self.now), None);
             let has_more = self.questions.is_empty() && self.transcript.has_waiting(2);
             self.answered_one = (has_more && !frees_edits).then_some(self.now);
             if frees_edits {
@@ -1921,7 +2091,7 @@ impl App {
         let (number, in_frame) = (self.panels, false);
         // Whoever asks for the last undo to be undone doesn't ask for newer work to go, so Enter alone leaves it.
         let selected = match &what {
-            What::Undo(plan) if plan.new_work.is_some() => what.count() - 1,
+            What::Undo(plan, _) if plan.new_work.is_some() => what.count() - 1,
             _ => 0,
         };
         let (quiet, is_lent, is_written_beside) = (Quiet::default(), false, false);
@@ -1931,9 +2101,9 @@ impl App {
     /// What going back would do is known. A redo that takes nothing away but what it redoes needs no question.
     pub(super) fn planned(&mut self, plan: RewindPlan) {
         if self.redo != Some(plan.to_event) || plan.new_work.is_some() {
-            return self.open(What::Undo(plan));
+            let is_chosen = self.prompt_chosen.take() == Some(plan.to_event);
+            return self.open(What::Undo(plan, is_chosen));
         }
-        self.uncounted = plan.ignored;
         self.commands.push(Command::Rewind {
             to_event: plan.to_event,
             files: true,
@@ -1977,8 +2147,10 @@ impl App {
                 return;
             }
             self.say(match what {
-                Some(What::Undo(plan)) if plan.new_work.is_some() => "Nothing was changed. /redo asks again",
-                Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
+                Some(What::Undo(plan, _)) if plan.new_work.is_some() => {
+                    "Nothing was changed. /redo asks again"
+                }
+                Some(What::Undo(..)) => "Nothing was undone. /undo asks again",
                 Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
                 Some(What::Payer(_)) => "Nothing was changed. You are asked again after the next prompt",
                 _ => "Still off. Use /trust to review.",
@@ -2011,6 +2183,10 @@ impl App {
             }
             return;
         }
+        if let (What::Undo(plan, _), Code::Char('o'), true) = (&panel.what, key.code, key.ctrl) {
+            let names = undo::names(plan);
+            return self.open_words("What goes back", &names);
+        }
         match (key.code, keyboard) {
             (Code::Up | Code::Down, keyboard) if keyboard.is_for_words() => {
                 panel.is_lent = true;
@@ -2019,13 +2195,12 @@ impl App {
                 }
                 return;
             }
-
             (Code::Escape, Keyboard::Lent) if !covers => return panel.is_lent = false,
             _ => {}
         }
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
-            What::Takeover(..) | What::Undo(_) => (count - 1, false),
+            What::Takeover(..) | What::Undo(..) => (count - 1, false),
             What::Payer(question) => (question.leaves(), false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
@@ -2099,45 +2274,68 @@ impl App {
                     self.effects.push(Effect::Server { name: server.name, order });
                 }
             }
-            (What::Undo(plan), choice) => match undo::answers(&plan).get(choice).map(|(_, act)| *act) {
-                Some(undo::Act::Go { files, conversation, overwrite }) => {
-                    let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
-                    let to_event = plan.to_event;
-                    self.uncounted = plan.ignored;
-                    let new_work = plan.new_work.is_some();
-                    self.commands.push(Command::Rewind {
-                        to_event,
-                        files,
-                        conversation,
-                        overwrite,
-                        new_work,
-                    });
+            (What::Undo(plan, chosen), choice) => {
+                match undo::answers(&plan, chosen).get(choice).map(|(_, act)| *act) {
+                    Some(undo::Act::Go { files, conversation, overwrite }) => {
+                        let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
+                        let to_event = plan.to_event;
+                        let new_work = plan.new_work.is_some();
+                        self.commands.push(Command::Rewind {
+                            to_event,
+                            files,
+                            conversation,
+                            overwrite,
+                            new_work,
+                        });
+                    }
+                    Some(undo::Act::Further) => self.open_prompts(),
+                    Some(undo::Act::Leave) | None => {}
                 }
-                Some(undo::Act::Further) => self.open_prompts(),
-                Some(undo::Act::Leave) | None => {}
-            },
+            }
         }
     }
 }
 
 /// It may be the beginning of a command's name, and is no path.
-fn is_name_after_slash(word: &str) -> bool {
-    let is_name = |name: &str| !name.is_empty() && !name.contains(['/', '.', '\\']);
-    word.strip_prefix('/').is_some_and(is_name)
+pub(super) fn is_name_after_slash(word: &str) -> bool {
+    let is_none = |letter: char| letter.is_whitespace() || matches!(letter, '/' | '.' | '\\');
+    word.strip_prefix('/').is_some_and(|name| !name.is_empty() && !name.contains(is_none))
 }
 
-/// What was typed exactly comes first, then what begins like it. Of those that are as near, our own commands
-/// come first, by the names we use and then by others: a skill that begins the same must not take the place of
-/// one, because Enter runs it. Those in which only the letters are found come last.
+fn first_sentence(text: &str) -> &str {
+    text.split_once(". ").map_or(text, |(first, _)| first)
+}
+
+/// What fits best comes first. Of commands that fit as well, our own come first, by the names we use and then by
+/// others: a skill that begins the same must not take the place of one, because Enter runs it.
 fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
     let near = |(index, item): (usize, &Item)| {
-        let name = item.sought_name();
-        let whose = commands::find(name).map_or(0, |builtin| if builtin.name == name { 2 } else { 1 });
-        Some((Reverse((fuzzy::nearness(query, name)?, whose, fuzzy::score(query, name)?)), index))
+        let ours = item.label.strip_prefix('/').and_then(commands::find);
+        let whose = ours.map_or(0, |builtin| if builtin.name == item.sought() { 2 } else { 1 });
+        Some((Reverse((item.fit(query)?, whose, fuzzy::score(query, item.sought()))), index))
     };
     let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
     found.sort_unstable();
     found.into_iter().map(|(_, index)| index).collect()
+}
+
+/// Without a session nobody hears it, or there is nothing it could show.
+fn needs_session(asked: &Asked) -> bool {
+    matches!(
+        asked,
+        Asked::Skills
+            | Asked::Trust
+            | Asked::Hooks
+            | Asked::Rules
+            | Asked::Server(_)
+            | Asked::Session(SessionWish::Fork | SessionWish::Rename(_) | SessionWish::Export(_))
+            | Asked::Redo
+            | Asked::Agents
+            | Asked::Kinds
+            | Asked::Goal
+            | Asked::Planned { .. }
+            | Asked::Engine(_)
+    )
 }
 
 /// Is `name` this command, or another word for it?
@@ -2199,17 +2397,11 @@ mod tests {
                 assert!(commands::find(name).is_some_and(|found| found.name == builtin.name), "{typed}");
             }
         }
-        // Those that are none here say what to use. A skill that begins like it isn't taken for it.
-        for name in ["voice", "vim", "sandbox", "debug", "Memory"] {
+        // Those that are none here say what to use, or that they are none.
+        for name in ["voice", "vim", "sandbox", "access", "Memory"] {
             let typed = format!("/{name}");
-            let longer = CustomCommand {
-                name: format!("{}-maker", name.to_lowercase()),
-                argument: String::new(),
-                description: String::new(),
-                finds: false,
-            };
-            let got = after(&typed, [skills(), vec![longer]].concat(), true);
             let why = commands::elsewhere(name).unwrap();
+            let got = after(&typed, skills(), true);
             assert_eq!(got, [String::new(), why.to_owned(), NOTHING.to_owned()], "{typed}");
         }
         let own = after("/kstack-kstack-kstack-171", skills(), true);
@@ -2447,8 +2639,8 @@ mod tests {
             let menu = app.menu.take().unwrap();
             menu.items.iter().map(|item| item.label.clone()).collect::<Vec<_>>()
         };
-        assert_eq!(rows("/doctor")[0], "/doctor");
+        assert_eq!(rows("/pwd")[0], "/pwd");
         assert_eq!(rows("/stat")[..2], ["/status", "/statusline"]);
-        assert!(!rows("/").contains(&"/doctor".to_owned()), "the list of all has each of them once");
+        assert!(!rows("/").contains(&"/pwd".to_owned()), "the list of all has each of them once");
     }
 }

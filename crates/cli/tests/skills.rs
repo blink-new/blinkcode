@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_testkit::Reply;
 use serde_json::json;
-use support::*;
+use support::{person::*, *};
 
 fn home_file(stage: &Stage, name: &str, content: &str) {
     let path = stage.home.path().join(name);
@@ -59,6 +59,26 @@ async fn a_wrong_name_gives_the_names_there_are() {
     assert!(wrong.contains("There is no skill named relase. There are: "), "{wrong}");
     assert!(wrong.contains("release") && wrong.contains("review") && !wrong.contains("secret"), "{wrong}");
     assert!(right.contains("Read it twice."), "{right}");
+}
+
+/// 4P24: a model that looks for a skill and hears that there is none has not failed at anything. The person sees one
+/// quiet row, and the proposals are for the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_that_is_not_there_is_no_failure() {
+    let stage = Stage::new([
+        Reply::tool_calls(&[("c1", "Skill", json!({"skill": "relase"}))]),
+        Reply::text("Then without it."),
+    ])
+    .await;
+    home_file(&stage, ".claude/skills/release/SKILL.md", SKILL);
+    let terminal = open(&stage, ASKS, &[]);
+    say(&terminal, "Publish it");
+    let screen = terminal.wait_for("Then without it.").unwrap();
+    let row = screen.lines().find(|row| row.contains("relase")).unwrap_or_default();
+    assert!(row.contains("not found"), "{screen}");
+    assert!(!screen.contains("failed") && !screen.contains("There are:"), "{screen}");
+    assert!(last_text(&stage.asked()[1]).contains("There are: release"), "the model hears what there is");
+    assert_eq!(leave(terminal), 0);
 }
 
 /// F-0127: with hundreds of skills the list stays short, whatever the model can read at once. All names
@@ -452,4 +472,24 @@ async fn instructions_are_read_from_the_root_down_to_here() {
             .map(|words| sent.find(words).unwrap_or_else(|| panic!("no {words:?} in {sent}")))
             .collect();
     assert!(places.is_sorted(), "{places:?}");
+}
+
+/// 4P21: `/init` has the agent write an AGENTS.md. A command of the person with this name goes before ours, and the model
+/// doesn't start it by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn init_asks_for_an_agents_file() {
+    let stage = Stage::new([Reply::text("Written."), Reply::text("Theirs.")]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    say(&terminal, "/init");
+    terminal.wait_for("Written.").unwrap();
+    let asked = stage.asked()[0].to_string();
+    assert!(asked.contains("The person wants an AGENTS.md") && asked.contains("only after a yes"), "{asked}");
+    assert!(!terminal.screen().contains("The person wants"), "what the agent is told isn't shown");
+    assert_eq!(leave(terminal), 0);
+
+    home_file(&stage, ".claude/commands/init.md", "Greet the heron.\n");
+    let ended = stage.run(&["-p", "/init"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked()[1].to_string();
+    assert!(asked.contains("Greet the heron.") && !asked.contains("wants an AGENTS.md"), "{asked}");
 }

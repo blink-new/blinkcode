@@ -4,6 +4,7 @@ use blinkcode_account::Profiles;
 
 use crate::{
     account::{self, Failure, Here},
+    blink_key::Winner,
     exit::Exit,
     out, provider_key,
 };
@@ -60,8 +61,8 @@ pub fn forget(here: &Here, profile: Option<String>) -> Result<Said, Failure> {
     if active.as_ref() == Some(&name) && here.profiles.get(Profiles::DEFAULT)?.is_some() {
         said.notes.push("Blink Code uses the sign-in \"default\" from now on.".into());
     }
-    if here.environment.get("BLINK_API_KEY").is_some() {
-        said.notes.push("BLINK_API_KEY is still set, and its key is used.".into());
+    if let Some(winner) = Winner::of(&here.config) {
+        said.notes.push(format!("{} is still set, and its key is used.", winner.name));
     }
     Ok(said)
 }

@@ -219,6 +219,13 @@ impl Places {
         self.is_private(path) && deepest(path, &self.private) > deepest(path, &self.legible)
     }
 
+    /// A place in this folder that is there and closed to whoever reads. `folder` is resolved.
+    pub(crate) fn private_below(&self, folder: &Path) -> Option<&Path> {
+        let closed = self.private.iter().filter(|place| place.starts_with(folder));
+        let mut closed = closed.filter(|place| self.is_private_to_read(place) && place.exists());
+        closed.next().map(PathBuf::as_path)
+    }
+
     /// Whether the person opened exactly this file for reading, and not only a folder around it. `real` is
     /// resolved, so a link that leads elsewhere by now doesn't count.
     pub(crate) fn is_opened_itself(&self, real: &Path) -> bool {

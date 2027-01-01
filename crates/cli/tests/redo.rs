@@ -206,3 +206,19 @@ async fn a_file_that_undo_took_away_can_be_made_again() {
         assert_eq!(leave(terminal), 0);
     }
 }
+
+/// 4P34: after an undo somebody types a command, and not the old prompt with a command behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_after_an_undo_takes_the_place_of_the_old_prompt() {
+    let (stage, terminal) = begin().await;
+    turn(&stage, &terminal, "alpha", &[("old.txt", "old\n")]);
+    asked(&terminal, "/undo");
+    terminal.type_text("1").unwrap();
+    let is_back = |screen: &str| screen.marks("alpha") && screen.contains("type to replace");
+    terminal.wait_until("the old prompt, marked", is_back).unwrap();
+    say(&terminal, "/redo");
+    terminal.wait_for("Did alpha.").unwrap();
+    assert_eq!(files(&stage)[0], "old\n");
+    assert_eq!(stage.asked().len(), 2, "nothing went to the model");
+    assert_eq!(leave(terminal), 0);
+}

@@ -1,6 +1,8 @@
 //! The list over the prompt that completes what is being typed: files after `@`, commands
 //! after `/`, earlier prompts after Ctrl+R.
 
+use std::cmp::Reverse;
+
 use crate::{
     fuzzy::{self, Nearness},
     look::signs::GAP,
@@ -9,7 +11,7 @@ use crate::{
 };
 
 /// No list shows more items at once.
-const HEIGHT: usize = 8;
+pub const HEIGHT: usize = 8;
 /// With the row that says how many more there are.
 pub const MOST_ROWS: usize = HEIGHT + 1;
 /// In fewer rows nobody finds anything.
@@ -30,6 +32,36 @@ pub enum Kind {
     Own,
 }
 
+/// How well an item fits what was typed, the best last. The best stands on top, and Enter takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fit {
+    /// The letters are there in order, with others between them. That can be anything.
+    Scattered,
+    /// What was typed stands within a word, as `voice` does in `invoice`.
+    Within,
+    /// A command that is none here, and there is nothing to say but that.
+    Missing,
+    /// What it is for says it, and the earlier the better.
+    About(Reverse<usize>),
+    /// A command that is none here, with what to use in its place.
+    Elsewhere,
+    Word,
+    Start,
+    Whole,
+}
+
+impl From<Nearness> for Fit {
+    fn from(near: Nearness) -> Self {
+        match near {
+            Nearness::Scattered => Self::Scattered,
+            Nearness::Within => Self::Within,
+            Nearness::Word => Self::Word,
+            Nearness::Start => Self::Start,
+            Nearness::Whole => Self::Whole,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     /// What is shown, and what is put into the prompt unless `value` says otherwise.
@@ -42,6 +74,8 @@ pub struct Item {
     pub wants_more: bool,
     /// The label together with another name that it is found by.
     pub also: Option<String>,
+    /// How well it fits, where its name doesn't say that.
+    pub fits: Option<Fit>,
 }
 
 #[derive(Debug)]
@@ -63,6 +97,8 @@ pub struct Menu {
     peak: usize,
     /// What an empty list says, where that is more than that nothing fits.
     pub nothing: Option<&'static str>,
+    /// A key that changes what is in the list.
+    pub hint: Option<&'static str>,
 }
 
 impl Item {
@@ -79,6 +115,7 @@ impl Item {
             has_code: false,
             wants_more: false,
             also: None,
+            fits: None,
         }
     }
 
@@ -98,14 +135,22 @@ impl Item {
         Self { also, ..self }
     }
 
+    pub fn that_fits(self, fit: Fit) -> Self {
+        Self { fits: Some(fit), ..self }
+    }
+
     /// Of a command, without its slash.
     pub fn sought_name(&self) -> &str {
         self.label.trim_start_matches('/')
     }
 
+    pub fn fit(&self, query: &str) -> Option<Fit> {
+        self.fits.or_else(|| fuzzy::nearness(query, self.sought()).map(Fit::from))
+    }
+
     /// The person may mean this one with what they typed. Else its letters only happen to be there.
     pub fn is_meant(&self, query: &str) -> bool {
-        fuzzy::nearness(query, self.sought_name()).is_some_and(|near| near > Nearness::Scattered)
+        self.fit(query) > Some(Fit::Scattered)
     }
 
     pub fn sought(&self) -> &str {
@@ -127,13 +172,14 @@ impl Menu {
             grows: false,
             peak: 0,
             nothing: None,
+            hint: None,
         }
     }
 
     /// What it is, for a list that has the whole prompt to itself.
     pub fn title(&self) -> Option<&'static str> {
         match self.kind {
-            Kind::History => Some("History"),
+            Kind::History => Some("Prompts in this folder"),
             Kind::Turn => Some("Go back to before a prompt"),
             _ => None,
         }
@@ -203,9 +249,14 @@ impl Menu {
         self.is_searching = false;
     }
 
+    /// Something stands below the items, however few they are.
+    fn has_foot(&self) -> bool {
+        self.grows || self.hint.is_some()
+    }
+
     /// Rows for its keys in `room`: all there is to choose from goes first. With `2` a blank row stands above them.
     pub fn rows_for_keys(&self, room: usize) -> usize {
-        let is_long = self.grows || self.peak > HEIGHT;
+        let is_long = self.has_foot() || self.peak > HEIGHT;
         let all = self.peak.clamp(1, HEIGHT) + usize::from(is_long);
         match room.checked_sub(all) {
             Some(left) => left.min(2),
@@ -214,10 +265,20 @@ impl Menu {
         }
     }
 
+    /// The place of the first item in sight.
+    pub fn first(&self) -> usize {
+        (self.selected + 1).saturating_sub(HEIGHT)
+    }
+
+    pub fn shown(&self) -> &[Item] {
+        let first = self.first();
+        &self.items[first..self.items.len().min(first + HEIGHT)]
+    }
+
     /// As many rows as there is something to say, and which one is marked.
     /// In a low window that is less than usual: at most `most` rows, with the one that counts.
     pub fn rows(&self, width: usize, most: usize) -> (Vec<Line>, Option<usize>) {
-        let is_all = self.items.len() <= most && !self.grows;
+        let is_all = self.items.len() <= most && !self.has_foot();
         let height = HEIGHT.min(if is_all { most } else { most.saturating_sub(1) }).max(1);
         let first = (self.selected + 1).saturating_sub(height);
         let mut rows: Vec<Line> = Vec::new();
@@ -230,6 +291,8 @@ impl Menu {
             let label = text::exact(&item.label).replace('\n', " ");
             let label = match self.kind {
                 Kind::File => text::shorten_middle(&label, room),
+                // `(fork 2)` is all that tells a copy from its original.
+                _ if label.ends_with(')') => text::shorten_middle(&label, room),
                 _ => text::shorten(&label, room),
             };
             let mut line = Line::new(&label, style);
@@ -253,14 +316,14 @@ impl Menu {
                 (false, Kind::Command) => "No command fits. It would be sent as a message",
                 (false, Kind::Argument) if self.grows => "Nothing that is known fits yet",
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
-                (false, Kind::History) => "Nothing like this in the history",
+                (false, Kind::History) => "No prompt in this folder has this",
                 (false, Kind::Turn) => "No prompt of this session fits",
                 (false, Kind::Skill) => "No skill fits",
                 (false, Kind::Own) => "Nothing begins like this",
             };
             rows.push(Line::new(what, SOFT));
         }
-        rows.extend((self.grows || self.items.len() > height).then(|| self.foot(first, height)));
+        rows.extend((self.has_foot() || self.items.len() > height).then(|| self.foot(first, height)));
         let mark = (!self.items.is_empty()).then(|| self.selected - first);
         (rows, mark)
     }
@@ -272,6 +335,7 @@ impl Menu {
         parts.extend((first > 0).then(|| format!("{first} more ↑")));
         parts.extend((below > 0).then(|| format!("{below} more ↓")));
         parts.extend(self.grows.then(|| "Loading models for your account".to_owned()));
+        parts.extend(self.hint.map(str::to_owned));
         Line::new(&parts.join(GAP), SOFT)
     }
 }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_config::{Config, HeldBack, Instructions, RunFile};
-use blinkcode_protocol::Masker;
+use blinkcode_protocol::{Event, EventBody, Masker};
 use blinkcode_tui::{self as tui, Trusted};
 use tokio::sync::Notify;
 
@@ -29,6 +29,8 @@ struct Held {
     config: Config,
     things: Vec<HeldBack>,
     about: About,
+    /// When the last call of the main agent got what.
+    timed: Option<EventBody>,
     servers: Option<Desk>,
     /// Rings when the settings were written from the screen.
     saved: Arc<Notify>,
@@ -45,7 +47,7 @@ impl Waiting {
         saved: Arc<Notify>,
     ) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        let held = Held { config, things, about, servers, saved };
+        let held = Held { config, things, about, servers, saved, timed: None };
         *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         self.0.1.notify_all();
         shown
@@ -95,7 +97,15 @@ impl Waiting {
 
     /// What `/status` says.
     pub fn status(&self) -> Vec<(String, String)> {
-        self.ask(|held| status::rows(&held.about, &held.config))
+        self.ask(|held| status::rows(&held.about, &held.config, held.timed.as_ref()))
+    }
+
+    /// Remember it for `/status` when it says how long an answer took.
+    pub fn event(&self, event: &Event) {
+        if event.agent_id.is_none() && matches!(event.body, EventBody::CallTimed { .. }) {
+            let mut held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+            held.iter_mut().for_each(|held| held.timed = Some(event.body.clone()));
+        }
     }
 
     /// The hooks as they are now, and which of them can't run.
@@ -106,9 +116,16 @@ impl Waiting {
     /// The rules as they count now, those that were given in this session, too.
     pub fn rules(&self) -> Vec<tui::RuleRow> {
         self.ask(|held| {
-            let rules = held.about.rules.as_ref().map(|look| look()).unwrap_or_default();
-            rules_page::rows(&held.about.live.now(), rules)
+            let rows = |rules| rules_page::rows(&held.about.live.now(), rules);
+            held.about.rules.as_ref().map(rows).unwrap_or_default()
         })
+    }
+
+    /// Adds one, takes one away or puts it back.
+    pub fn change_rules(&self, order: &tui::RuleOrder) -> Result<(), tui::RuleTrouble> {
+        let rules = self.ask(|held| held.about.rules.clone());
+        let none = || tui::RuleTrouble::Said("The session hasn't started".into());
+        rules_page::change(&rules.ok_or_else(none)?, order)
     }
 
     /// The kinds of agents, those of the person and ours.
@@ -173,7 +190,7 @@ impl Waiting {
 }
 
 /// What a session looks up at each call. The rest was read at its start.
-const LOOKED_UP: [&str; 3] = ["hooks", "permissions", "statusLine"];
+const LOOKED_UP: [&str; 5] = ["hooks", "permissions", "statusLine", "providers", "apiKeyHelper"];
 
 fn counts_when(chosen: &[HeldBack]) -> String {
     let at_once = chosen.iter().filter(|held| LOOKED_UP.contains(&held.kind.as_str())).count();
@@ -186,7 +203,7 @@ fn counts_when(chosen: &[HeldBack]) -> String {
     match at_once {
         0 => format!("{they} when you restart Blink Code."),
         count if count == chosen.len() => format!("{they} now."),
-        _ => "Hooks, rules and the status line take effect now, and the rest when you restart Blink Code."
+        _ => "Hooks, rules, keys and the status line take effect now, and the rest when you restart Blink Code."
             .to_owned(),
     }
 }
@@ -213,9 +230,15 @@ pub fn thing(held: &HeldBack, root: &Path) -> tui::Held {
         "commands" => "Command",
         "imports" => "File",
         "rights" => "Rights",
+        "providers" if held.name.ends_with(".headersHelper") => "Headers",
+        "providers" | "apiKeyHelper" => "Key",
         _ => "Setting",
     };
-    let name = if held.name == held.kind { String::new() } else { held.name.clone() };
+    let name = match held.name.strip_prefix("providers.").and_then(|name| name.rsplit_once('.')) {
+        Some((provider, _)) => provider.to_owned(),
+        None if held.name == held.kind => String::new(),
+        None => held.name.clone(),
+    };
     tui::Held {
         kind: kind.into(),
         name,

@@ -133,7 +133,6 @@ fn main() {
             temperature: None,
             max_output_tokens: None,
             output_schema: None,
-            needs_price: false,
         };
         runtime.block_on(client.stream(request.clone())).err().unwrap();
         let time = measure(|| {

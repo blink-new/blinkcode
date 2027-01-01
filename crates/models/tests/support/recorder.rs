@@ -7,11 +7,13 @@ use std::{
 };
 
 use blinkcode_api::ModelClient;
-use blinkcode_models::{Client, ClientOptions, Endpoint, Format};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Format, decode, decode_pieces};
 use blinkcode_net::{Net, Settings};
-use blinkcode_protocol::{Effort, Message, ModelRequest, Part, Role, Secret, ToolResult, ToolSpec};
+use blinkcode_protocol::{
+    Effort, FinishReason, Message, ModelRequest, Part, Role, Secret, ToolResult, ToolSpec,
+};
 use futures_util::StreamExt;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -39,14 +41,15 @@ struct Kept {
 }
 
 /// Writes `chat-1.sse` to `messages-2.sse` into `folder`, each only after it was cleaned.
-/// `gateway` is the address of Blink's gateway, as an endpoint has it.
-pub async fn record(gateway: &str, key: &str, folder: &Path, say: &dyn Fn(&str)) -> Result<(), String> {
+/// `gateway` has to speak all three forms under one address.
+pub async fn record(gateway: &Endpoint, key: &str, folder: &Path, say: &dyn Fn(&str)) -> Result<(), String> {
     let kept = Arc::new(Mutex::new(Kept::default()));
-    let origin_end = gateway.find("/api/").ok_or("the address of the gateway has no /api/")?;
-    let (origin, path) = gateway.split_at(origin_end);
+    let (scheme, rest) = gateway.base_url.split_once("://").ok_or("the gateway has no address")?;
+    let host = rest.find('/').ok_or("the address of the gateway has no path")?;
+    let (origin, path) = gateway.base_url.split_at(scheme.len() + "://".len() + host);
     let here = listen(origin.to_owned(), Arc::clone(&kept)).await?;
     for (name, format, model) in FORMS {
-        let mut endpoint = Endpoint::blink().with_key(Secret::new(key));
+        let mut endpoint = gateway.clone().with_key(Secret::new(key));
         endpoint.base_url = format!("{here}{path}");
         endpoint.formats = vec![format];
         let client = Client::new(endpoint, Net::new(Settings::default()), ClientOptions::default());
@@ -86,6 +89,55 @@ pub async fn record(gateway: &str, key: &str, folder: &Path, say: &dyn Fn(&str))
     Ok(())
 }
 
+/// F-0384: what every form has to give from its two files, whole and cut into single bytes: a call, an answer
+/// that saw the picture and the file, and a thought before one of them. A model decides itself when it thinks.
+pub fn check(folder: &Path) -> Result<(), String> {
+    for (name, format, model) in FORMS {
+        let mut has_thought = false;
+        for turn in 1..=2 {
+            let file = folder.join(format!("{name}-{turn}.sse"));
+            let bytes = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+            let wrong = |what: &str| Err(format!("{name}-{turn}: {what}"));
+            let events = decode(format, model, None, &bytes);
+            if format!("{events:?}") != format!("{:?}", decode_pieces(format, model, None, bytes.chunks(1))) {
+                return wrong("cut into bytes it gives other events");
+            }
+            let mut answer = Answer::default();
+            for event in events {
+                answer.push(&event.map_err(|error| format!("{name}-{turn}: {error}"))?);
+            }
+            let reason = answer.finish_reason();
+            let message = answer.into_message();
+            let calls: Vec<_> = message.tool_calls().collect();
+            has_thought |= message.parts.iter().any(|part| matches!(part, Part::Reasoning { .. }));
+            if turn == 1 {
+                let wanted = json!({"file_path": "note.txt"});
+                let is_right =
+                    |arguments: &str| serde_json::from_str::<Value>(arguments).ok() == Some(wanted);
+                match calls.as_slice() {
+                    [call] if call.name == "Read" && is_right(&call.arguments) => {}
+                    _ => return wrong("it isn't the one call that was planned"),
+                }
+                if reason != Some(FinishReason::ToolCalls) {
+                    return wrong("it doesn't end with a call");
+                }
+            } else {
+                let text = message.plain_text().to_lowercase();
+                if !calls.is_empty() || reason != Some(FinishReason::Stop) {
+                    return wrong("it doesn't end with an answer");
+                }
+                if !text.contains("red") || !text.contains("heron") {
+                    return wrong("the answer didn't see the picture and the file");
+                }
+            }
+        }
+        if !has_thought {
+            return Err(format!("{name}: it holds no thought"));
+        }
+    }
+    Ok(())
+}
+
 fn request(model: &str, messages: &[Message]) -> ModelRequest {
     ModelRequest {
         model: model.to_owned(),
@@ -98,11 +150,11 @@ fn request(model: &str, messages: &[Message]) -> ModelRequest {
             input_schema: json!({"type": "object", "properties": {"file_path": {"type": "string"}},
                 "required": ["file_path"], "additionalProperties": false}),
         }],
-        effort: Some(Effort::Low),
+        // The files of Messages that are kept come from a round at low: at medium Claude Haiku didn't think.
+        effort: Some(Effort::Medium),
         temperature: None,
         max_output_tokens: Some(2_000),
         output_schema: None,
-        needs_price: false,
     }
 }
 

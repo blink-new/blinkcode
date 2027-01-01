@@ -1,3 +1,3 @@
-# Real skills, plugins and places that don't work yet, and why. The daily run fails for any other, and
+# Real skills, plugins and places that don't work yet, and why. The run before a release fails for any other, and
 # names those of this list that work by now, so that they are taken out.
 packages/app/.claude/skills	Skills of a subfolder don't appear yet when work gets there (F-0141). Until they do, start the program in that folder: there all of them are offered.

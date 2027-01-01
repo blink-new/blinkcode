@@ -11,7 +11,9 @@ use std::{
 use blinkcode_api::Confinement;
 use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
-use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
+use blinkcode_permissions::{
+    Action, Call, Evaluation, Hold, Made, NotTaken, PermissionEngine, Places, RuleSet,
+};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
@@ -19,7 +21,7 @@ use serde_json::json;
 use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
-    live,
+    live, main_folder,
     saved::Left,
     usage,
     walls::{self, Closed, Held, Refused, Walls},
@@ -61,9 +63,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.refuses = rules.refuses();
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
-    let listed = Arc::clone(&rules);
-    draft.handles.rules = Some(Arc::new(move || listed.list()));
-    draft.parts.permissions = rules;
+    draft.handles.rules = Some(Ledger(Arc::clone(&rules)));
+    draft.parts.permissions = main_folder::left_alone(ground, rules);
     Ok(())
 }
 
@@ -163,23 +164,126 @@ pub struct Listed {
     pub origin: Option<Origin>,
     /// Why it doesn't do what it says.
     pub problem: Option<String>,
+    /// It stands where the person can take it away: in a file of ours that is theirs or the project's, or in none.
+    pub can_go: bool,
 }
 
-/// Looks at the rules of a session.
-pub type Look = Arc<dyn Fn() -> Vec<Listed> + Send + Sync>;
+/// Nobody has a rule more often in one list.
+const MOST_TWINS: usize = 100;
+
+/// The rules of a session, to look at and to change. A change counts from the next call on. A question that is open
+/// stays as it was asked, and what was allowed is judged once more before it runs.
+#[derive(Clone)]
+pub struct Ledger(Arc<Rules>);
+
+impl Ledger {
+    pub fn list(&self) -> Vec<Listed> {
+        self.0.list()
+    }
+
+    /// Writes a new one, as "don't ask again" does.
+    pub fn add(&self, behavior: Behavior, rule: &str, level: Level) -> Result<(), NotTaken> {
+        let rule = rule.trim();
+        self.0.engine().may_add(behavior, rule)?;
+        let config = self.0.live.now();
+        if behavior == Behavior::Allow && config.policy().company_rules_only() {
+            return Err(NotTaken::Wrong("Your company lets only its own rules allow anything".into()));
+        }
+        let is_it = |listed: &Listed| {
+            listed.rule == rule
+                && listed.behavior == behavior
+                && listed
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| Some(&origin.file) == config.file_of(level).as_ref())
+        };
+        if self.list().iter().any(is_it) {
+            return Err(NotTaken::Wrong("This rule is there already".into()));
+        }
+        write(&config, level, Edit::Add(list_of(behavior), rule.into())).map_err(NotTaken::Wrong)
+    }
+
+    /// Takes one away where it stands. The file can have changed since somebody saw it there.
+    pub fn take_away(&self, rule: &Listed) -> Result<(), String> {
+        let is_it = |listed: &&Listed| {
+            (&listed.rule, listed.behavior, file_of(listed)) == (&rule.rule, rule.behavior, file_of(rule))
+        };
+        let is_there = || self.list().iter().any(|listed| is_it(&listed));
+        if !is_there() {
+            return Err(format!("{} isn't there any more", rule.rule));
+        }
+        let Some(origin) = rule.origin.as_ref() else {
+            let mut now = self.0.now();
+            now.given.retain(|given| *given != rule.rule);
+            now.made_from = None;
+            return Ok(());
+        };
+        if !rule.can_go {
+            return Err(format!("{} can only be taken away in {}", rule.rule, origin.file.display()));
+        }
+        // A list can have it more than once, and then the next one would go on counting.
+        let edit = Edit::Drop(list_of(rule.behavior), rule.rule.clone().into());
+        for _ in 0..MOST_TWINS {
+            write(&self.0.live.now(), origin.level, edit.clone())?;
+            if !is_there() {
+                return Ok(());
+            }
+        }
+        Err(format!("{} is still in {}", rule.rule, origin.file.display()))
+    }
+
+    /// Back into the file where it was taken away, whatever it says: it was there before. So this is no yes to a rule
+    /// that waited for one. Without a file for this session.
+    pub fn put_back(&self, behavior: Behavior, rule: &str, file: Option<&str>) -> Result<(), String> {
+        let config = self.0.live.now();
+        let Some(file) = file else {
+            let mut now = self.0.now();
+            if !now.given.iter().any(|given| given == rule) {
+                now.given.push(rule.to_owned());
+            }
+            now.made_from = None;
+            return Ok(());
+        };
+        let is_it =
+            |level: &Level| config.file_of(*level).is_some_and(|known| known.as_path() == Path::new(file));
+        let level = [Level::ProjectLocal, Level::Project, Level::User].into_iter().find(is_it);
+        let level = level.ok_or_else(|| format!("{file} can't be changed from here"))?;
+        let edit = Edit::Add(list_of(behavior), rule.into());
+        config.write_back(level, &[edit]).map(|_| ()).map_err(|error| error.to_string())
+    }
+}
+
+fn write(config: &Config, level: Level, edit: Edit) -> Result<(), String> {
+    config.write(level, &[edit]).map(|_| ()).map_err(|error| error.to_string())
+}
+
+fn list_of(behavior: Behavior) -> Vec<String> {
+    let list = match behavior {
+        Behavior::Allow => "allow",
+        Behavior::Ask => "ask",
+        Behavior::Deny => "deny",
+    };
+    ["permissions", list].map(str::to_owned).to_vec()
+}
+
+fn file_of(rule: &Listed) -> Option<&Path> {
+    rule.origin.as_ref().map(|origin| origin.file.as_path())
+}
 
 impl Rules {
     /// Refusals first, then questions, then permissions: that is how they win.
     fn list(&self) -> Vec<Listed> {
         let config = self.live.now();
         let read = RuleSet::from_config(&config);
+        let can_go = |origin: &Origin| config.file_of(origin.level).is_some_and(|file| file == origin.file);
         let of_files = config.permission_rules().into_iter().map(|rule| {
             let about_it = read.problems().iter().find(|problem| {
                 (problem.behavior, &problem.text, &problem.origin)
                     == (rule.behavior, &rule.rule, &rule.origin)
             });
             let problem = about_it.map(|problem| problem.message.clone());
-            Listed { behavior: rule.behavior, rule: rule.rule, origin: Some(rule.origin), problem }
+            let can_go = can_go(&rule.origin);
+            Listed { behavior: rule.behavior, rule: rule.rule, origin: Some(rule.origin), problem, can_go }
         });
         let waits =
             config.held_back().iter().filter(|held| held.kind == "permissions" && held.name == "allow");
@@ -188,6 +292,7 @@ impl Rules {
             rule: held.what.clone(),
             origin: Some(held.origin.clone()),
             problem: Some("off until trusted · /trust".to_owned()),
+            can_go: can_go(&held.origin),
         });
         let problem =
             config.policy().company_rules_only().then(|| "Only your company's rules count".to_owned());
@@ -197,6 +302,7 @@ impl Rules {
             rule,
             origin: None,
             problem: problem.clone(),
+            can_go: true,
         });
         of_files.chain(waits).chain(given).collect()
     }
@@ -288,6 +394,7 @@ impl Rules {
     /// The places of the settings, and those of this session.
     fn places(&self, config: &Config, places: Places) -> Places {
         let places = with_private_places(config, places).with_readable(&self.outputs);
+        let places = readable_main_folder(config).into_iter().fold(places, Places::with_readable);
         // One that was switched off since is shut. None is resolved again.
         let on: HashSet<PathBuf> = config.readable_folders(&self.found).into_iter().collect();
         let brought = self.brought.iter().filter(|folder| on.contains(*folder));
@@ -443,6 +550,7 @@ fn verdict(
             suggested_rule: found.offer.map(|offer| offer.rule),
             destructive: found.destructive,
             answered_by: found.answered_by,
+            by_mode: found.by_mode,
             facts,
             confinement,
         },
@@ -453,6 +561,7 @@ fn verdict(
             suggested_rule: None,
             destructive: found.destructive,
             answered_by: found.answered_by,
+            by_mode: false,
             facts,
             confinement: Confinement::None,
         },
@@ -472,12 +581,30 @@ fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
 
 /// What nobody reads: the same places that the sandbox hides.
 fn with_private_places(config: &Config, places: Places) -> Places {
-    let places = places.with_private([config.paths().data.clone()]);
-    #[cfg(unix)]
-    let places = places.with_private(blinkcode_sandbox::private_places());
+    let places = places.with_private(private_places(config));
     // The same that commands may read, so that a tool doesn't refuse what `cat` shows.
     let opened = walls::readable(config, &config.project().cwd);
     opened.iter().fold(places, |places, place| places.with_legible(place))
+}
+
+fn private_places(config: &Config) -> Vec<PathBuf> {
+    #[cfg(unix)]
+    let hidden = blinkcode_sandbox::private_places();
+    #[cfg(not(unix))]
+    let hidden = Vec::new();
+    [vec![config.paths().data.clone()], hidden].concat()
+}
+
+/// In a worktree the main folder holds the same project, so it can be read, as far as a project in
+/// that place could be: where keys are kept it stays shut. `main_folder` refuses to change it.
+fn readable_main_folder(config: &Config) -> Option<PathBuf> {
+    let project = config.project();
+    let is_shut = |place: PathBuf| {
+        project.main.starts_with(&place)
+            || place.canonicalize().is_ok_and(|place| project.main.starts_with(place))
+    };
+    let is_private = private_places(config).into_iter().any(is_shut);
+    (project.main != project.root && !is_private).then(|| project.main.clone())
 }
 
 /// The same as [`Rules::refuses`] for the instructions a session begins with.
@@ -555,6 +682,184 @@ mod tests {
 
     fn is_allowed(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Allow { .. })
+    }
+
+    /// From the next call on, in the file where it stands, and nothing else in that file changes. One that the company
+    /// or another program wrote stays.
+    #[test]
+    fn a_rule_is_taken_away_and_put_back_where_it_stood() {
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let settings = "{\n  // mine\n  \"permissions\": {\n    \"allow\": [\"Bash(ninja:*)\", \"Bash(make:*)\", \"Bash(ninja:*)\"],\n    \"deny\": [\"Bash(rm:*)\"]\n  }\n}\n";
+        desk.write("config/settings.json", settings);
+        desk.write("company/managed.json", r#"{"permissions": {"deny": ["Bash(dd:*)"]}}"#);
+        std::fs::create_dir(desk.folder.path().join(".claude")).unwrap();
+        desk.write(".claude/settings.json", r#"{"permissions": {"allow": ["Bash(tar:*)"]}}"#);
+        desk.rules.remember("Bash(cargo run:*)", RuleScope::Session).unwrap();
+        let ledger = Ledger(Arc::clone(&desk.rules));
+        let find = |rule: &str| ledger.list().into_iter().find(|listed| listed.rule == rule).unwrap();
+        let read = || std::fs::read_to_string(desk.folder.path().join("config/settings.json")).unwrap();
+        let runs = |line: &str| is_allowed(&desk.command(line));
+
+        let (mine, said, never) = (find("Bash(ninja:*)"), find("Bash(cargo run:*)"), find("Bash(rm:*)"));
+        assert!(runs("ninja") && runs("cargo run x"));
+        for rule in [&mine, &said, &never] {
+            ledger.take_away(rule).unwrap();
+        }
+        assert!(!runs("ninja") && !runs("cargo run x") && runs("make all"), "the one beside it stays");
+        assert!(matches!(desk.command("rm x"), Verdict::Ask { .. }), "a question again, and no refusal");
+        assert!(read().contains("// mine") && !read().contains("ninja"), "{}", read());
+        assert!(ledger.take_away(&mine).unwrap_err().contains("isn't there any more"));
+
+        for rule in [&mine, &said, &never] {
+            let file = rule.origin.as_ref().map(|origin| origin.file.display().to_string());
+            ledger.put_back(rule.behavior, &rule.rule, file.as_deref()).unwrap();
+        }
+        assert!(runs("ninja") && runs("cargo run x") && matches!(desk.command("rm x"), Verdict::Deny { .. }));
+        assert_eq!(read().matches("ninja").count(), 1, "{}", read());
+
+        for (rule, file) in [("Bash(dd:*)", "managed.json"), ("Bash(tar:*)", ".claude")] {
+            let theirs = find(rule);
+            assert!(!theirs.can_go && ledger.take_away(&theirs).unwrap_err().contains(file), "{rule}");
+        }
+        assert!(matches!(desk.command("dd x"), Verdict::Deny { .. }) && runs("tar x"));
+    }
+
+    /// Each place, each kind, and nothing that lets anything run or that nobody can read.
+    #[test]
+    fn a_new_rule_counts_from_the_next_call_on() {
+        use Behavior::{Allow, Ask, Deny};
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let ledger = Ledger(Arc::clone(&desk.rules));
+        for (level, behavior, rule, file) in [
+            (Level::User, Allow, "Bash(ninja:*)", "config/settings.json"),
+            (Level::ProjectLocal, Allow, " Bash(make:*) ", "project/.blinkcode/settings.local.json"),
+            (Level::Project, Deny, "Bash(rm:*)", "project/.blinkcode/settings.json"),
+            (Level::ProjectLocal, Ask, "Bash(ls:*)", "project/.blinkcode/settings.local.json"),
+        ] {
+            ledger.add(behavior, rule, level).unwrap();
+            let text = std::fs::read_to_string(desk.folder.path().join(file)).unwrap();
+            assert!(text.contains(&format!("\"{}\"", rule.trim())), "{rule}: {text}");
+            assert_eq!(
+                ledger.add(behavior, rule, level),
+                Err(NotTaken::Wrong("This rule is there already".into()))
+            );
+        }
+        assert!(is_allowed(&desk.command("ninja")) && is_allowed(&desk.command("make x")));
+        assert!(matches!(desk.command("rm x"), Verdict::Deny { .. }));
+        assert!(matches!(desk.command("ls"), Verdict::Ask { .. }));
+
+        let before = ledger.list();
+        for wide in ["Bash", "Bash(*)", "Bash(python3 *)", "Bash(sh:*)", "Bash(sudo:*)", "Bash(xargs:*)"] {
+            assert_eq!(ledger.add(Allow, wide, Level::User), Err(NotTaken::TooWide), "{wide}");
+        }
+        for (wrong, why) in
+            [("", "empty"), ("Bash(npm", "Did you mean Bash(npm)?"), ("LS", "no tool"), ("Bsh(ls)", "")]
+        {
+            let Err(NotTaken::Wrong(said)) = ledger.add(Deny, wrong, Level::User) else { panic!("{wrong}") };
+            assert!(said.contains(why), "{wrong}: {said}");
+        }
+        assert_eq!(ledger.list(), before, "nothing of that was written");
+        ledger.add(Deny, "Bash(python3 *)", Level::User).unwrap();
+
+        desk.write("company/managed.json", r#"{"policy": {"companyRulesOnly": true}}"#);
+        let Err(NotTaken::Wrong(said)) = ledger.add(Allow, "Bash(tsc:*)", Level::User) else { panic!() };
+        assert!(said.contains("company"), "{said}");
+    }
+
+    /// Whoever writes a permission for everybody in the project has said yes to it. To nothing else in that file: what
+    /// waits for a yes goes on waiting, also a rule that goes and comes back.
+    #[test]
+    fn a_rule_for_everybody_says_yes_to_itself_alone() {
+        use Behavior::Allow;
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let theirs = json!({
+            "permissions": {"allow": ["Bash(ninja:*)", "Bash(just:*)"]},
+            "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "sh run.sh"}]}]},
+            "mcpServers": {"db": {"command": "db-server"}},
+        });
+        std::fs::create_dir(desk.folder.path().join("project/.blinkcode")).unwrap();
+        desk.write("project/.blinkcode/settings.json", &theirs.to_string());
+        let ledger = Ledger(Arc::clone(&desk.rules));
+        let waits = || {
+            let held = desk.live.now();
+            let mut held: Vec<String> =
+                held.held_back().iter().map(|one| format!("{} {}", one.kind, one.what)).collect();
+            held.sort();
+            held
+        };
+        let before = waits();
+        assert_eq!(before.len(), 4, "{before:?}");
+        assert_eq!(
+            ["ninja", "just"].map(|line| is_allowed(&desk.command(line))),
+            [false; 2],
+            "before anything"
+        );
+
+        ledger.add(Allow, "Bash(make:*)", Level::Project).unwrap();
+        assert!(is_allowed(&desk.command("make all")), "from the next call on");
+        assert_eq!(waits(), before, "nothing else was said yes to");
+        let find = |rule: &str| ledger.list().into_iter().find(|listed| listed.rule == rule).unwrap();
+        let (ours, waiting) = (find("Bash(make:*)"), find("Bash(ninja:*)"));
+        let file = ours.origin.as_ref().unwrap().file.display().to_string();
+        ledger.take_away(&ours).unwrap();
+        assert!(!is_allowed(&desk.command("make all")));
+        assert_eq!(waits(), before);
+        ledger.put_back(Allow, &ours.rule, Some(&file)).unwrap();
+        assert!(is_allowed(&desk.command("make all")), "the yes to it still holds");
+
+        ledger.take_away(&waiting).unwrap();
+        assert_eq!(waits().len(), 3);
+        ledger.put_back(Allow, &waiting.rule, Some(&file)).unwrap();
+        assert_eq!(waits(), before, "putting it back is no yes");
+        let runs = || ["ninja", "just"].map(|line| is_allowed(&desk.command(line)));
+        assert_eq!(runs(), [false; 2]);
+    }
+
+    /// A permission to change any file is one to run anything: a program that others start lies in some folder. So it
+    /// isn't written here, by whatever name it goes. One that stands in a file already counts, and even then our own
+    /// settings and the places that start programs by themselves are asked about.
+    #[test]
+    fn a_permission_for_any_file_is_too_wide() {
+        use Behavior::{Allow, Ask, Deny};
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let ledger = Ledger(Arc::clone(&desk.rules));
+        for wide in [
+            "Edit(//**)",
+            "Edit(~/**)",
+            "Write(//**)",
+            "Edit",
+            "Write",
+            "Edit(~/*/**)",
+            "Edit(//**/*)",
+            "NotebookEdit",
+            "*",
+        ] {
+            assert_eq!(ledger.add(Allow, wide, Level::User), Err(NotTaken::TooWide), "{wide}");
+        }
+        for fine in ["Edit(**)", "Edit(docs/**)", "Edit(~/notes/**)", "Read(//**)", "Read", "WebSearch"] {
+            assert_eq!(ledger.add(Allow, fine, Level::User), Ok(()), "{fine}");
+        }
+        ledger.add(Deny, "Write(//**)", Level::ProjectLocal).unwrap();
+        ledger.add(Ask, "Edit", Level::ProjectLocal).unwrap();
+
+        let desk = Desk::new(
+            without_a_sandbox(walls()),
+            &json!({"permissions": {"allow": ["Edit(//**)", "Edit(~/**)", "Write(//**)"]}}),
+        );
+        let change = |path: &str| {
+            let path = desk.folder.path().join(path);
+            desk.check("Edit", &Access::Write { paths: vec![path] })
+        };
+        assert!(is_allowed(&change("notes.txt")));
+        for place in [
+            "config/settings.json",
+            ".zshrc",
+            ".ssh/authorized_keys",
+            "project/.git/hooks/pre-commit",
+            "project/.blinkcode/settings.json",
+        ] {
+            assert!(!is_allowed(&change(place)), "{place}");
+        }
     }
 
     /// What `/permissions` lists: refusals first, then questions, then permissions, and at the end a yes for this

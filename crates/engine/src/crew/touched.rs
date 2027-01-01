@@ -37,6 +37,11 @@ impl Touched {
         }
     }
 
+    /// How many files it changed so far.
+    pub fn changed(&self) -> usize {
+        self.changed.len() + self.by_commands
+    }
+
     /// `None` when nobody could say in time how many files it changed.
     pub fn ran(&mut self, changed: Option<usize>) {
         self.by_commands += changed.unwrap_or_default();

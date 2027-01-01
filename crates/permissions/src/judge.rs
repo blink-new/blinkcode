@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    Places,
+    Places, code,
     facts::{CommandFacts, Cwds, Listing, Part, Source, Unknown, Word, facts, is_name},
     glob::{Pattern, Token},
     ignored,
@@ -78,6 +78,8 @@ pub(crate) struct FileUse {
     pub is_renewed: bool,
     /// Names are all that comes out, and no other command gets them.
     pub only_names: bool,
+    /// Code names it. That can be a file it reads, and just as well a text it writes.
+    pub in_code: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +128,8 @@ pub(crate) struct Judged {
     pub named_by: Option<usize>,
     /// It prints names of files, all in the project, and nothing else.
     lists: Option<Listing>,
+    /// What stands in the line for it to read, as behind `<<`.
+    inputs: Vec<Word>,
 }
 
 /// How far a command starts others: its own place in the list, and how deep it is.
@@ -480,6 +484,7 @@ impl Judge<'_> {
 
     fn blank(&self, command: &CommandFacts, words: Vec<Word>) -> Judged {
         let shown = words.iter().map(shown_word).collect::<Vec<_>>().join(" ");
+        let inputs = command.redirects.iter().filter(|(kind, _)| *kind == RedirectKind::Text);
         Judged {
             shown,
             words,
@@ -512,6 +517,7 @@ impl Judge<'_> {
             outer: None,
             named_by: None,
             lists: None,
+            inputs: inputs.map(|(_, text)| text.clone()).collect(),
         }
     }
 
@@ -955,6 +961,7 @@ impl Judge<'_> {
                         veiled: false,
                         is_renewed: false,
                         only_names: false,
+                        in_code: false,
                     });
                 }
                 if judged.effect == Effect::Harmless && judged.files.iter().any(|file| file.writes) {
@@ -1210,6 +1217,7 @@ impl Judge<'_> {
                         veiled: false,
                         is_renewed: false,
                         only_names: false,
+                        in_code: false,
                     });
                 }
                 judged.files.iter_mut().for_each(|file| file.names = true);
@@ -1735,9 +1743,26 @@ impl Judge<'_> {
 
     // ---- Files
 
-    /// Any word of an unknown command can be a file, or name one: a refusal must see it.
+    /// Any word of an unknown command can be a file, or name one: a refusal must see it. So can the code that a
+    /// language gets.
     fn look_for_secrets(&self, judged: &mut Judged) {
-        for word in judged.words.get(1..).unwrap_or_default().to_vec() {
+        let code = code::given_to_a_language(&judged.words);
+        let inputs = if code.is_some() { &*judged.inputs } else { &[] };
+        let code = code.unwrap_or(judged.words.len());
+        for name in code::files_with_keys(&judged.words[code..], inputs) {
+            // `event.key` is mostly no file. When there is one, it is.
+            let is_there =
+                || judged.cwds.0.iter().flatten().any(|cwd| fs::symlink_metadata(cwd.join(&name)).is_ok());
+            if name.contains('/') || !name.ends_with(".key") || is_there() {
+                let named = self.file(&Word::text(&*name), &judged.cwds, false, Via::Perhaps);
+                let closed = self.closed_at_home(&name);
+                judged.files.extend(named.into_iter().map(|file| {
+                    let place = closed.clone().map_or(file.place, |spot| Where::At(vec![spot]));
+                    FileUse { in_code: true, place, ..file }
+                }));
+            }
+        }
+        for (at, word) in judged.words.clone().iter().enumerate().skip(1) {
             let value = match word.start().split_once('=') {
                 Some((name, _)) => word.after(name.len() + 1),
                 None => word.clone(),
@@ -1746,11 +1771,21 @@ impl Judge<'_> {
                 && !value.parts.is_empty()
                 && !value.start().starts_with('-')
                 && !value.start().contains("://");
-            let inside = names_inside(&word).into_iter().map(Word::text);
-            for name in is_name.then_some(value).into_iter().chain(inside) {
+            let inside = names_inside(word).into_iter().map(Word::text);
+            let names = is_name.then_some(value).into_iter().chain(inside);
+            for name in names.filter(|name| at < code || !code::is_a_piece(name, word)) {
                 judged.files.extend(self.file(&name, &judged.cwds, false, Via::Perhaps));
             }
         }
+    }
+
+    /// Code has many ways to write the home folder: `expanduser("~/.ssh")`, `Path.home() / ".ssh"`,
+    /// `process.env.HOME + "/.ssh"`. Where keys and logins are kept there, the rest of the name is enough.
+    fn closed_at_home(&self, name: &str) -> Option<Spot> {
+        let rest = name.trim_start_matches(['~', '/', '…']);
+        let spot = Spot::new(&self.places.home.as_ref()?.join(rest));
+        let is_closed = spot.both().any(|path| self.places.is_private_to_read(path));
+        is_closed.then_some(spot)
     }
 
     fn file(&self, word: &Word, cwds: &Cwds, writes: bool, via: Via) -> Vec<FileUse> {
@@ -1777,6 +1812,7 @@ impl Judge<'_> {
             veiled,
             is_renewed: false,
             only_names: false,
+            in_code: false,
         }]
     }
 

@@ -1,4 +1,5 @@
-//! Which files Git knows, read from its index without running Git or writing anything.
+//! What Git knows, read from its own files without running Git or writing anything. Those files can come from anybody
+//! with a folder, and a command of the agent can write them.
 
 use std::{
     collections::HashSet,
@@ -19,33 +20,99 @@ fn around(folder: &Path) -> Option<(&Path, PathBuf)> {
     Some((top, git))
 }
 
-/// The commits made here since a time, in milliseconds since 1970, as Git's own record of the branch says: the
-/// beginning of their numbers and their first lines, the newest first. None when the branch is back where it was, and
-/// when another one was checked out since: then nobody can tell what is where.
+/// The commits made here since a time, in milliseconds since 1970, that are still there, as Git's own record of the
+/// branch says: the beginning of their numbers and their first lines, the newest first. One that was amended counts
+/// once. None when anything else was done since, such as another branch checked out: then nobody can tell what is where.
 pub(crate) fn commits_since(folder: &Path, since: u64) -> Vec<String> {
+    let moves = head_moves(folder, since);
+    let Some(began) = moves.last().map(|first| first.from.clone()) else { return Vec::new() };
+    let mut stands_at = began.clone();
+    let mut made: Vec<(ObjectId, String)> = Vec::new();
+    for HeadMove { from, to, what, .. } in moves.into_iter().rev() {
+        // A line between them can't be read, and nobody knows what it did.
+        if from != stands_at {
+            return Vec::new();
+        }
+        stands_at = to.clone();
+        let (did, first_line) = what.split_once(": ").unwrap_or((&what, ""));
+        match did.split(' ').next().unwrap_or_default() {
+            "commit" | "cherry-pick" | "revert" => {
+                if did == "commit (amend)" {
+                    made.retain(|(id, _)| *id != from);
+                }
+                let named = format!("{} {first_line}", &to.as_str()[..7]);
+                made.push((to, named.trim_end().to_owned()));
+            }
+            "reset" if to == began => made.clear(),
+            "reset" if made.iter().any(|(id, _)| *id == to) => {
+                let stay = made.iter().take_while(|(id, _)| *id != to).count() + 1;
+                made.truncate(stay);
+            }
+            _ => return Vec::new(),
+        }
+    }
+    made.into_iter().rev().map(|(_, named)| named).collect()
+}
+
+/// The name that Git gives to a commit or a tree: 40 or 64 hex digits, and nothing else. So none that was read from a file
+/// can be an option or a path when Git gets to see it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ObjectId(String);
+
+impl ObjectId {
+    pub fn parse(text: &str) -> Option<Self> {
+        let is_name = [40, 64].contains(&text.len()) && text.bytes().all(|digit| digit.is_ascii_hexdigit());
+        is_name.then(|| Self(text.to_owned()))
+    }
+
+    /// The tree without any file, which every repository knows.
+    pub fn empty_tree() -> Self {
+        Self("4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// How HEAD went from one commit to another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadMove {
+    /// In seconds since 1970. Git keeps no finer time.
+    pub at: u64,
+    /// The empty tree when there was no commit yet.
+    pub from: ObjectId,
+    to: ObjectId,
+    /// Such as `commit (amend): the first line of its message`.
+    what: String,
+}
+
+/// What Git's own record says of a folder since a time, in milliseconds since 1970, the newest first. What isn't a line
+/// of Git is left out.
+pub fn head_moves(folder: &Path, since: u64) -> Vec<HeadMove> {
     let record = around(folder).and_then(|(_, git)| place::read_some(&git.join("logs/HEAD"), 64 << 20).ok());
     let record = record.unwrap_or_default();
-    // `<from> <to> <name> <<address>> <seconds> <zone>\t<what>: <first line>`
+    // `<from> <to> <name> <<address>> <seconds> <zone>\t<what>`
     let entry = |line: &[u8]| {
-        let line = String::from_utf8_lossy(line).into_owned();
+        let line = String::from_utf8_lossy(line);
         let (who, what) = line.split_once('\t')?;
-        let seconds: u64 = who.rsplit(' ').nth(1)?.parse().ok()?;
-        let mut ids = who.split(' ').map(str::to_owned);
-        (seconds >= since / 1000).then_some((ids.next()?, ids.next()?, what.to_owned()))
+        let at: u64 = who.rsplit(' ').nth(1)?.parse().ok()?;
+        let mut ids = who.split(' ').map(|id| {
+            let has_none = id.bytes().all(|digit| digit == b'0');
+            ObjectId::parse(id).map(|id| if has_none { ObjectId::empty_tree() } else { id })
+        });
+        Some(HeadMove { at, from: ids.next()??, to: ids.next()??, what: what.to_owned() })
     };
-    let lines = record.split(|byte| *byte == b'\n').rev().skip_while(|line| line.is_empty());
-    let entries: Vec<_> = lines.map_while(entry).collect();
-    let is = |what: &str, words: &[&str]| words.iter().any(|word| what.starts_with(word));
-    let is_back = entries.last().zip(entries.first()).is_some_and(|((from, ..), (_, to, _))| from == to);
-    if is_back || entries.iter().any(|(.., what)| is(what, &["checkout"])) {
-        return Vec::new();
-    }
-    let made = entries.iter().filter(|(.., what)| is(what, &["commit", "merge", "cherry-pick", "revert"]));
-    let named = made.map(|(_, to, what)| {
-        let first_line = what.split_once(": ").map_or("", |(_, line)| line);
-        format!("{} {first_line}", to.get(..7).unwrap_or(to)).trim_end().to_owned()
-    });
-    named.collect()
+    let lines = record.split(|byte| *byte == b'\n').rev();
+    lines.filter_map(entry).take_while(|went| went.at >= since / 1000).collect()
+}
+
+/// The branch of a folder, or the beginning of its commit when it is on none.
+pub fn branch(folder: &Path) -> Option<String> {
+    let (_, git) = around(folder)?;
+    let head = String::from_utf8(place::read_some(&git.join("HEAD"), 1 << 16).ok()?).ok()?;
+    let head = head.trim();
+    Some(head.strip_prefix("ref: refs/heads/").map_or_else(|| head.chars().take(8).collect(), str::to_owned))
 }
 
 /// The files Git tracks around a folder, by real path. `None` when there is no repository or
@@ -178,6 +245,19 @@ mod tests {
         }
     }
 
+    /// Nothing else can be made of it, whatever a file says.
+    #[test]
+    fn the_name_of_a_commit_is_hex_digits_and_nothing_else() {
+        let (short, long) = ("0123456789abcdefABCD".repeat(2), "0123456789abcdef".repeat(4));
+        for name in [&short, &long] {
+            assert_eq!(ObjectId::parse(name).unwrap().as_str(), name);
+        }
+        let option = format!("{:-<40}", "--output=/tmp/x");
+        for other in ["", "HEAD", &short[1..], &format!("{short}0"), &format!("{}\n", &short[1..]), &option] {
+            assert_eq!(ObjectId::parse(other), None, "{other:?}");
+        }
+    }
+
     /// A commit of the same second counts: Git keeps no finer time.
     #[test]
     fn commits_are_named_from_a_time_until_the_branch_is_back() {
@@ -185,28 +265,43 @@ mod tests {
         let record = dir.path().join(".git/logs/HEAD");
         fs::create_dir_all(record.parent().unwrap()).unwrap();
         assert!(commits_since(dir.path(), 0).is_empty());
+        // Each id is one digit, forty times.
         let entries = [
-            ("0", "aaaaaaaaaa", 100, "commit (initial): start"),
-            ("aaaaaaaaaa", "bbbbbbbbbb", 200, "commit: one: a\ttab"),
-            ("bbbbbbbbbb", "cccccccccc", 300, "commit (amend): two"),
-            ("cccccccccc", "aaaaaaaaaa", 400, "reset: moving to a"),
+            ("0", "a", 100, "commit (initial): start"),
+            ("a", "b", 200, "commit: one: a\ttab"),
+            ("b", "c", 300, "commit (amend): two"),
+            ("c", "a", 400, "reset: moving to a"),
         ];
         let text = |entries: &[(&str, &str, u64, &str)]| -> String {
-            let line =
-                |(from, to, at, what): &(_, _, _, _)| format!("{from} {to} A B <a@b.c> {at} -0800\t{what}\n");
+            let line = |(from, to, at, what): &(&str, &str, _, _)| {
+                let (from, to) = (from.repeat(40), to.repeat(40));
+                // What isn't of Git hides none of what is.
+                let other = format!("--output=x {to} A B <a@b.c> {at} -0800\tcommit: x");
+                format!("{from} {to} A B <a@b.c> {at} -0800\t{what}\n{other}\n")
+            };
             entries.iter().map(line).collect()
         };
         fs::write(&record, text(&entries[..3])).unwrap();
         let deep = dir.path().join("deep/er");
-        let all = ["ccccccc two", "bbbbbbb one: a\ttab", "aaaaaaa start"];
-        for (since, count) in [(0, 3), (100_999, 3), (101_000, 2), (201_000, 1), (301_000, 0)] {
+        let all = ["ccccccc two", "aaaaaaa start"];
+        for (since, count) in [(0, 2), (100_999, 2), (101_000, 1), (201_000, 1), (301_000, 0)] {
             assert_eq!(commits_since(&deep, since), all[..count], "since {since}");
         }
+        let moves: Vec<_> = head_moves(&deep, 101_000).into_iter().map(|went| (went.at, went.from)).collect();
+        let id = |digit: &str| ObjectId::parse(&digit.repeat(40)).unwrap();
+        assert_eq!(moves, [(300, id("b")), (200, id("a"))]);
+        assert_eq!(head_moves(&deep, 0).pop().unwrap().from, ObjectId::empty_tree());
         fs::write(&record, text(&entries)).unwrap();
         assert!(commits_since(&deep, 101_000).is_empty(), "the branch is back where it was");
-        let other = [entries[1], ("bbbbbbbbbb", "dddddddddd", 300, "checkout: moving from main to other")];
+        let more = [entries[1], ("b", "e", 300, "commit: more"), ("e", "b", 400, "reset: moving to HEAD~")];
+        fs::write(&record, text(&more)).unwrap();
+        assert_eq!(commits_since(&deep, 101_000), ["bbbbbbb one: a\ttab"], "what is still there");
+        let other = [entries[1], ("b", "d", 300, "checkout: moving from main to other")];
         fs::write(&record, text(&other)).unwrap();
         assert!(commits_since(&deep, 101_000).is_empty(), "another branch");
+        let missing = [entries[1], ("d", "e", 300, "commit: after one that can't be read")];
+        fs::write(&record, text(&missing)).unwrap();
+        assert!(commits_since(&deep, 101_000).is_empty(), "nobody knows how it came there");
         fs::write(&record, "nothing of Git's\n").unwrap();
         assert!(commits_since(&deep, 0).is_empty());
     }

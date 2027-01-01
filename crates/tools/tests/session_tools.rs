@@ -161,7 +161,9 @@ fn the_tools_sent_from_the_start_keep_to_their_budget() {
     let seldom = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
     let for_servers = ["ToolSearch", "CallTool"];
     // Without a service that searches there is no `WebSearch`.
-    let search = BlinkSearch::new(Net::new(Settings::default()), "http://127.0.0.1:9", || None);
+    let search = BlinkSearch::new(Net::new(Settings::default()), "http://127.0.0.1:9", async |_| {
+        Err("not signed in".into())
+    });
     let bench = Bench::with(|options| options.search = vec![Arc::new(search)]);
     for (names, most) in [(&often[..], 1_610), (&seldom, 910), (&for_servers, 250)] {
         let size = |name: &&str| {

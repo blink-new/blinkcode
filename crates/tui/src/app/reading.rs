@@ -3,8 +3,8 @@
 use super::{reading_page::foot_of_search, *};
 use crate::{composer::Composer, find::Find, look::frame, search, transcript::Direction};
 
-/// Time a search may take from one frame.
-const SLICE_MS: u128 = 4;
+/// Time a search may take from one frame. A key waits no longer than that.
+const SLICE_MS: u128 = 8;
 
 #[derive(Debug, Default)]
 pub struct Reading {
@@ -22,6 +22,10 @@ pub struct Reading {
     pub place: Option<(usize, usize)>,
     /// Items below this one are still to be searched.
     left: usize,
+    /// The same for the letters before, when all was searched for them: the newest last. Only these can have more.
+    among: Option<Vec<usize>>,
+    /// How many items there were when that search began, and what the view showed of them.
+    searched: (usize, View),
 }
 
 impl Reading {
@@ -162,7 +166,15 @@ impl App {
         let Some(reading) = &mut self.reading else { return };
         let wanted = search::query(&reading.query.full_text());
         if wanted != reading.wanted {
-            (reading.wanted, reading.left) = (wanted, self.transcript.len());
+            // One more letter is found nowhere where the ones before it aren't. Long words that are still in a file
+            // are read for the first letter only.
+            let all = (self.transcript.len(), self.look.view);
+            let is_done = !reading.wanted.is_empty() && reading.left == 0 && reading.searched == all;
+            let goes_on = is_done && self.turn.is_none() && wanted.starts_with(&reading.wanted);
+            reading.searched = all;
+            reading.among = goes_on.then(|| reading.hits.iter().rev().map(|(item, _)| *item).collect());
+            let count = reading.among.as_ref().map_or(all.0, Vec::len);
+            (reading.wanted, reading.left) = (wanted, count);
             (reading.hits, reading.hit, reading.place) = (Vec::new(), 0, None);
             self.go_on_searching();
         }
@@ -175,9 +187,10 @@ impl App {
         let had_none = reading.hits.is_empty();
         while reading.left > 0 && begun.elapsed().as_millis() < SLICE_MS {
             reading.left -= 1;
-            let count = self.transcript.places(reading.left, &reading.wanted);
+            let item = reading.among.as_ref().map_or(reading.left, |among| among[reading.left]);
+            let count = self.transcript.places(item, &reading.wanted);
             if count > 0 {
-                reading.hits.push((reading.left, count));
+                reading.hits.push((item, count));
             }
         }
         if had_none && !reading.hits.is_empty() {

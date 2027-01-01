@@ -68,7 +68,9 @@ Any address that speaks Chat Completions, Responses or Anthropic's Messages work
 }
 ```
 
-`--model work:quick` uses it. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable. `docs/settings.schema.json` has every field.
+`--model work:quick` uses it. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable, or a command that prints it with `apiKeyHelper`, such as `op read op://work/llm/key`. The command runs again when the key is older than `apiKeyHelperTtlMs` (five minutes when nothing is said; the one of the provider counts before the one at the top) and when the provider refuses the key. It is asked with every start and for the list of `/model`. `docs/settings.schema.json` has every field.
+
+`apiKeyHelper` at the top of the settings prints the key for Blink. `BLINK_API_KEY` counts before it, and a saved sign-in after it. When the command gives no key, nothing is sent: the saved sign-in may belong to another workspace. `/logout` ends it until you start Blink Code again, and `/login` passes it over for as long as the program runs, unless your company has set it.
 
 ## How hard a model thinks
 
@@ -118,7 +120,7 @@ Servers that speak the same protocol differ in small things. The built-in provid
 | `chatCacheMarks` | marks for the cache in Chat Completions: `none`, `everywhere`, `messages`, or `by_model` for the models that need them | `none` | `cacheFormat` |
 | `cacheMarks` | the same in Messages | `true` | |
 | `parallelToolCalls` | several calls at once have to be asked for | `false` | |
-| `gzipUpTo` | requests go packed with gzip, up to this many bytes when unpacked. Set it only for a server that says it takes them | 1000000 at Blink, else never | |
+| `gzipUpTo` | requests go packed with gzip, up to this many bytes when unpacked. Set it only for a server that says it takes them | 8000000 at Blink, else never | |
 | `lateTools` | tools of servers that are loaded in the middle of a conversation go in the way of the model's maker, where Claude, GPT-6 or Kimi K3 answers. On at Anthropic, OpenAI, Moonshot and Foundry. Whether Blink and OpenRouter hand it on is not measured, so it is off there and the model reads the description as text | `false` | |
 | `outputSchema` | an answer can be held to a schema | `true` | |
 | `refuses` | fields that are never sent | none | |
