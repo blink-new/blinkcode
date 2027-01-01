@@ -61,6 +61,11 @@ impl InBackground {
         self.ended.is_none()
     }
 
+    /// A long call of a server goes on here as well, and only its server can end it.
+    pub fn can_stop(&self) -> bool {
+        self.runs() && !self.is_stopping && self.has_returned
+    }
+
     /// `failed`, `after 1h 00m, exit 101`, for one that has ended by itself.
     pub fn in_words(&self) -> (&'static str, String, Style) {
         let took = |at: u64| format!("after {}", format::elapsed(at.saturating_sub(self.since)));
@@ -262,6 +267,10 @@ impl OneCommand {
             }
             None if self.command.has_returned && self.command.file.is_none() => {
                 say(NOT_KEPT);
+                return out;
+            }
+            None if !self.command.has_returned && self.ended.is_none() => {
+                say("It says what came of it when it is done");
                 return out;
             }
             None if self.ended.is_none() => return out,

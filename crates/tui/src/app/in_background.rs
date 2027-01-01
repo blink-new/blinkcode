@@ -153,11 +153,12 @@ impl App {
     /// It takes everything along that the command has started. As with Esc, one key is enough: what ran so far stays.
     pub(super) fn stop_in_background(&mut self, id: &str) {
         match self.background.get(id) {
-            Some(command) if command.runs() && !command.is_stopping => {
+            Some(command) if command.can_stop() => {
                 command.is_stopping = true;
                 self.commands.push(Command::Stop { id: id.to_owned() });
             }
-            Some(command) if command.runs() => {}
+            Some(command) if command.is_stopping => {}
+            Some(command) if command.runs() => self.say("Only its server can end this one"),
             _ => self.say("It has already ended"),
         }
     }
@@ -180,7 +181,10 @@ impl App {
         Sheet {
             rows: one.rows(width),
             aside: one.took(self.now),
-            keys: if runs { vec![('x', "stop"), ('c', "copy")] } else { vec![('c', "copy")] },
+            keys: [one.command.can_stop().then_some(('x', "stop")), Some(('c', "copy"))]
+                .into_iter()
+                .flatten()
+                .collect(),
             moves: runs || !one.is_whole,
             ..Sheet::default()
         }

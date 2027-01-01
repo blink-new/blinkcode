@@ -103,7 +103,7 @@ impl App {
     /// The name of the marked one, while it is at work.
     pub(super) fn can_stop_marked(&self) -> Option<String> {
         let id = self.agent_list.as_ref()?.marked.as_deref()?;
-        let command = self.background.find(id).filter(|command| command.runs() && !command.is_stopping);
+        let command = self.background.find(id).filter(|command| command.can_stop());
         let agent = || self.agents.find(id).filter(|agent| agent.ended.is_none());
         command.map(|command| command.title.clone()).or_else(|| agent().map(|agent| agent.name.clone()))
     }

@@ -440,3 +440,20 @@ fn output_that_is_not_kept_is_said() {
     let screen = person.press(Code::Enter);
     assert!(screen.contains("isn't kept, because this disk is nearly full"), "{screen}");
 }
+
+/// A long call of a server goes on in the background too. No key here ends it, so none is offered.
+#[test]
+fn a_call_of_a_server_offers_no_stop() {
+    let mut person = Person::with_agents(0);
+    person.size = (80, 24);
+    person.sees(None, json!({"type": "background_started", "id": "mcp_1", "title": "search the archive"}));
+    person.turn_ends();
+    let screen = person.ctrl('t');
+    assert!(screen.contains("search the archive") && !screen.contains("ctrl+x"), "{screen}");
+    let screen = person.ctrl('x');
+    assert!(stops(&mut person).is_empty() && screen.contains("Only its server can end this one"), "{screen}");
+    person.press(Code::Enter);
+    person.waits(1_000);
+    let screen = person.screen();
+    assert!(screen.contains("when it is done") && !screen.contains("x stop"), "{screen}");
+}
