@@ -285,7 +285,7 @@ async fn a_gpt_model_may_do_what_the_named_tools_may() {
     {
         let patch = "*** Begin Patch\n*** Add File: new.txt\n+new\n*** End Patch";
         server.push(Reply::tool_calls(&[("p", "apply_patch", json!({"patch": patch}))]));
-        server.push(text("chat"));
+        server.push(Reply::text("Good."));
         let args =
             ["-p", "go", "--model", "corp:gpt-6-luna", "--tools", tools, "--permission-mode", "accept-edits"];
         let ended = stage.run(&args).await;
