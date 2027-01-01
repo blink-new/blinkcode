@@ -303,7 +303,10 @@ impl Host for Folder {
     }
 
     fn configure(&self, change: &str) -> Result<Configured, String> {
-        let done = settings::configure(&look::load(&self.path)?, change)?;
+        let done = match change.trim() {
+            settings::UNDO => settings::undo(&*self.waiting.live()?)?,
+            change => settings::configure(&look::load(&self.path)?, change)?,
+        };
         self.waiting.saved();
         Ok(done)
     }

@@ -769,6 +769,10 @@ async fn relay(
                         paid.into_iter().for_each(|text| inbox.send(notice(text)));
                     }
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+                    if now.started.live.takes_new_look() {
+                        inbox.look(look::of(&now.started.live.now()));
+                        waiting.saved();
+                    }
                     now.count_notes(&inbox);
                 }
                 None => break,

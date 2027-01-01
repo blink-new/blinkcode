@@ -118,8 +118,19 @@ pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint)
         Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {
             none_needed()
         }
+        Err(ProviderKeyError::Missing { provider, .. }) if let Some(named) = named(config, &endpoint.id) => {
+            let text = format!(
+                "{provider}: no key in {named}. Set it, or save a key with `blinkcode login {provider}`."
+            );
+            Err(Failure::new(text, Exit::SignIn))
+        }
         Err(error) => Err(Failure::new(error.to_string(), Exit::SignIn)),
     }
+}
+
+/// The variable that the person says the key is in.
+fn named<'a>(config: &'a Config, provider: &str) -> Option<&'a str> {
+    config.settings().providers.get(provider)?.api_key_env.as_deref()
 }
 
 /// Every provider whose key is saved on this computer, in the order of our list.

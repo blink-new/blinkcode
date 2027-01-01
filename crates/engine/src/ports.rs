@@ -310,6 +310,11 @@ pub trait Surroundings: Send + Sync {
     /// Some are only for the person, others only for the model.
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>>;
 
+    /// What calling a skill with these words touches, or why it can't be done.
+    fn access_of_skill(&self, _name: &str, _arguments: &str) -> Result<Access, String> {
+        Ok(Access::None)
+    }
+
     /// For the model, when nothing has this name: what there is instead. It may have been words about the task.
     fn no_skill(&self, name: &str) -> String {
         format!("There is no skill named {name}.")

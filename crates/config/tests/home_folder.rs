@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 
 use blinkcode_config::{Behavior, Config, HeldBack, Instructions, Level};
-use common::{World, link, messages};
+use common::{World, brought, link, messages};
 use serde_json::{Value, json};
 
 fn hooks(lines: &[&str]) -> Value {
@@ -62,7 +62,7 @@ fn what_lies_in_the_home_folder_is_the_persons() {
         assert_eq!(names(&held(&config)), [""; 0], "{cwd}");
         assert_eq!(messages(&config), "", "{cwd}");
         let found = config.find_extensions(&[]);
-        let mail = found.skills().iter().filter(|skill| skill.entry.name == "mail").collect::<Vec<_>>();
+        let mail = brought(&found).into_iter().filter(|skill| skill.entry.name == "mail").collect::<Vec<_>>();
         assert_eq!((mail.len(), mail[0].entry.origin.level), (1, Level::User), "{cwd}");
         let prompt = Instructions::load(&config, &|_| false).prompt();
         assert_eq!(prompt.matches("Be kind.").count(), 1, "{cwd}: {prompt}");

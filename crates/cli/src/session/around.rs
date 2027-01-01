@@ -8,14 +8,17 @@ use std::{
 };
 
 use blinkcode_config::{
-    Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Level, Plugin, Skill,
-    State, render_instructions,
+    CHECK, Change, Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Level,
+    Plugin, Skill, State, is_change, render_instructions,
 };
 use blinkcode_engine::{Author, Hook, HooksNow, SkillText, Surroundings};
 use blinkcode_net::Net;
+use blinkcode_protocol::Access;
+
+use crate::headless::args::RunArgs;
 
 use super::{
-    Draft, Ground, Live, Notes, changes,
+    Draft, Ground, Live, Notes, changes, check, counts_now,
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
@@ -50,6 +53,7 @@ struct Around {
     found: Arc<Extensions>,
     session_id: String,
     cwd: PathBuf,
+    cli: RunArgs,
     /// A session that leaves nothing behind doesn't say which skills it used either.
     remembers: bool,
     beginning: Beginning,
@@ -59,6 +63,8 @@ struct Around {
     told: Mutex<HashMap<Option<String>, Instructions>>,
     /// What the person has heard about skills.
     said: Mutex<HashSet<String>>,
+    /// Changes to our settings that were put to the person, by the words the agent asked with.
+    asked: Mutex<HashMap<String, Change>>,
 }
 
 impl Around {
@@ -71,11 +77,13 @@ impl Around {
             found: Arc::clone(&ground.found),
             session_id: ground.session_id(),
             cwd: ground.cwd.clone(),
+            cli: ground.cli.clone(),
             remembers: !ground.cli.no_session_persistence,
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
             told: Mutex::new([(None, ground.instructions.clone())].into()),
             said: Mutex::default(),
+            asked: Mutex::default(),
         }
     }
 
@@ -120,6 +128,39 @@ impl Around {
         Some(SkillText { text, without_tools: name == RECAP, ..SkillText::default() })
     }
 
+    /// Is this name the guide to our own settings, and no skill somebody made?
+    fn is_guide(&self, name: &str) -> bool {
+        self.found.skill(name).is_some_and(|skill| skill.entry.origin.level == Level::BuiltIn)
+    }
+
+    /// What these words would change as the files are now.
+    fn plan(&self, words: &str) -> Result<(Arc<Config>, Change), String> {
+        let config = self.config();
+        if self.live.is_broken() {
+            return Err("The rules of the company can't be read right now, so no setting is changed.".into());
+        }
+        let change = config.plan_change(words)?;
+        Ok((config, change))
+    }
+
+    /// Writes what was put to the person, and nothing else: when the file is another one by now, they see it anew.
+    fn change(&self, words: &str) -> Result<SkillText, String> {
+        let asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner).remove(words);
+        let (config, change) = self.plan(words)?;
+        if !asked.is_some_and(|asked| asked.is_the_same(&change)) {
+            return Err("The settings changed meanwhile, so nothing was written. Call it again.".into());
+        }
+        config.make_change(&change).map_err(|error| error.to_string())?;
+        let (names, whose) = (change.names(), whose(change.level));
+        let mut text = format!("Written: {names}. {}", from_when(&change));
+        change.idle.iter().for_each(|why| text.push_str(&format!(" {why}")));
+        text.push_str(&format!(" Look with `{CHECK}` whether it works before you say that it does."));
+        let back = if self.live.has_screen() { " · /config undo takes it back" } else { "" };
+        self.live.changed(change);
+        let says = vec![format!("Changed {whose} settings: {names}{back}")];
+        Ok(SkillText { text, says, ..SkillText::default() })
+    }
+
     /// Whether the person hears this for the first time in this session.
     fn is_first(&self, text: &str) -> bool {
         self.said.lock().unwrap_or_else(PoisonError::into_inner).insert(text.to_owned())
@@ -147,7 +188,10 @@ impl Around {
         let config = self.config();
         let filled = config.fill(skill, plugin, context).map_err(|error| error.to_string())?;
         let name = skill.entry.name.replace('"', "'");
-        let mut text = format!("<skill name=\"{name}\" folder=\"{}\">\n", skill.folder.display());
+        // Ours has no folder.
+        let folder = Some(skill.folder.display().to_string()).filter(|folder| !folder.is_empty());
+        let folder = folder.map(|folder| format!(" folder=\"{folder}\"")).unwrap_or_default();
+        let mut text = format!("<skill name=\"{name}\"{folder}>\n");
         for part in &filled.parts {
             match part {
                 FilledPart::Text(part) => text.push_str(part),
@@ -228,6 +272,20 @@ fn why_not(skill: &Skill, plugin: Option<&Plugin>) -> Option<String> {
     ))
 }
 
+/// "Your" settings, or those of the project.
+fn whose(level: Level) -> &'static str {
+    if level == Level::User { "your" } else { "this project's" }
+}
+
+/// The moment from which it counts, for the model to pass on.
+fn from_when(change: &Change) -> &'static str {
+    if change.keys().all(counts_now) {
+        "It counts from now on."
+    } else {
+        "It counts from the next session on, so the person types /new, or starts Blink Code again."
+    }
+}
+
 fn author_of(skill: &Skill) -> Author {
     match skill.entry.origin.level {
         _ if skill.entry.plugin.is_some() => Author::Plugin,
@@ -254,11 +312,42 @@ impl Surroundings for Around {
         if !by_person && (!skill.for_model || skill.entry.state == State::PersonOnly) {
             return Some(Err(format!("Only the person can start {name}.")));
         }
+        let (is_guide, words) = (self.is_guide(name), arguments.trim());
+        if is_guide && is_change(words) && !by_person {
+            return Some(self.change(words));
+        }
+        // "set the theme to dark" is a question like any other, and only the form of the agent isn't.
+        if is_guide && is_change(words) && words.contains('{') {
+            let text =
+                "The agent changes settings this way. Yours is /config, or your own words without braces.";
+            return Some(Err(text.into()));
+        }
+        if is_guide && words == CHECK {
+            let found = tokio::runtime::Handle::current().block_on(check::look(&self.cli, &self.cwd));
+            let text = format!("<skill name=\"{name}\">\n{found}</skill>");
+            return Some(Ok(SkillText { text, ..SkillText::default() }));
+        }
         let filled = self.fill(skill, arguments);
         if filled.is_ok() && self.remembers {
             used_skills::add(&self.config().paths().data, name);
         }
         Some(filled)
+    }
+
+    fn access_of_skill(&self, name: &str, arguments: &str) -> Result<Access, String> {
+        let words = arguments.trim();
+        if !self.is_guide(name) || !is_change(words) {
+            return Ok(Access::None);
+        }
+        let (config, change) = self.plan(words)?;
+        let access = Access::Settings {
+            file: config.file_of(change.level).unwrap_or_default(),
+            rows: change.rows.clone(),
+            opens: change.opens.clone(),
+            idle: change.idle.clone(),
+        };
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner).insert(words.to_owned(), change);
+        Ok(access)
     }
 
     fn no_skill(&self, name: &str) -> String {

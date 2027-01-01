@@ -691,4 +691,27 @@ mod tests {
             assert_ne!(read(&format!("/{} x", builtin.name)), Asked::Unknown, "/{}", builtin.name);
         }
     }
+    /// F-0148: the guide to our own settings names no command, action or part that isn't there.
+    #[test]
+    fn the_guide_names_what_there_is() {
+        let guide = include_str!("../../../docs/settings.md");
+        let named: Vec<&str> = guide.split('`').skip(1).step_by(2).collect();
+        let commands = named.iter().filter_map(|name| name.strip_prefix('/'));
+        let commands: Vec<&str> = commands.filter_map(|line| line.split_whitespace().next()).collect();
+        // `/v1` is the end of an address, and `/name` any skill.
+        for name in commands.iter().filter(|name| !["name", "v1"].contains(name) && !name.contains('/')) {
+            let is_ours = [REVIEW, SECURITY_REVIEW].contains(name) || is_prompt(name);
+            let is_one = is_ours || !matches!(read(name), Asked::Unknown | Asked::Elsewhere(_));
+            assert!(is_one, "/{name}");
+        }
+        assert!(commands.len() > 20, "{commands:?}");
+        let (_, actions) = guide.split_once("The actions are ").unwrap();
+        let (actions, _) = actions.split_once(". ").unwrap();
+        let actions: Vec<&str> = actions.split('`').skip(1).step_by(2).collect();
+        assert_eq!(actions, shortcuts::ACTIONS.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+        for (word, _) in choices("mode") {
+            let mode = mode_called(word).map(mode_name).unwrap_or_default();
+            assert!(guide.contains(&format!("| {mode} | `{word}` |")), "{mode}");
+        }
+    }
 }

@@ -568,7 +568,7 @@ async fn files_that_decide_what_runs_are_always_asked_about() {
     my_settings(&stage, &json!({"permissions": {"allow": ["Edit(**)", "Bash(echo:*)", "Write"]}}));
     let calls = [
         run("echo x > .git/hooks/pre-commit"),
-        write(&stage.project.path().join(".blinkcode/settings.json")),
+        write(&stage.project.path().join(".claude/settings.json")),
         write(&rc),
         run("echo x >> ~/.zshrc"),
     ];

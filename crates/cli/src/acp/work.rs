@@ -14,7 +14,7 @@ use agent_client_protocol_schema::v1::{
 };
 use blinkcode_protocol::{
     Access, Command, Decision, ErrorKind, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role,
-    RuleScope, TodoStatus, ToolCall, ToolContent, ToolResult, TurnOutcome,
+    RuleScope, SettingsRow, TodoStatus, ToolCall, ToolContent, ToolResult, TurnOutcome,
 };
 use serde_json::Value;
 
@@ -471,6 +471,16 @@ fn title_of(call: &ToolCall, access: &Access) -> String {
         Access::Execute { command, .. } => command.clone(),
         Access::Network { url } => format!("{} {url}", call.name),
         Access::Mcp { server, tool } => format!("{tool} of {server}"),
+        // An editor shows only this line, so all of it stands here.
+        Access::Settings { rows, opens, idle, .. } => {
+            let row = |row: &SettingsRow| match (&row.before, &row.after) {
+                (Some(before), Some(after)) => format!("{}: {before} → {after}", row.key),
+                (Some(before), None) => format!("{}: {before} goes away", row.key),
+                (None, after) => format!("{}: {}", row.key, after.as_deref().unwrap_or_default()),
+            };
+            let lines = rows.iter().map(row).chain(opens.iter().chain(idle).cloned());
+            format!("Change your settings? {}", lines.collect::<Vec<_>>().join(" · "))
+        }
         Access::None => call.name.clone(),
     }
 }
@@ -480,7 +490,7 @@ fn kind(call: &ToolCall, access: &Access) -> ToolKind {
         ("Grep" | "Glob" | "WebSearch" | "ToolSearch", _) => ToolKind::Search,
         ("Task" | "TodoWrite", _) => ToolKind::Think,
         (_, Access::Read { .. }) => ToolKind::Read,
-        (_, Access::Write { .. }) => ToolKind::Edit,
+        (_, Access::Write { .. } | Access::Settings { .. }) => ToolKind::Edit,
         (_, Access::Execute { .. }) => ToolKind::Execute,
         (_, Access::Network { .. }) => ToolKind::Fetch,
         _ => ToolKind::Other,

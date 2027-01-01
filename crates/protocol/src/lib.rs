@@ -20,7 +20,9 @@ pub mod swarm;
 pub mod unseen;
 pub mod usage;
 
-pub use access::{Access, AnsweredBy, Decision, PermissionMode, PlanAnswer, RuleScope, ScriptSum};
+pub use access::{
+    Access, AnsweredBy, Decision, PermissionMode, PlanAnswer, RuleScope, ScriptSum, SettingsRow,
+};
 pub use command::{Command, OwnCommand};
 pub use event::{
     ErrorKind, Event, EventBody, HookOutcome, OwnEnd, Question, QuestionOption, Todo, TodoStatus, TurnOutcome,

@@ -6,12 +6,27 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use blinkcode_config::{Behavior, Config, Level, Origin, Severity};
+use blinkcode_config::{Behavior, Change, Config, Level, Origin, Severity};
 use blinkcode_permissions::RuleSet;
 use blinkcode_protocol::PermissionMode;
 
 use super::{Note, extensions::HOOK_GONE};
 use crate::{out, servers::Offer};
+
+/// What a running session looks up each time it needs it. Everything else it was started with.
+const LOOKED_UP: &[&str] =
+    &["providers.", "permissions.allow", "permissions.ask", "permissions.deny", "hooks.", "budget."];
+/// What the screen is made with.
+const OF_THE_START: [&str; 3] = ["screen.mouse", "screen.fullScreen", "screen.screenReader"];
+
+/// Whether a change of this setting counts in the session that runs.
+pub fn counts_now(key: &str) -> bool {
+    is_of_the_screen(key) || LOOKED_UP.iter().any(|start| key.starts_with(start))
+}
+
+fn is_of_the_screen(key: &str) -> bool {
+    (key.starts_with("screen.") || key.starts_with("statusLine.")) && !OF_THE_START.contains(&key)
+}
 
 /// Shared by all that ask what holds in a session.
 pub struct Live {
@@ -69,6 +84,10 @@ struct State {
     asked: HashMap<String, String>,
     /// The company's rules can't be read any more. Nothing goes through unasked until they can.
     broken: Option<String>,
+    /// What the agent changed in the settings in this session, the last one at the end.
+    changes: Vec<Change>,
+    /// One of them was about the screen, which hasn't heard of it.
+    is_new_look: bool,
 }
 
 impl State {
@@ -115,6 +134,8 @@ impl Live {
             tells_all: !has_screen,
             asked: HashMap::new(),
             broken: None,
+            changes: Vec::new(),
+            is_new_look: false,
         };
         Arc::new(Self { has_screen, state: Mutex::new(state) })
     }
@@ -156,6 +177,33 @@ impl Live {
     /// yes is for this session only and stands in no file.
     pub fn go_on_with(&self, config: Config) {
         self.state().go_on_with(config);
+    }
+
+    /// The agent changed the settings, and the person may want them back as they were.
+    pub fn changed(&self, change: Change) {
+        let mut state = self.state();
+        state.is_new_look |= change.keys().any(is_of_the_screen);
+        state.changes.push(change);
+    }
+
+    /// Whether the screen looks other than the settings say by now. Says so once.
+    pub fn takes_new_look(&self) -> bool {
+        std::mem::take(&mut self.state().is_new_look)
+    }
+
+    /// Takes back the last of these changes. Gives the settings as they are then, and what it was about.
+    pub fn take_back(&self) -> Result<(Config, String), String> {
+        let config = self.now();
+        let Some(change) = self.state().changes.pop() else {
+            return Err("The agent changed no settings in this session".into());
+        };
+        match config.take_back(&change) {
+            Ok(new) => Ok((new, change.names())),
+            Err(error) => {
+                self.state().changes.push(change);
+                Err(error.to_string())
+            }
+        }
     }
 
     /// Whether the company lets a session change to this mode now. While its rules can't be read, only

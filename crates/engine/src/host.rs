@@ -792,6 +792,10 @@ impl SessionHost for AgentHost {
         }
     }
 
+    fn access_of_skill(&self, name: &str, args: &str) -> Result<Access, ToolError> {
+        self.shared.parts.surroundings.access_of_skill(name, args).map_err(ToolError::Failed)
+    }
+
     async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError> {
         let skill = match self.shared.skill(name, args, false).await {
             // It looked for one and hears what there is, so nothing went wrong.

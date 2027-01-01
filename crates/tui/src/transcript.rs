@@ -2305,7 +2305,12 @@ pub fn describe(call: &ToolCall, title: &str, folder: &str) -> (String, String) 
         "AskUserQuestion" => ("Ask", None),
         "ExitPlanMode" => ("Plan", arguments.get("plan").and_then(Value::as_str).map(heading)),
         "Task" => ("Agent", argument(&["description", "prompt"])),
-        "Skill" => ("Skill", argument(&["skill"])),
+        "Skill" => {
+            // A change of our settings stands in its question, and its names in the line about it.
+            let with = argument(&["args"]).unwrap_or_default();
+            let with = with.split('{').next().unwrap_or_default().trim_end();
+            ("Skill", argument(&["skill"]).map(|name| format!("{name} {with}").trim_end().to_owned()))
+        }
         "ToolSearch" => ("Tools", argument(&["query"])),
         other => {
             let name = other.strip_prefix("mcp__").unwrap_or(other).replace("__", " ");

@@ -568,7 +568,41 @@ impl Config {
         self.change(level, edits, true)
     }
 
-    fn change(
+    /// Whether these would be written, without writing them.
+    pub(crate) fn would_write(&self, level: Level, edits: &[Edit]) -> Result<(), WriteError> {
+        let file = self.file_of(level).unwrap_or_default();
+        let refuse = |message: String| WriteError::Refused { file: file.clone(), message };
+        let old = match read_text(&file) {
+            Ok(text) => text,
+            Err(Unread::Missing) => String::new(),
+            Err(Unread::Unusable(why)) => return Err(refuse(why)),
+        };
+        self.edited(level, &file, &old, |_| edits.to_vec()).map(drop).map_err(refuse)
+    }
+
+    /// The text of the file to begin with and the one with these changes, or what would be wrong in it.
+    fn edited(
+        &self,
+        level: Level,
+        file: &Path,
+        old: &str,
+        edits: impl Fn(&str) -> Vec<Edit>,
+    ) -> Result<(String, String), String> {
+        // With this line in a new file, editors complete and check what a person adds.
+        let start = if old.trim().is_empty() { with_schema(old) } else { old.to_owned() };
+        let mut new = start.clone();
+        for edit in edits(&start) {
+            new = jsonc::edit(&new, &edit).map_err(|why| format!("{why} Correct the file first."))?;
+        }
+        let (before, after) = (self.examine(level, file, old), self.examine(level, file, &new));
+        let is_new = |message: &str| !before.problems.iter().any(|there| there.message == message);
+        match after.problems.iter().find(|problem| is_new(&problem.message)) {
+            Some(problem) => Err(problem.message.clone()),
+            None => Ok((start, new)),
+        }
+    }
+
+    pub(crate) fn change(
         &self,
         level: Level,
         edits: impl Fn(&str) -> Vec<Edit>,
@@ -590,27 +624,14 @@ impl Config {
                     return Ok(());
                 }
             };
-            // With this line in a new file, editors complete and check what a person adds.
-            let start = if old.trim().is_empty() { with_schema(&old) } else { old.clone() };
-            let mut new = start.clone();
-            for edit in edits(&start) {
-                match jsonc::edit(&new, &edit) {
-                    Ok(text) => new = text,
-                    Err(why) => {
-                        refused = Some(format!("{why} Correct the file first."));
-                        return Ok(());
-                    }
+            let (start, new) = match self.edited(level, &file, &old, &edits) {
+                Ok(both) => both,
+                Err(why) => {
+                    refused = Some(why);
+                    return Ok(());
                 }
-            }
+            };
             let (before, after) = (self.examine(level, &file, &old), self.examine(level, &file, &new));
-            if let Some(problem) = after
-                .problems
-                .iter()
-                .find(|problem| !before.problems.iter().any(|there| there.message == problem.message))
-            {
-                refused = Some(problem.message.clone());
-                return Ok(());
-            }
             let known =
                 |held: &&HeldBack| before.held.iter().any(|there| there.fingerprint == held.fingerprint);
             approved

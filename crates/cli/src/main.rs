@@ -226,3 +226,35 @@ fn work(mut run: RunArgs, screen: &interactive::ScreenArgs, worktree: Option<&st
     }
     exit
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F-0148: the guide and the README name no command of the shell and no option that isn't there.
+    #[test]
+    fn the_guide_names_what_there_is() {
+        let program = Arguments::command();
+        let mut count = 0;
+        for page in [include_str!("../../../docs/settings.md"), include_str!("../../../README.md")] {
+            for line in page.split('`').filter_map(|name| name.strip_prefix("blinkcode ")) {
+                let words: Vec<&str> = line.split_whitespace().take_while(|word| *word != "--").collect();
+                let mut command = &program;
+                for word in &words {
+                    if let Some(option) = word.strip_prefix("--") {
+                        let has = |command: &clap::Command| {
+                            command.get_arguments().any(|argument| argument.get_long() == Some(option))
+                        };
+                        assert!(has(command), "{word} in {line}");
+                    } else if let Some(next) = command.find_subcommand(word) {
+                        command = next;
+                    }
+                    count += 1;
+                }
+                let first = words.first().is_some_and(|word| word.starts_with('-'));
+                assert!(first || !std::ptr::eq(command, &program), "{line}");
+            }
+        }
+        assert!(count > 20, "only {count} words");
+    }
+}

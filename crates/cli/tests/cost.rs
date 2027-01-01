@@ -36,7 +36,7 @@ async fn done(stage: &Stage, args: &[&str]) {
 /// came later would cost the whole conversation again, and that is more than their 600 tokens.
 #[tokio::test]
 async fn the_first_request_stays_small() {
-    const MOST_BYTES: usize = 9_100;
+    const MOST_BYTES: usize = 9_350;
     let stage = Stage::new([Reply::text("Hello.")]).await;
     done(&stage, &["-p", "go"]).await;
     let mut read = as_read(&stage.asked()[0]);

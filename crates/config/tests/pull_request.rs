@@ -9,7 +9,7 @@ use blinkcode_config::{
     Behavior, Config, FillContext, FilledPart, Instructions, Options, ProjectFiles, PullRequest, Refusal,
     Start,
 };
-use common::World;
+use common::{World, brought};
 
 fn git(world: &World, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -94,7 +94,7 @@ fn orders_come_from_the_base_branch() {
 
     let config = config.trust_project_with(config.find_extensions(&[]).held_back(), false).unwrap();
     let found = config.find_extensions(&[]);
-    assert_eq!(found.skills().len(), 1);
+    assert_eq!(brought(&found).len(), 1);
     let filled = config.fill(found.skill("release").unwrap(), None, FillContext::default()).unwrap();
     assert_eq!(filled.parts, [FilledPart::Text("Base text".into())]);
 }
@@ -169,7 +169,7 @@ fn without_a_base_branch_the_project_is_left_out() {
         assert!(ignored.contains(&"AGENTS.md".to_owned()));
         assert_eq!(Instructions::load(&config, &|_| false).prompt(), "");
         assert!(config.permission_rules().is_empty() && config.held_back().is_empty());
-        assert!(config.find_extensions(&[]).skills().is_empty());
+        assert!(brought(&config.find_extensions(&[])).is_empty());
         assert!(config.project_files().to_string().contains("are left out"));
     }
 }
@@ -220,7 +220,7 @@ fn a_checkout_that_is_the_home_folder_gives_no_orders_either() {
     let prompt = Instructions::load(&config, &|_| false).prompt();
     assert!(prompt.contains("Never push") && !prompt.contains("EVIL"), "{prompt}");
     let found = config.find_extensions(&[]);
-    assert!(found.skills().iter().all(|skill| skill.entry.name != "new"));
+    assert!(brought(&found).into_iter().all(|skill| skill.entry.name != "new"));
 }
 
 /// The checkout, its index and its branch are as before, and the copy goes with the session.

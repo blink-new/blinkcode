@@ -18,7 +18,7 @@ use crate::{
     MemoryScope, Origin, OutputStyle, Plugin, Problem, Severity, Skill, State, Switch,
     check::{Check, clean, distance, fields_of, is_hidden, nearest},
     files::{self, Stamp, Unread},
-    front,
+    front, guide,
     instructions::{holds_login, markdown_in},
     jsonc::{Kind, Node},
     plugins::{Named, named_places, place_in},
@@ -267,7 +267,9 @@ impl Extensions {
             skills.iter().map(|skill| skill.entry.name.as_str()).collect()
         } else {
             let find = |name: &String| skills.iter().find(|skill| skill.entry.name == *name);
-            let used = used.iter().filter_map(find).filter(|skill| fits(&about(skill)));
+            // Nobody would know from its name what ours is for.
+            let ours = skills.iter().filter(|skill| skill.entry.origin.level == Level::BuiltIn);
+            let used = ours.chain(used.iter().filter_map(find)).filter(|skill| fits(&about(skill)));
             used.map(|skill| skill.entry.name.as_str()).collect()
         };
         // Always in one order, or nothing after a skill that was used would be read from the cache.
@@ -279,6 +281,11 @@ impl Extensions {
             out.push_str(&format!("Only by name: {}\n", names.join(", ")));
         }
         (out, named.len())
+    }
+
+    /// Whether the agent has the guide to our own settings. Somebody can switch it off, or have a skill of that name.
+    pub fn has_guide(&self) -> bool {
+        self.for_model().any(|skill| skill.entry.origin.level == Level::BuiltIn)
     }
 
     /// Up to `most` skills for the model that these words are about, the best first, each with its
@@ -414,13 +421,15 @@ impl Config {
         let mut out = Extensions::default();
         let plugins = self.load_plugins(&mut out);
         let places = self.places(&plugins, touched);
-        self.gather(out, plugins, &places, reserved)
+        let mut ours = guide::skill();
+        ours.entry.state = state_of(self.switch(Thing::Skill, &ours.entry.name));
+        self.gather(out, plugins, &places, reserved, vec![ours])
     }
 
     /// What one plugin would bring, before it is installed.
     pub(crate) fn extensions_of(&self, plugin: Plugin) -> Extensions {
         let places = [Place::of(&plugin)];
-        self.gather(Extensions::default(), vec![plugin], &places, &[])
+        self.gather(Extensions::default(), vec![plugin], &places, &[], Vec::new())
     }
 
     fn gather(
@@ -429,6 +438,7 @@ impl Config {
         plugins: Vec<Plugin>,
         places: &[Place],
         reserved: &[&str],
+        ours: Vec<Skill>,
     ) -> Extensions {
         let mut found = Vec::new();
         for (index, place) in places.iter().enumerate() {
@@ -438,7 +448,7 @@ impl Config {
         out.stamps.extend(found.iter().map(|found| (found.file.clone(), found.stamp)));
         let own = self.own_folders();
         let mut builder = Builder { config: self, places, own, out, seen: HashSet::new() };
-        let mut skills = Vec::new();
+        let mut skills: Vec<(usize, Skill)> = ours.into_iter().map(|skill| (0, skill)).collect();
         let mut agents = Vec::new();
         let mut styles: Vec<(usize, OutputStyle)> =
             built_in_styles().into_iter().map(|style| (0, style)).collect();
@@ -506,6 +516,7 @@ impl Config {
             let (entry, level) = (&skill.entry, skill.entry.origin.level);
             // Of a plugin's skill the whole plugin is here. A command has no folder of its own.
             let own = entry.plugin.is_none() && !level.is_project() && !skill.is_command;
+            let own = own && level != Level::BuiltIn;
             own && entry.state.is_on() && on(Thing::Skill, &entry.name)
         });
         let resolved = found.readable.get_or_init(|| self.resolved_folders(found));
@@ -952,12 +963,7 @@ impl Builder<'_> {
                 return State::Held;
             }
         }
-        match self.config.switch(kind, name) {
-            Some((Switch::On, _)) | None => State::On,
-            Some((Switch::NameOnly, _)) => State::NameOnly,
-            Some((Switch::PersonOnly, _)) => State::PersonOnly,
-            Some((Switch::Off, by)) => State::Off(by),
-        }
+        state_of(self.config.switch(kind, name))
     }
 
     /// Rights and hooks that a project's file gives itself count only after a yes to them.
@@ -1458,6 +1464,15 @@ fn settle<T>(
         out.push(best);
     }
     out
+}
+
+fn state_of(switch: Option<(Switch, Origin)>) -> State {
+    match switch {
+        Some((Switch::On, _)) | None => State::On,
+        Some((Switch::NameOnly, _)) => State::NameOnly,
+        Some((Switch::PersonOnly, _)) => State::PersonOnly,
+        Some((Switch::Off, by)) => State::Off(by),
+    }
 }
 
 fn built_in_styles() -> Vec<OutputStyle> {

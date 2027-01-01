@@ -363,12 +363,16 @@ impl Skill {
 impl Tool for Skill {
     from_spec!();
 
-    fn access(&self, _input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
-        Ok(Access::None)
+    fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
+        let args: SkillArgs = parse(&self.spec, input.clone())?;
+        context.session.access_of_skill(args.skill.trim_start_matches('/'), &args.args)
     }
 
     fn title(&self, input: &Value) -> String {
-        shown(input, "skill")
+        let (name, args) = (shown(input, "skill"), shown(input, "args"));
+        // A change of our settings is shown by itself.
+        let args = args.split('{').next().unwrap_or_default();
+        format!("{name} {args}").trim_end().to_owned()
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {

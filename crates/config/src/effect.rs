@@ -61,6 +61,15 @@ pub(crate) fn is_retired(path: &str) -> bool {
     RETIRED.iter().any(|idle| idle.path == path)
 }
 
+/// Why this value of a setting would do nothing.
+pub(crate) fn why_idle(key: &str, value: &Value) -> Option<String> {
+    let is_in = |idle: &&Idle| {
+        key.strip_prefix(idle.path).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let idle = IDLE.iter().find(is_in)?;
+    (idle.usual.is_none() || value.as_str() != idle.usual).then(|| idle.says())
+}
+
 impl Idle {
     fn is_set(&self, settings: &Value) -> bool {
         let value = settings.pointer(&format!("/{}", self.path.replace('.', "/")));

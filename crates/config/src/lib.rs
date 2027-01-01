@@ -19,6 +19,7 @@
 //! # Ok(()) }
 //! ```
 
+mod change;
 mod check;
 mod company;
 mod config;
@@ -29,6 +30,7 @@ mod files;
 mod fill;
 mod front;
 pub mod git;
+mod guide;
 mod instructions;
 mod jsonc;
 mod keys;
@@ -56,6 +58,7 @@ mod text;
 mod tool_names;
 mod trust;
 
+pub use change::{Change, is_change};
 pub use check::clean;
 pub use company::CompanyRules;
 pub use config::{Config, GUARDING_EVENTS, Options, WriteError, is_event};
@@ -63,6 +66,7 @@ pub use effect::{IDLE, Idle};
 pub use extension::*;
 pub use fetched_rules::{FRESH, LARGEST_RULES, RulesAnswer, RulesToFetch, keep_rules, rules_to_fetch};
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
+pub use guide::{CHECK, GUIDE};
 pub use instructions::{
     InstructionChange, InstructionFile, InstructionState, Instructions, Refuses, holds_login,
     render as render_instructions,

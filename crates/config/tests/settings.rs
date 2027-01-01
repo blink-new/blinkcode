@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 
 use blinkcode_config::{Behavior, Config, Edit, Kind, Level, Severity, Switch, WriteError, settings_schema};
 use blinkcode_protocol::{PermissionMode, model::Effort};
-use common::{World, messages};
+use common::{World, brought, messages};
 use serde_json::{Value, json};
 
 fn path(key: &str) -> Vec<String> {
@@ -605,5 +605,5 @@ fn a_folder_linked_into_itself_ends() {
     common::link("..", world.at("config/agents/up"));
     let config = world.load();
     assert_eq!(config.settings().model.as_deref(), Some("a"));
-    assert!(config.find_extensions(&[]).skills().is_empty());
+    assert!(brought(&config.find_extensions(&[])).is_empty());
 }

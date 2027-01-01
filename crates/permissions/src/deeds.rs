@@ -131,6 +131,7 @@ pub(crate) fn of_access(access: &Access) -> Deed {
             Deed { hosts, network: true, ..Deed::default() }
         }
         Access::Mcp { .. } | Access::Execute { .. } => Deed { anything: true, ..Deed::default() },
+        Access::Settings { file, .. } => files(std::slice::from_ref(file), Does::Changes),
         Access::None => Deed::default(),
     }
 }

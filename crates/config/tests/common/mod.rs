@@ -3,7 +3,7 @@
 
 use std::{fs, path::PathBuf};
 
-use blinkcode_config::{Config, Options, Paths, PolicyError};
+use blinkcode_config::{Config, Extensions, Level, Options, Paths, PolicyError, Skill};
 
 pub struct World {
     _temp: tempfile::TempDir,
@@ -85,6 +85,11 @@ impl World {
     pub fn trusted(&self) -> Config {
         self.load().trust_project(true).unwrap()
     }
+}
+
+/// The skills that somebody brought, without the one that comes with the program.
+pub fn brought(found: &Extensions) -> Vec<&Skill> {
+    found.skills().iter().filter(|skill| skill.entry.origin.level != Level::BuiltIn).collect()
 }
 
 pub fn messages(config: &Config) -> String {

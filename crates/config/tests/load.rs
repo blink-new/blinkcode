@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_config::{Config, Instructions};
-use common::World;
+use common::{World, brought};
 
 /// The middle one of many runs, so that a busy moment of the machine doesn't decide.
 fn typical(what: &str, limit: Duration, mut run: impl FnMut()) {
@@ -80,7 +80,7 @@ fn a_normal_project_loads_in_5_ms() {
         let config = Config::load(options.clone()).unwrap();
         black_box(Instructions::load(&config, &|_| false).prompt());
         black_box(config.memory_prompt());
-        assert_eq!(config.find_extensions(&[]).skills().len(), 20);
+        assert_eq!(brought(&config.find_extensions(&[])).len(), 20);
     });
 }
 
@@ -98,7 +98,7 @@ fn two_thousand_skills_do_not_hold_up_the_start() {
     });
     let config = Config::load(options).unwrap();
     typical("finding 2,000 skills", Duration::from_millis(60), || {
-        assert_eq!(config.find_extensions(&[]).skills().len(), 2000);
+        assert_eq!(brought(&config.find_extensions(&[])).len(), 2000);
     });
 }
 

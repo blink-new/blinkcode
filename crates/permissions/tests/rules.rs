@@ -1237,3 +1237,34 @@ fn the_strictest_reason_says_who_may_answer() {
     let got = world.run(&world_open, AcceptEdits, "cp README.md .git/hooks/pre-commit");
     assert_eq!((got.action, got.answered_by), (Ask, AnsweredBy::Hook), "{}", got.reason);
 }
+
+/// F-0148: only the person says yes to a change of our own settings. No rule lets it through and none is offered,
+/// and a rule that refuses still does.
+#[test]
+fn a_change_of_the_settings_is_a_question_for_the_person() {
+    let world = World::new();
+    let access = || Access::Settings {
+        file: world.root.join("settings.json"),
+        rows: Vec::new(),
+        opens: Vec::new(),
+        idle: Vec::new(),
+    };
+    let input = json!({"skill": "blinkcode", "args": "set {}"});
+    let all = ["Skill", "Skill(blinkcode)", "Edit", "Write", "Bash(*)", "*"];
+    for rules in [RuleSet::new(), allow(&all)] {
+        for (mode, action) in
+            [(Default, Ask), (AcceptEdits, Ask), (Auto, Ask), (Plan, Deny), (DontAsk, Deny), (Bypass, Allow)]
+        {
+            for sandbox in [true, false] {
+                let engine = world.engine(rules.clone(), sandbox);
+                let got = engine.decide(&Call { tool: "Skill", input: &input, access: &access(), mode });
+                assert_eq!(got.action, action, "{mode:?}: {}", got.reason);
+                assert!(got.offer.is_none(), "{mode:?}");
+                assert!(action != Ask || got.answered_by == AnsweredBy::Person, "{mode:?}");
+            }
+        }
+    }
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Skill(blinkcode)"), true);
+    let got = engine.decide(&Call { tool: "Skill", input: &input, access: &access(), mode: Bypass });
+    assert_eq!(got.action, Deny, "{}", got.reason);
+}

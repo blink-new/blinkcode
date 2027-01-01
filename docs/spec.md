@@ -36,6 +36,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 - If a refusal can't be read at all, or the file is cut off, the program becomes careful until it is corrected: no allow rule counts, the sandbox stays on, and every call is asked about.
 - A company policy with any mistake in it stops the start, and the message names the file.
 - A file that breaks while a session runs keeps its last good content.
+- **The agent changes settings in one way only, and never sees the file,** because keys can be in it. It names what it wants to set or take out. You see the lines that go and come, what they open, and what of them would have no effect. Only you answer that: no rule, no hook and no judge does. In full access nobody is asked, and a line in the conversation says what changed. `/config undo` takes the last change back. Its tools for files leave your settings and those of the project alone. A key is refused, and the variable it is in is named instead.
 
 **No migration.** Where another tool's public format exists, we read it as it is: `AGENTS.md`, `CLAUDE.md`, `.claude/{settings.json,agents,skills,commands,rules}`, `.agents/skills`, `.mcp.json`. Our own file wins over a foreign one with the same name. The `/context` screen shows which file each instruction came from.
 

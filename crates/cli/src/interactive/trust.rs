@@ -16,7 +16,7 @@ use super::{
     servers::Desk,
     status::{self, About},
 };
-use crate::session::{BLINK, SESSION_START, refuses};
+use crate::session::{BLINK, Live, SESSION_START, refuses};
 
 /// Longer than any session takes to start. It only keeps a thread from waiting for ever.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -93,6 +93,12 @@ impl Waiting {
         if let Some(held) = self.0.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             held.saved.notify_one();
         }
+    }
+
+    /// What holds in the session, once it has started.
+    pub fn live(&self) -> Result<Arc<Live>, String> {
+        let held = self.started();
+        held.as_ref().map(|held| Arc::clone(&held.about.live)).ok_or("The session hasn't started yet".into())
     }
 
     /// What `/status` says.

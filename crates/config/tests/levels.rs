@@ -5,7 +5,7 @@
 mod common;
 
 use blinkcode_config::{Behavior, Config, HeldBack, Instructions, Kind, Level, Levels, State, Switch};
-use common::World;
+use common::{World, brought};
 
 /// A person and a project that both bring one of everything.
 fn world() -> World {
@@ -68,7 +68,8 @@ fn what_is_left_out_brings_nothing_and_still_protects() {
         let found: Vec<&str> = instructions.files().iter().map(|file| file.text.trim()).collect();
         assert_eq!(found, words, "{sources}");
         let extensions = config.find_extensions(&[]);
-        let names: Vec<&str> = extensions.skills().iter().map(|skill| skill.entry.name.as_str()).collect();
+        let names: Vec<&str> =
+            brought(&extensions).into_iter().map(|skill| skill.entry.name.as_str()).collect();
         assert_eq!(names, skills, "{sources}");
         let held = [config.held_back(), extensions.held_back(), instructions.held_back()].concat();
         let left_out = |held: &&HeldBack| !config.levels().has(held.origin.level);

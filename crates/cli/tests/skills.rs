@@ -77,7 +77,10 @@ async fn a_skill_that_is_not_there_is_no_failure() {
     let row = screen.lines().find(|row| row.contains("relase")).unwrap_or_default();
     assert!(row.contains("not found"), "{screen}");
     assert!(!screen.contains("failed") && !screen.contains("There are:"), "{screen}");
-    assert!(last_text(&stage.asked()[1]).contains("There are: release"), "the model hears what there is");
+    assert!(
+        last_text(&stage.asked()[1]).contains("There are: blinkcode, release"),
+        "the model hears what there is"
+    );
     assert_eq!(leave(terminal), 0);
 }
 
@@ -285,7 +288,9 @@ async fn a_folder_that_became_a_link_opens_nothing() {
 #[tokio::test]
 async fn no_skills_cost_nothing() {
     let stage = Stage::new([Reply::text("a")]).await;
-    stage.run(&["-p", "hi"]).await;
+    // Ours is there for everybody until somebody switches it off.
+    let off = r#"{"enabled": {"skills": {"blinkcode": "off"}}}"#;
+    stage.run(&["-p", "hi", "--settings", off]).await;
     let first = stage.asked()[0].to_string();
     assert!(!first.contains("\"Skill\"") && !first.contains("<skills>"), "{first}");
 }

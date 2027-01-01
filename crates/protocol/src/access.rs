@@ -31,6 +31,29 @@ pub enum Access {
         server: String,
         tool: String,
     },
+    /// A change to the settings of Blink Code itself. Whoever asked for it doesn't see the file.
+    Settings {
+        file: PathBuf,
+        rows: Vec<SettingsRow>,
+        /// What can happen afterwards that can't now, one sentence each.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        opens: Vec<String>,
+        /// What would have no effect, and why.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        idle: Vec<String>,
+    },
+}
+
+/// One setting before and after a change, as it stands in the file. A key in it is hidden.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsRow {
+    /// `providers.mine.baseUrl`
+    pub key: String,
+    /// None when it isn't there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

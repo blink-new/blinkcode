@@ -9,7 +9,7 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin};
+use blinkcode_config::{Behavior, Config, Edit, Extensions, GUIDE, Level, MemoryScope, Origin};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
     Action, Call, Evaluation, Hold, Made, NotTaken, PermissionEngine, Places, RuleSet,
@@ -400,7 +400,17 @@ impl Rules {
         let brought = self.brought.iter().filter(|folder| on.contains(*folder));
         let notes = [MemoryScope::Project, MemoryScope::User].map(|scope| config.memory(scope));
         let places = brought.fold(places, Places::with_readable);
-        notes.iter().fold(places, |places, notes| places.with_open(notes.folder()))
+        let places = notes.iter().fold(places, |places, notes| places.with_open(notes.folder()));
+        if !self.found.has_guide() {
+            return places;
+        }
+        // The guide changes them, and shows the person what goes and what comes.
+        let files =
+            [(Level::User, "set"), (Level::Project, "set project"), (Level::ProjectLocal, "set local")];
+        files.iter().fold(places, |places, (level, head)| {
+            let way = format!("Change it with Skill: `{GUIDE}`, and as args `{head} {{…}}`.");
+            config.file_of(*level).iter().fold(places, |places, file| places.with_settings(file, &way))
+        })
     }
 
     /// Whether a rule refuses to read a file, for instructions.

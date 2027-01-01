@@ -6,7 +6,10 @@ use blinkcode_tui::settings::{Configured, Kept, Switch};
 use serde_json::Value;
 
 use super::look;
-use crate::out;
+use crate::{
+    out,
+    session::{Live, counts_now},
+};
 
 /// In place of a value: take it out of my file.
 const UNSET: &str = "unset";
@@ -33,6 +36,14 @@ pub fn kept(config: &Config) -> Kept {
 
 fn my_file(config: &Config) -> String {
     out::short(&config.file_of(Level::User).unwrap_or_default().display().to_string())
+}
+
+/// Behind `/config`: takes back what the agent changed last.
+pub const UNDO: &str = "undo";
+
+pub fn undo(live: &Live) -> Result<Configured, String> {
+    let (new, names) = live.take_back()?;
+    Ok(Configured { look: Some(look::of(&new)), ..said(format!("Taken back: {names}")) })
 }
 
 /// Writes `key=value` to the person's own file. Without a value it says what holds now.
@@ -118,12 +129,10 @@ fn said(words: String) -> Configured {
     Configured { said: words, ..Configured::default() }
 }
 
-/// What a session looks up while it runs. Everything else it was started with.
+/// A model and how hard it thinks change in this session, too.
 fn from_when(key: &str) -> &'static str {
-    let at_the_start = ["screen.mouse", "screen.fullScreen", "screen.screenReader"].contains(&key);
-    let live = ["screen.", "permissions.allow", "permissions.ask", "permissions.deny"];
-    let is_live = ["model", "effort"].contains(&key) || live.iter().any(|start| key.starts_with(start));
-    if is_live && !at_the_start { "applies now" } else { "restart Blink Code to apply" }
+    let is_live = ["model", "effort"].contains(&key) || counts_now(key);
+    if is_live { "applies now" } else { "restart Blink Code to apply" }
 }
 
 /// Texts without quotes, and lists with commas, as a person types them.

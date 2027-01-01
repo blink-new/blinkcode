@@ -31,6 +31,8 @@ pub struct Offered {
     pub asks_behind: bool,
     /// Why the list is empty or may be old.
     pub problem: Option<String>,
+    /// Those of `own` that the provider doesn't name, although it names others.
+    pub unlisted: Vec<String>,
 }
 
 /// What has been answered so far, in the order of the whole.
@@ -78,14 +80,15 @@ fn at<'a>(config: &Config, provider: &str, name: &'a str) -> Option<&'a str> {
     }
 }
 
-async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered> {
+/// One of them. None when it isn't set up and nobody named it in the settings.
+pub async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered> {
     let own = config.settings().providers.get(&provider);
     let prefix = if provider == BLINK { String::new() } else { format!("{provider}:") };
     // What is said about a key is for a session, not for a list.
     let notes = Notes::new(true);
     let client = match connect(cli, config, &prefix, &notes).await {
         Ok(connected) => connected.client,
-        Err(failure) if failure.exit == Exit::SignIn => return None,
+        Err(failure) if failure.exit == Exit::SignIn && own.is_none() => return None,
         Err(failure) => {
             return Some(Offered {
                 title: provider.clone(),
@@ -95,6 +98,7 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
                 is_local: false,
                 asks_behind: false,
                 problem: Some(failure.message),
+                unlisted: Vec::new(),
             });
         }
     };
@@ -107,6 +111,9 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         asked.await.err()
     };
     let refused = matches!(problem, Some(ModelError::SignIn { .. }));
+    let listed: BTreeSet<String> = client.catalog().list().iter().map(|model| model.id.clone()).collect();
+    let is_missing = |name: &&String| !listed.is_empty() && !listed.contains(client.name_there(name));
+    let unlisted = own.iter().flat_map(|own| own.models.keys()).filter(is_missing).cloned().collect();
     let mut known: Vec<ModelInfo> = client
         .catalog()
         .list()
@@ -146,5 +153,5 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
     let asks_behind = client.wants_zero_retention();
     let own = own.iter().flat_map(|own| own.models.keys()).map(|name| format!("{prefix}{name}")).collect();
     let title = client.endpoint().title().to_owned();
-    Some(Offered { provider, title, own, models, is_local, asks_behind, problem })
+    Some(Offered { provider, title, own, models, is_local, asks_behind, problem, unlisted })
 }

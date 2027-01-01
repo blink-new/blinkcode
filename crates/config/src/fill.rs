@@ -12,9 +12,9 @@
 use std::path::Path;
 
 use crate::{
-    Config, Plugin, Skill,
+    Config, Level, Plugin, Skill,
     files::{self, Unread},
-    front, text,
+    front, guide, text,
 };
 
 const LARGEST: u64 = 256 * 1024;
@@ -71,6 +71,10 @@ impl Config {
         context: FillContext<'_>,
     ) -> Result<Filled, FillError> {
         let name = &skill.entry.name;
+        if skill.entry.origin.level == Level::BuiltIn {
+            let text = guide::text(self, context.args);
+            return Ok(Filled { parts: vec![FilledPart::Text(text)], ..Filled::default() });
+        }
         let broken = |why: String| FillError::Broken { name: name.clone(), why };
         let content = files::read(&skill.entry.origin.file, LARGEST).map_err(|error| match error {
             Unread::Missing => FillError::Gone(name.clone()),

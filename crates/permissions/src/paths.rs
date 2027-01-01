@@ -22,6 +22,8 @@ pub struct Places {
     pub(crate) readable: Vec<PathBuf>,
     /// Our own settings and data. Writing there is always a question.
     pub(crate) own: Vec<PathBuf>,
+    /// Files with our settings that the tools for files leave alone, each with the way in which they change.
+    settings: Vec<(Vec<String>, String)>,
     pub(crate) home: Option<PathBuf>,
     /// Keys and logins. Nothing reads them, unless a rule names the file.
     pub(crate) private: Vec<PathBuf>,
@@ -164,6 +166,23 @@ impl Places {
         let real = self.lead(folder.into());
         self.own.push(real);
         self
+    }
+
+    /// A file with our settings. No tool for files changes it, because keys may be in it and the person has to see
+    /// what a change opens. `way` says to the agent how it's done.
+    #[must_use]
+    pub fn with_settings(mut self, file: &Path, way: &str) -> Self {
+        let spot = Spot::new(file);
+        for names in spot.both().map(careless_names) {
+            self.settings.push((names, way.to_owned()));
+        }
+        self
+    }
+
+    /// How this file is changed, when it is one of those.
+    pub(crate) fn way_to_change(&self, spot: &Spot) -> Option<&str> {
+        let is_it = |names: &Vec<String>| spot.both().any(|path| careless_names(path) == *names);
+        self.settings.iter().find(|(names, _)| is_it(names)).map(|(_, way)| way.as_str())
     }
 
     /// Keys, logins and what else no tool may read: the list that the sandbox hides.

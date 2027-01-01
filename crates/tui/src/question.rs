@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
+use blinkcode_protocol::{Access, Decision, SettingsRow, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
@@ -810,7 +810,7 @@ fn covers(rule: &str, access: &Access) -> bool {
         Access::Write { .. } => {
             ["Edit", "Write"].iter().any(|name| inside(name).is_some_and(|rule| !rule.is_empty()))
         }
-        Access::None => false,
+        Access::None | Access::Settings { .. } => false,
     }
 }
 
@@ -920,8 +920,16 @@ impl Permission {
     }
 
     /// Which file it is about, when the title has no room for its whole path, and where it really is, when a link
-    /// leads there. In full, because this is what a yes is for.
+    /// leads there. And what a change to the settings opens. In full, because this is what a yes is for.
     pub fn places(&self, root: &str, width: usize, out: &mut Vec<Line>) {
+        if let Access::Settings { opens, idle, .. } = &self.access {
+            let named =
+                opens.iter().map(|text| ("Risk", text)).chain(idle.iter().map(|text| ("No effect", text)));
+            for (name, words) in named {
+                let words = Line::new(&text::exact(words).replace('\n', " "), TEXT);
+                frame::fact(name, WARN, &words, width, out);
+            }
+        }
         let (Access::Read { paths } | Access::Write { paths }) = &self.access else { return };
         let (named, places) = self.named(paths);
         if let [only] = named {
@@ -951,6 +959,11 @@ impl Permission {
             Access::Network { .. } => "Open this address?".to_owned(),
             Access::Mcp { server, tool } => {
                 format!("Use {} from {}?", text::exact(tool), text::exact(server))
+            }
+            Access::Settings { file, .. } => {
+                let of_project = !root.is_empty() && file.starts_with(root);
+                let whose = if of_project { "the settings of this project" } else { "your settings" };
+                format!("Change {whose}?")
             }
         };
         if let Some(agent) = &self.agent {
@@ -1030,6 +1043,7 @@ impl Permission {
             Access::Mcp { .. } | Access::None => {
                 quoted(&self.arguments(), Language::named("json"), out);
             }
+            Access::Settings { rows, .. } => settings_diff(rows).rows(width, usize::MAX, out),
         }
     }
 
@@ -1075,7 +1089,7 @@ impl Permission {
             Access::Read { paths } | Access::Write { paths } => paths.iter().any(|path| in_path(path)),
             Access::Network { url } => url.contains('`'),
             Access::Mcp { server, tool } => server.contains('`') || tool.contains('`'),
-            Access::None => self.call.name.contains('`'),
+            Access::None | Access::Settings { .. } => self.call.name.contains('`'),
         }
     }
 
@@ -1093,6 +1107,9 @@ impl Permission {
             let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
             frame::fact(name, TEXT.bold(), &value, width, out);
         };
+        if let Access::Settings { file, .. } = &self.access {
+            fact("File", &file.display().to_string());
+        }
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
             if let Some(reason) = unconfined_reason {
                 fact("Agent", reason.trim());
@@ -1103,6 +1120,17 @@ impl Permission {
             }
         }
     }
+}
+
+/// What goes and what comes, one line each, as in the change of a file.
+fn settings_diff(rows: &[SettingsRow]) -> Diff {
+    let mut lines = Vec::new();
+    for row in rows {
+        let line = |value: &String| text::exact(&format!("{}: {value}", row.key)).into_owned();
+        lines.extend(row.before.iter().map(|value| (Change::Removed, line(value))));
+        lines.extend(row.after.iter().map(|value| (Change::Added, line(value))));
+    }
+    Diff { hunks: vec![Hunk { old_start: 0, new_start: 0, lines }], ..Diff::default() }
 }
 
 /// How many files a patch names, read as the tool reads it. What it writes into them starts with another sign.
@@ -1173,6 +1201,41 @@ mod tests {
             preview: None,
             is_new: false,
         }
+    }
+
+    /// F-0148: what a change to the settings opens is there in every window that takes an answer, and no rule is offered.
+    #[test]
+    fn what_a_change_of_the_settings_opens_never_gives_way() {
+        let row = |at: usize| SettingsRow {
+            key: format!("permissions.allow{at}"),
+            before: (at == 0).then(|| "\"Read\"".into()),
+            after: Some("\"Bash\"".into()),
+        };
+        let access = Access::Settings {
+            file: "/home/me/.config/blinkcode/settings.json".into(),
+            rows: (0..30).map(row).collect(),
+            opens: vec!["Commands run without the sandbox.".into()],
+            idle: vec!["`language` has no effect in this version.".into()],
+        };
+        let mut questions = Questions::default();
+        questions.ask(Permission { access, rule: None, ..run("r", "") });
+        assert_eq!(questions.choices(), [Choice::Yes, Choice::No, Choice::Instead]);
+        let mut shown = 0;
+        for height in 1..50 {
+            let panel = text(&questions.rows(70, height));
+            if !panel.contains("Yes, this once") {
+                continue;
+            }
+            shown += 1;
+            for there in
+                ["Change your settings?", "Commands run without the sandbox.", "No effect", "\"Bash\""]
+            {
+                assert!(panel.contains(there), "{height}: {there}\n{panel}");
+            }
+        }
+        assert!(shown > 35, "{shown}");
+        let panel = text(&questions.rows(70, 60));
+        assert!(panel.contains("−  permissions.allow0: \"Read\"") && panel.contains("File"), "{panel}");
     }
 
     /// Its words stand in quotes and in one row, whatever is in them, and never in the place of the command.

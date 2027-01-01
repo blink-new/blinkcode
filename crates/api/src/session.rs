@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use blinkcode_protocol::{PermissionMode, Question, Todo, ToolSpec};
+use blinkcode_protocol::{Access, PermissionMode, Question, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
 
@@ -18,6 +18,12 @@ pub trait SessionHost: Send + Sync {
 
     /// Run a subagent. Returns its report, or at once with its id when it goes on by itself.
     async fn run_agent(&self, request: AgentRequest) -> Result<ToolOutput, ToolError>;
+
+    /// What calling a skill with these words touches. Most only give their text. The one about our own settings can
+    /// be asked to change them.
+    fn access_of_skill(&self, _name: &str, _args: &str) -> Result<Access, ToolError> {
+        Ok(Access::None)
+    }
 
     /// The instructions of a skill, with `args` filled in.
     async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError>;

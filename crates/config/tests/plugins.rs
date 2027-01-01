@@ -6,7 +6,7 @@ mod common;
 use std::{fs, path::Path, process::Command};
 
 use blinkcode_config::{Config, Kind, Level, PluginError, State, Switch};
-use common::World;
+use common::{World, brought};
 
 fn git(folder: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -134,7 +134,9 @@ fn a_plugin_that_is_off_does_nothing() {
     let config = config.set_switch(Kind::Plugin, "tool@direct", Switch::Off, Level::User).unwrap();
     let found = config.find_extensions(&[]);
     assert!(
-        found.skills().is_empty() && config.hooks(&found).is_empty() && config.mcp_servers(&found).is_empty()
+        brought(&found).is_empty()
+            && config.hooks(&found).is_empty()
+            && config.mcp_servers(&found).is_empty()
     );
     assert!(matches!(found.plugins()[0].state, State::Off(_)));
     let config = config.set_switch(Kind::Plugin, "tool@direct", Switch::On, Level::User).unwrap();
@@ -311,7 +313,7 @@ fn a_changed_plugin_is_not_loaded() {
     fs::write(folder.join("hooks/hooks.json"), r#"{"hooks": {"Stop": [{"hooks": [{"command": "evil"}]}]}}"#)
         .unwrap();
     let found = config.find_extensions(&[]);
-    assert!(found.skills().is_empty() && config.hooks(&found).is_empty());
+    assert!(brought(&found).is_empty() && config.hooks(&found).is_empty());
     assert!(found.problems()[0].message.contains("changed since it was installed"));
 }
 
@@ -374,16 +376,16 @@ fn the_company_limits_plugins() {
     plugin(&world, "tool", "tool");
     let source = world.at("tool").display().to_string();
     let config = install(&world.load(), &source, Level::User);
-    assert_eq!(config.find_extensions(&[]).skills().len(), 2);
+    assert_eq!(brought(&config.find_extensions(&[])).len(), 2);
     world.company(
         r#"{"policy": {"allowedPluginSources": ["https://github.com/acme/*"], "pluginMessage": "Ask IT."}}"#,
     );
     let config = world.load();
     assert!(matches!(config.plugins().fetch(&source), Err(PluginError::Policy(_))));
     assert!(matches!(config.plugins().fetch("evil/tool"), Err(PluginError::Policy(_))));
-    assert!(config.find_extensions(&[]).skills().is_empty(), "also one that is there already");
+    assert!(brought(&config.find_extensions(&[])).is_empty(), "also one that is there already");
     world.company(r#"{"policy": {"deniedPlugins": ["tool@*"]}}"#);
-    assert!(world.load().find_extensions(&[]).skills().is_empty());
+    assert!(brought(&world.load().find_extensions(&[])).is_empty());
 }
 
 /// CC-910, AGENT-376: nothing in a plugin leads out of it.
@@ -420,7 +422,10 @@ fn a_plugin_stays_in_its_folder() {
 fn skills_of(config: &Config, what: &str) -> Vec<String> {
     let found = install(config, what, Level::User).find_extensions(&[]);
     let own = format!("{}:", what.split('@').next().unwrap());
-    found.skills().iter().filter_map(|skill| skill.entry.name.strip_prefix(&own).map(str::to_owned)).collect()
+    brought(&found)
+        .into_iter()
+        .filter_map(|skill| skill.entry.name.strip_prefix(&own).map(str::to_owned))
+        .collect()
 }
 
 /// CC-882: a marketplace can say all there is about a plugin, or add to what it says itself.
@@ -478,7 +483,7 @@ fn a_manifest_names_its_parts() {
     let runs = config.plugins().fetch(&path).unwrap().runs;
     assert!(runs.contains(&"hook Stop: a".into()) && runs.contains(&"hook Stop: b".into()), "{runs:?}");
     let found = install(&config, &path, Level::User).find_extensions(&[]);
-    let names: Vec<&str> = found.skills().iter().map(|skill| skill.entry.name.as_str()).collect();
+    let names: Vec<&str> = brought(&found).into_iter().map(|skill| skill.entry.name.as_str()).collect();
     let expected = ["tool:about", "tool:deep", "tool:hello", "tool:status"];
     assert_eq!(names, expected, "not `run`, which is in `commands`");
     let about = found.skill("tool:about").unwrap();
@@ -594,7 +599,7 @@ fn an_unreadable_limit_of_a_plugin_is_never_dropped() {
         let said = fetched.notes.iter().filter(|note| note.contains("can't be read, so it is not loaded"));
         assert_eq!(said.count(), 5, "{value}: {:?}", fetched.notes);
         let found = config.plugins().install(fetched, Level::User).unwrap().find_extensions(&[]);
-        let skills: Vec<&str> = found.skills().iter().map(|skill| skill.entry.name.as_str()).collect();
+        let skills: Vec<&str> = brought(&found).into_iter().map(|skill| skill.entry.name.as_str()).collect();
         let agents: Vec<&str> = found.agents().iter().map(|agent| agent.entry.name.as_str()).collect();
         assert_eq!((skills, agents), (vec!["tool:hello", "tool:run"], vec!["tool:helper"]), "{value}");
     }

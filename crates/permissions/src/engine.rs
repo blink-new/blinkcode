@@ -684,6 +684,17 @@ impl<'e> View<'e> {
             Access::Mcp { server, .. } => {
                 self.mode_or_ask(call, format!("a tool from {server} needs approval in this mode"))
             }
+            // Only the person says yes to it. No rule lets it through, and none is offered.
+            Access::Settings { .. } => match call.mode {
+                PermissionMode::Bypass if !self.engine.careful => {
+                    Finding::new(Answer::Fine, "Full access asks nothing")
+                }
+                PermissionMode::Plan => {
+                    Finding::new(Answer::Deny, "it changes your settings, and Plan mode changes nothing")
+                }
+                _ => Finding::new(Answer::Ask, "no rule can allow a change to your settings")
+                    .at_least(AnsweredBy::Person),
+            },
             Access::None | Access::Execute { .. } if self.engine.careful => Finding::careful(),
             Access::None | Access::Execute { .. } => {
                 Finding::new(Answer::Fine, "it touches nothing outside this conversation")
@@ -786,7 +797,11 @@ impl<'e> View<'e> {
     fn files(self, call: &Call<'_>, paths: &[PathBuf], writes: bool) -> Finding {
         let mut worst: Option<Finding> = None;
         for path in paths {
-            let place = Where::At(vec![Spot::new(path)]);
+            let spot = Spot::new(path);
+            if let Some(way) = self.engine.places.way_to_change(&spot).filter(|_| writes) {
+                return Finding::new(Answer::Deny, format!("{} holds settings. {way}", path.display()));
+            }
+            let place = Where::At(vec![spot]);
             let file = FileUse {
                 shown: path.display().to_string(),
                 place,
@@ -1854,7 +1869,7 @@ impl<'e> View<'e> {
                 Offer { rule: format!("mcp__{server}__{tool}"), covers: format!("{tool} of {server}") }
             }
             Access::Read { .. } | Access::Write { .. } => for_file(finding.file.as_ref()?)?,
-            Access::None | Access::Execute { .. } => return None,
+            Access::None | Access::Execute { .. } | Access::Settings { .. } => return None,
         };
         let ready = self.try_out(&offer.rule)?;
         let view = View { extra: Some(&ready), ..self };
