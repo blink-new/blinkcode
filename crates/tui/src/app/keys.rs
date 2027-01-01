@@ -860,6 +860,17 @@ impl App {
             self.say("Choose one from the list");
             return true;
         }
+        if let Asked::Engine(Command::SetModel { model }) = &asked
+            && let Some(provider) = self.who_does_not_list(model)
+        {
+            // It may be new there, or a slip that would stay for all sessions.
+            let (name, provider) = (text::exact(model).into_owned(), text::exact(provider).into_owned());
+            if !self.is_confirmed(text) {
+                self.answered = Some(text.to_owned());
+                self.say(&format!("{provider} doesn't list a model {name}    enter use it anyway"));
+                return true;
+            }
+        }
         if self.is_chosen {
             (self.browsing, self.unsent) = (None, None);
         } else {

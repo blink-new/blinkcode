@@ -346,6 +346,42 @@ fn a_model_and_a_level_are_kept_from_everywhere() {
     assert_eq!(saves(&mut person), Vec::<String>::new());
 }
 
+/// A slip would stay for all sessions, so a name that a provider doesn't list takes a second Enter. Where nobody
+/// knows the models of a provider, and for Blink, one is enough.
+#[test]
+fn a_name_that_the_provider_does_not_list_is_asked_about_once() {
+    let listed = |name: &str| Choice {
+        value: name.into(),
+        model: Some(Model { id: name.into(), name: name.into(), ..Model::default() }),
+        ..Choice::default()
+    };
+    let chooses = |in_use: &str, typed: &str| {
+        let mut person = starts_with("default");
+        person.sees(None, json!({"type": "model_changed", "model": in_use}));
+        person.app.set_models(["zai/glm", "work:coder", "work:small:8b"].map(listed).to_vec(), false);
+        person.types(&format!("/model {typed}"));
+        let screen = person.press(Code::Enter);
+        (person, screen)
+    };
+    for (in_use, typed) in [("coder", "/model"), ("zai/glm", "work:/model")] {
+        let (mut person, screen) = chooses(in_use, typed);
+        assert!(screen.contains("work doesn't list a model"), "{screen}");
+        assert_eq!((person.sent(), saves(&mut person)), (vec![], vec![]), "{screen}");
+        person.press(Code::Enter);
+        assert_eq!(person.sent(), [Command::SetModel { model: typed.into() }]);
+    }
+    for (in_use, typed, meant) in [
+        ("coder", "small:8b", "work:small:8b"),
+        ("zai/glm", "work:small:8b", "work:small:8b"),
+        ("coder", "blink:zai/new", "blink:zai/new"),
+        ("coder", "other:new", "other:new"),
+        ("zai/glm", "zai/new", "zai/new"),
+    ] {
+        let (mut person, screen) = chooses(in_use, typed);
+        assert_eq!(person.sent(), [Command::SetModel { model: meant.into() }], "{in_use} {typed}: {screen}");
+    }
+}
+
 /// A level that is chosen in the list of models goes with its model, in one answer.
 #[test]
 fn a_level_beside_a_model_is_kept_with_it() {
