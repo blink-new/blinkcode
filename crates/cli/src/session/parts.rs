@@ -149,6 +149,12 @@ impl ModelCatalog for Models {
         if self.is_at_blink(model) { self.who_pays.claim(usd) } else { Claim::default() }
     }
 
+    /// As in the settings: the models of Blink have no provider before their name.
+    fn called(&self, model: &str) -> String {
+        let of_blink = model.strip_prefix(BLINK).and_then(|rest| rest.strip_prefix(':'));
+        of_blink.unwrap_or(model).to_owned()
+    }
+
     fn learn_cost(&self, model: &str, cost: &Cost, at_price: Option<f64>) {
         if self.is_at_blink(model) {
             self.who_pays.learn(cost, at_price);

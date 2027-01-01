@@ -40,8 +40,9 @@ pub fn blink(config: &Config, hosts: &Hosts) -> Endpoint {
     let is_blink = endpoint.base_url == usual || endpoint.stays_here();
     endpoint.dialect.zero_retention &= is_blink;
     if endpoint.base_url != usual {
-        // Nor may they unpack.
+        // Nor may they unpack, or hand on a tool that comes later.
         endpoint.dialect.gzip_up_to = None;
+        endpoint.dialect.late_tools.clear();
     }
     endpoint.keeps_nothing = is_blink && keeps_nothing(config, BLINK);
     endpoint

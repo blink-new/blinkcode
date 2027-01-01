@@ -434,9 +434,15 @@ async fn a_yes_to_the_command_for_a_key_counts_at_once() {
         "listModels": false, "models": {"m": {"contextWindow": 200_000}}});
     write_settings(&stage, &json!({"providers": {"work": work}}));
     let ended = stage.run(&["-p", "go", "--model", "work:m"]).await;
-    for part in ["need your approval", "`blinkcode trust`", "by its full path"] {
+    for part in ["need your approval", "`/trust` in a session", "`--trust`", "by its full path"] {
         assert!(ended.stderr.contains(part), "{part} is missing: {}", ended.stderr);
     }
+
+    // Whoever looks at the whole doesn't run it, and doesn't call it a model without a key.
+    let mut doctor = stage.command(&["doctor"]);
+    doctor.env_remove("BLINK_API_KEY").env("BLINKCODE_MODEL", "work:m");
+    let doctor = stage.end(doctor, None).await.stdout;
+    assert!(doctor.contains("work:m gets its key from the command in `apiKeyHelper`"), "{doctor}");
 
     let terminal = open(&stage, &["--model", "work:m"], &[]);
     terminal.wait_for("1 item from this project is off until you trust it").unwrap();

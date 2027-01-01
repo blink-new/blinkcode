@@ -89,7 +89,7 @@ impl Call<'_> {
     /// A request without tools can't get any later: Claude refuses a list in which all wait.
     fn takes_late_tools(&self) -> bool {
         let is_refused = ["defer_loading", "tool_reference", "additional_tools"];
-        self.endpoint.dialect.late_tools
+        self.endpoint.dialect.late_tools.contains(&self.origin.format)
             && self.profile.late_tools == Some(self.origin.format)
             && !self.request.tools.is_empty()
             && is_refused.iter().all(|field| self.may_send(field))

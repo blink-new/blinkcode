@@ -105,10 +105,10 @@ pub struct Dialect {
     pub refuses: Vec<String>,
     /// Whether long tool arguments can be asked for as they are written, instead of whole.
     pub eager_tools: bool,
-    /// Takes tools in the middle of a conversation the way the maker of the model wants them. It is on
-    /// at the makers' own addresses alone. **Off at Blink and OpenRouter, because nobody has measured
-    /// yet whether they hand it on**: a tool that got lost on the way would be missing without a word.
-    pub late_tools: bool,
+    /// The forms in which it takes tools in the middle of a conversation, the way the maker of the model wants
+    /// them. **Only where somebody has seen that they arrive**: a tool that got lost on the way would be
+    /// missing without a word. Blink hands on those of Messages, and refuses the two other ways.
+    pub late_tools: Vec<Format>,
     /// Google and Amazon want the version of the Messages form in the body.
     pub version_in_body: Option<String>,
     /// The server unpacks requests that came with gzip, up to this many bytes when unpacked. A longer
@@ -164,7 +164,7 @@ impl Default for Dialect {
             ends_without_reason: false,
             refuses: Vec::new(),
             eager_tools: false,
-            late_tools: false,
+            late_tools: Vec::new(),
             version_in_body: None,
             gzip_up_to: None,
             body: Map::new(),
@@ -198,6 +198,11 @@ impl Dialect {
                 }
                 ("cacheFormat", Value::String(format)) if format == "alibaba" => {
                     ("chatCacheMarks", Value::from("messages"))
+                }
+                // Each model has one form for it, so all of them are a yes.
+                ("lateTools", Value::Bool(is_on)) => {
+                    let all = [Format::Chat, Format::Responses, Format::Messages];
+                    ("lateTools", if *is_on { serde_json::json!(all) } else { serde_json::json!([]) })
                 }
                 (name, value) => {
                     let known = ALSO_CALLED.iter().find(|(other, _)| *other == name);
