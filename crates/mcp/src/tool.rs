@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{GoesOn, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{Access, ToolContent, ToolSpec};
 use serde_json::{Value, json};
 use tokio::{sync::mpsc::UnboundedSender, time::Instant};
@@ -109,10 +109,11 @@ impl Tool for McpTool {
                     };
                     session.background_event(&note_id, note, true);
                 });
-                Ok(ToolOutput::text(format!(
+                let text = format!(
                     "{why}, so it goes on in the background as {id}. You will be told when it is done. Go on with other \
                      work and don't call it again."
-                )))
+                );
+                Ok(ToolOutput { goes_on: Some(GoesOn { id, began_there: false }), ..ToolOutput::text(text) })
             }
         }
     }
