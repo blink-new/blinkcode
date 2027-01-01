@@ -97,6 +97,18 @@ async fn claude_gets_a_reference_and_a_description_that_waits() {
     );
 }
 
+/// Blink hands that on. The ways of the two others it refuses, so their models read the description.
+#[tokio::test]
+async fn at_blink_claude_gets_the_same() {
+    let bodies = sent("blink", "anthropic/claude-haiku-5.5", talk(), answers(2)).await;
+    let [before, after] = &bodies[..] else { panic!("{bodies:?}") };
+    let tools = after["tools"].as_array().unwrap();
+    assert_eq!(names(&after["tools"]), ["Read", "ToolSearch", "mcp__git__log"]);
+    assert_eq!(tools[..2], before["tools"].as_array().unwrap()[..], "what is cached stays as it was");
+    assert_eq!(tools[2]["defer_loading"], true);
+    assert!(after["messages"][2].to_string().contains("tool_reference"), "{after}");
+}
+
 #[tokio::test]
 async fn gpt_6_gets_an_item_behind_the_result() {
     let bodies = sent("openai", "gpt-6.3-astra", talk(), answers(2)).await;
@@ -142,7 +154,8 @@ async fn everybody_else_reads_the_description() {
         ("openai", "gpt-5.5"),
         ("deepseek", "deepseek-v4.1-flash"),
         ("openrouter", "moonshotai/kimi-k3.1-pro"),
-        ("blink", "anthropic/claude-opus-5.6"),
+        ("blink", "openai/gpt-6-luna"),
+        ("blink", "moonshotai/kimi-k3.2-flash"),
     ];
     for (provider, model) in others {
         let bodies = sent(provider, model, talk(), answers(2)).await;
