@@ -277,7 +277,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("other  high    ▸▸ Ask first on").unwrap();
+    terminal.wait_for("other  high    ?  Ask first on").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();
@@ -354,6 +354,40 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.wait_for("esc stop").unwrap();
 }
 
+/// F-0402: a proxy without its password, and certificates. What can't be used says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_has_the_proxy_and_the_certificates() {
+    let stage = Stage::new([]).await;
+    let odd = stage.write("odd.pem", "nothing\n");
+    let env = [
+        ("HTTPS_PROXY", "http://me:hunter2@proxy.example:3128"),
+        ("NO_PROXY", "127.0.0.1,.corp.example"),
+        ("NODE_EXTRA_CA_CERTS", odd.to_str().unwrap()),
+        ("BLINKCODE_CLIENT_CERT", "/not/there.pem"),
+    ];
+    let terminal = ready(&stage, &env);
+    terminal.resize(60, 160).unwrap();
+    say(&terminal, "/status");
+    terminal.wait_for("This session").unwrap();
+    wait_for_words(&terminal, "Own certificate can't be used.");
+    let first = terminal.screen();
+    terminal.type_text("d").unwrap();
+    wait_for_words(&terminal, "Proxy http://proxy.example:3128");
+    let screen = first + &terminal.screen();
+    let joined: String = screen.split_whitespace().collect();
+    for part in [
+        "Proxyhttp://proxy.example:3128,butnotfor127.0.0.1,.corp.example",
+        "Certificatescan'tbeused.",
+        "Couldn'treadacertificatefrom",
+        "odd.pem",
+        "Owncertificatecan'tbeused.",
+        "/not/there.pem",
+    ] {
+        assert!(joined.contains(part), "{part} is missing\n{screen}");
+    }
+    assert!(!joined.contains("hunter2"), "{screen}");
+}
+
 /// F-0441: what would change, with its place in the file, and one yes for the whole session.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_yes_covers_the_edits_of_the_session() {
@@ -403,7 +437,7 @@ async fn a_status_line_of_ones_own() {
     let screen = terminal.wait_for("second row").unwrap();
     assert!(screen.find("Ask first") < screen.find("mine") && !screen.contains("key!"), "{screen}");
     let edge = |words: &str| screen.lines().find_map(|row| Some(row[..row.find(words)?].chars().count()));
-    assert_eq!(edge("mine"), edge("▸▸"), "on one edge with the line above: {screen}");
+    assert_eq!(edge("mine"), edge("?  Ask first"), "on one edge with the line above: {screen}");
     let raw = raw(&terminal);
     assert!(raw.contains("38;5;2") && raw.contains("https://example.com/7"), "its color and its link");
     say(&terminal, "go");
@@ -537,6 +571,168 @@ async fn the_head_and_the_page_of_changes_say_the_same() {
     terminal.press(Key::Enter).unwrap();
     let is_quiet = |screen: &str| !head(screen).contains("changed");
     terminal.wait_until("nothing to be left", is_quiet).unwrap();
+}
+
+/// A repository in which somebody had begun something.
+#[cfg(unix)]
+async fn where_work_lies() -> Stage {
+    let stage = Stage::apart().await;
+    let git = "git -c user.name=t -c user.email=t@example.com";
+    stage.write("a.txt", "one\n");
+    stage.write("theirs.txt", "one\n");
+    let set_up = format!("git init -q -b main . && git add a.txt theirs.txt && {git} commit -qm start");
+    let done =
+        std::process::Command::new("sh").args(["-c", &set_up]).current_dir(stage.project.path()).status();
+    assert!(done.unwrap().success());
+    stage.write("theirs.txt", "one\ntwo\nthree\n");
+    stage.write("notes.md", "remember\nthis\n");
+    stage
+}
+
+/// The model changes one line of `a.txt`.
+#[cfg(unix)]
+fn edits(stage: &Stage) {
+    let path = stage.project.path().join("a.txt");
+    let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+    stage.model.push(Reply::tool_calls(&[("r1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::tool_calls(&[("e1", "Edit", edit)]));
+    stage.model.push(Reply::text("It is changed."));
+}
+
+/// Stands in front of Git and tells what changed only when somebody lets it.
+#[cfg(unix)]
+struct SlowGit(std::path::PathBuf);
+
+#[cfg(unix)]
+impl SlowGit {
+    fn new(stage: &Stage) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let place = stage.home.path().join("shims");
+        std::fs::create_dir_all(&place).unwrap();
+        let script = r#"#!/bin/sh
+here=$(dirname "$0")
+PATH="${PATH#*:}"
+case " $* " in
+  *" diff "*) : > "$here/waits"; while [ ! -e "$here/go" ]; do sleep 0.02; done ;;
+esac
+git "$@"
+code=$?
+case " $* " in *" ls-files "*) : > "$here/told" ;; esac
+exit $code
+"#;
+        std::fs::write(place.join("git"), script).unwrap();
+        std::fs::set_permissions(place.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self(place)
+    }
+
+    /// The variable with which a program finds it first.
+    fn path(&self) -> String {
+        format!("{}:{}", self.0.display(), std::env::var("PATH").unwrap())
+    }
+
+    async fn waits(&self) {
+        until_there(&self.0.join("waits")).await;
+    }
+
+    /// Lets it go on, until it has told everything once.
+    async fn tells(&self) {
+        std::fs::write(self.0.join("go"), "").unwrap();
+        until_there(&self.0.join("told")).await;
+    }
+}
+
+#[cfg(unix)]
+async fn until_there(file: &std::path::Path) {
+    let began = std::time::Instant::now();
+    while !file.exists() {
+        assert!(began.elapsed() < HANGS, "{} never came", file.display());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// What stands in the head when Git has answered. Before that it offers only the changes of the turn.
+#[cfg(unix)]
+fn wait_for_the_count_of_git(terminal: &Terminal, count: &str) {
+    let all = format!("{count}   /diff  /undo");
+    let counts = |screen: &str| screen.lines().take(3).any(|row| row.contains(&all));
+    terminal.wait_until(&format!("the head to say {all:?}"), counts).unwrap();
+}
+
+/// 2A10: Git gives its first answer only after the first turn. What lay there isn't the work of the session all the
+/// same, and what the session did meanwhile is.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_slow_git_makes_nothing_the_work_of_the_session() {
+    let stage = where_work_lies().await;
+    edits(&stage);
+    let git = SlowGit::new(&stage);
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[("PATH", &git.path())]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    git.waits().await;
+    say(&terminal, "change it");
+    terminal.wait_for("It is changed.").unwrap();
+    wait_for_the_end(&terminal);
+    let of_turn = |screen: &str| screen.lines().take(3).any(|row| row.contains("1 file changed  +1 −1"));
+    terminal.wait_until("the count of the turn", of_turn).unwrap();
+    git.tells().await;
+    wait_for_the_count_of_git(&terminal, "1 file changed  +1 −1");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 2A10: Git gives its first answer while a command runs that has made a file already. That file is the work of the
+/// session.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_slow_git_takes_no_file_from_a_command_that_runs() {
+    let stage = where_work_lies().await;
+    let git = SlowGit::new(&stage);
+    let command = "echo made > made.txt; while [ ! -e .git/end ]; do sleep 0.02; done";
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", json!({"command": command}))]));
+    stage.model.push(Reply::text("It is made."));
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[("PATH", &git.path())]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    git.waits().await;
+    say(&terminal, "make it");
+    until_there(&stage.project.path().join("made.txt")).await;
+    git.tells().await;
+    // Not needed for the answer to be right, only for a wrong one to have its time.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stage.write(".git/end", "");
+    terminal.wait_for("It is made.").unwrap();
+    wait_for_the_end(&terminal);
+    wait_for_the_count_of_git(&terminal, "1 file changed  +1");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// 2A10: what lay there when the session began isn't its work, also when somebody goes on with it later.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_head_leaves_out_what_lay_there_before() {
+    let stage = where_work_lies().await;
+    edits(&stage);
+    let head = |screen: &str| screen.lines().take(3).collect::<String>();
+    let is_ours = |screen: &str| head(screen).contains("1 file changed  +1 −1");
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "change it");
+    terminal.wait_for("It is changed.").unwrap();
+    wait_for_the_end(&terminal);
+    wait_for_the_count_of_git(&terminal, "1 file changed  +1 −1");
+    // It stays when the folder is looked at once more.
+    terminal.type_text("!echo looked").unwrap();
+    let is_typed = |screen: &str| screen.lines().any(|row| row.trim().ends_with("echo looked"));
+    terminal.wait_until("the command", is_typed).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let has_run = |screen: &str| screen.lines().any(|row| row.trim() == "looked");
+    terminal.wait_until("what it printed", has_run).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(is_ours(&terminal.screen()), "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &["--dangerously-skip-permissions", "--continue"], &[]);
+    terminal.wait_for("It is changed.").unwrap();
+    terminal.wait_until("the head to know the work of before", is_ours).unwrap();
+    assert_eq!(leave(terminal), 0);
 }
 
 /// F-0577: one press doesn't end it. Afterwards the terminal is as it was, and the line that is

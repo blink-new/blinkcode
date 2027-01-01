@@ -20,6 +20,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
         Arc::new(Task::new()),
         Arc::new(Skill::new()),
         Arc::new(ToolSearch::new()),
+        Arc::new(CallTool::new()),
     ]
 }
 
@@ -281,7 +282,7 @@ impl Task {
         Self {
             spec: spec(
                 "Task",
-                "Give separate work to a subagent. It knows only `prompt`. Several calls in one answer run side by side.",
+                "Give separate work to a subagent. It knows only `prompt`. Several in one answer run side by side.",
                 json!({
                     "description": {"type": "string"},
                     "prompt": {"type": "string"},
@@ -390,8 +391,8 @@ impl ToolSearch {
         Self {
             spec: spec(
                 "ToolSearch",
-                "Load tools you know only by name.",
-                json!({"query": {"type": "string"}}),
+                "Finds tools of MCP servers, with their arguments. Run them with CallTool.",
+                json!({"query": {"type": "string", "description": "Words, or select:name,name for several"}}),
                 &["query"],
             ),
         }
@@ -412,14 +413,89 @@ impl Tool for ToolSearch {
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let args: FindArgs = parse(&self.spec, input)?;
-        let found = context.session.find_tools(&args.query);
+        let mut found = context.session.find_tools(&args.query);
+        let mut is_starting = false;
+        if found.is_empty() {
+            tokio::select! {
+                late = context.session.wait_for_tools() => is_starting = late,
+                () = context.cancel.cancelled() => {
+                    let reason = "it waited for a server that is still starting";
+                    return Err(ToolError::Interrupted(reason.into()));
+                }
+            }
+            found = context.session.find_tools(&args.query);
+        }
+        if found.is_empty() && is_starting {
+            return Ok(ToolOutput::text(
+                "A server is still starting, and no tool that is there fits. Call ToolSearch again to go on \
+                 waiting, or do something else first.",
+            ));
+        }
         if found.is_empty() {
             return Ok(ToolOutput::text("No tool fits. Try other words, or do it with the tools you have."));
         }
-        let lines: Vec<String> = found
-            .iter()
-            .map(|tool| format!("{}: {}", tool.name, tool.description.lines().next().unwrap_or_default()))
-            .collect();
-        Ok(ToolOutput::text(format!("Loaded, call them now:\n{}", lines.join("\n"))))
+        let (listed, others): (Vec<_>, Vec<_>) =
+            found.into_iter().partition(|tool| context.session.is_listed(&tool.name));
+        let mut text = Vec::new();
+        if !listed.is_empty() {
+            let names: Vec<String> = listed.into_iter().map(|tool| tool.name).collect();
+            text.push(format!("In your list of tools already, so call them directly:\n{}", names.join("\n")));
+        }
+        if !others.is_empty() {
+            let lines = others.iter().map(|tool| {
+                json!({"name": tool.name, "description": tool.description, "arguments": tool.input_schema})
+                    .to_string()
+            });
+            text.push(format!("Run these with CallTool:\n{}", lines.collect::<Vec<_>>().join("\n")));
+        }
+        Ok(ToolOutput::text(text.join("\n\n")))
+    }
+}
+
+/// The way to a tool that is not in the list. The engine opens such a call and runs the tool that is
+/// meant, so only one that can't be read comes here.
+struct CallTool {
+    spec: Form,
+}
+
+const HOW_TO_CALL: &str = "Nothing was run. CallTool wants the name of a tool and its arguments: \
+    {\"name\": \"mcp__server__tool\", \"arguments\": {…}}. ToolSearch finds names.";
+
+impl CallTool {
+    fn new() -> Self {
+        Self {
+            spec: spec(
+                "CallTool",
+                "Run a tool of an MCP server that is not in your list of tools.",
+                json!({
+                    "name": {"type": "string", "description": "Such as mcp__server__tool"},
+                    "arguments": {"type": "object", "description": "As ToolSearch describes them"},
+                }),
+                &["name", "arguments"],
+            ),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for CallTool {
+    fn spec(&self) -> &ToolSpec {
+        self.spec.sent()
+    }
+
+    fn prepare(&self, _input: Value) -> Result<Value, ToolError> {
+        Err(ToolError::Failed(HOW_TO_CALL.into()))
+    }
+
+    fn access(&self, _input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
+        Ok(Access::None)
+    }
+
+    fn title(&self, input: &Value) -> String {
+        shown(input, "name")
+    }
+
+    async fn run(&self, _input: Value, _context: ToolContext) -> Result<ToolOutput, ToolError> {
+        Err(ToolError::Failed(HOW_TO_CALL.into()))
     }
 }

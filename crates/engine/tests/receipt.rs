@@ -100,16 +100,19 @@ async fn a_check_before_the_last_change_proves_nothing() {
 
 #[tokio::test]
 async fn a_result_that_is_hidden_or_bad_is_no_proof() {
-    for (command, why) in [("cargo test | tail -1", "`tail`"), ("cargo test broken", "exit code 101")] {
-        let stage = stage([bash("b", command), say("The tests pass."), say("They do not.")]);
-        let made = receipt(&stage.play("go").await);
-        let note = stage.requests()[2].messages.last().unwrap().plain_text();
-        assert!(note.contains(why), "{note}");
-        assert_eq!(
-            made.checks.iter().map(|check| check.exit_code).collect::<Vec<_>>(),
-            if why.contains("101") { vec![101] } else { vec![] }
-        );
-    }
+    let failed = stage([bash("b", "cargo test broken"), say("The tests pass."), say("They do not.")]);
+    let made = receipt(&failed.play("go").await);
+    let note = failed.requests()[2].messages.last().unwrap().plain_text();
+    assert!(note.contains("exit code 101"), "{note}");
+    assert_eq!(made.checks.iter().map(|check| check.exit_code).collect::<Vec<_>>(), [101]);
+    assert_eq!(made.unproved, ["The tests pass"], "nothing says that this was wrong, so it stays marked");
+
+    // This shell doesn't say how the steps of a line ended.
+    let hidden = stage([bash("b", "cargo test | tail -1"), say("The tests pass.")]);
+    let made = receipt(&hidden.play("go").await);
+    assert_eq!(hidden.requests().len(), 2, "a second run would show no more");
+    assert!(made.checks.is_empty() && made.unproved.is_empty(), "{made:?}");
+    assert_eq!(made.unknown, ["whether the tests passed, because the command hides it"]);
 }
 
 #[tokio::test]

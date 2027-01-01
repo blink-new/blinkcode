@@ -158,8 +158,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     say(terminal, "/doctor");
     let screen = terminal.wait_for("no such notifier").unwrap();
     let text = in_one_line(&screen);
-    for words in
-        ["`modle` isn't a setting", "It overrides the different key", "MCP server gone", "~/blinkcode"]
+    for words in ["modle isn't a setting", "It overrides the different key", "MCP server gone", "~/blinkcode"]
     {
         assert!(text.contains(words), "{words}: {screen}");
     }
@@ -211,7 +210,7 @@ async fn plain_lines_and_doctor_say_as_little() {
     let screen = terminal.wait_for("Good morning.").unwrap();
     assert!(!screen.contains("shared-memory") && !screen.contains("SKILL.md"), "{screen}");
     terminal.type_text("/doctor\r").unwrap();
-    terminal.wait_for("`modle` isn't a setting").unwrap();
+    terminal.wait_for("modle isn't a setting").unwrap();
     drop(terminal);
 
     let doctor = stage.run(&["doctor"]).await.stdout;
@@ -243,18 +242,18 @@ async fn a_guard_that_does_not_work_speaks_up() {
     stage.model.push(good_morning());
     let terminal = open(&stage, ASKS, &[]);
     // An unknown event, and a list of domains that opens nothing.
-    let screen = terminal.wait_for("2 setup notes · /doctor").unwrap();
-    let text = in_one_line(&screen);
+    terminal.wait_for("2 setup notes · /doctor").unwrap();
+    let mut screen = String::new();
     for words in [
-        "There is no event `PermisionRequest`, so its hooks never run. Did you mean `PermissionRequest`?",
+        "There is no event PermisionRequest, so its hooks never run. Did you mean PermissionRequest?",
         "sandbox.network.deniedDomains has no effect in this version.",
     ] {
-        assert!(text.contains(words), "{words}: {screen}");
+        screen = terminal.wait_until(words, |screen| in_one_line(screen).contains(words)).unwrap();
     }
-    assert!(!text.contains("Bell"), "{screen}");
+    assert!(!in_one_line(&screen).contains("Bell"), "{screen}");
 
     let screen = ask(&terminal);
-    let line = "Hook `echo 'guard fell' >&2; exit 3` failed and isn't blocking calls · /doctor";
+    let line = "Hook echo 'guard fell' >&2; exit 3 failed and isn't blocking calls · /doctor";
     assert_eq!(in_one_line(&screen).matches(line).count(), 1, "once, not at each call: {screen}");
     assert!(!screen.contains("bell fell") && !screen.contains("exit code"), "{screen}");
     say(&terminal, "/doctor");

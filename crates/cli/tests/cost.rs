@@ -32,22 +32,29 @@ async fn done(stage: &Stage, args: &[&str]) {
 
 /// The tools, the instructions and the first message, before a person's words cost anything.
 ///
-/// DeepSeek counted 1,975 tokens for a first request of 6,967 bytes, so 2,000 tokens are about 7,000.
+/// DeepSeek counted 1,975 tokens for a first request of 6,967 bytes. All of our tools are in it: one that
+/// came later would cost the whole conversation again, and that is more than their 600 tokens.
 #[tokio::test]
 async fn the_first_request_stays_small() {
-    const MOST_BYTES: usize = 7_000;
+    const MOST_BYTES: usize = 9_100;
     let stage = Stage::new([Reply::text("Hello.")]).await;
     done(&stage, &["-p", "go"]).await;
-    let bytes = as_read(&stage.asked()[0]).len();
+    let mut read = as_read(&stage.asked()[0]);
+    // How long the folder's path is, which depends on the computer, costs nobody anything that we could save.
+    let folder = stage.project.path();
+    for folder in [folder.canonicalize().unwrap(), folder.to_owned()] {
+        let written = Value::from(folder.to_str().unwrap().trim_start_matches(r"\\?\")).to_string();
+        read = read.replace(written.trim_matches('"'), "/work");
+    }
+    assert!(read.contains("/work"), "the folder is named: {read}");
+    let bytes = read.len();
     println!("the first request: {bytes} bytes");
     assert!(bytes <= MOST_BYTES, "{bytes} bytes before the first word");
 }
 
-/// A tool that is only named at first is brought in after some work.
+/// A tool is looked for after some work. The answer stands behind the conversation, not in front of it.
 #[tokio::test]
-async fn a_tool_that_comes_later_makes_the_history_read_again_once() {
-    // WANTED: 0. Its description would have to come behind the conversation, not in front of it.
-    const MOST_BREAKS: usize = 1;
+async fn looking_for_a_tool_keeps_the_history() {
     let stage = Stage::new([]).await;
     let read = ("Read", json!({"file_path": stage.write("notes.txt", "heron\n")}));
     let find = ("ToolSearch", json!({"query": "select:WebFetch"}));
@@ -57,7 +64,7 @@ async fn a_tool_that_comes_later_makes_the_history_read_again_once() {
     let kept = keeps_the_last(&stage);
     println!("kept the last request: {kept:?}");
     assert_eq!(kept.len(), calls.len());
-    assert!(kept.iter().filter(|kept| !**kept).count() <= MOST_BREAKS, "{kept:?}");
+    assert!(kept.iter().all(|kept| *kept), "{kept:?}");
 }
 
 /// Somebody with many skills: the model has to learn that they are there, and with few of them what
@@ -66,7 +73,7 @@ async fn a_tool_that_comes_later_makes_the_history_read_again_once() {
 async fn many_skills_stay_known_and_cheap() {
     // Nobody used one here. What was used is described, see `hundreds_of_skills_stay_a_short_list`, and
     // `Skill` finds the others by words.
-    for (count, least_described, most_bytes) in [(40, 40, 23_500), (100, 0, 9_000), (1_000, 0, 23_500)] {
+    for (count, least_described, most_bytes) in [(40, 40, 25_600), (100, 0, 11_100), (1_000, 0, 25_600)] {
         let stage = Stage::new([Reply::text("Hello.")]).await;
         for n in 0..count {
             let folder = stage.home.path().join(format!(".claude/skills/skill-{n:04}"));

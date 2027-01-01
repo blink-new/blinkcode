@@ -71,13 +71,15 @@ enum End {
 impl Call<'_> {
     pub async fn make(
         self,
-        request: ModelRequest,
+        mut request: ModelRequest,
         reservation: SetAside,
         cancel: &CancellationToken,
     ) -> Heard {
         let shared = &self.host.shared;
         let mut draft = Draft::new(shared.masker.clone());
         let model = request.model.clone();
+        // A goal or an agent can have got its limit since the last call.
+        request.needs_price = self.host.purses.need_a_price() || reservation.is_limited();
         let mut stream = tokio::select! {
             biased;
             () = cancel.cancelled() => return Heard::Interrupted(draft),

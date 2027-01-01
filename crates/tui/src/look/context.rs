@@ -12,7 +12,7 @@ use super::{
 use crate::{
     format,
     meter::Meter,
-    style::{ACCENT, SOFT, Style, TEXT},
+    style::{SOFT, Style, TEXT},
     text::{self, Line, wrap},
     transcript,
 };
@@ -160,7 +160,7 @@ impl Page<'_> {
 
     /// `MCP servers        …          github is starting`: what nobody can count yet.
     fn starting(&self, report: &ContextReport) -> Option<Line> {
-        let all: Vec<_> = report.starting.iter().map(|name| text::exact(name)).collect();
+        let all: Vec<_> = report.uncounted().map(|name| text::exact(name)).collect();
         let words = match &*all {
             [] => return None,
             [one] => format!("{one} is starting"),
@@ -187,7 +187,7 @@ impl Page<'_> {
             cut(Line::new(&row, SOFT), self.width)
         };
         // Those stand above a long list, where they are seen.
-        let mut out: Vec<Line> = report.starting.iter().map(starting).collect();
+        let mut out: Vec<Line> = report.uncounted().map(starting).collect();
         out.extend(report.parts.iter().take(PARTS).map(row));
         let rest = report.parts.get(PARTS..).unwrap_or_default();
         if !rest.is_empty() {
@@ -216,11 +216,7 @@ impl Page<'_> {
 
     /// What stands between backticks is something to type.
     fn advice(&self, advice: &str) -> Line {
-        let mut line = Line::default();
-        for (at, words) in self.near(&text::exact(advice)).split('`').enumerate() {
-            line.push(words, if at % 2 == 1 { ACCENT } else { SOFT });
-        }
-        line
+        Line::with_code(&self.near(&text::exact(advice)), SOFT)
     }
 
     /// Nobody needs to read the folder they are in.

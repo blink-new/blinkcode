@@ -32,8 +32,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         }
     }
     let model = &ground.provider.model;
-    let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
-    let window = own.unwrap_or(ground.provider.client.model(model).window().0);
+    let window = window_of(ground);
     let (opening, shortened) = Beginning::of(ground).text(&ground.instructions, &ground.config, window);
     for file in shortened {
         let file = file.display();
@@ -44,6 +43,13 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     draft.options.opening = Some(opening);
     let (folder, config) = (ground.cwd.clone(), ground.config.clone());
     draft.options.opening_rest = Some(Box::pin(async move { repository(&folder, &config).await }));
+}
+
+/// How much the model reads at once. The person's own word comes first.
+fn window_of(ground: &Ground<'_>) -> u64 {
+    let model = &ground.provider.model;
+    let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
+    own.unwrap_or_else(|| ground.provider.client.model(model).window().0)
 }
 
 fn opening(cwd: &Path, attended: bool) -> Opening {
@@ -70,7 +76,7 @@ impl Beginning {
         opening.added_folders = ground.roots[2..].iter().map(|root| root.display().to_string()).collect();
         // Two of a hundred tokens for the list, however many skills there are, and never more than a
         // person would wait for: it is read again with every session.
-        let window = ground.provider.client.model(&ground.provider.model).window().0;
+        let window = window_of(ground);
         let room = usize::try_from((window / 50).min(MOST_FOR_SKILLS) * 4).unwrap_or(usize::MAX);
         let used = used_skills::last(&ground.config.paths().data);
         let (mut skills, named) = ground.found.skill_list(room, &used);
@@ -163,12 +169,18 @@ async fn latest_commits(cwd: &Path) -> Option<String> {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`git_time`] says, so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    if holds_a_home(cwd) || needs_trust(cwd, git_time()).await {
+    if asks_about_a_home(cwd) || needs_trust(cwd, git_time()).await {
         // `git status` would go through a whole home, run what came with the folder, or name files that didn't.
         let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], git_time()).await?;
         return Some(format!("branch {}", branch.trim()));
     }
     run_git(cwd, &git::STATUS, git_time()).await.map(|status| shorten(&status))
+}
+
+/// Whether Git would go through a whole home folder for a question about all files: this is one, or it lies in
+/// one that is a repository itself, as some people keep their settings.
+pub fn asks_about_a_home(cwd: &Path) -> bool {
+    holds_a_home(cwd) || cwd.ancestors().find(|folder| folder.join(".git").exists()).is_some_and(holds_a_home)
 }
 
 /// Whether Git may look at the files here only when the person trusts the folder. A yes also when

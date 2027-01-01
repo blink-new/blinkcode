@@ -6,6 +6,8 @@
 //! `.blinkcode` before `.agents` before `.claude`. A skill wins over a command. What a plugin
 //! brings is always called `plugin:name`, so it can't hide anything. Commands that come with
 //! the program can't be replaced.
+//!
+//! A skill is called like its folder. The name in its head works too, where no other skill has it.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -57,6 +59,8 @@ pub struct Skill {
     pub is_command: bool,
     /// The folder with its other files.
     pub folder: PathBuf,
+    /// The name in its head, where that is another one than the folder's. It works too.
+    pub called: Option<String>,
     pub when_to_use: Option<String>,
     /// What to type after the name, such as `[file]`.
     pub argument_hint: Option<String>,
@@ -68,7 +72,13 @@ pub struct Skill {
     pub for_model: bool,
     /// Rules that hold while it runs. Empty until the project is trusted.
     pub allowed_tools: Vec<String>,
+    /// Those of them that a yes of the person named, as they stood there: at the install of a plugin, or
+    /// for a project. `None` when nobody was asked.
+    pub approved: Option<Vec<String>>,
     pub disallowed_tools: Vec<String>,
+    /// Where it really is, when the person's own folder only has a link to it. That place isn't theirs
+    /// alone: it can be a cloned repository.
+    pub links_to: Option<PathBuf>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
     /// Run it in an agent of its own, of the type `agent`.
@@ -147,6 +157,8 @@ pub struct Plugin {
     pub origin: Origin,
     pub state: State,
     pub(crate) hashes: Hashes,
+    /// The rights of its skills that were shown before the yes, by [`crate::plugins::place_in`].
+    pub(crate) approved: Option<BTreeMap<String, Vec<String>>>,
     /// Questions to ask the person, as the plugin's manifest has them. The answers go to
     /// `pluginOptions` in the settings.
     pub user_config: Option<Value>,

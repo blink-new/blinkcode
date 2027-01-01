@@ -1,6 +1,9 @@
 //! `/hooks`: what runs beside the work, when, and by whose word.
 
-use crate::pages::cell;
+use crate::pages::literal;
+
+/// What the words of a hook to the model begin with.
+pub const FROM_A_HOOK: &str = "From a hook";
 
 /// One hook as the settings have it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -13,13 +16,20 @@ pub struct HookRow {
     pub what: String,
     /// Why it doesn't run.
     pub off: Option<String>,
+    /// It can answer a permission question, and somebody else than the person wrote it.
+    pub answers: bool,
 }
 
 impl HookRow {
     /// For lines that are read aloud.
     pub fn in_words(&self) -> String {
-        let off = self.off.as_ref().map(|why| format!(" ({why})")).unwrap_or_default();
-        format!("{}: {}{off}. {}", self.when, self.what, self.from)
+        let note = self.note().map(|note| format!(" ({note})")).unwrap_or_default();
+        format!("{}: {}{note}. {}", self.when, self.what, self.from)
+    }
+
+    /// One that doesn't run answers nothing.
+    fn note(&self) -> Option<&str> {
+        self.off.as_deref().or(self.answers.then_some("can answer permission questions"))
     }
 }
 
@@ -35,10 +45,10 @@ pub fn page(rows: &[HookRow]) -> String {
             continue;
         }
         files.push(from);
-        page.push_str(&format!("**{}**\n\n| | | |\n|---|---|---|\n", cell(from)));
+        page.push_str(&format!("**{}**\n\n| | | |\n|---|---|---|\n", literal(from)));
         for row in rows.iter().filter(|row| row.from == *from) {
-            let off = row.off.as_ref().map(|why| format!("**{}**", cell(why))).unwrap_or_default();
-            page.push_str(&format!("| {} | {} | {off} |\n", cell(&row.when), cell(&row.what)));
+            let note = row.note().map(|note| format!("*{}*", literal(note))).unwrap_or_default();
+            page.push_str(&format!("| {} | {} | {note} |\n", literal(&row.when), literal(&row.what)));
         }
         page.push('\n');
     }

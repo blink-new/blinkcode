@@ -34,15 +34,19 @@ struct Guide<'a> {
     defaults: Vec<Binding>,
 }
 
-fn guide(own: &Shortcuts, mac: bool) -> Guide<'_> {
+fn defaults(mac: bool) -> Vec<Binding> {
     let paste = if mac { "paste an image" } else { "paste text or an image" };
     let newline = "start a new line";
-    let mut defaults = vec![
+    vec![
         key("enter", "send", "add to the current task while it's running"),
         key("shift+enter", newline, "or type \\ then press enter"),
         key("tab", "queue a follow-up", "move to the next question when several are waiting"),
         key("esc", "stop or close", ""),
-        key("esc esc", "clear the prompt", "go back to an earlier prompt if it's empty"),
+        key(
+            "esc esc",
+            "clear or go back",
+            "↑ restores a cleared prompt. If the prompt is empty, choose an earlier one.",
+        ),
         key("up", "browse prompts", "down moves forward"),
         key("/", "show commands", ""),
         key("@", "find files", "folders work too"),
@@ -64,7 +68,7 @@ fn guide(own: &Shortcuts, mac: bool) -> Guide<'_> {
         key("alt+t", "change how long it thinks", ""),
         key("alt+s", "show or hide steps", ""),
         key("alt+o", "switch views", "normal, verbose or focus"),
-        extra("ctrl+p", "show commands", "esc restores your draft"),
+        extra("ctrl+p", "show commands", "move up in a multiline prompt · esc restores your draft"),
         extra("drag", "copy selected text", "hold Shift (Option on Mac) to select in the terminal"),
         extra("ctrl+j", newline, ""),
         extra("ctrl+_", "undo typing", ""),
@@ -78,15 +82,27 @@ fn guide(own: &Shortcuts, mac: bool) -> Guide<'_> {
         extra("pageup", "scroll up a page", "shift+up scrolls one line"),
         extra("pagedown", "scroll down a page", "shift+down scrolls one line"),
         extra("ctrl+l", "redraw the screen", ""),
-    ];
+    ]
+}
 
+/// The row of an action of the file, by the key that it has at first. Not every computer has each.
+fn row_of<'a>(action: &str, defaults: &'a [Binding]) -> Option<(&'a Binding, &'static str)> {
+    let (_, default) = ACTIONS.iter().find(|(name, _)| *name == action)?;
+    defaults.iter().find(|entry| entry.first_key() == *default).map(|entry| (entry, *default))
+}
+
+/// What people read for an action of the file, everywhere. A command keeps its own name.
+pub(crate) fn key_name(action: &str) -> &str {
+    row_of(action, &defaults(false)).map_or(action, |(entry, _)| entry.label)
+}
+
+fn guide(own: &Shortcuts, mac: bool) -> Guide<'_> {
+    let mut defaults = defaults(mac);
     // A rebound key keeps the action's label. A slash command keeps the user's words.
     let mut custom = Vec::new();
     for (mut keys, action) in own.own() {
         let mut label = action;
-        if let Some((_, default, _)) = ACTIONS.iter().find(|(name, ..)| *name == action)
-            && let Some(entry) = defaults.iter().find(|entry| entry.first_key() == *default)
-        {
+        if let Some((entry, default)) = row_of(action, &defaults) {
             label = entry.label;
             keys.push_str(&entry.keys[default.len()..]);
         }

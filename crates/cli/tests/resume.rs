@@ -1,0 +1,201 @@
+//! What a session has again when it goes on, through the real program.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::fs;
+
+use blinkcode_testkit::{Key, Reply, look::has_begun};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+const OTHER: &str = "maker/other";
+
+/// The first line of a run, and its session.
+async fn run(stage: &Stage, args: &[&str]) -> (Value, String, Ended) {
+    let ended = stage.run(&[&["-p", "go on", "--output-format", "stream-json"], args].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let start = ended.lines().into_iter().find(|line| line["type"] == "init").unwrap();
+    let id = start["session_id"].as_str().unwrap().to_owned();
+    (start, id, ended)
+}
+
+fn has(start: &Value) -> (&str, &str, &str) {
+    let text = |name: &str| start[name].as_str().unwrap_or_default();
+    (text("model"), text("permission_mode"), text("effort"))
+}
+
+async fn stage() -> Stage {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 200_000), (OTHER, 200_000)]);
+    (0..20).for_each(|_| stage.model.push(Reply::text("Yes.")));
+    stage
+}
+
+/// F-0497: model, mode, effort, to-do list and goal are as before, the folder is the one it is in,
+/// and the command line still comes first.
+#[tokio::test]
+async fn a_session_goes_on_with_what_it_had() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 200_000), (OTHER, 200_000)]);
+    let todos = json!({"todos": [{"content": "Count the refunds", "status": "in_progress"}]});
+    stage.model.push(Reply::tool_calls(&[("c1", "TodoWrite", todos)]));
+    (0..12).for_each(|_| stage.model.push(Reply::text("Yes.")));
+    let given = ["--model", OTHER, "--permission-mode", "plan", "--effort", "high"];
+    let (first, id, _) = run(&stage, &given).await;
+    assert_eq!(has(&first), (OTHER, "plan", "high"));
+
+    let (again, same, _) = run(&stage, &["--resume", &id]).await;
+    assert_eq!((has(&again), &same), (has(&first), &id));
+    assert_eq!(again["cwd"], first["cwd"]);
+    let asked = stage.asked().pop().unwrap();
+    assert_eq!(asked["model"], OTHER);
+    assert!(asked.to_string().contains("Count the refunds"), "{asked}");
+
+    // What the command line says is what it has from then on.
+    let (other, ..) = run(&stage, &["--continue", "--model", MODEL, "--permission-mode", "dontAsk"]).await;
+    assert_eq!((has(&other).0, has(&other).1), (MODEL, "dont-ask"));
+    // But for the mode, which was for that run: a script says it with every start.
+    let (after, ..) = run(&stage, &["--continue"]).await;
+    assert_eq!((has(&after).0, has(&after).1), (MODEL, "plan"));
+    let (copy, new, _) = run(&stage, &["--continue", "--fork-session"]).await;
+    assert_ne!(new, id);
+    assert_eq!(has(&copy), has(&after));
+}
+
+/// F-0497: a script never gets more from an earlier session than its own start gives, and not without the questions the
+/// session had.
+#[tokio::test]
+async fn a_script_gets_no_mode_that_asks_less() {
+    let stage = stage().await;
+    let usual = has(&run(&stage, &[]).await.0).1.to_owned();
+    for (left, comes_back) in
+        [("bypass", &*usual), ("auto", &*usual), ("plan", "plan"), ("dontAsk", "dont-ask")]
+    {
+        let (_, id, _) = run(&stage, &["--permission-mode", left]).await;
+        let (again, _, ended) = run(&stage, &["--resume", &id]).await;
+        assert_eq!(has(&again).1, comes_back, "left in {left}");
+        let is_told = ended.stderr.contains("--permission-mode bypass");
+        assert_eq!(is_told, left == "bypass", "{}", ended.stderr);
+        // What the command line names always counts, also where it asks less than before.
+        let (named, ..) = run(&stage, &["--resume", &id, "--permission-mode", "accept-edits"]).await;
+        assert_eq!(has(&named).1, "accept-edits", "left in {left}");
+    }
+}
+
+/// F-0497, F-0498: at the screen a session comes back in the mode that was chosen in it. One that asks less than usual
+/// was chosen for its folder, as long as the person trusts that, and comes back nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mode_that_asks_less_comes_back_only_where_it_was_chosen() {
+    let stage = stage().await;
+    let id = run(&stage, &[]).await.1;
+    let args = ["--settings", r#"{"permissions": {"defaultMode": "default"}}"#, "--resume", &id];
+    let begins = |stage: &Stage, answer: Option<&str>| {
+        let terminal = open(stage, &args, &[]);
+        if let Some(answer) = answer {
+            terminal.wait_for("1 or 2, enter is 1").unwrap();
+            terminal.type_text(answer).unwrap();
+            terminal.press(Key::Enter).unwrap();
+        }
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        terminal
+    };
+    let terminal = begins(&stage, None);
+    terminal.wait_for("Ask first on").unwrap();
+    say(&terminal, "/mode accept-edits");
+    terminal.wait_for("Accept edits on").unwrap();
+    say(&terminal, "remember that");
+    terminal.wait_for("Yes.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = begins(&stage, None);
+    terminal.wait_for("Accept edits on").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    // By now the project brings something that waits for a yes, so it isn't trusted.
+    let hook = json!({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]}});
+    let settings = stage.write(".claude/settings.json", &hook.to_string());
+    let terminal = open(&stage, &[&args[..], &["--fork-session"]].concat(), &[]);
+    terminal.wait_for("Ask first on").unwrap();
+    drop(terminal);
+    fs::remove_file(settings).unwrap();
+
+    let there = Stage { project: tempfile::tempdir().unwrap(), ..stage };
+    let terminal = begins(&there, Some("2"));
+    terminal.wait_for("Ask first on").unwrap();
+    say(&terminal, "look around");
+    terminal.wait_for("Yes.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let terminal = begins(&there, None);
+    terminal.wait_for("Ask first on").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0497, F-0503: a session somebody sent says what was talked about, and never what may happen
+/// without a question.
+#[tokio::test]
+async fn a_session_from_somebody_else_brings_no_mode() {
+    let stage = stage().await;
+    let usual = has(&run(&stage, &[]).await.0).1.to_owned();
+    let (_, id, _) = run(&stage, &["--permission-mode", "auto"]).await;
+    let file = stage.project.path().join("sent.json");
+    let name = file.to_str().unwrap();
+    assert_eq!(stage.run(&["sessions", "export", &id, "--output", name]).await.code, Some(0));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(r#""permission_mode":"auto""#), "{text}");
+    let brought = stage.run(&["sessions", "import", name]).await;
+    let (start, ..) = run(&stage, &["--resume", brought.stdout.trim()]).await;
+    assert_eq!(has(&start).1, usual);
+}
+
+/// F-0498: a session from another folder asks where to work, commands run there, and it is asked
+/// only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_from_another_folder_asks_where_to_work() {
+    let stage = Stage::new([Reply::text("Yes.")]).await;
+    let (_, id, _) = run(&stage, &[]).await;
+    let (home, elsewhere) = (stage.project.path().to_owned(), tempfile::tempdir().unwrap());
+    fs::write(home.join("home.txt"), "").unwrap();
+    fs::write(elsewhere.path().join("elsewhere.txt"), "").unwrap();
+    let there = Stage { project: elsewhere, ..stage };
+    // Where a command ran is seen in what it says to the model.
+    let where_it_runs = |round: u32, answer: Option<&str>| {
+        let terminal = open(&there, &["--permission-mode", "bypass", "--resume", &id], &[]);
+        if let Some(answer) = answer {
+            terminal.wait_for("1 or 2, enter is 1").unwrap();
+            terminal.type_text(answer).unwrap();
+            terminal.press(Key::Enter).unwrap();
+        }
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        assert!(answer.is_some() || !terminal.screen().contains("1 or 2"), "{}", terminal.screen());
+        there.model.push(Reply::tool_calls(&[("c1", "Glob", json!({"pattern": "*.txt"}))]));
+        there.model.push(Reply::text(&format!("Looked {round}.")));
+        let before = there.asked().len();
+        say(&terminal, "look around");
+        terminal.wait_for(&format!("Looked {round}.")).unwrap();
+        assert_eq!(leave(terminal), 0);
+        let asked = &there.asked()[before + 1];
+        last_text(asked)
+    };
+    assert!(where_it_runs(1, Some("")).contains("home.txt"));
+    assert!(where_it_runs(2, Some("2")).contains("elsewhere.txt"));
+    assert!(where_it_runs(3, None).contains("elsewhere.txt"));
+}
+
+/// F-0500: what the model read first stays the same to the byte, also when the instructions of the
+/// project are others by now. So everything before counts as cached.
+#[tokio::test]
+async fn a_resumed_session_begins_with_the_same_bytes() {
+    let stage = stage().await;
+    stage.write("AGENTS.md", "Use four spaces.\n");
+    let (_, id, _) = run(&stage, &[]).await;
+    stage.write("AGENTS.md", "Use tabs.\n");
+    run(&stage, &["--resume", &id]).await;
+    let asked = stage.asked();
+    let [first, second] = &asked[..] else { panic!("{asked:?}") };
+    let messages = |request: &Value| request["messages"].as_array().unwrap().clone();
+    let (before, now) = (messages(first), messages(second));
+    assert!(first.to_string().contains("Use four spaces."), "{first}");
+    assert_eq!(now[..before.len()], before);
+    assert_eq!(first["tools"], second["tools"]);
+}

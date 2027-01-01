@@ -215,6 +215,11 @@ impl SessionReader {
         self.header.copied()
     }
 
+    /// Another program wrote it, and we took it over.
+    pub fn is_imported(&self) -> bool {
+        self.header().imported_from.is_some()
+    }
+
     pub(crate) fn header(&self) -> &Header {
         &self.header
     }
@@ -411,6 +416,17 @@ impl SessionReader {
             }
         }
         Ok(prompts)
+    }
+
+    /// The folder it worked in last.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let states = (0..self.len()).rev().filter(|&p| self.kind(p) == Some(EventKind::State));
+        states.filter_map(|at| self.records(at..at + 1).ok()?.pop()).find_map(|record| {
+            match record.known()? {
+                EventBody::SessionStarted { cwd, .. } => Some(cwd.into()),
+                _ => None,
+            }
+        })
     }
 
     /// Everything needed to go on with this session, or with one of its subagents.

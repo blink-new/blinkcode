@@ -213,7 +213,13 @@ impl Held {
             wrap(&Line::new(&one_line, TEXT), width, &indent, &indent, out);
         }
         for unclear in &self.unclear {
-            wrap(&Line::new(&text::prose(unclear).replace('\n', " "), WARN), width, &indent, &indent, out);
+            wrap(
+                &Line::with_code(&text::prose(unclear).replace('\n', " "), WARN),
+                width,
+                &indent,
+                &indent,
+                out,
+            );
         }
         for file in &self.files {
             file.rows(width, out);

@@ -114,24 +114,20 @@ async fn what_the_list_does_not_have_is_neither_taken_nor_written() {
     terminal.wait_until("it is written", is_written).unwrap();
 }
 
-/// The same list opened by hand is for this session only, as before.
+/// The same list opened by hand counts for new sessions as well.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_choice_made_elsewhere_is_not_written() {
+async fn a_choice_made_elsewhere_is_written_too() {
     let stage = Stage::new([Reply::text("Hello.")]).await;
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_for("Ask first").unwrap();
-    say(&terminal, "/config");
-    terminal.wait_for("key=value").unwrap();
-    change(&terminal, "Thinking");
-    terminal.wait_for_marked("/effort").unwrap();
-    terminal.press(Key::Escape).unwrap();
-    terminal.wait_until("the prompt is empty", |screen| !screen.contains("/effort")).unwrap();
     say(&terminal, "/effort low");
+    terminal.wait_until("it is written", |_| written(&stage)["effort"] == "low").unwrap();
     // What comes within a moment after Enter would be part of a paste.
     std::thread::sleep(std::time::Duration::from_millis(300));
     say(&terminal, "hi");
     terminal.wait_for("Hello.").unwrap();
-    assert_eq!(written(&stage)["effort"], Value::Null);
+    assert!(stage.asked()[0].to_string().contains("\"low\""));
+    assert_eq!(leave(terminal), 0);
 }
 
 /// Whoever types the name and the value means it. The answer says what it does from now on, also when the company
@@ -164,7 +160,7 @@ async fn any_setting_is_changed_by_its_name() {
     for (typed, said) in [
         ("/config screen.proseWidth=70", "screen.proseWidth is 70 · applies now"),
         ("/config screen.notify=loud", "It can be auto, bell, desktop, off"),
-        ("/config screen.notifi=bell", "Did you mean `screen.notify`?"),
+        ("/config screen.notifi=bell", "Did you mean screen.notify?"),
         ("/config screen.proseWidth=unset", "screen.proseWidth is unset"),
     ] {
         say(&terminal, typed);

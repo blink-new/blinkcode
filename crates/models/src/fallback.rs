@@ -7,14 +7,17 @@ use std::{
 use blinkcode_api::{ModelClient, ModelError, ModelStream};
 use blinkcode_protocol::{ModelEvent, ModelRequest, Part, Role, ToolContent};
 use futures_util::StreamExt;
+use tokio::{sync::OnceCell, time::timeout};
 
-use crate::{Client, client::Refused, estimate_request};
+use crate::{Client, Providers, client::Refused, estimate_request};
 
 /// How often in a row a model fails before the next one is asked. The caller waits between two
 /// tries, so a short hiccup is over by then.
 const PATIENCE: u32 = 3;
 /// A provider that asks for more than this has reached a limit, and three tries won't help.
 const LONG_WAIT: Duration = Duration::from_secs(60);
+/// So long a limit in dollars waits for the prices of a stand-in.
+const LONGEST_LOOK: Duration = Duration::from_secs(10);
 
 /// A model, and those that answer when it can't.
 ///
@@ -25,9 +28,11 @@ const LONG_WAIT: Duration = Duration::from_secs(60);
 ///
 /// It says nothing itself: the `Start` event names the model that answers.
 pub struct Fallback {
-    main: Client,
+    main: Providers,
     /// Each with the name its provider knows it by.
     others: Vec<(Client, String)>,
+    /// The lists of those without a known price were asked for once more.
+    looked: OnceCell<()>,
     conversations: Conversations,
 }
 
@@ -45,8 +50,8 @@ struct Place {
 }
 
 impl Fallback {
-    pub fn new(main: Client, others: Vec<(Client, String)>) -> Self {
-        Self { main, others, conversations: Conversations::default() }
+    pub fn new(main: Providers, others: Vec<(Client, String)>) -> Self {
+        Self { main, others, looked: OnceCell::new(), conversations: Conversations::default() }
     }
 
     fn place(&self, request: &ModelRequest) -> Place {
@@ -66,8 +71,37 @@ impl Fallback {
             let (client, name) = &self.others[at - 1];
             let model = client.model(name);
             let (window, guessed) = model.window();
-            (guessed || size < window) && !(pictures && model.images == Some(false))
+            let is_secret = request.needs_price && model.prices.is_none();
+            !is_secret && (guessed || size < window) && !(pictures && model.images == Some(false))
         })
+    }
+
+    /// The one that answers from now on. A limit in dollars needs its price, and that may not have come yet.
+    async fn next(&self, at: usize, request: &ModelRequest) -> Option<usize> {
+        if request.needs_price {
+            let look = || async {
+                for (client, name) in &self.others {
+                    if client.model(name).prices.is_none() {
+                        timeout(LONGEST_LOOK, client.refresh_models()).await.ok();
+                    }
+                }
+            };
+            self.looked.get_or_init(look).await;
+        }
+        self.next_after(at, request)
+    }
+
+    /// Why nobody stands in, when it is for the price.
+    fn without_price(&self, at: usize, request: &ModelRequest) -> Option<String> {
+        let mut rest = self.others[at..].iter();
+        let (client, name) =
+            rest.find(|(client, name)| request.needs_price && client.model(name).prices.is_none())?;
+        let provider = &client.endpoint().id;
+        let name = if provider == "blink" { name.clone() } else { format!("{provider}:{name}") };
+        Some(format!(
+            "{name} can't stand in: it has no known price, so a limit in dollars can't be kept. Write its `price` in \
+             the settings, under `models`."
+        ))
     }
 
     async fn ask(&self, at: usize, request: &ModelRequest) -> Result<ModelStream, Refused> {
@@ -86,7 +120,7 @@ impl ModelClient for Fallback {
         let mut place = self.place(&request);
         loop {
             if place.failures >= PATIENCE
-                && let Some(at) = self.next_after(place.at, &request)
+                && let Some(at) = self.next(place.at, &request).await
             {
                 (place.at, place.failures) = (at, 0);
             }
@@ -107,12 +141,13 @@ impl ModelClient for Fallback {
             lock(&self.conversations).insert(request.conversation.clone(), place.clone());
             match answer {
                 Ok(stream) => return Ok(self.watch(stream, request.conversation)),
-                Err(Refused { error, .. })
-                    if place.failures < PATIENCE || self.next_after(place.at, &request).is_none() =>
-                {
-                    return Err(error);
+                Err(Refused { error, .. }) if place.failures < PATIENCE => return Err(error),
+                Err(Refused { error, .. }) => {
+                    if self.next(place.at, &request).await.is_none() {
+                        let why = self.without_price(place.at, &request);
+                        return Err(why.map_or(error.clone(), |why| error.with(&why)));
+                    }
                 }
-                Err(_) => {}
             }
         }
     }

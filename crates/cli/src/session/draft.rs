@@ -7,19 +7,19 @@ use blinkcode_engine::{
     Compaction, Limits, Parts, PermissionCheck, Permissions, RetryPolicy, ReviewOptions, ReviewWhen,
     SessionOptions, Verdict,
 };
-use blinkcode_models::Client;
-use blinkcode_protocol::{Effort, Masker, PermissionMode, RuleScope};
+use blinkcode_models::Providers;
+use blinkcode_protocol::{Effort, PermissionMode, RuleScope};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
+use super::before;
 use super::{
-    Failure, Ground, around, cash_desk, extensions, facts, failed,
+    Failure, Ground, Switch, around, cash_desk, extensions, facts, failed,
     files::{ProjectFiles, Work},
-    own_models,
     parts::{Log, Models},
     payer::Payer,
-    prompt, rules,
+    plan_model, prompt, rules,
     saved::undo_limits,
     servers, stand_ins, start, swarm, tools,
     walls::Held,
@@ -43,25 +43,38 @@ pub struct Draft {
 /// What a screen can look at and change while the session runs.
 pub struct Handles {
     /// For what depends on the model of the moment, such as the effort it really works at.
-    pub client: Client,
+    pub providers: Providers,
+    /// Another model than the person chose answers, and nothing may go out before they have read that.
+    pub has_stand_in: bool,
+    /// Every command goes through it on its way to the session.
+    pub switch: Switch,
     /// What somebody chose for this session, if anybody did.
     pub effort: Option<Effort>,
     /// The MCP servers. `None` when there are none.
     pub servers: Option<crate::servers::Servers>,
     /// Who pays, when that is a Blink account.
     pub payer: Option<Payer>,
+    /// What the command line or the settings give. It can go to this one, whatever it goes on in.
+    pub begins_in: PermissionMode,
+    /// The mode it has from its first moment, when that isn't the one of the command line or the settings.
+    pub goes_on_in: Option<PermissionMode>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
+    /// The rules, as they count at that moment.
+    pub rules: Option<super::rules::Look>,
     /// What still runs when the session is over.
     pub background: Background,
     /// The session's file, for a session that nobody wants after all.
     pub writer: SessionWriter,
+    /// It is a copy, only because the session itself is open in another program.
+    pub is_copy: bool,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
 /// its own with a function `add`, and one line here.
 pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     stand_ins::add(ground, draft).await;
+    plan_model::add(ground, draft).await;
     cash_desk::add(ground, draft);
     servers::add(ground, draft);
     rules::add(ground, draft)?;
@@ -71,7 +84,8 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     swarm::add(ground, draft);
     prompt::add(ground, draft)?;
     around::add(ground, draft);
-    // Last, because it tells what all others brought.
+    // Last, because they tell what all others brought.
+    before::add(ground, draft);
     start::add(ground, draft);
     Ok(())
 }
@@ -79,21 +93,17 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
 impl Draft {
     pub fn new(ground: &Ground<'_>) -> Result<Self, Failure> {
         let (settings, provider, saved) = (ground.config.settings(), &ground.provider, &ground.saved);
-        let client = provider.client.clone();
-        let journal = saved
-            .store
-            .journal(&saved.writer, ground.roots.clone(), undo_limits(ground.config.paths()))
-            .map_err(failed)?;
+        let providers = Providers::new(provider.name.clone(), provider.client.clone());
+        let limits = undo_limits(&ground.config);
+        let journal = saved.store.journal(&saved.writer, ground.roots.clone(), limits).map_err(failed)?;
         let parts = Parts::new(
-            Arc::new(client.clone()),
+            Arc::new(providers.clone()),
             Arc::new(Models {
-                client: client.clone(),
-                settings: own_models::settings(&ground.config, &provider.name),
+                providers: providers.clone(),
                 has_own_share: settings.compaction.at_percent.is_some(),
                 live: Arc::clone(&ground.live),
-                provider: provider.name.clone(),
                 learned: std::sync::Mutex::default(),
-                looked: tokio::sync::OnceCell::new(),
+                looked: tokio::sync::Mutex::default(),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {
@@ -108,8 +118,11 @@ impl Draft {
         let mut options =
             SessionOptions::new(ground.session_id(), ground.cwd.clone(), provider.model.clone());
         // Only what somebody chose for this session. The rest depends on the model, which can change.
-        let effort = ground.cli.effort.and(settings.effort);
+        let had = saved.before.as_ref().filter(|_| ground.cli.model.is_none());
+        let had = had.and_then(|had| had.effort(&ground.config));
+        let effort = ground.cli.effort.and(settings.effort).or(had);
         options.effort = effort;
+        options.provider = (provider.name != "blink").then(|| provider.name.clone());
         options.retry = RetryPolicy::with_a_person(ground.attended);
         options.limits = Limits {
             turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
@@ -123,11 +136,19 @@ impl Draft {
             instructions: settings.compaction.instructions.clone(),
         };
         options.attended = ground.attended;
-        options.masker = Masker::new(provider.key.clone());
+        options.masker = ground.notes.masker.clone();
         options.version = env!("CARGO_PKG_VERSION").into();
         options.resume = saved.resume.clone();
         options.review = review(ground);
         options.reviewer = settings.review.model.clone();
+        let switch = Switch {
+            cli: Arc::new(ground.cli.clone()),
+            live: Arc::clone(&ground.live),
+            providers: providers.clone(),
+            masker: ground.notes.masker.clone(),
+            now: Arc::default(),
+            payer: Arc::default(),
+        };
         let tools = ToolOptions::new(&ground.outputs);
         let background = tools.background.clone();
         Ok(Self {
@@ -137,13 +158,19 @@ impl Draft {
             start: json!({}),
             refuses: Arc::new(|_| true),
             handles: Handles {
-                client,
+                providers,
+                has_stand_in: provider.is_stand_in,
+                switch,
                 effort,
                 servers: None,
                 payer: None,
+                begins_in: PermissionMode::Default,
+                goes_on_in: None,
                 held_by: None,
+                rules: None,
                 background,
                 writer: saved.writer.clone(),
+                is_copy: saved.is_copy,
             },
         })
     }

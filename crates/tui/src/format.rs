@@ -80,9 +80,29 @@ pub struct Spent {
     pub credits: f64,
     /// What was paid in dollars.
     pub in_dollars: f64,
+    /// Worth so many dollars, and nobody wrote down whether credits paid for it.
+    pub unrecorded: f64,
+}
+
+/// Up to 0.1.2 a session doesn't say who paid. Our own version does, whatever it is called while it is made.
+pub fn records_who_paid(version: &str) -> bool {
+    let mut numbers = version.split(['.', '-']).map(|part| part.parse::<u32>().unwrap_or(0));
+    let mut next = || numbers.next().unwrap_or(0);
+    version == env!("CARGO_PKG_VERSION") || (next(), next(), next()) >= (0, 1, 3)
 }
 
 impl Spent {
+    /// The same for a call that an older version wrote down.
+    pub fn add_unrecorded(&mut self, cost: Option<Cost>) {
+        match cost {
+            Some(Cost { usd, paid: None, .. }) => {
+                self.usd += usd;
+                self.unrecorded += usd;
+            }
+            cost => self.add(cost),
+        }
+    }
+
     pub fn add(&mut self, cost: Option<Cost>) {
         match cost {
             Some(cost) => {
@@ -102,10 +122,11 @@ impl Spent {
 
     /// In what the person has paid with: credits, dollars, or both when each paid for other calls.
     pub fn text(self) -> String {
+        let in_dollars = self.in_dollars + self.unrecorded;
         let paid = match self {
             Self { credits: 0.0, .. } => dollars(self.usd),
-            Self { in_dollars: 0.0, .. } => in_credits(self.credits),
-            _ => format!("{} and {}", in_credits(self.credits), dollars(self.in_dollars)),
+            _ if in_dollars == 0.0 => in_credits(self.credits),
+            _ => format!("{} and {}", in_credits(self.credits), dollars(in_dollars)),
         };
         match self {
             Self { has_unknown: false, .. } => paid,

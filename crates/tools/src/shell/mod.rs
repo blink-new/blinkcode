@@ -243,7 +243,12 @@ impl Bash {
         let log = if outlives { self.own_log(&id, &context.confinement)? } else { None };
         let mark = format!("7773;{:016x};", random());
         let request = CommandRequest {
-            command: wrapped(&args.command, &mark, args.tty, log.as_ref().map(|(path, _)| path.as_path())),
+            command: wrapped(
+                &args.command,
+                &mark,
+                (args.tty, context.notes_steps),
+                log.as_ref().map(|(path, _)| path.as_path()),
+            ),
             cwd: folder.to_owned(),
             // In a terminal somebody answers, so programs may ask.
             env: ENVIRONMENT
@@ -382,6 +387,9 @@ impl Bash {
     }
 }
 
+/// Stands before a step in what the shell says at its end. No folder begins like that.
+const STEP: &str = "step ";
+
 /// Not for security, but so that no output can pretend to be the shell.
 fn random() -> u64 {
     RandomState::new().build_hasher().finish()
@@ -389,7 +397,15 @@ fn random() -> u64 {
 
 /// The command as the shell gets it. First of all it can't wait for input that never comes,
 /// and at its end it says where it is. The text of the command itself stays as it was allowed.
-fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) -> String {
+///
+/// With `notes_steps` it also says how each step ended. The command must not notice: a word of `case` runs nothing, so
+/// `$?`, `PIPESTATUS` and `$_` stay as they are, and nothing is printed before the end.
+fn wrapped(
+    command: &str,
+    mark: &str,
+    (terminal, notes_steps): (bool, bool),
+    writes_to: Option<&Path>,
+) -> String {
     let place = if cfg!(windows) { "$(pwd -W 2>/dev/null || pwd)" } else { "$PWD" };
     let mut lines = String::new();
     if !terminal {
@@ -399,7 +415,18 @@ fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) 
     if let Some(path) = writes_to {
         lines.push_str(&format!("exec >>'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
     }
-    format!("{lines}trap 'printf \"\\033]{mark}%s\\007\" \"{place}\"' EXIT\n{command}")
+    let folder = format!("printf \"\\033]{mark}%s\\007\" \"{place}\"");
+    lines.push_str(&format!("trap '{folder}' EXIT"));
+    if notes_steps {
+        // Other shells know no arrays. They never read these words, and `()` would be a mistake for some of them even
+        // here. On the same line, so that a shell gives every line of the command the number it had.
+        lines.push_str(&format!(
+            "; if [ -n \"${{BASH_VERSION-}}\" ]; then eval '__steps=()'; \
+             trap 'printf \"\\033]{mark}{STEP}%s\\007\" \"${{__steps[@]-}}\" \"$? ${{PIPESTATUS[*]-}}\"; {folder}' EXIT; \
+             trap 'case \"${{__steps[${{#__steps[@]}}]:=$? ${{PIPESTATUS[*]-}}}}\" in esac' DEBUG; fi"
+        ));
+    }
+    format!("{lines}\n{command}")
 }
 
 async fn interrupted(running: &Running) -> ToolError {
@@ -450,7 +477,8 @@ fn output(said: &str, notes: &str, gap: Option<Gap>, code: Option<i32>, running:
         notes = join(&notes, &note);
     }
     let display = about(said, &notes, gap, code, running);
-    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(join(said, &notes)) }
+    let steps = running.steps();
+    ToolOutput { display: Some(display), exit_code: code, steps, ..ToolOutput::text(join(said, &notes)) }
 }
 
 /// For the screen: it shows the end, says how much there is before it, and finds all of it in the file. `notes` are
@@ -596,14 +624,14 @@ impl BashOutput {
         Self {
             spec: spec(
                 "BashOutput",
-                "New output of a background command since you last looked. You are told when it ends, so \
-                 use this only to look in between, or to type into a tty command.",
+                "New output of a background command, to look in between or type into a tty command. You are \
+                 told when it ends.",
                 json!({
                     "shell_id": {"type": "string"},
                     "filter": {"type": "string", "description": "Only lines that match this regex"},
                     "input": {"type": "string", "description": "Type this first; end a line with \\n"},
                     "timeout": {"type": "number", "minimum": 0,
-                        "description": "Milliseconds to wait for its end, or for a line that passes `filter`"},
+                        "description": "Milliseconds to wait for its end or a line that passes `filter`"},
                 }),
                 &["shell_id"],
             ),
@@ -796,5 +824,101 @@ impl Tool for KillShell {
         running.stop(BY_THE_MODEL);
         running.all_ended().await;
         Ok(ToolOutput::text(format!("Stopped {} ({}).", running.id, running::short(&running.command))))
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, reason = "a test may panic")]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// What people and models write, with a program that ends with 3 for their tests.
+    const LINES: [&str; 28] = [
+        "sh -c 'exit 3'",
+        "sh -c 'echo a; exit 3' 2>&1 | tail -20",
+        "sh -c 'exit 3' > f 2>&1; code=$?; tail -5 f; echo \"exit $code\"",
+        "sh -c 'exit 3' | tail -1; echo \"exit ${PIPESTATUS-none}\"",
+        "sh -c 'exit 3' | tee f | tail -1 && echo yes || echo no",
+        "sh -c 'exit 3' || true",
+        "sh -c 'exit 3' && echo ok || echo bad",
+        "sh -c 'exit 3' | cat; exit 4",
+        "false && echo a; echo b",
+        "cd / && sh -c 'exit 3' 2>&1 | tail -1",
+        "(cd / && sh -c 'exit 3') 2>&1 | tail -1; echo x",
+        "out=$(sh -c 'echo a; exit 3' 2>&1); echo \"$out\" | tail -1",
+        "source ./env.sh && sh -c 'exit 3' 2>&1 | tail -5",
+        ". ./env.sh && sh -c 'exit 3' 2>&1 | tail -5",
+        "sh -c 'exit 3' & wait; echo x",
+        "echo one two; echo \"last was $_\"",
+        "mkdir -p a/b && cd $_ && pwd | sed 's/.*a.b/ab/'",
+        "set -e; sh -c 'exit 3' | tail -1; false; echo never",
+        "set -o pipefail; sh -c 'exit 3' | tail -1; echo $?",
+        "set -eu; echo $?",
+        "f() { echo in; false; }; f; echo after",
+        "{ sh -c 'exit 3'; echo inner; } > g; cat g",
+        "if sh -c 'exit 3'; then echo a; else echo b; fi",
+        "for i in 1 2 3; do echo $i; done | tail -1",
+        "set -a; X=1; env | grep -c __steps; true",
+        "nosuchprogram 2>&1 | tail -2",
+        "echo a\nnosuchprogram\necho $?",
+        "exec sh -c 'exit 5'",
+    ];
+
+    #[derive(Debug, PartialEq)]
+    struct Said {
+        text: String,
+        code: Option<i32>,
+        folder: Option<String>,
+    }
+
+    /// What the line said without what we say ourselves, and the steps that were noted.
+    fn said(shell: &[&str], line: &str, notes_steps: bool) -> (Said, Vec<String>) {
+        let place = tempfile::tempdir().unwrap();
+        std::fs::write(place.path().join("env.sh"), "A=1; export A\nready() { true; }\nready\n").unwrap();
+        let line = wrapped(line, "7773;x;", (false, notes_steps), None);
+        let args = shell[1..].iter().copied().chain(["-c", &line]);
+        let output = Command::new(shell[0]).args(args).current_dir(place.path()).output().unwrap();
+        assert!(output.stderr.is_empty(), "both go one way");
+        let text = String::from_utf8(output.stdout).unwrap();
+        // The same folder has two names on a Mac.
+        let root = place.path().canonicalize().unwrap().display().to_string();
+        let text = text.replace(&root, "").replace(&place.path().display().to_string(), "");
+        let marks = Regex::new("\u{1b}\\]7773;x;([^\u{7}]*)\u{7}").unwrap();
+        let (steps, folders): (Vec<_>, Vec<_>) = marks
+            .captures_iter(&text)
+            .map(|mark| mark[1].to_owned())
+            .partition(|mark| mark.starts_with(STEP));
+        assert!(folders.len() < 2, "{folders:?}");
+        let text = marks.replace_all(&text, "").into_owned();
+        (Said { text, code: output.status.code(), folder: folders.into_iter().next() }, steps)
+    }
+
+    /// Whoever writes a line can't tell whether its steps were noted, in any shell that may run it. Bash alone notes
+    /// them. The others don't read a word of that: a computer without Bash gets the same as ever.
+    #[test]
+    fn no_shell_shows_that_steps_are_noted() {
+        let shells: [&[&str]; 5] =
+            [&["bash"], &["env", "SHELLOPTS=nounset", "bash"], &["dash"], &["busybox", "sh"], &["zsh", "-f"]];
+        let is_there = |shell: &&&[&str]| {
+            let args = shell[1..].iter().copied().chain(["-c", "true"]);
+            Command::new(shell[0]).args(args).output().is_ok_and(|output| output.status.success())
+        };
+        let shells: Vec<_> = shells.iter().filter(is_there).collect();
+        println!("{shells:?}");
+        assert!(
+            shells.iter().any(|shell| shell[0] == "bash") && shells.len() > 2,
+            "no other shell here: {shells:?}"
+        );
+        for shell in shells {
+            for line in LINES {
+                let ((plain, none), (noted, steps)) = (said(shell, line, false), said(shell, line, true));
+                assert_eq!(plain, noted, "{shell:?}: {line}");
+                assert!(none.is_empty(), "{shell:?}: {line}");
+                let has_steps = shell.contains(&"bash") && !line.starts_with("exec");
+                assert_eq!(!steps.is_empty(), has_steps, "{shell:?}: {line}: {steps:?}");
+            }
+        }
     }
 }

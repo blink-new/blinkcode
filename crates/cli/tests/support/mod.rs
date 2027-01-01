@@ -12,7 +12,10 @@ use std::{path::PathBuf, process::Stdio, time::Duration};
 use blinkcode_testkit::{FakeModel, Reply};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
 pub const MODEL: &str = "test/model";
@@ -174,13 +177,28 @@ impl Stage {
     }
 }
 
-pub async fn ended(child: tokio::process::Child) -> Ended {
-    let output =
-        tokio::time::timeout(HANGS, child.wait_with_output()).await.expect("the program ends").unwrap();
+async fn read_all(from: &mut Option<impl AsyncRead + Unpin>, into: &mut Vec<u8>) {
+    if let Some(from) = from {
+        from.read_to_end(into).await.unwrap();
+    }
+}
+
+pub async fn ended(mut child: tokio::process::Child) -> Ended {
+    drop(child.stdin.take());
+    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let end = async {
+        tokio::join!(read_all(&mut out, &mut stdout), read_all(&mut err, &mut stderr));
+        child.wait().await.unwrap()
+    };
+    let Ok(status) = tokio::time::timeout(HANGS, end).await else {
+        let (out, err) = (String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+        panic!("the program did not end in {HANGS:?}. It said:\n{out}\n{err}");
+    };
     Ended {
-        code: output.status.code(),
-        stdout: String::from_utf8(output.stdout).expect("stdout is UTF-8"),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: status.code(),
+        stdout: String::from_utf8(stdout).expect("stdout is UTF-8"),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     }
 }
 
@@ -271,6 +289,17 @@ impl Talk {
             panic!("the program ended before {kind}");
         };
         tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("no {kind} came"))
+    }
+
+    /// The same, however long it takes and whatever is said meanwhile.
+    pub async fn until_any(&mut self, kind: &str) -> Value {
+        while let Some(line) = self.lines.next_line().await.unwrap() {
+            let event: Value = serde_json::from_str(&line).unwrap();
+            if event["type"] == kind {
+                return event;
+            }
+        }
+        panic!("the program ended before {kind}");
     }
 }
 

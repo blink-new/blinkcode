@@ -40,8 +40,8 @@ impl WebSearch {
         Self {
             spec: spec(
                 "WebSearch",
-                "Search the web for what is newer than you or that you don't know for sure. Gives titles, \
-                 addresses and summaries; read a page with WebFetch. Name the pages you used in your answer.",
+                "Search the web for what is newer than you or you don't know for sure. Gives summaries; read \
+                 a page with WebFetch. Name the pages you used in your answer.",
                 json!({"query": {"type": "string"}, "allowed_domains": domains, "blocked_domains": domains}),
                 &["query"],
             ),

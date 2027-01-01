@@ -642,7 +642,7 @@ fn ignored_files_go_back_without_being_listed() {
     let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
     let shown = work.journal.describe(&plan, "do it".into(), 1);
     assert_eq!(shown.files[0].path, "a.py", "what a person knows comes first");
-    assert_eq!((shown.file_count, shown.ignored), (4, 3), "the folder counts as well");
+    assert_eq!((shown.file_count, shown.ignored), (3, 2), "their folder goes along");
     work.journal.rewind(&plan, OnConflict::Stop).unwrap();
     assert!(!work.exists("a.log") && !work.exists("__pycache__"));
 }
@@ -1494,6 +1494,51 @@ fn what_lies_behind_a_link_that_stays_stays_too() {
     work.journal.rewind(&plan, OnConflict::Overwrite(vec![work.root.join("src")])).unwrap();
     assert_eq!((work.get("src/a.txt"), work.get("src/deep/b.txt")), (b"before".to_vec(), b"before".to_vec()));
     assert_eq!(fs::read(theirs.path().join("a.txt")).unwrap(), b"theirs");
+}
+
+/// Another session's sandbox holds places in the project while its command runs. They are no change
+/// of ours, neither when they come nor when they go, unless somebody puts something in them. One
+/// that a killed run left was never there either.
+#[test]
+fn places_that_are_only_held_for_a_moment_are_no_change() {
+    // Whoever puts something in it makes it part of the project.
+    let stands_in = |path: &Path| {
+        path.ends_with(".claude") && fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
+    };
+    let work = Work::with(ChangeLimits { stands_in, ..ChangeLimits::default() }, |root| {
+        fs::write(root.join("a.txt"), "one").unwrap();
+    });
+    let place = work.root.join(".claude");
+    fs::create_dir(&place).unwrap();
+    let prompt = work.prompt();
+    assert!(work.command(|| fs::remove_dir(&place).unwrap()).files.is_empty(), "there from the start");
+    assert!(work.command(|| fs::create_dir(&place).unwrap()).files.is_empty(), "it comes");
+    assert!(work.command(|| fs::remove_dir(&place).unwrap()).files.is_empty(), "it goes");
+    assert!(work.journal.plan_rewind(prompt, RewindScope::Files).unwrap().files.is_empty());
+
+    let changes = work.command(|| work.put(".claude/settings.json", "{}"));
+    let names: Vec<_> = changes.files.iter().map(|file| file.path.file_name().unwrap()).collect();
+    assert_eq!(names, [".claude", "settings.json"]);
+    work.back(prompt);
+    assert!(!work.exists(".claude"));
+}
+
+/// A folder is only named when nothing else speaks for it, and then it can be taken back.
+#[test]
+fn a_folder_without_files_is_named_and_goes() {
+    let work = Work::new();
+    let prompt = work.prompt();
+    work.command(|| {
+        work.put("full/a.txt", "a");
+        fs::create_dir_all(work.root.join("empty/inside")).unwrap();
+    });
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let shown = work.journal.describe(&plan, String::new(), 9);
+    let mut names: Vec<String> = shown.files.iter().map(|file| file.path.replace('\\', "/")).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["empty", "empty/inside", "full/a.txt"]);
+    work.back(prompt);
+    assert!(!work.exists("empty") && !work.exists("full"));
 }
 
 /// A project in `Café`, asked for in another spelling. A Mac takes both for the same folder, in

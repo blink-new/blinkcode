@@ -2,7 +2,8 @@
 //
 // The first folder has a folder for each system, named like Rust's target, with the program in it.
 // `--only-there` leaves out systems whose program is missing, for a look at one computer. A release
-// needs all of them. `--version 0.0.9` is for proving an update.
+// needs all of them. `--version 0.0.9` is for proving an update. `--tight` packs once more with
+// `libdeflate-gzip`: the same files, and 5% less to download.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -10,12 +11,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { gunzipSync } from 'node:zlib'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.join(here, '../..')
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { 'only-there': { type: 'boolean' }, version: { type: 'string' } },
+  options: { 'only-there': { type: 'boolean' }, version: { type: 'string' }, tight: { type: 'boolean' } },
 })
 const [programs, out] = positionals.map((folder) => path.resolve(folder))
 if (!out) throw new Error('Usage: pack.mjs <folder with programs> <folder for packages>')
@@ -24,7 +26,9 @@ const MAIN = 'blinkcode'
 /** The same under the name that 0.1.0 had, for those who have it from there. */
 const ALSO = '@blinkdotnew/blinkcode'
 /** The limit of docs/performance.md for the download. */
-const LARGEST = 22 * 1024 * 1024
+const LARGEST = 20 * 1024 * 1024
+/** From here on it is time to look what has grown. */
+const LARGE = 19.5 * 1024 * 1024
 const cargo = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
 const version = values.version ?? cargo.match(/^\[workspace\.package\]\nversion = "([^"]+)"/m)[1]
 const common = {
@@ -94,6 +98,16 @@ for (const name of [MAIN, ALSO]) {
     optionalDependencies,
   })
 }
+if (values.tight) {
+  for (const file of fs.readdirSync(out)) {
+    const [packed, plain] = [path.join(out, file), path.join(work, 'plain.tar')]
+    const before = gunzipSync(fs.readFileSync(packed))
+    fs.writeFileSync(plain, before)
+    execFileSync('libdeflate-gzip', ['-12', '-f', plain])
+    if (!gunzipSync(fs.readFileSync(`${plain}.gz`)).equals(before)) throw new Error(`${file} is not the same any more`)
+    fs.copyFileSync(`${plain}.gz`, packed)
+  }
+}
 fs.rmSync(work, { recursive: true, force: true })
 
 let sums = ''
@@ -102,7 +116,10 @@ for (const file of fs.readdirSync(out).sort()) {
   const bytes = fs.readFileSync(path.join(out, file))
   sums += `${createHash('sha256').update(bytes).digest('hex')}  ${file}\n`
   isTooLarge ||= bytes.length > LARGEST
-  console.log(`${(bytes.length / 1024 / 1024).toFixed(1).padStart(6)} MB  ${file}`)
+  const size = `${(bytes.length / 1024 / 1024).toFixed(1)} MB`
+  console.log(`${size.padStart(9)}  ${file}`)
+  // GitHub shows it at the top of the run. The list itself goes into a file.
+  if (bytes.length > LARGE && process.env.GITHUB_ACTIONS) console.error(`::warning title=A large package::${file} has ${size}`)
 }
 fs.writeFileSync(path.join(out, 'SHA256SUMS'), sums)
 if (isTooLarge) throw new Error(`A package is larger than ${LARGEST / 1024 / 1024} MB, the limit of docs/performance.md`)

@@ -27,6 +27,23 @@ fn a_draft_stays_when_an_agent_comes_back() {
     assert_eq!(person.sent(), []);
 }
 
+/// One that had ended works again when somebody goes on with it, and the screen counts it.
+#[test]
+fn an_agent_that_goes_on_is_at_work_again() {
+    let mut person = Person::with_agents(1);
+    person.turn_ends();
+    person.waits(60_000);
+    let ends = json!({"type": "agent_finished", "id": "a1", "ok": false, "summary": "x", "stopped": true});
+    person.sees(None, ends.clone());
+    assert!(!person.screen().contains("1 agent"), "{}", person.screen());
+    person.starts("a1", "a1, continued", "and the tests too");
+    person.waits(2_000);
+    let screen = person.screen();
+    assert!(screen.contains("1 agent") && !screen.contains("1m"), "{screen}");
+    person.sees(None, ends);
+    assert!(!person.screen().contains("1 agent"), "{}", person.screen());
+}
+
 /// AGENT-076
 #[test]
 fn clearing_the_line_stops_nobody() {

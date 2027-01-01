@@ -7,10 +7,13 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Config, Level, ProjectFiles, SandboxNetwork};
+use blinkcode_config::{Config, LanguageServer, Level, ProjectFiles, SandboxNetwork};
 use blinkcode_permissions::Hold;
 use blinkcode_protocol::PermissionMode;
-use blinkcode_tools::{Formatters, Helper, lsp::Servers};
+use blinkcode_tools::{
+    Formatters, Helper,
+    lsp::{Server, Servers},
+};
 
 use super::{
     Note,
@@ -40,7 +43,10 @@ pub struct Closed {
 /// What holds the commands of a session, for scripts and for the status line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
-    Sandbox,
+    Sandbox {
+        /// A yes, a rule or a mode can let a command run outside it.
+        may_leave: bool,
+    },
     /// They run without walls: those that only read or that a rule allows, and the others after a yes
     /// or in the mode that asks about nothing. Says why.
     Outside(String),
@@ -126,6 +132,12 @@ impl Walls {
         Self { trusted: trust.can_be_kept && (trust.trusted || nothing_to_ask), ..self }
     }
 
+    /// Whether the folder counts as trusted now: the person said yes to it, or it brings nothing to say
+    /// yes to.
+    pub fn is_trusted(&self) -> bool {
+        self.trusted
+    }
+
     /// Why this computer can't confine a command, if it can't. Waits for the trial of this start.
     pub fn why_unconfined(&self) -> Option<&'static str> {
         self.sandbox.why_unconfined()
@@ -166,9 +178,19 @@ impl Walls {
         (config.start_mode(), None)
     }
 
-    /// They run code of the project, so only in one the person trusts.
-    pub fn language_servers(&self) -> Option<Arc<Servers>> {
-        self.trusted.then(|| Arc::new(Servers::new()))
+    /// They run code of the project, so only in one the person trusts. Plugins can describe more.
+    pub fn language_servers(&self, of_plugins: Vec<LanguageServer>) -> Option<Arc<Servers>> {
+        let described = |one: LanguageServer| Server {
+            name: one.name,
+            command: [vec![one.command], one.args].concat(),
+            endings: one.endings,
+            markers: Vec::new(),
+            outermost: false,
+            must_be_asked: false,
+            settings: one.settings,
+        };
+        let all = of_plugins.into_iter().map(described);
+        self.trusted.then(|| Arc::new(all.fold(Servers::new(), Servers::with_described)))
     }
 
     /// They read the settings of the project, and some run what stands there. The same holds.
@@ -193,7 +215,7 @@ impl Walls {
     /// Waits for the trial of the sandbox.
     pub fn held(&self, mode: PermissionMode, attended: bool) -> Held {
         let why = match self.confinement(mode, &Hold::sandbox(), &Closed::default()) {
-            Ok(Confinement::Sandbox { .. }) => return Held::Sandbox,
+            Ok(Confinement::Sandbox { .. }) => return Held::Sandbox { may_leave: self.may_leave },
             Ok(Confinement::None) => "The sandbox is off in settings.".into(),
             Err(Refused::NeedsYes(why)) => why,
             Err(Refused::Never(why)) => return Held::NoneRuns(why),
@@ -467,7 +489,7 @@ pub mod tests {
     fn what_holds_the_commands_of_a_session() {
         let outside = |walls: &Walls, mode, attended| matches!(walls.held(mode, attended), Held::Outside(_));
         for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass, Plan] {
-            assert_eq!(walls().held(mode, false), Held::Sandbox);
+            assert_eq!(walls().held(mode, false), Held::Sandbox { may_leave: true });
             for none in [without_a_sandbox(walls()), switched_off(walls())] {
                 assert!(outside(&none, mode, false) && outside(&none, mode, true), "{mode:?}");
                 let careful = Walls { cautious: true, ..none };

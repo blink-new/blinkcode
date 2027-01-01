@@ -101,7 +101,7 @@ async fn a_run_can_do_without_search_agents_and_notes() {
     let has = |request: &Value| {
         let text = request["messages"].to_string();
         let agents = tools(request).contains(&"Task".to_owned()) || text.contains("Kinds of agents");
-        (text.contains("WebSearch"), agents, text.contains("drinks tea"))
+        (tools(request).contains(&"WebSearch".to_owned()), agents, text.contains("drinks tea"))
     };
     assert_eq!(has(&without), (false, false, false));
     assert_eq!(has(&with), (true, true, true), "the next run has them again");
@@ -152,8 +152,9 @@ async fn a_safe_run_keeps_the_rules_of_the_company() {
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let request = stage.asked().remove(0);
     let text = request["messages"].to_string();
-    assert!(tools(&request).contains(&"Bash".to_owned()) && !text.contains("release"), "{text}");
-    assert!(text.contains("WebSearch") && !text.contains("WebFetch"), "{text}");
+    let has = |name: &str| tools(&request).contains(&name.to_owned());
+    assert!(has("Bash") && !text.contains("release"), "{text}");
+    assert!(has("WebSearch") && !has("WebFetch") && !text.contains("WebFetch"), "{text}");
     let ended = run(&["-p", "go", "--safe", "--permission-mode", "bypass"]).await;
     assert_eq!((ended.code, stage.asked().len()), (Some(2), 1), "{}", ended.stderr);
 }

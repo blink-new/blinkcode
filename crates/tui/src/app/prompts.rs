@@ -30,9 +30,45 @@ pub struct Prompt {
     confirmed_message: Option<String>,
     answered: Option<String>,
     given_back: Option<Words>,
+    again: Option<Words>,
 }
 
 impl App {
+    /// The turn ended because there is no network. What was asked stands in the empty line again. Where somebody
+    /// has written something else since, that goes on with it as well.
+    pub(super) fn offer_again(&mut self) {
+        let asked = self.transcript_of(None).last_prompt();
+        let is_back = self.in_main_prompt(|app| {
+            let is_free = app.draft.is_empty() && !app.draft.is_own() && app.sent.is_empty();
+            let Some(asked) = asked.filter(|_| is_free && app.covered.is_none() && app.unsent.is_none())
+            else {
+                return false;
+            };
+            app.draft.set(&asked);
+            app.given_back = Some(app.draft.words());
+            app.again = app.given_back.clone();
+            true
+        });
+        let how = if is_back {
+            "Press Enter to send your message again."
+        } else {
+            "Your next message takes the last one along."
+        };
+        self.transcript_of(None).note(&format!("This computer is offline. {how}"), WARN);
+    }
+
+    /// It is in the conversation already, so nothing new is sent when nobody has changed it.
+    pub(super) fn sends_again(&mut self) -> bool {
+        let is_same = self.again.take().is_some_and(|words| words == self.draft.words());
+        if is_same && self.turn.is_none() && self.shown_agent.is_none() {
+            self.given_back = None;
+            self.draft.clear();
+            self.commands.push(Command::Prompt { parts: Vec::new() });
+            return true;
+        }
+        false
+    }
+
     /// Put another prompt on the screen. Gives the one that was there.
     pub(super) fn change_prompt(&mut self, next: Prompt) -> Prompt {
         Prompt {
@@ -47,19 +83,34 @@ impl App {
             confirmed_message: replace(&mut self.confirmed_message, next.confirmed_message),
             answered: replace(&mut self.answered, next.answered),
             given_back: replace(&mut self.given_back, next.given_back),
+            again: replace(&mut self.again, next.again),
         }
     }
 
     /// Do this with the prompt of the main agent, also while another conversation is on the screen.
     pub(super) fn in_main_prompt<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
-        if self.shown_agent.is_none() {
+        self.in_prompt_of(None, act)
+    }
+
+    /// The same for the prompt of this agent. `None` is the main one.
+    pub(super) fn in_prompt_of<T>(&mut self, agent: Option<&str>, act: impl FnOnce(&mut Self) -> T) -> T {
+        if self.shown_agent.as_deref() == agent {
             return act(self);
         }
-        let main = take(&mut self.parked.1);
-        let shown = self.change_prompt(main);
+        let its = take(self.kept_prompt(agent));
+        let shown = self.change_prompt(its);
         let done = act(self);
-        self.parked.1 = self.change_prompt(shown);
+        let its = self.change_prompt(shown);
+        *self.kept_prompt(agent) = its;
         done
+    }
+
+    /// Where the prompt of a conversation is while another one is on the screen.
+    fn kept_prompt(&mut self, agent: Option<&str>) -> &mut Prompt {
+        match agent.and_then(|id| self.agents.get(id)) {
+            Some(agent) => &mut agent.prompt,
+            None => &mut self.parked.1,
+        }
     }
 
     /// What is being written to the main agent, wherever that is and whatever lies over it.
@@ -76,9 +127,18 @@ impl App {
         !self.queue.is_empty() || !self.parked.1.queue.is_empty()
     }
 
+    /// Whether the agent on the screen works.
+    pub(super) fn is_at_work(&self) -> bool {
+        match &self.shown_agent {
+            Some(id) => self.agents.find(id).is_some_and(|agent| agent.ended.is_none()),
+            None => self.turn.is_some(),
+        }
+    }
+
     /// What stands over the prompt until the model has read it.
     pub(super) fn on_its_way(&self) -> impl Iterator<Item = &Sent> {
-        self.sent.iter().filter(|sent| sent.waits && self.turn.is_some())
+        let is_at_work = self.is_at_work();
+        self.sent.iter().filter(move |sent| sent.waits && is_at_work)
     }
 
     /// The model reads all that has arrived in one message, in its order. A hook or the program can have changed the
@@ -102,14 +162,20 @@ impl App {
         self.sent.drain(..found.max(counted));
     }
 
-    /// The model won't read these any more.
+    /// The model won't read these any more, so they belong to the person again.
     pub(super) fn was_returned(&mut self, prompts: &[Vec<Part>]) {
+        let mut back = Composer::default();
         for prompt in prompts {
             let at = self.sent.iter().position(|sent| sent.parts == *prompt).unwrap_or(0);
             if at < self.sent.len() {
                 self.sent.remove(at);
             }
+            if !back.is_empty() {
+                back.put(&"\n".into());
+            }
+            back.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
         }
+        self.give_back(back);
     }
 
     /// Words of the person come back, because nobody has read them. They go into the empty prompt. What is being

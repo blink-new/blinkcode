@@ -10,7 +10,7 @@ use crate::{
     host::{Host, refused},
     out,
     session::Failure,
-    streams::{Printer, Signals, read_lines},
+    streams::{Signals, read_lines, write_lines},
 };
 
 /// Events of all sessions that wait to be written.
@@ -35,21 +35,8 @@ pub fn run() -> Exit {
 async fn serve() -> Exit {
     let mut signals = Signals::listen();
     let mut lines = read_lines();
-    let (events, mut said) = mpsc::channel(WAITING);
-    let mut printer = Printer::start();
-    // It writes until the last session is over, or until nobody reads.
-    let writing = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                () = printer.reader_gone() => return false,
-                event = said.recv() => match event {
-                    Some(event) => printer.line(line(&event)).await,
-                    None => return printer.close().await,
-                },
-            }
-        }
-    });
+    let (events, said) = mpsc::channel(WAITING);
+    let writing = write_lines(said, line);
     let mut host = Host::new(events.clone());
     let exit = tokio::select! {
         biased;

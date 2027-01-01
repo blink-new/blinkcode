@@ -48,7 +48,7 @@ struct Args {
 impl Read {
     pub fn new(shared: Arc<Shared>) -> Self {
         let lines = match shared.options.edit_form {
-            EditForm::Replace | EditForm::Patch => "Lines come as `number<tab>text`.",
+            EditForm::Replace | EditForm::Patch | EditForm::Every => "Lines come as `number<tab>text`.",
             EditForm::Anchors => "Lines come as `number:check|text`; Edit names them as `number:check`.",
         };
         Self {

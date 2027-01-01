@@ -15,7 +15,7 @@ fn propose(id: &str) -> Script {
 
 fn stage(scripts: impl IntoIterator<Item = Script>) -> Stage {
     let mut stage = Stage::new(scripts).with(FakeTool::echo("Edit").writes());
-    stage.later_tools = vec![std::sync::Arc::new(ShowPlan::new())];
+    stage.more_tools = vec![std::sync::Arc::new(ShowPlan::new())];
     stage.mode = PermissionMode::Plan;
     stage
 }
@@ -291,4 +291,55 @@ async fn an_empty_plan_or_one_at_the_wrong_time_is_refused() {
         };
         assert_eq!(count(&events, opened), 0);
     }
+}
+
+fn models(stage: &Stage) -> Vec<String> {
+    stage.requests().iter().map(|request| request.model.clone()).collect()
+}
+
+/// F-0367: the plan comes from its own model and the work from the usual one, again at the next plan.
+/// Whoever chooses a model during a plan has it from then on, for plans too.
+#[tokio::test]
+async fn a_plan_has_a_model_of_its_own() {
+    let mut stage = stage([propose("p1"), say("Done."), say("A plan."), say("Another."), say("One more.")]);
+    stage.plan_model = Some("strong".into());
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    let plan = id_of(wait_for(&session, "the plan", is_proposed).await.body);
+    let answer = PlanAnswer::Approve { mode: PermissionMode::AcceptEdits, plan: None };
+    session.send(Command::AnswerPlan { request_id: plan, answer }).await;
+    let events = until_turn_ends(&session).await;
+    let changed = |event: &blinkcode_protocol::Event| matches!(&event.body, EventBody::ModelChanged { model } if model == "main");
+    assert!(events.iter().any(changed), "the screen is told");
+    assert_eq!(models(&stage), ["strong", "main"]);
+
+    let plan_again = Command::SetPermissionMode { mode: PermissionMode::Plan };
+    session.send(plan_again.clone()).await;
+    session.send(prompt_of("and now?")).await;
+    until_turn_ends(&session).await;
+    session.send(Command::SetModel { model: "chosen".into() }).await;
+    session.send(prompt_of("think again")).await;
+    until_turn_ends(&session).await;
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
+    session.send(plan_again).await;
+    session.send(prompt_of("once more")).await;
+    until_turn_ends(&session).await;
+    assert_eq!(models(&stage)[2..], ["strong", "chosen", "chosen"]);
+}
+
+/// A dear model for the plan is no leave to start agents on it: they go by the model of the work.
+#[tokio::test]
+async fn a_strong_plan_opens_no_door_to_dear_agents() {
+    let task = json!({"description": "look", "prompt": "look", "model": "strong"}).to_string();
+    let mut stage = with_agents([call(&[("a", "Task", &task)]), say("I look myself.")]);
+    stage.mode = PermissionMode::Plan;
+    stage.plan_model = Some("strong".into());
+    stage
+        .prices
+        .insert("strong".into(), blinkcode_engine::Price { input: 30.0, cached_input: 3.0, output: 150.0 });
+    stage.play("plan it").await;
+    let asked = stage.requests();
+    assert_eq!(asked[0].model, "strong");
+    let said = text_of(&results(&asked[1])[0]);
+    assert!(said.contains("strong costs more than the model you use"), "{said}");
 }

@@ -32,14 +32,16 @@ pub fn fold(text: &str) -> Folded {
 impl Folded {
     /// The byte ranges of the original text where `query`, itself folded, stands.
     pub fn find(&self, query: &str) -> Vec<(usize, usize)> {
-        if query.is_empty() {
-            return Vec::new();
-        }
+        self.each(query).collect()
+    }
+
+    /// The same one by one, for a text in which there can be a million.
+    pub fn each(&self, query: &str) -> impl Iterator<Item = (usize, usize)> {
         let end = |at: usize| self.from.get(at).copied();
-        self.text
-            .match_indices(query)
-            .map(|(at, found)| (self.from[at], end(at + found.len()).unwrap_or(usize::MAX)))
-            .collect()
+        let text = if query.is_empty() { "" } else { &*self.text };
+        text.match_indices(query)
+            .filter(|(_, found)| !found.is_empty())
+            .map(move |(at, found)| (self.from[at], end(at + found.len()).unwrap_or(usize::MAX)))
     }
 }
 

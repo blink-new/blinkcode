@@ -22,6 +22,7 @@ use crate::{
     names,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
+    rules_page::RuleRow,
     servers::{MoreServers, OtherServer, ServerOrder},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
@@ -52,6 +53,12 @@ pub trait Host: Send + Sync {
 
     /// Earlier sessions with these words in them, the last used first. Its value names a session.
     fn sessions(&self, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
+    /// What can be reviewed, each with how much it is. Its value is what stands behind `/review` for it, and
+    /// one that ends with a space opens the next list.
+    fn reviews(&self, _query: &str) -> Vec<Choice> {
         Vec::new()
     }
 
@@ -103,6 +110,11 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// The rules as they count now, for `/permissions`.
+    fn rules(&self) -> Vec<RuleRow> {
+        Vec::new()
+    }
+
     /// The kinds of agents with what they are for: those of the person, and those that are always there.
     fn kinds(&self) -> [Vec<(String, String)>; 2] {
         Default::default()
@@ -129,6 +141,11 @@ pub trait Host: Send + Sync {
         Err("there is no place for them here".into())
     }
 
+    /// Begin that file anew. Says where the old one is kept.
+    fn reset_shortcuts(&self) -> Result<String, String> {
+        Err("there is no place for them here".into())
+    }
+
     /// Do this with a server of the session. Says what came of it.
     fn server(&self, _name: &str, _order: ServerOrder) -> Result<String, String> {
         Err("There are no servers here".into())
@@ -144,6 +161,12 @@ pub trait Host: Send + Sync {
     /// came of it, in both cases.
     fn take_servers(&self, _which: &[OtherServer]) -> Result<String, String> {
         Err("There are no servers here".into())
+    }
+
+    /// Keep what somebody chose for this session for new ones, too, or take it out of their settings. Gives a sentence about who decides for them
+    /// when that is somebody else.
+    fn keep_choice(&self, _choices: &[(&'static str, Option<String>)]) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
@@ -343,7 +366,7 @@ impl Shared {
                 };
                 names.iter().map(move |name| if offered(name) { name.as_str() } else { "" })
             });
-            fuzzy::best(&query, files, RESULTS, is_stale)
+            fuzzy::best_files(&query, files, RESULTS, is_stale)
         };
         // With more after the dot they go first, too. Else it is the end of a name, such as `.ts`.
         let dots = if names::has_dot(&query) { find(true) } else { Some(Vec::new()) };

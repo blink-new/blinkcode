@@ -11,7 +11,6 @@ use std::{
 };
 
 use blinkcode_engine::Session;
-use blinkcode_models::Client;
 use blinkcode_protocol::{
     Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
     TurnOutcome, Usage, When,
@@ -25,7 +24,7 @@ use crate::{
     out::{self, error, note},
     plan_credits,
     servers::Servers,
-    session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
+    session::{self, Assembled, Failure, Held, Live, Request, Switch, payer::Payer},
     streams::{Printer, Signals},
 };
 
@@ -109,15 +108,23 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         InputFormat::StreamJson => Input::Lines,
     };
     let Assembled { session, session_id, mut start, scratch, handles, live, .. } =
-        session::assemble(Request { args: &args, attended: args.attended, has_screen: false, folder: None })
-            .await?;
+        session::assemble(Request {
+            args: &args,
+            attended: args.attended,
+            has_screen: false,
+            reads_first: false,
+            folder: None,
+            priced: &[],
+            goes_on: None,
+        })
+        .await?;
     // Only who reads the first line waits for this answer.
     if args.output_format == OutputFormat::StreamJson
         && let Some(held_by) = handles.held_by
         && let Ok(held) = tokio::task::spawn_blocking(held_by).await
     {
         let (name, why) = match held {
-            Held::Sandbox => ("sandbox", None),
+            Held::Sandbox { .. } => ("sandbox", None),
             Held::Outside(why) => ("outside", Some(why)),
             Held::NoneRuns(why) => ("none", Some(why)),
         };
@@ -141,10 +148,10 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         keep_running: false,
         background: handles.background,
         payer: handles.payer,
-        client: handles.client,
         servers: handles.servers,
         session_id,
         start,
+        switch: handles.switch,
         live,
     };
     Ok((session, input, run))
@@ -170,11 +177,11 @@ struct Run {
     background: Background,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
-    client: Client,
     servers: Option<Servers>,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
+    switch: Switch,
     live: Arc<Live>,
 }
 
@@ -241,10 +248,10 @@ async fn leave(session: &Session, run: &Run, report: &mut Report, is_done: bool)
             || " Its output is lost from here on.".to_owned(),
             |file| format!(" It prints to {}.", file.display()),
         );
-        note(&format!("{} goes on after this run: {command}.{end}{file}", left.id));
+        out::literal_note(&format!("{} goes on after this run: {command}.{end}{file}", left.id));
     }
     for (id, title) in &report.late {
-        note(&format!("{id} still ran and ends with this run: {title}"));
+        out::literal_note(&format!("{id} still ran and ends with this run: {title}"));
     }
 }
 
@@ -379,8 +386,7 @@ async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer)
         line["isReplay"] = json!(true);
         printer.line(line.to_string()).await;
     }
-    session::look_for_new(&run.client, &order.command).await;
-    session.send(order.command).await;
+    session.send(run.switch.ready(order.command).await).await;
 }
 
 /// `-f` and `-i` name files as `@` does in a prompt, and one that isn't there ends the run.
@@ -467,6 +473,8 @@ struct Report {
     misfits: u32,
     outcome: Option<TurnOutcome>,
     error: Option<(ErrorKind, String, Option<String>)>,
+    /// What the engine told the person last.
+    notice: String,
     denials: Vec<Value>,
     /// What the last turn proved.
     receipt: Option<Receipt>,
@@ -557,7 +565,13 @@ impl Report {
             EventBody::Error { kind, message, url } => {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
-            EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
+            EventBody::Notice { text } => self.notice.clone_from(text),
+            EventBody::TurnReceipt { receipt, answer, .. } => {
+                self.receipt = Some(receipt.clone());
+                if let Some(answer) = answer {
+                    self.answer.clone_from(answer);
+                }
+            }
             EventBody::Context { report } => self.answer = out::short(&context::table(report)),
             EventBody::Usage { report } => self.answer = context::costs(report),
             EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
@@ -632,6 +646,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
     }
     match &event.body {
         EventBody::Notice { text } => note(&out::short(text)),
+        // The words of a hook, letter for letter.
+        EventBody::PromptsReturned { reason: Some(text), .. } => out::literal_note(&out::short(text)),
+        EventBody::WaitsForMoney { reason: Some(why) } => note(&format!("{why}.")),
         body @ EventBody::UsageUpdated { .. } => {
             plan_credits::first_time(body, "blinkcode usage").iter().for_each(|text| note(text));
         }
@@ -641,7 +658,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         EventBody::GoalEnded { end: GoalEnd::Reached, reason, .. } => {
             note(&format!("The goal is reached: {reason}."))
         }
-        EventBody::Scheduled { schedule } if schedule.rounds == 0 => note(&planned(schedule)),
+        EventBody::Scheduled { schedule } if schedule.rounds == 0 => out::literal_note(&planned(schedule)),
         EventBody::Unscheduled { id, reason, .. } if reason != ON_TIME => {
             note(&format!("{id} comes no more: {reason}."))
         }
@@ -654,7 +671,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         EventBody::PermissionDenied { call, reason, .. } => {
             note(&format!("{} was refused. {reason}", call.name))
         }
-        EventBody::ToolStarted { call, title, .. } if run.verbose => note(&format!("{} {title}", call.name)),
+        EventBody::ToolStarted { call, title, .. } if run.verbose => {
+            out::literal_note(&format!("{} {title}", call.name))
+        }
         _ => {}
     }
 }
@@ -687,12 +706,12 @@ async fn finish(
         printer.line(answer).await;
     }
     if run.format == OutputFormat::Text {
-        report.receipt.iter().flat_map(receipt::lines).for_each(|line| note(&line));
+        report.receipt.iter().flat_map(receipt::lines).for_each(|line| out::literal_note(&line));
     }
     if !exit.is_done() && run.format == OutputFormat::Text {
         error(&reason(report, exit));
         if let Some((_, _, Some(url))) = &report.error {
-            note(url);
+            out::literal_note(url);
         }
         step.iter().for_each(|step| note(step));
     }
@@ -701,14 +720,21 @@ async fn finish(
 /// What helps when the account is why the run failed.
 async fn next_step(run: &Run, report: &Report, exit: Exit) -> Option<String> {
     let (kind, ..) = report.error.as_ref().filter(|_| !exit.is_done())?;
-    run.payer.as_ref()?.in_words(*kind).await
+    if !run.switch.is_on_blink() {
+        return None;
+    }
+    let later = run.switch.new_payer();
+    later.as_ref().or(run.payer.as_ref())?.in_words(*kind).await
 }
 
 /// Why the run did not end well, in words.
 fn reason(report: &Report, exit: Exit) -> String {
     match (exit, &report.error) {
         (Exit::TurnLimit, _) => "Stopped at the limit of --max-turns.".into(),
-        (Exit::BudgetLimit, None) => "Stopped at the spending limit.".into(),
+        // Which limit, and what helps, is the last thing the engine said.
+        (Exit::BudgetLimit, None) => {
+            format!("Stopped at the spending limit. {}", report.notice).trim_end().into()
+        }
         (Exit::OutOfTime, _) => "Stopped at the limit of --max-time.".into(),
         (Exit::Interrupted | Exit::Terminated, _) => "Interrupted.".into(),
         (_, Some((_, message, _))) => message.clone(),

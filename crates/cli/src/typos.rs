@@ -3,13 +3,12 @@
 use std::ffi::OsString;
 
 /// What other agents call a thing that is an option here, or has another name.
-const ELSEWHERE: [(&str, &str); 10] = [
+const ELSEWHERE: [(&str, &str); 9] = [
     ("continue", "--continue"),
     ("exec", "-p"),
     ("print", "-p"),
     ("resume", "--resume"),
     ("run", "-p"),
-    ("sessions", "--resume"),
     ("signin", "login"),
     ("signout", "logout"),
     ("status", "auth status"),

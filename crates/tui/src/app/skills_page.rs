@@ -15,10 +15,6 @@ const GAP: usize = 3;
 
 impl App {
     pub(super) fn show_skills(&mut self) {
-        if self.custom.is_empty() {
-            let none = "None yet. A skill is a folder with a SKILL.md in ~/.claude/skills or .claude/skills.";
-            return self.open_words("Skills", none);
-        }
         self.open_page(Page::new("Skills", About::Skills(Composer::default())));
     }
 
@@ -40,6 +36,13 @@ impl App {
 
     /// One row for each, because people have hundreds.
     pub(super) fn skills_sheet(&self, filter: &Composer, width: usize) -> Sheet {
+        if self.custom.is_empty() {
+            // Right after the start they may not have been read yet. Then they come a moment later.
+            let none = "None yet. A skill is a folder with a SKILL.md in ~/.claude/skills or .claude/skills.";
+            let (mut rows, indent) = (Vec::new(), Line::default());
+            text::wrap(&Line::new(none, SOFT), width, &indent, &indent, &mut rows);
+            return Sheet { rows, ..Sheet::default() };
+        }
         let found = self.skills_found(filter);
         let name = |custom: &CustomCommand| text::exact(&format!("/{}", custom.name)).into_owned();
         // Of all of them, so that nothing moves aside while somebody types.

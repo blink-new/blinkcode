@@ -11,13 +11,14 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Event, EventBody, Message, OwnCommand, OwnEnd, Part, PermissionMode, PlanAnswer, Role,
-    Schedule, Takeover,
+    Command, Decision, Event, EventBody, GoalMark, Message, OwnCommand, OwnEnd, Part, PermissionMode,
+    PlanAnswer, Role, Schedule, Takeover,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
 
 use crate::{
+    app::Sandbox,
     commands::{self, Asked, BUILTINS},
     format,
     goals::{self, Goals},
@@ -75,6 +76,8 @@ pub struct Plain {
     meter: Meter,
     last_answer: String,
     is_done: bool,
+    /// The person knows that there is no network.
+    is_offline: bool,
     /// A list that only the program around it has.
     wants: Option<Asked>,
     /// How many commands the person ran.
@@ -104,10 +107,11 @@ impl Plain {
     }
 
     pub fn event(&mut self, event: &Event, now: u64) {
+        self.meter.hear(event);
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
         if let Some(said) = self.goals.hear(event) {
-            self.say(sentence(&said.text));
+            self.say(sentence(&text::spoken(&said.text)));
         } else if let (EventBody::Goal { .. }, Some(progress)) = (&event.body, self.goals.progress(event.at))
         {
             // There is no row that shows it, so each round has a line.
@@ -225,10 +229,12 @@ impl Plain {
                     (self.meter.context, self.meter.window) = (usage.context(), *context_window);
                 }
             }
+            // Once is enough: the end of the turn says it, too.
+            EventBody::Retrying { offline: true, .. } if std::mem::replace(&mut self.is_offline, true) => {}
             EventBody::Retrying { attempt, max_attempts, reason, .. } => {
                 let count =
                     if *max_attempts > 0 { format!(", {attempt} of {max_attempts}") } else { String::new() };
-                self.say(format!("Trying again{count}: {}", text::exact(reason)));
+                self.say(format!("Trying again{count}: {}", text::spoken(&text::exact(reason))));
             }
             EventBody::AgentStarted { name, task, .. } => {
                 self.say(format!("Agent {} starts: {}", text::exact(name), text::prose(task)));
@@ -241,11 +247,15 @@ impl Plain {
                 };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
-            EventBody::Notice { text } => self.say(text::prose(text)),
+            EventBody::Notice { text } | EventBody::WaitsForMoney { reason: Some(text) } => {
+                self.say(text::spoken(text))
+            }
+            // The words of a hook, letter for letter.
+            EventBody::PromptsReturned { reason: Some(text), .. } => self.say(text::prose(text)),
             EventBody::Context { report } => self.out.extend(pages::context_lines(report)),
             EventBody::Error { message, url, .. } => {
                 let more = url.as_ref().map(|url| format!(" {url}")).unwrap_or_default();
-                self.say(format!("Error: {}{more}", text::prose(message)));
+                self.say(format!("Error: {}{more}", text::spoken(message)));
             }
             EventBody::Rewound { files, .. } => {
                 self.say(format!("{} back.", format::plural(files.len(), "file is", "files are")));
@@ -269,7 +279,7 @@ impl Plain {
                     plan.conflicts.len(),
                     plan.uncovered.len()
                 ));
-                plan.notes.iter().for_each(|note| self.say(text::exact(note)));
+                plan.notes.iter().for_each(|note| self.say(text::spoken(&text::exact(note))));
                 self.commands.push(Command::Rewind {
                     to_event: plan.to_event,
                     files: true,
@@ -284,10 +294,14 @@ impl Plain {
                     self.say(format!("{word}: {command}, exit {}", check.exit_code));
                 }
                 for claim in &receipt.unproved {
-                    self.say(format!("Not proved: {}", text::prose(claim)));
+                    self.say(format!("Not proved: {}", text::spoken(claim)));
+                }
+                for what in &receipt.unknown {
+                    self.say(format!("Not known: {}", text::prose(what)));
                 }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
+                self.is_offline = false;
                 self.meter.prompts += 1;
                 self.meter.worked_ms += duration_ms;
                 let how = match outcome {
@@ -305,7 +319,12 @@ impl Plain {
     }
 
     fn answer(&mut self, who: &str, message: &Message) {
-        let words = message.plain_text();
+        let mut words = message.plain_text();
+        if self.goals.is_set()
+            && let (Some(_), above) = GoalMark::split(&words)
+        {
+            words = above.to_owned();
+        }
         if !words.trim().is_empty() {
             self.say(format!("{who}{}", text::prose(words.trim())));
             self.last_answer = words;
@@ -490,7 +509,7 @@ impl Plain {
                 }
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
-                asked @ (Asked::Status | Asked::Hooks | Asked::Usage) => {
+                asked @ (Asked::Status | Asked::Hooks | Asked::Rules | Asked::Usage) => {
                     self.wants = Some(asked);
                     return;
                 }
@@ -501,6 +520,7 @@ impl Plain {
                 Asked::Copy
                 | Asked::Search(_)
                 | Asked::Redo
+                | Asked::Rewind
                 | Asked::Plan
                 | Asked::Agents
                 | Asked::Kinds
@@ -514,6 +534,7 @@ impl Plain {
                 | Asked::Changelog
                 | Asked::Changes(_)
                 | Asked::Keys(_)
+                | Asked::ResetKeys
                 | Asked::Line(_)
                 | Asked::Skills
                 | Asked::Server(_) => {
@@ -634,6 +655,14 @@ pub fn run_plain(
                 host.hooks().iter().for_each(|row| plain.say(text::prose(&row.in_words())));
                 Vec::new()
             }
+            Some(Asked::Rules) => {
+                let rows = host.rules();
+                if rows.is_empty() {
+                    plain.say("No rules yet.");
+                }
+                rows.iter().for_each(|row| plain.say(text::exact(&sentence(&row.in_words()))));
+                Vec::new()
+            }
             Some(Asked::Usage) => {
                 let usage = Mutex::new(Usage::default());
                 let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
@@ -643,7 +672,11 @@ pub fn run_plain(
             }
             _ => Vec::new(),
         };
-        rows.into_iter().for_each(|(name, value)| plain.say(text::prose(&format!("{name}: {value}"))));
+        for (name, value) in rows {
+            let value =
+                if matches!(name.as_str(), "Problem" | "Note") { text::spoken(&value) } else { value };
+            plain.say(text::prose(&format!("{name}: {value}")));
+        }
         for text in plain.out.drain(..) {
             writeln!(out, "{text}")?;
         }
@@ -664,7 +697,9 @@ pub fn run_plain(
         for message in batch.system {
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
-                Arrived::Sandbox(false) => plain.say("There is no sandbox here."),
+                Arrived::Sandbox(Sandbox::Missing | Sandbox::NothingRuns(_)) => {
+                    plain.say("There is no sandbox here.")
+                }
                 Arrived::Elsewhere(what, place) => {
                     plain.say(format!("{what} · {place}"));
                     knows_of_notes = true;
@@ -673,6 +708,7 @@ pub fn run_plain(
                 Arrived::SetUp(notes) if !std::mem::replace(&mut knows_of_notes, true) => {
                     plain.say(notes_in_words(notes));
                 }
+                Arrived::ServerDown(Some(words)) => plain.say(text::prose(&words)),
                 _ => {}
             }
         }
@@ -723,6 +759,28 @@ mod tests {
         plain.line("yes", 5_000);
         assert!(matches!(&plain.commands[..], [Command::Permission { decision: Decision::Allow, .. }]));
         assert!(plain.out.iter().any(|line| line.contains("npm ci")), "then the next one");
+    }
+
+    /// The words of a hook come from outside, so a backtick in them is one.
+    #[test]
+    fn a_refusal_keeps_its_backticks() {
+        let reason = "A hook did not let this through: use `git push` and not `git push --force`";
+        let event = serde_json::json!({"seq": 1, "at": 1, "type": "prompts_returned", "prompts": [], "reason": reason});
+        let mut plain = Plain::default();
+        plain.event(&serde_json::from_value(event).unwrap(), 1);
+        assert!(plain.out.iter().any(|line| line.contains(reason)), "{:?}", plain.out);
+    }
+
+    /// 3N4: a screen reader hears the same shell substitution in the command and the reason.
+    #[test]
+    fn a_permission_reason_keeps_literal_backticks() {
+        let reason = "`echo `date`` runs";
+        let event = serde_json::json!({"seq": 1, "at": 1, "type": "permission_requested", "request_id": "r",
+            "call": {"id": "c", "name": "Bash", "arguments": "{}"},
+            "access": {"kind": "execute", "command": "echo `date`", "cwd": "/work"}, "reason": reason});
+        let mut plain = Plain::default();
+        plain.event(&serde_json::from_value(event).unwrap(), 1);
+        assert!(plain.out.iter().any(|line| line.contains(reason)), "{:?}", plain.out);
     }
 
     /// The agent may have read something hostile. Its words about a command stay in one row and in quotes, also when

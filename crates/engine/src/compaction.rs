@@ -564,7 +564,7 @@ pub(crate) async fn ask_beside(
             cached,
             output: request.max_output_tokens.unwrap_or_else(|| longest_answer(info, input)).into(),
         };
-        let reservation = host.purses.reserve(wish).await?;
+        let reservation = host.set_aside(wish).await?;
         let call = Call { host, info, input, live: false };
         let most = reservation.most_output.or(request.max_output_tokens);
         let asked = ModelRequest { max_output_tokens: most, ..request.clone() };

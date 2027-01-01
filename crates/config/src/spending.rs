@@ -5,11 +5,12 @@
 //! two sessions cross one together. The least counts when its program was killed in the middle.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs::{self, File, OpenOptions, TryLockError},
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -27,7 +28,8 @@ const FILE: &str = "spending.json";
 const LARGEST: u64 = 4 << 20;
 /// From this share of a limit on the person is told.
 const NEARLY: f64 = 0.8;
-/// A call that is older may have died with its program, and nobody waits for it.
+/// Where nobody can tell whether its program still lives, a call that is older may have died with it, and nobody
+/// waits for it.
 const STILL_RUNS: i64 = 10 * 60 * 1000;
 /// Then what was set aside counts as spent for good.
 const NEVER_SETTLED: i64 = 24 * 60 * 60 * 1000;
@@ -147,6 +149,88 @@ struct Waiting {
     /// Milliseconds since 1970.
     at: i64,
     day: Date,
+    /// The file that its program keeps locked, see [`Alive`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program: Option<String>,
+    /// Whether that program lives, looked up whenever the book is read. `None` when nobody can tell.
+    #[serde(skip)]
+    lives: Option<bool>,
+}
+
+impl Waiting {
+    fn runs(&self, now: i64) -> bool {
+        self.lives.unwrap_or((0..STILL_RUNS).contains(&(now - self.at)))
+    }
+}
+
+/// A file that a program keeps locked for as long as it lives. The system lets go of it, however the program ends: so
+/// whoever gets the lock knows that it is gone. The number of its process wouldn't do. Those are used again, and
+/// nobody outside a container knows the ones in it.
+#[derive(Debug)]
+struct Alive {
+    name: String,
+    path: PathBuf,
+    _file: File,
+}
+
+/// The files that this very program keeps locked. Nobody asks the system about these: on a network disk a program
+/// can get its own lock a second time, and lose it when it closes the second handle.
+static OURS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn ours() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    OURS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        ours().remove(&self.path);
+    }
+}
+
+impl Alive {
+    const START: &str = "spending-";
+
+    /// `None` where the disk knows no locks. Only while the book is locked: nobody may find the file before it is.
+    fn begin(locks: &Path, id: &str) -> Option<Self> {
+        let name = format!("{}{id}.lock", Self::START);
+        let path = locks.join(&name);
+        let file = OpenOptions::new().create_new(true).read(true).write(true).open(&path).ok()?;
+        if file.try_lock().is_err() {
+            drop(file);
+            let _ = fs::remove_file(path);
+            return None;
+        }
+        ours().insert(path.clone());
+        Some(Self { name, path, _file: file })
+    }
+
+    fn lives(locks: &Path, name: &str) -> Option<bool> {
+        // It comes from a file, and must not lead anywhere else.
+        if !name.starts_with(Self::START) || name.contains(['/', '\\']) {
+            return None;
+        }
+        let path = locks.join(name);
+        if ours().contains(&path) {
+            return Some(true);
+        }
+        let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
+        match file.try_lock() {
+            Ok(()) => Some(false),
+            Err(TryLockError::WouldBlock) => Some(true),
+            Err(TryLockError::Error(_)) => None,
+        }
+    }
+
+    /// Takes away the files of programs that are gone, but for those that a call in the book still needs.
+    fn sweep(locks: &Path, waiting: &[Waiting]) {
+        for file in fs::read_dir(locks).into_iter().flatten().flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let is_needed = waiting.iter().any(|call| call.program.as_ref() == Some(&name));
+            if !is_needed && Self::lives(locks, &name) == Some(false) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,7 +252,7 @@ impl Book {
         }
         let mut running = 0u64;
         for call in self.waiting.iter().filter(|call| call.day >= first) {
-            if (0..STILL_RUNS).contains(&(now - call.at)) {
+            if call.runs(now) {
                 running = running.saturating_add(call.nano.max(call.most));
             } else {
                 all.nano = all.nano.saturating_add(call.nano);
@@ -204,8 +288,8 @@ impl Book {
 #[derive(Debug)]
 pub enum Room {
     Yes(SetAside),
-    /// Calls that still run stand in the way. When they end there may be room.
-    Wait,
+    /// Calls that still run stand in the way, as the text says. When they end there may be room.
+    Wait(String),
     /// Why not, until when, and what helps.
     No(String),
 }
@@ -228,6 +312,8 @@ pub struct Spending {
     clock: Clock,
     /// One thread of this program at a time, before the programs take turns.
     turn: Mutex<()>,
+    /// From the first call on. `None` inside where the disk knows no locks.
+    alive: Mutex<Option<Option<Alive>>>,
     /// What this session has said already.
     told: Mutex<HashSet<(Period, Date, &'static str)>>,
 }
@@ -244,8 +330,8 @@ impl Spending {
     }
 
     fn with_clock(data: &Path, clock: Clock) -> Arc<Self> {
-        let (turn, told) = (Mutex::default(), Mutex::default());
-        Arc::new(Self { data: data.into(), file: data.join(FILE), clock, turn, told })
+        let (turn, alive, told) = (Mutex::default(), Mutex::default(), Mutex::default());
+        Arc::new(Self { data: data.into(), file: data.join(FILE), clock, turn, alive, told })
     }
 
     /// Sets aside the most a call can cost, or says why it can't be made. It costs at least `least_usd`, and
@@ -272,10 +358,12 @@ impl Spending {
             ));
         }
         let (mut room, mut most) = (None, least);
+        let ours = self.name();
         let done = self.change(|book| {
             // What costs nothing crosses no limit.
             if least_usd != Some(0.0)
-                && let Some(answer) = limits.iter().find_map(|limit| in_the_way(book, limit, least, &now))
+                && let Some(answer) =
+                    limits.iter().find_map(|limit| in_the_way(book, limit, least, &now, ours.as_deref()))
             {
                 room = Some(answer);
                 return;
@@ -288,7 +376,8 @@ impl Spending {
                 let free = limits.iter().map(free).min().map_or(f64::INFINITY, usd);
                 most = nano(takes(free)).max(least);
             }
-            book.waiting.push(Waiting { id: id.clone(), nano: least, most, at, day: now.date() });
+            let (day, program) = (now.date(), self.lock_of_ours(&id, &book.waiting));
+            book.waiting.push(Waiting { id: id.clone(), nano: least, most, at, day, program, lives: None });
         });
         match (done, room) {
             (_, Some(room)) => room,
@@ -301,6 +390,25 @@ impl Spending {
                 Room::Yes(SetAside { spending: Arc::clone(self), usd, id, is_open: true })
             }
         }
+    }
+
+    fn locks(&self) -> PathBuf {
+        self.data.join("locks")
+    }
+
+    /// That of the file which this one keeps locked, from its first call on.
+    fn name(&self) -> Option<String> {
+        let alive = self.alive.lock().unwrap_or_else(PoisonError::into_inner);
+        alive.as_ref().and_then(Option::as_ref).map(|ours| ours.name.clone())
+    }
+
+    fn lock_of_ours(&self, id: &str, waiting: &[Waiting]) -> Option<String> {
+        let mut alive = self.alive.lock().unwrap_or_else(PoisonError::into_inner);
+        let ours = alive.get_or_insert_with(|| {
+            Alive::sweep(&self.locks(), waiting);
+            Alive::begin(&self.locks(), id)
+        });
+        ours.as_ref().map(|ours| ours.name.clone())
     }
 
     /// Of calls that have ended. What one that runs will cost, nobody knows yet.
@@ -322,8 +430,13 @@ impl Spending {
             }
         };
         // Starting again at nothing would give the limit a second time.
-        serde_json::from_slice(&content.bytes)
-            .map_err(|error| io::Error::other(format!("{} is damaged: {error}", self.file.display())))
+        let mut book: Book = serde_json::from_slice(&content.bytes)
+            .map_err(|error| io::Error::other(format!("{} is damaged: {error}", self.file.display())))?;
+        let locks = self.locks();
+        for call in &mut book.waiting {
+            call.lives = call.program.as_deref().and_then(|name| Alive::lives(&locks, name));
+        }
+        Ok(book)
     }
 
     fn change(&self, work: impl FnOnce(&mut Book)) -> io::Result<()> {
@@ -416,14 +529,29 @@ impl Drop for SetAside {
     }
 }
 
-fn in_the_way(book: &Book, limit: &SpendingLimit, nano_usd: u64, now: &ZonedDateTime) -> Option<Room> {
+fn in_the_way(
+    book: &Book,
+    limit: &SpendingLimit,
+    nano_usd: u64,
+    now: &ZonedDateTime,
+    ours: Option<&str>,
+) -> Option<Room> {
     let (spent, running) = book.since(limit.period.first_day(now.date()), now.timestamp().as_millisecond());
     let most = nano(limit.usd);
+    let at = now.timestamp().as_millisecond();
+    let others_run =
+        book.waiting.iter().any(|call| call.runs(at) && (ours.is_none() || call.program.as_deref() != ours));
     if spent.nano < most && spent.nano.saturating_add(running).saturating_add(nano_usd) <= most {
         return None;
     }
     if spent.nano < most && spent.nano.saturating_add(nano_usd) <= most {
-        return Some(Room::Wait);
+        return Some(Room::Wait(format!(
+            "Only {} of {}'s {} is left, so this waits for {} call to end",
+            in_words(most - spent.nano),
+            limit.period.now(),
+            dollars(limit.usd),
+            if others_run { "another session's" } else { "another agent's" },
+        )));
     }
     let next = if nano_usd > 0 {
         format!(", and the next call costs at least {}", in_words(nano_usd))
@@ -525,6 +653,12 @@ mod tests {
         }
     }
 
+    /// The system lets go of its lock, and nobody settles its call.
+    fn kill(program: &Spending, call: SetAside) {
+        std::mem::forget(call);
+        *program.alive.lock().unwrap() = Some(None);
+    }
+
     #[track_caller]
     fn refusal(program: &Arc<Spending>, limits: &[SpendingLimit], usd: f64) -> String {
         match program.set_aside(limits, Some(usd), |_| usd) {
@@ -617,18 +751,27 @@ mod tests {
         let (one, two) = (computer.program(), computer.program());
         let Room::Yes(first) = one.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
         assert!(
-            matches!(two.set_aside(&day(5.0), Some(3.0), |_| 3.0), Room::Wait),
+            matches!(two.set_aside(&day(5.0), Some(3.0), |_| 3.0), Room::Wait(_)),
             "the first may cost less"
         );
         first.settle(&day(5.0), Some(1.0));
         let Room::Yes(second) = two.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
         drop(second);
         assert_eq!(two.totals().unwrap().today_usd, 1.0, "a call that wasn't made gives its money back");
-        // One whose program was killed counts with what was set aside, and nobody waits for ever.
-        let Room::Yes(killed) = one.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
-        std::mem::forget(killed);
-        assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait));
-        computer.set("2026-12-30T15:11");
+        // For as long as its program lives, however long it takes.
+        let Room::Yes(slow) = one.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
+        for (program, whose) in [(&two, "another session's"), (&one, "another agent's")] {
+            let Room::Wait(why) = program.set_aside(&day(5.0), Some(2.0), |_| 2.0) else { panic!() };
+            assert_eq!(
+                why,
+                format!("Only $4.00 of today's $5.00 is left, so this waits for {whose} call to end")
+            );
+        }
+        assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait(_)));
+        computer.set("2026-12-30T15:41");
+        assert!(matches!(two.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait(_)));
+        // One whose program was killed counts with what was set aside, and nobody waits for it.
+        kill(&one, slow);
         refusal(&two, &day(5.0), 2.0);
         computer.set("2027-01-05T15:00");
         spend(&two, &day(5.0), 5.0);
@@ -654,7 +797,7 @@ mod tests {
             free
         };
         let Room::Yes(second) = program.set_aside(&limits, Some(0.5), all) else { panic!() };
-        assert!(matches!(program.set_aside(&limits, Some(0.5), |_| 0.5), Room::Wait));
+        assert!(matches!(program.set_aside(&limits, Some(0.5), |_| 0.5), Room::Wait(_)));
         assert_eq!(program.totals().unwrap().today_usd, 4.0, "nobody has spent what is only held");
         first.settle(&limits, Some(2.5));
         second.settle(&limits, Some(2.5));
@@ -674,16 +817,87 @@ mod tests {
         let computer = Computer::at("2026-12-30T15:00");
         let program = computer.program();
         let Room::Yes(killed) = program.set_aside(&day(10.0), Some(0.5), |free| free) else { panic!() };
-        std::mem::forget(killed);
-        assert!(matches!(program.set_aside(&day(10.0), Some(0.5), |_| 0.5), Room::Wait));
-        computer.set("2026-12-30T15:11");
-        assert_eq!(program.totals().unwrap().today_usd, 0.5);
+        let beside = computer.program();
+        assert!(matches!(beside.set_aside(&day(10.0), Some(0.5), |_| 0.5), Room::Wait(_)));
+        kill(&program, killed);
+        let program = beside;
+        assert_eq!(program.totals().unwrap().today_usd, 0.5, "at once");
         let Room::Yes(next) = program.set_aside(&day(10.0), Some(0.5), |free| free) else { panic!() };
         assert_eq!(next.usd, Some(9.5));
         next.settle(&day(10.0), Some(1.0));
         computer.set("2027-01-05T15:00");
         spend(&program, &day(10.0), 1.0);
         assert_eq!(program.read().unwrap().days[&"2026-12-30".parse().unwrap()].nano, 1_500_000_000);
+    }
+
+    /// Where nobody can tell whether the program lives, a call counts as one that runs for ten minutes: the disk
+    /// knows no locks, or somebody took the file away.
+    #[test]
+    fn without_locks_a_call_runs_for_ten_minutes() {
+        for has_file in [false, true] {
+            let computer = Computer::at("2026-12-30T15:00");
+            let (one, two) = (computer.program(), computer.program());
+            if !has_file {
+                *one.alive.lock().unwrap() = Some(None);
+            }
+            let Room::Yes(call) = one.set_aside(&day(5.0), Some(3.0), |_| 3.0) else { panic!() };
+            let name = one.read().unwrap().waiting[0].program.clone();
+            assert_eq!(name.is_some(), has_file);
+            kill(&one, call);
+            if let Some(name) = name {
+                fs::remove_file(two.locks().join(name)).unwrap();
+            }
+            assert!(matches!(two.set_aside(&day(5.0), Some(2.5), |_| 2.5), Room::Wait(_)));
+            computer.set("2026-12-30T15:11");
+            refusal(&two, &day(5.0), 2.5);
+        }
+    }
+
+    /// A program knows that it lives, and never asks about its own file: here that one is another by now, which
+    /// nobody holds. Also not for the page that shows what was spent, which reads the book by itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_never_asks_whether_it_lives_itself() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        let Room::Yes(call) = program.set_aside(&day(5.0), Some(1.0), |_| 4.0) else { panic!() };
+        let file = program.locks().join(program.name().unwrap());
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, "").unwrap();
+        for reader in [&program, &computer.program()] {
+            assert_eq!(reader.read().unwrap().waiting[0].lives, Some(true));
+            assert_eq!(reader.totals().unwrap().today_usd, 0.0, "it still runs");
+        }
+        assert!(matches!(program.set_aside(&day(5.0), Some(2.0), |_| 2.0), Room::Wait(_)));
+        kill(&program, call);
+        assert_eq!(program.read().unwrap().waiting[0].lives, Some(false));
+    }
+
+    /// One small file for each program, and none for those that are gone and owe nothing.
+    #[test]
+    fn locks_of_programs_that_are_gone_are_swept_away() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let files = || {
+            let names = fs::read_dir(computer.folder.path().join("locks")).unwrap().flatten();
+            names.filter(|file| file.file_name().to_string_lossy().starts_with(Alive::START)).count()
+        };
+        let (ended, killed, lives) = (computer.program(), computer.program(), computer.program());
+        spend(&ended, &day(9.0), 1.0);
+        spend(&lives, &day(9.0), 1.0);
+        let Room::Yes(call) = killed.set_aside(&day(9.0), Some(1.0), |_| 1.0) else { panic!() };
+        assert_eq!(files(), 3);
+        drop(ended);
+        kill(&killed, call);
+        spend(&computer.program(), &day(9.0), 1.0);
+        assert_eq!(files(), 3, "that of the living one, of the killed one with its call, and its own");
+        assert_eq!(Alive::lives(&lives.locks(), "../spending.json"), None);
+        // One that another program holds, which only the system knows.
+        let name = format!("{}other.lock", Alive::START);
+        let file = File::create(lives.locks().join(&name)).unwrap();
+        file.try_lock().unwrap();
+        assert_eq!(Alive::lives(&lives.locks(), &name), Some(true));
+        drop(file);
+        assert_eq!(Alive::lives(&lives.locks(), &name), Some(false));
     }
 
     /// The book as version 0.1.2 knows it.
@@ -741,7 +955,7 @@ mod tests {
                                 made.fetch_add(1, Ordering::Relaxed);
                                 left -= 1;
                             }
-                            Room::Wait => std::thread::yield_now(),
+                            Room::Wait(_) => std::thread::yield_now(),
                             Room::No(_) => break,
                         }
                     }

@@ -18,8 +18,17 @@ const REVIEW: &str = "review";
 #[derive(Debug, PartialEq)]
 enum What {
     Summary,
-    Hook { event: String, name: String, status: Option<String> },
-    Agent { id: String, is_review: bool },
+    /// Another call holds the rest of what may be spent.
+    Money,
+    Hook {
+        event: String,
+        name: String,
+        status: Option<String>,
+    },
+    Agent {
+        id: String,
+        is_review: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -40,6 +49,8 @@ impl Waits {
         let mut begin = |what| self.0.push(Wait { who: who.clone(), what, since: now });
         match &event.body {
             EventBody::CompactionStarted => begin(What::Summary),
+            EventBody::WaitsForMoney { reason: Some(_) } => begin(What::Money),
+            EventBody::WaitsForMoney { reason: None } => self.end(who, |what| *what == What::Money),
             EventBody::HookStarted { event, name, status } => {
                 begin(What::Hook { event: event.clone(), name: name.clone(), status: status.clone() });
             }
@@ -132,6 +143,7 @@ impl Waits {
         let agents = 1 + waits.filter(|wait| matches!(wait.what, What::Agent { .. })).count();
         let words = match &first.what {
             What::Summary => "Summarising the conversation".to_owned(),
+            What::Money => "Waiting for another call".to_owned(),
             What::Hook { status: Some(status), .. } => text::shorten(&one_line(status), WORDS).into_owned(),
             What::Hook { name, .. } => {
                 format!("Waiting for the hook {}", text::shorten(&one_line(name), NAME))

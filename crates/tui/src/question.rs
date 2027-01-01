@@ -350,6 +350,11 @@ impl Questions {
         [self.quiet.arms_at(), page].into_iter().flatten().min()
     }
 
+    /// Since when it can be read and nothing was pressed.
+    pub fn quiet_since(&self) -> Option<u64> {
+        self.quiet.since()
+    }
+
     /// Whoever looks at the terminal has seen it, for however short a time.
     pub fn was_shown(&self) -> bool {
         self.quiet.was_shown() || self.is_cut
@@ -463,6 +468,11 @@ impl Questions {
         self.is_next_step = true;
     }
 
+    /// It stands where another one was answered a moment ago.
+    pub fn follows(&mut self) {
+        self.is_next_step = true;
+    }
+
     /// A number that is too early for this step was meant for it, and is no text for the prompt.
     pub fn is_next_step(&self) -> bool {
         self.is_next_step
@@ -530,7 +540,10 @@ impl Questions {
 
         // The choices and the title always fit; then the command, then the reasons, then the keys.
         let fixed = head.len() + choices.iter().map(Vec::len).sum::<usize>() + 2;
-        let has_keys = fixed + subject.len() + facts.len() + 3 <= height;
+        // One that is read in pages gives them their row in every window that isn't low.
+        let is_whole = fixed + subject.len() < height;
+        let has_keys = fixed + subject.len() + facts.len() + 3 <= height
+            || !is_whole && height >= choices::FOR_KEYS && fixed + LEAST + 3 <= height;
         let spare = height.saturating_sub(fixed + 1 + 2 * usize::from(has_keys));
         // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
         let left = spare.saturating_sub(subject.len() + 1);
@@ -577,11 +590,12 @@ impl Questions {
             areas.extend((0..choice.len()).map(|row| Area::new(head.len() + row, 0..width, Hit::Choice(at))));
             head.extend(choice);
         }
+        let keys_at = has_keys.then_some(head.len() + 1);
         if has_keys {
             head.extend([Line::default(), keys]);
         }
         let cursor = cursor.map(|(col, row)| (col, mark + row));
-        Panel { rows: head, mark: armed.then_some(mark), cursor, areas }
+        Panel { rows: head, mark: armed.then_some(mark), cursor, areas, keys_at }
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Vec<Line>> {
@@ -698,6 +712,8 @@ pub struct Panel {
     pub cursor: Option<(usize, usize)>,
     /// What a click on it means.
     pub areas: Vec<Area>,
+    /// The row that names the keys.
+    pub keys_at: Option<usize>,
 }
 
 /// Rows of a text that doesn't fit: one to read it in, one that says how much is hidden, and its end.
@@ -713,12 +729,16 @@ pub fn fold(rows: Vec<Line>, room: usize, page: usize, width: usize) -> Vec<Line
     let window = room.saturating_sub(tail + 1).max(1);
     let most = rows.len() - tail - window;
     let scroll = page.saturating_mul(window).min(most);
-    let hidden = rows.len() - tail - window;
-    let mut line = Line::new(
-        &text::shorten(&format!("⋯ {} hidden", format::plural(hidden, "row", "rows")), width),
-        WARN,
-    );
-    let hint = "PgDn to read them";
+    // What is still to come counts down with every page, and at the end there is only what was read.
+    let below = most - scroll;
+    let (words, hint) = match (below, scroll) {
+        (0, above) => (format!("⋯ {} above", format::plural(above, "row", "rows")), "PgUp to go back"),
+        (below, 0) => (format!("⋯ {} hidden", format::plural(below, "row", "rows")), "PgDn to read them"),
+        (below, above) => {
+            (format!("⋯ {} hidden, {above} above", format::plural(below, "row", "rows")), "PgDn, PgUp")
+        }
+    };
+    let mut line = Line::new(&text::shorten(&words, width), WARN);
     let spare = width.saturating_sub(line.width() + hint.len());
     if spare > 2 {
         line.push(&" ".repeat(spare), TEXT);
@@ -901,16 +921,32 @@ impl Permission {
         Some(diff)
     }
 
+    /// A reason can quote part of a command or a path. Its own backticks must survive the quote.
+    fn has_backticks(&self) -> bool {
+        let in_path = |path: &Path| path.to_string_lossy().contains('`');
+        match &self.access {
+            Access::Execute { command, cwd, .. } => command.contains('`') || in_path(cwd),
+            Access::Read { paths } | Access::Write { paths } => paths.iter().any(|path| in_path(path)),
+            Access::Network { url } => url.contains('`'),
+            Access::Mcp { server, tool } => server.contains('`') || tool.contains('`'),
+            Access::None => self.call.name.contains('`'),
+        }
+    }
+
     /// Why it is asked, and where it would happen.
     /// `known` is the folder that the window names already.
     pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
+        if !self.reason.trim().is_empty() {
+            let label = if self.is_risky() { "Risk" } else { "Why" };
+            let words = text::exact(self.reason.trim()).replace('\n', " ");
+            let reason =
+                if self.has_backticks() { Line::new(&words, TEXT) } else { Line::with_code(&words, TEXT) };
+            frame::fact(label, TEXT.bold(), &reason, width, out);
+        }
         let mut fact = |name: &str, value: &str| {
             let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
             frame::fact(name, TEXT.bold(), &value, width, out);
         };
-        if !self.reason.trim().is_empty() {
-            fact(if self.is_risky() { "Risk" } else { "Why" }, self.reason.trim());
-        }
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
             if let Some(reason) = unconfined_reason {
                 fact("Agent", reason.trim());

@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
+use crate::{app::key_name, changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,10 +12,17 @@ pub struct CustomCommand {
     /// What may follow, such as `[file]`. Empty when nothing does.
     pub argument: String,
     pub description: String,
+    /// What can follow comes from outside, as for our review: [`crate::Effect::FindReviews`].
+    pub finds: bool,
 }
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
 pub const REVIEW: &str = "review";
+/// Behind it the commits are listed.
+pub const COMMIT: &str = "--commit ";
+
+/// After `/keys`, in place of an action.
+pub const RESET_KEYS: &str = "reset";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Builtin {
@@ -38,7 +45,8 @@ const fn builtin(
 
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
-    builtin("undo", &["rewind", "checkpoint"], "", "Undo the last turn, including file changes"),
+    builtin("undo", &[], "", "Undo the last turn, including file changes"),
+    builtin("rewind", &["checkpoint"], "", "Go back to an earlier prompt"),
     builtin("diff", &["changes"], "since", "Show changes since the last commit, branch or turn"),
     builtin("redo", &[], "", "Redo the last undo"),
     builtin(
@@ -67,12 +75,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("logout", &["signout"], "", "Sign out of Blink on this computer"),
     builtin("model", &["models"], "name", "Switch models"),
     builtin("effort", &["thinking"], "level", "Change thinking effort"),
-    builtin(
-        "mode",
-        &["permissions", "allowed-tools", "approvals"],
-        "mode",
-        "Choose when Blink Code asks for approval",
-    ),
+    builtin("mode", &["approvals"], "mode", "Choose when Blink Code asks for approval"),
+    builtin("permissions", &["allowed-tools", "rules"], "", "Show the rules and what needs approval"),
     builtin("hooks", &[], "", "Show when hooks run and what they tell the model"),
     builtin("skills", &["skill-doctor"], "", "List skills and commands"),
     builtin("trust", &[], "", "Review project settings that need your trust"),
@@ -91,6 +95,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("resume", &["sessions", "continue"], "words", "Resume a session"),
     builtin("fork", &["branch"], "", "Continue in a copy of this session"),
     builtin("rename", &["name"], "name", "Rename this session"),
+    builtin("export", &["save"], "file.md", "Save the conversation as Markdown or JSON"),
     builtin("new", &["clear", "reset"], "", "Start a new session and keep this one"),
     builtin("exit", &["quit"], "", "Exit and keep this session for later"),
 ];
@@ -107,8 +112,7 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["init"], "Ask the agent to write an AGENTS.md for this project"),
     (&["plugin", "plugins"], "Run blinkcode plugin in your shell to manage plugins"),
     (&["reload-plugins", "reload-skills"], "Use /new to load them again in a new session"),
-    (&["export"], "Use /copy for the last answer or ctrl+o for the rest"),
-    (&["archive", "delete"], "Run blinkcode purge in your shell to delete sessions"),
+    (&["archive", "delete"], "Run blinkcode sessions in your shell for that"),
     (&["feedback", "bug", "share"], "Run blinkcode report in your shell to preview one"),
     (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode -c"),
     (&["import"], "Run blinkcode import in your shell to copy settings"),
@@ -267,7 +271,7 @@ pub const LINE_PARTS: &[(&str, &str)] = &[
     ("branch", "The Git branch"),
     ("model", "The model"),
     ("effort", "Thinking effort"),
-    ("mode", "Choose when Blink Code asks for approval"),
+    ("mode", "The permission mode"),
     ("context", "Context used"),
     ("left", "Context remaining"),
     ("cost", "Session cost"),
@@ -303,15 +307,31 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
         ],
         Some("mode") => &[
             ("default", "Asks before edits, commands run sandboxed"),
-            ("accept-edits", "Edits the project, commands run sandboxed"),
+            ("accept-edits", "Edits the project, asks to read elsewhere"),
             ("plan", "Proposes a plan without making changes"),
-            ("auto", "Works in the sandbox, asks to leave it"),
+            ("auto", "Edits the project, may read elsewhere"),
             ("dont-ask", "Commands run sandboxed, edits need a rule"),
             // Shown only to who started with it. For anybody else the engine refuses it.
             ("bypass", "Doesn't ask, even to leave the sandbox"),
         ],
         _ => &[],
     }
+}
+
+/// What a mode does by itself.
+pub fn about_mode(mode: PermissionMode, has_sandbox: bool) -> String {
+    let is_it = |name: &str| mode_called(name) == Some(mode);
+    let known = choices("mode").iter().find(|(name, _)| is_it(name));
+    let (name, does) = known.copied().unwrap_or_default();
+    if !has_sandbox {
+        return without_sandbox(name).unwrap_or(does).to_owned();
+    }
+    let reads = match mode {
+        PermissionMode::AcceptEdits => "Commands ask to read outside the project",
+        PermissionMode::Auto => "Commands may read outside the project",
+        _ => return does.to_owned(),
+    };
+    format!("Edits project files and runs commands in the sandbox. {reads}")
 }
 
 /// The same about a mode where commands have no sandbox around them: then most of them ask as well.
@@ -335,6 +355,7 @@ pub fn only_shows(text: &str) -> bool {
         | Asked::Changelog
         | Asked::Usage
         | Asked::Hooks
+        | Asked::Rules
         | Asked::Changes(_)
         | Asked::Server(_)
         | Asked::Plan
@@ -356,6 +377,8 @@ pub enum SessionWish {
     /// Go on in a copy.
     Fork,
     Rename(String),
+    /// The file, or nothing for a name of our own.
+    Export(String),
 }
 
 /// What came of a [`SessionWish`].
@@ -378,6 +401,7 @@ pub enum Asked {
     Logout,
     Trust,
     Hooks,
+    Rules,
     /// The page of settings, or change this one: `key=value`.
     Config(String),
     Theme(String),
@@ -388,6 +412,8 @@ pub enum Asked {
     Line(String),
     /// The next key is for this action.
     Keys(&'static str),
+    /// All keys as they were at first.
+    ResetKeys,
     /// Leave this session for a new one.
     New,
     /// Something about this session that is done outside of it.
@@ -397,6 +423,8 @@ pub enum Asked {
     Search(String),
     Exit,
     Redo,
+    /// The list of prompts to go back to.
+    Rewind,
     Plan,
     Agents,
     /// The kinds of agents that can be started.
@@ -448,6 +476,7 @@ pub fn read(line: &str) -> Asked {
         "search" => Asked::Search(rest.to_owned()),
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
+        "rewind" => Asked::Rewind,
         "statusline" => Asked::Line(rest.to_owned()),
         "agents" if !matches!(name, "agents" | "subagents") => Asked::Agents,
         "agents" => Asked::Kinds,
@@ -461,8 +490,9 @@ pub fn read(line: &str) -> Asked {
         "config" => Asked::Config(rest.to_owned()),
         "context" => Asked::Engine(Command::Context),
         "mcp" => Asked::Server(rest.to_owned()),
-        "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
-            Some((name, ..)) => Asked::Keys(name),
+        "keys" if rest == RESET_KEYS => Asked::ResetKeys,
+        "keys" => match shortcuts::ACTIONS.iter().find(|(name, _)| *name == rest || key_name(name) == rest) {
+            Some((name, _)) => Asked::Keys(name),
             None => Asked::Wrong("A key for what? /keys and a space lists it".into()),
         },
         "diff" => Since::read(rest).map_or_else(
@@ -479,6 +509,7 @@ pub fn read(line: &str) -> Asked {
         "fork" => Asked::Session(SessionWish::Fork),
         "rename" if rest.is_empty() => Asked::Wrong("Which name? /rename the refund bug".into()),
         "rename" => Asked::Session(SessionWish::Rename(rest.to_owned())),
+        "export" => Asked::Session(SessionWish::Export(rest.to_owned())),
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
         "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
@@ -494,7 +525,8 @@ pub fn read(line: &str) -> Asked {
         "model" => Asked::Engine(Command::SetModel { model: rest.to_owned() }),
         "effort" => read_word::<Effort>(rest)
             .map_or_else(|| wrong(builtin), |effort| Asked::Engine(Command::SetEffort { effort })),
-        "mode" => mode_called(rest).map_or_else(
+        "permissions" if rest.is_empty() => Asked::Rules,
+        "mode" | "permissions" => mode_called(rest).map_or_else(
             || Asked::Wrong(format!("Which mode? {}", mode_names().collect::<Vec<_>>().join(", "))),
             |mode| Asked::Engine(Command::SetPermissionMode { mode }),
         ),

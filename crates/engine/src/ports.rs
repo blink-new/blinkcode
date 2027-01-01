@@ -26,8 +26,6 @@ pub struct Parts {
     pub catalog: Arc<dyn ModelCatalog>,
     /// Sent with every request.
     pub tools: Vec<Arc<dyn Tool>>,
-    /// Only named at the start, and brought in when the model wants one.
-    pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
     /// For commands the person runs themselves. `None` when they can't.
     pub person: Option<PersonShell>,
@@ -51,8 +49,9 @@ pub trait Till: Send + Sync {
 /// Whether a call may be made.
 pub enum Room {
     Yes(Box<dyn FromTill>),
-    /// Calls that still run stand in the way. It is asked again a little later.
-    Wait,
+    /// Calls that still run stand in the way, with the reason in words for the person. It is asked again a little
+    /// later.
+    Wait(String),
     /// Why not, until when, and what helps, in words for the person.
     No(String),
 }
@@ -80,7 +79,6 @@ impl Parts {
             model,
             catalog,
             tools: Vec::new(),
-            later_tools: Vec::new(),
             commands,
             person: None,
             files,
@@ -105,9 +103,9 @@ pub trait ModelCatalog: Send + Sync {
         self.info(model).price
     }
 
-    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
-    /// is in the next [`info`](Self::info).
-    async fn look_for_prices(&self) {}
+    /// A limit in dollars needs the price of this model, and it isn't known. Looks for it once more, for a short
+    /// time. What it finds is in the next [`info`](Self::info).
+    async fn look_for_price(&self, _model: &str) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
@@ -117,6 +115,11 @@ pub trait ModelCatalog: Send + Sync {
     /// the company doesn't allow it. Asked for every way to a model, also during a session, so
     /// there is no default.
     fn find(&self, name: &str) -> Result<String, String>;
+
+    /// Whether this model works with a tool. Some have two for one job, each made for other models.
+    fn fits(&self, _model: &str, _tool: &str) -> bool {
+        true
+    }
 
     /// The effort this model really works at when somebody chose this one, or none.
     fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
@@ -154,6 +157,14 @@ pub struct Price {
     pub input: f64,
     pub cached_input: f64,
     pub output: f64,
+}
+
+impl Price {
+    /// What was read before costs at most a twentieth. One that costs nothing at all runs here, and pays
+    /// with time.
+    pub fn rereads_cheaply(&self) -> bool {
+        self.input > 0.0 && self.cached_input * 20.0 <= self.input
+    }
 }
 
 /// The person's files, and what agents and their commands do to them. Every call may take as
@@ -275,6 +286,8 @@ pub struct HooksNow {
     pub list: Vec<Hook>,
     /// What the person should know, such as one that waits for their yes.
     pub notes: Vec<String>,
+    /// Those for the start of a session that got their yes only now. They run with the next prompt.
+    pub late: Vec<Hook>,
 }
 
 /// The tools of other people's servers. All agents of a session share the connections.
@@ -284,8 +297,8 @@ pub trait Servers: Send + Sync {
     /// request. Gives what the person should know, such as one that doesn't answer.
     async fn ready(&self) -> Vec<String>;
 
-    /// The tools for one agent, whose model reads this many tokens at once.
-    fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
+    /// The tools for one agent. Its model decides how many of them stand in the list whole.
+    fn for_agent(&self, model: &ModelInfo) -> Arc<dyn ToolSource>;
 
     /// The names of those that are still starting.
     fn starting(&self) -> Vec<String> {
@@ -302,24 +315,114 @@ pub trait Servers: Send + Sync {
 }
 
 /// Tools that come and go while a session runs.
+#[async_trait::async_trait]
 pub trait ToolSource: Send + Sync {
-    /// Takes in what changed. Called between turns only. The text tells the model about it.
+    /// Takes in what changed. Called between turns, and after [`arrive`](Self::arrive). The text
+    /// tells the model about it, also which servers are still starting.
     fn update(&self) -> Option<String>;
 
-    /// Those to send with a request, new ones at the end.
+    /// Waits for servers that are still starting, as long as one may take. True when there were
+    /// any. Called when the model looks for a tool, or calls one that isn't there.
+    async fn arrive(&self) -> bool {
+        false
+    }
+
+    /// Whether one hasn't arrived yet.
+    fn is_starting(&self) -> bool {
+        false
+    }
+
+    /// Whether there is a server, or was one in this session. Before that a request has nothing about
+    /// them, and the first one a person adds changes the list once.
+    fn has_any(&self) -> bool {
+        true
+    }
+
+    /// Those that stand in the list of every request. The same from the first
+    /// [`update`](Self::update) with a server to the end, whatever comes or goes on them.
     fn tools(&self) -> Vec<Arc<dyn Tool>>;
 
-    /// Loads what fits words, or `select:name,name`, and gives it back.
+    /// Any tool there is now, listed or not, by its exact name.
+    fn take(&self, name: &str) -> Option<Arc<dyn Tool>>;
+
+    /// Those that fit words, or `select:name,name`.
     fn find(&self, query: &str) -> Vec<ToolSpec>;
+
+    /// The conversation begins anew, so what [`update`](Self::update) told is told again.
+    fn forgotten(&self) {}
 }
 
-/// A skill, ready for the model.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A skill, ready for the model, and what it changes while it is in use.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkillText {
     /// Begins with `<skill name="…"` and ends with `</skill>`, so that it outlives a summary.
     pub text: String,
+    /// Files it names with `@`.
+    pub files: Vec<String>,
     /// It wants an agent of its own, of this kind.
     pub fork: Option<Option<String>>,
+    /// The model for this turn. It counts when the person started the skill, or for its own agent.
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    /// Hooks that count from now on.
+    pub hooks: Vec<Hook>,
+    /// Rules until the turn is over: what needs no question, and what is refused.
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    /// Who wrote it, and the rights a yes of the person named: see [`Lending`].
+    pub from: Author,
+    pub approved: Option<Vec<String>>,
+    /// What it allows itself, in words, when the person hasn't seen it yet. Said once it counts.
+    pub rights: Option<String>,
+    /// What the person should know about it.
+    pub says: Vec<String>,
+}
+
+impl SkillText {
+    /// What it asks for from whoever knows the rules.
+    pub(crate) fn lending<'a>(&'a self, skill: &'a str) -> Lending<'a> {
+        let (allow, deny) = (&self.allow[..], &self.deny[..]);
+        Lending { skill, from: self.from, allow, deny, approved: self.approved.as_deref() }
+    }
+}
+
+/// Who wrote a skill, as far as its rights go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Author {
+    Company,
+    /// The person, in a folder that is only theirs.
+    Person,
+    /// Whoever can change the files of a project, or of a folder that the person's own only links to.
+    #[default]
+    Project,
+    Plugin,
+}
+
+/// Rules a skill asks for while it is in use.
+#[derive(Debug, Clone, Copy)]
+pub struct Lending<'a> {
+    pub skill: &'a str,
+    pub from: Author,
+    /// All that it wants to do without a question.
+    pub allow: &'a [String],
+    /// What it takes away. That counts whoever wrote it.
+    pub deny: &'a [String],
+    /// Those of `allow` that a yes of the person named, word for word. `None` when nobody was asked.
+    pub approved: Option<&'a [String]>,
+}
+
+/// Rules that hold until this is dropped, so that no turn can leave them behind, however it ends.
+pub struct Loan {
+    /// Rules that can't be read, in words for the person.
+    pub problems: Vec<String>,
+    #[expect(dead_code, reason = "it is only dropped")]
+    ends: Box<dyn Send + Sync>,
+}
+
+impl Loan {
+    pub fn new(ends_when_dropped: impl Send + Sync + 'static, problems: Vec<String>) -> Self {
+        Self { problems, ends: Box::new(ends_when_dropped) }
+    }
 }
 
 /// No skills and no files.
@@ -380,6 +483,13 @@ pub trait Permissions: Send + Sync {
     /// Asked for every way into a mode, also during a session, so there is no default.
     fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
 
+    /// Rules of a skill for one agent, from its next call until the loan is dropped. They never
+    /// beat a rule that says no, and what a project or a plugin allows itself counts only as far as a
+    /// yes named it. `None` when they can't be given.
+    fn lend(&self, _agent_id: Option<&str>, _wish: &Lending<'_>) -> Option<Loan> {
+        None
+    }
+
     /// The files with code that a command runs, for a yes that has to end when one of them changes.
     /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files
     /// these are, and then no earlier yes covers the command.
@@ -398,6 +508,8 @@ pub struct PermissionCheck<'a> {
     pub access: &'a Access,
     pub mode: PermissionMode,
     pub cwd: &'a Path,
+    /// Whose call it is. `None` is the main agent.
+    pub agent_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -539,6 +651,20 @@ impl SessionLog for Unrecorded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_reads_again_for_a_twentieth_does_it_cheaply() {
+        let price = |input, cached_input| Price { input, cached_input, output: 1.0 };
+        for (input, cached_input, is_cheap) in [
+            (0.25, 0.005, true),
+            (1.0, 0.05, true),
+            (1.0, 0.051, false),
+            (0.15, 0.03, false),
+            (0.0, 0.0, false),
+        ] {
+            assert_eq!(price(input, cached_input).rereads_cheaply(), is_cheap, "{input} {cached_input}");
+        }
+    }
 
     /// F-0691. Between the question and the start the settings can change. Each way to get more is another
     /// question, and less is none.

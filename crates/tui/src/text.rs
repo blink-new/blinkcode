@@ -8,7 +8,10 @@ use std::borrow::Cow;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::{look::signs::Sign, style::Style};
+use crate::{
+    look::signs::Sign,
+    style::{Ink, Style},
+};
 
 pub const TAB_WIDTH: usize = 4;
 
@@ -98,6 +101,17 @@ pub fn shorten(text: &str, max: usize) -> Cow<'_, str> {
         }
     }
     Cow::Borrowed(text)
+}
+
+/// The same for a sentence: cut behind a word, unless that would leave less than half.
+pub fn shorten_words(text: &str, max: usize) -> Cow<'_, str> {
+    let cut = shorten(text, max);
+    let Some(kept) = cut.strip_suffix('…').filter(|kept| kept.len() < text.len()) else { return cut };
+    let is_whole = text[kept.len()..].starts_with(char::is_whitespace);
+    match kept.rfind(char::is_whitespace).filter(|at| !is_whole && *at > kept.len() / 2) {
+        Some(at) => Cow::Owned(format!("{}…", kept[..at].trim_end())),
+        None => cut,
+    }
 }
 
 /// Cut the middle out of a path or an address, whose end says the most.
@@ -291,10 +305,43 @@ pub struct Run {
     pub link: Option<std::sync::Arc<str>>,
 }
 
+/// The same message for a screen reader, without the color or the backticks.
+pub fn spoken(words: &str) -> String {
+    Line::with_code(&prose(words), Style::default()).text
+}
+
 impl Line {
     pub fn new(text: &str, style: Style) -> Self {
         let mut line = Self::default();
         line.push(text, style);
+        line
+    }
+
+    /// Inline code in Blink Code's messages. Commands, paths, prompts and output use `new` verbatim.
+    pub fn with_code(words: &str, style: Style) -> Self {
+        let mut line = Self::default();
+        for mut rest in words.split_inclusive('\n') {
+            while let Some((before, tail)) = rest.split_once('`')
+                && let Some((code, after)) = tail.split_once('`')
+            {
+                line.push(before, style);
+                line.push(code, Style { ink: Ink::Type, ..style });
+                rest = after;
+            }
+            line.push(rest, style);
+        }
+        line
+    }
+
+    /// Fit a message on one row after its inline code has been laid out.
+    pub fn shortened(self, width: usize, style: Style) -> Self {
+        if self.width() <= width {
+            return self;
+        }
+        let mut line = self.slice(0, byte_at(&self.text, width.saturating_sub(1)));
+        if width > 0 {
+            line.push("…", style);
+        }
         line
     }
 
@@ -462,6 +509,21 @@ fn may_break(start: &str, previous: &str, next: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_code_keeps_the_surrounding_style_and_unmatched_ticks() {
+        let style = crate::style::WARN.bold();
+        let line = Line::with_code("Try `écho 合` or `ls`.\nOne ` here\nand ` there", style);
+        assert_eq!(line.text, "Try écho 合 or ls.\nOne ` here\nand ` there");
+        let code = Style { ink: Ink::Type, ..style };
+        assert_eq!(line.runs[1].style, code);
+        assert_eq!(line.runs[1].end, "Try écho 合".len());
+        assert_eq!(line.runs[2].style, style);
+        assert_eq!(line.runs[3].style, code);
+        let short = line.shortened(11, style);
+        assert_eq!(short.text, "Try écho …");
+        assert_eq!(short.runs[1].style, code);
+    }
 
     fn rows(text: &str, width: usize) -> Vec<String> {
         let mut out = Vec::new();

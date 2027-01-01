@@ -1,7 +1,7 @@
 //! What a person reads about plugins, and the same as JSON.
 
 use blinkcode_config::{
-    Config, Extensions, Fetched, Kind, MarketplaceInfo, Plugin, Problem, Severity, State,
+    Config, Extensions, Fetched, Kind, MarketplaceInfo, Missing, Plugin, Problem, Severity, State,
 };
 use serde_json::{Value, json};
 
@@ -19,23 +19,32 @@ pub fn before_install(fetched: &Fetched, before: Option<&str>, as_json: bool) {
         out::line(&whole.to_string());
         return;
     }
-    fetched.message.iter().for_each(|text| out::note(text));
+    fetched.message.iter().for_each(|text| out::literal_note(text));
     for (index, one) in std::iter::once(fetched).chain(&fetched.with).enumerate() {
         let commit = one.commit.as_ref().map(|commit| format!(", commit {}", short(commit)));
         let replaces = before.filter(|_| index == 0).map(|old| format!(" in place of {old}"));
         let needed = if index == 0 { "" } else { "It needs: " };
         let words =
             [replaces.unwrap_or_default(), format!(" from {}", one.source), commit.unwrap_or_default()];
-        out::note(&format!("{needed}{} {}{}", one.id, one.version, words.concat()));
+        out::literal_note(&format!("{needed}{} {}{}", one.id, one.version, words.concat()));
         if !one.description.is_empty() {
-            out::note(&format!("  {}", one.description));
+            out::literal_note(&format!("  {}", one.description));
+        }
+        if one.is_pinned {
+            let newest = one.newest.as_ref().map(|newest| format!("; the newest is {newest}"));
+            out::note(&format!(
+                "  This is version {}, which this project asks for{}.",
+                one.version,
+                newest.unwrap_or_default()
+            ));
         }
         if one.runs.is_empty() {
-            out::note("  It runs nothing by itself.");
+            out::literal_note("  It runs nothing by itself.");
         } else {
-            out::note("  When enabled, this plugin runs the following with all your permissions:");
-            one.runs.iter().for_each(|line| out::note(&format!("  - {line}")));
+            out::literal_note("  When enabled, this plugin runs the following with all your permissions:");
+            one.runs.iter().for_each(|line| out::literal_note(&format!("  - {line}")));
         }
+        one.notes.iter().for_each(|line| out::note(&format!("  {line}")));
     }
 }
 
@@ -43,6 +52,7 @@ fn offered(one: &Fetched) -> Value {
     json!({
         "id": one.id, "version": one.version, "description": one.description, "source": one.source,
         "commit": one.commit, "sha256": one.sha256, "runs": one.runs, "needs": one.needs,
+        "notes": one.notes, "asked_by_project": one.is_pinned, "newest": one.newest,
     })
 }
 
@@ -62,6 +72,25 @@ pub fn list(plugins: &[Plugin], as_json: bool) {
         if !plugin.description.is_empty() {
             out::line(&format!("  {}", plugin.description));
         }
+    }
+}
+
+/// Those that some settings switch on, with how to get them.
+pub fn missing(all: &[Missing], as_json: bool) {
+    for one in all {
+        if as_json {
+            let whole = json!({
+                "type": "missing", "id": one.id, "set_in": one.origin.file, "has_source": one.has_source,
+            });
+            out::line(&whole.to_string());
+            continue;
+        }
+        out::line(&format!("{}  not installed, but on in {}", one.id, one.origin));
+        out::line(&if one.has_source {
+            format!("  blinkcode plugin install {}", one.id)
+        } else {
+            "  Add its marketplace first: blinkcode plugin marketplace add owner/repo".to_owned()
+        });
     }
 }
 
@@ -95,15 +124,13 @@ pub fn one(config: &Config, found: &Extensions, plugin: &Plugin, as_json: bool) 
             format!("{}: {}", server.name, server.entry.url.clone().unwrap_or_else(|| line.join(" ")))
         })
         .collect();
-    let of_it = |problem: &&Problem| {
-        problem.severity != Severity::Hint && problem.origin.file.starts_with(&plugin.folder)
-    };
-    let problems: Vec<String> = found
-        .problems()
-        .iter()
-        .filter(of_it)
-        .map(|problem| format!("{}: {}", problem.origin, problem.message))
-        .collect();
+    let languages: Vec<String> = plugin.language_servers().iter().map(|server| server.line()).collect();
+    let of_it = |problem: &&Problem| problem.origin.file.starts_with(&plugin.folder);
+    let said = |problem: &Problem| format!("{}: {}", problem.origin, problem.message);
+    let (hints, problems): (Vec<&Problem>, Vec<&Problem>) =
+        found.problems().iter().filter(of_it).partition(|problem| problem.severity == Severity::Hint);
+    let notes: Vec<String> = hints.into_iter().map(said).collect();
+    let problems: Vec<String> = problems.into_iter().map(said).collect();
     let tokens: u64 = plugin.parts.iter().map(|part| part.tokens).sum();
     if as_json {
         let mut whole = installed(plugin);
@@ -115,7 +142,9 @@ pub fn one(config: &Config, found: &Extensions, plugin: &Plugin, as_json: bool) 
         whole["parts"] = Value::Array(parts);
         whole["hooks"] = json!(hooks);
         whole["servers"] = json!(servers);
+        whole["language_servers"] = json!(languages);
         whole["problems"] = json!(problems);
+        whole["notes"] = json!(notes);
         out::line(&whole.to_string());
         return;
     }
@@ -134,7 +163,9 @@ pub fn one(config: &Config, found: &Extensions, plugin: &Plugin, as_json: bool) 
     }
     hooks.iter().for_each(|line| say("Hook", line));
     servers.iter().for_each(|line| say("MCP server", line));
+    languages.iter().for_each(|line| say("Runs", line));
     problems.iter().for_each(|line| say("Problem", line));
+    notes.iter().for_each(|line| say("Note", line));
     say("Costs", &format!("about {tokens} tokens in each request"));
 }
 
@@ -165,6 +196,18 @@ pub fn marketplaces(all: &[MarketplaceInfo], as_json: bool) {
         for offer in &one.plugins {
             let mark = if offer.installed { " (installed)" } else { "" };
             out::line(&format!("  {}@{}{mark}  {}", offer.name, one.name, offer.description));
+        }
+    }
+}
+
+pub fn marketplaces_to_fetch(all: &[(String, String)], as_json: bool) {
+    for (name, source) in all {
+        if as_json {
+            let whole = json!({"type": "marketplace", "name": name, "source": source, "fetched": false});
+            out::line(&whole.to_string());
+        } else {
+            out::line(&format!("{name}  {source}"));
+            out::line(&format!("  Known from settings. blinkcode plugin marketplace update {name}"));
         }
     }
 }

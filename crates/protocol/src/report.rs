@@ -57,6 +57,9 @@ pub struct RewindPlan {
     pub to_event: u64,
     /// The beginning of the prompt it goes back to.
     pub prompt: String,
+    /// Prompts that go, with their answers, when the conversation goes back too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompts: Option<u64>,
     /// Files that go back, in the order to show them. May be cut short; `file_count` is not.
     pub files: Vec<FileRewind>,
     pub file_count: u64,
@@ -136,6 +139,15 @@ pub struct ContextReport {
     pub starting: Vec<String>,
     /// What would make room, the most useful first. Empty when nothing stands out.
     pub advice: Vec<String>,
+}
+
+impl ContextReport {
+    /// Servers that are starting and have no number yet. One that has just got its tools can stand among both.
+    pub fn uncounted(&self) -> impl Iterator<Item = &String> {
+        let is_counted =
+            |name: &str| self.parts.iter().any(|part| part.kind == ContextKind::Server && part.name == name);
+        self.starting.iter().filter(move |name| !is_counted(name))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +308,9 @@ pub struct Receipt {
     pub checks: Vec<Check>,
     /// What the answer claims, or the task asks for, that no command proved.
     pub unproved: Vec<String>,
+    /// What was checked, but by a command that hides how that ended. In words for the person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
     /// Why a review that was begun came to no end. Without one the receipt says nothing about it.

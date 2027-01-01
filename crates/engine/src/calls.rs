@@ -22,6 +22,7 @@ use crate::{
     Does, Files, PermissionCheck, Verdict, Watch,
     agent::from_program,
     arguments::parse_arguments,
+    checks,
     crew::TASK,
     hooks::{Moment, Permission, Said},
     host::{AgentHost, PermissionQuestion},
@@ -71,6 +72,15 @@ impl AgentHost {
         cancel: &CancellationToken,
     ) -> CallsDone {
         self.hear_of_hooks().await;
+        // It knows the tool from last time, or from the instructions of the project.
+        let is_missing =
+            |call: &ToolCall| call.name.contains("mcp__") && self.tools.take(&call.name).is_err();
+        if calls.iter().any(is_missing) {
+            tokio::select! {
+                _ = blinkcode_api::SessionHost::wait_for_tools(&**self) => {}
+                () = cancel.cancelled() => {}
+            }
+        }
         let mut plans = self.plan(&calls);
         let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
         self.ask_about_many(&mut plans).await;
@@ -221,6 +231,8 @@ impl AgentHost {
             }
             _ => None,
         };
+        context.notes_steps =
+            matches!(&access, Access::Execute { command, .. } if checks::hides_a_check(command));
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
@@ -356,8 +368,8 @@ impl AgentHost {
                     // for that reason alone.
                     Ok(ToolOutput { exit_code: Some(code), .. })
                         if *code != 0 && self.mode() == PermissionMode::Plan => {}
-                    Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
-                        evidence.ran(command, *code, &text_in(content), began, changed, took);
+                    Ok(ToolOutput { exit_code: Some(code), content, steps, .. }) => {
+                        evidence.ran(command, (*code, steps), &text_in(content), began, changed, took);
                     }
                     _ if changed => evidence.changed(),
                     _ => {}
@@ -424,6 +436,7 @@ impl AgentHost {
             },
             files: Arc::clone(&self.place.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
+            notes_steps: false,
         }
     }
 

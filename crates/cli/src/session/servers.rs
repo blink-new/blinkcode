@@ -1,22 +1,30 @@
 //! The MCP servers of a session, in the form the engine asks for.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use blinkcode_api::Tool;
-use blinkcode_config::Config;
-use blinkcode_engine::ToolSource;
+use blinkcode_config::{Config, Extensions};
+use blinkcode_engine::{ModelInfo, ToolSource};
 use blinkcode_mcp::{ServerState, Toolset};
 use blinkcode_protocol::{ToolContent, ToolSpec};
 use serde_json::{Value, json};
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, notes};
 use crate::servers::{self, ServerFiles, Servers};
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if ground.cli.bare {
         return;
     }
-    let servers = SessionServers::start(&ground.config, ground.outputs.join("servers"), ground.attended);
+    let results = ground.outputs.join("servers");
+    let servers = SessionServers::start(&ground.config, &ground.found, results, ground.attended);
     if let Some(servers) = servers {
         draft.handles.servers = Some(servers.0.clone());
         draft.start["mcp_servers"] = shown(&servers);
@@ -24,8 +32,12 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     }
 }
 
-/// How long the first request waits for them. One that is slower comes in at a later prompt.
+/// How long the first request waits for them. The model is told which are slower, and waits for one
+/// when it looks for its tools.
 pub const PATIENCE: Duration = Duration::from_secs(1);
+/// How long the model waits then, before it is told that it can go on waiting. `npx` and `uvx` may
+/// download first.
+const ASKED_FOR: Duration = Duration::from_secs(60);
 /// Ending them takes two seconds at most. This is for when even that hangs.
 const GOODBYE: Duration = Duration::from_secs(3);
 
@@ -53,8 +65,13 @@ impl SessionServers {
     /// for a yes, and none that `may_get_some` lets the person add while the session runs.
     ///
     /// What is too long for the model goes into `results`, where no other session looks.
-    pub fn start(config: &Config, results: PathBuf, may_get_some: bool) -> Option<Arc<Self>> {
-        let servers = servers::start_for(&ServerFiles::new(config.clone()), Some(results));
+    pub fn start(
+        config: &Config,
+        found: &Extensions,
+        results: PathBuf,
+        may_get_some: bool,
+    ) -> Option<Arc<Self>> {
+        let servers = servers::start_for(&ServerFiles::found(config.clone(), found), Some(results));
         (may_get_some || !servers.list().is_empty()).then(|| Arc::new(Self(servers)))
     }
 }
@@ -81,8 +98,10 @@ impl blinkcode_engine::Servers for SessionServers {
         told.collect()
     }
 
-    fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource> {
-        Arc::new(OfAgent(self.0.mcp.toolset(context_window)))
+    fn for_agent(&self, model: &ModelInfo) -> Arc<dyn ToolSource> {
+        let rereads_cheaply = model.price.is_some_and(|price| price.rereads_cheaply());
+        let tools = self.0.mcp.toolset(model.context_window).rereads_cheaply(rereads_cheaply);
+        Arc::new(OfAgent { tools, knows_of_notes: AtomicBool::new(false) })
     }
 
     fn starting(&self) -> Vec<String> {
@@ -100,19 +119,49 @@ impl blinkcode_engine::Servers for SessionServers {
     }
 }
 
-struct OfAgent(Toolset);
+struct OfAgent {
+    tools: Toolset,
+    /// Whether the model was told where the person's own notes are.
+    knows_of_notes: AtomicBool,
+}
 
+#[async_trait::async_trait]
 impl ToolSource for OfAgent {
     fn update(&self) -> Option<String> {
-        self.0.update()
+        let told = self.tools.update();
+        let notes = notes::of_the_person(&self.tools.names())
+            .filter(|_| !self.knows_of_notes.swap(true, Ordering::Relaxed));
+        let told: Vec<String> = told.into_iter().chain(notes).collect();
+        (!told.is_empty()).then(|| told.join("\n\n"))
+    }
+
+    async fn arrive(&self) -> bool {
+        self.tools.arrive(ASKED_FOR).await
+    }
+
+    fn is_starting(&self) -> bool {
+        self.tools.is_starting()
+    }
+
+    fn has_any(&self) -> bool {
+        self.tools.has_any()
     }
 
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        self.0.tools()
+        self.tools.tools()
+    }
+
+    fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.take(name)
+    }
+
+    fn forgotten(&self) {
+        self.tools.forgotten();
+        self.knows_of_notes.store(false, Ordering::Relaxed);
     }
 
     fn find(&self, query: &str) -> Vec<ToolSpec> {
-        self.0.find(query)
+        self.tools.find(query)
     }
 }
 

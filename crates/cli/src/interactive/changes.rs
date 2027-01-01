@@ -1,16 +1,24 @@
 //! What changed in the folder, from Git: for `/diff`, and counted for the head of the window.
 
-use std::{collections::HashSet, fs, path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::Weak,
+    time::Duration,
+};
 
 use blinkcode_config::git::DIFF;
+use blinkcode_engine::Session;
 use blinkcode_protocol::{Access, EventBody};
-use blinkcode_tui::{Inbox, Since, count_changes};
+use blinkcode_tui::{Before, Inbox, Since};
 use tokio::{
     sync::watch,
     time::{Instant, sleep},
 };
 
-use crate::session::{needs_trust, run_git};
+use super::trust::Waiting;
+use crate::session::{asks_about_a_home, needs_trust, run_git};
 
 /// A person waits for it, and a large repository may take a moment.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -19,6 +27,8 @@ const MOST_NEW: usize = 200;
 const LARGEST_NEW: u64 = 256 * 1024;
 /// The tree without any file, which every repository knows.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+const NO_COMMITS: &str = "This repository has no commits yet";
 
 /// Calls and edits that end close together are one.
 const SETTLED: Duration = Duration::from_millis(50);
@@ -45,42 +55,102 @@ impl Changing {
             _ => false,
         }
     }
+
+    /// How many such calls haven't ended yet.
+    pub fn running(&self) -> usize {
+        self.0.len()
+    }
 }
 
-/// Counts whenever `changed` rings, with the numbers of `/diff`, until the session is over.
-pub async fn keep(folder: String, mut changed: watch::Receiver<()>, inbox: Inbox) {
-    while changed.changed().await.is_ok() {
-        sleep(SETTLED).await;
-        changed.borrow_and_update();
+/// Counts whenever `changed` rings, until the session is over: what `/diff` shows, without what lay there already
+/// when the session began. Git is asked for that at the start, and it may take its time: the session knows what it
+/// has changed itself meanwhile. One that `goes_on` counts at once. `changed` holds how many calls are running.
+pub async fn keep(
+    folder: String,
+    root: PathBuf,
+    session: Weak<Session>,
+    goes_on: bool,
+    mut changed: watch::Receiver<usize>,
+    inbox: Inbox,
+    waiting: Waiting,
+) {
+    let folder = Path::new(&folder);
+    // Nobody has asked for anything yet, and Git would go through all documents of the person.
+    let mut is_start = !asks_about_a_home(folder);
+    let mut before = (!is_start).then(Before::default);
+    while is_start || changed.changed().await.is_ok() {
+        if !is_start {
+            sleep(SETTLED).await;
+            changed.borrow_and_update();
+        }
         let began = Instant::now();
-        let found = find(Path::new(&folder), &Since::Commit).await;
-        inbox.in_folder(found.ok().flatten().map(|unified| count_changes(&unified)));
+        let found = find(folder, &Since::Commit, waiting.is_trusted()).await.ok().flatten();
+        if let (None, Some(unified)) = (&before, &found) {
+            // The beginning of a call may still be on its way here.
+            sleep(SETTLED).await;
+            if *changed.borrow() > 0 {
+                // What it has changed so far is known only at its end, and that rings.
+                is_start = false;
+                continue;
+            }
+            let Some(session) = session.upgrade() else { return };
+            let ours: Vec<_> = session.changed_files().await.iter().map(|name| root.join(name)).collect();
+            before = Some(without(folder, unified, &ours).await);
+        }
+        if std::mem::take(&mut is_start) && (!goes_on || changed.has_changed().unwrap_or(false)) {
+            // There is nothing to tell yet, or Git was asked before the work that is done by now.
+            continue;
+        }
+        // Without an answer of Git the count of the turn stands.
+        let counted = found.zip(before.as_mut()).map(|(unified, before)| before.count(&unified));
+        inbox.in_folder(counted);
         sleep(began.elapsed() * REST).await;
     }
 }
 
-/// A unified diff as Git writes it, or `None` in a folder without Git.
-pub fn of(folder: &Path, since: &Since) -> Result<Option<String>, String> {
+/// All that is different from the last commit, without the files that the session changed itself.
+async fn without(folder: &Path, unified: &str, ours: &[PathBuf]) -> Before {
+    let mut before = Before::of(unified);
+    if !ours.is_empty()
+        && let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await
+        && let Ok(top) = fs::canonicalize(top.trim_end_matches(['\n', '\r']))
+    {
+        let real = |path: &PathBuf| {
+            // One that was deleted has no real path any more, but its folder may have one.
+            let folder = fs::canonicalize(path.parent()?).ok()?;
+            Some(folder.join(path.file_name()?).strip_prefix(&top).ok()?.to_owned())
+        };
+        let ours: HashSet<PathBuf> = ours.iter().filter_map(real).collect();
+        before.forget(|path| ours.contains(Path::new(path)));
+    }
+    before
+}
+
+/// A unified diff as Git writes it, or `None` in a folder without Git. In a folder the person trusts, Git may do
+/// what its settings say.
+pub fn of(folder: &Path, since: &Since, is_trusted: bool) -> Result<Option<String>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
-    runtime.block_on(find(folder, since))
+    runtime.block_on(find(folder, since, is_trusted))
 }
 
-async fn find(folder: &Path, since: &Since) -> Result<Option<String>, String> {
+async fn find(folder: &Path, since: &Since, is_trusted: bool) -> Result<Option<String>, String> {
     let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await else { return Ok(None) };
-    if needs_trust(folder, PATIENCE).await {
+    if !is_trusted && needs_trust(folder, PATIENCE).await {
         return Err(
             "This repository's own settings run programs on every file, or lead to the files of another \
-             folder, so its changes aren't shown"
+             folder. Its changes are shown when you trust it: start blinkcode with --trust"
                 .into(),
         );
     }
+    let has_commits = git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_some();
     let from = match since {
+        Since::Branch if !has_commits => return Err(NO_COMMITS.into()),
         Since::Branch => branch_began(folder).await?,
         // Before the first commit everything is new.
-        _ if git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_none() => EMPTY_TREE.to_owned(),
+        _ if !has_commits => EMPTY_TREE.to_owned(),
         _ => "HEAD".to_owned(),
     };
     let diff = [&["-c", "core.quotepath=false", "diff"], &DIFF[..], &[&from, "--"]].concat();
@@ -92,6 +162,9 @@ async fn find(folder: &Path, since: &Since) -> Result<Option<String>, String> {
     let new = git(folder, &list).await.unwrap_or_default();
     for name in new.split('\0').filter(|name| !name.is_empty()).take(MOST_NEW) {
         text.push_str(&new_file(top, name));
+    }
+    if text.is_empty() && !has_commits {
+        return Err(format!("{NO_COMMITS}, and no files"));
     }
     Ok(Some(text))
 }

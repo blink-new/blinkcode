@@ -132,6 +132,43 @@ async fn an_early_esc_is_never_lost() {
     assert!(!stage.project.path().join("made").exists());
 }
 
+/// Nobody saw a prompt when they pressed Enter, so nothing is sent, and no empty line stands in the prompt. On a page
+/// before the first screen, such as the one that asks whose key it is, one Enter more is soon pressed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enter_before_the_screen_is_there_leaves_nothing() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    assert!(stage.asked().is_empty());
+}
+
+/// 3N4: backticks in a file name stay in the reason, also for a screen reader.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_permission_reason_keeps_literal_backticks() {
+    for plain in [false, true] {
+        let command = "touch 'note`v1`.txt'";
+        let run = Reply::tool_calls(&[("c1", "Bash", json!({"command": command}))]);
+        let stage = Stage::new([run]).await;
+        let mut args = vec!["--permission-mode", "default"];
+        if plain {
+            args.push("--plain");
+        }
+        let terminal = open(&stage, &args, &[]);
+        if plain {
+            terminal.wait_for("/help lists the commands").unwrap();
+            terminal.type_text("make it\r").unwrap();
+        } else {
+            terminal.wait_until("an empty prompt", is_idle).unwrap();
+            say(&terminal, "make it");
+        }
+        let screen = terminal.wait_for("so this mode asks").unwrap();
+        assert!(screen.contains(command), "{screen}");
+        assert!(screen.contains("changes 'note`v1`.txt'"), "{screen}");
+    }
+}
+
 /// The question about a line says what the agent wants with it, and all that would happen. The yes for good that it
 /// offers keeps its word: the same line then runs without a question.
 #[tokio::test(flavor = "multi_thread")]
@@ -510,12 +547,14 @@ async fn a_long_list_of_notes_does_not_hide_the_conversation() {
 async fn without_an_earlier_session_nothing_opens() {
     let stage = Stage::new([]).await;
     for (args, says) in [
-        (&["-c"][..], "No session to resume in this folder. Run `blinkcode` to start a new session."),
+        (&["-c"][..], "No session to resume in this folder. Run blinkcode to start a new session."),
         (&["--resume", "nothing like this"], "No session is called “nothing like this”."),
     ] {
         let mut terminal = open(&stage, args, &[]);
         assert_eq!(terminal.wait_for_exit().unwrap(), 2);
         wait_for_words(&terminal, says);
+        let screen = terminal.screen();
+        assert!(!screen.contains('`'), "{screen}");
     }
 }
 
@@ -591,6 +630,42 @@ async fn a_project_that_runs_things_is_trusted_once() {
     third.press(Key::Ctrl('c')).unwrap();
     third.wait_for("Still off").unwrap();
     assert_eq!(leave(third), 0);
+}
+
+/// 2C6: a hook for the start of a session gets its yes when that is over. It runs with the next prompt, once, and
+/// from then on at the start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_for_the_start_runs_after_a_late_yes() {
+    let stage = Stage::new(["One.", "Two.", "Three."].map(Reply::text)).await;
+    let command = "echo ran >> ran; echo 'Branch: late.'";
+    let hooks = json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}});
+    stage.write(".blinkcode/settings.json", &hooks.to_string());
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("1 item from this project is off until you trust it").unwrap();
+    terminal.type_text("/trust").unwrap();
+    terminal.wait_for_marked("/trust").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
+    terminal.wait_until("the question", is_open).unwrap();
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("Trusted. It runs with your next prompt.").unwrap();
+    for (at, (prompt, answer)) in [("one", "One."), ("two", "Two.")].into_iter().enumerate() {
+        say(&terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+        let sent = stage.asked()[at]["messages"].to_string();
+        assert_eq!(sent.matches("Branch: late.").count(), 1, "{sent}");
+        assert_eq!(stage.read("ran"), "ran\n");
+    }
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "three");
+    terminal.wait_for("Three.").unwrap();
+    assert_eq!(stage.read("ran"), "ran\nran\n");
+    assert_eq!(leave(terminal), 0);
 }
 
 /// F-0301: the script of a hook changes in the middle of a session. It is off at the next call, `/trust` shows
@@ -735,15 +810,8 @@ async fn files_stand_in_order_and_private_ones_are_asked_for() {
     };
     wait(".", &[".env.example", ".github/", ".zshrc", ".github/ci.yml"]);
     wait("env", &[".env", ".env.example"]);
-    // The other three fit equally well, and stand as the disk names them.
-    terminal.type_text("\u{15}@.js").unwrap();
-    let is_there = |screen: &str| {
-        let mut found = names(screen);
-        let is_first = found.first().is_some_and(|name| name == "index.js");
-        found.sort();
-        is_first && found == ["index.js", "lib/a.js", "lib/b.js", "test/app.js"]
-    };
-    terminal.wait_until("the files that end like it", is_there).unwrap();
+    // What fits equally well stands by name, in whatever order the disk lists a folder.
+    wait("\u{15}@.js", &["index.js", "lib/a.js", "lib/b.js", "test/app.js"]);
     terminal.type_text("\u{15}@server").unwrap();
     terminal.wait_for("No file fits").unwrap();
     wait(".pem", &["server.pem"]);

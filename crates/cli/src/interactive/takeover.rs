@@ -24,7 +24,7 @@ use blinkcode_tui::Inbox;
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use super::{Started, start};
-use crate::headless::args::RunArgs;
+use crate::{headless::args::RunArgs, session::GoesOn};
 
 /// The card can wait this long for the price, and says that it is unknown after that.
 const PRICE: Duration = Duration::from_secs(4);
@@ -184,7 +184,9 @@ impl Takeover {
                 fork_session: false,
                 ..self.args.clone()
             };
-            let started = match start(&args).await {
+            let goes_on = GoesOn { as_left: true, ..GoesOn::default() };
+            // What the start has to say about the model stands on the screen of the session before.
+            let started = match start(&args, false, goes_on).await {
                 Ok(started) => started,
                 Err(failure) => {
                     // Else it would stay, and pass for one of the person's own the next time.
@@ -308,6 +310,12 @@ fn message_in_words(message: &Message, out: &mut String) {
                 writeln!(out, "[picture, {media_type}, {} bytes]", data.len() / 4 * 3)
             }
             Part::ToolCall(call) => writeln!(out, "{} {}", call.name, call.arguments),
+            Part::LateTools { tools, .. } => {
+                for tool in tools {
+                    writeln!(out, "(loaded) {}: {}\n{}", tool.name, tool.description, tool.input_schema).ok();
+                }
+                Ok(())
+            }
             Part::ToolResult(result) => {
                 for content in &result.content {
                     match content {

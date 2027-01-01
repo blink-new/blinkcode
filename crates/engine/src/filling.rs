@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use blinkcode_models::estimate::{estimate_picture, estimate_tokens};
+use blinkcode_models::{
+    estimate::{estimate_picture, estimate_tokens},
+    estimate_tool,
+};
 use blinkcode_protocol::{
     EventBody, Part, Role, ToolCall, ToolContent, ToolSpec,
     message::PROGRAM_MARKS,
@@ -36,12 +39,6 @@ const SUMMED_UP: [ContextKind; 5] = [
 const WORTH_A_LINE: u64 = 1_000;
 /// A part below this share of the window is not worth advice.
 const LARGE_PERCENT: u64 = 3;
-
-pub(crate) fn estimate_spec(spec: &ToolSpec) -> u64 {
-    estimate_tokens(&spec.name)
-        + estimate_tokens(&spec.description)
-        + estimate_tokens(&spec.input_schema.to_string())
-}
 
 #[derive(Default)]
 struct Filling(BTreeMap<(ContextKind, String), u64>);
@@ -127,6 +124,10 @@ pub(crate) fn about(call: &ToolCall) -> String {
 impl Agent {
     pub fn show_filling(&mut self) {
         let info = self.info();
+        // Asked before their tools are counted: one that starts meanwhile then stands here, and the page asks again.
+        // The other way round it would stand nowhere.
+        let servers = self.host.shared.parts.servers.as_ref();
+        let starting = servers.map(|servers| servers.starting()).unwrap_or_default();
         let (tools, texts) = self.still_to_come();
         let filling = self.filling(tools, &texts);
         // Before the first request nothing was counted, and what goes before the first prompt isn't there yet.
@@ -141,7 +142,7 @@ impl Agent {
             used,
             is_estimate: !self.history.was_counted(),
             parts,
-            starting: self.host.shared.parts.servers.as_ref().map(|all| all.starting()).unwrap_or_default(),
+            starting,
             advice,
         };
         self.host.emit(EventBody::Context { report });
@@ -155,7 +156,7 @@ impl Agent {
         let new = tools.into_iter().filter(|tool| !all.iter().any(|known| known.name == tool.name));
         all.extend(new.collect::<Vec<_>>());
         for spec in fit_specs(all, self.info().context_window) {
-            let tokens = estimate_spec(&spec);
+            let tokens = estimate_tool(&spec);
             match server_of(&spec.name) {
                 Some(server) => filling.add(ContextKind::Server, server, tokens),
                 None => filling.add(ContextKind::Tool, spec.name, tokens),
@@ -180,6 +181,8 @@ impl Agent {
                     (Part::Reasoning { text, .. }, _) => {
                         filling.add(ContextKind::Thinking, "", estimate_tokens(text));
                     }
+                    // The result beside it was counted with the same words.
+                    (Part::LateTools { .. }, _) => {}
                     (Part::Image { data, .. }, _) => {
                         filling.add(ContextKind::Pictures, "", estimate_picture(data));
                     }

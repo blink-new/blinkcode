@@ -4,11 +4,13 @@ use blinkcode_config::{Config, Extensions, Severity};
 use blinkcode_engine::{AgentDefinition, Agents};
 use serde_json::{Value, json};
 
-use super::{Draft, Ground};
+use super::{Draft, Ground, parts::fits};
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (provider, options) = (&ground.provider, &draft.options);
-    let tools = draft.parts.tools.iter().chain(&draft.parts.later_tools);
+    let tools = draft.parts.tools.iter();
+    let tools = tools.map(|tool| tool.spec().name.clone());
+    let tools = tools.filter(|tool| fits(&provider.client, &provider.model, tool));
     let facts = json!({
         "type": "init",
         "session_id": options.session_id,
@@ -17,8 +19,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         "provider": provider.name,
         "key_source": provider.key_source,
         "effort": provider.client.effort(&provider.model, options.effort).level(),
-        "permission_mode": options.permission_mode,
-        "tools": tools.map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
+        "permission_mode": options.goes_on_in.unwrap_or(options.permission_mode),
+        "tools": tools.collect::<Vec<_>>(),
         "version": options.version,
         "budget_usd": options.limits.usd,
         "price": provider.client.model(&provider.model).prices.as_ref().map(|prices| json!({

@@ -56,7 +56,10 @@ pub fn add(
         }
     }
     let is_made = |path: &Path| made.iter().any(|(made, _)| made == path);
-    for (path, filler) in plan.missing.iter().filter(|(path, _)| is_made(path)) {
+    for (path, _) in plan.missing.iter().filter(|(path, _)| is_made(path)) {
+        // Another command can have put the other kind there.
+        let is_folder = path.symlink_metadata().is_ok_and(|about| about.is_dir());
+        let filler = if is_folder { Filler::Folder } else { Filler::File("") };
         let leads_on = plan.opened.iter().any(|(opened, _)| opened.starts_with(path));
         match filler {
             Filler::Folder if !leads_on => cover(options, path, "0555"),

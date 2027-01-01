@@ -440,6 +440,43 @@ fn builder(settings: &Settings, route: Route) -> Result<ClientBuilder, NetError>
     Ok(builder)
 }
 
+/// What a person set for the network and whether it can be used, in words. A proxy is shown without
+/// its password. Nothing is sent.
+pub fn settings_in_words(settings: &Settings) -> Vec<(&'static str, Result<String, String>)> {
+    let mut said = Vec::new();
+    let addresses = [&settings.https_proxy, &settings.http_proxy].into_iter().flatten();
+    let mut addresses: Vec<String> = addresses.map(|address| failure::shown(address)).collect();
+    addresses.dedup();
+    if !addresses.is_empty() {
+        said.push((
+            "Proxy",
+            match (proxies(settings), &settings.no_proxy) {
+                (Err(error), _) => Err(unusable(&error)),
+                (Ok(_), Some(hosts)) => Ok(format!("{}, but not for {hosts}", addresses.join(" and "))),
+                (Ok(_), None) => Ok(addresses.join(" and ")),
+            },
+        ));
+    }
+    for path in &settings.extra_certificates {
+        said.push((
+            "Certificates",
+            match roots_in(path) {
+                Err(error) => Err(unusable(&error)),
+                Ok(roots) => Ok(format!("{}, {} in it", path.display(), roots.len())),
+            },
+        ));
+    }
+    if let Some(path) = &settings.client_certificate {
+        let own = identity(path).map(|_| path.display().to_string());
+        said.push(("Own certificate", own.map_err(|error| unusable(&error))));
+    }
+    said
+}
+
+fn unusable(error: &NetError) -> String {
+    format!("can't be used. {}", error.message)
+}
+
 fn identity(path: &Path) -> Result<Identity, NetError> {
     let pem = fs::read(path).map_err(|e| NetError::file("client certificate", path, &e))?;
     Identity::from_pem(&pem).map_err(|_| {

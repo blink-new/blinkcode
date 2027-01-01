@@ -299,8 +299,15 @@ async fn hooks_at_the_start_and_on_a_prompt_add_what_the_model_should_know() {
     session.send(prompt_of("my secret is x")).await;
     let events = until_turn_ends(&session).await;
     assert_eq!(scene.stage.requests().len(), 1, "a refused prompt reaches no model");
-    assert!(notices(&events).contains("no secrets"));
-    assert_eq!(count(&events, |body| matches!(body, EventBody::PromptsReturned { .. })), 1);
+    let reasons: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.body {
+            EventBody::PromptsReturned { reason, .. } => reason.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons, ["A hook did not let this through: no secrets"]);
+    assert!(!notices(&events).contains("no secrets"), "it is said once");
 }
 
 /// CC-641
@@ -557,7 +564,7 @@ async fn an_interrupt_during_a_hook_loses_no_words() {
     let returned: Vec<String> = events
         .iter()
         .filter_map(|event| match &event.body {
-            EventBody::PromptsReturned { prompts } => Some(format!("{prompts:?}")),
+            EventBody::PromptsReturned { prompts, .. } => Some(format!("{prompts:?}")),
             _ => None,
         })
         .collect();

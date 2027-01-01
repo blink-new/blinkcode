@@ -6,6 +6,7 @@
 //! nothing in this file changes for it.
 
 mod around;
+mod before;
 mod cash_desk;
 mod changes;
 pub mod company;
@@ -22,6 +23,7 @@ mod own_models;
 mod own_providers;
 mod parts;
 pub mod payer;
+mod plan_model;
 mod prompt;
 mod provider;
 mod rules;
@@ -32,6 +34,8 @@ mod settings;
 mod stand_ins;
 mod start;
 mod swarm;
+mod switch;
+mod told_hooks;
 mod tools;
 mod trial;
 mod used_skills;
@@ -44,25 +48,38 @@ use std::{
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
+use blinkcode_protocol::{Masker, PermissionMode, Swarm};
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
+pub use around::SESSION_START;
+use before::Before;
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 pub use extensions::moment;
-pub use facts::{needs_trust, run_git};
+pub use facts::{asks_about_a_home, needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 use live::Headline;
 pub use live::{Live, said as problems};
+pub use own_models::{may_be_shown, zero_retention};
 pub use own_providers::{complaint, other_provider};
-pub use parts::{look_for_new, may_be_there};
 use provider::connect;
-pub use rules::refuses;
+pub use rules::{Listed, Look, refuses};
 pub use servers::PATIENCE;
+pub use swarm::homes as swarm_homes;
+pub use switch::Switch;
 pub use walls::Held;
+
+/// The name of the Blink gateway among the providers.
+pub const BLINK: &str = "blink";
+
+/// What `/review` can look at.
+pub mod reviews {
+    pub use super::changes::{Subject, base, commits, subject};
+}
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -92,12 +109,14 @@ pub struct Note {
 struct Notes {
     has_screen: bool,
     kept: Mutex<Vec<Note>>,
+    /// Every client that is made tells it the keys it uses.
+    masker: Masker,
     headline: Mutex<Option<Headline>>,
 }
 
 impl Notes {
     fn new(has_screen: bool) -> Self {
-        Self { has_screen, kept: Mutex::default(), headline: Mutex::default() }
+        Self { has_screen, kept: Mutex::default(), masker: Masker::default(), headline: Mutex::default() }
     }
 
     /// This stops the work or changes what is allowed.
@@ -141,8 +160,25 @@ pub struct Request<'a> {
     pub attended: bool,
     /// Without a screen, notes go to standard error at once.
     pub has_screen: bool,
+    /// Somebody reads what the start has to say before anything is sent to a model.
+    pub reads_first: bool,
     /// The folder to work in. Absent, the one the program is in.
     pub folder: Option<PathBuf>,
+    /// Models besides that of the session whose price has to be known before anything is paid.
+    pub priced: &'a [String],
+    /// For a person on our screen. A script and another program say the mode with every start.
+    pub goes_on: Option<GoesOn>,
+}
+
+/// What of the time before counts for the mode of a session.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GoesOn {
+    /// The mode in which this session was left. Not when the command line that opens it names one.
+    pub as_left: bool,
+    /// What the person chose in the session before a new one.
+    pub chosen: Option<PermissionMode>,
+    /// What stood on the screen until now.
+    pub shown: Option<PermissionMode>,
 }
 
 pub struct Assembled {
@@ -165,6 +201,8 @@ pub struct Assembled {
     /// The kinds of agents, those of the person and ours, each with what it is for.
     pub kinds: [Vec<(String, String)>; 2],
     pub handles: Handles,
+    /// The last swarm of the session, as it was before now.
+    pub swarm: Option<Swarm>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -179,6 +217,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     notes.give_to(&live);
     let kinds = extensions::kinds(&options.agents.definitions);
     Ok(Assembled {
+        swarm: options.resume.as_ref().and_then(|resume| resume.swarm.clone()),
         session: Session::start(parts, options),
         session_id,
         start,

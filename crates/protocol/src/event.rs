@@ -32,6 +32,12 @@ pub enum EventBody {
         cwd: String,
         model: String,
         permission_mode: PermissionMode,
+        /// How long the model thinks, when that was chosen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
+        /// Whose model it is, when it isn't one of the Blink gateway.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
         version: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forked_from: Option<String>,
@@ -43,10 +49,13 @@ pub enum EventBody {
     MessageAdded {
         message: Message,
     },
-    /// The turn was interrupted before the model read these. They belong to the person again,
-    /// and nothing of them is sent.
+    /// The turn was interrupted before the model read these, or a hook refused them. They belong to the person
+    /// again, and nothing of them is sent.
     PromptsReturned {
         prompts: Vec<Vec<Part>>,
+        /// Who refused them and why, in a sentence for the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Live text. Never written to the session file: `MessageAdded` holds the result.
     TextDelta {
@@ -217,13 +226,22 @@ pub enum EventBody {
     /// far is void: the next one starts from the beginning.
     Retrying {
         attempt: u32,
-        /// 0 while the computer has no network: that counts as no attempt.
+        /// 0 when nobody can say, as without a network: that counts as no attempt.
         max_attempts: u32,
         delay_ms: u64,
         reason: String,
         /// The HTTP status, when the provider answered with one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<u16>,
+        /// This computer has no network, so nothing was sent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        offline: bool,
+    },
+    /// The next call waits: a running one holds the rest of what may be spent in a day or a month. The reason is for
+    /// the person, and absent once the waiting is over.
+    WaitsForMoney {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     CompactionStarted,
     /// The conversation was made smaller, for the model only: every event stays in the file.
@@ -358,6 +376,10 @@ pub enum EventBody {
     TurnReceipt {
         turn: u64,
         receipt: Receipt,
+        /// The whole answer, when it is more than the last message: a check was asked for after it, and what that
+        /// showed was only added.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
     },
     TurnFinished {
         turn: u64,
@@ -398,6 +420,8 @@ pub enum ErrorKind {
     Refused,
     BadRequest,
     Unavailable,
+    /// This computer has no network. Nothing was sent, and an empty prompt sends it again.
+    Offline,
     /// The model said nothing, more than once.
     EmptyAnswer,
     /// The session could not be saved.
@@ -408,7 +432,10 @@ pub enum ErrorKind {
 impl ErrorKind {
     /// Whether sending the same thing again later can work.
     pub fn may_pass(self) -> bool {
-        matches!(self, Self::RateLimited | Self::Unavailable | Self::EmptyAnswer | Self::Storage)
+        matches!(
+            self,
+            Self::RateLimited | Self::Unavailable | Self::Offline | Self::EmptyAnswer | Self::Storage
+        )
     }
 }
 
@@ -537,7 +564,7 @@ mod tests {
             unproved: vec!["the Windows build".into()],
             ..Receipt::default()
         };
-        let json = round_trip(EventBody::TurnReceipt { turn: 1, receipt });
+        let json = round_trip(EventBody::TurnReceipt { turn: 1, receipt, answer: None });
         assert_eq!(json["receipt"]["checks"][0]["exit_code"], 0);
         assert!(json["receipt"].get("review").is_none());
     }

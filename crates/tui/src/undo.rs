@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use blinkcode_protocol::{
     RewindPlan,
+    message::BROUGHT,
     report::{FileRewind, RewindAction},
 };
 
@@ -28,7 +29,9 @@ pub fn rows(
     let exceptions = exceptions(plan, width);
     let keys = if height >= choices::FOR_KEYS { 2 } else { 0 };
     let ignored = usize::from(plan.ignored > 0);
-    let asked = 4 + ignored + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len() + keys;
+    let prompts = usize::from(plan.prompts.is_some_and(|prompts| prompts > 1));
+    let asked =
+        4 + prompts + ignored + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len() + keys;
     // Air is the first thing to go in a low window: one row is for the files.
     let has_air = asked < height;
     let air = |out: &mut Vec<Line>| {
@@ -37,10 +40,14 @@ pub fn rows(
         }
     };
     let mut out = vec![Line::new(&title(plan), TEXT.bold())];
-    let prompt = text::prose(plan.prompt.trim()).replace('\n', " ");
+    // It is the beginning of what the model reads, with our marks around a paste.
+    let prompt = text::prose(plan.prompt.replace(BROUGHT.0, "").trim()).replace('\n', " ");
     out.push(Line::new(&text::shorten(&format!("Back to before “{prompt}"), width.saturating_sub(1)), SOFT));
     if let Some(line) = out.last_mut() {
         line.push("”", SOFT);
+    }
+    if let Some(prompts) = plan.prompts.filter(|prompts| *prompts > 1 && has_air) {
+        out.push(Line::new(&format!("The conversation loses {prompts} prompts and their answers"), SOFT));
     }
     air(&mut out);
 
@@ -163,7 +170,7 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
         out.push(ledger("Keep", TEXT, &text::exact(path), TEXT, &why, width));
     }
     for lost in plan.uncovered.iter().take(MOST) {
-        let why = Line::new(&text::exact(&lost.reason), SOFT);
+        let why = Line::with_code(&text::exact(&lost.reason), SOFT);
         out.push(ledger("Lost", WARN, &text::exact(&lost.path), TEXT, &why, width));
     }
     let hidden = plan.conflicts.len().saturating_sub(MOST) + plan.uncovered.len().saturating_sub(MOST);
@@ -172,7 +179,7 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     }
     for note in &plan.notes {
         let none = Line::default();
-        text::wrap(&Line::new(&text::prose(note), SOFT), width, &none, &none, &mut out);
+        text::wrap(&Line::with_code(&text::prose(note), SOFT), width, &none, &none, &mut out);
     }
     out
 }
@@ -234,6 +241,7 @@ mod tests {
         RewindPlan {
             files: (0..count).map(file).collect(),
             file_count: count as u64,
+            prompts: Some(3),
             ..RewindPlan::default()
         }
     }

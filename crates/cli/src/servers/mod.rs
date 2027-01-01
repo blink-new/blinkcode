@@ -4,7 +4,7 @@ pub mod command;
 mod import;
 pub mod keys;
 mod live;
-mod show;
+pub mod show;
 mod sign_in;
 
 use std::{
@@ -14,7 +14,8 @@ use std::{
 
 use blinkcode_account::{SECRET_VARIABLES, SecretPlace};
 use blinkcode_config::{
-    Candidate, Cleared, Config, Edit, HeldBack, Kind, Level, McpServer, Start, State, Switch, WriteError,
+    Candidate, Cleared, Config, Edit, Extensions, HeldBack, Kind, Level, McpServer, Start, State, Switch,
+    WriteError,
 };
 use blinkcode_mcp::{
     Choices, Elsewhere, Error, Mcp, NoHost, Options, Places, Refusal, Scope, ServerEntry, Settings,
@@ -39,7 +40,11 @@ struct Read {
 impl Read {
     fn new(config: Config) -> Self {
         let extensions = config.find_extensions(&[]);
-        let servers = config.mcp_servers(&extensions);
+        Self::of(config, &extensions)
+    }
+
+    fn of(config: Config, extensions: &Extensions) -> Self {
+        let servers = config.mcp_servers(extensions);
         let held = config.held_back().iter().chain(extensions.held_back());
         let waits = |held: &&HeldBack| {
             let mut servers = servers.iter().filter(|server| server.state == State::Held);
@@ -52,6 +57,11 @@ impl Read {
 impl ServerFiles {
     pub fn new(config: Config) -> Arc<Self> {
         Arc::new(Self(Mutex::new(Read::new(config))))
+    }
+
+    /// For a session, which has looked for all of them already.
+    pub fn found(config: Config, extensions: &Extensions) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(Read::of(config, extensions))))
     }
 
     fn read(&self) -> MutexGuard<'_, Read> {
@@ -98,7 +108,7 @@ impl ServerFiles {
         let server =
             read.servers.iter().find(|server| server.name == name && server.entry.command.is_some())?;
         Some(match (read.config.own_folder_of(server), &server.entry.cwd) {
-            (Some(own), _) => format!("{} (its own folder, configurable with `cwd`)", own.display()),
+            (Some(own), _) => format!("{} (its own folder)", own.display()),
             (None, Some(cwd)) => read.config.project().root.join(cwd).display().to_string(),
             (None, None) => read.config.project().root.display().to_string(),
         })
