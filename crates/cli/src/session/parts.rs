@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_config::Config;
-use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog, Surcharge};
+use blinkcode_engine::{Claim, ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Catalog, Client, EditForm, Providers};
 use blinkcode_protocol::{Cost, Event, EventBody, Role, model::Effort};
 use blinkcode_store::SessionWriter;
@@ -127,8 +127,8 @@ impl ModelCatalog for Models {
         }
     }
 
-    fn surcharge(&self, model: &str, usd: f64) -> Surcharge {
-        if self.providers.of(model).0 == BLINK { self.who_pays.surcharge(usd) } else { Surcharge::default() }
+    fn claim(&self, model: &str, usd: f64) -> Claim {
+        if self.providers.of(model).0 == BLINK { self.who_pays.claim(usd) } else { Claim::default() }
     }
 
     fn learn_cost(&self, model: &str, cost: &Cost, at_price: Option<f64>) {

@@ -107,17 +107,18 @@ pub trait ModelCatalog: Send + Sync {
     /// time. What it finds is in the next [`info`](Self::info).
     async fn look_for_price(&self, _model: &str) {}
 
-    /// Who pays can take more for a call than the provider's price. `usd` is the most that this call costs at that
-    /// price.
-    fn surcharge(&self, _model: &str, _usd: f64) -> Surcharge {
-        Surcharge::default()
+    /// Who pays can take more for a call than the provider's price, at which this one costs `usd` at most. Every call
+    /// asks before it waits for anything, and holds the answer until it is counted, so that several at the same time
+    /// don't all count on the same money.
+    fn claim(&self, _model: &str, _usd: f64) -> Claim {
+        Claim::default()
     }
 
     /// Finds out who pays, for a short time and once in a session. `has_limit` means that somebody gave this session a
-    /// limit in dollars, so that the next [`surcharge`](Self::surcharge) has to be right.
+    /// limit in dollars, so that the next [`claim`](Self::claim) has to be right.
     async fn look_who_pays(&self, _model: &str, _has_limit: bool) {}
 
-    /// A call cost this, as who is paid has said it. `at_price` is what it costs at the provider's price, in dollars.
+    /// A call cost this. Said before its claim goes. `at_price` is what it costs at the provider's price, in dollars.
     fn learn_cost(&self, _model: &str, _cost: &Cost, _at_price: Option<f64>) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
@@ -162,6 +163,14 @@ impl Default for ModelInfo {
             remind_to_check: false,
         }
     }
+}
+
+/// What one call counts on.
+#[derive(Default)]
+pub struct Claim {
+    pub surcharge: Surcharge,
+    /// Gives back what it held when it is dropped.
+    pub held: Option<Box<dyn Send + Sync>>,
 }
 
 /// How much more than the provider's price a call may take.

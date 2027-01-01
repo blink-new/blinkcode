@@ -374,3 +374,46 @@ async fn a_limit_sets_aside_what_credits_pay() {
         assert!(first.contains(&most(0)) && second.contains(&most(1)), "{left}: {} {}", most(0), most(1));
     }
 }
+
+/// The most that these calls take when the account pays them one after the other, in the worst order: the balance as
+/// long as it can, and then credits at 3.33 times the price.
+fn worst(balance: f64, costs: &[f64]) -> f64 {
+    let one_first = |at: usize| {
+        let mut rest = costs.to_vec();
+        let cost = rest.remove(at);
+        if cost <= balance {
+            cost + worst(balance - cost, &rest)
+        } else {
+            cost * 10.0 / 3.0 + worst(balance, &rest)
+        }
+    };
+    (0..costs.len()).map(one_first).fold(0.0, f64::max)
+}
+
+/// Five agents side by side with $1 in the balance, and each could take $0.50 of it. They don't all count on that.
+#[tokio::test]
+async fn agents_side_by_side_do_not_count_on_the_same_balance() {
+    let gate = Arc::new(Barrier::new(5));
+    let prompts = [1, 2, 3, 4, 5].map(|n| format!("Part {n}."));
+    let calls: Vec<(&str, &str, Value)> = ["c1", "c2", "c3", "c4", "c5"]
+        .into_iter()
+        .zip(&prompts)
+        .map(|(id, prompt)| (id, "Task", json!({"description": "part", "prompt": prompt})))
+        .collect();
+    let stage = Stage::new([Reply::tool_calls(&calls), Reply::text("Done.")]).await;
+    prompts.iter().for_each(|prompt| stage.model.answer_to(prompt, Reply::text("Ok.").waits_at(&gate)));
+    let model = json!({"id": "lab/long", "type": "language", "context_window": 1_000_000, "max_tokens": 100_000,
+        "modalities": {"input": ["text"]}, "supported_parameters": ["tools"],
+        "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 0.0},
+                   {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({ "data": [model] })));
+    let left = json!({"data": {"remaining": 1.0, "plan_credits": 1_000}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(left));
+    let ended = stage.run(&["-p", "go", "--model", "lab/long", "--max-budget-usd", "4"]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let of_agents = stage.asked().into_iter().filter(|request| last_text(request).contains("Part "));
+    let costs: Vec<f64> =
+        of_agents.map(|request| request["max_tokens"].as_u64().unwrap() as f64 * 5e-6).collect();
+    assert_eq!(costs.len(), 5);
+    assert!(worst(1.0, &costs) <= 4.0, "{costs:?} can take {}", worst(1.0, &costs));
+}
