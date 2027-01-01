@@ -1,7 +1,7 @@
 //! What a person can change about a session, in a small file of its own. That way a rename
 //! works while another program writes the session, and survives the loss of the index.
 
-use std::io::Read;
+use std::{io::Read, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -22,9 +22,21 @@ pub(crate) struct Meta {
     /// When it was deleted. The files stay for 30 days.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made_folders: Vec<MadeFolder>,
     /// Written by a newer version, and kept.
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+/// A folder that the agent made in this session. Another one of the same name differs in the numbers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MadeFolder {
+    pub path: PathBuf,
+    pub device: u64,
+    pub number: u64,
+    /// In nanoseconds since 1970.
+    pub born: u64,
 }
 
 /// A damaged file counts as an empty one: the session is more important than its name.

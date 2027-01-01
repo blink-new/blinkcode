@@ -66,6 +66,8 @@ const UNREADABLE_AGAIN: u32 = 10;
 /// How often a provider may say that a request is too long before that is the answer. Each time
 /// the window is taken for a quarter smaller, so this reaches a third of what it was said to be.
 const OVERFLOWS: u32 = 4;
+/// Takes back what was said about commands in the mode before.
+const ASKED_AGAIN: &str = "The mode is another one now. A command that gives an `unconfined_reason` is a question to the person, as in any session.";
 const PLAN_MODE: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, call ExitPlanMode with a plan the person can judge: the steps in order, the files of each, what could go wrong, and how you will check the result. A question that needs no change is simply answered.";
 /// Where no tool shows a plan.
 const PLAN_MODE_AS_ANSWER: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, end with the whole plan as your answer: the steps in order, the files of each, what could go wrong, and how you will check the result. The person switches the mode when it is to be carried out. A question that needs no change is simply answered.";
@@ -134,6 +136,8 @@ pub(crate) struct Agent {
     pub told: Told,
     /// Whether the model was told that plan mode is on.
     pub is_planning: bool,
+    /// What it was told about commands in the mode of that time.
+    pub advised: Option<String>,
     /// Whether a turn has run since the program started.
     has_begun: bool,
     /// The next turn begins because something waits to be read, and not to go on where the last one stopped.
@@ -219,6 +223,7 @@ impl Agent {
             earlier: Vec::new(),
             told: Told::default(),
             is_planning: false,
+            advised: None,
             has_begun: false,
             has_words: false,
             was_asked: false,
@@ -312,7 +317,7 @@ impl Agent {
             }
             Err(Stop::Interrupted) => {
                 if self.host.id.is_none() {
-                    self.host.hooks_aside("Interrupt", "user".into(), json!({"source": "user"}));
+                    self.host.hooks_aside("Interrupt", vec!["user".into()], json!({"source": "user"}));
                 }
                 self.notes.push("The person interrupted your last answer or the calls in it.".into());
                 TurnOutcome::Interrupted
@@ -326,7 +331,7 @@ impl Agent {
                 let message = self.host.shared.masker.mask(&message).into_owned();
                 let name = json!(kind).as_str().unwrap_or_default().to_owned();
                 let fields = json!({"error": name, "error_details": message});
-                self.host.hooks_aside("StopFailure", name, fields);
+                self.host.hooks_aside("StopFailure", vec![name], fields);
                 self.last_error = Some(message.clone());
                 self.host.emit(EventBody::Error { kind, message, url });
                 TurnOutcome::Failed
@@ -777,6 +782,11 @@ impl Agent {
             self.notes.push("Plan mode is off. You may change files now.".into());
         }
         self.is_planning = is_planning;
+        let advice = self.host.shared.parts.permissions.advice(self.host.mode());
+        if advice != self.advised {
+            self.notes.push(advice.clone().unwrap_or_else(|| ASKED_AGAIN.into()));
+            self.advised = advice;
+        }
         self.take_over_tools();
     }
 

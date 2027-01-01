@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::{fs, os::unix::fs::symlink, process::Command};
+use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
 use blinkcode_config::Behavior;
 use blinkcode_permissions::{Action, Action::*, RuleSet};
@@ -13,9 +13,13 @@ use blinkcode_protocol::PermissionMode::{self, AcceptEdits, Auto, Default, Plan}
 use common::World;
 
 fn git(world: &World, args: &[&str]) {
+    git_in(&world.root, args);
+}
+
+fn git_in(folder: &Path, args: &[&str]) {
     let mut command = Command::new("git");
     command.args(["-c", "user.name=a", "-c", "user.email=a@example.com"]).args(args);
-    command.current_dir(&world.root).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    command.current_dir(folder).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
     let done = command.output().unwrap();
     assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
 }
@@ -167,6 +171,64 @@ fn a_program_of_the_project_starts_in_the_sandbox() {
     }
 }
 
+/// The sandbox hides a refused file on the disk. Git has another copy of it, when it was committed.
+#[test]
+fn a_refused_file_in_the_repository_is_a_question() {
+    let world = project(".env\n");
+    for name in ["secrets/a.txt", ".env", "src/b.rs"] {
+        put(&world, name, "x");
+    }
+    git(&world, &["add", "secrets/a.txt", "src/b.rs"]);
+    git(&world, &["commit", "-qm", "x"]);
+    let engine = |rule: &str| world.engine(RuleSet::new().with(Behavior::Deny, rule), true);
+    let refusing = engine("Read(./secrets/**)");
+    let shows = [
+        "git show",
+        "git show HEAD",
+        "git log -p",
+        "git log -p -3 --stat",
+        "git diff HEAD~1",
+        "git diff",
+        "git stash show -p",
+        "git grep x HEAD",
+        "git grep --cached x",
+        "git archive HEAD | tar xO",
+        "git cat-file --batch-all-objects --batch",
+        "git checkout-index --prefix=out/ -a",
+        "git show HEAD -- secrets src",
+        "git show HEAD -- '*'",
+        "git show HEAD -- '*.txt'",
+        "git diff HEAD -- :/",
+        "git show HEAD -- $X",
+    ];
+    for line in shows {
+        for mode in [Default, AcceptEdits] {
+            let got = world.run(&refusing, mode, line);
+            assert!(got.action != Allow, "{mode:?} {line}");
+            assert!(got.action == Deny || got.reason.contains("secrets"), "{mode:?} {line}: {}", got.reason);
+        }
+    }
+    for line in [
+        "git show --stat",
+        "git log --oneline -5",
+        "git log",
+        "git diff --name-only HEAD~1",
+        "git show HEAD:src/b.rs",
+        "git show HEAD -- src",
+        "git diff HEAD -- src/b.rs",
+        "git grep x",
+        "git status",
+    ] {
+        let got = world.run(&refusing, Default, line);
+        assert_eq!(got.action, Allow, "{line}: {}", got.reason);
+    }
+    // Nobody is asked about a file that Git never had.
+    let usual = engine("Read(.env)");
+    for line in ["git show", "git log -p", "git diff HEAD~1", "git stash show -p"] {
+        assert_eq!(world.run(&usual, Default, line).action, Allow, "{line}");
+    }
+}
+
 /// What Python wrote goes without a list of Git, and with one tracked or other file in it it stays.
 #[test]
 fn a_folder_with_nothing_but_bytecode() {
@@ -304,4 +366,216 @@ fn names_of_files_outside_the_project() {
     assert_eq!(says("find HOME/.ssh -type f"), Deny);
     let open = world.engine(RuleSet::new(), false);
     assert_eq!(world.run(&open, Default, "find .. -name AGENTS.md").action, Ask);
+}
+
+/// What Git has is looked up once and kept until it writes its index anew.
+#[test]
+fn what_git_has_is_known_anew_as_soon_as_it_changes() {
+    let world = project("");
+    for name in ["src/b.rs", "secrets/a.txt"] {
+        put(&world, name, "x");
+    }
+    let commit = |args: &[&str]| {
+        git(&world, args);
+        git(&world, &["commit", "-qm", "x"]);
+    };
+    commit(&["add", "src/b.rs"]);
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Read(./secrets/**)"), true);
+    let twice = |line: &str| [(); 2].map(|()| world.run(&engine, Default, line).action);
+    assert_eq!(twice("git show"), [Allow, Allow]);
+    // Git writes it in each of its forms, and in each the file is found.
+    for version in ["2", "3", "4"] {
+        git(&world, &["update-index", "--index-version", version]);
+        commit(&["add", "secrets/a.txt"]);
+        assert_eq!(twice("git show"), [Ask, Ask], "version {version}");
+        commit(&["rm", "-q", "--cached", "secrets/a.txt"]);
+        assert_eq!(twice("git show"), [Allow, Allow], "version {version}");
+    }
+    commit(&["add", "secrets/a.txt"]);
+    fs::remove_file(world.root.join("secrets/a.txt")).unwrap();
+    assert_eq!(twice("git diff"), [Ask, Ask], "it shows what was in it");
+    commit(&["rm", "-q", "--cached", "secrets/a.txt"]);
+
+    // One that can't be read may have anything in it.
+    git(&world, &["update-index", "--split-index"]);
+    assert_eq!(twice("git show"), [Ask, Ask], "a part of it lies in another file");
+    git(&world, &["update-index", "--no-split-index"]);
+    assert_eq!(twice("git show"), [Allow, Allow]);
+    let index = world.root.join(".git/index");
+    let whole = fs::read(&index).unwrap();
+    for broken in [&whole[..whole.len() - 1], b"DIRC", b"", &[whole.as_slice(), b"x"].concat()] {
+        fs::write(&index, broken).unwrap();
+        assert_eq!(twice("git show"), [Ask, Ask], "{} bytes", broken.len());
+        assert_eq!(world.run(&world.engine(RuleSet::new(), true), Default, "git show").action, Allow);
+    }
+}
+
+/// The longer numbers of a repository with SHA-256 stand in its index in another place.
+#[test]
+fn a_repository_with_longer_numbers_is_read_too() {
+    let world = World::new();
+    fs::remove_dir_all(world.root.join(".git")).unwrap();
+    git(&world, &["init", "-q", "--object-format=sha256"]);
+    put(&world, "secrets/a.txt", "x");
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Read(./secrets/**)"), true);
+    for version in ["2", "4"] {
+        git(&world, &["add", "src/main.rs"]);
+        git(&world, &["update-index", "--index-version", version]);
+        assert_eq!(world.run(&engine, Default, "git diff HEAD").action, Allow, "version {version}");
+        git(&world, &["add", "secrets/a.txt"]);
+        let got = world.run(&engine, Default, "git diff HEAD");
+        assert!(got.action == Ask && got.reason.contains("a.txt"), "version {version}: {}", got.reason);
+        git(&world, &["rm", "-q", "--cached", "secrets/a.txt"]);
+    }
+}
+
+/// The repository that counts is the one that Git takes, with those that belong to it. Where a variable or an option
+/// names another one, nobody looks for it: it counts as one that has the file.
+#[test]
+fn the_repository_that_git_takes_is_the_one_that_counts() {
+    let world = project("");
+    for name in ["src/b.rs", "inner/secrets/i.txt", "inner/b.rs", "plain/b.rs"] {
+        put(&world, name, "x");
+    }
+    for (folder, files) in [(".", "src"), ("inner", "."), ("plain", ".")] {
+        let folder = world.root.join(folder);
+        for args in [&["init", "-q"][..], &["add", files], &["commit", "-qm", "x"]] {
+            git_in(&folder, args);
+        }
+    }
+    git(&world, &["worktree", "add", "-q", "-b", "side", "side"]);
+    put(&world, "side/secrets/s.txt", "x");
+    git_in(&world.root.join("side"), &["add", "secrets"]);
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Read(./secrets/**)"), true);
+    let check = |lines: &[&str], wanted: Action| {
+        for line in lines {
+            let got = world.run(&engine, Default, line);
+            assert_eq!(got.action, wanted, "{line}: {}", got.reason);
+        }
+    };
+    check(
+        &["git show", "git log -p", "cd plain && git show", "git -C plain show", "cd src; git diff HEAD"],
+        Allow,
+    );
+    check(
+        &[
+            "git -C inner show",
+            "cd inner && git show",
+            "cd inner/secrets; git log -p",
+            "git -C inner/secrets show",
+            "git --git-dir=inner/.git show",
+            "git --git-dir inner/.git --work-tree inner show",
+            "git --git-dir=plain/.git show",
+            "GIT_DIR=inner/.git git show",
+            "env GIT_DIR=inner/.git git show",
+            "export GIT_DIR=inner/.git; git show",
+            "export GIT_DIR=inner/.git && cd src && git log -p",
+            "GIT_INDEX_FILE=x git diff --cached",
+            "export $X; git show",
+            "export $X=inner/.git && git show",
+            "cd $X && git show",
+            "git submodule foreach git show",
+            "git submodule foreach --recursive 'git log -p'",
+            "git -C side show",
+            "cd side && git diff HEAD",
+        ],
+        Ask,
+    );
+    check(
+        &[
+            "git --git-dir=inner/.git log --oneline",
+            "git submodule foreach git status -s",
+            "export PATH=$X; git show",
+            "export LANG=C; git show",
+        ],
+        Allow,
+    );
+
+    // Through a link it is the same one, and a rule can name the real place.
+    symlink("inner", world.root.join("linked")).unwrap();
+    let exact = world.engine(RuleSet::new().with(Behavior::Deny, "Read(/inner/secrets/**)"), true);
+    for line in ["cd linked && git show", "git -C linked show"] {
+        assert_eq!(world.run(&exact, Default, line).action, Ask, "{line}");
+    }
+
+    git(&world, &["-c", "advice.addEmbeddedRepo=false", "add", "plain"]);
+    git(&world, &["commit", "-qm", "x"]);
+    check(&["git show --submodule=diff", "git diff --submodule=diff"], Allow);
+    git(&world, &["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+    git(&world, &["commit", "-qm", "x"]);
+    check(&["git show --submodule=diff", "git diff --submodule=diff HEAD~1", "git log -p"], Ask);
+}
+
+/// A repository that lies in a refused folder holds nothing else, and no name in it says so. As one that belongs to the
+/// one around it, its files come out there.
+#[test]
+fn a_repository_in_a_refused_folder_is_refused_as_a_whole() {
+    let world = project("secrets/\n");
+    for name in ["src/b.rs", "secrets/lib/a.txt"] {
+        put(&world, name, "x");
+    }
+    git(&world, &["add", "src/b.rs"]);
+    git(&world, &["commit", "-qm", "x"]);
+    for args in [&["init", "-q"][..], &["add", "."], &["commit", "-qm", "x"]] {
+        git_in(&world.root.join("secrets/lib"), args);
+    }
+    let engines = ["Read(**/secrets/**)", "Read(./secrets/**)", "Read(**/SECRETS/**)", "Read(**/secr*/**)"]
+        .map(|rule| world.engine(RuleSet::new().with(Behavior::Deny, rule), true));
+    let check = |lines: &[&str], is_free: bool| {
+        for (line, engine) in lines.iter().flat_map(|line| engines.iter().map(move |engine| (line, engine))) {
+            let got = world.run(engine, Default, line);
+            assert_eq!(got.action == Allow, is_free, "{line}: {}", got.reason);
+        }
+    };
+    check(&["cd secrets/lib && git show", "git -C secrets/lib log -p"], false);
+    check(&["git show --submodule=diff", "git log -p"], true);
+    git(&world, &["-c", "advice.addEmbeddedRepo=false", "add", "-f", "secrets/lib"]);
+    git(&world, &["commit", "-qm", "x"]);
+    check(&["git show --submodule=diff", "git log -p --submodule=diff"], false);
+}
+
+/// Each way to show what is in a file counts, and a path can mean another file than the one of that name here.
+#[test]
+fn every_form_of_what_git_shows_counts() {
+    let world = project("");
+    for name in ["src/b.rs", "secrets/a.txt"] {
+        put(&world, name, "x");
+    }
+    git(&world, &["add", "."]);
+    git(&world, &["commit", "-qm", "x"]);
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Read(./secrets/**)"), true);
+    for (lines, wanted) in [
+        (
+            &[
+                "git log --remerge-diff",
+                "git log --dd",
+                "git log --patch-with-raw",
+                "git log --diff-merges=on",
+                "git format-patch --stdout HEAD~1",
+                "git status -v",
+                "git --work-tree=src show HEAD -- src",
+                "git -c core.worktree=src show HEAD -- src",
+                "git -c Core.WorkTree=src show HEAD -- src",
+                "git --icase-pathspecs show HEAD -- src",
+                "GIT_WORK_TREE=src git show HEAD -- src",
+                "export GIT_ICASE_PATHSPECS=1; git show HEAD -- src",
+            ][..],
+            Ask,
+        ),
+        (
+            &[
+                "git log --stat",
+                "git status",
+                "git show HEAD -- src",
+                "git -c color.ui=false show HEAD:src/b.rs",
+            ],
+            Allow,
+        ),
+    ] {
+        for line in lines {
+            let got = world.run(&engine, Default, line);
+            assert_eq!(got.action, wanted, "{line}: {}", got.reason);
+            assert!(wanted == Allow || got.reason.contains("secrets"), "{line}: {}", got.reason);
+        }
+    }
 }

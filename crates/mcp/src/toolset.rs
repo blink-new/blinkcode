@@ -5,12 +5,13 @@ use std::{
 };
 
 use blinkcode_api::Tool;
-use blinkcode_protocol::ToolSpec;
+use blinkcode_protocol::{McpName, ToolSpec};
 use serde_json::json;
 
 use crate::{
     Mcp,
     manager::Inner,
+    names::Written,
     offer::ToolDef,
     server::Server,
     text::one_line,
@@ -48,7 +49,7 @@ impl Default for ToolSearch {
 /// [`update`](Self::update) with a server and stays the same after that, because it stands before the
 /// conversation: a change in it, and the provider reads everything again. What comes, goes or
 /// changes later is told in the conversation. A tool is found by its full name,
-/// `mcp__server__tool`, listed or not.
+/// `mcp__server__tool`, listed or not, and by the name people write where the model has a shorter one.
 #[derive(Clone)]
 pub struct Toolset {
     mcp: Weak<Inner>,
@@ -56,10 +57,14 @@ pub struct Toolset {
     context_window: u64,
     /// `None` is every tool.
     may_use: Option<MayUse>,
+    /// Those that a rule refuses as a whole. The model hears nothing of them, and one that calls it all the same is told
+    /// of the rule.
+    refused: Option<MayUse>,
     shown: Arc<Mutex<Shown>>,
 }
 
-type MayUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Asked with the name for the model, and the one that people write.
+type MayUse = Arc<dyn Fn(&str, Option<&McpName>) -> bool + Send + Sync>;
 
 #[derive(Default)]
 struct Shown {
@@ -69,6 +74,8 @@ struct Shown {
     lists_resources: bool,
     /// All tools the model knows of, as it knows them.
     known: BTreeMap<String, Arc<ToolDef>>,
+    /// There, and refused as a whole.
+    refused: BTreeMap<String, Arc<ToolDef>>,
     /// Those of the list it was told are gone. They stand there all the time, so it has to hear when one is back.
     away: BTreeSet<String>,
     resources: bool,
@@ -87,7 +94,7 @@ impl Shown {
 
 impl Toolset {
     pub(crate) fn new(mcp: Weak<Inner>, search: ToolSearch, context_window: u64) -> Self {
-        Self { mcp, search, context_window, may_use: None, shown: Arc::default() }
+        Self { mcp, search, context_window, may_use: None, refused: None, shown: Arc::default() }
     }
 
     /// Only the tools whose names `may_use` lets through. Of the others nothing is told.
@@ -95,18 +102,33 @@ impl Toolset {
         Self { may_use, ..self }
     }
 
-    fn may_use(&self, name: &str) -> bool {
-        self.may_use.as_ref().is_none_or(|may_use| may_use(name))
+    /// Without those that `refused` names. A model has no use for a description of what it may never call.
+    pub fn without(self, refused: MayUse) -> Self {
+        Self { refused: Some(refused), ..self }
+    }
+
+    fn may_use(&self, tool: &ToolDef, written: &Written) -> bool {
+        let name = || written.tool(&tool.server, &tool.original);
+        self.may_use.as_ref().is_none_or(|may_use| may_use(&tool.full_name(), Some(&name())))
+    }
+
+    fn is_refused(&self, tool: &ToolDef, written: &Written) -> bool {
+        let name = || written.tool(&tool.server, &tool.original);
+        self.refused.as_ref().is_some_and(|refused| refused(&tool.full_name(), Some(&name())))
+    }
+
+    fn may_use_resources(&self) -> bool {
+        self.may_use.as_ref().is_none_or(|may_use| may_use(tool::LIST_RESOURCES, None))
     }
 
     /// Whether this agent can use anything of it. One that has told nothing yet may have something for
     /// everybody.
-    fn has_some(&self, server: &Server) -> bool {
+    fn has_some(&self, server: &Server, written: &Written) -> bool {
         let offer = server.offer();
         if offer.tools.is_empty() {
-            return !server.is_connected() || self.may_use(tool::LIST_RESOURCES);
+            return !server.is_connected() || self.may_use_resources();
         }
-        offer.tools.iter().any(|tool| self.may_use(&tool.full_name()))
+        offer.tools.iter().any(|tool| self.may_use(tool, written) && !self.is_refused(tool, written))
     }
 
     fn shown(&self) -> MutexGuard<'_, Shown> {
@@ -133,14 +155,17 @@ impl Toolset {
     /// there is one, tells the model what changed and belongs in the next message.
     pub fn update(&self) -> Option<String> {
         let mcp = self.mcp.upgrade()?;
-        let now: BTreeMap<String, Arc<ToolDef>> =
-            mcp.tools().into_iter().map(|tool| (tool.full_name(), tool)).collect();
-        let now: BTreeMap<_, _> = now.into_iter().filter(|(name, _)| self.may_use(name)).collect();
+        let written = mcp.written();
+        let mine = mcp.tools().into_iter().filter(|tool| self.may_use(tool, &written));
+        let all: BTreeMap<String, Arc<ToolDef>> = mine.map(|tool| (tool.full_name(), tool)).collect();
+        let (refused, now): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            all.into_iter().partition(|(_, tool)| self.is_refused(tool, &written));
         let mut servers = mcp.allowed();
-        servers.retain(|server| self.has_some(server));
+        servers.retain(|server| self.has_some(server, &written));
         let mut shown = self.shown();
-        let has_resources = self.may_use(tool::LIST_RESOURCES)
-            && servers.iter().any(|server| !server.offer().resources.is_empty());
+        shown.refused = refused;
+        let has_resources =
+            self.may_use_resources() && servers.iter().any(|server| !server.offer().resources.is_empty());
         if shown.listed.is_none() && !servers.is_empty() {
             shown.listed = Some(self.choose(&now));
             shown.lists_resources = has_resources;
@@ -276,21 +301,29 @@ impl Toolset {
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         let shown = self.shown();
         let mut tools = if shown.lists_resources { self.for_resources() } else { Vec::new() };
-        tools.extend(shown.listed.iter().flatten().map(|tool| self.tool(tool)));
+        let written = self.written();
+        tools.extend(shown.listed.iter().flatten().map(|tool| self.tool(tool, &written)));
         tools
     }
 
-    /// Any tool there is now, by its full name.
+    /// Any tool there is now, by one of its names.
     pub fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
         let shown = self.shown();
-        let known = shown.known.get(name).map(|tool| self.tool(tool));
+        let written = self.written();
+        let there = found(&shown.known, name, &written).or_else(|| found(&shown.refused, name, &written));
+        let known = there.map(|tool| self.tool(tool, &written));
         known.or_else(|| {
             self.for_resources().into_iter().find(|tool| shown.resources && tool.spec().name == name)
         })
     }
 
-    fn tool(&self, def: &Arc<ToolDef>) -> Arc<dyn Tool> {
-        Arc::new(McpTool::new(Arc::clone(def), self.mcp.clone(), Told(Arc::downgrade(&self.shown))))
+    fn written(&self) -> Written {
+        self.mcp.upgrade().map(|mcp| mcp.written()).unwrap_or_default()
+    }
+
+    fn tool(&self, def: &Arc<ToolDef>, written: &Written) -> Arc<dyn Tool> {
+        let name = written.tool(&def.server, &def.original);
+        Arc::new(McpTool::new(Arc::clone(def), name, self.mcp.clone(), Told(Arc::downgrade(&self.shown))))
     }
 
     fn for_resources(&self) -> Vec<Arc<dyn Tool>> {
@@ -304,14 +337,31 @@ impl Toolset {
 
     /// The tools that match, for `ToolSearch`. `select:name,name` gives exactly these; other text
     /// searches names and descriptions, and a word with a `+` must be there.
-    pub fn find(&self, query: &str) -> Vec<ToolSpec> {
+    pub fn find(&self, query: &str) -> Vec<Arc<dyn Tool>> {
         let shown = self.shown();
+        let written = self.written();
         let names = match query.trim().strip_prefix("select:") {
             Some(names) => names.split(',').map(|name| name.trim().to_owned()).collect(),
             None => best(query, shown.known.values(), FOUND_AT_ONCE),
         };
-        names.iter().filter_map(|name| Some(shown.known.get(name)?.spec())).collect()
+        let known = names.iter().filter_map(|name| found(&shown.known, name, &written));
+        known.map(|tool| self.tool(tool, &written)).collect()
     }
+}
+
+/// By the name for the model, or by the whole one, which a skill or the person may have used. One that could mean
+/// two tools means none.
+fn found<'a>(
+    known: &'a BTreeMap<String, Arc<ToolDef>>,
+    name: &str,
+    written: &Written,
+) -> Option<&'a Arc<ToolDef>> {
+    let is_written_so = |tool: &&Arc<ToolDef>| {
+        let names = written.tool(&tool.server, &tool.original);
+        !names.is_shared && names.all().iter().any(|whole| whole == name)
+    };
+    let is_whole = || name.starts_with("mcp__");
+    known.get(name).or_else(|| is_whole().then(|| known.values().find(is_written_so)).flatten())
 }
 
 /// What the model knows of the tools of servers, for a tool that has to tell it something new.
@@ -428,6 +478,7 @@ mod tests {
             description: description.into(),
             schema: json!({}),
             read_only: false,
+            needs_person: false,
             always_load: false,
             result_limit: None,
             hash: String::new(),

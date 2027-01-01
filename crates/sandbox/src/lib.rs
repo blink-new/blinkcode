@@ -8,6 +8,7 @@ mod doors;
 mod environment;
 mod grant;
 mod network;
+mod own;
 mod runner;
 #[cfg(windows)]
 mod windows;
@@ -62,8 +63,9 @@ pub fn is_placeholder(path: &std::path::Path) -> bool {
 pub use folders::{cache as cache_folder, shared as temporary_folder};
 pub use grant::Grant;
 pub use network::NetworkPolicy;
+pub use own::{hide_own_variables, parents_that_show_keys, shows_own_variables};
 #[cfg(unix)]
-pub use private::private_places;
+pub use private::{homes, private_places};
 #[cfg(unix)]
 pub use repository::repository_of;
 pub use runner::{SandboxOptions, SandboxRunner};

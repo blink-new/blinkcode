@@ -1,27 +1,47 @@
 //! Puts the levels together, and reads the settings of other tools.
 
+use std::path::Path;
+
 use crate::{
+    claude_sandbox::{self, Told},
     jsonc::{Kind, Member, Node},
     shape::{Field, Merge, Shape},
 };
 
-/// Lays a stronger file over what the weaker ones said.
-pub(crate) fn merge(below: &mut Node, above: &Node, fields: &'static [Field]) {
+/// Lays a stronger file over what the weaker ones said. `of_project` says whether a value comes from one.
+pub(crate) fn merge(
+    below: &mut Node,
+    above: &Node,
+    fields: &'static [Field],
+    of_project: &dyn Fn(&Node) -> bool,
+) {
     for member in above.members() {
         let Some(field) = fields.iter().find(|field| field.key == member.key) else { continue };
         let Kind::Object(members) = &mut below.kind else { return };
         match members.iter_mut().find(|there| there.key == member.key) {
-            Some(there) => merge_field(&mut there.value, &member.value, field.merge, &field.shape),
+            Some(there) => {
+                merge_field(&mut there.value, &member.value, field.merge, &field.shape, of_project)
+            }
             None => members.push(member.clone()),
         }
     }
 }
 
-fn merge_field(below: &mut Node, above: &Node, how: Merge, shape: &'static Shape) {
+fn merge_field(
+    below: &mut Node,
+    above: &Node,
+    how: Merge,
+    shape: &'static Shape,
+    of_project: &dyn Fn(&Node) -> bool,
+) {
     let wins = match how {
         Merge::Replace => true,
         Merge::TrueWins => above.kind == Kind::Bool(true),
         Merge::Smallest => number(above) <= number(below),
+        Merge::FalseCloses | Merge::TrueCloses => {
+            let is_closed = how.closed().is_some_and(|closed| below.kind == Kind::Bool(closed));
+            !is_closed || of_project(below) || !of_project(above)
+        }
         Merge::Join => match (&mut below.kind, &above.kind, shape) {
             (Kind::List(items), Kind::List(more), _) => {
                 for item in more {
@@ -32,7 +52,7 @@ fn merge_field(below: &mut Node, above: &Node, how: Merge, shape: &'static Shape
                 false
             }
             (Kind::Object(_), Kind::Object(_), Shape::Object(fields)) => {
-                merge(below, above, fields);
+                merge(below, above, fields, of_project);
                 false
             }
             (Kind::Object(members), Kind::Object(more), Shape::Map(item) | Shape::Names(item)) => {
@@ -41,7 +61,7 @@ fn merge_field(below: &mut Node, above: &Node, how: Merge, shape: &'static Shape
                         Some(there) => {
                             let lists = matches!(item, Shape::List(_));
                             let how = if lists { Merge::Join } else { Merge::Replace };
-                            merge_field(&mut there.value, &member.value, how, item);
+                            merge_field(&mut there.value, &member.value, how, item, of_project);
                         }
                         None => members.push(member.clone()),
                     }
@@ -64,8 +84,8 @@ fn number(node: &Node) -> f64 {
 }
 
 /// What we take from `.claude/settings.json`, and where it goes. The model is left out: its
-/// names mean something only to the other tool. So is the sandbox switch, which is off there
-/// by default and on here.
+/// names mean something only to the other tool. What it says about the sandbox is read by
+/// [`claude_sandbox`].
 const CLAUDE: &[(&str, &str)] = &[
     ("permissions.allow", "permissions.allow"),
     ("permissions.ask", "permissions.ask"),
@@ -96,19 +116,39 @@ const CLAUDE: &[(&str, &str)] = &[
     ("companyAnnouncements", "announcements"),
     ("worktree.symlinkDirectories", "worktree.link"),
     ("worktree.sparsePaths", "worktree.only"),
-    ("sandbox.excludedCommands", "sandbox.excludedCommands"),
-    ("sandbox.filesystem.allowWrite", "sandbox.writable"),
-    ("sandbox.filesystem.denyWrite", "sandbox.readOnly"),
-    ("sandbox.filesystem.denyRead", "sandbox.unreadable"),
-    ("sandbox.filesystem.allowRead", "sandbox.readable"),
-    ("sandbox.network.allowedDomains", "sandbox.network.allowedDomains"),
-    ("sandbox.network.deniedDomains", "sandbox.network.deniedDomains"),
-    ("sandbox.network.allowLocalBinding", "sandbox.network.local"),
-    ("sandbox.network.allowUnixSockets", "sandbox.network.unixSockets"),
 ];
 
-/// Rewrites the other tool's settings into ours, lines included.
-pub(crate) fn from_claude(node: Node, fields: &'static [Field]) -> Node {
+/// Switches of Claude Code that take a mode away, and ours for the same. Somebody can write them into our own file, too.
+pub(crate) const LOCKS: [(&[&str], &str); 3] = [
+    (&["permissions", "disableBypassPermissionsMode"], "disableBypass"),
+    (&["permissions", "disableAutoMode"], "disableAuto"),
+    (&["disableAutoMode"], "disableAuto"),
+];
+
+/// The value there is `"disable"`. Whatever else somebody writes to take a mode away does it, too.
+fn is_locked(value: &Node) -> bool {
+    match &value.kind {
+        Kind::Text(text) => {
+            !["", "enable", "enabled", "false", "no", "off"].contains(&text.to_lowercase().as_str())
+        }
+        Kind::Bool(is_on) => *is_on,
+        Kind::Null => false,
+        _ => true,
+    }
+}
+
+/// Puts ours for each switch that is set.
+pub(crate) fn take_locks(out: &mut Node, from: &Node) {
+    for (path, ours) in LOCKS {
+        if let Some(value) = from.at(path).filter(|value| is_locked(value)) {
+            put(out, &format!("permissions.{ours}"), Node { kind: Kind::Bool(true), ..value.clone() });
+        }
+    }
+}
+
+/// Rewrites the other tool's settings into ours, lines included. `base` is where a place begins that is written
+/// without a beginning.
+pub(crate) fn from_claude(node: Node, fields: &'static [Field], base: &Path) -> (Node, Vec<Told>) {
     let mut out = Node { kind: Kind::Object(Vec::new()), ..node.clone() };
     for (from, to) in CLAUDE {
         let path: Vec<&str> = from.split('.').collect();
@@ -116,6 +156,7 @@ pub(crate) fn from_claude(node: Node, fields: &'static [Field]) -> Node {
             put(&mut out, to, value.clone());
         }
     }
+    take_locks(&mut out, &node);
     if let Some(Node { kind: Kind::Text(text), .. }) =
         node.at(&["permissions", "disableBypassPermissionsMode"])
         && text == "disable"
@@ -151,31 +192,47 @@ pub(crate) fn from_claude(node: Node, fields: &'static [Field]) -> Node {
                     ..name.clone()
                 };
                 match find(&mut out, "enabled.mcpServers") {
-                    Some(there) => merge_field(there, &servers, Merge::Join, &Shape::Map(&Shape::Any)),
+                    Some(there) => {
+                        merge_field(there, &servers, Merge::Join, &Shape::Map(&Shape::Any), &|_| false)
+                    }
                     None => put(&mut out, "enabled.mcpServers", servers),
                 }
             }
         }
     }
     // What we don't know stays, so that a misspelled refusal is still noticed.
+    let is_lock = |path: &[&str]| LOCKS.iter().any(|(lock, _)| *lock == path);
     let unknown = |member: &&Member, known: &[Field]| {
         !known.iter().any(|field| field.key == member.key)
+            && member.key != "sandbox"
+            && !is_lock(&[&member.key])
             && !CLAUDE.iter().any(|(from, _)| from.split('.').next() == Some(&member.key))
     };
     if let Kind::Object(members) = &mut out.kind {
         members.extend(node.members().iter().filter(|member| unknown(member, fields)).cloned());
     }
+    // A list in its place is no reason to pass over what it refuses. The check says what is wrong with it.
+    if let Some(wrong) =
+        node.get("permissions").filter(|inner| !matches!(inner.kind, Kind::Object(_) | Kind::Null))
+    {
+        put(&mut out, "permissions", wrong.clone());
+    }
     let inner = node.get("permissions").map(Node::members).unwrap_or_default();
+    let mut told = Vec::new();
     for member in inner
         .iter()
         .filter(|member| !CLAUDE.iter().any(|(from, _)| *from == format!("permissions.{}", member.key)))
+        .filter(|member| !is_lock(&["permissions", &member.key]))
     {
         put(&mut out, &format!("permissions.{}", member.key), member.value.clone());
     }
-    out
+    if let Some(sandbox) = node.get("sandbox") {
+        told.extend(claude_sandbox::read(sandbox, base, &mut out));
+    }
+    (out, told)
 }
 
-fn find<'n>(node: &'n mut Node, path: &str) -> Option<&'n mut Node> {
+pub(crate) fn find<'n>(node: &'n mut Node, path: &str) -> Option<&'n mut Node> {
     path.split('.').try_fold(node, |node, key| match &mut node.kind {
         Kind::Object(members) => {
             members.iter_mut().find(|member| member.key == key).map(|member| &mut member.value)
@@ -202,6 +259,14 @@ pub(crate) fn put(root: &mut Node, path: &str, value: Node) {
         {
             *node = value;
         }
+    }
+}
+
+/// Puts one more into a list, which is made when it isn't there.
+pub(crate) fn add(root: &mut Node, path: &str, item: Node) {
+    match find(root, path) {
+        Some(Node { kind: Kind::List(items), .. }) => items.push(item),
+        _ => put(root, path, Node { kind: Kind::List(vec![item.clone()]), ..item }),
     }
 }
 

@@ -187,6 +187,21 @@ impl Extensions {
         by_folder.or_else(|| self.called(name).next().filter(|_| !is_taken))
     }
 
+    /// All names of the skill that each name means. A rule for one of them is a rule for the skill.
+    pub fn names_of_skills(&self) -> BTreeMap<String, Vec<String>> {
+        let names_of = |skill: &Skill| {
+            let name = &skill.entry.name;
+            let (plugin, bare) =
+                name.rsplit_once(':').map_or((None, &**name), |(plugin, bare)| (Some(plugin), bare));
+            let bare = [Some(bare), skill.called.as_deref()].into_iter().flatten().map(str::to_owned);
+            let bare: Vec<String> = bare.collect();
+            let with_plugin = bare.iter().filter_map(|name| Some(format!("{}:{name}", plugin?)));
+            with_plugin.chain(bare.iter().cloned()).collect::<Vec<_>>()
+        };
+        let all = self.skills.iter().flat_map(names_of);
+        all.filter_map(|name| Some((key_of(&name), names_of(self.skill(&name)?)))).collect()
+    }
+
     /// Skills with this name in their head, the one that counts first. With and without the plugin.
     fn called(&self, name: &str) -> impl Iterator<Item = &Skill> {
         let key = key_of(name);

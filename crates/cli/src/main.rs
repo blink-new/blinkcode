@@ -135,6 +135,7 @@ enum Command {
 
 /// `--version`, `--help` and `help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
+    blinkcode_sandbox::hide_own_variables();
     mistakes::end_cleanly();
     let words = typos::with_continue(std::env::args_os().collect());
     let given = words.get(1..).unwrap_or_default().to_vec();

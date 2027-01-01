@@ -37,9 +37,9 @@ impl Toolbox {
 
     /// The tools of an agent that gets those `may_use` lets through.
     pub fn part(&self, servers: Option<Arc<dyn ToolSource>>, may_use: MayUse) -> Self {
-        let own = self.own.iter().filter(|tool| may_use(&tool.spec().name)).cloned().collect();
+        let own = self.own.iter().filter(|tool| may_use(&tool.spec().name, None)).cloned().collect();
         // Who has no way to them hears nothing of them.
-        let servers = servers.filter(|_| may_use(CALL_TOOL));
+        let servers = servers.filter(|_| may_use(CALL_TOOL, None));
         Self { own, servers, may_use: Some(may_use) }
     }
 
@@ -93,8 +93,8 @@ impl Toolbox {
         self.may_use.clone()
     }
 
-    fn may_use(&self, name: &str) -> bool {
-        self.may_use.as_ref().is_none_or(|may_use| may_use(name))
+    fn may_use(&self, tool: &dyn Tool) -> bool {
+        self.may_use.as_ref().is_none_or(|may_use| may_use(&tool.spec().name, tool.of_server()))
     }
 
     /// Our own, without the way to servers as long as there is none: it would only be a cost.
@@ -112,8 +112,8 @@ impl Toolbox {
     pub fn specs(&self) -> Vec<ToolSpec> {
         let own = self.offered().map(|tool| tool.spec().clone());
         let of_servers = self.servers.as_ref().map(|servers| servers.tools()).unwrap_or_default();
-        let of_servers = of_servers.into_iter().map(|tool| tool.spec().clone());
-        own.chain(of_servers.filter(|spec| self.may_use(&spec.name))).collect()
+        let of_servers = of_servers.into_iter().filter(|tool| self.may_use(&**tool));
+        own.chain(of_servers.map(|tool| tool.spec().clone())).collect()
     }
 
     /// The tool of a call, listed or not. Its own check of the arguments says what a call without
@@ -158,7 +158,7 @@ impl Toolbox {
 
     fn take_exactly(&self, name: &str) -> Option<Arc<dyn Tool>> {
         let own = self.own.iter().find(|tool| tool.spec().name == name).cloned();
-        own.or_else(|| self.servers.as_ref()?.take(name).filter(|_| self.may_use(name)))
+        own.or_else(|| self.servers.as_ref()?.take(name).filter(|tool| self.may_use(&**tool)))
     }
 
     /// Tools of servers with a name like this one.
@@ -170,14 +170,15 @@ impl Toolbox {
     /// Tools of servers that fit `query`: words, or `select:name,name`.
     pub fn find(&self, query: &str) -> Vec<ToolSpec> {
         let found = self.servers.as_ref().map(|servers| servers.find(query)).unwrap_or_default();
-        found.into_iter().filter(|spec| self.may_use(&spec.name)).collect()
+        let found = found.into_iter().filter(|tool| self.may_use(&**tool));
+        found.map(|tool| tool.spec().clone()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use blinkcode_api::{ToolContext, ToolError, ToolOutput};
-    use blinkcode_protocol::Access;
+    use blinkcode_protocol::{Access, McpName};
     use serde_json::{Value, json};
 
     use super::*;
@@ -219,10 +220,10 @@ mod tests {
         fn take(&self, name: &str) -> Option<Arc<dyn Tool>> {
             ALL.contains(&name).then(|| tool(name))
         }
-        fn find(&self, query: &str) -> Vec<ToolSpec> {
+        fn find(&self, query: &str) -> Vec<Arc<dyn Tool>> {
             let query = query.to_lowercase();
             let fits = |name: &&&str| query.split(' ').any(|word| name.ends_with(word));
-            ALL.iter().filter(fits).map(|name| tool(name).spec().clone()).collect()
+            ALL.iter().filter(fits).map(|name| tool(name)).collect()
         }
     }
 
@@ -281,7 +282,7 @@ mod tests {
         fn take(&self, _: &str) -> Option<Arc<dyn Tool>> {
             None
         }
-        fn find(&self, _: &str) -> Vec<ToolSpec> {
+        fn find(&self, _: &str) -> Vec<Arc<dyn Tool>> {
             Vec::new()
         }
     }
@@ -298,14 +299,17 @@ mod tests {
 
     #[test]
     fn an_agent_gets_a_part() {
-        let part = toolbox()
-            .part(Some(Arc::new(Server)), Arc::new(|name: &str| name != "Read" && name != "mcp__git__log"));
+        let part = toolbox().part(
+            Some(Arc::new(Server)),
+            Arc::new(|name: &str, _: Option<&McpName>| name != "Read" && name != "mcp__git__log"),
+        );
         assert_eq!(names(&part.specs()), ["CallTool"]);
         assert!(part.take("Read").is_err() && part.take("mcp__git__log").is_err());
         assert!(part.take("mcp__git__blame").is_ok() && part.find("log").is_empty());
         let copy = part.copy();
         assert!(copy.take("mcp__git__log").is_err(), "a copy may use no more than the one it is of");
-        let without = toolbox().part(Some(Arc::new(Server)), Arc::new(|name: &str| name == "Read"));
+        let without = toolbox()
+            .part(Some(Arc::new(Server)), Arc::new(|name: &str, _: Option<&McpName>| name == "Read"));
         assert!(without.take("mcp__git__blame").is_err() && without.find("blame").is_empty());
     }
 }

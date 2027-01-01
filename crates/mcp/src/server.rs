@@ -21,7 +21,8 @@ use crate::{
     config::OAuthConfig,
     connection::{CallError, Clues, Connection, Context, Failure, Limits},
     memory::Memory,
-    offer::{Held, Offer, ToolDef},
+    names::Written,
+    offer::{Offer, ToolDef, in_rules},
     sign_in,
     start::Gatekeeper,
     tokens::Tokens,
@@ -226,7 +227,7 @@ impl Server {
         }
     }
 
-    pub(crate) fn status(&self, choices: &Choices) -> ServerStatus {
+    pub(crate) fn status(&self, choices: &Choices, written: &Written) -> ServerStatus {
         let live = self.live();
         let state = match (self.gate_with(choices), &live.phase) {
             (Err(state), _) => state,
@@ -252,6 +253,7 @@ impl Server {
                 .iter()
                 .map(|tool| ToolStatus {
                     name: tool.full_name(),
+                    in_rules: in_rules(tool, written),
                     original_name: crate::text::one_line(&tool.original, 200),
                     description: tool.description.clone(),
                     enabled: !off.is_some_and(|off| off.contains(&tool.original)),
@@ -259,7 +261,7 @@ impl Server {
                 })
                 .collect(),
             skipped_tools: live.offer.skipped.clone(),
-            changed_tools: live.offer.held.iter().map(Held::change).collect(),
+            changed_tools: live.offer.held.iter().map(|held| held.change(written)).collect(),
             resources: live.offer.resources.len(),
             prompts: live.offer.prompts.len(),
             last_output: if matches!(state, ServerState::Failed { .. }) {
@@ -290,7 +292,7 @@ impl Server {
     fn recall(&self) -> bool {
         let Some(mut memory) = Memory::load(&self.shared.lists, &self.fingerprint) else { return false };
         let fresh = memory.age() < LISTS_LAST;
-        // The names depend on what else is configured now.
+        // An older version may have given it another name.
         let same_names = memory.offer.tools.iter().all(|tool| tool.server == self.part);
         if !same_names {
             memory.offer = Offer::default();

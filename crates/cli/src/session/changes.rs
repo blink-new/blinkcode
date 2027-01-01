@@ -1,10 +1,13 @@
 //! The change a person wants reviewed: what isn't committed, a branch, a commit or a pull
 //! request. Git and `gh` only read here, and nothing a repository brings along is run.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{ffi::OsString, path::Path, process::Stdio, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::git::{self, DIFF};
+use blinkcode_config::{
+    git::{self, DIFF},
+    keys_on_view,
+};
 use tokio::process::Command;
 
 use super::facts::needs_trust;
@@ -22,6 +25,12 @@ const OTHERS_BEGIN_FROM: [&str; 8] =
 const MOST_BASES: usize = 20;
 /// To choose from. Older ones are found by the words of their subject.
 const MOST_COMMITS: usize = 20;
+/// Before the names of files, for the reviewer and for the person.
+const HIDDEN: &str = "Changed too, and not part of this review because a rule hides them: ";
+const STRANGE: &str = "Changed too, and not part of this review because Git shows them in another form: ";
+/// How our own text for a file begins that Git doesn't know yet, and what stands in place of one that isn't shown.
+const NEW_FILE: &str = "new file";
+const NOT_SHOWN: &str = "(What is in it is not shown: it is private, long, or not text.)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
@@ -32,11 +41,23 @@ enum Target {
 }
 
 /// The text for the reviewer. `asked` is what stands behind `/review`: a branch, a commit,
-/// `#12`, one of `--uncommitted`, `--base`, `--commit` and `--pr`, and words for the reviewer.
-pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<String, String> {
+/// `#12`, one of `--uncommitted`, `--base`, `--commit` and `--pr`, and words for the reviewer. What a rule keeps from
+/// being read is only named, and the person hears that from the second text.
+pub async fn to_review(
+    folder: &Path,
+    asked: &str,
+    is_trusted: bool,
+    refuses: &(dyn Fn(&Path) -> bool + Send + Sync),
+) -> Result<(String, Option<String>), String> {
     let git = Git { folder, is_trusted };
     let (target, words) = git.understand(asked).await?;
     let (task, change) = git.change(&target).await?;
+    let root = git.run(&["rev-parse", "--show-toplevel"]).await?;
+    let root = Path::new(root.trim_end_matches(['\r', '\n']));
+    let (change, hidden) = without(&change, &|name| refuses(&root.join(name)));
+    if change.trim().is_empty() {
+        return Err(hidden.unwrap_or_else(|| "There is nothing in this change that can be reviewed.".into()));
+    }
     let task = if task.trim().is_empty() {
         "Nobody said what it is for. Judge the change by itself."
     } else {
@@ -47,10 +68,13 @@ pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<S
     if !matches!(target, Target::Uncommitted | Target::Against(_)) {
         text.push_str("\nThe files in this folder may be of another version than the change.\n");
     }
+    if let Some(hidden) = &hidden {
+        text.push_str(&format!("\n{}\n", harmless(hidden)));
+    }
     if !words.is_empty() {
         text.push_str(&format!("\nThe person adds: {words}\n"));
     }
-    Ok(text)
+    Ok((text, hidden))
 }
 
 /// What somebody can have reviewed, before they say yes to it.
@@ -191,7 +215,9 @@ impl Git<'_> {
             Target::Commit(commit) => {
                 let task =
                     git.run(&["show", "--no-patch", "--format=%B", "--end-of-options", commit]).await?;
-                let change = [&["show", "--format="], &DIFF[..], &["--end-of-options", commit]].concat();
+                // What a merge brought to the branch it was made on. Without this Git shows both sides of it at once.
+                let show = ["show", "--format=", "-m", "--first-parent"];
+                let change = [&show[..], &DIFF, &["--end-of-options", commit]].concat();
                 (task, git.run(&change).await?)
             }
             Target::PullRequest(number) => {
@@ -294,7 +320,13 @@ impl Git<'_> {
 
 /// A file Git doesn't know yet, in the form of a difference.
 fn new_file(path: &Path, name: &str) -> String {
-    let head = format!("diff --git a/{name} b/{name}\nnew file\n--- /dev/null\n+++ b/{name}\n");
+    // As Git does it, so that no name ends its line.
+    let side = |side: &str| match format!("{side}/{name}") {
+        plain if !plain.contains(['"', '\\']) && !plain.contains(char::is_control) => plain,
+        strange => format!("{strange:?}"),
+    };
+    let (before, after) = (side("a"), side("b"));
+    let head = format!("diff --git {before} {after}\n{NEW_FILE}\n--- /dev/null\n+++ {after}\n");
     let last = name.rsplit('/').next().unwrap_or(name).to_lowercase();
     let is_private = last.starts_with(".env")
         || last.starts_with("id_")
@@ -308,8 +340,178 @@ fn new_file(path: &Path, name: &str) -> String {
             let lines: Vec<String> = text.lines().map(|line| format!("+{line}\n")).collect();
             format!("{head}@@ -0,0 +1,{} @@\n{}", lines.len(), lines.concat())
         }
-        None => format!("{head}(What is in it is not shown: it is private, long, or not text.)\n"),
+        None => format!("{head}{NOT_SHOWN}\n"),
     }
+}
+
+/// A change, file by file.
+#[derive(Default)]
+struct Parts<'a> {
+    files: Vec<&'a str>,
+    /// What Git wrote in another form, such as the one for a merge, which has two sides before the change. Nobody
+    /// passes that on: its names can't be held against a rule.
+    strange: Vec<&'a str>,
+}
+
+/// Takes only what has the usual form, line by line, and counts the lines of each hunk. So nothing that stands before,
+/// between or behind the files goes along with one of them.
+fn parts(change: &str) -> Parts<'_> {
+    let mut parts = Parts::default();
+    // Where the file began that is read now, and how many lines of its hunk are still to come.
+    let (mut began, mut old, mut new): (Option<usize>, u64, u64) = (None, 0, 0);
+    let mut at = 0;
+    for line in change.split_inclusive('\n') {
+        let (start, text) = (at, line.trim_end_matches(['\n', '\r']));
+        at += line.len();
+        if old > 0 || new > 0 {
+            let (is_old, is_new) = match text.as_bytes().first() {
+                Some(b'-') => (1, 0),
+                Some(b'+') => (0, 1),
+                // Some programs take the space away from an empty line.
+                Some(b' ') | None => (1, 1),
+                Some(b'\\') => (0, 0),
+                Some(_) => (old + 1, new + 1),
+            };
+            if is_old <= old && is_new <= new {
+                (old, new) = (old - is_old, new - is_new);
+                continue;
+            }
+            (old, new) = (0, 0);
+        }
+        if text.starts_with("diff --git ") {
+            parts.files.extend(began.replace(start).map(|began| &change[began..start]));
+        } else if began.is_some() && text.starts_with("@@ ") {
+            (old, new) = lines_of_hunk(text).unwrap_or_default();
+        } else if began.is_none() || !is_of_a_file(text) {
+            parts.files.extend(began.take().map(|began| &change[began..start]));
+            parts.strange.extend((!text.is_empty()).then_some(text));
+        }
+    }
+    parts.files.extend(began.map(|began| &change[began..]));
+    parts
+}
+
+/// `@@ -1,2 +1,6 @@ fn name()`: so many lines before, and so many after.
+fn lines_of_hunk(head: &str) -> Option<(u64, u64)> {
+    let mut words = head.split(' ').skip(1);
+    let mut count = |sign| {
+        let place = words.next()?.strip_prefix(sign)?;
+        place.split_once(',').map_or(Some(1), |(_, count)| count.parse().ok())
+    };
+    Some((count('-')?, count('+')?))
+}
+
+/// The lines that stand between the name of a file and its hunks, and the one about a missing end.
+fn is_of_a_file(line: &str) -> bool {
+    const HEADS: [&str; 16] = [
+        "old mode ",
+        "new mode ",
+        "deleted file mode ",
+        "new file mode ",
+        "similarity index ",
+        "dissimilarity index ",
+        "rename from ",
+        "rename to ",
+        "copy from ",
+        "copy to ",
+        "index ",
+        "--- ",
+        "+++ ",
+        "Binary files ",
+        "\\ ",
+        NOT_SHOWN,
+    ];
+    line.is_empty() || line == NEW_FILE || HEADS.iter().any(|head| line.starts_with(head))
+}
+
+/// The file that a line in one of Git's other forms is about.
+fn named(line: &str) -> Option<&str> {
+    ["diff --cc ", "diff --combined ", "* Unmerged path "].iter().find_map(|head| line.strip_prefix(head))
+}
+
+/// The change without the files that nobody may read, and what the person and the reviewer hear about those and about
+/// what isn't in the usual form. A file whose name can't be told is left out, too.
+fn without(change: &str, refuses: &dyn Fn(&str) -> bool) -> (String, Option<String>) {
+    let Parts { files, strange } = parts(change);
+    let (mut text, mut hidden) = (String::new(), Vec::new());
+    for file in files {
+        let names = names_of(file);
+        match names.iter().find(|name| refuses(name)) {
+            Some(name) => hidden.push(name.clone()),
+            None if names.is_empty() => hidden.push("a file with an unusual name".into()),
+            None => text.push_str(file),
+        }
+    }
+    let mut others: Vec<&str> = strange.iter().filter_map(|line| named(line)).collect();
+    if others.is_empty() && !strange.is_empty() {
+        others.push("a part that names no file");
+    }
+    let said = [(HIDDEN, hidden.join(", ")), (STRANGE, others.join(", "))];
+    let said: Vec<String> = said
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(why, names)| format!("{why}{names}"))
+        .collect();
+    (text, (!said.is_empty()).then(|| said.join("\n")))
+}
+
+/// What a file was called before and after the change, as Git writes it above the lines that differ.
+fn names_of(file: &str) -> Vec<String> {
+    let head: Vec<&str> = file.lines().take_while(|line| !line.starts_with("@@")).collect();
+    let after = |start: &str, side: &str| {
+        let name = head.iter().find_map(|line| line.strip_prefix(start))?.trim_end_matches('\t');
+        let name = if name.starts_with('"') { unquoted(name)? } else { name.to_owned() };
+        name.strip_prefix(side).map(str::to_owned)
+    };
+    let moved = [after("rename from ", ""), after("rename to ", ""), after("copy from ", "")];
+    let sides = [after("--- ", "a/"), after("+++ ", "b/")];
+    let names: Vec<String> = moved.into_iter().chain(sides).flatten().collect();
+    if !names.is_empty() {
+        return names;
+    }
+    // No line differs, such as in a picture. Then both names are the same, and each is half of this line.
+    let both = head.first().and_then(|line| line.strip_prefix("diff --git ")).unwrap_or_default();
+    let (one, other) = both.split_at_checked(both.len() / 2).unwrap_or_default();
+    let other = other.strip_prefix(' ').unwrap_or_default();
+    let plain = |name: &str| if name.starts_with('"') { unquoted(name) } else { Some(name.to_owned()) };
+    let (one, other) = (plain(one).unwrap_or_default(), plain(other).unwrap_or_default());
+    one.strip_prefix("a/")
+        .filter(|name| other.strip_prefix("b/") == Some(name))
+        .map(str::to_owned)
+        .into_iter()
+        .collect()
+}
+
+/// A name that Git wrote in quotes, because there is a sign in it that would break the line.
+fn unquoted(name: &str) -> Option<String> {
+    let mut rest = name.strip_prefix('"')?.strip_suffix('"')?.bytes().peekable();
+    let mut bytes = Vec::new();
+    while let Some(byte) = rest.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        bytes.push(match rest.next()? {
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'r' => b'\r',
+            b'a' => 7,
+            b'b' => 8,
+            b'v' => 11,
+            b'f' => 12,
+            digit @ b'0'..=b'3' => {
+                let mut value = digit - b'0';
+                for _ in 0..2 {
+                    let digit = rest.next().filter(|digit| (b'0'..=b'7').contains(digit))?;
+                    value = value * 8 + (digit - b'0');
+                }
+                value
+            }
+            sign @ (b'"' | b'\\') => sign,
+            _ => return None,
+        });
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// Leaves out whole files when the change is too long, and names them.
@@ -318,13 +520,7 @@ fn cut(change: &str) -> String {
         return change.to_owned();
     }
     let (mut text, mut left_out) = (String::new(), Vec::new());
-    let starts = change
-        .match_indices("diff --git ")
-        .map(|(at, _)| at)
-        .filter(|at| *at == 0 || change.as_bytes()[at - 1] == b'\n');
-    let starts: Vec<usize> = starts.chain([change.len()]).collect();
-    for pair in starts.windows(2) {
-        let file = &change[pair[0]..pair[1]];
+    for file in parts(change).files {
         if text.len() + file.len() <= LONGEST {
             text.push_str(file);
         } else {
@@ -349,7 +545,15 @@ async fn gh(folder: &Path, arguments: &[&str]) -> Result<String, String> {
     let mut command = std::process::Command::new("gh");
     command.args(arguments).current_dir(folder);
     git::stay_offline(&mut command);
+    no_login_but_its_own(&mut command);
     output("gh", command).await
+}
+
+/// For `gh`, before it gets variables from us.
+pub fn no_login_but_its_own(command: &mut std::process::Command) {
+    let is_its_own =
+        |name: &OsString| ["GH_", "GITHUB_"].iter().any(|start| name.to_string_lossy().starts_with(start));
+    keys_on_view().iter().filter(|name| !is_its_own(name)).for_each(|name| _ = command.env_remove(name));
 }
 
 async fn output(program: &str, command: std::process::Command) -> Result<String, String> {
@@ -416,10 +620,109 @@ mod tests {
         assert_eq!(base(here).await.as_deref(), Some("days"), "but this one says that it follows it");
     }
 
+    /// Every way in which Git names a file, and none of its text goes through for one that a rule hides.
+    #[test]
+    fn a_hidden_file_is_taken_out_whatever_its_name_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let me = ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"];
+            let mut git = std::process::Command::new("git");
+            git.args(me).args(["-c", "core.quotePath=false"]).args(args).current_dir(folder.path());
+            let output = git.output().unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir(folder.path().join("secrets")).unwrap();
+        let long = "ZZSECRET line\n".repeat(20);
+        let mut names =
+            vec!["secrets/a.txt", "secrets/moved.txt", "secrets/gone.txt", "secrets/a b/c", "secrets/ä"];
+        names.extend(if cfg!(windows) {
+            &[][..]
+        } else {
+            &["secrets/a\tb", "secrets/say \"hi\"", "secrets/c b/secrets/c"]
+        });
+        let write = |name: &str, text: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        for name in names.iter().chain(&["secrets/picture"]) {
+            write(name, long.as_bytes());
+        }
+        write("secrets/gone.txt", "ZZSECRET and gone\n".repeat(20).as_bytes());
+        write("open.txt", b"open\n");
+        git(&["add", "--all"]);
+        git(&["commit", "-q", "-m", "1"]);
+        for name in names.iter().filter(|name| !name.ends_with("gone.txt")) {
+            write(name, format!("{long}ZZSECRET\n").as_bytes());
+        }
+        write("open.txt", b"-- a/secrets/x\ndiff --git a/secrets/x b/secrets/x\n");
+        write("secrets/picture", b"\0ZZSECRET");
+        write("secrets/new", b"ZZSECRET");
+        std::fs::remove_file(folder.path().join("secrets/gone.txt")).unwrap();
+        std::fs::rename(folder.path().join("secrets/moved.txt"), folder.path().join("now open.txt")).unwrap();
+        git(&["add", "--all"]);
+        let change = git(&[&["diff"], &DIFF[..], &["--cached"]].concat());
+        assert!(change.contains("rename from secrets/moved.txt"), "{change}");
+        let (left, said) = without(&change, &|name| name.starts_with("secrets/"));
+        assert!(!left.contains("ZZSECRET"), "{left}");
+        assert!(
+            left.starts_with("diff --git a/open.txt b/open.txt") && parts(&left).files.len() == 1,
+            "{left}"
+        );
+        let mut expected: Vec<&str> = [&names[..], &["secrets/new", "secrets/picture"]].concat();
+        expected.sort_unstable();
+        let said = said.unwrap();
+        let mut hidden: Vec<&str> = said.strip_prefix(HIDDEN).unwrap().split(", ").collect();
+        hidden.sort_unstable();
+        assert_eq!(hidden, expected);
+        assert_eq!(without(&change, &|_| false), (change.clone(), None));
+        let new = new_file(&folder.path().join("secrets/new"), "secrets/a\nb \"c\"");
+        assert_eq!(without(&new, &|name| name == "secrets/a\nb \"c\"").0, "", "{new}");
+        let odd = "diff --git \"a/secrets/\\9\" \"b/secrets/\\9\"\nBinary files differ\n";
+        let (left, said) = without(odd, &|_| false);
+        assert!(left.is_empty() && said.unwrap().ends_with("a file with an unusual name"), "nobody can tell");
+    }
+
+    /// The form for a merge has no name that could be held against a rule, wherever it stands.
+    #[test]
+    fn a_part_in_another_form_goes_along_with_no_file() {
+        let usual = |name: &str| {
+            format!(
+                "diff --git a/{name} b/{name}\nindex 1..2 100644\n--- a/{name}\n+++ b/{name}\n@@ -1,2 +1,2 @@ x\n one\n-{name}\n+diff --cc {name}\n\\ No newline at end of file\n"
+            )
+        };
+        let merged = "diff --cc secrets/a.txt\nindex 1,2..3\n--- a/secrets/a.txt\n+++ b/secrets/a.txt\n\
+                      @@@ -1,2 -1,2 +1,2 @@@\n  one\n- ZZSECRET\n -ZZSECRET\n++ZZSECRET\n";
+        let unmerged = "* Unmerged path b.txt\n";
+        let (one, two) = (usual("one.txt"), usual("two.txt"));
+        for (change, names) in [
+            (format!("{merged}{one}{two}"), "secrets/a.txt"),
+            (format!("{one}{merged}{two}"), "secrets/a.txt"),
+            (format!("{one}{two}{merged}{unmerged}"), "secrets/a.txt, b.txt"),
+            (format!("ZZSECRET\n{one}{two}ZZSECRET\n"), "a part that names no file"),
+            (format!("{one}{two}@@ -1 +1 @@ x\n-a\n+b\n ZZSECRET\n"), "a part that names no file"),
+        ] {
+            let (left, said) = without(&change, &|_| false);
+            assert!(
+                !left.contains("ZZSECRET") && left.starts_with(&format!("{one}{two}")),
+                "{change}: {left}"
+            );
+            assert_eq!(said.unwrap(), format!("{STRANGE}{names}"));
+        }
+        assert_eq!(without(merged, &|_| false).0, "");
+        assert_eq!(without(&one, &|_| false), (one.clone(), None));
+    }
+
     #[test]
     fn a_long_change_names_what_is_left_out() {
-        let file =
-            |name: &str, size: usize| format!("diff --git a/{name} b/{name}\n{}\n", "+x\n".repeat(size));
+        let file = |name: &str, size: usize| {
+            format!(
+                "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{size} @@\n{}",
+                "+x\n".repeat(size)
+            )
+        };
         let change = file("a.rs", 10) + &file("huge.sql", 200_000) + &file("b.rs", 10);
         let text = cut(&change);
         assert!(text.contains("b/a.rs") && text.contains("b/b.rs") && text.len() < 1_000);

@@ -26,7 +26,9 @@ impl AgentHost {
         if new.is_empty() || all <= limit.max(crew.approved.load(Ordering::Relaxed)) {
             return;
         }
-        let why = if self.shared.is_attended() {
+        let why = if let Some(why) = self.shared.parts.permissions.refuses_questions() {
+            format!("Running more than {limit} agents at once needs approval, and {why}.")
+        } else if self.shared.is_attended() {
             // One question at a time, whoever starts them. The one before may have settled it.
             let _turn = crew.question.lock().await;
             if all <= crew.approved.load(Ordering::Relaxed) || self.agree_to(&new, all, limit).await {

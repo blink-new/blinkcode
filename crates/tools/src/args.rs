@@ -4,9 +4,10 @@
 //! model with what was wrong and with every argument the tool has.
 
 use blinkcode_api::ToolError;
-use blinkcode_protocol::ToolSpec;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+
+use crate::tool::Form;
 
 /// Other names models use, by the name we use. A name counts only where the tool has the
 /// argument on the left and none with the name on the right.
@@ -52,8 +53,8 @@ const OTHER_NAMES: &[(&str, &[&str])] = &[
 const WRAPPERS: &[&str] = &["input", "arguments", "parameters", "args", "params"];
 
 /// Bring what a model sent into the form `spec` asks for, or say everything that is wrong.
-pub fn prepare(spec: &ToolSpec, input: Value) -> Result<Value, ToolError> {
-    let schema = &spec.input_schema;
+pub fn prepare(spec: &Form, input: Value) -> Result<Value, ToolError> {
+    let schema = spec.understood();
     let mut problems = Vec::new();
     let repaired = match unwrap(schema, input) {
         Ok(fields) => object(schema, fields, "", &mut problems),
@@ -66,13 +67,14 @@ pub fn prepare(spec: &ToolSpec, input: Value) -> Result<Value, ToolError> {
 }
 
 /// Read prepared arguments into the type a tool works with.
-pub fn parse<T: DeserializeOwned>(spec: &ToolSpec, input: Value) -> Result<T, ToolError> {
+pub fn parse<T: DeserializeOwned>(spec: &Form, input: Value) -> Result<T, ToolError> {
     let prepared = prepare(spec, input)?;
     serde_json::from_value(prepared).map_err(|error| refusal(spec, &[error.to_string()]))
 }
 
-/// An error that lets the next call be right: the problems, then all arguments.
-pub fn refusal(spec: &ToolSpec, problems: &[String]) -> ToolError {
+/// An error that lets the next call be right: the problems, then all arguments that were sent.
+pub fn refusal(spec: &Form, problems: &[String]) -> ToolError {
+    let spec = spec.sent();
     ToolError::Failed(format!(
         "{} was not run: {}.\n{} takes {}",
         spec.name,
@@ -132,7 +134,8 @@ fn object(schema: &Value, fields: Map<String, Value>, at: &str, problems: &mut V
         if value.is_null() {
             continue;
         }
-        let path = format!("{at}{name}");
+        // One that isn't in the form has only the name that the model gave it.
+        let path = format!("{at}{}", if is_quiet(schema, name) { &given } else { name });
         match coerce(&schema["properties"][name], value, &path, problems) {
             Ok(value) => match out.get(name) {
                 Some(earlier) if *earlier != value => {
@@ -225,10 +228,11 @@ fn list(schema: &Value, value: Value, path: &str, problems: &mut Vec<String>) ->
         }
     }
     let (least, most) = (schema["minItems"].as_u64(), schema["maxItems"].as_u64());
+    let taken = schema["taken"].as_u64().or(most);
     if least.is_some_and(|least| (out.len() as u64) < least) {
         return Err(format!("needs at least {}", least.unwrap_or_default()));
     }
-    if most.is_some_and(|most| out.len() as u64 > most) {
+    if taken.is_some_and(|taken| out.len() as u64 > taken) {
         return Err(format!("takes at most {}", most.unwrap_or_default()));
     }
     Ok(Value::Array(out))
@@ -274,6 +278,10 @@ fn names(schema: &Value) -> impl Iterator<Item = &str> {
     schema["properties"].as_object().into_iter().flat_map(|fields| fields.keys().map(String::as_str))
 }
 
+fn is_quiet(schema: &Value, name: &str) -> bool {
+    schema["properties"][name]["quiet"] == true
+}
+
 fn required(schema: &Value) -> Vec<&str> {
     schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
@@ -298,10 +306,11 @@ fn known_name<'a>(schema: &'a Value, given: &str) -> Option<&'a str> {
 }
 
 /// An argument that `given` is a slip of the pen away from. It is asked about, not assumed:
-/// a misspelt switch that is dropped in silence does the opposite of what was meant.
+/// a misspelt switch that is dropped in silence does the opposite of what was meant. Nobody is asked about one that
+/// isn't in the form.
 fn similar_name<'a>(schema: &'a Value, given: &str) -> Option<&'a str> {
     let given = plain(given);
-    names(schema).find(|name| {
+    names(schema).filter(|name| !is_quiet(schema, name)).find(|name| {
         let name = plain(name);
         given.len() >= 4 && name.len() >= 4 && distance_at_most_two(&given, &name)
     })

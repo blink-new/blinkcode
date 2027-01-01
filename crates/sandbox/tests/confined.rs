@@ -286,6 +286,37 @@ async fn a_place_that_is_named_is_open_alone() {
     assert!(made(".git/hooks/pre-commit") && !made(".git/hooks/pre-push"));
 }
 
+/// The same where nothing is open around it, such as in the home folder. A file can be made there, alone, and
+/// one that the command doesn't write to is gone afterwards.
+#[tokio::test]
+async fn a_file_that_is_named_elsewhere_can_be_made() {
+    let mut ground = Ground::new();
+    let elsewhere = ground.outside.canonicalize().unwrap();
+    let place = |name: &str| elsewhere.join(name);
+    for (name, command) in [
+        ("made.txt", "echo new > made.txt"),
+        ("empty.txt", "touch empty.txt"),
+        ("copy.txt", "echo new > $TMPDIR/n && cp $TMPDIR/n copy.txt"),
+        ("a/b/deep.txt", "mkdir -p a/b && echo new > a/b/deep.txt"),
+    ] {
+        ground.writable = vec![ground.project.clone(), place(name)];
+        let command = format!("cd {} && {command}", elsewhere.display());
+        let ended = ground.inside(&command).await;
+        assert_eq!(ended.code, 0, "{command}: {}", ended.err);
+        assert!(place(name).is_file(), "{command}: it stays");
+        let beside = format!("cd {} && echo new > {name}.other", elsewhere.display());
+        assert_ne!(ground.inside(&beside).await.code, 0, "{beside}");
+        assert!(!place(&format!("{name}.other")).exists());
+    }
+    ground.writable = vec![ground.project.clone(), place("unused.txt"), place("folder/")];
+    ground.inside("true").await.ok();
+    assert!(!place("unused.txt").exists() && !place("folder").exists(), "nobody wrote there");
+    let folder = ground.inside(&format!("mkdir {}", place("folder").display())).await;
+    // Linux has to show what can be written to before the command starts, and `mkdir` wants nothing there.
+    let is_made = place("folder").is_dir();
+    assert_eq!((folder.code == 0, is_made), (cfg!(target_os = "macos"), cfg!(target_os = "macos")));
+}
+
 /// Between the yes and the command another one can have made a link of the place.
 #[tokio::test]
 async fn a_yes_opens_nothing_through_a_link() {
@@ -466,6 +497,36 @@ async fn git_can_not_be_led_to_other_settings() {
     let commit = "echo x > new && git add new && git commit -q -m second && git log --format=%s -1 && git status --short";
     assert_eq!(ground.inside(commit).await.ok(), "second\n");
     assert!(!git.join("commondir").exists() && !git.join("config.worktree").exists(), "nothing stays behind");
+}
+
+/// In a worktree and in a submodule `.git` is a file that says where the repository is. Git would believe another one.
+#[tokio::test]
+async fn a_git_that_is_a_file_stays_as_it_is() {
+    let mut ground = Ground::new();
+    let start = "git init -q . && git config user.name Ada && git config user.email a@b.c \
+                 && git commit -q --allow-empty -m first && git worktree add -q ../tree \
+                 && git -c protocol.file.allow=always submodule --quiet add ./. sub && git init -q ../evil";
+    ground.without(start).await.ok();
+    let evil = quoted(&ground.root.join("evil/.git"));
+    for place in [ground.root.join("tree"), ground.project.join("sub")] {
+        (ground.project, ground.writable) = (place.clone(), vec![place.clone(), "/tmp".into()]);
+        let file = place.join(".git");
+        let before = std::fs::read(&file).unwrap();
+        let changed = || std::fs::read(&file).ok().as_ref() != Some(&before);
+        let undo = || {
+            drop(std::fs::remove_file(&file).or_else(|_| std::fs::remove_dir_all(&file)));
+            std::fs::write(&file, &before).unwrap();
+        };
+        for command in [
+            format!("echo gitdir: {evil} > .git"),
+            format!("echo gitdir: {evil} > n && mv -f n .git"),
+            "rm -f .git && git init -q .".into(),
+            "mv .git old".into(),
+        ] {
+            ground.only_without(&command, changed, undo).await;
+        }
+        ground.inside("git log --format=%s -1").await.ok();
+    }
 }
 
 /// A folder that the person hides stays hidden, also where something in it is protected.
@@ -1212,6 +1273,7 @@ async fn where_nothing_can_be_confined_nothing_runs() {
             unreadable: vec![],
             read_only: vec![],
             readable: vec![],
+            without_variables: Vec::new(),
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
@@ -1234,4 +1296,21 @@ async fn where_nothing_can_be_confined_nothing_runs() {
     let again = format!("{} --exact where_nothing_can_be_confined_nothing_runs --nocapture", quoted(&test));
     let said = ground.inside(&again).await.ok();
     assert!(said.contains("1 passed") && said.contains("sandbox is unavailable"), "{said}");
+}
+
+/// Git ends at once when it gets only some of these. So they go on together, or none does.
+#[tokio::test]
+async fn settings_for_git_in_variables_stay_together() {
+    let ground = Ground::new();
+    let set = |setting: &str, value: &str| {
+        let variables =
+            [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", setting), ("GIT_CONFIG_VALUE_0", value)];
+        // SAFETY: nothing else runs in this process.
+        variables.iter().for_each(|(name, value)| unsafe { std::env::set_var(name, value) });
+    };
+    set("user.name", "Ada");
+    assert_eq!(ground.inside("git config user.name").await.ok(), "Ada\n");
+    set("http.extraHeader", "Authorization: Basic SECRET");
+    let seen = ground.inside("git config --list && env").await.ok();
+    assert!(!seen.contains("SECRET") && !seen.contains("GIT_CONFIG_"), "{seen}");
 }

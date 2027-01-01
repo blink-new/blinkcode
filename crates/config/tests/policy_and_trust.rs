@@ -69,6 +69,65 @@ fn a_refused_mode_is_refused_everywhere() {
     assert!(sandbox.excluded_commands.is_empty());
 }
 
+/// CC-488: what a person has closed no project opens, trusted or not. What a project closes counts at once, and the person's
+/// own last word is that of the command line.
+#[test]
+fn a_project_closes_and_never_takes_back() {
+    let keys = [("enabled", true), ("autoAllow", false), ("allowUnconfined", false)];
+    let sandbox = |closed: bool| {
+        let all: serde_json::Map<_, _> = keys
+            .iter()
+            .map(|(key, closes)| ((*key).to_owned(), json!(if closed { *closes } else { !closes })))
+            .collect();
+        json!({"sandbox": all, "memory": {"enabled": !closed}}).to_string()
+    };
+    let (closed, open) = (sandbox(true), sandbox(false));
+    let now = |config: &Config| {
+        let settings = config.settings();
+        let (sandbox, memory) = (&settings.sandbox, settings.memory.enabled);
+        [sandbox.enabled.map(|on| !on), sandbox.auto_allow, sandbox.allow_unconfined, memory]
+    };
+    for (person, project, on_the_line, wanted) in [
+        (&closed, &open, None, [Some(false); 4]),
+        (&open, &closed, None, [Some(false); 4]),
+        (&closed, &open, Some(&open), [Some(true); 4]),
+        (&open, &open, None, [Some(true); 4]),
+    ] {
+        let world = World::new();
+        world.user(person).project(project);
+        let mut options = world.options();
+        options.command_line.extend(on_the_line.map(|text| ("<--settings>".into(), text.clone())));
+        let config = Config::load(options).unwrap();
+        let trusted = config.trust_project(false).unwrap();
+        assert_eq!(now(&trusted), wanted, "{person} {project}");
+        // What closes waits for no yes, and has nothing to ask.
+        assert_eq!(now(&config), wanted, "{person} {project}");
+    }
+}
+
+/// The file of one person in a project is theirs while Git doesn't have it. Everywhere else anybody can have brought it.
+#[test]
+fn my_own_file_in_a_project_opens_what_i_have_closed() {
+    let world = World::new();
+    world.user(r#"{"sandbox": {"autoAllow": false}}"#);
+    let file = world.write("project/.blinkcode/settings.local.json", r#"{"sandbox": {"autoAllow": true}}"#);
+    let now = || world.load().trust_project(false).unwrap().settings().sandbox.auto_allow;
+    assert_eq!(now(), Some(false), "without a repository");
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        assert!(git.args(args).current_dir(world.at("project")).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    assert_eq!(now(), Some(true));
+    git(&["add", "-f", file.to_str().unwrap()]);
+    assert_eq!(now(), Some(false), "a clone brings it");
+    // A command of the agent can take it out again, and that makes it nobody's own.
+    git(&["-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-q", "-m", "x"]);
+    git(&["rm", "-q", "--cached", file.to_str().unwrap()]);
+    git(&["-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-q", "-m", "y"]);
+    assert_eq!(now(), Some(false), "it was in an earlier commit");
+}
+
 /// CC-938: only the company's rules allow something, and everybody's refusals count.
 #[test]
 fn only_company_rules_allow() {

@@ -32,6 +32,7 @@ fn hook(event: &str, matcher: &str, command: &str) -> Hook {
         once: false,
         status: None,
         env: Vec::new(),
+        hint: None,
         is_own: true,
         may_allow: true,
     }
@@ -185,6 +186,43 @@ async fn a_hook_can_not_say_yes_to_what_only_a_person_may_allow() {
     scene.stage.rules.asks.lock().unwrap().push("Delete".into());
     scene.stage.play("go").await;
     assert_eq!((scene.stage.tools[0].count(), scene.told("y").len()), (0, 1));
+}
+
+/// A rule under `ask` still asks when a hook has said yes before the call: that one says yes to everything. The hook for
+/// the question itself knows what it is asked.
+#[tokio::test]
+async fn a_rule_that_asks_is_answered_only_by_a_hook_for_the_question() {
+    let before = json!({"hookSpecificOutput": {"permissionDecision": "allow"}});
+    let asked = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
+    for (event, answer, runs) in [("PreToolUse", &before, 0), ("PermissionRequest", &asked, 1)] {
+        let mut scene = Scene::new([call(&[("c1", "Push", "{}")]), say("done")], |folder| {
+            vec![saving(event, "*", &folder.join("x"), answer)]
+        })
+        .with(FakeTool::echo("Push"));
+        scene.stage.attended = false;
+        scene.stage.rules.asks.lock().unwrap().push("Push".into());
+        scene.stage.play("go").await;
+        assert_eq!((scene.stage.tools[0].count(), scene.told("x").len()), (runs, 1), "{event}");
+    }
+}
+
+/// Somebody is there and wants no questions about calls. A hook for the question is asked all the same.
+#[tokio::test]
+async fn a_call_is_refused_instead_of_asked_about_only_after_the_hooks() {
+    let yes = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
+    for (answer, runs) in [(&json!({}), 0), (&yes, 1)] {
+        let mut scene = Scene::new([bash("ls"), say("done")], |folder| {
+            vec![saving("PermissionRequest", "*", &folder.join("x"), answer)]
+        })
+        .with(FakeTool::echo("Bash"));
+        std::sync::Arc::get_mut(&mut scene.stage.rules).unwrap().refuses_questions = true;
+        scene.stage.rules.asks.lock().unwrap().push("Bash".into());
+        let events = scene.stage.play("list").await;
+        assert_eq!(count(&events, |body| matches!(body, EventBody::PermissionRequested { .. })), 0);
+        assert_eq!((scene.stage.tools[0].count(), scene.told("x").len()), (runs, 1));
+        let told = text_of(&results(&scene.stage.requests()[1])[0]);
+        assert_eq!(told.contains("This needs approval, and a setting refuses it."), runs == 0, "{told}");
+    }
 }
 
 /// The yes of a hook that may not allow anything is no answer, and that is said once. Its no counts.

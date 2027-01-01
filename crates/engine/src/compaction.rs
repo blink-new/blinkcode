@@ -269,7 +269,7 @@ impl Agent {
         }
         self.room.failed_at = None;
         let fields = json!({"trigger": trigger, "compact_summary": self.room.last_summary});
-        self.host.hooks_aside("PostCompact", trigger.into(), fields);
+        self.host.hooks_aside("PostCompact", vec![trigger.into()], fields);
         if self.host.shared.hooks.has("SessionStart") {
             self.start_hooks = Some(Self::session_start(&self.host, "compact"));
         }
@@ -494,7 +494,7 @@ impl Agent {
         self.room.last_summary.clone_from(&summary);
         self.room.wishes.clear();
         // What was said about plan mode is gone with the rest, so it is said again.
-        self.is_planning = false;
+        (self.is_planning, self.advised) = (false, None);
         self.host.emit(EventBody::Compacted {
             before_tokens: before,
             after_tokens: self.context_tokens(),

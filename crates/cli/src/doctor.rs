@@ -186,6 +186,23 @@ fn program(found: &mut Findings) {
             format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", plain(&first));
         found.add("program", State::Note, says);
     }
+    if blinkcode_sandbox::shows_own_variables() {
+        let says = "On this Mac Blink Code can't hide the variables it was started with, so commands can read keys \
+                    that your shell exports. System Integrity Protection may be off.";
+        found.add("program", State::Note, says);
+    }
+    for (parent, keys) in blinkcode_sandbox::parents_that_show_keys() {
+        let what_helps = if matches!(&*parent, "node" | "bun") {
+            "Installed with `npm install -g` and Node.js 22.15 or newer, Blink Code takes its place"
+        } else {
+            "Don't export keys in the start file of your shell"
+        };
+        let says = format!(
+            "{parent}, which Blink Code was started from, shows {} to every command. {what_helps}.",
+            keys.join(", ")
+        );
+        found.add("program", State::Note, says);
+    }
     if let How::Package(manager, reach, _) = install_method(&program)
         && reach != Reach::Once
         && has_both_packages(&program)
@@ -263,12 +280,16 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     }
     let rules = RuleSet::from_config(&config);
     for problem in rules.problems() {
-        let state = if problem.severity == Severity::Hint { State::Note } else { State::Problem };
+        // Nobody has to change a rule for a tool that only Claude Code has.
+        let is_note = problem.severity == Severity::Hint
+            || problem.severity == Severity::Once && problem.no_tool.is_some();
+        let state = if is_note { State::Note } else { State::Problem };
         found.add("settings", state, format!("{}: {}", problem.origin, problem.message));
     }
     if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "All settings files are readable");
     }
+    sandbox(found, &config);
     extensions(found, &config);
     for rules in config.company_rules() {
         found.add("company", State::Note, format!("{}: {}", rules.source, rules.says.join("; ")));
@@ -291,6 +312,11 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         );
         found.add("settings", State::Note, says);
     }
+    for entry in &config.settings().sandbox.excluded_commands {
+        if let Some(says) = is_alone(entry) {
+            found.add("settings", State::Note, says);
+        }
+    }
     let elsewhere = [
         import::found(&config),
         servers::elsewhere(&config).map(|offer| offer.in_words()),
@@ -307,6 +333,40 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
         found.add("trust", State::Note, says);
     }
     Some(config)
+}
+
+/// `docker` in `sandbox.excludedCommands` once meant `docker ps` as well.
+fn is_alone(entry: &str) -> Option<String> {
+    let entry = entry.trim();
+    let that = if entry.contains(char::is_whitespace) { "that line" } else { "that word" };
+    (!entry.is_empty() && !entry.contains('*')).then(|| {
+        format!(
+            "`sandbox.excludedCommands`: `{entry}` is only {that} alone. For all of its commands write `{entry} *`."
+        )
+    })
+}
+
+/// Whether the sandbox holds commands here, tried out.
+fn sandbox(found: &mut Findings, config: &Config) {
+    let set = &config.settings().sandbox;
+    let is_held = set.required || set.allow_unconfined == Some(false);
+    if set.enabled == Some(false) && !is_held {
+        let why = config.explain("sandbox.enabled").into_iter().next();
+        let place = why.map(|one| format!(" in {}", one.origin)).unwrap_or_default();
+        let says = format!(
+            "The sandbox is off, because `sandbox.enabled` is false{place}. Commands ask for approval"
+        );
+        return found.add("sandbox", State::Note, says);
+    }
+    match blinkcode_sandbox::SandboxRunner::new().why_unconfined() {
+        None => found.add("sandbox", State::Good, "Commands run in the sandbox"),
+        // Nothing here can be repaired.
+        Some(why) if cfg!(windows) => found.add("sandbox", State::Note, why),
+        Some(why) => found.add("sandbox", State::Problem, why),
+    }
+    for says in session::kept_closed(config) {
+        found.add("sandbox", State::Note, says);
+    }
 }
 
 /// Skills, agents, commands and instruction files. The program works without the ones that are left

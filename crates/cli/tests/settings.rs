@@ -650,8 +650,8 @@ async fn a_company_file_that_breaks_makes_the_session_careful() {
     assert!(ended.stderr.contains(&short(&office.stage, &company)), "{}", ended.stderr);
 }
 
-/// The walls of a session stand from its start. Whoever makes them stricter in the middle hears
-/// that it counts from the next one, and doesn't believe it holds already.
+/// The walls of a session stand from its start. Whoever moves them in the middle hears what of it counts from the next
+/// one. What closes something more counts at once, and nobody hears that it doesn't.
 #[tokio::test]
 async fn new_walls_count_from_the_next_session_and_that_is_said() {
     let stage = Stage::new([Reply::text("One."), Reply::text("Two."), Reply::text("Three.")]).await;
@@ -663,12 +663,14 @@ async fn new_walls_count_from_the_next_session_and_that_is_said() {
     talk.until("result").await;
     let file = stage.home.path().join("blinkcode/settings.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, r#"{"sandbox": {"allowUnconfined": false}}"#).unwrap();
+    let new = r#"{"sandbox": {"allowUnconfined": false, "unreadable": ["~/x"], "writable": ["~/y"]}}"#;
+    std::fs::write(file, new).unwrap();
     for text in ["two", "three"] {
         talk.say(&said(text)).await;
         talk.until("result").await;
     }
     talk.finish().await;
     let stderr = ended(child).await.stderr;
-    assert_eq!(stderr.matches("count from the next session").count(), 1, "{stderr}");
+    let says = "What you changed in `sandbox.writable` counts from the next session.";
+    assert_eq!(stderr.matches(says).count(), 1, "{stderr}");
 }
