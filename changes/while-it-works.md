@@ -1,7 +1,8 @@
 ### Added
 
 - Ctrl+Enter sends a message at once while the agent works. A command, a call of a server or an agent that runs goes on in the background, and the agent reads your words in the same turn. When it is only writing, its answer stops where it is. In terminals that don't tell Ctrl+Enter from Enter, ctrl+x ctrl+s does the same, and the hint beside your words names the key that works in yours.
-- What you have sent and nobody has read yet can be changed. ↑ goes to it: enter edits one, delete removes it, shift+↑↓ moves it, and ctrl+enter sends it now. A click works too.
+- A plain Enter lets go of a command that only waits, such as `sleep`, `tail -f` or a loop that sleeps and looks. It goes on in the background two seconds later, and the agent reads your message. Tests and builds are waited for, as before.
+- What you have sent and nobody has read yet can be changed. ↑ goes to it: enter edits one, delete removes it, shift+↑↓ moves it, and ctrl+enter sends it now. The mouse does the same, and a click on the word for when changes it.
 - `/new`, `/resume` and `/fork` wait for the end of the turn, in their order, in place of "Still working". Ctrl+x enter does the same for a message and for a `!` command.
 - `whileWorking.enter`, also in `/config`: with `queue` Enter keeps a message for after this turn, and Tab sends it into the work.
 - The names `chat:submit`, `chat:sendNow` and `chat:queueSubmit` of Claude Code's keys work.

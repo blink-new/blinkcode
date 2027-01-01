@@ -766,6 +766,33 @@ pub(crate) fn goes_on_after_checks(line: &str) -> bool {
     (last + 1..parts.len()).any(may_change)
 }
 
+/// Whether somebody waits in this line for time to pass or for something to happen: `sleep`, a loop that sleeps and looks,
+/// `tail -f`. What else it does is for somebody else to say.
+pub(crate) fn has_a_wait(line: &str) -> bool {
+    const BEFORE: [&str; 9] = ["while", "until", "do", "if", "then", "else", "!", "time", "{"];
+    let follows = |words: &[String]| {
+        let is_it = |word: &String| {
+            word == "--follow"
+                || word.starts_with('-') && !word.starts_with("--") && word.contains(['f', 'F'])
+        };
+        words.iter().any(is_it)
+    };
+    split(line).unwrap_or_default().iter().any(|(part, _)| {
+        let words = words_of(part);
+        let from = words.iter().position(|word| !BEFORE.contains(&word.as_str())).unwrap_or(words.len());
+        let Some((name, rest)) = words[from..].split_first() else { return false };
+        match name.as_str() {
+            "sleep" | "wait" | "watch" => true,
+            "tail" | "journalctl" => follows(rest),
+            "docker" | "podman" | "kubectl" => {
+                rest.first().is_some_and(|word| word == "wait")
+                    || rest.iter().any(|word| word == "logs") && follows(rest)
+            }
+            _ => false,
+        }
+    })
+}
+
 /// Whether a line only tells Git about files. A hook of the project may still change some.
 pub(crate) fn only_tells_git(line: &str) -> bool {
     let parts = split(line).unwrap_or_default();
@@ -1509,6 +1536,28 @@ mod tests {
             "If the server is up, all tests pass.",
         ] {
             assert_eq!(claims(text), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_waits_is_seen() {
+        for line in [
+            "sleep 60",
+            "until curl -s localhost:3000; do sleep 2; done",
+            "for i in $(seq 9); do echo $i; sleep 1; done",
+            "while ! test -e go\ndo\n  sleep 1\ndone",
+            "tail -f log.txt",
+            "tail -n 5 -F log.txt | grep error",
+            "docker logs --follow web",
+            "kubectl wait --for=condition=ready pod/web",
+            "wait",
+        ] {
+            assert!(has_a_wait(line), "{line}");
+        }
+        for line in
+            ["cargo test", "tail -n 50 log.txt", "echo sleep 5", "docker build -f Dockerfile .", "./sleep.sh"]
+        {
+            assert!(!has_a_wait(line), "{line}");
         }
     }
 }

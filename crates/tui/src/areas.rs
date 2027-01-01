@@ -16,6 +16,8 @@ pub enum Hit {
     Item(usize),
     /// Number `n` of what waits over the prompt.
     InLine(usize),
+    /// When that one is read: at the next step, or after this turn.
+    When(usize),
     /// The agent with this id.
     Agent(String),
     /// All agents.

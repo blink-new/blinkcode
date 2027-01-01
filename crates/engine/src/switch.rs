@@ -87,6 +87,13 @@ impl Switches {
         its.for_each(|(_, switch)| switch.behind.cancel());
     }
 
+    /// Nobody waits any longer for this call of this agent.
+    pub fn send_one_behind(&self, agent: Option<&str>, id: &str) {
+        if let Some(switch) = self.of(agent, id) {
+            switch.behind.cancel();
+        }
+    }
+
     /// Until the call is stopped alone. Never for one that isn't there.
     pub async fn stopped(&self, agent: Option<&str>, id: &str) {
         match self.of(agent, id) {

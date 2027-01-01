@@ -519,6 +519,8 @@ impl App {
                 frame::choose(screen, place, row, signs::CHOSEN);
             }
             screen.areas.push(Area::new(row, place.left..place.right, Hit::InLine(at)));
+            let from = place.right.saturating_sub(text::width(hint));
+            screen.areas.push(Area::new(row, from..place.right, Hit::When(at)));
             before = when;
         }
         top

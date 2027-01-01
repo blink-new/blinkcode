@@ -9,19 +9,20 @@ use blinkcode_testkit::{Answers, Key, Reply, Terminal, look::is_idle};
 use serde_json::json;
 use support::{person::*, *};
 
-const WAITS: &str = "until [ -e go ]; do sleep 0.02; done; echo it came";
+/// It writes a file, so it works and doesn't only wait.
+const WORKS: &str = "echo on > it; until [ -e go ]; do sleep 0.02; done; echo it came";
 /// Ctrl+Enter, as a terminal with the kitty protocol sends it, and as xterm and tmux do.
 const CTRL_ENTER: [&[u8]; 2] = [b"\x1b[13;5u", b"\x1b[27;5;13~"];
 
 /// A command of the agent runs until somebody writes the file `go`.
 async fn with_a_command(answers: Answers, replies: &[&str]) -> (Stage, Terminal) {
-    let stage = Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": WAITS}))])]).await;
+    let stage = Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": WORKS}))])]).await;
     replies.iter().for_each(|text| stage.model.push(Reply::text(text)));
     let terminal =
         open_in(answers, &stage, &["--permission-mode", "default", "--allowed-tools", "Bash"], &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "begin");
-    terminal.wait_for("Run         until").unwrap();
+    terminal.wait_for("Run         echo").unwrap();
     (stage, terminal)
 }
 
@@ -66,6 +67,33 @@ async fn a_message_is_read_while_the_command_goes_on() {
             last_text(&stage.asked()[2]).contains("it came")
                 || stage.asked()[2].to_string().contains("bash_")
         );
+    }
+}
+
+/// A plain Enter is enough when the command only waits, and not when it works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_only_waits_goes_by_itself() {
+    for (command, goes) in [
+        ("sleep 600", true),
+        ("until [ -e go ]; do sleep 0.1; done", true),
+        ("for i in 1 2 3; do echo $i; sleep 300; done", true),
+        ("touch made; sleep 600", false),
+    ] {
+        let stage = Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": command}))])]).await;
+        stage.model.push(Reply::text("I look at it."));
+        let args = ["--permission-mode", "default", "--allowed-tools", "Bash"];
+        let terminal = open(&stage, &args, &[]);
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        say(&terminal, "begin");
+        terminal.wait_for("Run         ").unwrap();
+        sends(&terminal, "look at the log");
+        if goes {
+            terminal.wait_for("I look at it.").unwrap();
+            assert!(terminal.screen().contains("in the background"), "{command}: {}", terminal.screen());
+        } else {
+            tokio::time::sleep(std::time::Duration::from_millis(3_000)).await;
+            assert_eq!(stage.asked().len(), 1, "{command}: {}", terminal.screen());
+        }
     }
 }
 

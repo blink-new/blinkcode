@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 
 use blinkcode_protocol::{Command, Part};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Code, Effect, Key, Look};
+use blinkcode_tui::{Code, Effect, Input, Key, Look, Mouse, MouseKind};
 use serde_json::{Value, json};
 use support::*;
 
@@ -244,6 +244,31 @@ fn what_is_for_later_can_come_sooner() {
     engine.press(shift(Code::Down));
     engine.settle();
     assert_eq!((engine.unread.len(), engine.rows()), (1, vec!["soon".to_owned(), "later".to_owned()]));
+}
+
+/// The mouse: a click marks one, a second one brings it into the prompt, and one on the word for when changes that.
+#[test]
+fn a_click_does_what_the_keys_do() {
+    let mut engine = Engine::at_work();
+    engine.write("soon", Code::Enter);
+    engine.write("later", Code::Tab);
+    let click = |engine: &mut Engine, words: &str| {
+        let screen = engine.settle();
+        let (row, line) = screen.lines().enumerate().find(|(_, line)| line.contains(words)).unwrap();
+        let col = line[..line.find(words).unwrap()].chars().count();
+        for kind in [MouseKind::Press, MouseKind::Release] {
+            engine.person.app.input(Input::Mouse(Mouse { kind, col, row }));
+        }
+        engine.orders.extend(engine.person.sent());
+        engine.settle()
+    };
+    click(&mut engine, "after this turn");
+    assert_eq!(engine.unread.len(), 2);
+    click(&mut engine, "after this answer");
+    assert_eq!((engine.unread.len(), engine.rows()), (1, vec!["later".to_owned(), "soon".to_owned()]));
+    assert!(click(&mut engine, "soon").contains("enter edit"));
+    assert!(click(&mut engine, "soon").marks("soon"));
+    assert_eq!(engine.rows(), ["later"]);
 }
 
 /// Read in the meantime: it leaves the list, nothing is taken back, and it is said.

@@ -365,15 +365,7 @@ impl App {
             // An agent has no turn after this one.
             Ok(_) if self.shown_agent.is_some() => {}
             Ok(sent) => self.change(What::Delay(sent.parts)),
-            Err(0) if up => {
-                let Some(first) = self.line.later.first().filter(|first| first.is_prompt()) else {
-                    return self.say("The agent can't read a command, so it stays after this turn");
-                };
-                let sent =
-                    Sent { parts: self.what_goes_out(&first.draft), draft: first.draft.clone(), waits: true };
-                self.line.later.remove(0);
-                self.send_out(sent);
-            }
+            Err(0) if up => self.bring_forward(0),
             Err(later) => {
                 let other = if up { later - 1 } else { later + 1 };
                 if other < self.line.later.len() {
@@ -381,6 +373,25 @@ impl App {
                     self.line.marked = Some(if up { at - 1 } else { at + 1 });
                 }
             }
+        }
+    }
+
+    /// One for after this turn is for the next step now.
+    fn bring_forward(&mut self, later: usize) {
+        let Some(item) = self.line.later.get(later).filter(|item| item.is_prompt()) else {
+            return self.say("The agent can't read a command, so it stays after this turn");
+        };
+        let sent = Sent { parts: self.what_goes_out(&item.draft), draft: item.draft.clone(), waits: true };
+        self.line.later.remove(later);
+        self.send_out(sent);
+    }
+
+    /// A click on the word for when.
+    pub(super) fn change_when(&mut self, at: usize) {
+        match self.place_in_line(at) {
+            _ if self.is_editing_in_line() || self.shown_agent.is_some() => {}
+            Ok(sent) => self.change(What::Delay(sent.parts)),
+            Err(later) => self.bring_forward(later),
         }
     }
 
@@ -581,13 +592,10 @@ impl App {
     /// This one is read now. What was sent before it goes along.
     fn hurry_one(&mut self, at: usize) {
         if let Err(at) = self.place_in_line(at) {
-            let Some(item) = self.line.later.get(at).filter(|item| item.is_prompt()) else {
+            if !self.line.later.get(at).is_some_and(Later::is_prompt) {
                 return self.say("This runs after the turn");
-            };
-            let sent =
-                Sent { parts: self.what_goes_out(&item.draft), draft: item.draft.clone(), waits: true };
-            self.line.later.remove(at);
-            self.send_out(sent);
+            }
+            self.bring_forward(at);
         }
         self.line.marked = None;
         self.hurry();

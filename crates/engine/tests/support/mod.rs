@@ -463,6 +463,14 @@ impl Drop for GiveBack {
 }
 
 impl Permissions for Rules {
+    fn does(&self, command: &str, _: &std::path::Path) -> blinkcode_engine::Does {
+        if command.starts_with("sleep ") {
+            blinkcode_engine::Does::OnlyReads
+        } else {
+            blinkcode_engine::Does::Anything
+        }
+    }
+
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
         let tool = request.tool.to_owned();
         self.modes.lock().unwrap().push(request.mode);

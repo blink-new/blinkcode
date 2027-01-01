@@ -201,6 +201,24 @@ async fn what_has_not_begun_is_not_run() {
     is_whole(request);
 }
 
+/// A plain Enter lets go of a command that only waits. One that works stays where it is, and the words wait for it.
+#[tokio::test]
+async fn a_command_that_only_waits_is_let_go() {
+    let (stage, _, session) = with_a_command([bash(&["sleep 600"]), say("I look.")]).await;
+    session.send(prompt_of("look at the log")).await;
+    until_turn_ends(&session).await;
+    assert!(text_of(&results_of(&stage.requests()[1])[0]).contains("in the background"));
+    assert_eq!(read(&stage.requests()[1], "look at the log"), 1);
+
+    let (stage, tool, session) = with_a_command([bash(&["npm test && sleep 600"]), say("I look.")]).await;
+    session.send(prompt_of("look at the log")).await;
+    tokio::time::sleep(Duration::from_millis(2_600)).await;
+    assert_eq!(stage.requests().len(), 1, "it works, so it is waited for");
+    tool.ends.notify_one();
+    until_turn_ends(&session).await;
+    assert_eq!(text_of(&results_of(&stage.requests()[1])[0]), "it is over");
+}
+
 /// What was sent before with Enter goes along, in its order. Without words of its own the order hurries only those.
 #[tokio::test]
 async fn what_waits_already_is_hurried_too() {

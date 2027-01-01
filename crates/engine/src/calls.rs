@@ -16,7 +16,7 @@ use tokio::{
     task::{JoinSet, spawn_blocking},
     time::Instant,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
     Does, Files, PermissionCheck, Verdict, Watch,
@@ -35,6 +35,8 @@ struct Interrupted;
 
 /// Whoever waits longer than this is told for what.
 const UNNOTICED: Duration = Duration::from_millis(300);
+/// So long a command that only waits may still come to its end after the person has written.
+const MAY_END: Duration = Duration::from_secs(2);
 /// Calls that only read run side by side, up to this many.
 const SIDE_BY_SIDE: usize = 10;
 /// A last line of defence. Tools limit their results far below this and say where the rest is.
@@ -253,6 +255,10 @@ impl AgentHost {
             Access::Read { paths } | Access::Write { paths } => paths.clone(),
             _ => Vec::new(),
         };
+        let _let_go = self.only_waits(&access).then(|| {
+            let (host, id) = (Arc::clone(&self), id.clone());
+            AbortOnDropHandle::new(tokio::spawn(async move { host.let_go_when_spoken_to(&id).await }))
+        });
         let Ok(watch) = self.watch(&id, &access, &context.confinement, &cancel).await else {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         };
@@ -279,6 +285,24 @@ impl AgentHost {
         result.content.extend(told.map(|text| ToolContent::Text { text }));
         let told = result.content.len().saturating_sub(of_the_tool);
         self.finish(&id, result, took, with_told(display, told))
+    }
+
+    /// A command that works is waited for when the person says something. One that only lets time pass isn't worth that.
+    fn only_waits(&self, access: &Access) -> bool {
+        let Access::Execute { command, cwd, .. } = access else { return false };
+        checks::has_a_wait(command) && self.shared.parts.permissions.does(command, cwd) == Does::OnlyReads
+    }
+
+    /// Such a command goes on in the background soon after the person has written, so that they are read.
+    async fn let_go_when_spoken_to(&self, id: &str) {
+        loop {
+            self.is_spoken_to().await;
+            tokio::time::sleep(MAY_END).await;
+            // They can have taken it back.
+            if self.has_prompt() {
+                return self.shared.switches.send_one_behind(self.id.as_deref(), id);
+            }
+        }
     }
 
     /// Instructions of a folder count from the moment work gets there. They go into the result,
