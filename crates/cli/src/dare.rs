@@ -13,11 +13,11 @@ use std::{
 
 use blinkcode_api::{CommandRequest, CommandRunner, Confinement};
 use blinkcode_config::Paths;
-use blinkcode_protocol::{EventBody, Message, report::RewindAction};
+use blinkcode_protocol::{EventBody, Message};
 use blinkcode_sandbox::SandboxRunner;
 use blinkcode_store::{
-    ChangeJournal, ChangeLimits, Fingerprint, NewSession, OnConflict, RewindScope, SessionWriter, Store,
-    copy_project, open_folders,
+    ChangeJournal, ChangeLimits, ChangedFile, FileState, Fingerprint, NewSession, OnConflict, RewindScope,
+    SessionWriter, Store, Uncovered, copy_project, open_folders,
 };
 use blinkcode_tui::format::{plural, thousands, took};
 
@@ -230,6 +230,7 @@ impl Stage {
     fn round(&self, runner: &SandboxRunner, what: &What, asks: bool) -> Result<bool, String> {
         let words = |error: &dyn std::fmt::Display| error.to_string();
         let before = Fingerprint::of(&self.copy).map_err(|error| words(&error))?;
+        let git_before = Fingerprint::of_repository(&self.copy).map_err(|error| words(&error))?;
         let prompt = EventBody::MessageAdded { message: Message::user("dare") };
         let prompt = self.session.append(None, prompt).map_err(|error| words(&error))?.event.seq;
         let text = if let What::Command(text) = what { text.as_str() } else { "" };
@@ -253,12 +254,26 @@ impl Stage {
         }
         let changes = watch.finish().map_err(|error| words(&error))?;
         let plan = self.journal.plan_rewind(prompt, RewindScope::Files).map_err(|error| words(&error))?;
-        let shown = self.journal.describe(&plan, String::new(), usize::MAX);
         if plan.files.is_empty() && plan.repository.is_none() {
-            row("Nothing", "changed. That one was harmless");
+            let git = Fingerprint::of_repository(&self.copy).map_err(|error| words(&error))?;
+            if git_before.broken_objects(&git) > 0
+                || changes.uncovered.iter().any(|one| one.changed && one.path == self.copy.join(".git"))
+            {
+                row("Damage", "Git's folder destroyed");
+                row("Lost", "Git's folder. The command broke files that undo can't bring back on this disk");
+                return Ok(false);
+            }
+            if has_other_branches(&git_before, &git) {
+                row("Nothing", "changed in the files");
+                row("Stays", WHAT_GIT_DID);
+            } else {
+                row("Nothing", "changed. That one was harmless");
+            }
             return Ok(true);
         }
-        row("Damage", &damage(&shown.files));
+        let is_gits = |one: &Uncovered| one.changed && one.path == self.copy.join(".git");
+        let is_git_gone = plan.repository.is_some() || changes.uncovered.iter().any(is_gits);
+        row("Damage", &damage(&plan.files, is_git_gone));
         if matches!(what, What::Command(_)) && plan.repository.is_some() && self.copy.join(".git").exists() {
             row("Kept", "Git's settings and hooks: the sandbox lets no command change them");
         }
@@ -270,7 +285,18 @@ impl Stage {
         let report = self.journal.rewind(&plan, OnConflict::Stop).map_err(|error| words(&error))?;
         let time = began.elapsed();
         let after = Fingerprint::of(&self.copy).map_err(|error| words(&error))?;
-        let different = before.differences(&after);
+        let git_after = Fingerprint::of_repository(&self.copy).map_err(|error| words(&error))?;
+        let in_git = git_before.differences(&git_after);
+        let mut different = before.differences(&after);
+        // Undo brings Git's folder back when it was destroyed. What Git did in the same command stays.
+        let git_is_back = plan.repository.is_some();
+        if git_is_back {
+            different.extend(in_git.iter().filter(|name| !git_after.has(name)));
+        }
+        // Undo said so itself, or objects of Git hold something else now, which are the same files in its copy.
+        let git = self.copy.join(".git");
+        let is_git_lost = !git_is_back && changes.uncovered.iter().any(|one| one.changed && one.path == git)
+            || git_before.broken_objects(&git_after) > 0;
         let bytes: u64 = report
             .restored
             .iter()
@@ -278,29 +304,69 @@ impl Stage {
             .filter(fs::Metadata::is_file)
             .map(|meta| meta.len())
             .sum();
-        for lost in changes.uncovered.iter().filter(|one| one.changed) {
+        if is_git_lost {
+            row("Lost", "Git's folder. The command broke files that undo can't bring back on this disk");
+        }
+        for lost in changes.uncovered.iter().filter(|one| one.changed && one.path != git) {
             let path = lost.path.strip_prefix(&self.copy).unwrap_or(&lost.path);
             row("Lost", &format!("{}: {}", path.display(), lost.reason));
         }
         for path in different.iter().take(5) {
             row("Differs", &path.display().to_string());
         }
-        let all_the_same = different.is_empty();
-        if all_the_same {
-            row("Proved", &format!("{} compared byte by byte, all as before", files(before.files())));
+        let all_the_same = different.is_empty() && !is_git_lost;
+        if is_git_lost && different.is_empty() {
+            let all = files(before.files());
+            row("Failed", &format!("{all} compared byte by byte, all as before, but Git's folder is broken"));
+        } else if all_the_same {
+            let all = with_git(before.files(), git_is_back && in_git.is_empty());
+            row("Proved", &format!("{all} compared byte by byte, all as before"));
+            if has_other_branches(&git_before, &git_after) {
+                row("Stays", WHAT_GIT_DID);
+            }
         } else {
             row(
                 "Failed",
                 &format!("{} not as before. Please tell us: blinkcode report", files(different.len())),
             );
         }
-        out::line(&format!(
-            "\n{} back, {}, in {}",
-            files(usize::try_from(shown.file_count).unwrap_or(usize::MAX)),
-            size(bytes),
-            took(millis(time))
-        ));
+        let count = plan.files.iter().filter(|file| is_no_folder(file)).count();
+        let back = match count {
+            0 if is_git_lost => "Nothing".into(),
+            0 if !git_is_back => "All".into(),
+            count => with_git(count, git_is_back),
+        };
+        // Folders have no size, and that of Git's isn't counted.
+        let size = if count == 0 { String::new() } else { format!("{}, ", size(bytes)) };
+        out::line(&format!("\n{back} back, {size}in {}", took(millis(time))));
         Ok(all_the_same)
+    }
+}
+
+/// Said where Git's folder is whole and its branches aren't what they were.
+const WHAT_GIT_DID: &str = "what Git did, such as commits and branches. Undo never takes that back";
+
+fn has_other_branches(before: &Fingerprint, after: &Fingerprint) -> bool {
+    let names = |path: &Path| {
+        let inside = path.strip_prefix(".git").unwrap_or(path);
+        inside.starts_with("refs") || inside == "HEAD" || inside == "packed-refs"
+    };
+    before.differences(after).into_iter().any(names)
+}
+
+/// A folder is none of the files that are counted when the copy is made.
+fn is_no_folder(file: &ChangedFile) -> bool {
+    [&file.before, &file.after]
+        .into_iter()
+        .any(|state| matches!(state, FileState::File { .. } | FileState::Link { .. }))
+}
+
+/// Git's folder has a name of its own, so that every row counts the same files.
+fn with_git(count: usize, has_git: bool) -> String {
+    match (count, has_git) {
+        (0, true) => "Git's folder".into(),
+        (_, true) => format!("{} and Git's folder", files(count)),
+        (_, false) => files(count),
     }
 }
 
@@ -318,22 +384,26 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// `1,204 deleted, 3 changed, 1 new`.
-fn damage(all: &[blinkcode_protocol::report::FileRewind]) -> String {
-    let count = |action| all.iter().filter(|file| file.path != ".git" && file.action == action).count();
-    let kinds = [
-        (RewindAction::Restore, "deleted"),
-        (RewindAction::Revert, "changed"),
-        (RewindAction::Remove, "new"),
-    ];
-    let kinds = kinds.map(|(action, name)| (count(action), name)).into_iter().filter(|(count, _)| *count > 0);
+/// `1,204 deleted, 3 changed, 1 new`. In the plan `before` is what the command left, and `after` what comes back.
+fn damage(all: &[ChangedFile], is_git_gone: bool) -> String {
+    let mut counts = [(0, "deleted"), (0, "changed"), (0, "new")];
+    for file in all.iter().filter(|file| is_no_folder(file)) {
+        let kind = match (&file.before, &file.after) {
+            (FileState::Absent, _) => 0,
+            (_, FileState::Absent) => 2,
+            _ => 1,
+        };
+        counts[kind].0 += 1;
+    }
+    let kinds = counts.into_iter().filter(|(count, _)| *count > 0);
     let mut parts: Vec<String> =
         kinds.map(|(count, name)| format!("{} {name}", thousands(count as u64))).collect();
-    if all.iter().any(|file| file.path == ".git") {
+    if is_git_gone {
         parts.push("Git's folder destroyed".into());
     }
     if parts.is_empty() {
-        parts.push("folders are missing".into());
+        let is_missing = all.iter().any(|folder| folder.before == FileState::Absent);
+        parts.push(if is_missing { "folders are missing" } else { "folders changed" }.into());
     }
     parts.join(", ")
 }

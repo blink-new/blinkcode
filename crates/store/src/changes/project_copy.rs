@@ -14,6 +14,7 @@ use std::{
 use super::{
     ChangeLimits, UncoveredReason, db,
     place::{self, Kind},
+    repository::is_passing,
     walk::{self, threads},
 };
 use crate::{Result, StoreError, fsio};
@@ -66,6 +67,59 @@ impl Fingerprint {
             Ok(())
         })?;
         Ok(Self { parts: parts.into_inner().unwrap_or_else(PoisonError::into_inner) })
+    }
+
+    /// Every file in Git's own folder, which the walk above passes by. Without one it is empty.
+    pub fn of_repository(root: &Path) -> Result<Self> {
+        let mut files = Vec::new();
+        let mut open = vec![root.join(".git")];
+        while let Some(folder) = open.pop() {
+            // A command can take away a folder, and the right to read one.
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => open.push(entry.path()),
+                    Ok(kind) if kind.is_file() && !is_passing(&entry.file_name().to_string_lossy()) => {
+                        files.push(entry.path());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let parts = Mutex::new(BTreeMap::new());
+        in_threads(files.len(), |at| {
+            let path = &files[at];
+            let (file, meta) = match place::open_inside(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                opened => opened.map_err(StoreError::io(path))?,
+            };
+            let hash = db::hash_file(&file).map_err(StoreError::io(path))?;
+            let part = Part::File { hash, bytes: meta.len(), mode: place::stat_of(&meta).mode & 0o777 };
+            let name = path.strip_prefix(root).unwrap_or(path).to_owned();
+            parts.lock().unwrap_or_else(PoisonError::into_inner).insert(name, part);
+            Ok(())
+        })?;
+        Ok(Self { parts: parts.into_inner().unwrap_or_else(PoisonError::into_inner) })
+    }
+
+    /// Whether there is something by this name.
+    pub fn has(&self, name: &Path) -> bool {
+        self.parts.contains_key(name)
+    }
+
+    /// Git's objects that are there and hold something else. Git itself never does that: their names say what is in them.
+    pub fn broken_objects(&self, now: &Self) -> usize {
+        let is_object = |name: &Path| {
+            let name = name.strip_prefix(".git/objects").ok().and_then(|name| name.to_str());
+            name.is_some_and(|name| !name.starts_with("info") && !name.contains("multi-pack-index"))
+        };
+        // Other rights break nothing.
+        let holds = |part: &Part| match part {
+            Part::File { hash, .. } => Some(hash.clone()),
+            _ => None,
+        };
+        let is_broken =
+            |name: &Path, part: &Part| now.parts.get(name).is_some_and(|now| holds(now) != holds(part));
+        self.parts.iter().filter(|(name, part)| is_object(name) && is_broken(name, part)).count()
     }
 
     /// Files and links, without folders.
