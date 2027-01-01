@@ -7,7 +7,7 @@ use std::fs;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_chosen, is_idle, is_over},
+    look::{Marks as _, has_begun, is_chosen, is_idle, is_over},
 };
 use serde_json::{Value, json};
 use support::{person::*, *};
@@ -51,13 +51,22 @@ fn clear(terminal: &Terminal) {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
 }
 
-/// The last prompt and its files go back, with the choice of this number.
-fn undo(terminal: &Terminal, choice: &str) {
+/// This prompt goes back, with the choice of this number. The line about /redo can be there from the step before, so
+/// what this step itself does is waited for: the answer goes, and then the prompt stands in the field.
+fn undo(terminal: &Terminal, choice: &str, prompt: &str) {
     asked(terminal, "/undo");
     terminal.type_text(choice).unwrap();
-    terminal
-        .wait_until("the step to be told", |screen| screen.contains(LINE) && !screen.contains(LEAVE))
-        .unwrap();
+    let answer = format!("Did {prompt}.");
+    let is_done = |screen: &str| !screen.contains(&answer) && screen.marks(prompt);
+    terminal.wait_until("the step to be told", |screen| screen.contains(LINE) && is_done(screen)).unwrap();
+    clear(terminal);
+}
+
+/// The files of the last prompt go back, and the conversation stays. It is the first step of its session.
+fn undo_only_the_files(terminal: &Terminal) {
+    asked(terminal, "/undo");
+    terminal.type_text("2").unwrap();
+    terminal.wait_until("the step to be told", |screen| screen.contains(LINE)).unwrap();
     clear(terminal);
 }
 
@@ -78,7 +87,7 @@ fn files(stage: &Stage) -> [String; 3] {
 async fn redo_names_the_new_work_and_takes_none_of_it_without_a_yes() {
     let (stage, terminal) = begin().await;
     turn(&stage, &terminal, "alpha", &[("old.txt", "old\n")]);
-    undo(&terminal, "1");
+    undo(&terminal, "1", "alpha");
     assert_eq!(files(&stage), ["", "", ""]);
     turn(&stage, &terminal, "beta", &[("new.txt", "new\n"), ("more.txt", "more\n")]);
     let new = files(&stage);
@@ -125,7 +134,11 @@ async fn redo_asks_after_every_kind_of_step() {
     let (stage, terminal) = begin().await;
     turn(&stage, &terminal, "alpha", &[("old.txt", "old\n")]);
     for choice in ["2", "3"] {
-        undo(&terminal, choice);
+        if choice == "2" {
+            undo_only_the_files(&terminal)
+        } else {
+            undo(&terminal, choice, "alpha")
+        }
         turn(&stage, &terminal, "beta", &[]);
         let screen = asked(&terminal, "/redo");
         assert!(screen.contains("1 prompt since then would go"), "{choice}: {screen}");
@@ -137,8 +150,8 @@ async fn redo_asks_after_every_kind_of_step() {
         assert_eq!(files(&stage), ["old\n", "", ""], "{choice}");
     }
     turn(&stage, &terminal, "gamma", &[("more.txt", "more\n")]);
-    undo(&terminal, "1");
-    undo(&terminal, "1");
+    undo(&terminal, "1", "gamma");
+    undo(&terminal, "1", "alpha");
     turn(&stage, &terminal, "delta", &[("new.txt", "new\n")]);
     let screen = asked(&terminal, "/redo");
     assert!(screen.contains("1 file and 1 prompt since then would go"), "{screen}");
@@ -153,7 +166,7 @@ async fn redo_asks_after_every_kind_of_step() {
 async fn redo_asks_about_what_the_person_did() {
     let (stage, terminal) = begin().await;
     turn(&stage, &terminal, "alpha", &[("old.txt", "old\n")]);
-    undo(&terminal, "1");
+    undo(&terminal, "1", "alpha");
     terminal.type_text("! echo hello").unwrap();
     terminal.wait_for("echo hello").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -164,7 +177,7 @@ async fn redo_asks_about_what_the_person_did() {
     terminal.wait_for("Did alpha.").unwrap();
     clear(&terminal);
 
-    undo(&terminal, "1");
+    undo(&terminal, "1", "alpha");
     stage.write("old.txt", "by hand\n");
     let screen = asked(&terminal, "/redo");
     assert!(screen.contains("You changed what the redo would bring back"), "{screen}");
@@ -186,7 +199,7 @@ async fn a_file_that_undo_took_away_can_be_made_again() {
         terminal.wait_until("the session to begin", has_begun).unwrap();
         terminal.wait_until("an empty prompt", is_idle).unwrap();
         turn(&stage, &terminal, "alpha", &[("new.txt", "first\n")]);
-        undo(&terminal, "1");
+        undo(&terminal, "1", "alpha");
         assert_eq!(files(&stage)[1], "");
         turn(&stage, &terminal, "beta", &[("new.txt", "second\n")]);
         assert_eq!(files(&stage)[1], "second\n", "home: {is_home}");

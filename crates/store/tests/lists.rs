@@ -66,15 +66,27 @@ fn the_session_used_last_is_found_when_its_program_was_killed() {
     add(&session, user("go on"));
     drop(session);
     for damage in ["none", "missing", "cut off"] {
-        fs::copy(file(&killed, &old), file(&place.store, &old)).unwrap();
-        let index = index_file(&place);
+        // A data folder that no program has open, or Windows wouldn't let go of its index.
+        let data = place.dir.path().join(damage);
+        let store = Store::open(&data).unwrap();
+        for entry in fs::read_dir(file(&place.store, &old).parent().unwrap()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().extension().is_some_and(|ending| ending == "jsonl") {
+                fs::copy(entry.path(), file(&store, &old).with_file_name(entry.file_name())).unwrap();
+            }
+        }
+        store.refresh_index().unwrap();
+        assert_eq!(store.latest(&project).unwrap().unwrap().id, new, "before it went on");
+        drop(store);
+        let index = data.join("sessions").join(index_file(&place).file_name().unwrap());
         match damage {
             "missing" => fs::remove_file(&index).unwrap(),
             "cut off" => fs::File::options().write(true).open(&index).unwrap().set_len(5_000).unwrap(),
             _ => {}
         }
         // As the next start of the program finds it.
-        let store = Store::open(place.store.data()).unwrap();
+        let store = Store::open(&data).unwrap();
+        fs::copy(file(&killed, &old), file(&store, &old)).unwrap();
         assert_eq!(
             store.latest(&project).unwrap().unwrap().id,
             old,
