@@ -60,7 +60,7 @@ use crate::{
     },
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, assemble, look_for_new, payer::Payer},
+    session::{Assembled, Failure, GoesOn, Held, Live, Request, assemble, look_for_new, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -292,6 +292,8 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
+    /// The mode it has from its first moment, when that isn't the one in `start`.
+    goes_on_in: Option<PermissionMode>,
     /// The kinds of agents, those of the person and ours.
     kinds: [Vec<(String, String)>; 2],
     is_bare: bool,
@@ -311,9 +313,10 @@ struct Started {
     _scratch: Option<TempDir>,
 }
 
-async fn start(args: &RunArgs) -> Result<Started, Failure> {
+async fn start(args: &RunArgs, goes_on: GoesOn) -> Result<Started, Failure> {
     let Assembled { session, session_id, start, scratch, config, model, live, held, skills, kinds, handles } =
-        assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
+        assemble(Request { args, attended: true, has_screen: true, folder: None, goes_on: Some(goes_on) })
+            .await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -344,6 +347,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         commands: commands::of(skills),
         effort,
         start,
+        goes_on_in: handles.goes_on_in,
         kinds,
         is_bare: args.bare,
         facts,
@@ -508,7 +512,10 @@ async fn relay(
         }
         Source::File(shown) => (true, shown),
     };
-    let mut now = match start(&args).await {
+    // The command line goes before the session it opens, and not before those that come later.
+    let as_left = !(is_its_own && shown.is_none() && args.mode().is_some());
+    let goes_on = GoesOn { as_left, chosen: background.chosen().mode(), shown };
+    let mut now = match start(&args, goes_on).await {
         Ok(mut started) => {
             if is_its_own {
                 let chosen = Chosen::of(&started.before, &started.client);
@@ -535,6 +542,7 @@ async fn relay(
     let provider = now.started.start["provider"].as_str().unwrap_or_default();
     let refused = background.chosen().take_refused(&now.started.live, &now.started.client, provider);
     refused.into_iter().for_each(|why| inbox.send(notice(why)));
+    background.chosen().goes_on_in(now.started.goes_on_in);
     let chosen = background.chosen().clone();
     if is_its_own {
         // Nobody should find out by a file that was changed.
@@ -625,6 +633,11 @@ async fn relay(
                             // Nothing was said in it, so it leaves no trace.
                             tokio::spawn(takeover::end(old, true));
                             now.was_used = true;
+                            // What the person has chosen until now comes along, before anything runs.
+                            let chosen = background.chosen().clone();
+                            for command in chosen.commands() {
+                                now.started.session.send(command).await;
+                            }
                             now.started.session.send(prompt).await;
                         }
                     }

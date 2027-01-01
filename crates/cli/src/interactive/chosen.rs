@@ -76,6 +76,11 @@ impl Chosen {
         self.mode
     }
 
+    /// The mode the session began in, also when nobody chose it there. The next session goes on with it.
+    pub fn goes_on_in(&mut self, mode: Option<PermissionMode>) {
+        self.mode = self.mode.or(mode);
+    }
+
     /// Takes out what this session may not have, and says why. It is no choice from then on, so it is said once and not
     /// at every session that follows.
     pub fn take_refused(&mut self, live: &Live, client: &Client, provider: &str) -> Vec<String> {

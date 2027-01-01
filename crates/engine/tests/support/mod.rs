@@ -722,6 +722,7 @@ pub struct Stage {
     pub opening: Option<String>,
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
+    pub goes_on_in: Option<PermissionMode>,
     pub resume: Option<Resume>,
     pub compaction: Compaction,
     pub hooks: Hooks,
@@ -773,6 +774,7 @@ impl Stage {
                 ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
+            goes_on_in: None,
             resume: None,
             compaction: Compaction::default(),
             hooks: Hooks::default(),
@@ -839,6 +841,7 @@ impl Stage {
                 model: "main".into(),
                 effort: None,
                 permission_mode: self.mode,
+                goes_on_in: self.goes_on_in,
                 system_prompt: "You are a test.".into(),
                 opening: self.opening.clone(),
                 opening_rest: None,

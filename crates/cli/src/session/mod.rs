@@ -45,6 +45,7 @@ use std::{
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
+use blinkcode_protocol::PermissionMode;
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -144,6 +145,19 @@ pub struct Request<'a> {
     pub has_screen: bool,
     /// The folder to work in. Absent, the one the program is in.
     pub folder: Option<PathBuf>,
+    /// For a person on our screen. A script and another program say the mode with every start.
+    pub goes_on: Option<GoesOn>,
+}
+
+/// What of the time before counts for the mode of a session.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GoesOn {
+    /// The mode in which this session was left. Not when the command line that opens it names one.
+    pub as_left: bool,
+    /// What the person chose in the session before a new one.
+    pub chosen: Option<PermissionMode>,
+    /// What stood on the screen until now.
+    pub shown: Option<PermissionMode>,
 }
 
 pub struct Assembled {

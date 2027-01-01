@@ -6,8 +6,9 @@ mod support;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_idle},
+    look::{has_begun, is_chosen, is_idle},
 };
+use serde_json::json;
 use support::{person::*, *};
 
 const GLM: &str = "zai/glm-5.4";
@@ -244,4 +245,135 @@ async fn a_refused_model_is_said_once() {
     asks(&terminal, "third", "Three.");
     assert!(!terminal.screen().contains("The model stays"), "{}", terminal.screen());
     assert_eq!(leave(terminal), 0);
+}
+
+/// 4S2: whoever left a session in a stricter mode comes back in that one, however full access came to be the start. The
+/// first call of the first turn asks already.
+struct Left<'a> {
+    /// How the session is begun, and with which mode in the settings.
+    begins: (&'a [&'a str], &'a str),
+    /// Whether the person goes from full access to asking there. Else it asks from its start.
+    changes: bool,
+    /// The same for the way back. Without `-c` it is `/resume` from another session.
+    comes_back: (&'a [&'a str], &'a str),
+}
+
+const FULL: &str = "--dangerously-skip-permissions";
+const BACK: &[&str] = &["-c", "write it"];
+
+async fn still_asks(Left { begins: (begins, settings), changes, comes_back: (comes_back, later) }: Left<'_>) {
+    let mode = |mode: &str| json!({"permissions": {"defaultMode": mode}}).to_string();
+    let stage = stage(&["One."]).await;
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, mode(settings)).unwrap();
+    let terminal = open(&stage, begins, &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    if changes {
+        terminal.wait_for("Full access on").unwrap();
+        say(&terminal, "/mode default");
+    }
+    terminal.wait_for("Ask first on").unwrap();
+    asks(&terminal, "first", "One.");
+    say(&terminal, "/rename shop");
+    terminal.wait_for("“shop” now").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    std::fs::write(&file, mode(later)).unwrap();
+    let write = json!({"file_path": "ran.txt", "content": "x"});
+    stage.model.push(Reply::tool_calls(&[("w", "Write", write)]));
+    stage.model.push(Reply::text("Two."));
+    let terminal = open(&stage, comes_back, &[]);
+    if comes_back.len() == 1 {
+        // From a session with full access on the screen into the one that asks.
+        terminal.wait_for("Full access on").unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        say(&terminal, "/resume shop");
+        terminal.wait_for("Ask first, as in that session").unwrap();
+        say(&terminal, "write it");
+    }
+    let is_asked = |screen: &str| is_chosen(screen, "1 Yes");
+    let screen = terminal.wait_until("a question", is_asked).unwrap();
+    assert!(screen.contains("ran.txt"), "{screen}");
+    assert!(!stage.project.path().join("ran.txt").exists(), "it was written without a yes");
+    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for("Ask first on").unwrap();
+    assert!(!screen.contains("Full access on"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_access_of_an_earlier_command_line_is_over() {
+    still_asks(Left { begins: (&[FULL], "default"), changes: true, comes_back: (BACK, "default") }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_access_in_the_settings_is_not_for_a_session_that_asks() {
+    still_asks(Left { begins: (&[], "bypass"), changes: true, comes_back: (BACK, "bypass") }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_access_on_the_screen_is_not_for_a_session_that_asks() {
+    still_asks(Left { begins: (&[FULL], "default"), changes: true, comes_back: (&[FULL], "default") }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_always_asked_still_does() {
+    still_asks(Left { begins: (&[], "default"), changes: false, comes_back: (BACK, "bypass") }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_asks_by_its_command_line_still_does() {
+    let begins = (&["--permission-mode", "default"][..], "bypass");
+    still_asks(Left { begins, changes: false, comes_back: (BACK, "bypass") }).await;
+}
+
+/// A new session doesn't take full access along either, once the settings don't give it any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_has_no_full_access_that_nothing_gives_it() {
+    let stage = stage(&["One."]).await;
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"permissions": {"defaultMode": "bypass"}}"#).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    for (command, mode) in [("/mode default", "Ask first on"), ("/mode bypass", "Full access on")] {
+        say(&terminal, command);
+        terminal.wait_for(mode).unwrap();
+    }
+    asks(&terminal, "first", "One.");
+    std::fs::write(&file, r#"{"permissions": {"defaultMode": "default"}}"#).unwrap();
+    goes(&terminal, "/clear", "One.");
+    let screen = terminal.wait_for("Ask first on").unwrap();
+    assert!(!screen.contains("Full access on"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// The other way round nothing is taken from anybody: what the command line says holds, and it is what the session was
+/// left in for the next time.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_command_line_is_what_a_session_was_left_in() {
+    let stage = stage(&["One."]).await;
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"permissions": {"defaultMode": "default"}}"#).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.press(Key::ShiftTab).unwrap();
+    terminal.wait_for("Accept edits on").unwrap();
+    asks(&terminal, "first", "One.");
+    assert_eq!(leave(terminal), 0);
+    for (arguments, mode) in [
+        (&["-c", "--dangerously-skip-permissions"][..], "Full access on"),
+        (&["-c"], "Ask first on"),
+        (&["-c", "--permission-mode", "plan"], "Plan mode on"),
+        (&["-c"], "Plan mode on"),
+    ] {
+        let terminal = open(&stage, arguments, &[]);
+        terminal.wait_for("One.").unwrap();
+        terminal.wait_for(mode).unwrap();
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        assert!(terminal.screen().contains(mode), "{arguments:?}: {}", terminal.screen());
+        assert_eq!(leave(terminal), 0);
+    }
 }

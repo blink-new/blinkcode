@@ -11,7 +11,7 @@ use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Paths};
 use blinkcode_models::Profile;
 
 use super::{
-    Failure, Live, Notes, Request,
+    Failure, GoesOn, Live, Notes, Request,
     provider::{Provider, connect},
     saved::{Saved, open_session},
     settings::{Loaded, load, load_config},
@@ -30,6 +30,7 @@ pub struct Ground<'a> {
     pub cli: &'a RunArgs,
     /// Whether somebody is there to answer questions.
     pub attended: bool,
+    pub goes_on: Option<GoesOn>,
     pub notes: Notes,
     pub cwd: PathBuf,
     /// The settings at the start.
@@ -53,7 +54,7 @@ pub struct Ground<'a> {
 impl<'a> Ground<'a> {
     /// Reads the settings, signs in and opens the session file.
     pub async fn find(request: Request<'a>) -> Result<Self, Failure> {
-        let Request { args: cli, attended, has_screen, folder } = request;
+        let Request { args: cli, attended, has_screen, folder, goes_on } = request;
         let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
         let cwd = folder.map_or_else(std::env::current_dir, Ok);
@@ -77,6 +78,7 @@ impl<'a> Ground<'a> {
         Ok(Self {
             cli,
             attended,
+            goes_on,
             notes,
             cwd,
             config,

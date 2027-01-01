@@ -40,6 +40,8 @@ pub struct Replay {
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub permission_mode: Option<PermissionMode>,
+    /// That mode was chosen while the session went on, and isn't just the one it began with.
+    pub mode_was_chosen: bool,
     pub cwd: Option<PathBuf>,
     /// The highest turn number so far.
     pub turn: u64,
@@ -457,7 +459,9 @@ impl Replay {
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),
-            Some(EventBody::PermissionModeChanged { mode }) if ours => self.permission_mode = Some(*mode),
+            Some(EventBody::PermissionModeChanged { mode }) if ours => {
+                (self.permission_mode, self.mode_was_chosen) = (Some(*mode), true);
+            }
             _ => {}
         }
     }
