@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::{
     out,
+    provider_key::NONE_NEEDED,
     session::{Live, problems, refuses, spent_in_words, zero_retention},
 };
 
@@ -31,9 +32,14 @@ pub struct About {
 pub fn rows(about: &About, config: &Config) -> Vec<(String, String)> {
     let About { start, live, .. } = about;
     let text = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
+    let (_, client, _) = about.providers.of(start["model"].as_str().unwrap_or_default());
+    let source = match text("key_source").as_str() {
+        NONE_NEEDED => "needs no key".to_owned(),
+        source => source.to_owned(),
+    };
     let mut out = vec![
         ("Session".to_owned(), text("session_id")),
-        ("Sign-in".to_owned(), format!("{}, {}", text("provider"), text("key_source"))),
+        ("Sign-in".to_owned(), format!("{}, {source}", client.endpoint().title())),
     ];
     let read = Instructions::load(config, &refuses(config));
     let read = read.files().iter().filter(|file| file.state == InstructionState::Loaded);
