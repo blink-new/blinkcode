@@ -129,11 +129,11 @@ Let it use GitHub, Figma, Playwright, Sentry and any other tool that has an MCP 
 | Undo commands | ✓ | partly | – | ✓ |
 | Reads `CLAUDE.md` | ✓ | ✓ | opt-in | ✓ |
 
-<sub>¹ macOS and Linux. Codex has one on Windows, too. OpenCode's undo needs a Git project. From each project's documentation, January 1, 2027. [Something wrong?](https://github.com/blink-new/blinkcode/issues/new/choose)</sub>
+<sub>¹ macOS and Linux. Codex has one on Windows, too. OpenCode's undo needs a Git project and leaves out ignored files such as `.env`. From each project's documentation, January 1, 2027. [Something wrong?](https://github.com/blink-new/blinkcode/issues/new/choose)</sub>
 
 ## Coming from Claude Code, Codex or OpenCode?
 
-Run `blinkcode` in the same folder. It finds your MCP servers and settings, and you choose what to bring. It can also continue a session you started there. Your old setup stays as it is.
+Run `blinkcode` in the same folder. It finds your MCP servers and settings, and you choose what to bring. If a session there stopped halfway, it can continue it. Your old setup stays as it is.
 
 ## For teams
 
@@ -141,7 +141,7 @@ Run `blinkcode` in the same folder. It finds your MCP servers and settings, and 
 - **No telemetry:** prompts go to the model provider you choose. There is no Blink server in between unless you use a Blink account.
 - **Your own cloud or gateway:** Amazon Bedrock, Google Vertex AI, Microsoft Foundry, or any address of your own.
 - **Company rules:** one [managed file](https://github.com/blink-new/blinkcode/blob/main/docs/spec.md) decides which models, commands and servers are allowed. Your device management can deliver it.
-- **Spending limits:** `--max-budget-usd` stops a run before it costs more.
+- **Spending limits:** set one for a day or a month in the settings, or for one run with `--max-budget-usd`.
 
 ## FAQ
 
