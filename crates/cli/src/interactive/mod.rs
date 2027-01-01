@@ -29,7 +29,7 @@ mod trust;
 
 use std::{
     io::IsTerminal,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -729,6 +729,9 @@ async fn relay(
                             *running = now.changing.running();
                             may_have_changed
                         });
+                        if may_have_changed {
+                            inbox.branch(folder::branch(Path::new(now.started.facts.folder())));
+                        }
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
                             inbox.preview(request_id, path, change.text, change.is_new);
                         }

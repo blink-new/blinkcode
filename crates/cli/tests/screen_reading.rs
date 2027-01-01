@@ -573,6 +573,38 @@ async fn the_head_and_the_page_of_changes_say_the_same() {
     terminal.wait_until("nothing to be left", is_quiet).unwrap();
 }
 
+/// 4P7: the head names the branch that is there now, also when the agent or the person went to another one.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_head_follows_to_another_branch() {
+    let stage = where_work_lies().await;
+    let switch = json!({"command": "git switch -qc look/one"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", switch)]));
+    stage.model.push(Reply::text("It is another one."));
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let is_on = |branch: &str| {
+        let words = format!("on {branch}");
+        move |screen: &str| screen.lines().take(3).any(|row| row.trim_end().ends_with(&words))
+    };
+    say(&terminal, "go to another branch");
+    terminal.wait_for("It is another one.").unwrap();
+    terminal.wait_until("the new branch", is_on("look/one")).unwrap();
+    wait_for_the_end(&terminal);
+    runs(&terminal, "git switch -qc look/two");
+    terminal.wait_until("the one the person went to", is_on("look/two")).unwrap();
+}
+
+/// The person runs a command of their own.
+#[cfg(unix)]
+fn runs(terminal: &Terminal, command: &str) {
+    terminal.type_text(&format!("!{command}")).unwrap();
+    // Enter right behind it would be part of a paste.
+    let is_typed = |screen: &str| screen.lines().any(|row| row.trim().ends_with(command));
+    terminal.wait_until("the command", is_typed).unwrap();
+    terminal.press(Key::Enter).unwrap();
+}
+
 /// A repository in which somebody had begun something.
 #[cfg(unix)]
 async fn where_work_lies() -> Stage {

@@ -132,6 +132,7 @@ pub enum Message {
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
+    Branch(Option<String>),
     InFolder(Option<FileCount>),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
@@ -280,6 +281,11 @@ impl Inbox {
     /// The pull request of the branch, or that there is none any more.
     pub fn pull_request(&self, pull: Option<PullRequest>) {
         self.system(Message::PullRequest(pull));
+    }
+
+    /// The branch of the folder, which the agent or the person may have left for another one.
+    pub fn branch(&self, branch: Option<String>) {
+        self.system(Message::Branch(branch));
     }
 
     /// What isn't committed in the folder, or that Git can't tell. Send it again after each look, also

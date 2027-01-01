@@ -843,6 +843,9 @@ impl Window<'_> {
                     app.set_pull_request(pull);
                     self.is_dirty = true;
                 }
+                Message::Branch(branch) => {
+                    self.is_dirty |= app.set_branch(branch);
+                }
                 Message::InFolder(files) => {
                     self.is_dirty |= app.set_in_folder(files);
                 }

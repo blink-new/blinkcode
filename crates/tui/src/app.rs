@@ -1689,6 +1689,13 @@ impl App {
         self.pull_request = pull;
     }
 
+    /// Says whether it is another one than before.
+    pub fn set_branch(&mut self, branch: Option<String>) -> bool {
+        let is_other = self.options.branch != branch;
+        self.options.branch = branch;
+        is_other
+    }
+
     /// Says whether anything looks different now.
     pub fn set_in_folder(&mut self, files: Option<FileCount>) -> bool {
         let before = (self.in_folder, self.is_counting);
