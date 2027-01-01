@@ -520,11 +520,22 @@ async fn the_agents_of_the_person_are_on_a_page() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "---\nname: critic\ndescription: Finds faults in a change.\n---\nFind them.")
         .unwrap();
-    let terminal = open(&stage, ASKS, &[]);
+    let given = r#"{"helper": {"description": "Came with the start.", "prompt": "Help."}}"#;
+    let terminal = open(&stage, &[ASKS, &["--agents", given]].concat(), &[]);
     terminal.wait_for("Ask first").unwrap();
+    // The page reads the files when it opens, so one that is written now is on it.
+    std::fs::write(file.with_file_name("late.md"), "---\nname: late\ndescription: Came later.\n---\nWork.")
+        .unwrap();
     say(&terminal, "/agents");
     let screen = terminal.wait_for("Finds faults in a change.").unwrap();
-    assert!(screen.contains("critic") && screen.contains("explore"), "{screen}");
+    for words in ["critic", "Came later.", "Came with the start.", "explore"] {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+    // It has to be read before Enter does something to it.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    terminal.press(Key::Enter).unwrap();
+    let whole = terminal.wait_for("Find them.").unwrap();
+    assert!(whole.contains("critic.md"), "{whole}");
 }
 
 /// The log of the screen is for us. When it can't be written, as after one start with `sudo`, the program works all the

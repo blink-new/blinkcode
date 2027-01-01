@@ -436,6 +436,11 @@ pub fn kinds(own: &[AgentDefinition]) -> [Vec<(String, String)>; 2] {
     [own.iter().map(said).collect(), ours.iter().filter(is_ours).map(said).collect()]
 }
 
+/// Those that were given at the start with `--agents`. A mistake in them has stopped the start.
+pub fn given_agents(given: Option<&str>) -> Vec<AgentDefinition> {
+    given.and_then(|given| read_agents(given).ok()).unwrap_or_default()
+}
+
 /// The kinds of agents the model may start.
 fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> Result<Agents, String> {
     // Those of the command line win over files with the same name.

@@ -13,6 +13,7 @@ use blinkcode_protocol::ErrorKind;
 
 use super::inbox::{Inbox, Message};
 use crate::{
+    agents_page::AgentRow,
     all_output::AllOutput,
     app::RESULTS,
     changes::Since,
@@ -121,9 +122,9 @@ pub trait Host: Send + Sync {
         Err(RuleTrouble::Said("There are no rules here".into()))
     }
 
-    /// The kinds of agents with what they are for: those of the person, and those that are always there.
-    fn kinds(&self) -> [Vec<(String, String)>; 2] {
-        Default::default()
+    /// The agents that can be started, as their files are now.
+    fn agents(&self) -> Vec<AgentRow> {
+        Vec::new()
     }
 
     /// All that a command printed, from its file and without keys. The error says what is wrong with the file, as in

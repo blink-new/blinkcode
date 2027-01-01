@@ -42,6 +42,7 @@ pub use reading_page::{Call, Rest};
 
 use crate::{
     agents::{Agent, AgentList, Agents, Worker},
+    agents_page::{AgentRow, AgentsPage},
     ansi,
     areas::Area,
     ask::Ask,
@@ -1895,30 +1896,19 @@ impl App {
         self.read_settings_again();
     }
 
-    /// The kinds of agents there are: those of the person with what they are for, then ours.
-    pub fn show_kinds(&mut self, own: &[(String, String)], ours: &[(String, String)]) {
-        let mut page = String::new();
-        match self.agents.count() {
-            0 => {}
-            1 => page.push_str("One has worked in this session. `ctrl+t` shows it.\n"),
-            count => page.push_str(&format!("{count} have worked in this session. `ctrl+t` shows them.\n")),
-        }
-        for (title, kinds) in [("Yours", own), ("Built-in", ours)] {
-            if kinds.is_empty() {
-                continue;
-            }
-            page.push_str(&format!("\n**{title}**\n\n| | |\n|---|---|\n"));
-            for (name, about) in kinds {
-                let [name, about] = [name, about].map(|text| crate::pages::cell(text));
-                page.push_str(&format!("| {name} | {about} |\n"));
-            }
-        }
-        if own.is_empty() {
-            page.push_str(
-                "\nAdd a file to `.claude/agents` or `.blinkcode/agents` to define a custom agent\n",
-            );
-        }
-        self.open_page(Page::in_columns("Agents", &page));
+    /// The agents that can be started.
+    pub fn show_kinds(&mut self, rows: Vec<AgentRow>) {
+        self.open_page(Page::new("Agents", About::Agents(AgentsPage::new(rows))));
+    }
+
+    /// Esc leads from one of them back to the list. Says whether the key was for that.
+    pub(super) fn agents_page_key(&mut self, key: Key) -> bool {
+        let Some(page) = self.page.as_mut().filter(|_| key.code == Code::Escape) else { return false };
+        let About::Agents(agents) = &mut page.about else { return false };
+        let Some(at) = agents.back() else { return false };
+        page.begin();
+        page.selected = at;
+        true
     }
 
     /// The hooks that count, and what they have told the model. Its instruction files are listed in `/context`.

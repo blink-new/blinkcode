@@ -5,6 +5,7 @@
 //! is something to do on it, that to `App::page_does`. The title, the keys, scrolling and choosing are here.
 
 use crate::{
+    agents_page::AgentsPage,
     app::Call,
     changes::Since,
     composer::Composer,
@@ -49,6 +50,8 @@ pub enum About {
     Call(Box<Call>),
     /// The skills of the person, and what is typed to find one.
     Skills(Composer),
+    /// The agents there are, and one of them whole.
+    Agents(AgentsPage),
     /// The rules, and a new one while it is written.
     Rules(Box<RulesPage>),
     /// What people change most.

@@ -6,6 +6,7 @@
 //! put events into an [`Inbox`], and get the person's commands back.
 
 mod agents;
+mod agents_page;
 mod all_output;
 mod ansi;
 mod app;
@@ -70,6 +71,7 @@ pub mod usage;
 mod whole;
 mod words;
 
+pub use agents_page::{AgentOf, AgentRow};
 pub use all_output::AllOutput;
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight};
 pub use changes::{Before, Since};

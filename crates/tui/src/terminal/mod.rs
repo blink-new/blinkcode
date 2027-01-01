@@ -672,7 +672,7 @@ impl Window<'_> {
                     }
                     Effect::Kinds => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || inbox.system(Message::Kinds(host.kinds())));
+                        thread::spawn(move || inbox.system(Message::Kinds(host.agents())));
                     }
                     Effect::Hooks => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -946,8 +946,8 @@ impl Window<'_> {
                     app.answered(*answer);
                     self.is_dirty = true;
                 }
-                Message::Kinds([own, ours]) => {
-                    app.show_kinds(&own, &ours);
+                Message::Kinds(rows) => {
+                    app.show_kinds(rows);
                     self.is_dirty = true;
                 }
                 Message::Hooks(hooks) => {

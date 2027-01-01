@@ -3,7 +3,7 @@
 mod support;
 
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Choice, Code, Effect, Model};
+use blinkcode_tui::{AgentOf, AgentRow, Choice, Code, Effect, Model};
 use serde_json::json;
 use support::*;
 
@@ -82,20 +82,88 @@ fn two_agents_say_what_they_do_beside_each_other() {
     assert!(person.press(Code::Right).contains("ctrl+x stop this agent"));
 }
 
-/// `/agents` names the person's own kinds first, and it does so before any has worked.
-#[test]
-fn the_kinds_of_agents_are_on_a_page() {
+fn agent(name: &str, whose: AgentOf) -> AgentRow {
+    AgentRow { name: name.into(), about: format!("What {name} is for."), whose, ..AgentRow::default() }
+}
+
+fn on_their_page(rows: Vec<AgentRow>) -> Person {
     let mut person = Person::new();
+    person.size = (100, 40);
     person.types("/agents");
     person.press(Code::Enter);
-    let kinds = |names: &[&str]| -> Vec<(String, String)> {
-        names.iter().map(|name| ((*name).to_owned(), format!("What {name} is for."))).collect()
-    };
-    person.app.show_kinds(&kinds(&["critic"]), &kinds(&["general", "plan"]));
+    person.app.show_kinds(rows);
+    person.screen();
+    // It has to be read before Enter does something to it.
+    person.waits(1_000);
+    person
+}
+
+/// `/agents` names the person's own first, and it does so before any has worked.
+#[test]
+fn the_agents_are_on_a_page_by_whose_they_are() {
+    let mut person = on_their_page(vec![
+        agent("plan", AgentOf::BuiltIn),
+        agent("auditor", AgentOf::Company),
+        agent("linter", AgentOf::Plugin("tidy".into())),
+        agent("tester", AgentOf::Project),
+        agent("critic", AgentOf::Mine),
+    ]);
     let page = person.screen();
     let place = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words} is missing: {page}"));
-    assert!(place("Yours") < place("What critic is for.") && place("critic") < place("Built-in"), "{page}");
-    assert!(page.contains("general") && !page.contains("have worked"), "{page}");
+    let order = ["Yours", "critic", "This project's", "tester", "Of the plugin tidy", "linter"];
+    let order = [&order[..], &["Your company's", "auditor", "Built-in", "What plan is for."]].concat();
+    assert!(order.iter().map(|words| place(words)).is_sorted(), "{page}");
+    assert!(!page.contains("worked") && !page.contains("makes one of your own"), "{page}");
+}
+
+/// Enter shows one of them whole, and Esc leads back to its row before it closes the page.
+#[test]
+fn one_agent_is_shown_whole() {
+    let critic = AgentRow {
+        file: Some("~/.claude/agents/critic.md".into()),
+        tools: Some(vec!["Read".into(), "Grep".into()]),
+        model: Some("deep/flash-4".into()),
+        more: vec![("Steps".into(), "at most 5".into())],
+        hides: vec!["~/.agents/agents/critic.md".into()],
+        prompt: "Find the faults.\nSay where \u{1b}[31mthey are.".into(),
+        ..agent("critic", AgentOf::Mine)
+    };
+    let mut person = on_their_page(vec![agent("another", AgentOf::Mine), critic]);
+    person.press(Code::Down);
+    let whole = person.press(Code::Enter);
+    let facts = ["Read, Grep", "deep/flash-4", "at most 5", "~/.claude/agents/critic.md", "~/.agents/agents"];
+    for words in facts.into_iter().chain(["Find the faults.", "they are."]) {
+        assert!(whole.contains(words), "{words}: {whole}");
+    }
+    assert!(!whole.contains("another") && !whole.contains('\u{1b}'), "{whole}");
+    let list = person.press(Code::Escape);
+    assert!(list.contains("What another is for.") && !list.contains("Find the faults."), "{list}");
+    person.waits(1_000);
+    assert!(person.press(Code::Enter).contains("Find the faults."), "Esc came back to another row");
+    person.press(Code::Escape);
+    let closed = person.press(Code::Escape);
+    assert!(!closed.contains("What another is for."), "{closed}");
+}
+
+/// A project's agent with the name of one of ours waits for a yes, and ours counts until then. Each opens as itself.
+#[test]
+fn two_agents_of_one_name_are_two() {
+    let held = AgentRow { prompt: "From the project.".into(), ..agent("explore", AgentOf::Project) };
+    let ours = AgentRow { prompt: "From the program.".into(), ..agent("explore", AgentOf::BuiltIn) };
+    let mut person = on_their_page(vec![ours, held]);
+    person.press(Code::Down);
+    person.waits(1_000);
+    let whole = person.press(Code::Enter);
+    assert!(whole.contains("From the program.") && !whole.contains("From the project."), "{whole}");
+}
+
+/// What can't be started says why in the list, and somebody without an agent of their own learns where one goes.
+#[test]
+fn an_agent_that_cannot_start_says_why() {
+    let held = AgentRow { problem: Some("off until trusted".into()), ..agent("auditor", AgentOf::Company) };
+    let page = on_their_page(vec![held, agent("plan", AgentOf::BuiltIn)]).screen();
+    assert!(row_with(&page, "auditor").contains("off until trusted"), "{page}");
+    assert!(page.contains(".claude/agents") && page.contains("makes one of your own"), "{page}");
 }
 
 /// An agent of this kind begins, for a call that is about `name`.

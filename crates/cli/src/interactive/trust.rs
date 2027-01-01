@@ -12,7 +12,7 @@ use blinkcode_tui::{self as tui, Trusted};
 use tokio::sync::Notify;
 
 use super::{
-    hooks, rules_page,
+    agents_page, hooks, rules_page,
     servers::Desk,
     status::{self, About},
 };
@@ -128,9 +128,11 @@ impl Waiting {
         rules_page::change(&rules.ok_or_else(none)?, order)
     }
 
-    /// The kinds of agents, those of the person and ours.
-    pub fn kinds(&self) -> [Vec<(String, String)>; 2] {
-        self.ask(|held| held.about.kinds.clone())
+    /// The agents that can be started, as their files are now.
+    pub fn agents(&self) -> Vec<tui::AgentRow> {
+        self.ask(|held| {
+            agents_page::rows(&held.about.live.now(), &held.about.given_agents, held.about.is_bare)
+        })
     }
 
     /// Takes keys out of what the screen reads from a file.
@@ -291,7 +293,7 @@ mod tests {
         let about = About {
             start: serde_json::Value::Null,
             live: Arc::clone(&live),
-            kinds: Default::default(),
+            given_agents: Vec::new(),
             is_bare: false,
             masker: Masker::default(),
             rules: None,

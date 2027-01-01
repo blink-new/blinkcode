@@ -3,6 +3,7 @@
 //! The screen opens at once. The session is put together meanwhile, and what the person types
 //! before it is ready waits for it.
 
+mod agents_page;
 mod changes;
 mod chosen;
 mod commands;
@@ -36,7 +37,7 @@ use std::{
 };
 
 use blinkcode_config::{Config, Paths};
-use blinkcode_engine::Session;
+use blinkcode_engine::{AgentDefinition, Session};
 use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_store::{SessionWriter, Store};
@@ -71,7 +72,9 @@ use crate::{
     },
     mistakes, out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
+    session::{
+        Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, given_agents, payer::Payer,
+    },
     sessions, worktree,
 };
 
@@ -342,6 +345,7 @@ struct Started {
     goes_on_in: Option<PermissionMode>,
     /// The kinds of agents, those of the person and ours.
     kinds: [Vec<(String, String)>; 2],
+    given_agents: Vec<AgentDefinition>,
     is_bare: bool,
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
@@ -436,6 +440,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         begins_in: handles.begins_in,
         goes_on_in: handles.goes_on_in,
         kinds,
+        given_agents: given_agents(args.agents.as_deref()),
         is_bare: args.bare,
         facts,
         config,
@@ -872,7 +877,7 @@ impl Current {
         let about = status::About {
             start: started.start.clone(),
             live: Arc::clone(&started.live),
-            kinds: started.kinds.clone(),
+            given_agents: started.given_agents.clone(),
             is_bare: started.is_bare,
             masker: started.session.masker(),
             rules: started.rules.clone(),

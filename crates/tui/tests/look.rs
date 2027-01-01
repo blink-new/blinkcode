@@ -266,8 +266,16 @@ fn the_lists_of_a_page_stand_in_line() {
     let warnings: Vec<_> = warnings.iter().map(|(_, _, words, _)| words.trim()).collect();
     assert_eq!(warnings, ["not there", "off until trusted"], "{text}");
 
-    let pair = |name: &str, about: &str| [(name.to_owned(), about.to_owned())];
-    app.show_kinds(&pair("security-reviewer", "Reads a change."), &pair("plan", "Writes a plan."));
+    let agent = |name: &str, about: &str, whose| blinkcode_tui::AgentRow {
+        name: name.into(),
+        about: about.into(),
+        whose,
+        ..Default::default()
+    };
+    app.show_kinds(vec![
+        agent("security-reviewer", "Reads a change.", blinkcode_tui::AgentOf::Mine),
+        agent("plan", "Writes a plan.", blinkcode_tui::AgentOf::BuiltIn),
+    ]);
     let text = draw(&mut app).text();
     assert_eq!(place(&text, "Reads a change."), place(&text, "Writes a plan."), "{text}");
 }

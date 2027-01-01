@@ -259,6 +259,7 @@ impl App {
             About::Call(call) => self.call_sheet(call, width),
             About::Skills(filter) => self.skills_sheet(filter, width),
             About::Rules(rules) => self.rules_sheet(rules, marked, width),
+            About::Agents(agents) => agents.sheet(self.agents.count(), width),
         }
     }
 
@@ -351,6 +352,10 @@ impl App {
                 page.begin();
                 page.quiet = Quiet::default();
             }
+            (About::Agents(agents), Did::Choice(at)) => {
+                agents.choose(at);
+                page.begin();
+            }
             (About::Settings(settings), Did::Choice(at)) => {
                 let settings = settings.clone();
                 self.change_setting(at, &settings);
@@ -374,6 +379,7 @@ impl App {
                 | About::Doctor(_)
                 | About::Skills(_)
                 | About::Rules(_)
+                | About::Agents(_)
                 | About::Settings(_)
                 | About::Calls
                 | About::Keys
@@ -665,7 +671,7 @@ impl App {
     /// Every key while a page is open. One that means nothing here does nothing: the page covers the prompt, so
     /// nobody would see where it goes.
     pub(super) fn page_key(&mut self, key: Key) {
-        if self.call_key(key) || self.skills_key(key) || self.rules_key(key) {
+        if self.call_key(key) || self.skills_key(key) || self.rules_key(key) || self.agents_page_key(key) {
             return;
         }
         let Some(page) = &mut self.page else { return };

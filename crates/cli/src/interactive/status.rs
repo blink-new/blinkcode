@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
+use blinkcode_engine::AgentDefinition;
 use blinkcode_models::{ASKS_BEHIND, Providers, ZeroRetention};
 use blinkcode_protocol::{EventBody, Masker};
 use serde_json::Value;
@@ -18,8 +19,8 @@ pub struct About {
     /// Its first line.
     pub start: Value,
     pub live: Arc<Live>,
-    /// The kinds of agents, those of the person and ours, each with what it is for.
-    pub kinds: [Vec<(String, String)>; 2],
+    /// The agents that `--agents` brought.
+    pub given_agents: Vec<AgentDefinition>,
     /// With `--bare` nothing of the project is read, so nothing waits.
     pub is_bare: bool,
     pub masker: Masker,
