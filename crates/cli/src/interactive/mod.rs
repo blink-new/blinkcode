@@ -786,7 +786,8 @@ async fn relay(
                             inbox.preview(request_id, path, change.text, change.is_new);
                         }
                         inbox.send(shortened(event));
-                        paid.into_iter().for_each(|text| inbox.send(notice(text)));
+                        // Nothing of the conversation, so it goes with the next key.
+                        paid.into_iter().for_each(|text| inbox.say_once(text));
                     }
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                     now.count_notes(&inbox);

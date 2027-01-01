@@ -164,6 +164,8 @@ pub enum Message {
     Codes(Vec<u8>),
     /// Something happened that the person should know.
     Said(String),
+    /// The same, and it stays until the next key.
+    SaidOnce(String),
     /// Something was kept that somebody wanted when so many notices had been there.
     Saved {
         said: String,
@@ -276,6 +278,11 @@ impl Inbox {
     /// Something the person should know, shown for a moment.
     pub fn say(&self, text: String) {
         self.system(Message::Said(text));
+    }
+
+    /// The same for what is said once and never again, so it stays until somebody is at the keys.
+    pub fn say_once(&self, text: String) {
+        self.system(Message::SaidOnce(text));
     }
 
     /// The change that the question `request_id` asks about, as a unified diff. Best sent before

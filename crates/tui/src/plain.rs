@@ -738,8 +738,10 @@ pub fn run_plain(
         plain.columns = columns();
         let now = begun.elapsed().as_millis() as u64 + TOO_SOON_MS;
         for message in &batch.system {
-            if let Arrived::Unread(all) = message {
-                unread = Some(all.clone());
+            match message {
+                Arrived::Unread(all) => unread = Some(all.clone()),
+                Arrived::SaidOnce(text) => plain.say(text.clone()),
+                _ => {}
             }
         }
         for mut event in batch.events {

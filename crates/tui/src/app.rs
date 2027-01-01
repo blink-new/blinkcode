@@ -2164,6 +2164,12 @@ impl App {
         self.say_for(wish, text);
     }
 
+    /// The same for what is never said again. It stays until a key is pressed.
+    pub fn say_once(&mut self, text: &str) {
+        self.say(text);
+        self.stays_until_a_key();
+    }
+
     /// What was said last is for who may not be at the keys.
     fn stays_until_a_key(&mut self) {
         if let Some((_, until)) = &mut self.said {

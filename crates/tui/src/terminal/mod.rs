@@ -1018,6 +1018,10 @@ impl Window<'_> {
                     app.say(&text);
                     self.is_dirty = true;
                 }
+                Message::SaidOnce(text) => {
+                    app.say_once(&text);
+                    self.is_dirty = true;
+                }
                 Message::Dropped { whose, text, files } => {
                     app.dropped(whose.as_deref(), &text, files);
                     self.is_dirty = true;

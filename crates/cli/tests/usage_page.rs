@@ -328,6 +328,14 @@ async fn that_credits_pay_is_said_once_and_never_again() {
         terminal.wait_for("Hello.").unwrap();
         let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
         assert_eq!(screen.contains("Paid from your plan credits · /usage"), is_first, "{screen}");
+        terminal.type_text("x").unwrap();
+        terminal.wait_for_marked("x").unwrap();
+        assert!(
+            !terminal.screen().contains("Paid from"),
+            "no part of the conversation: {}",
+            terminal.screen()
+        );
+        terminal.press(Key::Ctrl('u')).unwrap();
         assert_eq!(leave(terminal), 0);
     }
 }
