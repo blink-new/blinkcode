@@ -33,6 +33,12 @@ fn wait_for_words(terminal: &Terminal, wanted: &str) -> String {
     words(&terminal.wait_until(wanted, |screen| words(screen).contains(wanted)).unwrap())
 }
 
+/// A computer that doesn't know its time zone, as many containers, has "(UTC)" behind the time.
+fn comes_every_day(terminal: &Terminal) {
+    wait_for_words(terminal, "“read the log” comes every day at 9:00");
+    wait_for_words(terminal, ", for 30d at most.");
+}
+
 fn type_command(terminal: &Terminal, text: &str) {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(terminal, text);
@@ -259,7 +265,7 @@ async fn planned_prompts_are_listed_and_taken_away() {
     type_command(&terminal, "/schedule in 90m max $1 write the summary");
     wait_for_words(&terminal, ", for $1.00 at most. /schedule shows it");
     type_command(&terminal, "/schedule daily 9:00 read the log");
-    wait_for_words(&terminal, "“read the log” comes every day at 9:00, for 30d at most.");
+    comes_every_day(&terminal);
     type_command(&terminal, "/schedule in 1s call them");
     wait_for_words(&terminal, "“call them” comes now");
     wait_for_words(&terminal, "Called.");
@@ -327,7 +333,7 @@ async fn goals_and_plans_in_plain_lines() {
     terminal.type_text("/goal\r").unwrap();
     wait_for_words(&terminal, "There is no goal.");
     terminal.type_text("/schedule daily 9:00 read the log\r").unwrap();
-    wait_for_words(&terminal, "“read the log” comes every day at 9:00, for 30d at most.");
+    comes_every_day(&terminal);
     terminal.type_text("/schedule\r").unwrap();
     wait_for_words(&terminal, "1: read the log, every day at 9:00.");
     terminal.type_text("/schedule stop 1\r").unwrap();
