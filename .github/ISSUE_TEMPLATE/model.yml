@@ -18,7 +18,7 @@ body:
     validations: { required: true }
   - type: input
     id: name
-    attributes: { label: Model and provider, placeholder: "kimi-k3 at Moonshot" }
+    attributes: { label: Model and provider, placeholder: "Kimi at Moonshot, with the name the provider uses" }
     validations: { required: true }
   - type: textarea
     id: what

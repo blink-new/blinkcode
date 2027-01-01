@@ -30,9 +30,11 @@ cd blinkcode
 cargo run
 ```
 
-The first build takes a few minutes. After that, only what you changed is built again.
+The first build takes about five minutes. After that, only what you changed is built again. All tests together need 20 GB of free disk space.
 
-`cargo run` starts your own Blink Code. Words after `--` go to it: `cargo run -- doctor`. To talk to a model without paying, use one on your computer: `cargo run -- --model ollama:<model>`.
+On Linux, run `scripts/dev/allow-sandbox.sh` once. It is for Ubuntu and Debian, and installs [bubblewrap](https://github.com/containers/bubblewrap), which the sandbox needs. On other systems install the package `bubblewrap`. Without it many tests fail.
+
+`cargo run` starts your own Blink Code. Words after `--` go to it: `cargo run -- doctor`. To talk to a model, connect a provider you have a key for, with `cargo run -- login anthropic`, or use [Ollama](https://ollama.com) on your computer, with `cargo run -- --model ollama:<model>`.
 
 ## Find your way
 
