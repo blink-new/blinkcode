@@ -1,7 +1,11 @@
 //! The state of the screen. Events and keys go in; frames and commands come out. Nothing
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
@@ -9,6 +13,7 @@ use blinkcode_protocol::{
 };
 use serde::Deserialize;
 
+mod again;
 mod agent_keys;
 mod clicking;
 mod draw;
@@ -25,13 +30,15 @@ mod selecting;
 mod skills_page;
 mod waiting;
 
+use again::{Again, Once};
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
 use reading::Reading;
+use reading_page::CallPlaces;
 pub use reading_page::{Call, Rest};
 
 use crate::{
-    agents::{Agent, AgentList, Agents},
+    agents::{Agent, AgentList, Agents, Worker},
     ansi,
     areas::Area,
     ask::Ask,
@@ -78,8 +85,11 @@ const OWN_LINES: usize = 3;
 const SAID_MS: u64 = 3_000;
 /// What somebody asked for stays until they do something else.
 const UNTIL_A_KEY: u64 = u64::MAX;
-/// How long the second press that leaves may take.
-const LEAVE_MS: u64 = 2_000;
+
+/// Long enough to be read.
+fn time_to_read(words: &str) -> u64 {
+    SAID_MS + words.len() as u64 * 40
+}
 
 /// How long the mark stays lit after a sign from the model.
 const BEAT_MS: u64 = 400;
@@ -220,8 +230,12 @@ pub struct App {
     said: Option<(String, u64)>,
     /// A command was run and no key pressed since, so what is said now is its answer.
     is_answering: bool,
-    /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
-    leaving_until: u64,
+    /// A key was pressed that does something only the second time.
+    pressed_once: Option<Once>,
+    /// What the key that is handled now does, because it is the second one.
+    second: Option<Again>,
+    /// A command was run on the first screen, so what is told there may be its answer.
+    has_asked: bool,
     /// The first letter of the prompt is a slash that was typed, not pasted.
     is_command: bool,
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
@@ -237,14 +251,14 @@ pub struct App {
     /// A command that was just answered with words and still stands in the prompt.
     answered: Option<String>,
     custom: Vec<CustomCommand>,
+    /// The kinds of agents, those of the person and ours.
+    kinds: [Vec<(String, String)>; 2],
     /// Up was the last key, and there was no earlier prompt yet.
     asked_for_older: bool,
     /// How many panels there have been.
     panels: u64,
     /// How many notices.
     notices: u64,
-    /// Until then the same key stops all agents.
-    stopping_all_until: u64,
     /// The steps of the work stand above the prompt.
     shows_steps: bool,
     models: Vec<commands::Choice>,
@@ -312,8 +326,6 @@ pub struct App {
     is_inline: bool,
     /// Drafts put aside for later with the names of their files, the newest last.
     aside: Vec<(String, Composer)>,
-    /// A second Esc until then does more.
-    escaping_until: u64,
     /// The mode that was asked for last, until the engine says which one holds.
     wanted_mode: Option<PermissionMode>,
     focused_at: Option<u64>,
@@ -326,6 +338,10 @@ pub struct App {
     waits: waiting::Waits,
     /// Since when somebody is asked something.
     asked_since: Option<u64>,
+    /// How often the conversation on the screen can have changed. It counts, so that nobody compares.
+    changes: u64,
+    /// Where its calls stand, for the pages about them.
+    call_places: CallPlaces,
     /// Something to look at, over the conversation.
     page: Option<Page>,
     receipt: Option<Receipt>,
@@ -580,7 +596,9 @@ impl App {
             effects: Vec::new(),
             said: None,
             is_answering: false,
-            leaving_until: 0,
+            pressed_once: None,
+            second: None,
+            has_asked: false,
             is_command: false,
             plan: None,
             proposed: None,
@@ -591,10 +609,10 @@ impl App {
             confirmed_message: None,
             answered: None,
             custom: Vec::new(),
+            kinds: Default::default(),
             asked_for_older: false,
             panels: 0,
             notices: 0,
-            stopping_all_until: 0,
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
@@ -633,7 +651,6 @@ impl App {
             is_counting: false,
             is_inline: false,
             aside: Vec::new(),
-            escaping_until: 0,
             wanted_mode: None,
             focused_at: None,
             is_in_front: None,
@@ -641,6 +658,8 @@ impl App {
             reading: None,
             waits: waiting::Waits::default(),
             asked_since: None,
+            changes: 0,
+            call_places: CallPlaces::default(),
             page: None,
             receipt: None,
             redo: None,
@@ -703,6 +722,7 @@ impl App {
     }
 
     pub fn event(&mut self, event: Event) {
+        self.changes += 1;
         if !self.has_clock {
             self.now = self.now.max(event.at);
         }
@@ -831,11 +851,18 @@ impl App {
                 self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "answered");
                 self.withdraw(&request_id);
             }
-            EventBody::AgentStarted { id, name, model, task, .. } => {
+            EventBody::AgentStarted { id, name, model, task, kind, .. } => {
                 let mut agent = Agent::new(id, name, model, task, happened);
+                agent.kind = kind;
                 agent.transcript.set_folder(&self.folder);
-                let main = if self.shown_agent.is_some() { &self.parked.0 } else { &self.transcript };
-                agent.called_at = main.asked_for_agent(&agent.name);
+                let worker = Worker {
+                    kind: agent.kind.clone().unwrap_or_default(),
+                    model: agent.model.clone(),
+                    title: self.model_title(&agent.model),
+                };
+                // The call stands in the conversation of whoever asked, which can be another agent.
+                let asked = self.transcript_of(event.agent_id.as_deref()).agent_began(&agent.name, worker);
+                agent.called_at = asked.filter(|_| is_main);
                 self.agents.add(agent);
             }
             EventBody::AgentFinished { id, ok, summary, stopped, .. } => {
@@ -1039,7 +1066,12 @@ impl App {
             }
             EventBody::Notice { text } => {
                 self.drop_refused_mode();
-                self.transcript_of(None).note(&text, SOFT);
+                if self.has_asked && self.transcript_of(None).has_not_begun() {
+                    // A note would stand on the first screen for as long as that is there.
+                    self.say(&text);
+                } else {
+                    self.transcript_of(None).note(&text, SOFT);
+                }
             }
             EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
@@ -1491,6 +1523,24 @@ impl App {
         self.open_page(Page::new(&title, About::Changes(files)));
     }
 
+    /// The models have names now, so the rows of the calls that started an agent say them, in all conversations.
+    fn name_models(&mut self) {
+        let ids: HashSet<&String> = self.agents.in_order().iter().map(|agent| &agent.model).collect();
+        let titles: HashMap<String, String> =
+            ids.into_iter().map(|id| (id.clone(), self.model_title(id))).collect();
+        if titles.is_empty() {
+            return;
+        }
+        self.agents.transcripts().chain([&mut self.transcript, &mut self.parked.0]).for_each(|transcript| {
+            transcript.name_models(&titles);
+        });
+    }
+
+    /// The kinds of agents for the list behind `@`: those of the person with what they are for, then ours.
+    pub fn set_kinds(&mut self, kinds: [Vec<(String, String)>; 2]) {
+        self.kinds = kinds;
+    }
+
     /// The kinds of agents there are: those of the person with what they are for, then ours.
     pub fn show_kinds(&mut self, own: &[(String, String)], ours: &[(String, String)]) {
         let mut page = String::new();
@@ -1569,8 +1619,9 @@ impl App {
 
     /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
-        // Long enough to be read.
-        let until = self.now + SAID_MS + text.len() as u64 * 40;
+        let until = self.now + time_to_read(text);
+        // Whatever asked for a second press isn't there any more, so that press does nothing.
+        self.pressed_once = None;
         self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
         self.notices += 1;
     }

@@ -511,3 +511,18 @@ async fn the_agents_of_the_person_are_on_a_page() {
     let screen = terminal.wait_for("Finds faults in a change.").unwrap();
     assert!(screen.contains("critic") && screen.contains("explore"), "{screen}");
 }
+
+/// The log of the screen is for us. When it can't be written, as after one start with `sudo`, the program works all the
+/// same.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_that_cannot_be_written_stops_nobody() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    // Nobody can open a folder to write into it, whoever they are.
+    std::fs::create_dir_all(stage.home.path().join("blinkcode/data/logs/screen.log")).unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}

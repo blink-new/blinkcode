@@ -71,6 +71,8 @@ Checked by [`crates/tui/tests/load.rs`](../crates/tui/tests/load.rs), and with t
 | Key to screen while a line of 10 MB is changed and a file of 1 GB is read, and with both open | the same | 5 ms, 15 ms; 16 ms at most |
 | Session of 100,000 events and 1 GB of output: first frame, one key, one page | 5 ms, 2 ms, 4 ms | 0.4 ms, 0.07 ms, 0.13 ms |
 | The same: memory | 150 MB | 97 MB |
+| Session of 20,000 blocks with 500 agents: opened, the starts of all agents, the names of 300 models | 1.5 s, 60 ms, 16 ms | 0.35 s, 5 ms, 0.3 ms |
+| 50,000 calls: the page of one, the list of all, a key in it, a call more behind it | 16 ms | 1.7 ms, 0.6 ms, 1.3 ms, 2.2 ms |
 | Answer of 2 MB: the last frame of the stream | 5 ms | 0.8 ms |
 | One line of 10 MB | 10 ms | 0.3 ms |
 | Allocations for a frame | 60 | 31 |

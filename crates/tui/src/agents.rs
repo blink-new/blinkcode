@@ -43,6 +43,29 @@ impl Group {
     }
 }
 
+/// From this width on the list says who works, in so many cells at most.
+const WORKERS_FROM: usize = 90;
+const MOST_OF_WORKER: usize = 36;
+
+/// Which kind of agent does the work, and with which model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Worker {
+    /// Such as `explore`. Empty in sessions of earlier versions.
+    pub kind: String,
+    /// What requests call the model.
+    pub model: String,
+    /// What people call it, as far as that is known by now.
+    pub title: String,
+}
+
+impl Worker {
+    /// `explore · DeepSeek V4.1 Flash`
+    pub fn in_words(&self) -> String {
+        let parts = [&*text::exact(&self.kind), &*self.title];
+        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
+}
+
 /// A model that says nothing for this long may be stuck.
 const SILENT_MS: u64 = 60_000;
 
@@ -51,6 +74,8 @@ pub struct Agent {
     pub id: String,
     pub name: String,
     pub model: String,
+    /// Its definition, such as `explore`. Not known in sessions of earlier versions.
+    pub kind: Option<String>,
     pub task: String,
     pub started: u64,
     /// The number of the event in which somebody asked for it, as far as that is known.
@@ -84,8 +109,6 @@ pub struct AgentList {
     pub filter: Composer,
     /// The mark is on an agent, not on a row: agents that come and go don't move it.
     pub marked: Option<String>,
-    /// The agent whose stop has to be confirmed.
-    pub stopping: Option<String>,
 }
 
 impl Agents {
@@ -101,6 +124,8 @@ impl Agents {
             Some(known) => {
                 (known.name, known.model, known.task) = (agent.name, agent.model, agent.task);
                 known.called = agent.called;
+                // Whoever goes on with it doesn't say it again.
+                known.kind = agent.kind.or(known.kind.take());
             }
             // Agents that are asked for together start in any order. Here they stand as in the conversation.
             None => {
@@ -114,6 +139,10 @@ impl Agents {
     pub fn get(&mut self, id: &str) -> Option<&mut Agent> {
         // The newest agents say the most.
         self.all.iter_mut().rev().find(|agent| agent.id == id)
+    }
+
+    pub fn transcripts(&mut self) -> impl Iterator<Item = &mut Transcript> {
+        self.all.iter_mut().map(|agent| &mut agent.transcript)
     }
 
     pub fn find(&self, id: &str) -> Option<&Agent> {
@@ -195,8 +224,22 @@ impl Agents {
         list.marked = listed.get(at).map(|(_, agent)| agent.id.clone());
     }
 
-    pub fn rows(&self, list: &AgentList, waiting: &[String], width: usize, height: usize, now: u64) -> Rows {
+    /// `model` gives the name that people know a model by.
+    pub fn rows(
+        &self,
+        list: &AgentList,
+        waiting: &[String],
+        model: &dyn Fn(&str) -> String,
+        (width, height): (usize, usize),
+        now: u64,
+    ) -> Rows {
         let listed = self.listed(list, waiting, now);
+        // Who works there has a column of its own where there is room for it.
+        let has_workers = width >= WORKERS_FROM;
+        let worker = |agent: &Agent| agent.worker(model(&agent.model)).in_words();
+        let named: Vec<String> =
+            listed.iter().filter(|_| has_workers).map(|(_, agent)| worker(agent)).collect();
+        let workers = named.iter().map(|worker| text::width(worker)).max().unwrap_or(0).min(MOST_OF_WORKER);
         let longest = listed.iter().map(|(_, agent)| text::width(&agent.name)).max().unwrap_or(0);
         let names = longest.clamp(10, (width / 3).saturating_sub(2).max(10));
         let mut rows = vec![self.totals(waiting), Line::default()];
@@ -204,7 +247,7 @@ impl Agents {
         type Row<'a> = (Line, Option<&'a Agent>, Option<(&'static str, Style)>);
         let mut body: Vec<Row<'_>> = Vec::new();
         let mut last = None;
-        for (group, agent) in &listed {
+        for (at, (group, agent)) in listed.iter().enumerate() {
             if last != Some(*group) {
                 if last.is_some() {
                     body.push((Line::default(), None, None));
@@ -213,7 +256,12 @@ impl Agents {
                 last = Some(*group);
             }
             body.push((
-                agent.line(waiting, names, (width, self.has_cost), now),
+                agent.line(
+                    waiting,
+                    (names, workers, named.get(at).map_or("", String::as_str)),
+                    (width, self.has_cost),
+                    now,
+                ),
                 Some(agent),
                 Some(group.mark()),
             ));
@@ -260,6 +308,7 @@ impl Agent {
             called: name.clone(),
             name,
             model,
+            kind: None,
             task,
             started: now,
             called_at: None,
@@ -282,6 +331,13 @@ impl Agent {
         (waits_for_model && silent >= SILENT_MS).then(|| format!("no answer for {}", format::elapsed(silent)))
     }
 
+    /// Who works, beside its name: the kind stands there only where that doesn't say it already. `model` is the name
+    /// that people know it by.
+    pub fn worker(&self, model: String) -> Worker {
+        let kind = self.kind.clone().filter(|kind| *kind != self.called);
+        Worker { kind: kind.unwrap_or_default(), model: self.model.clone(), title: model }
+    }
+
     /// How long it has worked, or did.
     pub fn took(&self, now: u64) -> u64 {
         self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started)
@@ -297,8 +353,14 @@ impl Agent {
     }
 
     /// Name, what it does or did, and how long.
-    /// `names` is as wide as the longest name on the list, as far as there is room.
-    fn line(&self, waiting: &[String], names: usize, (width, has_cost): (usize, bool), now: u64) -> Line {
+    /// `names` and `workers` are as wide as the longest of the list, as far as there is room.
+    fn line(
+        &self,
+        waiting: &[String],
+        (names, workers, worker): (usize, usize, &str),
+        (width, has_cost): (usize, bool),
+        now: u64,
+    ) -> Line {
         let took = self.time(waiting, now);
         let right = if width < 40 || !has_cost {
             format!("{:>7}", format::elapsed(took))
@@ -313,6 +375,10 @@ impl Agent {
             return line;
         }
         line.push(&" ".repeat((names + 2).saturating_sub(line.width()).max(1)), TEXT);
+        if workers > 0 {
+            line.push(&text::shorten(worker, workers), SOFT);
+            line.push(&" ".repeat((names + workers + 4).saturating_sub(line.width()).max(1)), TEXT);
+        }
         let silence = self.silence(waiting, now);
         let style = if silence.is_some() { WARN } else { SOFT };
         let what = match (&self.ended, silence) {
@@ -360,13 +426,13 @@ mod tests {
         agents.add(Agent::new("new".into(), "new".into(), "m".into(), "t".into(), 5));
         let waiting = ["new".to_owned()];
         assert_eq!(list.marked.as_deref(), Some("a2"));
-        let rows = agents.rows(&list, &waiting, 80, 20, 60_000);
+        let rows = agents.rows(&list, &waiting, &str::to_owned, (80, 20), 60_000);
         assert!(rows.rows[3].text.starts_with("new"), "who needs the person comes first");
         assert!(rows.rows[rows.marked.unwrap()].text.starts_with("agent 2"));
         list.filter.type_text("zzz");
         agents.step(&mut list, &waiting, 1, 0);
         assert_eq!(list.marked, None);
-        assert_eq!(agents.rows(&list, &waiting, 80, 20, 0).rows.len(), 3);
+        assert_eq!(agents.rows(&list, &waiting, &str::to_owned, (80, 20), 0).rows.len(), 3);
     }
 
     #[test]
@@ -376,7 +442,7 @@ mod tests {
             let mut list = AgentList::default();
             agents.step(&mut list, &[], 0, 0);
             for _ in 0..199 {
-                let rows = agents.rows(&list, &[], width, height, 60_000);
+                let rows = agents.rows(&list, &[], &str::to_owned, (width, height), 60_000);
                 assert!(rows.rows.len() <= height && rows.marked.is_some());
                 assert!(rows.rows.iter().skip(1).all(|row| row.width() <= width), "{width}x{height}");
                 agents.step(&mut list, &[], 1, 0);

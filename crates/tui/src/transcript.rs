@@ -3,7 +3,7 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use blinkcode_protocol::{
     Access, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
@@ -14,6 +14,7 @@ use blinkcode_protocol::{
 use serde_json::Value;
 
 use crate::{
+    agents::Worker,
     changes::Changed,
     diff::Diff,
     find, format,
@@ -211,6 +212,8 @@ pub struct Tool {
     pub fold: Fold,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
+    /// Of a call that started an agent: who works there.
+    pub worker: Option<Worker>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -719,6 +722,7 @@ impl Transcript {
             open: None,
             fold: Fold::Not,
             is_own: true,
+            worker: None,
         })));
     }
 
@@ -1078,6 +1082,11 @@ impl Transcript {
         }
     }
 
+    /// Where all of them stand.
+    pub fn calls(&self) -> impl Iterator<Item = usize> {
+        (0..self.items.len()).filter(|item| self.call(*item).is_some())
+    }
+
     pub fn call_beside(&self, from: usize, to: Direction) -> Option<usize> {
         let is_one = |index: &usize| self.call(*index).is_some();
         match to {
@@ -1359,7 +1368,8 @@ impl Transcript {
         self.places(item, wanted) > 0
     }
 
-    /// How often this stands in an item, also where the item doesn't show it.
+    /// How often this stands in an item, also where the item doesn't show it. A thought that is over is no part of the
+    /// conversation, unless the view has it.
     pub fn places(&self, item: usize, wanted: &str) -> usize {
         let count = |text: &str| search::count(text, wanted);
         self.items.get(item).map_or(0, |item| match &item.body {
@@ -1368,6 +1378,7 @@ impl Transcript {
                 let is_shown = self.view == View::Verbose;
                 count(text) + told.iter().filter(|_| is_shown).map(|told| count(told)).sum::<usize>()
             }
+            Body::Thinking { .. } if item.is_hidden && self.view == View::Normal => 0,
             Body::Thinking { text, .. } | Body::Note { text, .. } => count(text),
             Body::Answer(document) => count(document.source()),
             Body::Tool(tool) => {
@@ -1472,12 +1483,35 @@ impl Transcript {
         })
     }
 
-    /// When the main agent asked for a helper with this name, as the number of the event.
-    pub fn asked_for_agent(&self, name: &str) -> Option<u64> {
-        self.items.iter().rev().find_map(|item| match &item.body {
-            Body::Tool(tool) if tool.verb == "Agent" && tool.object == name => Some(item.seq),
-            _ => None,
-        })
+    /// An agent has begun. The row of the call that asked for one with this name says who works on it. Of several with
+    /// one name each is taken once, in their order. Gives the number of the event that the call came with.
+    pub fn agent_began(&mut self, name: &str, worker: Worker) -> Option<u64> {
+        let asks = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.verb == "Agent" && tool.object == name);
+        let is_free = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.is_running() && tool.worker.is_none());
+        // Those that were asked for together stand near the end.
+        let near = self.items.len().saturating_sub(256);
+        let next = self.items[near..].iter().position(|item| asks(item) && is_free(item)).map(|at| near + at);
+        let at = next.or_else(|| self.items.iter().rposition(asks))?;
+        let item = &mut self.items[at];
+        if let Body::Tool(tool) = &mut item.body
+            && tool.worker.is_none()
+        {
+            (tool.worker, item.rows) = (Some(worker), None);
+        }
+        Some(item.seq)
+    }
+
+    /// The names of the models are known now, by what requests call them.
+    pub fn name_models(&mut self, titles: &HashMap<String, String>) {
+        for item in &mut self.items {
+            if let Body::Tool(tool) = &mut item.body
+                && let Some(worker) = &mut tool.worker
+                && let Some(title) = titles.get(&worker.model).filter(|title| **title != worker.title)
+            {
+                worker.title.clone_from(title);
+                item.rows = None;
+            }
+        }
     }
 
     /// The last answer with text, and whether it is complete.
@@ -1759,6 +1793,7 @@ impl Tool {
             open: None,
             fold: Fold::Not,
             is_own: false,
+            worker: None,
         }
     }
 
@@ -1930,6 +1965,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         open: Some(is_open),
         fold: Fold::Not,
         is_own: false,
+        worker: None,
     };
     (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }

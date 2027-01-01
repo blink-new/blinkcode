@@ -159,13 +159,16 @@ fn within(part: &Judged, all: &[Judged]) -> Vec<String> {
     found
 }
 
-fn touched(part: &Judged, file: &FileUse) -> Vec<Touched> {
+/// Whether it takes the files away that it is given.
+pub(crate) fn deletes(part: &Judged) -> bool {
     const DELETE: [&str; 6] = ["rm", "rmdir", "unlink", "shred", "del", "rd"];
-    let deletes =
-        file.via == Via::Argument && part.path.first().is_some_and(|name| DELETE.contains(&&**name));
+    part.path.first().is_some_and(|name| DELETE.contains(&&**name))
+}
+
+fn touched(part: &Judged, file: &FileUse) -> Vec<Touched> {
     let does = match file.writes {
         false => Does::Reads,
-        true if deletes => Does::Deletes,
+        true if file.via == Via::Argument && deletes(part) => Does::Deletes,
         true => Does::Changes,
     };
     let known = |path: &Path, below: bool| Touched { path: shown(path), does, known: true, below };

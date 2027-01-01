@@ -25,6 +25,8 @@ const CLICK_MS: u64 = 300;
 const LONGEST_COMMAND: usize = 16 * 1024;
 /// How many files a list asks for.
 pub const RESULTS: usize = 50;
+/// Agents before the files, while nothing is typed behind `@`.
+const MOST_AGENTS: usize = 3;
 /// The level of a model for which nobody has chosen one.
 pub const OWN_LEVEL: &str = "default";
 
@@ -33,6 +35,7 @@ impl App {
         if matches!(input, Input::Key(_) | Input::Paste(_) | Input::Burst(_)) {
             self.is_answering = false;
             self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
+            self.take_again();
         }
         match input {
             Input::Key(key) => self.key(key),
@@ -48,6 +51,7 @@ impl App {
             }
             Input::PasteKey => self.effects.push(Effect::TakeClipboard),
         }
+        self.second = None;
     }
 
     fn key(&mut self, key: Key) {
@@ -225,6 +229,10 @@ impl App {
 
     /// One thing at a time: stop the turn, then clear the draft, then leave.
     fn control_c(&mut self) {
+        // `/exit` asks for it while something works, and then this doesn't only stop the work.
+        if self.second == Some(Again::Leave) {
+            return self.leave("ctrl+c");
+        }
         if self.close_list() && self.questions.is_empty() {
             return;
         }
@@ -259,11 +267,10 @@ impl App {
     }
 
     fn leave(&mut self, key: &str) {
-        if self.now <= self.leaving_until {
+        if self.is_second(&Again::Leave) {
             self.commands.push(Command::Shutdown);
             self.effects.push(Effect::Quit);
         } else {
-            self.leaving_until = self.now + LEAVE_MS;
             let agents = self.agents.running();
             let what = match (self.turn.is_some(), agents) {
                 (true, 0) => "stops the work and leaves".to_owned(),
@@ -276,7 +283,7 @@ impl App {
                 (false, _) if self.goals.has_loop() => "ends the loop and leaves".to_owned(),
                 (false, _) => "leaves".to_owned(),
             };
-            self.say(&format!("{key} again {what}. The session can be opened again"));
+            self.ask_again(Again::Leave, &format!("{key} again {what}. The session can be opened again"));
         }
     }
 
@@ -521,10 +528,9 @@ impl App {
         if self.take_back_queue() {
             return;
         }
-        let is_second = self.now <= self.escaping_until;
-        self.escaping_until = if is_second { 0 } else { self.now + LEAVE_MS };
+        let is_second = self.is_second(&Again::Escape);
         match (self.draft.is_empty(), is_second) {
-            (false, false) => self.say("esc again clear prompt"),
+            (false, false) => self.ask_again(Again::Escape, "esc again clear prompt"),
             (false, true) => {
                 let is_own = self.draft.is_own();
                 // The same words may have been sent before.
@@ -536,10 +542,11 @@ impl App {
                 self.draft.set_own(is_own);
                 self.say("Cleared    ↑ restore");
             }
-            (true, false) if self.transcript.prompts().next().is_some() => {
-                self.say("esc again return to an earlier prompt");
+            (true, false) => {
+                let has_prompts = self.transcript.prompts().next().is_some();
+                let words = if has_prompts { "esc again return to an earlier prompt" } else { "" };
+                self.ask_again(Again::Escape, words);
             }
-            (true, false) => {}
             (true, true) => {
                 self.open_prompts();
             }
@@ -549,7 +556,7 @@ impl App {
     /// The prompts of this session, to go back to before one of them.
     fn open_prompts(&mut self) {
         if self.transcript.prompts().next().is_none() {
-            return;
+            return self.say("No earlier prompts in this session");
         }
         self.unsent = Some(std::mem::take(&mut self.draft));
         self.said = None;
@@ -722,7 +729,7 @@ impl App {
     pub(super) fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
-        self.is_answering = true;
+        (self.is_answering, self.has_asked) = (true, true);
         if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
             self.say(&format!("Use /{name} in the main conversation    esc back"));
             return true;
@@ -1195,6 +1202,7 @@ impl App {
     /// The models to choose from, best known first.
     pub fn set_models(&mut self, models: Vec<commands::Choice>, more_come: bool) {
         (self.models, self.more_models_come) = (models, more_come);
+        self.name_models();
         if self.draft.has_pictures() {
             self.warn_of_blind_model();
         }
@@ -1346,7 +1354,35 @@ impl App {
     /// Files that fit, for the list that asked. Answers to an older question are dropped.
     pub fn found(&mut self, asked: u64, files: Vec<String>, is_first: bool) {
         let item = |file: String| Item::new(file, "").that_wants_more(true);
-        self.list_is_here(asked, Kind::File, files.into_iter().map(item).collect(), is_first);
+        let [first, later] = self.agents_that_fit(&files);
+        let mut items: Vec<Item> = first.into_iter().chain(files.into_iter().map(item)).collect();
+        let at = items.len().min(MOST_AGENTS);
+        items.splice(at..at, later);
+        self.list_is_here(asked, Kind::File, items, is_first);
+    }
+
+    /// The person's own agents, a few of them as long as nothing is typed, and ours for whoever types their name.
+    /// Those whose name begins like that stand before the files, and the others not at the top: `@` mostly means a
+    /// file. One with the very name goes before the agent, because that is what the name means then.
+    fn agents_that_fit(&self, files: &[String]) -> [Vec<Item>; 2] {
+        let Some(menu) = &self.menu else { return Default::default() };
+        let [own, ours] = &self.kinds;
+        let is_file = |name: &str| files.iter().any(|file| file.strip_suffix('/').unwrap_or(file) == name);
+        let item = |(name, about): &(String, String)| {
+            // Its first sentence. The others are for the model, on when to use it.
+            let about = text::prose(about.lines().next().unwrap_or_default());
+            let about = about.split_once(". ").map_or(&*about, |(first, _)| first).trim_end_matches('.');
+            Item::new(text::exact(name), format!("agent   {about}")).that_wants_more(true)
+        };
+        let free = own.iter().filter(|(name, _)| !is_file(name));
+        if menu.query.is_empty() {
+            return [free.map(item).take(MOST_AGENTS).collect(), Vec::new()];
+        }
+        let near = |kind: &(String, String)| fuzzy::nearness(&menu.query, &kind.0);
+        let all = || free.clone().chain(ours.iter().filter(|(name, _)| !is_file(name)));
+        let begins = all().filter(|kind| near(kind) >= Some(fuzzy::Nearness::Start));
+        let has_word = all().filter(|kind| near(kind) == Some(fuzzy::Nearness::Word));
+        [begins.map(item).collect(), has_word.map(item).collect()]
     }
 
     /// What a list asked for. A key that came before it counts now, unless somebody marked something in what was
@@ -1549,7 +1585,8 @@ impl App {
     pub(super) fn asked_and_done(&mut self, done: Option<Done>) {
         let answers = match done {
             None => return,
-            Some(Done::Warn) => return self.say("esc again discard answers"),
+            Some(Done::Warn) if self.is_second(&Again::Discard) => Vec::new(),
+            Some(Done::Warn) => return self.ask_again(Again::Discard, "esc again discard answers"),
             Some(Done::Send(answers)) => answers,
             // No answer is an answer too: the model hears that, and the work goes on.
             Some(Done::Leave) => Vec::new(),

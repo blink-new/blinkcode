@@ -40,6 +40,7 @@ use inline::Inline;
 use modes::Kind;
 use parser::{Answer, Parser, Report};
 use saver::Saver;
+pub(crate) use system::columns;
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]
@@ -779,6 +780,7 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
+                Message::Agents(kinds) => app.set_kinds(kinds),
                 Message::Servers(servers) => {
                     app.set_servers(servers);
                     self.is_dirty = true;

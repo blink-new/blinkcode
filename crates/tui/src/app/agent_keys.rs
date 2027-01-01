@@ -22,7 +22,6 @@ impl App {
     pub(super) fn agents_key(&mut self, key: Key) {
         let waiting = self.questions.agents();
         let Some(list) = &mut self.agent_list else { return };
-        let stopping = list.stopping.take();
         match key.code {
             Code::Escape => self.agent_list = None,
             // No name begins like that. It is a command, so it goes where commands are written.
@@ -54,12 +53,12 @@ impl App {
                 let Some(agent) = self.agents.get(&id).filter(|agent| agent.ended.is_none()) else {
                     return self.say("It has already ended");
                 };
-                if stopping.as_ref() == Some(&id) {
+                let stops = Again::StopAgent(id.clone());
+                let words = format!("ctrl+x again stops {}. What it did stays", agent.name);
+                if self.is_second(&stops) {
                     self.commands.push(Command::AgentStop { agent_id: id });
                 } else {
-                    let name = agent.name.clone();
-                    list.stopping = Some(id);
-                    self.say(&format!("ctrl+x again stops {name}. What it did stays"));
+                    self.ask_again(stops, &words);
                 }
             }
             _ => {
@@ -87,8 +86,7 @@ impl App {
     /// All of them at once. The second press does it, and the work of the main agent goes on.
     pub(super) fn stop_all_agents(&mut self) {
         let at_work: Vec<String> = self.agents.at_work().map(str::to_owned).collect();
-        let is_second = self.now < self.stopping_all_until;
-        self.stopping_all_until = 0;
+        let is_second = self.is_second(&Again::StopAllAgents);
         let count = format::plural(at_work.len(), "agent", "agents");
         if at_work.is_empty() {
             self.say("No agents are at work");
@@ -96,8 +94,7 @@ impl App {
             self.say(&format!("Stopping {count}. What they did stays"));
             self.commands.extend(at_work.into_iter().map(|agent_id| Command::AgentStop { agent_id }));
         } else {
-            self.stopping_all_until = self.now + LEAVE_MS;
-            self.say(&format!("alt+x again stops {count}. The session goes on"));
+            self.ask_again(Again::StopAllAgents, &format!("alt+x again stops {count}. The session goes on"));
         }
     }
 
@@ -106,6 +103,7 @@ impl App {
         if id == self.shown_agent {
             return;
         }
+        self.changes += 1;
         self.selecting.clear();
         self.transcript.close_peeked();
         self.close_list();
@@ -151,7 +149,8 @@ impl App {
         let column = |agent: &Agent| {
             let is_shown = shown.as_ref() == Some(&agent.id);
             let transcript = if is_shown { &self.transcript } else { &agent.transcript };
-            column(agent, transcript, &waiting, self.now)
+            let worker = agent.worker(self.model_title(&agent.model)).in_words();
+            side::Column { worker, ..column(agent, transcript, &waiting, self.now) }
         };
         let columns: Vec<side::Column> = self.agents.in_order().iter().map(column).collect();
         let totals = self.agents.totals(&waiting);
@@ -180,7 +179,10 @@ impl App {
     pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, first: usize, height: usize) {
         let waiting = self.questions.agents();
         let Some(list) = &self.agent_list else { return };
-        let rows = self.agents.rows(list, &waiting, place.width, height.saturating_sub(1), self.now);
+        let rows = {
+            let model = |id: &str| self.model_title(id);
+            self.agents.rows(list, &waiting, &model, (place.width, height.saturating_sub(1)), self.now)
+        };
         for (at, line) in rows.rows.iter().enumerate() {
             screen.put_line(place.left, first + at, place.right, line);
         }
@@ -223,6 +225,7 @@ fn column(agent: &Agent, transcript: &Transcript, waiting: &[String], now: u64) 
     side::Column {
         id: agent.id.clone(),
         name: text::exact(&agent.name).replace('\n', " "),
+        worker: String::new(),
         state,
         took: format::elapsed(agent.time(waiting, now)),
         says: said.unwrap_or_else(|| agent.task.clone()),

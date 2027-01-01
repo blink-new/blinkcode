@@ -175,15 +175,8 @@ fn is_hidden(letter: char, previous: char, exact: bool) -> bool {
     match letter {
         '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
         '\u{200b}' => exact || !may_break_here(previous),
-        '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{180e}' | '\u{ad}' => exact,
-        '\u{200c}' | '\u{200d}' => exact && previous.is_ascii(),
-        '\u{e0000}'..='\u{e007f}' => exact && previous != '\u{1f3f4}' && !is_tag(previous),
-        _ => false,
+        _ => exact && blinkcode_protocol::hides(letter, previous),
     }
-}
-
-fn is_tag(letter: char) -> bool {
-    matches!(letter, '\u{e0020}'..='\u{e007f}')
 }
 
 /// What a command printed, the way a terminal would have left it: escape codes are gone, and
@@ -512,6 +505,7 @@ mod tests {
     #[test]
     fn hidden_characters_are_spelled_out_where_somebody_decides() {
         assert_eq!(exact("echo ok \u{202e}txt.exe"), "echo ok <U+202E>txt.exe");
+        assert_eq!(exact("rm a\u{200f}b \u{3164}"), "rm a<U+200F>b <U+3164>");
         assert_eq!(
             exact("git push\u{200b}\u{2060}\u{e0068} origin"),
             "git push<U+200B><U+2060><U+E0068> origin"
