@@ -2,10 +2,9 @@
 source: crates/tui/tests/look.rs
 expression: "screen_after(\"receipt\", (80, 34), counted)"
 ---
+      ›   The client ignores Retry-After when the server sends a date. Fix…
 
-      B   orders   on main            2 files changed  +40 −2   /diff  /undo
-          The client ignores Retry-After when the server sends a date. Fix …
-
+          49  +      let value = headers.get(RETRY_AFTER)?.to_str().ok()?;
           50  +      let secs = value.parse().map(Duration::from_secs).ok();
           51  +      secs.or_else(||
                  httpdate::parse_http_date(value).ok()?.duration_since(now).
@@ -29,6 +28,7 @@ expression: "screen_after(\"receipt\", (80, 34), counted)"
           Review      Found one missed case, a date in the past. Fixed, with
                       a test.
           Unchecked   Dates with a time zone other than GMT
+          1 changed, 1 new   +40 −2   /undo
 
 
       ›    Ask a follow-up                 @ files    / commands    ? help

@@ -442,13 +442,22 @@ impl Screen {
     }
 
     /// Write the rows from `first` on one under the other, from where the cursor is: the terminal
-    /// scrolls by itself when they reach its end. What stands above goes into its scrollback.
-    pub fn print(&mut self, first: usize, theme: &Theme, abilities: Abilities, out: &mut Vec<u8>) {
-        self.shown.fill(BLANK);
+    /// scrolls by itself when they reach its end. What stands above goes into its scrollback. What stood in their place
+    /// is written over row by row, so that nothing is empty for a moment. `is_last`: below them nothing is left.
+    pub fn print(
+        &mut self,
+        first: usize,
+        is_last: bool,
+        theme: &Theme,
+        abilities: Abilities,
+        out: &mut Vec<u8>,
+    ) {
+        self.shown.fill(UNKNOWN);
         self.is_printing = true;
         for row in first..self.rows {
-            if row > first {
-                out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(if row > first { b"\r\n" } else { b"\r" });
+            if is_last && row + 1 == self.rows {
+                out.extend_from_slice(b"\x1b[0m\x1b[J");
             }
             let mut pen = Pen { style: None, link: 0, at: None };
             self.flush_row(row, theme, abilities, &mut pen, out);

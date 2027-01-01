@@ -3,9 +3,6 @@ source: crates/tui/tests/look.rs
 expression: "screen_after(\"side\", (120, 36), open)"
 ---
 
-      B   Blink Code   ~/code/orders   on main
-
-
       ›   Look for the same mistake in three places at once: the mail, the prices and the opening hours.
 
           Three places that don't depend on each other, so three agents look at once.
@@ -27,6 +24,9 @@ expression: "screen_after(\"side\", (120, 36), open)"
 
       1   Check the mail   src/mail.ts
 
+
+          return [
+            `${booking.boat} is expected on ${dayOf(booking.from)}.`,
             `Berth ${booking.berth.id}, until ${dayOf(booking.to)}.`,
           ].join("\n");
 

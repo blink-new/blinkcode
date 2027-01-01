@@ -23,7 +23,6 @@ use crate::{
     format,
     input::{Code, Key},
     look::frame,
-    own_folder::without_cd,
     plan::Plan,
     quiet::Quiet,
     style::{Paper, SOFT, TEXT, WARN},
@@ -151,8 +150,6 @@ pub struct Questions {
     /// A no in the person's own words, and whether they are writing it.
     words: Composer,
     is_writing: bool,
-    /// The folder that the head of the window names.
-    folder: Option<String>,
     /// The folder of the project.
     pub root: String,
 }
@@ -251,10 +248,6 @@ impl Questions {
         if self.waiting.len() == 1 {
             self.reset();
         }
-    }
-
-    pub fn set_folder(&mut self, folder: Option<String>) {
-        self.folder = folder;
     }
 
     /// Look at the next question first. This one waits behind the others. False when it is alone.
@@ -561,11 +554,11 @@ impl Questions {
         let mut rows = vec![question.title(&self.root, width, self.len() - 1), Line::default()];
         let mut subject = Vec::new();
         question.places(&self.root, width, &mut subject);
-        question.subject(self.folder.as_deref(), width, &mut subject);
+        question.subject(width, &mut subject);
         // Why it is asked stands behind what it is about, as in the question itself.
         subject.push(Line::default());
         subject.extend(question.purpose(width));
-        question.facts(self.folder.as_deref(), width, &mut subject);
+        question.facts(width, &mut subject);
         let room = height.saturating_sub(rows.len() + 2).max(1);
         let most = subject.len().saturating_sub(room);
         let from = self.whole.unwrap_or_default().min(most);
@@ -645,7 +638,7 @@ impl Questions {
         question.places(&self.root, width, &mut head);
         let purpose = question.purpose(width);
         let mut facts = Vec::new();
-        question.facts(self.folder.as_deref(), width, &mut facts);
+        question.facts(width, &mut facts);
         let mut choices = self.choice_rows(question, width, armed);
         let mut cursor = None;
         if let (Some(((col, row), drawn)), Some(last)) = (words, choices.last_mut()) {
@@ -659,7 +652,7 @@ impl Questions {
             cursor = Some((col, row));
         }
         let mut subject = Vec::new();
-        question.subject(self.folder.as_deref(), width, &mut subject);
+        question.subject(width, &mut subject);
         let esc = match self.confirming || self.is_writing {
             true => "back",
             false if self.esc_stops() => choices::STOP,
@@ -1015,8 +1008,8 @@ impl Permission {
         if self.is_risky() { Paper::Careful } else { Paper::Panel }
     }
 
-    /// Exactly what will run or change. `known` is the folder that the window names already.
-    pub fn subject(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
+    /// Exactly what will run or change.
+    pub fn subject(&self, width: usize, out: &mut Vec<Line>) {
         let quoted = |text: &str, language: Option<&'static Language>, out: &mut Vec<Line>| {
             let paper = self.paper();
             let fill = TEXT.on(paper);
@@ -1029,11 +1022,7 @@ impl Permission {
             }
         };
         match &self.access {
-            Access::Execute { command, cwd, .. } => {
-                // Elsewhere the way back is part of what happens.
-                let known = known.filter(|known| cwd.as_os_str() == *known);
-                quoted(without_cd(command, known.unwrap_or_default()), Language::named("sh"), out);
-            }
+            Access::Execute { command, .. } => quoted(command, Language::named("sh"), out),
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
                 let paths: Vec<_> =
@@ -1106,8 +1095,7 @@ impl Permission {
     }
 
     /// Why it is asked, and where it would happen.
-    /// `known` is the folder that the window names already.
-    pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
+    pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
         if !self.reason.trim().is_empty() {
             let label = if self.is_risky() { "Risk" } else { "Why" };
             let words = text::exact(self.reason.trim()).replace('\n', " ");
@@ -1123,10 +1111,7 @@ impl Permission {
             if let Some(reason) = unconfined_reason {
                 fact("Agent", reason.trim());
             }
-            let folder = cwd.display().to_string();
-            if known != Some(folder.as_str()) {
-                fact("Folder", &folder);
-            }
+            fact("Folder", &cwd.display().to_string());
         }
     }
 }
@@ -1243,21 +1228,6 @@ mod tests {
             let mut question = run("r", "make");
             question.call.arguments = arguments.into();
             assert_eq!(question.purpose(60), None, "{arguments}");
-        }
-    }
-
-    #[test]
-    fn a_question_leaves_out_the_way_into_the_folder_that_stands_above_it() {
-        let question = run("r", "cd /work && make");
-        let shown = |known| {
-            let mut out = Vec::new();
-            question.subject(known, 80, &mut out);
-            out.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>().join("\n")
-        };
-        assert_eq!(shown(Some("/work")), "make");
-        // The shell stands somewhere else, or nobody has said where: then it is part of what happens.
-        for known in [Some("/work/shop"), None] {
-            assert_eq!(shown(known), "cd /work && make");
         }
     }
 

@@ -974,13 +974,13 @@ async fn the_receipt_is_short_and_opens() {
     let terminal = open(&stage, &args, &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
-    terminal.wait_for("4 files changed").unwrap();
+    terminal.wait_for("3 changed, 1 deleted").unwrap();
     let row = |screen: &str, words: &str| {
         screen.lines().rev().find(|row| row.contains(words)).unwrap_or_default().to_owned()
     };
     turn_ends(&terminal);
     let screen = terminal.screen();
-    assert!(row(&screen, "4 files changed").contains("/undo"), "{screen}");
+    assert!(row(&screen, "3 changed, 1 deleted").contains("/undo"), "{screen}");
     let proved = row(&screen, "Passed");
     assert!(proved.contains("./pytest -q") && proved.contains("and 2 more"), "{screen}");
     assert_eq!(screen.matches("Passed").count(), 1, "{screen}");

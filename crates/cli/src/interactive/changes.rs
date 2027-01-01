@@ -1,4 +1,4 @@
-//! What changed: what the session did by itself and nobody has committed yet, for the head of the window and `/diff`,
+//! What changed: what the session did by itself and nobody has committed yet, for the start of the conversation and `/diff`,
 //! and what Git knows about the whole folder, for the other pages of `/diff`.
 
 use std::{

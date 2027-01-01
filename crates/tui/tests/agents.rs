@@ -370,26 +370,6 @@ fn the_prompt_of_an_undo_is_replaced_by_what_is_typed() {
     assert!(format!("{sent:?}").contains(OLD), "{sent:?}");
 }
 
-/// The name of a session is the first thing to go where there is no room, and never takes any from the folder.
-#[test]
-fn the_name_of_the_session_stands_in_the_first_row() {
-    let mut person = Person::with_agents(0);
-    person.size = (80, 30);
-    let head = |person: &mut Person| {
-        let screen = person.screen();
-        screen.lines().find(|row| !row.trim().is_empty()).unwrap().trim_end().to_owned()
-    };
-    let without = head(&mut person);
-    person.app.set_name("the refund bug");
-    let named = head(&mut person);
-    assert!(named.starts_with(&without) && named.ends_with("   the refund bug"), "{named}");
-    person.app.set_name(&"long ".repeat(50));
-    let long = head(&mut person);
-    assert!(long.starts_with(&without) && long.contains("long long") && long.ends_with('…'), "{long}");
-    person.size = (32, 30);
-    assert!(!head(&mut person).contains("long"), "{}", head(&mut person));
-}
-
 /// Each row says what going back to exactly there would take back, as soon as it is counted. The mark stays where
 /// somebody has put it, also between two prompts with the same words.
 #[test]

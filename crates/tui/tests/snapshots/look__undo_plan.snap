@@ -3,9 +3,9 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"undo\", 80, 32)"
 ---
 
-      B   Blink Code   ~/code/orders   on main
-          Clean up the project, there is too much old stuff in it.
+          Run         git clean -fdx && rm -rf legacy scripts/old       0.9s
 
+          Done. The generated files and legacy/ are gone, and README.md no
           longer mentions them.
 
           2 changed, 1 new, 38 deleted   +6 −2.9k   /undo               4.6s

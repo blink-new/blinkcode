@@ -20,6 +20,8 @@ pub enum Ink {
     Rose,
     /// The blue of Blink itself, for large letters. As text it is [`Ink::Accent`].
     Brand,
+    /// A letter of its name, where the large one has no room: how far it lies between the first color and the last.
+    Name(u8),
     /// Whatever can be read on a badge.
     Tag,
     Keyword,
@@ -49,8 +51,6 @@ pub enum Paper {
     Chosen,
     /// A command that can do harm.
     Careful,
-    /// The logo of Blink.
-    Logo,
     /// A cell of its large name: where it lies between the first color and the last, how far it is lit, and
     /// how much of the gleam is on it.
     Name {
@@ -58,8 +58,6 @@ pub enum Paper {
         lit: u8,
         hot: u8,
     },
-    /// Its letter in one row, quieter than what happens below it.
-    Icon,
     /// Badges: Blink itself, who has spoken, that something was proved, that somebody is asked, and that it went wrong.
     Brand,
     Slate,

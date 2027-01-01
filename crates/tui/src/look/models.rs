@@ -244,8 +244,8 @@ impl Page<'_> {
         }
         from = from.max((marked + 1).saturating_sub(room)).min(marked.saturating_sub(1)).min(most);
         match shown.get(from) {
-            Some(Shown::Blank) if from < most => from + 1,
-            Some(Shown::Blank) => from.saturating_sub(1),
+            // Also at the end: a blank row below the last one is better than that one out of sight.
+            Some(Shown::Blank) => from + 1,
             _ => from,
         }
     }
