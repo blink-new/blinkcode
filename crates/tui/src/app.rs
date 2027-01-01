@@ -1094,8 +1094,11 @@ impl App {
                 }
                 self.withdraw(&request_id);
             }
-            EventBody::QuestionAnswered { request_id, .. } => {
-                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "answered");
+            EventBody::QuestionAnswered { request_id, answers } => {
+                // Empty ones are what somebody left open, or a turn that was ended.
+                let has_answer = answers.iter().any(|answer| !answer.trim().is_empty());
+                let how = if has_answer { "answered" } else { "not answered" };
+                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", how);
                 self.withdraw(&request_id);
             }
             EventBody::AgentStarted { id, name, model, task, kind, .. } => {

@@ -122,5 +122,9 @@ async fn esc_sends_none_of_the_answers() {
     assert_eq!(stage.asked().len(), 1);
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Stopped after").unwrap();
-    assert_eq!(stage.asked().len(), 1, "no model hears of it: {}", terminal.screen());
+    // The question goes with the work it belonged to, and the prompt is there again.
+    let is_gone = |screen: &str| !screen.contains("Which style?") && screen.contains("Ask a follow-up");
+    let screen = terminal.wait_until("the prompt", is_gone).unwrap();
+    assert!(screen.contains("not answered"), "{screen}");
+    assert_eq!(stage.asked().len(), 1, "no model hears of it: {screen}");
 }

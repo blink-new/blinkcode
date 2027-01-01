@@ -6,3 +6,4 @@
 
 - Esc that closes the list behind `/` or `@` no longer counts as the first of the two that empty the prompt.
 - Pressing Esc several times to stop the work no longer leads on to the earlier prompts, and keeps what you were writing.
+- When you stop the work while the agent asks you something, its question goes as well. It stayed there and could still be answered, which did nothing.

@@ -677,6 +677,23 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
     prompts
 }
 
+/// A question of the agent that somebody sees. However the wait for its answer ends, also when the call is dropped in
+/// the middle of it, whoever shows it hears that it waits for nobody any more.
+struct OpenQuestion<'a> {
+    host: &'a AgentHost,
+    id: u64,
+    /// Empty when nobody answered.
+    answers: Vec<String>,
+}
+
+impl Drop for OpenQuestion<'_> {
+    fn drop(&mut self) {
+        lock(&self.host.shared.open).remove(&self.id);
+        let answers = std::mem::take(&mut self.answers);
+        self.host.emit(EventBody::QuestionAnswered { request_id: self.id.to_string(), answers });
+    }
+}
+
 #[async_trait::async_trait]
 impl SessionHost for AgentHost {
     fn lost_outside(&self) -> Vec<String> {
@@ -699,19 +716,18 @@ impl SessionHost for AgentHost {
         let id = self.shared.open_request(OpenRequest::Question { answer });
         let asking = (self.shared.asking.begin(), self.waited.begin());
         self.emit(EventBody::QuestionAsked { request_id: id.to_string(), questions });
+        let mut question = OpenQuestion { host: self, id, answers: Vec::new() };
         let answers = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
             answers = answered => answers.ok(),
         };
         drop(asking);
-        lock(&self.shared.open).remove(&id);
-        let answers = answers.ok_or_else(|| {
-            // Only shown, so it can't have partly run.
-            ToolError::Failed("The turn was ended before the person answered. Nothing was run.".into())
-        })?;
-        self.emit(EventBody::QuestionAnswered { request_id: id.to_string(), answers: answers.clone() });
-        Ok(answers)
+        question.answers = answers.clone().unwrap_or_default();
+        drop(question);
+        // Only shown, so it can't have partly run.
+        let ended = "The turn was ended before the person answered. Nothing was run.";
+        answers.ok_or_else(|| ToolError::Failed(ended.into()))
     }
 
     fn set_todos(&self, todos: Vec<Todo>) {
