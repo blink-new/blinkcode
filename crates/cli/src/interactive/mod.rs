@@ -316,9 +316,22 @@ struct Started {
 
 /// With a task, that goes out before the person has read anything.
 async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, scratch, config, model, live, held, skills, kinds, handles } =
-        assemble(Request { args, attended: true, has_screen: true, reads_first: !has_task, folder: None })
-            .await?;
+    let reads_first = !has_task;
+    let Assembled {
+        session,
+        session_id,
+        start,
+        scratch,
+        config,
+        model,
+        live,
+        held,
+        skills,
+        kinds,
+        handles,
+        ..
+    } = assemble(Request { args, attended: true, has_screen: true, reads_first, folder: None, priced: &[] })
+        .await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);

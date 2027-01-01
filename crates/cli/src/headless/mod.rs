@@ -114,6 +114,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
             has_screen: false,
             reads_first: false,
             folder: None,
+            priced: &[],
         })
         .await?;
     // Only who reads the first line waits for this answer.

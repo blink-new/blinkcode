@@ -10,7 +10,7 @@ use std::{
 
 use blinkcode_api::{CommandRequest, FileChange};
 use blinkcode_protocol::{
-    Access, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
+    Access, ErrorKind, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
     swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
@@ -101,10 +101,10 @@ impl SwarmDesk {
     }
 
     pub fn order(&mut self, host: &Arc<AgentHost>, mut order: SwarmOrder) {
-        let say = |text: &str| host.emit(EventBody::Notice { text: text.into() });
         let starts = matches!(order, SwarmOrder::Start { .. } | SwarmOrder::GoOn { .. });
         if starts && host.mode() == PermissionMode::Plan {
-            return say("In plan mode nobody changes a file, not even in a copy. Choose another mode first.");
+            let why = "In plan mode nobody changes a file, not even in a copy. Choose another mode first.";
+            return refuse(host, why.into());
         }
         if let SwarmOrder::Plan { options, .. } = &mut order {
             // The model the person uses now, which may have changed since the last swarm.
@@ -112,7 +112,7 @@ impl SwarmDesk {
         }
         match self.open(host) {
             Some(orders) => drop(orders.send(order)),
-            None => say("This session can't have a swarm."),
+            None => refuse(host, "This session can't have a swarm.".into()),
         }
     }
 
@@ -152,6 +152,11 @@ impl SwarmDesk {
         }
         Some(text)
     }
+}
+
+/// Tells the person, or their script, that an order isn't followed.
+fn refuse(host: &AgentHost, why: String) {
+    host.emit(EventBody::Error { kind: ErrorKind::BadRequest, message: why, url: None });
 }
 
 struct Team {
@@ -311,6 +316,10 @@ impl Crew for Team {
         self.host.emit(EventBody::Notice { text });
     }
 
+    fn refuse(&self, why: String) {
+        refuse(&self.host, why);
+    }
+
     fn model(&self, name: &str) -> Result<String, String> {
         self.host.shared.parts.catalog.find(name)
     }
@@ -333,6 +342,10 @@ impl Crew for Team {
 
     fn spent(&self) -> f64 {
         lock(&self.purse).as_ref().map_or(0.0, |purse| purse.spent().usd)
+    }
+
+    fn is_at_limit(&self) -> bool {
+        lock(&self.purse).as_ref().is_some_and(|purse| purse.is_at_limit())
     }
 
     async fn may_deliver(&self, files: &[Delivered]) -> Result<(), Kept> {

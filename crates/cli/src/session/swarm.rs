@@ -20,7 +20,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
 
 /// Beside our data and not in it: the sandbox hides our data from every command, and the checks of
 /// a swarm run in its copies.
-fn homes(data: &Path, scratch: Option<&TempDir>) -> PathBuf {
+pub fn homes(data: &Path, scratch: Option<&TempDir>) -> PathBuf {
     let name = data.file_name().unwrap_or_default().to_string_lossy();
     scratch.map_or_else(
         || data.with_file_name(format!("{name}-swarms")),

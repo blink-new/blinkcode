@@ -23,6 +23,7 @@ blinkcode-permissions.workspace = true
 blinkcode-protocol.workspace = true
 blinkcode-sandbox.workspace = true
 blinkcode-store.workspace = true
+blinkcode-swarm.workspace = true
 blinkcode-tools = { path = "../tools" }
 blinkcode-tui.workspace = true
 blinkcode-update.workspace = true
