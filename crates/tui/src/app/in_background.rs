@@ -122,9 +122,12 @@ impl App {
         self.notify(words.clone());
         let key = self.key_for("agents").unwrap_or_else(|| "/tasks".into());
         self.say(&format!("{words} · {key}"));
+        if let Some(away) = &mut self.away {
+            away.command_ended(words);
+        }
         let writes = self.typed_at.is_some_and(|at| self.now.saturating_sub(at) < STILL_WRITES_MS);
-        if let Some((_, until)) = self.said.as_mut().filter(|_| !writes) {
-            *until = UNTIL_A_KEY;
+        if !writes {
+            self.stays_until_a_key();
         }
     }
 

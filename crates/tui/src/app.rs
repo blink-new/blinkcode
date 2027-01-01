@@ -50,6 +50,7 @@ use crate::{
     areas::Area,
     ask::Ask,
     attach::{self, Dropped},
+    away::Away,
     background::Background,
     changes::{self, Others, Since},
     commands::{self, CustomCommand, SessionReply, SessionWish},
@@ -455,6 +456,8 @@ pub struct App {
     /// The mode that was asked for last, until the engine says which one holds.
     wanted_mode: Option<PermissionMode>,
     focused_at: Option<u64>,
+    /// What ended since the window went to the back.
+    away: Option<Away>,
     /// The window is in front, or in the back. `None` until the terminal says so.
     is_in_front: Option<bool>,
     places: Places,
@@ -858,6 +861,7 @@ impl App {
             aside: Vec::new(),
             wanted_mode: None,
             focused_at: None,
+            away: None,
             is_in_front: None,
             places: Places::default(),
             reading: None,
@@ -990,6 +994,9 @@ impl App {
         }
         // In a session that goes on, an event tells when it was. The clock only knows when it was read.
         let happened = if event.at > 0 { event.at.min(self.now) } else { self.now };
+        if let Some(away) = &mut self.away {
+            away.hear(&event);
+        }
         self.background.hear(&event, happened, &self.folder);
         if let EventBody::BackgroundFinished { id, note } = &event.body {
             self.background_ended(id, note);
@@ -2146,6 +2153,13 @@ impl App {
     pub fn say(&mut self, text: &str) {
         let wish = self.wish();
         self.say_for(wish, text);
+    }
+
+    /// What was said last is for who may not be at the keys.
+    fn stays_until_a_key(&mut self) {
+        if let Some((_, until)) = &mut self.said {
+            *until = UNTIL_A_KEY;
+        }
     }
 
     fn say_for(&mut self, wish: u64, text: &str) {

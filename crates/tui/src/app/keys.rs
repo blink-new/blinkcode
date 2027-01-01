@@ -64,6 +64,13 @@ impl App {
                 self.questions.key_pressed(self.now);
                 self.focused_at = is_front.then_some(self.now);
                 self.is_in_front = Some(is_front);
+                let was_away = self.away.take();
+                if !is_front {
+                    self.away = Some(Away::new(self.now));
+                } else if let Some(words) = was_away.and_then(|away| away.in_words(self.now)) {
+                    self.say(&words);
+                    self.stays_until_a_key();
+                }
             }
             Input::PasteKey => self.effects.push(Effect::TakeClipboard(self.shown_agent.clone())),
         }

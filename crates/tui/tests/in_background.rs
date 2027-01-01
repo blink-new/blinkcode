@@ -373,3 +373,29 @@ fn esc_leads_back_to_the_same_row() {
         assert!(screen.contains("ctrl+x stop npm run watch"), "{leaves}: {screen}");
     }
 }
+
+/// Who comes back to the window after a while reads in one row what ended meanwhile, until the first key.
+#[test]
+fn who_comes_back_reads_what_ended() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 24);
+    starts(&mut person, None, "shell_1", "cargo test --workspace");
+    person.turn_ends();
+    person.app.input(blinkcode_tui::Input::Focus(true));
+    person.app.input(blinkcode_tui::Input::Focus(false));
+    for _ in 0..2 {
+        person.waits(300_000);
+        person.sees(None, message("user", "go on"));
+        person.turn_ends();
+    }
+    ends(&mut person, "shell_1", "101");
+    person.app.input(blinkcode_tui::Input::Focus(true));
+    person.waits(60_000);
+    const SAID: &str = "While you were away: cargo test --workspace failed, 2 prompts answered";
+    assert!(person.screen().contains(SAID), "{}", person.screen());
+    assert!(!person.types("a").contains(SAID), "{}", person.screen());
+    person.app.input(blinkcode_tui::Input::Focus(false));
+    person.waits(600_000);
+    person.app.input(blinkcode_tui::Input::Focus(true));
+    assert!(!person.screen().contains("While you were away"), "{}", person.screen());
+}

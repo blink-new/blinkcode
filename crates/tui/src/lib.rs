@@ -13,6 +13,7 @@ mod app;
 mod areas;
 mod ask;
 mod attach;
+mod away;
 mod background;
 mod changes;
 mod choices;
