@@ -39,20 +39,34 @@ Blink Code is an open-source AI coding agent that runs in your terminal. It read
 npm install -g blinkcode
 ```
 
-Or try it without installing: `npx blinkcode`
+Or try it without installing: `npx blinkcode`. Needs Node.js 16 or newer.
 
 ## Quick start
 
-1. Open your project and run `blinkcode`.
-2. Pick where your models come from: your own API key, a local model or a Blink account.
-3. Ask for something:
+Open your project and start Blink Code:
 
-```text
-Explain how login works in this project
-Add a dark mode toggle to the settings page
-Fix the failing test
-Review my changes before I commit
+```sh
+cd my-app
+blinkcode
 ```
+
+The first start asks where your models come from: paste an API key, pick a local model or sign in with Blink. You can also say it right away:
+
+```sh
+# With your own key
+export ANTHROPIC_API_KEY=...
+blinkcode --model anthropic:claude-opus-5-6
+
+# With a local model
+blinkcode --model ollama:qwen3.5
+```
+
+Then ask for something:
+
+- "Explain how login works in this project"
+- "Add a dark mode toggle to the settings page"
+- "Fix the failing test"
+- "Review my changes before I commit"
 
 ## Features
 
@@ -97,13 +111,13 @@ GitHub, Linear, Figma, Playwright and any other MCP server.
 <table>
 <tr><td><b>Diffs</b></td><td>Every change is shown as a diff. It runs your tests and tells you if they pass.</td></tr>
 <tr><td><b>Undo</b></td><td><code>/undo</code> takes back a whole turn, including files that a command changed or deleted.</td></tr>
-<tr><td><b>Sandbox</b></td><td>On macOS and Linux, commands can write only in your project and have no network unless you allow it.</td></tr>
+<tr><td><b>Sandbox</b></td><td>On macOS and Linux, commands write only in your project, can't read places like <code>~/.ssh</code> and <code>~/.aws</code>, and have no network unless you allow it.</td></tr>
 <tr><td><b>Project instructions</b></td><td>It reads your <code>AGENTS.md</code> and <code>CLAUDE.md</code>.</td></tr>
-<tr><td><b>Skills, plugins, hooks</b></td><td>The ones you made for Claude Code work here too.</td></tr>
+<tr><td><b>Skills, plugins, hooks</b></td><td>It reads them from the same folders as Claude Code, and has its own.</td></tr>
 <tr><td><b>Subagents</b></td><td>Several agents can work on one job at the same time.</td></tr>
 <tr><td><b>Sessions</b></td><td>Close your terminal, then pick up where you left off with <code>/resume</code>.</td></tr>
 <tr><td><b>Images and files</b></td><td>Paste a screenshot, or type <code>@</code> to add a file.</td></tr>
-<tr><td><b>Scripts and CI</b></td><td><code>blinkcode -p "fix the lint errors"</code> runs without a screen and can print JSON.</td></tr>
+<tr><td><b>Scripts and CI</b></td><td><code>blinkcode -p "fix the lint errors"</code> runs in scripts and GitHub Actions, and can print JSON.</td></tr>
 </table>
 
 ## Models
@@ -111,6 +125,7 @@ GitHub, Linear, Figma, Playwright and any other MCP server.
 | Where | How |
 |---|---|
 | **Your own API key** | Anthropic, OpenAI, Google Gemini, DeepSeek, Moonshot (Kimi), Z.ai (GLM), OpenRouter and more |
+| **Your company's cloud** | Amazon Bedrock, Google Vertex AI, Microsoft Foundry |
 | **Your own computer** | Ollama, LM Studio, llama.cpp, vLLM |
 | **Your own server** | Any address that speaks the OpenAI or Anthropic API |
 | **Blink** | More than 300 models with one account, on a paid [Blink](https://blink.new) plan |
@@ -119,16 +134,16 @@ GitHub, Linear, Figma, Playwright and any other MCP server.
 
 ## How it compares
 
-| | Blink Code | Claude Code | Codex CLI | OpenCode |
-|---|---|---|---|---|
-| **Open source** | Yes, Apache-2.0 | No | Yes, Apache-2.0 | Yes, MIT |
-| **Models** | Any | Claude | OpenAI, others by setup | Any |
-| **Local models** | Yes | No | Yes | Yes |
-| **Sandbox for commands** | macOS, Linux | macOS, Linux, off by default | macOS, Linux, Windows | No |
-| **Undo what a command changed** | Yes | Only in files it edited | No | In Git projects |
-| **Reads `CLAUDE.md`** | Yes | Yes | By setup | Yes |
+| | Blink Code | Claude Code | Codex | OpenCode |
+|---|:-:|:-:|:-:|:-:|
+| Open source | ✓ | – | ✓ | ✓ |
+| Any model | ✓ | – | partly | ✓ |
+| Local models | ✓ | – | ✓ | ✓ |
+| Sandbox | ✓ ¹ | opt-in | ✓ | – |
+| Undo what a command changed | ✓ | partly | – | ✓ ² |
+| Reads `CLAUDE.md` | ✓ | ✓ | – | ✓ |
 
-<sub>From each project's own documentation, January 1, 2027. Something wrong or out of date? [Tell us](https://github.com/blink-new/blinkcode/issues/new/choose).</sub>
+<sub>¹ macOS and Linux. Codex has one on Windows, too. ² In Git projects. From each project's documentation, January 1, 2027. [Something wrong?](https://github.com/blink-new/blinkcode/issues/new/choose)</sub>
 
 ## Coming from Claude Code, Codex or OpenCode?
 
@@ -138,8 +153,8 @@ Run `blinkcode` in the same folder. It finds your MCP servers and settings, and 
 
 - **Open source:** Apache-2.0, written in Rust, and the whole agent is in this repository.
 - **No telemetry:** prompts go to the model provider you choose. There is no Blink server in between unless you use a Blink account.
-- **Your own gateway:** point it at your company's model endpoint.
-- **Company rules:** one managed file decides which models, commands and servers are allowed.
+- **Your own cloud or gateway:** Amazon Bedrock, Google Vertex AI, Microsoft Foundry, or any address of your own.
+- **Company rules:** one [managed file](https://github.com/blink-new/blinkcode/blob/main/docs/spec.md) decides which models, commands and servers are allowed. Your device management can deliver it.
 - **Spending limits:** `--max-budget-usd` stops a run before it costs more.
 
 ## FAQ
@@ -160,7 +175,7 @@ No. It takes an API key.
 Yes. There is no sandbox on Windows yet, so it asks you before every command that changes something.
 
 **Is it ready for daily work?**
-It's an early preview with a new version every few days. See [what doesn't work yet](https://github.com/blink-new/blinkcode/blob/main/docs/start.md#what-doesnt-work-yet).
+It's an early preview and gets better every week. See [what doesn't work yet](https://github.com/blink-new/blinkcode/blob/main/docs/start.md#what-doesnt-work-yet).
 
 ## Documentation
 
