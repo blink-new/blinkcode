@@ -10,6 +10,18 @@ pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage,
                               6 budget limit, 7 provider not available, 8 refused, 9 answer doesn't fit the \
                               schema, 10 out of time, 11 a review found something, 130 and 143 interrupted, 141 reader gone";
 
+/// Where the person can type a secret, so that nobody sees it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SecretField {
+    /// Nowhere, and they can't start with one either: an editor or another program is between us.
+    #[default]
+    None,
+    /// Plain lines show what is typed. The person is at a terminal and can start with `--secret-env`.
+    Shown,
+    /// The full screen.
+    Hidden,
+}
+
 /// What to do and how. The program adds its subcommands beside it.
 #[derive(Debug, Clone, Default, Args)]
 pub struct RunArgs {
@@ -175,10 +187,9 @@ pub struct RunArgs {
     /// What the variables of `secret_env` held. They are gone from the environment.
     #[arg(skip)]
     pub secrets: Vec<(String, blinkcode_protocol::Secret)>,
-    /// The full screen has a field for secrets that shows nothing. Plain lines don't, and no client of the
-    /// app-server can hand one over, so nobody is asked there.
+    /// Where the person can type a secret.
     #[arg(skip)]
-    pub has_hidden_field: bool,
+    pub secret_field: SecretField,
 
     /// Attach a file or a folder listing
     #[arg(short = 'f', long = "file", value_name = "FILE")]

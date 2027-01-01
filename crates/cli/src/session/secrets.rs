@@ -7,7 +7,7 @@ use blinkcode_tools::secret_name_problem;
 use zeroize::Zeroize;
 
 use super::{Draft, Ground};
-use crate::headless::args::RunArgs;
+use crate::headless::args::{RunArgs, SecretField};
 
 /// The screen has no hidden field yet. Until it does, the agent doesn't get the tool there, so
 /// that nothing waits for a card that never comes.
@@ -111,21 +111,23 @@ fn leave_no_memory_behind() {
     }
 }
 
-/// Whether the person has a field to type one in. An editor and another program have none.
+/// Whether the person has a field to type one in.
 fn can_ask(cli: &RunArgs, attended: bool) -> bool {
-    attended && cli.has_hidden_field && SCREEN_ASKS
+    attended && cli.secret_field == SecretField::Hidden && SCREEN_ASKS
 }
 
-/// Whether the agent gets the tool that asks for one. In a script it ends the run with the name.
+/// Whether the agent gets the tool that asks for one. In a script it ends the run with the name, and in plain lines
+/// it says how to start with one. An editor could do neither.
 pub fn may_ask(cli: &RunArgs, attended: bool) -> bool {
-    !attended || can_ask(cli, attended) || !cli.secrets.is_empty()
+    let is_our_terminal = cli.secret_field != SecretField::None;
+    !attended || is_our_terminal && SCREEN_ASKS || !cli.secrets.is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A session that somebody attends without a hidden field gets the tool only with a secret from the start.
+    /// An editor's agent gets the tool only with a secret from the start. Only the full screen has a card.
     #[test]
     fn who_has_no_hidden_field_is_not_asked() {
         let given = vec![("KEY".to_owned(), Secret::new("a-secret-value"))];
@@ -133,5 +135,8 @@ mod tests {
         let some = RunArgs { secrets: given, ..RunArgs::default() };
         assert!(!may_ask(&none, true) && may_ask(&some, true) && may_ask(&none, false));
         assert!(!can_ask(&none, true) && !can_ask(&some, true));
+        let at = |secret_field| RunArgs { secret_field, ..RunArgs::default() };
+        assert!(may_ask(&at(SecretField::Shown), true) && !can_ask(&at(SecretField::Shown), true));
+        assert!(may_ask(&at(SecretField::Hidden), true) && can_ask(&at(SecretField::Hidden), true));
     }
 }

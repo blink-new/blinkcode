@@ -66,7 +66,7 @@ use crate::{
     exit::Exit,
     first,
     headless::{
-        args::{RunArgs, WHICH_SESSION},
+        args::{RunArgs, SecretField, WHICH_SESSION},
         stdin::read_pipe,
     },
     out, plan_credits,
@@ -296,7 +296,8 @@ fn one_session(
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
     let plain = wanted.entrance.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
-    let args = RunArgs { has_hidden_field: plain.is_none(), ..args.clone() };
+    let secret_field = if plain.is_none() { SecretField::Hidden } else { SecretField::Shown };
+    let args = RunArgs { secret_field, ..args.clone() };
     show(app, &setup, &inbox, plain, first, (args, chosen), (waiting, paying))
 }
 
