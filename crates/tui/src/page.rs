@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::{
     app::Call,
+    background::OneCommand,
     changes::Since,
     composer::Composer,
     look::context::Context,
@@ -49,6 +50,8 @@ pub enum About {
     Calls,
     /// All of one call of the conversation.
     Call(Box<Call>),
+    /// What one command in the background prints.
+    InBackground(Box<OneCommand>),
     /// The skills of the person, and what is typed to find one.
     Skills(Composer),
     /// The rules, and a new one while it is written.

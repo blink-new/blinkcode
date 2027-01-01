@@ -13,6 +13,30 @@ use crate::text;
 pub const MOST_BYTES: u64 = 8 * 1024 * 1024;
 pub const MOST_LINES: usize = 200_000;
 
+/// The end of what a command has printed until now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct End {
+    pub text: String,
+    /// Nothing stands before it in the file.
+    pub is_all: bool,
+}
+
+impl End {
+    /// Not more than `most` bytes. `hide` takes out keys.
+    pub fn read(mut file: File, most: u64, hide: &dyn Fn(String) -> String) -> io::Result<Self> {
+        let bytes = file.metadata()?.len();
+        let is_all = bytes <= most;
+        file.seek(SeekFrom::Start(bytes.saturating_sub(most)))?;
+        let mut text = piece(&mut file, most)?;
+        if !is_all {
+            // Nobody knows half a key, so what was cut in two goes.
+            let whole = text.find('\n').or_else(|| text.find(char::is_whitespace));
+            text.drain(..whole.map_or(text.len(), |at| at + 1));
+        }
+        Ok(Self { text: text::output(&hide(text)).into_owned(), is_all })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AllOutput {
     pub start: String,
@@ -108,6 +132,22 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    #[test]
+    fn of_the_end_no_line_is_cut() {
+        let end = |text: &str, most| {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+            let end = End::read(file, most, &|text| text.replace("secret", "[hidden]")).unwrap();
+            (end.text, end.is_all)
+        };
+        assert_eq!(end("one\ntwo\n", 100), ("one\ntwo\n".into(), true));
+        assert_eq!(end("first\nsecond\nthird\n", 10), ("third\n".into(), false));
+        assert_eq!(end("a secret key", 100), ("a [hidden] key".into(), true));
+        assert_eq!(end("a secret key", 8), ("key".into(), false), "half of it isn't known");
+        assert_eq!(end("secretsecret", 8), (String::new(), false));
+        assert_eq!(end("", 8), (String::new(), true));
+    }
 
     fn read(text: &str) -> AllOutput {
         let mut file = tempfile::tempfile().unwrap();

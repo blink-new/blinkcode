@@ -249,7 +249,7 @@ fn one_key_goes_through_agents_and_steps() {
     assert!(has_list(&person.ctrl('t')));
 
     let mut person = Person::with_agents(0);
-    assert!(person.ctrl('t').contains("No other agents have worked here"));
+    assert!(person.ctrl('t').contains("Nothing runs in the background"));
     plans(&mut person);
     assert!(has_steps(&person.ctrl('t')));
     assert!(!has_steps(&person.ctrl('t')));

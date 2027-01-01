@@ -13,7 +13,7 @@ use blinkcode_protocol::{Event, EventBody};
 
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
-    all_output::AllOutput,
+    all_output::{AllOutput, End},
     app::{Look, PullRequest, Sandbox},
     attach::Dropped,
     changes::{Changed, Others, Since},
@@ -116,6 +116,8 @@ pub enum Message {
         call: String,
         read: Result<AllOutput, String>,
     },
+    /// What the commands in the background printed last, each with its id.
+    Ends(Vec<(String, Result<End, String>)>),
     /// For the page of `/usage`.
     Usage(News),
     Hooks(Vec<HookRow>),

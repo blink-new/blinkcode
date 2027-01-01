@@ -518,7 +518,7 @@ async fn shortcuts_of_ones_own() {
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(kept.contains(r#""ctrl+b": "agents""#) && kept.contains(r#""f6": "/usage""#), "{kept}");
     terminal.press(Key::Ctrl('b')).unwrap();
-    terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.wait_for("Nothing runs in the background").unwrap();
     terminal.press(Key::Escape).unwrap();
 
     // 2K12: the way back to how it was. Nothing that somebody wrote is lost.
@@ -529,7 +529,7 @@ async fn shortcuts_of_ones_own() {
     assert_eq!(std::fs::read_to_string(file.with_file_name("keys.old.json")).unwrap(), kept);
     assert!(!std::fs::read_to_string(&file).unwrap().contains("agents"));
     terminal.press(Key::Ctrl('t')).unwrap();
-    terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.wait_for("Nothing runs in the background").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "/keys reset");

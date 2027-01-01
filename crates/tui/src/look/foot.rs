@@ -35,6 +35,8 @@ pub struct Foot<'a> {
     pub has_no_walls: bool,
     /// How many agents are at work.
     pub agents: usize,
+    /// And how many commands go on in the background.
+    pub commands: usize,
     pub pull_request: Option<&'a PullRequest>,
     pub meter: &'a Meter,
     /// What was spent, for those who want to see it all the time.
@@ -138,7 +140,7 @@ impl Foot<'_> {
                 1,
                 self.agents_key
                     .as_ref()
-                    .filter(|_| self.agents > 0)
+                    .filter(|_| self.agents + self.commands > 0)
                     .and_then(|key| words(&format!("({key})"), SOFT)),
                 Some(Hit::Agents),
             ),
@@ -167,7 +169,10 @@ impl Foot<'_> {
     }
 
     fn agents(&self) -> Option<(String, Style)> {
-        (self.agents > 0).then(|| (format::plural(self.agents, "agent", "agents"), TEXT))
+        let count = |count: usize, one, many| (count > 0).then(|| format::plural(count, one, many));
+        let both = [count(self.agents, "agent", "agents"), count(self.commands, "command", "commands")];
+        let both: Vec<String> = both.into_iter().flatten().collect();
+        (!both.is_empty()).then(|| (both.join(", "), TEXT))
     }
 }
 

@@ -17,6 +17,7 @@ mod again;
 mod agent_keys;
 mod clicking;
 mod draw;
+mod in_background;
 mod key_page;
 mod keys;
 mod models;
@@ -42,11 +43,12 @@ use reading_page::CallPlaces;
 pub use reading_page::{Call, Rest};
 
 use crate::{
-    agents::{Agent, AgentList, Agents, Worker},
+    agents::{Agent, Agents, Worker},
     ansi,
     areas::Area,
     ask::Ask,
     attach::{self, Dropped},
+    background::Background,
     changes::{self, Others, Since},
     commands::{self, CustomCommand, SessionReply, SessionWish},
     composer::{Composer, Kept},
@@ -80,6 +82,7 @@ use crate::{
     undo,
     unread::Unread,
     words::Words,
+    work_list::WorkList,
 };
 
 /// After this long without a sign from the model, say so.
@@ -296,9 +299,10 @@ pub struct App {
     meter: Meter,
     turn: Option<Turn>,
     agents: Agents,
+    background: Background,
     goals: Goals,
-    /// The list of agents is on screen.
-    agent_list: Option<AgentList>,
+    /// The list of agents and commands is on screen.
+    agent_list: Option<WorkList>,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
     /// one waits in `parked`, together with its prompt.
     shown_agent: Option<String>,
@@ -578,6 +582,12 @@ pub enum Effect {
         call: String,
         file: String,
     },
+    /// The last bytes, not more than `most`, of the files that these commands write to; answer with
+    /// [`App::ends_are_read`].
+    ReadEnds {
+        files: Vec<(String, String)>,
+        most: u64,
+    },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
     /// Somebody looks at what the session changed, in files of these names. The answer goes to [`App::show_others`].
@@ -756,6 +766,7 @@ impl App {
             meter,
             turn: None,
             agents: Agents::default(),
+            background: Background::default(),
             goals: Goals::default(),
             agent_list: None,
             shown_agent: None,
@@ -927,6 +938,7 @@ impl App {
     pub fn set_time_before_keys(&mut self, now: u64) {
         self.has_clock = true;
         self.now = self.now.max(now);
+        self.look_at_background();
     }
 
     /// When a question can take an answer, if nothing is pressed before. `None` when none waits for that.
@@ -973,6 +985,10 @@ impl App {
         }
         // In a session that goes on, an event tells when it was. The clock only knows when it was read.
         let happened = if event.at > 0 { event.at.min(self.now) } else { self.now };
+        self.background.hear(&event, happened, &self.folder);
+        if let EventBody::BackgroundFinished { id, note } = &event.body {
+            self.background_ended(id, note);
+        }
         match event.body {
             EventBody::UsageUpdated { model, provider, usage, cost, context_window } => {
                 let other = self.meter.other_provider(provider.as_deref(), &model);
@@ -1373,10 +1389,6 @@ impl App {
             EventBody::Context { report } => self.knows_context(report),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
-            }
-            // Without a word it is one of an earlier program, and that was said at the start.
-            EventBody::BackgroundFinished { note, .. } if !note.is_empty() => {
-                self.transcript_of(None).note(&note, SOFT);
             }
             // The end of the turn says it, together with what to do.
             EventBody::Error { kind: ErrorKind::Offline, .. } if !self.goals.is_round() => {
@@ -2201,7 +2213,8 @@ impl App {
         times.push(self.answered_one.and_then(|at| after(at + BETWEEN_MS)));
         times.push(self.selecting_wakes_at());
         times.push(self.turn_asked.as_ref().and_then(|asked| after(asked.at + LOOKS_LONG_MS)));
-        if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
+        let count = self.agents.running() + self.background.count();
+        if (self.agent_list.is_some() || self.shown_agent.is_some()) && count > 0 {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }
         if self.is_searching() {

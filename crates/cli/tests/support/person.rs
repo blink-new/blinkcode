@@ -100,7 +100,8 @@ pub fn leave(mut terminal: Terminal) -> u32 {
     // the turn then, and has to come again.
     let pressed = Cell::new(None::<Instant>);
     let asks_again = |screen: &str| {
-        let asks = screen.contains("ctrl+c again leaves");
+        // It may say first what it stops.
+        let asks = screen.contains("ctrl+c again");
         if !asks && pressed.get().is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
             terminal.press(Key::Ctrl('c')).unwrap();
             pressed.set(Some(Instant::now()));

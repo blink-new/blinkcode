@@ -1,0 +1,28 @@
+---
+source: crates/tui/tests/in_background.rs
+expression: person.screen()
+---
+          1 agent   1 working
+
+          Working
+      ▸   agent 1               no answer for 1h 00m                  1h 00m
+
+          Ended
+      ○   npm run dev           stopped                               1h 00m
+      ✗   cargo test --worksp…  exit 101 · GET /cart/items 200        1h 00m
+
+          ──────────────────────────────────────────────────────────────────
+
+          GET / 200
+          GET /cart 200
+          GET /cart/items 200
+
+
+
+
+
+
+
+          ↑↓ move    enter open    type to filter    esc back
+
+          big    ?  Ask first on    1 agent (ctrl+t)              0% context

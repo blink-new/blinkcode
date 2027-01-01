@@ -338,6 +338,9 @@ impl App {
                     format::plural(agents, "agent", "agents")
                 ),
                 (false, _) if !self.own.is_empty() => "stops your command and leaves".to_owned(),
+                (false, _) if self.background.count() > 0 => {
+                    "stops what runs in the background and leaves".to_owned()
+                }
                 (false, _) if self.has_queue() => "leaves, and drops what is queued".to_owned(),
                 (false, _) if self.goals.has_loop() => "ends the loop and leaves".to_owned(),
                 (false, _) => "leaves".to_owned(),

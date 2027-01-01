@@ -53,12 +53,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("rewind", &["checkpoint"], "", "Go back to an earlier prompt"),
     builtin("diff", &["changes"], "since", "Show what this session changed"),
     builtin("redo", &[], "", "Redo the last undo"),
-    builtin(
-        "agents",
-        &["tasks", "subagents", "list-agents", "bashes", "ps"],
-        "",
-        "List available agents    ctrl+t running agents",
-    ),
+    builtin("tasks", &["bashes", "ps", "list-agents"], "", "Show what runs, and stop it    ctrl+t"),
+    builtin("agents", &["subagents"], "", "List available agents"),
     builtin("steps", &["todos", "todo"], "", "Show or hide steps"),
     builtin("view", &["focus", "verbose"], "how much", "Choose how much detail to show"),
     builtin("status", &["pwd", "cwd"], "", "Show session settings and where they come from"),
@@ -523,7 +519,7 @@ pub fn read(line: &str) -> Asked {
         "redo" => Asked::Redo,
         "rewind" => Asked::Rewind,
         "statusline" => Asked::Line(rest.to_owned()),
-        "agents" if !matches!(name, "agents" | "subagents") => Asked::Agents,
+        "tasks" => Asked::Agents,
         "agents" => Asked::Kinds,
         "steps" => Asked::Steps,
         // Its other names are the views themselves.

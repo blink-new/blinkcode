@@ -267,6 +267,7 @@ impl App {
             About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Calls => self.calls_sheet(),
             About::Call(call) => self.call_sheet(call, width),
+            About::InBackground(one) => self.command_sheet(one, width),
             About::Skills(filter) => self.skills_sheet(filter, width),
             About::Rules(rules) => self.rules_sheet(rules, marked, width),
         }
@@ -355,6 +356,7 @@ impl App {
                 usage.has_address = page.is_some();
                 self.effects.extend(page.map(Effect::Open));
             }
+            (About::InBackground(_), did) => self.command_does(did),
             (About::Skills(_), Did::Choice(at)) => self.take_skill(at),
             (About::Rules(rules), Did::Choice(at)) if rules.adding.is_some() => {
                 self.effects.extend(rules.choose(at).map(Effect::ChangeRules));
@@ -637,8 +639,13 @@ impl App {
         if self.call_key(key) || self.skills_key(key) || self.rules_key(key) {
             return;
         }
-        let Some(page) = &mut self.page else { return };
         let is_letter = !(key.ctrl || key.alt);
+        // It was opened from a list, so there one goes on.
+        let leaves = key.code == Code::Escape || key.code == Code::Char('q') && is_letter;
+        if leaves && self.leave_command() {
+            return;
+        }
+        let Some(page) = &mut self.page else { return };
         let screen = page.room.saturating_sub(2).max(1) as isize;
         match key.code {
             Code::Escape => self.page = None,
@@ -657,7 +664,8 @@ impl App {
             Code::Char(letter) if is_letter && page.letters.contains(&letter) => {
                 let did = Did::Key(letter, page.selected);
                 // Only what can't be taken back has to be read first. More or less detail comes at once.
-                let is_harmless = !matches!(page.about, About::Goal | About::Planned { .. });
+                let is_harmless =
+                    !matches!(page.about, About::Goal | About::Planned { .. } | About::InBackground(_));
                 if is_harmless || page.quiet.is_armed() && !key.repeat && !key.burst {
                     // A tick takes nothing away from what was read.
                     if !matches!(page.about, About::Servers(_)) {
@@ -715,7 +723,12 @@ impl App {
         let Some(mut page) = self.page.take() else { return false };
         // Whoever reads the end of what is being printed goes on reading its end.
         let is_first = page.height == 0;
-        let follows = matches!(&page.about, About::Call(call) if call.is_running()) && page.below() == 0;
+        let grows = match &page.about {
+            About::Call(call) => call.is_running(),
+            About::InBackground(_) => true,
+            _ => false,
+        };
+        let follows = grows && page.below() == 0;
         let is_high = screen.rows() >= HIGH;
         let bottom = self.draw_meter(screen, place, floor).saturating_sub(usize::from(screen.rows() >= 20));
         let head = if self.is_inline || !is_high { 0 } else { self.draw_header(screen, place) };
@@ -742,7 +755,10 @@ impl App {
         // In the terminal's own scrollback it takes no more rows than it needs.
         let top = if self.is_inline { bottom.saturating_sub(shown + 2 * around) } else { head };
         if around > 0 {
-            let title = Line::new(&text::shorten(&page.title, place.width), TEXT.bold());
+            // A long command leaves room for how it went and how long it took.
+            let beside = text::width(&sheet.aside).min(place.width / 2);
+            let room = place.width.saturating_sub(if beside > 0 { beside + GAP.len() } else { 0 });
+            let title = Line::new(&text::shorten(&page.title, room), TEXT.bold());
             put_row(screen, place, top, &title);
             let aside = text::shorten(&sheet.aside, place.width.saturating_sub(title.width() + GAP.len()));
             let end = place.right.saturating_sub(text::width(&aside));
@@ -830,7 +846,7 @@ fn key_name(letter: char) -> String {
 /// room beside the keys, it comes by itself.
 fn page_keys(page: &Page, sheet: &Sheet, width: usize) -> (Line, String) {
     // What starts programs or takes something away stands there once it counts.
-    let is_careful = matches!(page.about, About::Servers(_) | About::Rules(_));
+    let is_careful = matches!(page.about, About::Servers(_) | About::Rules(_) | About::InBackground(_));
     let counts = page.quiet.is_armed() || !is_careful;
     let letters = sheet.keys.iter().filter(|(letter, _)| counts || *letter != 'x');
     let letters: Vec<(String, &str)> = letters.map(|(letter, does)| (key_name(*letter), *does)).collect();

@@ -126,6 +126,20 @@ pub fn keys_of(parts: &[(&str, &str)], width: usize) -> Line {
     line
 }
 
+/// The same where not the first ones go when there is too little room, but those at these places, one after the other.
+pub fn keys_without(parts: &[(&str, &str)], goes_first: &[usize], width: usize) -> Line {
+    let mut left: Vec<usize> = (0..parts.len()).collect();
+    for goes in std::iter::once(None).chain(goes_first.iter().map(Some)) {
+        left.retain(|at| Some(at) != goes);
+        let parts: Vec<_> = left.iter().map(|at| parts[*at]).collect();
+        let whole = keys_of(&parts, usize::MAX / 2);
+        if whole.width() <= width {
+            return whole;
+        }
+    }
+    keys_of(parts, width)
+}
+
 /// In the place of a question that has no room. Nobody can have read it, so it takes no answer but a no.
 pub fn too_small(width: usize, height: usize, esc: &str) -> Vec<Line> {
     let none = Line::default();

@@ -14,7 +14,7 @@ use blinkcode_protocol::ErrorKind;
 
 use super::inbox::{Inbox, Message};
 use crate::{
-    all_output::AllOutput,
+    all_output::{AllOutput, End},
     app::RESULTS,
     changes::{Others, Since},
     commands::{Choice, SessionReply, SessionWish},
@@ -130,6 +130,11 @@ pub trait Host: Send + Sync {
     /// All that a command printed, from its file and without keys. The error says what is wrong with the file, as in
     /// `is gone`.
     fn output(&self, _file: &str) -> Result<AllOutput, String> {
+        Err("can't be read here".into())
+    }
+
+    /// The last bytes of the file that a command still writes to, without keys. The error says the same as above.
+    fn end_of(&self, _file: &str, _most: u64) -> Result<End, String> {
         Err("can't be read here".into())
     }
 

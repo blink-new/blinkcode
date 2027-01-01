@@ -397,6 +397,8 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
         (before, unread) = earlier::for_the_screen(&session_id);
+        // What an earlier program had in the background isn't ours to show or to stop.
+        before.retain(|event| !matches!(event.body, EventBody::BackgroundStarted { .. }));
         name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());

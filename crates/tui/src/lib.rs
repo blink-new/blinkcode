@@ -13,6 +13,7 @@ mod app;
 mod areas;
 mod ask;
 mod attach;
+mod background;
 mod changes;
 mod choices;
 mod code;
@@ -72,8 +73,9 @@ mod unread;
 pub mod usage;
 mod whole;
 mod words;
+mod work_list;
 
-pub use all_output::AllOutput;
+pub use all_output::{AllOutput, End};
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight};
 pub use changes::{Changed, Others, Since, read as read_diff};
 pub use commands::{Choice, CustomCommand, INIT, Model, Price, REVIEW, SessionReply, SessionWish};

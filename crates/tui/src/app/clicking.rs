@@ -36,8 +36,7 @@ impl App {
                 }
             }
             Hit::Agent(id) => {
-                self.agent_list = None;
-                self.show_agent(Some(id));
+                self.open_listed(id);
             }
             Hit::Agents => self.open_agents(),
             Hit::Key(key) => self.known_key(key),

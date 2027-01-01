@@ -932,7 +932,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
         (b"?", "run a command"),
         (b"\x10", "/help"),
         (b"\x12", "hello"),
-        (b"\x14", "agents"),
+        (b"\x14", "Nothing runs in the background"),
         (b"\x0f", "{ } prompts"),
         (b"\x1b[112;3u", "context"),
         (b"\x1b[116;3u", "For hard problems"),

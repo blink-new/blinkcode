@@ -1,0 +1,28 @@
+---
+source: crates/tui/tests/in_background.rs
+expression: person.screen()
+---
+      ›   split the work
+
+          The server runs, and the tests have begun.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      ›    Ask a follow-up                 @ files    / commands    ? help
+
+          big    ?  Ask first on    1 agent, 2 commands           0% context

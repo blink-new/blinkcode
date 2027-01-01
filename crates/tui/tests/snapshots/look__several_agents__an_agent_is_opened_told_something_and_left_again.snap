@@ -23,6 +23,6 @@ expression: "press(&mut app, Code::Char('t'), true)"
 
      ▂▄▆  Thinking    9s
 
-          ↑↓ move    enter open    ctrl+x stop    type to filter    esc back
+          ↑↓ move    enter open    ctrl+x stop orders    type to filter    esc back
 
           ?  Ask first on    2 agents (ctrl+t)                              0% context

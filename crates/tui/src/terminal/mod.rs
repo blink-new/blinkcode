@@ -522,6 +522,13 @@ impl Window<'_> {
                             inbox.system(Message::Output { call, read });
                         });
                     }
+                    Effect::ReadEnds { files, most } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let read = files.into_iter().map(|(id, file)| (id, host.end_of(&file, most)));
+                            inbox.system(Message::Ends(read.collect()));
+                        });
+                    }
                     Effect::Changes(since) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -933,6 +940,10 @@ impl Window<'_> {
                 }
                 Message::Output { call, read } => {
                     app.output_is_read(&call, read);
+                    self.is_dirty = true;
+                }
+                Message::Ends(ends) => {
+                    app.ends_are_read(ends);
                     self.is_dirty = true;
                 }
                 Message::Usage(news) => {

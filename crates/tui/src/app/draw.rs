@@ -37,6 +37,8 @@ const MOST_NOTES: usize = 6;
 /// What the two keys do with a prompt while the model works.
 const NOW_OR_LATER: &str = "enter send now    tab after this";
 /// Behind the words that a step back brought.
+/// A name in the row of keys.
+const LONGEST_TO_STOP: usize = 24;
 const MARKED: &str = "type to replace    → edit";
 /// Cells for what the model thinks right now.
 const LEAST_THOUGHT: usize = 16;
@@ -437,6 +439,7 @@ impl App {
             },
             has_no_walls: matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_))),
             agents: self.agents.running(),
+            commands: self.background.count(),
             pull_request: self.pull_request.as_ref().filter(|_| agent.is_none()),
             meter,
             has_cost: self.look.cost,
@@ -450,15 +453,20 @@ impl App {
 
     /// The keys of the list, or what narrows it down. It isn't the prompt and doesn't look like it.
     fn draw_agent_filter(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
-        let can_stop = self.can_stop_marked();
+        // Said by its name: nobody stops another one than they mean.
+        let stop = self.can_stop_marked().map(|name| {
+            format!("stop {}", text::shorten(&text::exact(&name).replace('\n', " "), LONGEST_TO_STOP))
+        });
         let Some(list) = &mut self.agent_list else { return bottom };
         let row = bottom.saturating_sub(1);
         let mut keys = vec![("↑↓", "move"), ("enter", "open"), ("type", "to filter"), ("esc", "back")];
-        if can_stop {
-            keys.insert(2, ("ctrl+x", "stop"));
+        if let Some(stop) = &stop {
+            keys.insert(2, ("ctrl+x", stop));
         }
         if list.filter.is_empty() {
-            put_row(screen, place, row, &choices::keys_of(&keys, place.width));
+            // How to filter and to move goes first, and what stops something last.
+            let goes_first: &[usize] = if stop.is_some() { &[3, 0, 1] } else { &[2, 0] };
+            put_row(screen, place, row, &choices::keys_without(&keys, goes_first, place.width));
             return row;
         }
         let end = screen.put(place.left, row, place.right, "Filter  ", ACCENT.bold());

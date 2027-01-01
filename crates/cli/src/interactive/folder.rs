@@ -17,7 +17,7 @@ use blinkcode_protocol::{Effort, ErrorKind};
 pub use blinkcode_store::branch;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
-    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Others, Price,
+    AllOutput, Choice, End, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Others, Price,
     RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile,
     Trusted, is_usual_file,
     settings::{Configured, Kept},
@@ -213,10 +213,14 @@ impl Host for Folder {
             Cow::Borrowed(_) => text,
         };
         let read = open_output(Path::new(file)).and_then(|file| AllOutput::read(file, &hide));
-        read.map_err(|error| match error.kind() {
-            IoError::NotFound => "is gone".to_owned(),
-            _ => format!("can't be read: {error}"),
-        })
+        read.map_err(|error| what_is_wrong(&error))
+    }
+
+    fn end_of(&self, file: &str, most: u64) -> Result<End, String> {
+        let masker = self.waiting.masker();
+        let hide = |text: String| masker.mask(&text).into_owned();
+        let read = open_output(Path::new(file)).and_then(|file| End::read(file, most, &hide));
+        read.map_err(|error| what_is_wrong(&error))
     }
 
     fn changes(&self, since: &Since) -> Result<Option<String>, String> {
@@ -667,6 +671,14 @@ fn facts(id: &str, model: &ModelInfo, place: &Place<'_>) -> Model {
         is_own,
         unavailable: model.unavailable.clone(),
         ..Model::default()
+    }
+}
+
+/// The rest of a sentence that begins with the file.
+fn what_is_wrong(error: &std::io::Error) -> String {
+    match error.kind() {
+        IoError::NotFound => "is gone".to_owned(),
+        _ => format!("can't be read: {error}"),
     }
 }
 
