@@ -19,7 +19,7 @@ async fn with_a_command(answers: Answers, replies: &[&str]) -> (Stage, Terminal)
     let stage = Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": WORKS}))])]).await;
     replies.iter().for_each(|text| stage.model.push(Reply::text(text)));
     let terminal =
-        open_in(answers, &stage, &["--permission-mode", "default", "--allowed-tools", "Bash"], &[]);
+        open_in(answers, &stage, &["--permission-mode", "acceptEdits", "--allowed-tools", "Bash"], &[]);
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "begin");
     terminal.wait_for("Run         echo").unwrap();
@@ -81,7 +81,7 @@ async fn a_command_that_only_waits_goes_by_itself() {
     ] {
         let stage = Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": command}))])]).await;
         stage.model.push(Reply::text("I look at it."));
-        let args = ["--permission-mode", "default", "--allowed-tools", "Bash"];
+        let args = ["--permission-mode", "acceptEdits", "--allowed-tools", "Bash"];
         let terminal = open(&stage, &args, &[]);
         terminal.wait_until("an empty prompt", is_idle).unwrap();
         say(&terminal, "begin");
