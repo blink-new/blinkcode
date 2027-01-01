@@ -157,9 +157,8 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     assert!(text.contains("Yours, ~/.claude/settings.json SessionStart echo '<shared-memory>"), "{screen}");
     close_the_page(terminal);
     say(terminal, "/context");
-    let screen = terminal.wait_for("Your setup adds about").unwrap();
-    let text = in_one_line(&screen);
-    assert!(text.contains("~/.claude/CLAUDE.md") && text.contains("names of your skills"), "{screen}");
+    let screen = terminal.wait_for("Your skills").unwrap();
+    assert!(screen.contains("~/.claude/CLAUDE.md"), "{screen}");
     close_the_page(terminal);
     say(terminal, "/doctor");
     let screen = terminal.wait_for("no such notifier").unwrap();

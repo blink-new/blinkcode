@@ -81,6 +81,8 @@ pub struct Setup {
     pub links: bool,
     /// Can draw pictures where characters stand for them.
     pub pictures: bool,
+    /// A sign fills its cell to the edge, so that it touches the one in the next row.
+    pub rows_join: bool,
     /// Where text goes that something prints to standard error meanwhile.
     pub log: Option<PathBuf>,
     /// The file of earlier prompts.
@@ -129,6 +131,8 @@ impl Setup {
             depth,
             links,
             pictures: small::can_draw(variable),
+            // It draws them with the font, and each of its fonts leaves a line between two rows.
+            rows_join: program != "Apple_Terminal",
             log: None,
             history: None,
             inline: false,
@@ -205,6 +209,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     if kind == Kind::Inline {
         app.set_inline();
     }
+    app.set_rows_join(setup.rows_join);
     let mut window = Window {
         system: &system,
         writer: Writer::start(inbox)?,
@@ -1347,6 +1352,7 @@ impl Window<'_> {
             self.wish = app.colors();
             self.mix_colors();
         }
+        app.set_depth(self.theme.depth);
         let mut frame = std::mem::take(&mut self.codes);
         match &mut self.inline {
             Some(inline) => inline.draw(app, &mut self.screen, &self.theme, self.abilities, &mut frame),
@@ -1517,6 +1523,8 @@ mod tests {
             setup(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "Apple_Terminal")]).depth,
             Depth::Many
         );
+        assert!(!setup(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "Apple_Terminal")]).rows_join);
+        assert!(setup(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "iTerm.app")]).rows_join);
         assert_eq!(setup(&[("TERM", "xterm-ghostty")]).depth, Depth::True);
         assert_eq!(setup(&[("TERM", "linux")]).depth, Depth::Sixteen);
         for (value, depth) in [("1", Depth::None), ("", Depth::True), ("0", Depth::None)] {

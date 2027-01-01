@@ -41,7 +41,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0222 | Choose when that happens and what a summary keeps | With `atPercent: 50`, it comes at half of the window, and what you want kept is in the request for the summary | common | CC-085 CC-334 CC-1036 CC-1057 CC-1186 CX-169 |
 | F-0223 | A summary keeps the instructions, the plan, the to-do list, used skills, running commands and changed files | The request after it has each of them, and the instructions as they are on disk now | core | CC-684 CC-730 CC-741 |
 | F-0224 | You can read the summary, and the whole conversation stays in the file | The screen shows it, and the messages before it can still be opened and searched | core | ours |
-| F-0225 | See with `/context` what fills the window, file by file and tool by tool | The parts add up to the total, and the largest ones come with advice | core | CC-188 CC-742 |
+| F-0225 | See with `/context` what fills the window, as a map, file by file and tool by tool | The parts add up to the total, each kind has its cells, and what stands out comes with advice | core | CC-188 CC-742 |
 
 ## Agents
 

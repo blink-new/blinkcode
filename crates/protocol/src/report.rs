@@ -183,7 +183,47 @@ impl ContextReport {
             |name: &str| self.parts.iter().any(|part| part.kind == ContextKind::Server && part.name == name);
         self.starting.iter().filter(move |name| !is_counted(name))
     }
+
+    /// What stands out, the most useful first. Mostly that is nothing.
+    pub fn hints(&self) -> Vec<ContextHint<'_>> {
+        let room = self.room_of_a_summary();
+        let summary = (room > 0 && room >= self.window / 10).then_some(ContextHint::Summary(room));
+        summary.into_iter().chain(self.parts.iter().filter_map(|part| self.hint(part))).collect()
+    }
+
+    fn hint<'a>(&self, part: &'a ContextPart) -> Option<ContextHint<'a>> {
+        let is_large = |percent: u64| part.tokens >= self.window * percent / 100;
+        match part.kind {
+            ContextKind::Server if part.is_unused && is_large(1) => Some(ContextHint::Unused(part)),
+            ContextKind::Result if part.count > 1 && part.name.starts_with("Read ") && is_large(1) => {
+                Some(ContextHint::Again(part))
+            }
+            ContextKind::Instructions if is_large(3) || part.tokens >= LONG_INSTRUCTIONS => {
+                Some(ContextHint::Long(part))
+            }
+            _ => None,
+        }
+    }
+
+    /// What a summary takes the place of. The person's own words and the skills in use stay, and the summary itself
+    /// takes a little of it.
+    fn room_of_a_summary(&self) -> u64 {
+        let goes = |part: &&ContextPart| {
+            matches!(
+                part.kind,
+                ContextKind::Result
+                    | ContextKind::Answers
+                    | ContextKind::Thinking
+                    | ContextKind::Attachment
+                    | ContextKind::Pictures
+            )
+        };
+        self.parts.iter().filter(goes).map(|part| part.tokens).sum::<u64>() * 9 / 10
+    }
 }
+
+/// From here on instructions are long in every window.
+const LONG_INSTRUCTIONS: u64 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextPart {
@@ -191,6 +231,31 @@ pub struct ContextPart {
     /// A file, a tool with what it was asked for, a server. Empty for what there is only one of.
     pub name: String,
     pub tokens: u64,
+    /// The tools of a server, the names of skills, the pictures, or how often the same call was made. Absent when there is one, or when
+    /// nobody counted.
+    #[serde(default, skip_serializing_if = "is_one")]
+    pub count: u32,
+    /// A server whose tools weren't called since the conversation began.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_unused: bool,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks for it")]
+fn is_one(count: &u32) -> bool {
+    *count <= 1
+}
+
+/// Something about the window that a person can act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextHint<'a> {
+    /// A summary now makes so much room.
+    Summary(u64),
+    /// A server that takes much and wasn't used.
+    Unused(&'a ContextPart),
+    /// A file that stands there more than once.
+    Again(&'a ContextPart),
+    /// Instructions that are long, and go with every request.
+    Long(&'a ContextPart),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -384,4 +449,60 @@ pub struct FileCount {
     pub deleted: u64,
     pub lines_added: u64,
     pub lines_removed: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(kind: ContextKind, name: &str, tokens: u64) -> ContextPart {
+        ContextPart { kind, name: name.into(), tokens, count: 1, is_unused: false }
+    }
+
+    fn report(window: u64, parts: Vec<ContextPart>) -> ContextReport {
+        let used = parts.iter().map(|part| part.tokens).sum();
+        ContextReport {
+            model: "m".into(),
+            window,
+            summary_at: None,
+            used,
+            is_estimate: false,
+            parts,
+            starting: Vec::new(),
+            advice: Vec::new(),
+        }
+    }
+
+    /// Nothing is said of what is small or was useful.
+    #[test]
+    fn only_what_stands_out_is_a_hint() {
+        let read = ContextPart { count: 3, ..part(ContextKind::Result, "Read a.rs", 24_000) };
+        let server = ContextPart { count: 9, is_unused: true, ..part(ContextKind::Server, "web", 6_000) };
+        let long = part(ContextKind::Instructions, "AGENTS.md", 12_000);
+        let calm = [
+            part(ContextKind::Instructions, "CLAUDE.md", 900),
+            part(ContextKind::Server, "tides", 5_000),
+            part(ContextKind::Prompts, "", 3_000),
+            ContextPart { count: 4, ..part(ContextKind::Result, "Bash make", 2_100) },
+        ];
+        let all = [&[read.clone(), long.clone(), server.clone()], &calm[..]].concat();
+        let expected = [
+            ContextHint::Summary((24_000 + 2_100) * 9 / 10),
+            ContextHint::Again(&read),
+            ContextHint::Long(&long),
+            ContextHint::Unused(&server),
+        ];
+        assert_eq!(report(200_000, all).hints(), expected);
+        assert_eq!(report(200_000, calm.to_vec()).hints(), []);
+        assert_eq!(report(0, Vec::new()).hints(), []);
+    }
+
+    /// What earlier versions wrote can be read, and what there is only one of takes no room.
+    #[test]
+    fn a_part_without_a_count_is_one() {
+        let json = r#"{"kind":"server","name":"web","tokens":5}"#;
+        let old: ContextPart = serde_json::from_str(json).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!((old.count, old.is_unused), (0, false));
+        assert_eq!(serde_json::to_string(&old).unwrap_or_default(), json);
+    }
 }

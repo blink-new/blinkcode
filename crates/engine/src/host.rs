@@ -29,6 +29,7 @@ use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Surcharge, Verdict, Watch,
     asides::RunLimits,
     crew::{Crew, Touched, held_to},
+    filling::Sent,
     hooks::HookSet,
     in_use::InUse,
     lock,
@@ -431,6 +432,8 @@ pub(crate) struct AgentHost {
     pub extras: Mutex<BTreeMap<(ContextKind, String), u64>>,
     /// What was sent last, to go on from in another place.
     pub last_request: Mutex<Option<ModelRequest>>,
+    /// What it was made of, until the person was told what fills it.
+    pub sent: Mutex<Option<Sent>>,
     /// The last answer is there, and only the end of the turn is left.
     pub is_ending: AtomicBool,
     /// Calls that really ran.
@@ -482,6 +485,7 @@ impl AgentHost {
                 heard: Mutex::default(),
                 extras: Mutex::default(),
                 last_request: Mutex::default(),
+                sent: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
                 waited: Asking::default(),

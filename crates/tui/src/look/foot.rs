@@ -67,6 +67,11 @@ impl Foot<'_> {
         let right = self.meter(place.width, place.width.saturating_sub(left.width() + 2));
         let end = screen.put_line(place.left, row, place.right, &left);
         let start = (place.right.saturating_sub(right.width())).max(end + 1);
+        // How full the conversation is opens what fills it. What an agent holds has no page.
+        let context = self.meter.width_of_context(&right);
+        if self.can_change && context > 0 {
+            screen.areas.push(Area::new(row, start..start + context, Hit::Run("/context")));
+        }
         screen.put_line(start, row, place.right, &right);
     }
 

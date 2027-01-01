@@ -9,7 +9,9 @@ use std::{
 
 use blinkcode_protocol::{
     Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Role,
-    Takeover, event::TurnOutcome, report::FileCount,
+    Takeover,
+    event::TurnOutcome,
+    report::{ContextReport, FileCount},
 };
 use serde::Deserialize;
 
@@ -79,7 +81,7 @@ use crate::{
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
-    theme,
+    theme::{self, Depth},
     transcript::{self, Back, Doing, Found, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
@@ -400,6 +402,12 @@ pub struct App {
     news: String,
     /// The large name may move, and since when it does.
     may_move: bool,
+    /// How many colors the terminal shows.
+    depth: Depth,
+    /// Signs in two rows touch each other.
+    rows_join: bool,
+    /// What filled the conversation when the agent looked the last time.
+    context_known: Option<ContextReport>,
     began_to_move: Option<u64>,
     /// How long the next model is to think, while one is chosen.
     level: Option<Effort>,
@@ -838,6 +846,9 @@ impl App {
             idea: None,
             news: String::new(),
             may_move: false,
+            depth: Depth::default(),
+            rows_join: true,
+            context_known: None,
             began_to_move: None,
             level: None,
             held: HeldBack::default(),
@@ -1016,6 +1027,9 @@ impl App {
         if let EventBody::BackgroundFinished { id, note, .. } = &event.body {
             self.background_ended(id, note);
         }
+        if is_main {
+            self.follow_context(&event.body);
+        }
         match event.body {
             EventBody::UsageUpdated { model, provider, usage, cost, context_window } => {
                 let other = self.meter.other_provider(provider.as_deref(), &model);
@@ -1031,6 +1045,7 @@ impl App {
                 if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
+                    self.meter.counted_for = model;
                     self.contexts.push((event.seq, self.meter.context));
                 }
             }
@@ -1296,6 +1311,7 @@ impl App {
         }
         match body {
             EventBody::SessionStarted { cwd, model, permission_mode, forked_from, .. } => {
+                self.context_known = None;
                 if forked_from.is_some() {
                     // What was used until here belongs to the session this one is a copy of.
                     self.meter.begin_anew();
@@ -1390,6 +1406,7 @@ impl App {
             // The effort of the new one is told right after it, if it has such a setting.
             EventBody::ModelChanged { model } => {
                 (self.model, self.effort) = (model.clone(), None);
+                self.window_of_model();
                 self.models_again();
                 self.has_taken_over(&model);
             }
@@ -1835,6 +1852,16 @@ impl App {
     /// Let the large name of the first screen light up, once. A key ends it, and so does a slow line.
     pub fn let_name_move(&mut self, may: bool) {
         self.may_move = may;
+    }
+
+    /// Where there are few or none, signs say what colors say elsewhere.
+    pub fn set_depth(&mut self, depth: Depth) {
+        self.depth = depth;
+    }
+
+    /// Where a line stays between two rows, nothing is drawn over both.
+    pub fn set_rows_join(&mut self, rows_join: bool) {
+        self.rows_join = rows_join;
     }
 
     /// The session stands in the terminal's own scrollback, and not in a window of its own.

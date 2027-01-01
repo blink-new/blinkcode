@@ -659,7 +659,8 @@ impl Desk {
             }
             Command::Context => match &mut self.resting {
                 Some(agent) => agent.show_filling(),
-                // It looks before its next request.
+                // While it works it looks between two steps. What the running one reads is known already.
+                None if self.host.show_what_was_sent() => {}
                 None => self.host.deliver(Input::Look),
             },
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),

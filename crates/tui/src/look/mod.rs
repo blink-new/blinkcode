@@ -5,6 +5,7 @@ pub mod context;
 pub mod conversation;
 pub mod foot;
 pub mod frame;
+pub mod map;
 pub mod models;
 pub mod rows;
 pub mod side;

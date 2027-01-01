@@ -24,6 +24,8 @@ pub struct Meter {
     /// Tokens in the main conversation, after the last call.
     pub context: u64,
     pub window: u64,
+    /// The model that `window` is of.
+    pub counted_for: String,
     pub budget: Option<f64>,
     /// The same total by who used it: the agent, or `None` for the main one, and the model.
     parts: Vec<(Option<String>, String, Usage, Spent)>,
@@ -147,6 +149,12 @@ impl Meter {
         let share = self.share_of_context();
         let share = if name == WHOLE { in_words(share) } else { percent(share) };
         Line::new(&format!("{share}{name}"), self.context_style())
+    }
+
+    /// How many cells of a line of this meter say how full the conversation is.
+    pub fn width_of_context(&self, line: &Line) -> usize {
+        let all = [WHOLE, SHORT, ""].map(|name| self.used(name));
+        all.iter().find(|used| line.text.starts_with(&used.text)).map_or(0, Line::width)
     }
 
     /// Money is on the screen where somebody has set a limit, or wants to see it all the time.

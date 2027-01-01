@@ -465,6 +465,7 @@ impl EventBody {
                 | Self::Waiting { .. }
                 | Self::RewindCounted { .. }
                 | Self::TurnDiffed { .. }
+                | Self::Context { .. }
         )
     }
 }

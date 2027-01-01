@@ -60,6 +60,17 @@ impl App {
         self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("model", self.command_name())
     }
 
+    /// How full the conversation is depends on how much its model reads at once. Before that one has answered only the
+    /// list knows it.
+    pub(super) fn window_of_model(&mut self) {
+        let models = self.models.iter().filter_map(|choice| choice.model.as_ref());
+        let window = models.filter(|model| model.id == self.model).find_map(|model| model.window);
+        if let Some(window) = window.filter(|_| self.meter.window > 0 && self.meter.counted_for != self.model)
+        {
+            self.meter.window = window;
+        }
+    }
+
     /// The one in use has changed, and it stands first in the list.
     pub(super) fn models_again(&mut self) {
         if self.is_choosing_model() {

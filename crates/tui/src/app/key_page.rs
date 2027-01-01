@@ -49,18 +49,19 @@ fn defaults(mac: bool) -> Vec<Binding> {
         ),
         key("up", "browse prompts", "down moves forward"),
         key("/", "show commands", ""),
+        key("/context", "show context use", "or click the percentage in the corner"),
         key("@", "find files", "folders work too"),
         key("!", "run a command", "outside the sandbox    tab complete    backspace exit when empty"),
         key("shift+tab", "change the mode", ""),
-        key("ctrl+o", "show all", "search the conversation or expand a long paste"),
         key("alt+x twice", "stop all agents", "keep this session open"),
+        key("ctrl+o", "show all", "search the conversation or expand a long paste"),
         key("ctrl+c", "stop or exit", "clear the prompt before exiting"),
         key("ctrl+t", "show agents", "open, answer or stop a running agent    again for the steps"),
         key("ctrl+r", "search prompts", ""),
         key("ctrl+g", "open your editor", "ctrl+x ctrl+e does the same"),
         key("cmd+v", "paste text", ""),
-        key("ctrl+v", paste, ""),
         key("ctrl+s", "save draft", "press again at an empty prompt to restore it"),
+        key("ctrl+v", paste, ""),
         key("ctrl+b", "run in background", "press twice in tmux"),
         #[cfg(unix)]
         key("ctrl+z", "pause and go to the shell", "type fg to resume"),
@@ -174,6 +175,15 @@ pub fn sheet(own: &Shortcuts, has_alt: bool, width: usize) -> Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A system has 24 to 26 of these keys. In two columns a long name on the right would cut what the keys there do, so
+    /// the long ones are in the first half on each of them.
+    #[test]
+    fn long_names_of_keys_stand_on_the_left_on_every_system() {
+        let common: Vec<_> = defaults(true).into_iter().filter(|entry| entry.common).collect();
+        let last = common.iter().rposition(|entry| entry.keys.len() > "ctrl+x".len() + 1).unwrap();
+        assert!(last < 12, "{} is at {last}", common[last].keys);
+    }
 
     /// F-0648: the paste hints depend on the platform, even after Option starts sending Alt.
     #[test]
