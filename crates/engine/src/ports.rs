@@ -283,6 +283,11 @@ pub trait Surroundings: Send + Sync {
     /// Some are only for the person, others only for the model.
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>>;
 
+    /// For the model, when nothing has this name: what there is instead. It may have been words about the task.
+    fn no_skill(&self, name: &str) -> String {
+        format!("There is no skill named {name}.")
+    }
+
     /// What an agent has to be told because its work touched these files. Told once.
     fn touched(&self, agent_id: Option<&str>, paths: &[PathBuf]) -> Option<String>;
 

@@ -17,7 +17,7 @@ use blinkcode_protocol::{
     RuleScope, Todo, ToolCall, ToolSpec,
     report::{ContextKind, UsageReport},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
     sync::{Notify, oneshot},
     task::spawn_blocking,
@@ -794,7 +794,13 @@ impl SessionHost for AgentHost {
 
     async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError> {
         let skill = match self.shared.skill(name, args, false).await {
-            None => return Err(ToolError::Failed(format!("There is no skill named {name}."))),
+            // It looked for one and hears what there is, so nothing went wrong.
+            None => {
+                let (around, name) = (Arc::clone(&self.shared.parts.surroundings), name.to_owned());
+                let text = spawn_blocking(move || around.no_skill(&name)).await.unwrap_or_default();
+                let display = Some(json!({"summary": "not found"}));
+                return Ok(ToolOutput { display, ..ToolOutput::text(text) });
+            }
             Some(Err(problem)) => return Err(ToolError::Failed(problem)),
             Some(Ok(skill)) => skill,
         };

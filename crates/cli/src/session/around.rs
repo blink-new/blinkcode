@@ -122,21 +122,6 @@ impl Around {
             .then(|| format!("The skill {name} brings a hook that can answer permission questions · /hooks"))
     }
 
-    /// For a name that no skill has, which may be words about the task.
-    fn no_skill(&self, name: &str) -> String {
-        let found = self.found.find_skills(name, MOST_FOUND);
-        if !found.is_empty() {
-            return format!(
-                "No skill has the name {name}. Load one of these by its name if it fits:\n- {}",
-                found.join("\n- ")
-            );
-        }
-        let skills = self.found.skills().iter();
-        let usable = skills.filter(|skill| skill.for_model && skill.entry.state != State::PersonOnly);
-        let names: Vec<&str> = usable.map(|skill| skill.entry.name.as_str()).take(MOST_NAMES).collect();
-        format!("There is no skill named {name}. There are: {}.", names.join(", "))
-    }
-
     fn fill(&self, skill: &Skill, arguments: &str) -> Result<SkillText, String> {
         let plugin = skill.entry.plugin.as_ref();
         let plugin = plugin.and_then(|id| self.found.plugins().iter().find(|plugin| plugin.id == *id));
@@ -240,7 +225,7 @@ impl Surroundings for Around {
                 return Some(self.review(arguments));
             }
             // What a person types after a slash may be a path, or anything else.
-            return (!by_person).then(|| Err(self.no_skill(name)));
+            return None;
         };
         let name = &skill.entry.name;
         if by_person && !skill.for_person {
@@ -254,6 +239,20 @@ impl Surroundings for Around {
             used_skills::add(&self.config().paths().data, name);
         }
         Some(filled)
+    }
+
+    fn no_skill(&self, name: &str) -> String {
+        let found = self.found.find_skills(name, MOST_FOUND);
+        if !found.is_empty() {
+            return format!(
+                "No skill has the name {name}. Load one of these by its name if it fits:\n- {}",
+                found.join("\n- ")
+            );
+        }
+        let skills = self.found.skills().iter();
+        let usable = skills.filter(|skill| skill.for_model && skill.entry.state != State::PersonOnly);
+        let names: Vec<&str> = usable.map(|skill| skill.entry.name.as_str()).take(MOST_NAMES).collect();
+        format!("There is no skill named {name}. There are: {}.", names.join(", "))
     }
 
     fn touched(&self, agent_id: Option<&str>, paths: &[PathBuf]) -> Option<String> {
