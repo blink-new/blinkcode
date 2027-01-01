@@ -858,6 +858,8 @@ async fn one_that_does_not_connect_has_its_reason_and_can_be_removed() {
     let doctor = stage.run(&["doctor", "--json"]).await.stdout;
     assert!(doctor.contains(r#""part":"servers""#), "{doctor}");
 
+    let elsewhere = json!({"mcpServers": {"maps": {"type": "http", "url": "https://maps.example/mcp"}}});
+    std::fs::write(stage.home.path().join(".claude.json"), elsewhere.to_string()).unwrap();
     let terminal = open(&stage, ASKS, &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "/status");
@@ -880,6 +882,10 @@ async fn one_that_does_not_connect_has_its_reason_and_can_be_removed() {
     marked(&terminal, "1 Keep server");
     terminal.type_text("2").unwrap();
     terminal.wait_for("Removed maps").unwrap();
+    // 4P17: another program has one of this name, which is offered and not chosen.
+    let screen = terminal.wait_for("you removed it: https://maps.example/mcp").unwrap();
+    assert!(!screen.contains(" selected"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
     let left: Vec<_> = servers(&stage).await.iter().map(|server| server["name"].to_string()).collect();
     assert_eq!((left, holds()), (vec!["\"notes\"".to_owned()], 0), "and its key is gone");

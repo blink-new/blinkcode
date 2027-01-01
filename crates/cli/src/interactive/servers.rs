@@ -1,6 +1,10 @@
 //! The MCP servers of a session, as `/mcp` shows them, and what a person does with one there.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use blinkcode_account::{Environment, Place, open_browser};
 use blinkcode_mcp::{Elsewhere, Found, Imported, Kept, Scope, ServerState, ServerStatus, ToolChange};
@@ -17,6 +21,8 @@ use crate::servers::Servers;
 pub struct Desk {
     servers: Servers,
     runtime: Handle,
+    /// Removed in this session. Another tool may still have one, and it is offered again, but not chosen.
+    removed: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Desk {
@@ -38,7 +44,7 @@ impl Desk {
                 }
             }
         });
-        Self { servers, runtime }
+        Self { servers, runtime, removed: Arc::default() }
     }
 
     /// Says what came of it, in both cases.
@@ -49,7 +55,10 @@ impl Desk {
                 ServerOrder::Restart => self.servers.restart(name).await?,
                 ServerOrder::SignOut => self.servers.sign_out(name).await?,
                 ServerOrder::ApproveTools => self.servers.approve_tools(name).await?,
-                ServerOrder::Remove => self.servers.remove(name).await?,
+                ServerOrder::Remove => {
+                    self.servers.remove(name).await?;
+                    self.removed.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned());
+                }
                 ServerOrder::Approve => return self.approve(name).await,
                 ServerOrder::SignIn => return self.sign_in(name).await,
             }
@@ -67,9 +76,19 @@ impl Desk {
 
     /// What other tools have, and some to begin with when there is nothing at all.
     pub fn more(&self) -> MoreServers {
-        let found: Vec<OtherServer> = self.servers.files.elsewhere().iter().map(other).collect();
+        let found: Vec<OtherServer> =
+            self.servers.files.elsewhere().iter().map(|found| self.other(found)).collect();
         let is_empty = self.servers.list().is_empty() && found.iter().all(|server| server.problem.is_some());
         MoreServers { found, suggested: if is_empty { suggested() } else { Vec::new() } }
+    }
+
+    fn other(&self, found: &Elsewhere) -> OtherServer {
+        let other = other(found);
+        if !self.removed.lock().unwrap_or_else(PoisonError::into_inner).contains(&other.name) {
+            return other;
+        }
+        let why_not = if other.why_not.is_empty() { "you removed it".into() } else { other.why_not };
+        OtherServer { is_ticked: false, why_not, ..other }
     }
 
     /// The files are read again, so a yes counts for what the person saw and for nothing else.
@@ -78,7 +97,8 @@ impl Desk {
         let mut picked = Vec::new();
         let mut said = Vec::new();
         for wanted in which {
-            let found = now.iter().find(|found| other(found) == *wanted && found.server.problem.is_none());
+            let found =
+                now.iter().find(|found| self.other(found) == *wanted && found.server.problem.is_none());
             if let Some(found) = found {
                 picked.push(found.server.clone());
             } else if suggested().contains(wanted) {
@@ -313,6 +333,22 @@ mod tests {
         assert_eq!(names, ["notes"], "it is there at once");
         let left = beside(&desk, Desk::more).await;
         assert_eq!((left.found.len(), left.found[0].target.as_str()), (1, "/no/such/other"));
+    }
+
+    /// 4P17: it stood in the list below at once, chosen, and the next Enter there brought it back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_server_is_offered_and_not_chosen() {
+        let folder = TempDir::new().unwrap();
+        let top = folder.path().canonicalize().unwrap();
+        let desk = desk(&top, &json!({"web": {"type": "http", "url": "https://127.0.0.1:9/mcp"}}));
+        let seen = beside(&desk, Desk::more).await.found;
+        assert!(seen[0].is_ticked, "{seen:?}");
+        // What `Remove` does, without its way to the keychain.
+        desk.removed.lock().unwrap().insert("web".into());
+        let again = beside(&desk, Desk::more).await.found;
+        assert!(!again[0].is_ticked && again[0].why_not == "you removed it", "{again:?}");
+        let said = beside(&desk, move |desk| desk.take(&again)).await.unwrap();
+        assert_eq!(said, "Added web", "who wants it back gets it");
     }
 
     #[tokio::test(flavor = "multi_thread")]
