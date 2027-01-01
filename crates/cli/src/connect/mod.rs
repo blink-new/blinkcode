@@ -201,6 +201,8 @@ pub async fn save(
     key: Option<blinkcode_protocol::Secret>,
     wish: Keep,
 ) -> Result<Kept, Failure> {
+    // One that was left by an older server of this name would go to this one.
+    provider_key::drop_kept(here, &own.name).await?;
     let kept = match &key {
         None => Kept::NoKey,
         Some(key) => provider_key::keep_for(here, &own.name, key, wish == Keep::InFile).await?,
@@ -279,10 +281,11 @@ pub async fn take_out(here: &Here, name: &str) -> Result<Vec<String>, Failure> {
         let words = format!("{name} is also set in a file that can't be changed from here.");
         return Err(Failure::new(words, Exit::Failed));
     }
-    // Without a keychain there was no key either.
-    let is_gone = provider_key::drop_kept(here, name).await.is_ok();
-    let key = if has_variable || !is_gone { "" } else { ", and its key from this computer" };
-    let mut said = vec![format!("Removed {name} from your settings{key}.")];
+    let key = if has_variable { "" } else { ", and its key from this computer" };
+    let mut said = match provider_key::drop_kept(here, name).await {
+        Ok(()) => vec![format!("Removed {name} from your settings{key}.")],
+        Err(failure) => vec![format!("Removed {name} from your settings."), failure.words],
+    };
     if was_usual {
         said.push("New sessions started with a model of it. They start with our choice again.".into());
     }

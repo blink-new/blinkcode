@@ -1,12 +1,12 @@
 //! The pages for the servers that are connected already: use one, change it, or take it out.
 
+use blinkcode_account::usual_variable;
 use blinkcode_config::{Edit, Level, Provider};
 use blinkcode_models::{
     Endpoint, ModelInfo,
     look::{Asked, Kind, Seen, Trouble},
 };
 use blinkcode_protocol::Secret;
-use serde_json::json;
 use url::Url;
 
 use super::{
@@ -203,6 +203,13 @@ impl Asking<'_> {
                 ));
                 continue;
             }
+            let variable = usual_variable(name);
+            if !is_same && self.here.environment.get(&variable).is_some() {
+                trouble = Some(format!(
+                    "{variable} holds the key for the old address, and it would go to the new one. Unset it first."
+                ));
+                continue;
+            }
             let endpoint = Endpoint { base_url: address.to_string(), ..before.clone() };
             let old = match provider_key::of(&self.here.config, &self.here.environment, &before).await {
                 Ok(found) if is_same => found.key,
@@ -239,7 +246,7 @@ impl Asking<'_> {
             edits.extend(without_other_keys(name, own));
         }
         if !is_same {
-            provider_key::drop_kept(self.here, name).await.ok();
+            provider_key::drop_kept(self.here, name).await?;
         }
         let mut moved = Own::default();
         moved.learn(seen, key.is_some() || is_same);

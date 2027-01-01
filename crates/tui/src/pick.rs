@@ -92,11 +92,6 @@ impl Pick {
         self.narrow();
     }
 
-    /// What was typed. Whoever has more than is in the list can look for it.
-    pub fn filter(&self) -> &str {
-        self.filter.text()
-    }
-
     fn narrow(&mut self) {
         let query = self.filter.text().trim();
         let texts: Vec<String> =

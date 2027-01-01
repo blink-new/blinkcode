@@ -8,7 +8,9 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use blinkcode_account::{Environment, ProviderKeyError, ProviderKeySource, ProviderKeys, usual_variable};
+use blinkcode_account::{
+    Environment, ProviderKeyError, ProviderKeySource, ProviderKeys, SystemKeychain, usual_variable,
+};
 use blinkcode_config::{Config, Edit, Level, Paths};
 use blinkcode_models::{Endpoint, Key};
 use blinkcode_protocol::Secret;
@@ -81,9 +83,18 @@ pub async fn keep_for(
     }
 }
 
-/// Without a word.
-pub async fn drop_kept(here: &Here, provider: &str) -> Result<(), ProviderKeyError> {
-    keys(here).forget(provider).await
+/// No key of this name is left here afterwards: not in the keychain, not in the file, and not in this run. Where that
+/// isn't sure it is an error, because the key could go to whoever gets the name next.
+pub async fn drop_kept(here: &Here, provider: &str) -> Result<(), Failure> {
+    IN_THIS_RUN.lock().unwrap_or_else(PoisonError::into_inner).remove(provider);
+    let Err(error) = keys(here).forget(provider).await else { return Ok(()) };
+    // Most servers have no keychain, and so no key in one.
+    let has_keychain = || tokio::task::spawn_blocking(|| SystemKeychain.is_there());
+    if matches!(error, ProviderKeyError::Keychain(_)) && !has_keychain().await.unwrap_or(true) {
+        return Ok(());
+    }
+    let words = format!("The old key of {provider} can't be removed from this computer. {error}");
+    Err(Failure::new(words, Exit::Failed))
 }
 
 fn keys(here: &Here) -> ProviderKeys {

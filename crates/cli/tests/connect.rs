@@ -290,6 +290,46 @@ async fn a_key_does_not_move_to_another_address() {
     assert_eq!(saved(&stage)["providers"]["llm"]["baseUrl"], json!(format!("{}/v1", new.url())));
 }
 
+/// Where the old key may still be there, the address stays as it was: the key would go to the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_stays_where_it_is_when_its_old_key_can_not_be_removed() {
+    let locked = ("BLINKCODE_TEST_KEYCHAIN", "locked");
+    let set = ("LLM_API_KEY", KEY_OF_SERVER);
+    for (reason, words) in [(locked, "can't be removed from this computer"), (set, "Unset it first.")] {
+        let (stage, old, new) = (Stage::new([]).await, server(&["small"]).await, server(&["small"]).await);
+        let llm = json!({"name": "llm", "baseUrl": format!("{}/v1", old.url()), "models": {"small": {}}});
+        let home = stage.home.path().join("blinkcode");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("settings.json"), json!({"providers": {"llm": llm}}).to_string()).unwrap();
+        is_looked_at(&new);
+        let terminal = open(&stage, &["connect", "llm"], &[&ALONE[..], &[reason]].concat());
+        terminal.wait_for("Change its address").unwrap();
+        terminal.type_text("4").unwrap();
+        terminal.wait_for("Where is your server?").unwrap();
+        terminal.paste(new.url()).unwrap();
+        enter_until(&terminal, words);
+        assert_eq!(saved(&stage)["providers"]["llm"], llm, "{reason:?}");
+        assert!(new.requests().iter().all(|request| request.header("authorization").is_none()));
+    }
+}
+
+/// A key that an older server of the same name has left never goes to the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_was_used_before_brings_no_old_key() {
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
+    let data = stage.home.path().join("blinkcode/data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("provider-keys.json"), json!({"llm": KEY_OF_SERVER}).to_string()).unwrap();
+    is_looked_at(&server);
+    let done = stage.run(&["connect", server.url(), "--name", "llm", "--model", "small"]).await;
+    assert_eq!(done.code, Some(0), "{}", done.stderr);
+    assert!(!keys(&stage).contains(KEY_OF_SERVER));
+    server.push(Reply::text("No key."));
+    let answer = stage.run(&["-p", "hi", "--model", "llm:small"]).await;
+    assert_eq!(answer.stdout.trim(), "No key.", "{}", answer.stderr);
+    assert!(server.requests().iter().all(|request| request.header("authorization").is_none()));
+}
+
 /// Nothing goes without a yes, and then the key goes too.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_is_removed_after_a_yes() {
