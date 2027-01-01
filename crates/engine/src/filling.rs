@@ -177,6 +177,8 @@ impl Agent {
                     (Part::Reasoning { text, .. }, _) => {
                         filling.add(ContextKind::Thinking, "", estimate_tokens(text));
                     }
+                    // The result beside it was counted with the same words.
+                    (Part::LateTools { .. }, _) => {}
                     (Part::Image { data, .. }, _) => {
                         filling.add(ContextKind::Pictures, "", estimate_picture(data));
                     }

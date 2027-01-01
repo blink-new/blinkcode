@@ -485,6 +485,9 @@ impl Permissions for Rules {
     }
 }
 
+/// A model that reads less at once than the others.
+pub const SMALL: &str = "small";
+
 pub struct Catalog(
     pub ModelInfo,
     pub std::collections::BTreeMap<String, Price>,
@@ -496,11 +499,21 @@ impl ModelCatalog for Catalog {
     fn info(&self, model: &str) -> ModelInfo {
         let price = self.1.get(model).copied().or(self.0.price);
         let window = self.2.lock().unwrap().get(model).copied().unwrap_or(u64::MAX);
+        let window = if model == SMALL { window.min(20_000) } else { window };
         ModelInfo { price, context_window: self.0.context_window.min(window), ..self.0.clone() }
     }
 
     fn learn_window(&self, model: &str, window: u64) {
         self.2.lock().unwrap().insert(model.into(), window);
+    }
+
+    /// The small one works with patches and the others don't.
+    fn fits(&self, model: &str, tool: &str) -> bool {
+        match tool {
+            "Edit" => model != SMALL,
+            "apply_patch" => model == SMALL,
+            _ => true,
+        }
     }
 
     fn find(&self, name: &str) -> Result<String, String> {
@@ -675,6 +688,7 @@ pub struct Stage {
     pub opening: Option<String>,
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
+    pub plan_model: Option<String>,
     pub resume: Option<Resume>,
     pub compaction: Compaction,
     pub hooks: Hooks,
@@ -725,6 +739,7 @@ impl Stage {
                 ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
+            plan_model: None,
             resume: None,
             compaction: Compaction::default(),
             hooks: Hooks::default(),
@@ -787,6 +802,7 @@ impl Stage {
                 conversation: Some("c1".into()),
                 cwd: self.cwd.clone(),
                 model: "main".into(),
+                plan_model: self.plan_model.clone(),
                 effort: None,
                 permission_mode: self.mode,
                 system_prompt: "You are a test.".into(),

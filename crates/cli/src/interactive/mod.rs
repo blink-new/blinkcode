@@ -49,7 +49,10 @@ use serde_json::Value;
 use servers::Desk;
 use takeover::Takeover;
 use tempfile::TempDir;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::{
+    sync::{Notify, mpsc, watch},
+    task::JoinHandle,
+};
 use trust::Waiting;
 
 use crate::{
@@ -61,7 +64,7 @@ use crate::{
     },
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, assemble, look_for_new, payer::Payer},
+    session::{Assembled, Failure, Held, Live, Request, Switch, assemble, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -257,7 +260,7 @@ fn one_session(
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
         news::once(&paths.data).into_iter().for_each(|news| inbox.news(news));
     }
-    setup.host = Arc::new(Folder::new(here, waiting.clone(), paying.clone()));
+    setup.host = Arc::new(Folder::new(here, waiting.clone(), paying.clone(), args.clone()));
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     // Without words, the prompt that waits in the session goes out again.
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
@@ -292,6 +295,7 @@ struct Started {
     /// The person's own commands and skills, for the list behind `/`.
     commands: Vec<CustomCommand>,
     effort: RealEffort,
+    switch: Switch,
     /// What the person's own status line is told.
     facts: own_line::Facts,
     config: Config,
@@ -313,7 +317,9 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
-    let effort = RealEffort::new(handles.client.clone(), &start, handles.effort);
+    // The one it begins with. Another one can come later, and what is asked here is before that.
+    let (_, client, _) = handles.providers.of(&model);
+    let effort = RealEffort::new(handles.providers, &start, handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -338,12 +344,13 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         held,
         commands: commands::of(skills),
         effort,
+        switch: handles.switch,
         start,
         kinds,
         is_bare: args.bare,
         facts,
         config,
-        client: handles.client,
+        client,
         model,
         servers: handles.servers,
         background: handles.background,
@@ -532,6 +539,9 @@ async fn relay(
         asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
         help.into_iter().for_each(|help| answered.trouble(help));
     });
+    // While a new provider is made ready, events go on and later commands wait: the next prompt is
+    // for the new model.
+    let mut switching: Option<JoinHandle<Command>> = None;
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
@@ -541,6 +551,14 @@ async fn relay(
     loop {
         tokio::select! {
             () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
+            ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
+                switching = None;
+                if let Some(command) = ready {
+                    let switch = &now.started.switch;
+                    paying.goes_on(switch.new_payer(), switch.is_on_blink());
+                    now.started.session.send(command).await;
+                }
+            }
             _ = look_again.tick(), if now.started.effort.may_change() => {
                 if let Some(event) = now.started.effort.look_again() {
                     if now.started.facts.event(&event) {
@@ -576,7 +594,7 @@ async fn relay(
                 None => break,
             },
             card = takeover.found() => inbox.send(card),
-            command = commands.recv(), if !is_leaving => {
+            command = commands.recv(), if !is_leaving && switching.is_none() => {
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
@@ -606,12 +624,15 @@ async fn relay(
                     }
                     Command::ShowTakeover { id } => takeover.show(&id, &inbox).await,
                     Command::DeclineTakeover { id } => takeover.decline(&id, &inbox),
+                    Command::SetModel { .. } => {
+                        let switch = now.started.switch.clone();
+                        switching = Some(tokio::spawn(async move { switch.ready(command).await }));
+                    }
                     command => {
                         // Work in this session, also a command of the person's own, isn't left behind.
                         if begins_work || matches!(command, Command::RunOwn(_)) {
                             takeover.too_late();
                         }
-                        look_for_new(&now.started.client, &command).await;
                         now.started.session.send(command).await;
                     }
                 }

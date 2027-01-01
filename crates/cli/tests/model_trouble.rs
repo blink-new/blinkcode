@@ -191,6 +191,29 @@ async fn an_answer_that_hangs_is_asked_for_again_without_doubling_its_words() {
     assert_eq!(last.matches("The word is").count(), 1, "{last}");
 }
 
+/// Headers from a command of the person: the command doesn't see our own key, and what it prints is
+/// hidden like any key, although it came long after the session began.
+#[tokio::test]
+#[cfg(unix)]
+async fn headers_of_a_command_are_secret_and_it_sees_none_of_ours() {
+    const TOKEN: &str = "token-from-a-command-77";
+    let stage = Stage::new([]).await;
+    let server =
+        blinkcode_testkit::FakeModel::start([Reply::text(&format!("I saw {TOKEN} there."))]).await.unwrap();
+    server.route("/v1/models", Reply::json(json!({"data": []})));
+    let seen = stage.home.path().join("seen");
+    let line = format!("env > '{}'; echo '{{\"X-Token\": \"{TOKEN}\"}}'", seen.display());
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = json!({"baseUrl": format!("{}/v1", server.url()), "headersHelper": line});
+    std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": own}}).to_string()).unwrap();
+    let ended = stage.run(&["-p", "go", "--model", "mine:small"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "I saw [hidden] there."), "{}", ended.stderr);
+    assert_eq!(server.requests().last().unwrap().header("x-token"), Some(TOKEN));
+    let environment = std::fs::read_to_string(seen).unwrap();
+    assert!(environment.contains("HOME=") && !environment.contains("BLINK_API_KEY"), "{environment}");
+}
+
 /// MODEL-034: how long an answer may be silent is a setting of its provider.
 #[tokio::test]
 async fn settings_of_a_provider_reach_its_requests() {

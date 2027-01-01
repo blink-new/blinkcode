@@ -311,6 +311,8 @@ pub struct App {
     more_models_come: bool,
     /// Enter or Tab came before the list had what fits the words. It counts when that is there.
     key_waits: Option<Key>,
+    /// The files with the person's own themes are being read.
+    themes_come: bool,
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
     /// unless somebody has set them otherwise.
     has_alt: bool,
@@ -668,6 +670,7 @@ impl App {
             models: Vec::new(),
             more_models_come: true,
             key_waits: None,
+            themes_come: false,
             has_alt: true,
             payer: String::new(),
             is_signed_out: false,
@@ -1558,8 +1561,12 @@ impl App {
     /// The answer to [`Effect::FindThemes`]: all files with themes, each name only once.
     pub fn set_themes(&mut self, files: &[ThemeFile]) {
         files.iter().for_each(|file| self.add_theme(file));
+        self.themes_come = false;
         if self.is_choosing_theme() {
             self.list_again();
+            if let Some(key) = self.key_waits.take() {
+                self.menu_key(key);
+            }
         }
     }
 

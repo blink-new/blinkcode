@@ -59,6 +59,8 @@ use crate::{
 /// The shortest time between two frames. While text streams in, a word waits half of it on
 /// average, and every frame costs work.
 const FRAME: Duration = Duration::from_millis(14);
+/// So long a list waits for files that are read for it.
+const LONGEST_LOOK: Duration = Duration::from_secs(5);
 /// How long the first frame waits for the terminal to say its colors.
 const PATIENCE: Duration = Duration::from_millis(30);
 /// A line that takes longer for a frame is a slow one.
@@ -534,7 +536,13 @@ impl Window<'_> {
                     }
                     Effect::FindThemes => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || inbox.system(Message::Themes(host.themes())));
+                        let (tell, told) = std::sync::mpsc::channel();
+                        thread::spawn(move || tell.send(host.themes()));
+                        // A folder on a disk that is away never answers, and somebody may have pressed Enter.
+                        thread::spawn(move || {
+                            let found = told.recv_timeout(LONGEST_LOOK).unwrap_or_default();
+                            inbox.system(Message::Themes(found));
+                        });
                     }
                     Effect::ShowPicture(small) => {
                         self.has_pictures = true;

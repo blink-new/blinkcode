@@ -389,6 +389,8 @@ pub(crate) struct AgentHost {
     pub todos: Mutex<Vec<Todo>>,
     /// Taken over at the next model call, never in the middle of one.
     pub wanted: Mutex<Wanted>,
+    /// Takes the place of the model in `wanted` while the mode is plan.
+    pub plan_model: Mutex<Option<String>>,
     /// Commands that go on after their call returned: id and title.
     pub background: Mutex<BTreeMap<String, String>>,
     /// What they change is watched until they end.
@@ -446,6 +448,7 @@ impl AgentHost {
                 spoken: Notify::new(),
                 todos: Mutex::default(),
                 wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
+                plan_model: Mutex::default(),
                 background: Mutex::default(),
                 behind: Mutex::default(),
                 turn: Mutex::new(CancellationToken::new()),

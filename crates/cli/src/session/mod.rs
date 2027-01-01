@@ -22,6 +22,7 @@ mod own_models;
 mod own_providers;
 mod parts;
 pub mod payer;
+mod plan_model;
 mod prompt;
 mod provider;
 mod rules;
@@ -32,6 +33,7 @@ mod settings;
 mod stand_ins;
 mod start;
 mod swarm;
+mod switch;
 mod tools;
 mod trial;
 mod used_skills;
@@ -44,6 +46,7 @@ use std::{
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
+use blinkcode_protocol::Masker;
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -58,12 +61,17 @@ pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 use live::Headline;
 pub use live::{Live, said as problems};
+pub use own_models::{may_be_shown, zero_retention};
 pub use own_providers::{complaint, other_provider};
-pub use parts::{look_for_new, may_be_there};
+pub use parts::may_be_there;
 use provider::connect;
 pub use rules::{Listed, Look, refuses};
 pub use servers::PATIENCE;
+pub use switch::Switch;
 pub use walls::Held;
+
+/// The name of the Blink gateway among the providers.
+pub const BLINK: &str = "blink";
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -93,12 +101,14 @@ pub struct Note {
 struct Notes {
     has_screen: bool,
     kept: Mutex<Vec<Note>>,
+    /// Every client that is made tells it the keys it uses.
+    masker: Masker,
     headline: Mutex<Option<Headline>>,
 }
 
 impl Notes {
     fn new(has_screen: bool) -> Self {
-        Self { has_screen, kept: Mutex::default(), headline: Mutex::default() }
+        Self { has_screen, kept: Mutex::default(), masker: Masker::default(), headline: Mutex::default() }
     }
 
     /// This stops the work or changes what is allowed.
