@@ -183,7 +183,9 @@ fn a_long_name_of_a_model_loses_its_end() {
 /// `?` in a usual window: the keys that matter first, all of them at once, and the title once.
 #[test]
 fn the_keys_fit_into_a_usual_window() {
-    for (size, most) in [((80, 24), 13), ((120, 36), 9)] {
+    // A Mac has one key more, and Windows has no Ctrl+Z.
+    let count = 25 + usize::from(cfg!(target_os = "macos")) - usize::from(cfg!(windows));
+    for (size, columns) in [((80, 24), 2), ((120, 36), 3)] {
         let mut person = Person::with_agents(0);
         person.size = size;
         let page = person.types("?");
@@ -204,7 +206,7 @@ fn the_keys_fit_into_a_usual_window() {
         }
         let from = page.lines().position(|line| line.contains("enter        send"));
         let rows = page.lines().skip(from.unwrap_or(0)).take_while(|line| !line.trim().is_empty()).count();
-        assert_eq!(rows, most + usize::from(cfg!(target_os = "macos")), "{page}");
+        assert_eq!(rows, count.div_ceil(columns), "{page}");
     }
     let mut person = Person::with_agents(0);
     person.size = (50, 20);
