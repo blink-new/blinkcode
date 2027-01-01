@@ -35,6 +35,27 @@ pub enum Question {
     Other(String),
 }
 
+/// A way to a model that Blink has nothing to do with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherWay {
+    /// A key of another provider.
+    OwnKey,
+    /// A model on this computer.
+    Local,
+    /// A server of the person's own, by its address, or by what it is asked for.
+    Server(Option<String>),
+}
+
+/// What came of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherModel {
+    /// The session has to begin again with it.
+    Chosen,
+    /// Something else was changed, in these words.
+    Said(String),
+    Nothing,
+}
+
 /// What a choice means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -45,6 +66,8 @@ pub enum Answer {
     OwnKey,
     /// A model on this computer.
     Local,
+    /// A server of the person's own.
+    Server,
     TryAgain,
     Accept,
     /// Nothing helps now, and that is fine: one can read, write and run commands without a model.
@@ -109,6 +132,7 @@ impl Question {
                 Answer::OpenAndWait => "Open the page and resume automatically when you're done",
                 Answer::OwnKey => "Use my own API key: OpenAI, Anthropic, OpenRouter and others",
                 Answer::Local => "Run a model on this computer: Ollama or LM Studio",
+                Answer::Server => "Use my own server: vLLM, LiteLLM, llama.cpp and others",
                 Answer::TryAgain => "Try again",
                 Answer::Open => "Open the page",
                 Answer::Accept => "Continue and let this workspace pay",

@@ -333,6 +333,27 @@ async fn options_reach_the_request() {
         .filter_map(|tool| tool["function"]["name"].as_str())
         .collect();
     assert_eq!(tools, ["Read"]);
+
+    // GPT models write with another tool, and whoever lets a model write means that one.
+    stage.has_models(&[("openai/gpt-6-luna", 200_000)]);
+    for (wanted, refused, model, offered) in [
+        ("Write,Read", "Bash", "openai/gpt-6-luna", &["Read", "apply_patch"][..]),
+        ("Edit,Read", "Bash", "openai/gpt-6-luna", &["Read", "apply_patch"]),
+        ("Edit,Read", "Edit", "openai/gpt-6-luna", &["Read"]),
+        ("Write,Read", "Bash", MODEL, &["Read", "Write"]),
+    ] {
+        // Only what was asked counts here, and a refusal is understood in every form.
+        stage.model.push(Reply::error(400, json!({"error": {"message": "No."}})));
+        let before = stage.model.requests().len();
+        stage.run(&["-p", "go", "--tools", wanted, "--disallowed-tools", refused, "--model", model]).await;
+        let sent = stage.model.requests().split_off(before);
+        let request = sent.iter().find(|request| request.body["tools"].is_array()).unwrap();
+        let tools = request.body["tools"].as_array().unwrap().iter();
+        let mut names: Vec<&str> =
+            tools.filter_map(|tool| tool["function"]["name"].as_str().or(tool["name"].as_str())).collect();
+        names.sort_unstable();
+        assert_eq!(names, offered, "{wanted} with {model}");
+    }
 }
 
 /// The project's own words reach the model, once and in front of the first task.

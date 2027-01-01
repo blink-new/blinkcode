@@ -27,7 +27,7 @@
     "keys_page": "https://platform.claude.com/settings/keys",
     "key": { "env": ["ANTHROPIC_API_KEY"] },
     "key_header": "x-api-key",
-    "dialect": { "eager_tools": true, "late_tools": true }
+    "dialect": { "eager_tools": true }
   },
   {
     "id": "openai",
@@ -38,7 +38,6 @@
     "key": { "env": ["OPENAI_API_KEY"] },
     "decisions": true,
     "dialect": {
-      "late_tools": true,
       "reasoning": "effort",
       "conversation_field": "prompt_cache_key",
       "max_tokens_field": "max_completion_tokens",
@@ -91,7 +90,7 @@
     "formats": ["chat"],
     "keys_page": "https://platform.kimi.ai/console/api-keys",
     "key": { "env": ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
-    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key", "late_tools": true }
+    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key", "late_tools": ["chat"] }
   },
   {
     "id": "zai",
@@ -160,8 +159,7 @@
     "formats": ["messages"],
     "models_url": "",
     "key": { "env": ["ANTHROPIC_FOUNDRY_API_KEY"] },
-    "key_header": "x-api-key",
-    "dialect": { "late_tools": true }
+    "key_header": "x-api-key"
   },
   {
     "id": "ollama",

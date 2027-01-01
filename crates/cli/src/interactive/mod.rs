@@ -82,7 +82,7 @@ const COMMAND_QUEUE: usize = 256;
 const GOODBYE: Duration = Duration::from_secs(2);
 
 /// How to show the session. They mean nothing to a run without a screen.
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub struct ScreenArgs {
     /// Say everything in plain lines, for screen readers and simple terminals
     #[arg(long, conflicts_with = "print")]
@@ -99,6 +99,25 @@ pub struct ScreenArgs {
     /// The prompt is a single word, which can be a command that somebody expects. It waits for Enter.
     #[arg(skip)]
     pub word_waits: bool,
+}
+
+/// What a page before a session shows, for a command that asks on one.
+pub fn entrance(here: &std::path::Path) -> Entrance {
+    entrance_with(here, look::load(here).ok().as_ref(), &ScreenArgs::default())
+}
+
+fn entrance_with(here: &std::path::Path, config: Option<&Config>, screen: &ScreenArgs) -> Entrance {
+    let mut setup = Setup::from_environment();
+    setup.inline = screen.inline || config.is_some_and(look::is_inline);
+    setup.no_mouse = config.is_some_and(look::is_without_mouse);
+    Entrance {
+        folder: folder::name(here),
+        branch: folder::branch(here),
+        look: config.map(look::of).unwrap_or_default(),
+        setup,
+        // Who asks for the scrollback by hand looks at a screen this time.
+        plain: screen.plain || !screen.inline && config.is_some_and(look::is_plain),
+    }
 }
 
 pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
@@ -137,18 +156,8 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return Exit::Usage;
     }
     let config = look::load(&here).ok();
-    let mut setup = Setup::from_environment();
-    setup.inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
-    setup.no_mouse = config.as_ref().is_some_and(look::is_without_mouse);
     let mut wanted = Wanted {
-        entrance: Entrance {
-            folder: folder::name(&here),
-            branch: folder::branch(&here),
-            look: config.as_ref().map(look::of).unwrap_or_default(),
-            setup,
-            // Who asks for the scrollback by hand looks at a screen this time.
-            plain: screen.plain || !screen.inline && config.as_ref().is_some_and(look::is_plain),
-        },
+        entrance: entrance_with(&here, config.as_ref(), screen),
         forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
     };
     if let Some(config) = &config

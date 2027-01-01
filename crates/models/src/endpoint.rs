@@ -105,10 +105,11 @@ pub struct Dialect {
     pub refuses: Vec<String>,
     /// Whether long tool arguments can be asked for as they are written, instead of whole.
     pub eager_tools: bool,
-    /// Takes tools in the middle of a conversation the way the maker of the model wants them. It is on
-    /// at the makers' own addresses alone. **Off at Blink and OpenRouter, because nobody has measured
-    /// yet whether they hand it on**: a tool that got lost on the way would be missing without a word.
-    pub late_tools: bool,
+    /// The forms in which it takes tools in the middle of a conversation, the way the maker of the model wants
+    /// them. **Only where somebody has seen that they arrive**: a tool that got lost on the way would be
+    /// missing without a word. It costs the cache: with Claude and with GPT-6 the call after a new tool
+    /// read nothing from it. docs/models.md has the numbers. So no endpoint of ours has one of the two.
+    pub late_tools: Vec<Format>,
     /// Google and Amazon want the version of the Messages form in the body.
     pub version_in_body: Option<String>,
     /// The server unpacks requests that came with gzip, up to this many bytes when unpacked. A longer
@@ -164,7 +165,7 @@ impl Default for Dialect {
             ends_without_reason: false,
             refuses: Vec::new(),
             eager_tools: false,
-            late_tools: false,
+            late_tools: Vec::new(),
             version_in_body: None,
             gzip_up_to: None,
             body: Map::new(),
@@ -198,6 +199,11 @@ impl Dialect {
                 }
                 ("cacheFormat", Value::String(format)) if format == "alibaba" => {
                     ("chatCacheMarks", Value::from("messages"))
+                }
+                // Each model has one form for it, so all of them are a yes.
+                ("lateTools", Value::Bool(is_on)) => {
+                    let all = [Format::Chat, Format::Responses, Format::Messages];
+                    ("lateTools", if *is_on { serde_json::json!(all) } else { serde_json::json!([]) })
                 }
                 (name, value) => {
                     let known = ALSO_CALLED.iter().find(|(other, _)| *other == name);
@@ -403,6 +409,16 @@ impl Endpoint {
     pub fn with_key(mut self, key: Secret) -> Self {
         self.key = Key::Value(key);
         self
+    }
+
+    /// The header that carries the key, and its value. A word behind a colon goes before the key:
+    /// `Authorization: Bearer`.
+    pub(crate) fn key_in<'a>(header: &'a str, key: &Secret) -> (&'a str, String) {
+        let key = key.expose().trim();
+        match header.split_once(':') {
+            Some((name, word)) => (name.trim(), format!("{} {key}", word.trim())),
+            None => (header, key.to_owned()),
+        }
     }
 
     /// The name for messages to a person.

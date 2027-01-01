@@ -125,7 +125,7 @@ impl<'a> Ground<'a> {
 /// Somebody chose a model for all sessions, and by now it or its provider is gone. A wish for this session, and one
 /// of the project or the company, fails with its reason instead.
 struct Gone {
-    /// `anthropic isn't connected any more`
+    /// `anthropic isn't connected`
     what: String,
     /// For whoever has to do something about it.
     help: String,
@@ -176,7 +176,8 @@ async fn ask_chosen(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) 
     let other = named.split_once(':').map(|(name, _)| name);
     let other = other.filter(|name| *name != BLINK && !name.contains('/'));
     let gone = |name: &str, help: String, exit| {
-        let what = format!("{name} isn't connected any more");
+        // Nobody knows whether it ever was: this may be the first start with it.
+        let what = format!("{name} isn't connected");
         Ok(Asked::Gone(Gone { what, help, exit, blink: None }))
     };
     if let Some(name) = other

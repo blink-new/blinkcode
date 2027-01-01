@@ -9,6 +9,7 @@ mod auth;
 mod blink_key;
 mod company_rules;
 mod completion;
+mod connect;
 mod dare;
 mod debug_log;
 mod doctor;
@@ -88,6 +89,8 @@ enum Command {
     Logout(logout::Arguments),
     /// View and switch saved sign-ins
     Auth(auth::Arguments),
+    /// Use models from a server of your own, such as vLLM or LiteLLM
+    Connect(connect::Arguments),
     /// Show your plan, AI balance, limits and spending
     Usage(usage::Arguments),
     /// Check your installation, settings, network and sign-in without changing anything
@@ -185,6 +188,7 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Connect(arguments)) => connect::run(arguments),
         Some(Command::Usage(arguments)) => usage::run(&arguments),
         Some(Command::Doctor(arguments)) => doctor::run(&arguments),
         Some(Command::Models(own)) => models::run(&own, &arguments.run),

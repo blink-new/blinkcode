@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
     pin::Pin,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -26,6 +26,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
     ReasoningStyle, Temperature,
+    catalog::Sizes,
     endpoint::{is_passed_on, safe_address},
     estimate_request,
     failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
@@ -183,6 +184,8 @@ struct Inner {
     net: Net,
     options: ClientOptions,
     catalog: Catalog,
+    /// For models of others that don't say how much they can read.
+    sizes: OnceLock<Sizes>,
     learned: Mutex<Learned>,
     /// Whose key pays now, when the program gave us the value itself. No other place keeps it, so
     /// after a change the old one is gone.
@@ -225,6 +228,10 @@ struct Learned {
     reasoning_from: HashMap<String, usize>,
     /// What each conversation was told already. Some notices would come with every call.
     told: HashSet<(Option<String>, String)>,
+    /// Whether the form that is only tried works for a model. Nobody knows before its first answer.
+    tried: HashMap<String, bool>,
+    /// For a model: what the person should hear with its next answer, because the last request got none.
+    untold: HashMap<String, Vec<String>>,
     packing: Packing,
 }
 
@@ -326,7 +333,9 @@ struct Prepared {
 impl Client {
     /// Does no work: no file is read and no connection is made before the first request.
     pub fn new(mut endpoint: Endpoint, net: Net, options: ClientOptions) -> Self {
-        let catalog = Catalog::new(&endpoint.id, options.cache_folder.clone());
+        // Whoever doesn't want the server to be asked doesn't want its answer of last week either.
+        let folder = options.cache_folder.clone().filter(|_| endpoint.list_url().is_some());
+        let catalog = Catalog::new(&endpoint.id, folder);
         let places = endpoint.parallel.map(|most| Arc::new(Semaphore::new(most.max(1))));
         // Asked before the key moves to its place.
         let is_ones_own = endpoint.is_ones_own();
@@ -347,6 +356,7 @@ impl Client {
             net,
             options,
             catalog,
+            sizes: OnceLock::new(),
             learned: Mutex::default(),
             signed_in: Mutex::new(signed_in),
             is_signed_out: AtomicBool::default(),
@@ -458,10 +468,29 @@ impl Client {
             model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
         }
+        if known.context_window.is_none() {
+            let size = self.likely_window(self.name_there(id));
+            Arc::make_mut(&mut known).likely_window = size;
+        }
         if known.prices.is_none() && self.0.is_ones_own && !is_passed_on(self.name_there(id)) {
             Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
+    }
+
+    /// How much the model can read that Blink has by this name.
+    pub fn size_at_blink(name: &str, cache_folder: Option<PathBuf>) -> Option<u64> {
+        Sizes::read(cache_folder).of(name)
+    }
+
+    /// The same for a model of this client, as a guess. A server that somebody runs themselves often gives less room than
+    /// the model could take, so nothing is guessed there.
+    pub fn likely_window(&self, name: &str) -> Option<u64> {
+        if self.0.is_ones_own || self.0.endpoint.id == "blink" {
+            return None;
+        }
+        let sizes = self.0.sizes.get_or_init(|| Sizes::read(self.0.options.cache_folder.clone()));
+        sizes.of(name)
     }
 
     /// The dearest price that can apply to a call with so many tokens: they may be written to the cache. `None` when
@@ -521,12 +550,46 @@ impl Client {
         let endpoint = &self.0.endpoint;
         let profile = self.profile(model);
         // A server we know nothing about isn't told, because it may refuse the word.
-        let is_told = endpoint.format_for(&profile.formats) == Format::Messages
+        let is_told = self.format_of(model, &profile) == Format::Messages
             || endpoint.dialect.reasoning != ReasoningStyle::None;
         if !is_told {
             return ChosenEffort::Unset;
         }
         profile.choose_effort(self.wanted_effort(model, chosen), self.model(model).efforts.as_deref())
+    }
+
+    fn format_of(&self, model: &str, profile: &Profile) -> Format {
+        let own = self.own(model);
+        let tries = own.and_then(|own| own.tries).filter(|_| self.learned().tried.get(model) != Some(&false));
+        let wanted = own.and_then(|own| own.format).or(tries);
+        wanted.unwrap_or_else(|| self.0.endpoint.format_for(&profile.formats))
+    }
+
+    /// The first request in a form that is only tried was refused, so the same one goes out in the usual one. Some
+    /// proxies speak a form, and not for each of their models. Gives the line for the person.
+    fn leave_form(&self, model: &str, format: Format, refused: &Refused) -> Option<String> {
+        let own = self.own(model).filter(|own| own.format.is_none() && own.tries == Some(format))?;
+        if !refused.may_be_the_form() || self.learned().tried.contains_key(model) {
+            return None;
+        }
+        self.learned().tried.insert(model.to_owned(), false);
+        let usual = self.format_of(model, &self.profile(model));
+        if usual == format {
+            return None;
+        }
+        let there = own.name.as_deref().unwrap_or(model);
+        let word = |format| match format {
+            Format::Chat => "chat",
+            Format::Responses => "responses",
+            Format::Messages => "messages",
+        };
+        Some(format!(
+            "{} doesn't take requests for {there} as `{}`, so Blink Code sends `{}`. To stop trying, delete \
+             `tryProtocol` of this model in your settings",
+            self.0.endpoint.title(),
+            word(format),
+            word(usual),
+        ))
     }
 
     pub fn profile(&self, model: &str) -> Profile {
@@ -826,7 +889,7 @@ impl Client {
         }
         if let Some(key) = key {
             let (name, value) = match &endpoint.key_header {
-                Some(name) => (name.as_str(), key.expose().to_owned()),
+                Some(header) => Endpoint::key_in(header, key),
                 None => ("authorization", format!("Bearer {}", key.expose())),
             };
             let header = HeaderName::try_from(name).map_err(|_| wrong(name))?;
@@ -853,7 +916,7 @@ impl Client {
     fn prepare(&self, request: &ModelRequest) -> Result<Prepared, ModelError> {
         let endpoint = &self.0.endpoint;
         let profile = self.profile(&request.model);
-        let format = endpoint.format_for(&profile.formats);
+        let format = self.format_of(&request.model, &profile);
         let origin = Origin {
             endpoint: endpoint.id.clone(),
             account: self
@@ -1015,6 +1078,7 @@ impl Client {
             error,
             no_such_model: is_no_model(&refusal),
             unreadable_call: unreadable_call(&refusal),
+            status: Some(status),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
             was_unreadable,
         })
@@ -1099,13 +1163,14 @@ impl Client {
         };
         self.fetch_headers(false).await?;
         let mut key = self.key(false).await?;
-        let mut notices = Vec::new();
-        let mut renewed = false;
+        let mut notices = self.learned().untold.remove(&request.model).unwrap_or_default();
+        let (mut renewed, mut has_left) = (false, false);
         for _ in 0..MOST_CORRECTIONS {
             let prepared = self.prepare(&request)?;
             let place = self.place(&prepared.url, &request.model, key.as_ref());
             match self.send(&prepared, key.as_ref(), &place).await {
                 Ok(response) => {
+                    self.learned().tried.entry(request.model.clone()).or_insert(true);
                     return Ok(self.read(&request, prepared, place, response, notices, seat));
                 }
                 Err(Refused { unreadable_call: Some(raw), .. }) => {
@@ -1127,7 +1192,17 @@ impl Client {
                         notices.push(notice);
                     } else if refused.was_unreadable {
                         tracing::debug!(target: "model", "once more, unpacked");
+                    } else if let Some(notice) = self.leave_form(&request.model, prepared.format, &refused) {
+                        has_left = true;
+                        notices.push(notice);
                     } else {
+                        if has_left && refused.may_be_the_form() {
+                            // Nor was it the form, so nothing is known about it.
+                            self.learned().tried.remove(&request.model);
+                        } else if !notices.is_empty() {
+                            // Some proxies let a model rest after a refusal, and then this one came too early.
+                            self.learned().untold.insert(request.model.clone(), notices);
+                        }
                         return Err(refused);
                     }
                 }
@@ -1227,10 +1302,19 @@ pub(crate) struct Refused {
     pub no_such_model: bool,
     /// The server failed on the call its own model wrote, which was this.
     unreadable_call: Option<String>,
+    status: Option<u16>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
     /// It went packed, and somebody on the way may not have been able to read that.
     was_unreadable: bool,
+}
+
+impl Refused {
+    /// The server may not take this form of requests, or not for this model.
+    fn may_be_the_form(&self) -> bool {
+        matches!(self.status, Some(400 | 404 | 405 | 501))
+            && !matches!(self.error, ModelError::ContextTooLong { .. })
+    }
 }
 
 impl From<ModelError> for Refused {
@@ -1239,6 +1323,7 @@ impl From<ModelError> for Refused {
             error,
             no_such_model: false,
             unreadable_call: None,
+            status: None,
             body: String::new(),
             was_unreadable: false,
         }

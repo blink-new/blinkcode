@@ -120,10 +120,7 @@ async fn without_a_sign_in_a_key_from_a_variable_answers() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
     terminal.wait_for("OPENROUTER_API_KEY is set").unwrap();
     let screen = terminal.screen();
-    assert!(
-        screen.contains("Sign in with Blink") && screen.contains("Run a model on this computer"),
-        "{screen}"
-    );
+    assert!(screen.contains("Sign in with Blink") && screen.contains("Run a local model"), "{screen}");
     terminal.type_text("2").unwrap();
     first_answer(&terminal, &other);
     assert_eq!(keys_of(&other).last().unwrap(), "sk-or-v1-mine");
@@ -352,7 +349,7 @@ async fn a_key_of_an_unknown_provider_leads_on() {
     terminal.wait_for("How do you want to connect?").unwrap();
     // 3N2: a word is answered with what does something.
     terminal.type_text("hello").unwrap();
-    terminal.wait_for("Choose 1, 2 or 3, or paste a key").unwrap();
+    terminal.wait_for("Choose 1, 2, 3 or 4, or paste a key").unwrap();
     terminal.paste("0123abcd.ef").unwrap();
     terminal.wait_for("11 characters").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -537,7 +534,7 @@ async fn the_first_page_in_words() {
     settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
     let key = ("OPENROUTER_API_KEY", "sk-or-v1-mine");
     let terminal = open(&stage, &["--plain"], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
-    let screen = terminal.wait_for("Type a number from 1 to 3. Esc leaves.").unwrap();
+    let screen = terminal.wait_for("Type a number from 1 to 4. Esc leaves.").unwrap();
     assert!(screen.contains("2. Use my own API key: OPENROUTER_API_KEY is set"), "{screen}");
     // 2N14: nothing is shown here, so nobody is told of dots.
     assert!(
@@ -631,7 +628,7 @@ async fn without_a_sign_in_a_model_on_this_computer_answers() {
     local.route("/v1/models", Reply::error(503, json!({})));
     let here = ("OLLAMA_HOST", local.url());
     let terminal = open(&stage, &[], &[NOBODY, here, ("BLINKCODE_MODEL", "")]);
-    terminal.wait_for("Run a model on this computer").unwrap();
+    terminal.wait_for("Run a local model").unwrap();
     terminal.type_text("3").unwrap();
     terminal.wait_for("Start Ollama or LM Studio").unwrap();
     local.route("/v1/models", Reply::json(json!({"object": "list", "data": [{"id": "qwen3.5"}]})));
@@ -852,6 +849,37 @@ async fn a_script_is_told_whose_key_is_dead_and_what_helps() {
             assert!(!said.contains(DEAD), "{args:?}: {said}");
         }
     }
+}
+
+/// A server of one's own that answers an empty request, as many do. Its key is saved without a doubt, and the
+/// variable that goes before it is the one of the settings.
+#[tokio::test]
+async fn the_key_of_a_server_of_ones_own_is_saved_without_a_doubt() {
+    let stage = Stage::new([]).await;
+    let server = FakeModel::start([]).await.unwrap();
+    server.route(
+        "/v1/models",
+        Reply::json(json!({"object": "list", "data": [{"id": "stand", "object": "model"}]})),
+    );
+    server.route("/v1/chat/completions", Reply::text("Hello."));
+    let mine = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyEnv": "MY_LLM_KEY"});
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": mine}}).to_string()).unwrap();
+    let mut login = stage.command(&["login", "mine", "--with-key", "--save-in-file"]);
+    login.env("MY_LLM_KEY", "sk-other").env("MINE_API_KEY", "sk-nobody-reads-it");
+    let ended = stage.end(login, Some("abc")).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stdout.contains("Saved your mine key"), "{}", ended.stdout);
+    for doubt in ["Couldn't check", "isn't a model server", "MINE_API_KEY"] {
+        assert!(!ended.stderr.contains(doubt), "{doubt}: {}", ended.stderr);
+    }
+    assert!(ended.stderr.contains("MY_LLM_KEY overrides the saved key"), "{}", ended.stderr);
+    let asked = server.requests();
+    assert!(
+        asked.iter().all(|request| request.header("authorization") == Some("Bearer abc")),
+        "only this key"
+    );
 }
 
 /// Nobody is signed in: the three ways, each with its line to type.

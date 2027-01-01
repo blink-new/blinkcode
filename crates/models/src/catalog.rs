@@ -5,7 +5,7 @@
 //! or an error message told us.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::PathBuf,
     sync::{
@@ -74,6 +74,10 @@ pub struct ModelInfo {
     /// The model behind a moving name such as `~zai/glm-latest`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias_of: Option<String>,
+    /// The context of the model that Blink has by the same name, where the provider says nothing about its own. A guess,
+    /// so it is never saved.
+    #[serde(skip)]
+    pub likely_window: Option<u64>,
 }
 
 impl ModelInfo {
@@ -81,7 +85,7 @@ impl ModelInfo {
     pub fn window(&self) -> (u64, bool) {
         match self.context_window {
             Some(window) if window > 0 => (window, false),
-            _ => (GUESSED_WINDOW, true),
+            _ => (self.likely_window.unwrap_or(GUESSED_WINDOW), true),
         }
     }
 
@@ -117,6 +121,10 @@ impl ModelInfo {
         }
         let first = |names: &[&str]| names.iter().find_map(|name| row.at(name)?.count());
         let parameters = row.list("supported_parameters");
+        // Many proxies list everything they have by name alone.
+        if kind.is_none() && parameters.is_none() && is_named_for_other_work(id) {
+            return None;
+        }
         let knows =
             |name: &str| parameters.map(|all| all.iter().any(|parameter| parameter.as_str() == Some(name)));
         let inputs = row.at("modalities.input").or_else(|| row.at("architecture.input_modalities"));
@@ -175,7 +183,68 @@ impl ModelInfo {
             retires: first(&["deprecated_at"]).map(as_seconds),
             successor: row.text("successor").map(str::to_owned),
             alias_of: row.at("alias_target.slug").and_then(Value::as_str).map(str::to_owned),
+            likely_window: None,
         })
+    }
+}
+
+/// `gpt-image-2`, `grok-imagine-video`. It makes pictures, sounds or numbers, and can't hold a conversation.
+fn is_named_for_other_work(id: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "image",
+        "images",
+        "imagine",
+        "imagen",
+        "video",
+        "videos",
+        "veo",
+        "sora",
+        "tts",
+        "stt",
+        "speech",
+        "voice",
+        "audio",
+        "music",
+        "transcribe",
+        "transcription",
+        "whisper",
+        "embed",
+        "embedding",
+        "embeddings",
+        "rerank",
+        "reranker",
+        "realtime",
+        "live",
+        "moderation",
+        "dall",
+    ];
+    id.to_lowercase().split(|letter: char| !letter.is_alphanumeric()).any(|word| WORDS.contains(&word))
+}
+
+/// What is left of a name when nobody cares who writes it: `claude-opus-5-6` of `anthropic/claude-opus-5.6`.
+fn plain_name(id: &str) -> String {
+    let name = id.rsplit('/').next().unwrap_or(id).to_lowercase().replace('.', "-");
+    // The day of a snapshot, as Anthropic writes it.
+    match name.rsplit_once('-') {
+        Some((front, day)) if day.len() == 8 && day.chars().all(|c| c.is_ascii_digit()) => front.to_owned(),
+        _ => name,
+    }
+}
+
+/// How much the models can read that Blink has, by their plain names.
+#[derive(Default)]
+pub(crate) struct Sizes(HashMap<String, u64>);
+
+impl Sizes {
+    /// From the list of Blink, as it was fetched last or as this program brings it along.
+    pub(crate) fn read(cache_folder: Option<PathBuf>) -> Self {
+        let list = Catalog::new("blink", cache_folder).list();
+        let size = |model: &Arc<ModelInfo>| Some((plain_name(&model.id), model.context_window?));
+        Self(list.iter().filter_map(size).collect())
+    }
+
+    pub(crate) fn of(&self, id: &str) -> Option<u64> {
+        self.0.get(&plain_name(id)).copied()
     }
 }
 
@@ -506,6 +575,7 @@ fn overlay(below: Option<ModelInfo>, top: &ModelInfo) -> ModelInfo {
         retires: top.retires.or(below.retires),
         successor: top.successor.or(below.successor),
         alias_of: top.alias_of.or(below.alias_of),
+        likely_window: top.likely_window.or(below.likely_window),
     }
 }
 

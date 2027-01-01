@@ -171,7 +171,7 @@
           },
           "keyHeader": {
             "type": "string",
-            "description": "The header for the key, when it isn't the usual one. Ignored in a project's file."
+            "description": "The header for the key, when it isn't the usual one. With a word before the key: `Authorization: Bearer`. Ignored in a project's file."
           },
           "headers": {
             "type": "object",
@@ -203,7 +203,7 @@
           },
           "listModels": {
             "type": "boolean",
-            "description": "Ask the address which models it has. This is on unless you switch it off. Ignored in a project's file."
+            "description": "Ask the address which models it has, and offer them all. Without this they are all offered too, unless `models` names some. `false` asks nothing. Ignored in a project's file."
           },
           "models": {
             "anyOf": [
@@ -219,6 +219,22 @@
                     "id": {
                       "type": "string",
                       "description": "What its provider calls it. Everywhere else it keeps the name it has here. Ignored in a project's file."
+                    },
+                    "protocol": {
+                      "enum": [
+                        "chat",
+                        "responses",
+                        "messages"
+                      ],
+                      "description": "The form of requests to this model: chat, responses or messages. Without it that of its provider. Ignored in a project's file."
+                    },
+                    "tryProtocol": {
+                      "enum": [
+                        "chat",
+                        "responses",
+                        "messages"
+                      ],
+                      "description": "The form to try first. Where the server refuses it, that of its provider is used. `blinkcode connect` writes it. Ignored in a project's file."
                     },
                     "contextWindow": {
                       "type": "integer",

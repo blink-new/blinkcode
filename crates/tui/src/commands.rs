@@ -77,6 +77,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("context", &[], "", "See what uses context and how much your setup adds"),
     builtin("changelog", &["release-notes", "news"], "", "Read release notes"),
     builtin("login", &["signin"], "", "Sign in again or switch Blink accounts"),
+    builtin("connect", &["provider", "providers"], "address", "Use models from a server of your own"),
     builtin("logout", &["signout"], "", "Sign out of Blink on this computer"),
     builtin("model", &["models"], "name", "Switch models"),
     builtin("effort", &["thinking"], "level", "Change thinking effort"),
@@ -261,8 +262,9 @@ pub struct Model {
     pub price: Option<Price>,
     /// The levels it knows, the lowest first.
     pub efforts: Vec<Effort>,
-    /// In a few words, such as what it can look at.
-    pub about: String,
+    /// Each in a few words, such as where it runs and what it can look at. Where there is no room for all, the first
+    /// ones stay.
+    pub about: Vec<String>,
     /// Who else gets what is sent to it. Empty for Blink.
     pub host: String,
     /// In a word or two. Only the recommended ones have it.
@@ -427,6 +429,8 @@ pub enum Asked {
     Changelog,
     Usage,
     Login,
+    /// A server of the person's own, and its address when it was written behind the command.
+    Connect(Option<String>),
     Logout,
     Trust,
     Hooks,
@@ -480,6 +484,11 @@ pub enum Asked {
     Unknown,
 }
 
+/// An address or an example is pasted with the key in it, and the file with the earlier prompts is plain text.
+pub fn may_hold_a_key(text: &str) -> bool {
+    matches!(read(text), Asked::Connect(Some(_)))
+}
+
 /// One of ours by its real name. Our other names give way to a command the person made.
 pub fn is_builtin(name: &str) -> bool {
     BUILTINS.iter().any(|builtin| builtin.name == name)
@@ -506,6 +515,7 @@ pub fn read(line: &str) -> Asked {
         "skills" => Asked::Skills,
         "usage" => Asked::Usage,
         "login" => Asked::Login,
+        "connect" => Asked::Connect((!rest.is_empty()).then(|| rest.to_owned())),
         "logout" => Asked::Logout,
         "plan" => Asked::Plan(rest.to_owned()),
         "status" => Asked::Status,

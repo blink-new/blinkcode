@@ -250,10 +250,12 @@ impl Page<'_> {
                 .and_then(|model| model.window)
                 .map(|window| format!("{} context", format::count(window)));
             about.push(&text::exact(model.map_or(row.value, |model| &model.id)), TEXT);
-            for part in [window.as_deref().unwrap_or(""), model.map_or("", |model| &model.about)] {
-                if !part.is_empty() && about.width() + text::width(part) + GAP.len() <= width {
-                    about.push(&format!("{GAP}{part}"), SOFT);
+            let others = model.into_iter().flat_map(|model| &model.about).map(String::as_str);
+            for part in window.as_deref().into_iter().chain(others) {
+                if about.width() + text::width(part) + GAP.len() > width {
+                    break;
                 }
+                about.push(&format!("{GAP}{part}"), SOFT);
             }
         }
         vec![about, row.map_or_else(Line::default, |row| self.change(row, width)), self.levels(model, width)]

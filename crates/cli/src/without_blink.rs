@@ -40,6 +40,10 @@ impl Other {
     pub fn explain(&self) -> String {
         let title = self.endpoint.title();
         match (&self.model, &self.found.key) {
+            // Only looking at it would run a command of somebody's.
+            (Some(model), None) if self.found.source == provider_key::HELPER => {
+                format!("Your model {model} gets its key from the command in `apiKeyHelper`")
+            }
             (Some(model), None) => format!("Your model {model} needs no key"),
             (Some(model), Some(_)) => {
                 format!("Your model {model} runs on your {title} key, {}", self.found.place())

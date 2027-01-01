@@ -261,7 +261,8 @@ impl Call<'_> {
         }
         let (cost, news) = reservation.settle(usage, bill.cost, price);
         self.host.emit(EventBody::UsageUpdated {
-            model: model.to_owned(),
+            // The window stays that of the model of the session: by it goes when room is made.
+            model: self.host.shared.parts.catalog.called(&answered),
             provider: self.host.shared.parts.model.provider_of(&answered),
             usage,
             cost,
