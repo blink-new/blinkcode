@@ -60,6 +60,7 @@ async fn a_call_begins_with_everything_closed() {
         read_only: Vec::new(),
         unreadable: Vec::new(),
         readable: Vec::new(),
+        without_variables: Vec::new(),
         unix_sockets: Vec::new(),
         network: false,
         only_hosts: None,

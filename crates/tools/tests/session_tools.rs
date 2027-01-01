@@ -56,6 +56,38 @@ async fn a_question_brings_back_the_answer() {
     let one = json!({"questions": [{"question": "Sure?", "options": [{"label": "Yes"}]}]});
     let error = bench.err("AskUserQuestion", one).await;
     assert!(error.contains("`questions[0].options` needs at least 2"), "{error}");
+
+    // The form says four. A few more are no reason to refuse four good questions, and nobody reads twenty.
+    let many = |count: usize| {
+        let options: Vec<_> = (0..count).map(|number| json!({"label": number.to_string()})).collect();
+        json!({"questions": [{"question": "Which?", "options": options}]})
+    };
+    for count in [5, 8] {
+        bench.ok("AskUserQuestion", many(count)).await;
+        assert_eq!(bench.host.questions.lock().unwrap()[0].options.len(), count);
+    }
+    let error = bench.err("AskUserQuestion", many(9)).await;
+    assert!(error.contains("`questions[0].options` takes at most 4"), "{error}");
+    let named = "{question, header, options, multiSelect}";
+    assert!(error.contains(named), "{error}");
+}
+
+/// A model learns from the form that there are questions with several answers.
+#[test]
+fn the_whole_form_of_a_question_is_sent() {
+    let bench = Bench::new();
+    let schema = bench.tool("AskUserQuestion").spec().input_schema.clone();
+    let questions = &schema["properties"]["questions"];
+    assert_eq!((&questions["minItems"], &questions["maxItems"]), (&json!(1), &json!(4)));
+    let (fields, required) = (&questions["items"]["properties"], &questions["items"]["required"]);
+    assert_eq!(fields["multiSelect"]["type"], "boolean");
+    assert!(fields["header"]["description"].is_string() && fields["multiSelect"]["description"].is_string());
+    assert_eq!((&fields["options"]["minItems"], &fields["options"]["maxItems"]), (&json!(2), &json!(4)));
+    assert_eq!(*required, json!(["question", "options"]));
+    assert_eq!(fields["options"]["items"]["required"], json!(["label"]));
+    for ours in ["taken", "quiet", "additionalProperties"] {
+        assert!(!schema.to_string().contains(ours), "{ours}: {schema}");
+    }
 }
 
 /// CC-277
@@ -165,7 +197,7 @@ fn the_tools_sent_from_the_start_keep_to_their_budget() {
         Err("not signed in".into())
     });
     let bench = Bench::with(|options| options.search = vec![Arc::new(search)]);
-    for (names, most) in [(&often[..], 1_610), (&seldom, 910), (&for_servers, 250)] {
+    for (names, most) in [(&often[..], 1_840), (&seldom, 910), (&for_servers, 250)] {
         let size = |name: &&str| {
             let spec = serde_json::to_string(bench.tool(name).spec()).unwrap();
             (name.to_string(), blinkcode_models::estimate_tokens(&spec))
@@ -177,7 +209,7 @@ fn the_tools_sent_from_the_start_keep_to_their_budget() {
     }
 }
 
-/// An argument that isn't sent still works, and an error names it.
+/// An argument that isn't sent still works, and no error names it.
 #[tokio::test]
 async fn arguments_that_are_not_advertised_are_understood() {
     let bench = Bench::new();
@@ -187,5 +219,6 @@ async fn arguments_that_are_not_advertised_are_understood() {
     let after = json!({"pattern": "one", "output_mode": "content", "path": "a.txt", "-A": 1});
     assert_eq!(bench.ok("Grep", after).await, "1:one\n2-two");
     let error = bench.err("Grep", json!({"output_mode": "content"})).await;
-    assert!(error.contains("-A (whole number)") && error.contains("`pattern` is missing"), "{error}");
+    assert!(error.contains("-C (whole number)") && error.contains("`pattern` is missing"), "{error}");
+    assert!(!error.contains("-A"), "{error}");
 }

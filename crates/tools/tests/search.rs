@@ -133,6 +133,7 @@ async fn hidden_folders_are_not_searched() {
         unreadable: vec![secret],
         read_only: vec![],
         readable: vec![],
+        without_variables: Vec::new(),
         unix_sockets: vec![],
         network: false,
         only_hosts: None,

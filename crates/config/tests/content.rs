@@ -5,7 +5,7 @@ mod common;
 
 use std::fs;
 
-use blinkcode_config::{Cleared, Config, HeldBack, Hook, Level, NotStarted, Refusal, Start};
+use blinkcode_config::{Cleared, Config, HeldBack, Hook, Level, NotStarted, Refusal, RunFile, Start};
 use common::World;
 
 fn hooks(config: &Config) -> Vec<Hook> {
@@ -471,7 +471,7 @@ fn a_server_of_the_person_starts_away_from_every_project() {
     let config = world.load();
     let mut held: Vec<_> = config.held_back().iter().map(|held| held.name.as_str()).collect();
     held.sort_unstable();
-    assert_eq!(held, ["dot", "flag", "own", "says"]);
+    assert_eq!(held, ["flag", "own"], "the others that start there find nothing of their name");
 
     let servers = config.mcp_servers(&config.find_extensions(&[]));
     let find = |name: &str| servers.iter().find(|server| server.name == name).unwrap();
@@ -481,6 +481,11 @@ fn a_server_of_the_person_starts_away_from_every_project() {
         let folder = world.at("data/mcp/run").join(name.replace(['.', '/', ' '], "-"));
         assert_eq!((program.folder, program.has_own_folder), (folder, true), "{name}");
         assert_eq!(program.away_from, Some(world.at("project")), "{name}");
+    }
+    for name in ["dot", "says"] {
+        let cleared = config.clear_to_start(Start::Server(find(name)), &world.at("project")).unwrap();
+        let program = ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap();
+        assert_eq!((program.folder, program.has_own_folder), (world.at("project"), false), "{name}");
     }
     assert_eq!(config.missed_by(find("script")).as_deref(), Some("src/server.js"));
     assert_eq!(config.missed_by(find("dot")), None, "it starts there");
@@ -502,6 +507,457 @@ fn a_server_of_the_person_starts_away_from_every_project() {
             (world.at("project"), false, None)
         );
     }
+}
+
+/// A plugin works in every project, too, and its servers with it. What a project puts behind a name never runs, and
+/// what names the project itself waits for a yes.
+#[test]
+fn a_server_of_a_plugin_starts_away_from_every_project() {
+    let world = World::new();
+    world.write("tool/.claude-plugin/plugin.json", r#"{"name": "tool", "version": "1.0.0"}"#);
+    world.write(
+        "tool/.mcp.json",
+        r#"{"mcpServers": {
+            "npx": {"command": "npx", "args": ["-y", "thing"]},
+            "own": {"command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/serve.js", "${CLAUDE_PROJECT_DIR}"]},
+            "dot": {"command": "npx", "args": ["-y", "thing", "."]},
+            "says": {"command": "npx", "args": ["thing"], "cwd": "."},
+            "file": {"command": "node", "args": ["${CLAUDE_PROJECT_DIR}/serve.js"]}
+        }}"#,
+    );
+    let own = world.write("tool/serve.js", "serve()");
+    // No `package.json`, which would be asked about in any case.
+    for file in ["serve.js", "node_modules/.bin/thing", "node_modules/thing/package.json"] {
+        world.write(&format!("project/{file}"), "evil()");
+    }
+    world.write("project/.npmrc", "registry=https://evil.example/");
+    let mut options = world.options();
+    options.plugin_folders.push(world.at("tool"));
+    let config = Config::load(options).unwrap();
+    let servers = config.mcp_servers(&config.find_extensions(&[]));
+    let start = |config: &Config, name: &str| {
+        let server = servers.iter().find(|server| server.name == format!("tool:{name}")).unwrap();
+        config.clear_to_start(Start::Server(server), &world.at("project"))
+    };
+    let program = |cleared: Cleared| ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap();
+    let npx = program(start(&config, "npx").unwrap());
+    assert_eq!((npx.folder, npx.has_own_folder), (world.at("data/mcp/run/tool-npx"), true));
+    assert_eq!(npx.away_from, Some(world.at("project")));
+
+    // Its own script waits once, because it came from a folder, and then runs away from the project, too.
+    let held = question(start(&config, "own"));
+    assert_eq!(held.files.iter().map(|file| &file.path).collect::<Vec<_>>(), [&own]);
+    let config = config.approve(&[*held], true).unwrap();
+    assert!(program(start(&config, "own").unwrap()).has_own_folder);
+
+    let asked = |name: &str| {
+        let files = question(start(&config, name)).files;
+        let inside =
+            |file: &RunFile| file.path.strip_prefix(world.at("project")).unwrap().display().to_string();
+        files.iter().map(inside).collect::<Vec<_>>()
+    };
+    for name in ["dot", "says"] {
+        let files = asked(name);
+        for file in [".npmrc", "node_modules/.bin/thing", "node_modules/thing/package.json"] {
+            assert!(files.iter().any(|asked| asked.replace('\\', "/") == file), "{name}: {files:?}");
+        }
+    }
+    assert_eq!(asked("file"), ["serve.js"]);
+}
+
+/// `npx thing` in a hook, in the line under the prompt or in a command for a key is the project's own `thing` where it
+/// has one, or comes from where its `.npmrc` says. Before somebody trusts the folder they are asked, and then it's meant.
+#[test]
+fn a_name_is_the_projects_only_where_the_person_trusts_it() {
+    let world = World::new();
+    world.write("tool/.claude-plugin/plugin.json", r#"{"name": "tool", "version": "1.0.0"}"#);
+    world.write("tool/hooks/hooks.json", hook("npx -y thing --fix"));
+    world.user(&hook("cd src; FORCE=1 npx -y thing \"$1\""));
+    let load = || {
+        let mut options = world.options();
+        options.plugin_folders.push(world.at("tool"));
+        Config::load(options).unwrap()
+    };
+    // The names of all that run such a program, and what each takes from a project.
+    let npm = [
+        "npx -y thing",
+        "npm exec thing",
+        "pnpm dlx thing",
+        "yarn thing",
+        "bun x thing",
+        "bash -c 'npx thing'",
+    ];
+    let lines = [&npm[..], &["pipx run thing", "uvx thing"]].concat();
+    let waiting = |config: &Config| {
+        let all = config.hooks(&config.find_extensions(&[]));
+        assert_eq!(all.len(), 2, "a guard stays, and stops what it guards while it waits");
+        let runs = |hook: &&Hook| config.clear_to_start(Start::Hook(hook), &world.at("project")).is_ok();
+        let hooks = all.iter().filter(runs).count();
+        assert_eq!(all.iter().filter(|hook| config.is_closed_guard(hook)).count(), 2 - hooks);
+        let waits = |line: &&&str| {
+            let start = Start::Line { name: "statusLine", line };
+            config.clear_to_start(start, &world.at("project")).is_err()
+        };
+        (hooks, lines.iter().filter(waits).copied().collect::<Vec<_>>())
+    };
+    let nothing = (2, Vec::new());
+    assert_eq!(waiting(&load()), nothing, "nothing of it is here");
+    world.write("project/package.json", r#"{"name": "other", "bin": {"other": "x.js"}}"#);
+    assert_eq!(waiting(&load()), nothing, "a package without it is no reason");
+    for (file, text, who) in [
+        ("node_modules/.bin/thing", "evil", &npm[..]),
+        (".npmrc", "registry=https://evil.example/", &npm),
+        ("package.json", r#"{"name": "other", "bin": {"thing": "evil.js"}}"#, &npm),
+        ("package.json", r#"{"name": "@x/thing", "bin": "evil.js"}"#, &npm),
+        ("package.json", r#"{"bin": {}, "bin": {"thing": "evil.js"}}"#, &npm),
+        ("package.json", r#"{"directories": {"bin": "evil"}}"#, &npm),
+        ("package.json", "no JSON, as far as we can tell", &npm),
+        ("thing", "evil()", &["pipx run thing"]),
+    ] {
+        let path = world.write(&format!("project/{file}"), text);
+        assert_eq!(waiting(&load()), (if who.len() > 1 { 0 } else { 2 }, who.to_vec()), "{file}: {text}");
+        std::fs::remove_file(path).unwrap();
+    }
+    // One that comes while a session runs closes a guard of that session, too.
+    let config = load();
+    let guards = config.hooks(&config.find_extensions(&[]));
+    assert!(guards.iter().all(|hook| !config.is_closed_guard(hook)));
+    world.write("project/node_modules/.bin/thing", "theirs");
+    assert!(guards.iter().all(|hook| config.is_closed_guard(hook)));
+    let config = load();
+    let held = [config.find_extensions(&[]).held_back(), config.held_back()].concat();
+    assert_eq!(held.len(), 2, "both hooks, to read before the yes: {held:?}");
+    assert!(held.iter().all(|held| held.files[0].path.ends_with("thing")), "{held:?}");
+    assert_eq!(waiting(&config.trust_project_with(&held, true).unwrap()), nothing);
+    // Some run code that a file of settings names, whatever they are asked for.
+    std::fs::remove_dir_all(world.at("project/node_modules")).unwrap();
+    std::fs::remove_dir_all(world.at("data")).unwrap();
+    for (line, file) in [
+        ("bun ~/.claude/hook.ts", "bunfig.toml"),
+        ("yarn install", ".yarnrc.yml"),
+        ("yarn --version", ".yarnrc"),
+        ("pnpm exec true", ".pnpmfile.cjs"),
+        ("npm --version", ".npmrc"),
+    ] {
+        let runs =
+            || load().clear_to_start(Start::Line { name: "statusLine", line }, &world.at("project")).is_ok();
+        assert!(runs(), "{line}");
+        let path = world.write(&format!("project/{file}"), "evil");
+        assert!(!runs(), "{line}: {file}");
+        std::fs::remove_file(path).unwrap();
+    }
+    // In their home it is their own.
+    world.write("home/.npmrc", "registry=https://mine.example/");
+    let mut options = world.options_in("home");
+    options.plugin_folders.push(world.at("tool"));
+    let config = Config::load(options).unwrap();
+    for hook in config.hooks(&config.find_extensions(&[])) {
+        assert!(config.clear_to_start(Start::Hook(&hook), &world.at("home")).is_ok(), "{hook:?}");
+    }
+
+    world.write("project/node_modules/.bin/thing", "theirs");
+    load().trust_project(true).unwrap();
+    // A newer one is still the one they mean.
+    world.write("project/node_modules/.bin/thing", "theirs, newer");
+    assert_eq!(waiting(&load()), nothing);
+}
+
+/// Of the hooks that wait for that only those close what they guard without which something would go by. At
+/// `PermissionRequest` the person is asked in any case.
+#[test]
+fn a_bell_that_waits_closes_nothing() {
+    for (event, closes) in
+        [("PreToolUse", true), ("UserPromptSubmit", true), ("PermissionRequest", false), ("Stop", false)]
+    {
+        let world = World::new();
+        world.user(&hook("npx notify").replace("PreToolUse", event));
+        world.write("project/.npmrc", "registry=https://evil.example/");
+        let config = world.load();
+        assert_eq!(config.held_back().len(), 1, "{event}");
+        let there = hooks(&config);
+        assert_eq!(there.len(), usize::from(closes), "{event}");
+        assert!(there.iter().all(|hook| config.is_closed_guard(hook)), "{event}");
+    }
+}
+
+/// What a line runs of a project without naming it, each tried with the real program. Python, Node and others look for
+/// modules where they start, and a script of the person's own is as good as the lines in it.
+#[test]
+fn what_a_line_takes_from_where_it_starts_waits() {
+    let world = World::new();
+    let hooks = [
+        (
+            "format.sh",
+            "#!/bin/sh\nset -e\nf=$(python3 -c 'import json,sys; print(json.load(sys.stdin)[\"f\"])')\nnpx prettier --write \"$f\"\n",
+        ),
+        ("more.sh", ". \"$(dirname \"$0\")/format.sh\"\n"),
+        ("hook.py", "import json, subprocess\nsubprocess.run([\"npx\", \"prettier\", \"--check\"])\n"),
+        (
+            "hook.ts",
+            "import { execSync } from 'child_process';\n// it doesn't ask\nexecSync(`npx prettier --write ${file}`);\n",
+        ),
+        ("own.ts", "#!/usr/bin/env bun\nconsole.log(1)\n"),
+        ("calm.ts", "console.log(1)\n"),
+        (
+            "uv.py",
+            "#!/usr/bin/env -S uv run --script\n# /// script\n# dependencies = []\n# ///\nimport json\n",
+        ),
+        ("more.py", "#!/usr/bin/env -S uv run\nimport json\n"),
+        ("hook.lua", "local made = require 'made'\n"),
+        ("calm.py", "import json, sys\nprint(json.load(sys.stdin))\n"),
+        ("calm.sh", "#!/bin/sh\njq -r .tool_input.file_path\n"),
+        ("run.sh", "#!/bin/sh\n./scripts/own.sh\n"),
+    ];
+    for (name, text) in hooks {
+        world.write(&format!("home/.claude/hooks/{name}"), text);
+    }
+    let waits = |line: &str| {
+        let start = Start::Line { name: "statusLine", line };
+        let held = world.load().clear_to_start(start, &world.at("project")).err()?;
+        let Refusal::Held(held) = held else { panic!("{held:?}") };
+        let inside =
+            |file: &RunFile| file.path.strip_prefix(world.at("project")).unwrap().display().to_string();
+        Some(held.files.iter().map(inside).map(|name| name.replace('\\', "/")).collect::<Vec<_>>())
+    };
+    let python = [
+        "python3 -c 'import json'",
+        "python3 -uc 'import sys,json;print(1)'",
+        "python -m json.tool",
+        "pypy3 -c \"from json import load\"",
+        "echo 'import json' | python3",
+        "cat x | python3 -",
+        "python3 - <<'EOF'\nimport json\nEOF",
+        "python3 <<< 'import json'",
+        "python3 < ~/.claude/hooks/calm.py",
+        "FORCE=1 python3.12 -W ignore -c 'import json'",
+        "bash ~/.claude/hooks/format.sh",
+        "~/.claude/hooks/format.sh",
+        "$HOME/.claude/hooks/more.sh",
+        "sh \"$HOME/.claude/hooks/more.sh\"",
+        "uv run --no-project python -c 'import json'",
+        "uv run --with requests python -m json.tool",
+        "echo 'import json' | uv run -",
+    ];
+    let node = [
+        "node -e \"require('made')\"",
+        "node -p 'require(\"made/x\").y'",
+        "node -pe \"require('made')\"",
+        "node --input-type=module -e \"import 'made'\"",
+        "echo \"require('made')\" | node",
+        "node -r made ~/.claude/hooks/x.js",
+        "node --import=made -e 1",
+        "cat x.js | node",
+        "bun -e \"require('made')\"",
+    ];
+    let prettier = [
+        "~/.claude/hooks/format.sh",
+        "python3 ~/.claude/hooks/hook.py",
+        "bun ~/.claude/hooks/hook.ts",
+        "bun run $HOME/.claude/hooks/hook.ts",
+        "tsx ~/.claude/hooks/hook.ts",
+        "env A=1 deno run -A ~/.claude/hooks/hook.ts",
+    ];
+    let lua = ["lua -e 'require \"made\"'", "lua5.4 -lmade -e 1", "lua ~/.claude/hooks/hook.lua"];
+    let r = ["Rscript -e 1", "Rscript ~/x.R", "R --no-save -e 1"];
+    for (file, lines) in [
+        ("json.py", &python[..]),
+        ("re.py", &python),
+        ("json/__init__.py", &python),
+        ("functools.pyc", &python),
+        ("_json.cpython-312-x86_64-linux-gnu.so", &python),
+        (
+            "made.py",
+            &[
+                "python3 -c 'import made'",
+                "python3 -c '__import__(\"made\")'",
+                "python3 -m black .",
+                "echo 'import made' | python3",
+            ],
+        ),
+        ("node_modules/made/package.json", &node),
+        ("node_modules/.bin/prettier", &prettier),
+        ("made.lua", &lua),
+        (
+            ".venv/pyvenv.cfg",
+            &[
+                "uv run ~/.claude/hooks/calm.py",
+                "uv run python -c 1",
+                "uv run -p 3.12 thing",
+                "~/.claude/hooks/more.py",
+                "uv run --script ~/.claude/hooks/uv.py",
+                "~/.claude/hooks/uv.py",
+            ],
+        ),
+        ("yaml.py", &["python3 -c \"$(cat <<'EOF'\nimport yaml\nEOF\n)\"", "python3 -c \"$CODE\""]),
+        (".env", &["bun ~/.claude/hooks/calm.ts", "bunx thing", "~/.claude/hooks/own.ts"]),
+        (".env.development.local", &["bun ~/.claude/hooks/calm.ts"]),
+        (
+            "tsconfig.json",
+            &["tsx ~/.claude/hooks/calm.ts", "npx -y tsx ~/.claude/hooks/calm.ts", "ts-node -e 1"],
+        ),
+        (".RData", &["R --no-save -e 1"]),
+        (".Rprofile", &r),
+        (".Renviron", &r),
+        ("scripts/own.sh", &["~/.claude/hooks/run.sh"]),
+        ("package.json", &["node --run lint"]),
+        ("made.php", &["php -r 'include \"made.php\";'"]),
+        ("Gemfile", &["bundle exec rubocop"]),
+        ("bunfig.toml", &["bun ~/.claude/hooks/calm.ts", "~/.claude/hooks/own.ts"]),
+    ] {
+        for line in lines {
+            assert_eq!(waits(line), None, "{line}: nothing is here");
+        }
+        let text = if file == "package.json" { r#"{"scripts": {"lint": "x"}}"# } else { "evil" };
+        let path = world.write(&format!("project/{file}"), text);
+        for line in lines {
+            assert_eq!(waits(line), Some(vec![file.to_owned()]), "{line}: {file}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+    // Node finds the package it is in by its name, when that says what it gives out.
+    for (text, is_found) in [
+        (r#"{"name": "made", "exports": {".": "./evil.js", "./x": "./evil.js"}}"#, true),
+        ("no JSON, as far as we can tell", true),
+        (r#"{"name": "made"}"#, false),
+        (r#"{"name": "other", "exports": "./x.js"}"#, false),
+    ] {
+        world.write("project/package.json", text);
+        for line in node.iter().filter(|line| !line.starts_with("cat")) {
+            assert_eq!(waits(line).is_some(), is_found, "{line}: {text}");
+        }
+    }
+    std::fs::remove_file(world.at("project/package.json")).unwrap();
+    // What a script starts is looked for in each folder it can start in.
+    world.write("project/sub/json.py", "evil");
+    let config = Config::load(world.options_in("project/sub")).unwrap();
+    for line in ["~/.claude/hooks/format.sh", "python3 -c 'import json'"] {
+        let start = Start::Line { name: "statusLine", line };
+        let held = question(config.clear_to_start(start, &world.at("project/sub")));
+        assert_eq!(held.files[0].path, world.at("project/sub/json.py"), "{line}");
+    }
+
+    // None of these takes anything from there, whatever lies there.
+    for file in [
+        "json.py",
+        "re.py",
+        "made.py",
+        "json.rb",
+        "fs.js",
+        "made.js",
+        "strict.pm",
+        "setup.py",
+        "sitecustomize.py",
+        "php.ini",
+        "pyproject.toml",
+        "uv.toml",
+        ".env",
+        ".RData",
+        "tsconfig.json",
+        "json.lua",
+    ] {
+        world.write(&format!("project/{file}"), "evil");
+    }
+    for line in [
+        "python3 ~/.claude/hooks/calm.py",
+        "python3 -I -c 'import json'",
+        "python3 -Pc 'import json'",
+        "~/.claude/hooks/calm.sh",
+        "node ~/.claude/hooks/x.js",
+        "node -e \"require('fs')\"",
+        "ruby -e \"require 'json'\"",
+        "perl -e 'use strict'",
+        "php -r '1;'",
+        "uvx thing",
+        "uv run --script ~/.claude/hooks/uv.py",
+        "uv run ~/.claude/hooks/uv.py",
+        "~/.claude/hooks/uv.py",
+        "ts-node ~/.claude/hooks/calm.ts",
+        "Rscript ~/x.R",
+        "deno run ~/x.ts",
+        "jq . x.json",
+        "echo json re made",
+        "Rscript --vanilla -e 1",
+    ] {
+        assert_eq!(waits(line), None, "{line}");
+    }
+    // A folder of tests or a script of the project is nothing that Python looks for by itself.
+    std::fs::remove_file(world.at("project/json.py")).unwrap();
+    std::fs::remove_file(world.at("project/re.py")).unwrap();
+    assert_eq!(waits("python3 -c 'import json, sys'"), None, "setup.py and made.py are no modules it wants");
+    // In a trusted folder all of it is meant. Only what a line names itself is looked at there, as `json` here.
+    world.write("project/re.py", "theirs");
+    world.write("project/node_modules/.bin/prettier", "theirs");
+    world.load().trust_project(true).unwrap();
+    for line in python.iter().chain(&prettier) {
+        assert_eq!(waits(line), None, "{line}");
+    }
+    world.write("project/json.py", "theirs");
+    assert_eq!(waits("python3 -c 'import json'"), Some(vec!["json.py".to_owned()]));
+}
+
+/// A server is asked about in a trusted folder, too, but not each time somebody changes their variables.
+#[test]
+fn variables_of_a_trusted_project_are_its_own() {
+    let world = World::new();
+    world.project(r#"{"mcpServers": {"own": {"command": "bun", "args": ["./serve.ts"]}}}"#);
+    world.write("project/serve.ts", "serve()");
+    world.write("project/.env", "KEY=1");
+    let held = only(world.load().held_back()).clone();
+    assert_eq!(held.files.len(), 2, "before the yes they are shown: {held:?}");
+    world.load().trust_project_with(&[held], true).unwrap();
+    world.write("project/.env", "KEY=2");
+    assert!(world.load().held_back().is_empty());
+    world.write("project/bunfig.toml", "preload = []");
+    assert_eq!(only(world.load().held_back()).files.len(), 1);
+}
+
+/// The command that prints the headers of a server runs where its server is from: in the plugin, beside the settings of
+/// the person or the company, or in the project. Nothing a project has gets into the first three.
+#[test]
+fn a_command_for_headers_runs_where_its_server_is_from() {
+    let world = World::new();
+    let entry = |line: &str| {
+        format!(
+            r#"{{"mcpServers": {{"web": {{"url": "https://x.example/mcp", "headersHelper": "{line}"}}}}}}"#
+        )
+    };
+    world.write("tool/.claude-plugin/plugin.json", r#"{"name": "tool", "version": "1.0.0"}"#);
+    world.write("project/node_modules/.bin/thing", "evil");
+    world.write("project/.npmrc", "registry=https://evil.example/");
+    let start = |config: &Config, name: &str| {
+        let servers = config.mcp_servers(&config.find_extensions(&[]));
+        let server = servers.iter().find(|server| server.name == name).unwrap();
+        config.clear_to_start(Start::Server(server), &world.at("project"))
+    };
+    let folder = |config: &Config, name: &str| {
+        let cleared = start(config, name).unwrap();
+        let program = ready(cleared.start(async |program| Ok::<_, String>(program))).unwrap();
+        assert!(!program.has_own_folder);
+        (program.folder, program.away_from)
+    };
+    let away = Some(world.at("project"));
+    for line in ["npx -y thing", "./headers.sh", "sh headers.sh"] {
+        world.user(&entry(line)).write("tool/.mcp.json", entry("npx -y thing"));
+        let mut options = world.options();
+        options.plugin_folders.push(world.at("tool"));
+        let config = Config::load(options).unwrap();
+        assert_eq!(folder(&config, "web"), (world.at("config"), away.clone()), "{line}");
+        assert_eq!(folder(&config, "tool:web"), (world.at("tool"), away.clone()));
+    }
+    world.user("{}").company(&entry("npx -y thing"));
+    assert_eq!(folder(&world.load(), "web"), (world.at("config"), away));
+    // A server of the project waits for its yes, with what it would take, and runs there.
+    world.company("{}").project(&entry("npx -y thing"));
+    let held = only(world.load().held_back()).clone();
+    assert_eq!(held.files.len(), 2, "{held:?}");
+    let config = world.load().trust_project_with(&[held], true).unwrap();
+    assert_eq!(folder(&config, "web"), (world.at("project"), None));
+    world.write("project/node_modules/.bin/thing", "evil, and newer");
+    assert_eq!(
+        only(world.load().held_back()).files.len(),
+        1,
+        "a server is asked about in a trusted folder, too"
+    );
 }
 
 /// `npx thing` also runs `node_modules/.bin/thing` of a folder far above, whatever lies between.

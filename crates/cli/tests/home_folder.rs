@@ -19,7 +19,7 @@ fn set_up(stage: &Stage) {
     stage.write(".claude/settings.json", &settings.to_string());
     stage.write(".claude/hooks/hello.sh", "echo 'a note of my own'\n");
     stage.write("bin/day.sh", "echo 'a quiet day'\n");
-    let rules = json!({"permissions": {"allow": ["Bash(touch:*)", "mcp__notes"]}, "env": {"PAGER": "cat"}});
+    let rules = json!({"permissions": {"allow": ["Bash(touch:*)", "Edit(plans/**)", "mcp__notes"]}, "env": {"PAGER": "cat"}});
     stage.write(".claude/settings.local.json", &rules.to_string());
     let notes = json!({"mcpServers": {"notes": {"command": test_server(), "args": ["good"]}}});
     stage.write(".mcp.json", &notes.to_string());
@@ -64,24 +64,35 @@ async fn the_persons_own_files_need_no_yes_wherever_they_start() {
     terminal.wait_for("2 items from this project are off until you trust them · /trust").unwrap();
 }
 
-/// The server and the rule of the home folder, without a screen.
+/// The server and the rules of the home folder, without a screen. A rule for a command says nothing about a place there.
 #[tokio::test]
 async fn servers_and_rules_of_the_home_folder_count_there() {
-    let stage = Stage::new([]).await;
+    let stage = Stage::apart().await;
     set_up(&stage);
-    let call = json!({"command": "touch made"});
-    stage
-        .model
-        .push(Reply::tool_calls(&[("c1", "Bash", call), ("c2", "mcp__notes__echo", json!({"text": "hi"}))]));
+    let plan = json!({"file_path": stage.project.path().join("plans/a.md"), "content": "One.\n"});
+    let calls = [
+        ("c1", "Write", plan),
+        ("c2", "mcp__notes__echo", json!({"text": "hi"})),
+        ("c3", "Bash", json!({"command": "touch made"})),
+    ];
+    stage.model.push(Reply::tool_calls(&calls));
     stage.model.push(Reply::text("Done."));
     let mut command = stage.command(&["-p", "go"]);
     command.env("HOME", stage.project.path());
     let ended = stage.end(command, None).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-    for words in ["refused", "off until you trust", "waits"] {
+    for words in ["off until you trust", "waits"] {
         assert!(!ended.stderr.contains(words), "{}", ended.stderr);
     }
-    assert!(stage.project.path().join("made").exists());
+    assert_eq!(stage.read("plans/a.md"), "One.\n", "{}", ended.stderr);
+    assert_eq!(ended.stderr.matches("refused").count(), 1, "{}", ended.stderr);
+    assert!(
+        ended.stderr.contains("It changes ~/made, and in ~ no command changes anything"),
+        "{}",
+        ended.stderr
+    );
+    // Nobody can answer here, so the way out is named as well.
+    assert!(ended.stderr.contains(r#""sandbox": {"writable": ["~"]}"#), "{}", ended.stderr);
     assert!(stage.asked()[0]["tools"].to_string().contains("mcp__notes__echo"));
 }
 

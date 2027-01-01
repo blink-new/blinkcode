@@ -52,8 +52,77 @@ fn small(path: &Path, most: u64) -> Option<Vec<u8>> {
     Some(text)
 }
 
+/// One line of an index.
+pub(crate) struct Entry {
+    pub name: String,
+    /// It is a commit of another repository that belongs to this one.
+    pub is_repository: bool,
+}
+
+/// What the index of a repository names, in each form that Git writes
+/// (<https://git-scm.com/docs/index-format>). `None`: nobody here can tell, because it can't be read, or a part of it
+/// lies in another file, or whole folders are one entry.
+pub(crate) fn entries_in(git: &Path) -> Option<Vec<Entry>> {
+    let file = git.join("index");
+    if file.symlink_metadata().is_err() {
+        // A repository without a file so far.
+        return git.join("HEAD").exists().then(Vec::new);
+    }
+    let index = small(&file, LARGEST_INDEX)?;
+    // The numbers of SHA-1, and those of SHA-256.
+    [20, 32].into_iter().find_map(|length| entries_of(&index, length))
+}
+
+/// `None` as soon as anything isn't as it should be. So an index in one form is never taken for one in another.
+fn entries_of(index: &[u8], length_of_id: usize) -> Option<Vec<Entry>> {
+    let number = |at: usize| Some(u32::from_be_bytes(index.get(at..at + 4)?.try_into().ok()?));
+    let version = number(4).filter(|version| index.starts_with(b"DIRC") && (2..=4).contains(version))?;
+    let end = index.len().checked_sub(length_of_id)?;
+    let mut entries = Vec::new();
+    let (mut at, mut name) = (12, Vec::new());
+    for _ in 0..number(8)? {
+        let is_repository = match number(at + 24)? >> 12 {
+            0o10 | 0o12 => false,
+            0o16 => true,
+            _ => return None,
+        };
+        let flags = index.get(at + 40 + length_of_id..at + 42 + length_of_id)?;
+        let flags = u16::from_be_bytes([flags[0], flags[1]]);
+        let mut start = at + 42 + length_of_id + if flags & 0x4000 == 0 { 0 } else { 2 };
+        if version == 4 {
+            // So many letters of the name before don't count, and the rest of them comes first in this one.
+            let mut less = usize::from(index.get(start)? & 0x7f);
+            while index.get(start)? & 0x80 != 0 {
+                start += 1;
+                less = less.checked_add(1)?.checked_mul(0x80)? | usize::from(index.get(start)? & 0x7f);
+            }
+            start += 1;
+            name.truncate(name.len().checked_sub(less)?);
+        } else {
+            name.clear();
+        }
+        let length = memchr::memchr(0, index.get(start..end)?)?;
+        name.extend_from_slice(&index[start..start + length]);
+        if name.is_empty() || name.len().min(0xfff) != usize::from(flags & 0xfff) {
+            return None;
+        }
+        entries.push(Entry { name: String::from_utf8_lossy(&name).into_owned(), is_repository });
+        // Zeros fill it up to eight bytes, and there is at least one. In version 4 there is just one.
+        at = if version == 4 { start + length + 1 } else { at + ((start - at + length) / 8 + 1) * 8 };
+    }
+    // What comes behind has a name of four letters and its size. `link` and `sdir` say that not all is in here.
+    while at < end {
+        let kind = index.get(at..at + 4)?;
+        if kind == b"link" || kind == b"sdir" {
+            return None;
+        }
+        at += 8 + usize::try_from(number(at + 4)?).ok()?;
+    }
+    (at == end).then_some(entries)
+}
+
 /// Where Git keeps its index for this folder: `.git`, or the place that a file of this name tells.
-fn git_folder(top: &Path) -> Option<PathBuf> {
+pub(crate) fn git_folder(top: &Path) -> Option<PathBuf> {
     let git = top.join(".git");
     if git.is_dir() {
         return Some(git);
@@ -122,39 +191,68 @@ fn holds_only_bytecode(path: &Path) -> bool {
 
 /// Whether the index names no file below this folder. `None`: it can't be told.
 fn has_no_file_of(path: &Path, top: &Path, git: &Path) -> Option<bool> {
-    let index = git.join("index");
-    if !index.exists() {
-        return git.join("HEAD").exists().then_some(true);
+    List::read(git).has_none(path, top, true)
+}
+
+/// The files that a repository has, as its index names them.
+enum List {
+    /// A repository without a file so far.
+    Empty,
+    /// It can't be read, or not by us.
+    Unclear,
+    /// The index, and the same in small letters.
+    Is(Vec<u8>, Vec<u8>),
+}
+
+impl List {
+    fn read(git: &Path) -> Self {
+        let index = git.join("index");
+        if !index.exists() {
+            return if git.join("HEAD").exists() { Self::Empty } else { Self::Unclear };
+        }
+        let Some(index) = small(&index, LARGEST_INDEX) else { return Self::Unclear };
+        let Some(version) = index.get(4..8).and_then(|four| four.try_into().ok()).map(u32::from_be_bytes)
+        else {
+            return Self::Unclear;
+        };
+        // In version 4 names are shortened. The parts `link` and `sdir`, each with its size behind it,
+        // say that files are in another index, or whole folders one entry.
+        let is_plain = index.starts_with(b"DIRC") && (2..=3).contains(&version);
+        let is_split = memmem::find_iter(&index, b"link").any(|at| {
+            let size =
+                index.get(at + 4..at + 8).and_then(|size| size.try_into().ok()).map(u32::from_be_bytes);
+            size.is_some_and(|size| size >= 20 && size as usize <= index.len() - at)
+        });
+        if !is_plain || is_split || memmem::find(&index, b"sdir\0\0\0\0").is_some() {
+            return Self::Unclear;
+        }
+        let small_letters = index.to_ascii_lowercase();
+        Self::Is(index, small_letters)
     }
-    let index = small(&index, LARGEST_INDEX)?;
-    let version = u32::from_be_bytes(index.get(4..8)?.try_into().ok()?);
-    // In version 4 names are shortened. The parts `link` and `sdir`, each with its size behind it,
-    // say that files are in another index, or whole folders one entry.
-    let is_plain = index.starts_with(b"DIRC") && (2..=3).contains(&version);
-    let is_split = memmem::find_iter(&index, b"link").any(|at| {
-        let size = index.get(at + 4..at + 8).and_then(|size| size.try_into().ok()).map(u32::from_be_bytes);
-        size.is_some_and(|size| size >= 20 && size as usize <= index.len() - at)
-    });
-    if !is_plain || is_split || memmem::find(&index, b"sdir\0\0\0\0").is_some() {
-        return None;
+
+    /// Whether it names no file below this folder, or none of this very name. `None`: it can't be told.
+    fn has_none(&self, path: &Path, top: &Path, is_folder: bool) -> Option<bool> {
+        let (index, small_letters) = match self {
+            Self::Empty => return Some(true),
+            Self::Unclear => return None,
+            Self::Is(index, small_letters) => (index, small_letters),
+        };
+        let names: Vec<_> =
+            path.strip_prefix(top).ok()?.iter().map(|name| name.to_str()).collect::<Option<_>>()?;
+        // The index can spell a name in another way than the disk: `é` as one letter or as two, and on a
+        // disk that takes both for the same, `Docs` for `docs`.
+        let end = if is_folder { "/" } else { "\0" };
+        let wanted = format!("{}{end}", names.join("/")).to_ascii_lowercase();
+        if !wanted.is_ascii() {
+            return None;
+        }
+        // Before a name stand two bytes with its length, and in version 3 perhaps two more.
+        let begins = |at: usize| {
+            let length = index[at..].iter().position(|byte| *byte == 0).unwrap_or_default().min(0xfff);
+            [at.checked_sub(2), at.checked_sub(4)].into_iter().flatten().any(|flags| {
+                usize::from(u16::from_be_bytes([index[flags], index[flags + 1]]) & 0xfff) == length
+            })
+        };
+        Some(!memmem::find_iter(small_letters, wanted.as_bytes()).any(begins))
     }
-    let names: Vec<_> =
-        path.strip_prefix(top).ok()?.iter().map(|name| name.to_str()).collect::<Option<_>>()?;
-    // The index can spell a name in another way than the disk: `é` as one letter or as two, and on a
-    // disk that takes both for the same, `Docs` for `docs`.
-    let wanted = format!("{}/", names.join("/")).to_ascii_lowercase();
-    if !wanted.is_ascii() {
-        return None;
-    }
-    let small_letters = index.to_ascii_lowercase();
-    // Before a name stand two bytes with its length, and in version 3 perhaps two more.
-    let begins = |at: usize| {
-        let length = index[at..].iter().position(|byte| *byte == 0).unwrap_or_default().min(0xfff);
-        [at.checked_sub(2), at.checked_sub(4)]
-            .into_iter()
-            .flatten()
-            .any(|flags| usize::from(u16::from_be_bytes([index[flags], index[flags + 1]]) & 0xfff) == length)
-    };
-    let has_one = memmem::find_iter(&small_letters, wanted.as_bytes()).any(begins);
-    Some(!has_one)
 }

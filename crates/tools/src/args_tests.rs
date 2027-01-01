@@ -2,20 +2,11 @@ use serde_json::json;
 
 use super::*;
 
-fn spec(properties: Value, required: &[&str]) -> ToolSpec {
-    ToolSpec {
-        name: "Sample".into(),
-        description: String::new(),
-        input_schema: json!({
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false,
-        }),
-    }
+fn spec(properties: Value, required: &[&str]) -> Form {
+    crate::tool::spec("Sample", "", properties, required)
 }
 
-fn edit() -> ToolSpec {
+fn edit() -> Form {
     spec(
         json!({
             "file_path": {"type": "string"},
@@ -138,11 +129,7 @@ fn an_error_says_everything_the_next_call_needs() {
 /// A server's own schema may use words we don't know. We leave alone what we don't understand.
 #[test]
 fn an_unknown_schema_passes_through() {
-    let odd = ToolSpec {
-        name: "odd".into(),
-        description: String::new(),
-        input_schema: json!({"properties": {"a": {"oneOf": [{"type": "string"}, {"type": "null"}]}}}),
-    };
+    let odd = Form::of(json!({"properties": {"a": {"oneOf": [{"type": "string"}, {"type": "null"}]}}}));
     let sent = json!({"a": [1, {"b": null}], "extra": {"c": 1}});
     assert_eq!(prepare(&odd, sent.clone()).unwrap(), sent);
 }
@@ -197,4 +184,66 @@ fn a_second_repair_changes_nothing() {
         }
     }
     assert!(repaired > 200, "{repaired}");
+}
+
+/// Every name in a form, also inside its lists, and whether it is sent.
+fn all_names(schema: &Value, out: &mut Vec<(String, bool)>) {
+    for name in names(schema) {
+        out.push((name.to_owned(), !is_quiet(schema, name)));
+        all_names(&schema["properties"][name]["items"], out);
+    }
+}
+
+/// A model that a provider holds to the form can't write a field that isn't in there. When an error named one, Muse
+/// Ember wrote nonsense for it six times in a row.
+#[test]
+fn no_error_names_a_field_that_was_not_sent() {
+    use crate::{EditForm, ToolOptions, tool::MADE};
+    let mut count = 0;
+    for edit_form in [EditForm::Every, EditForm::Replace, EditForm::Patch, EditForm::Anchors] {
+        let mut options = ToolOptions::new("outputs");
+        options.edit_form = edit_form;
+        crate::builtin(options);
+    }
+    for form in MADE.take() {
+        let (mut all, mut sent) = (Vec::new(), Vec::new());
+        all_names(form.understood(), &mut all);
+        all_names(&form.sent().input_schema, &mut sent);
+        // An error explains two levels: the arguments, and the fields of each list.
+        let schema = &form.sent().input_schema;
+        let of_lists = names(schema).flat_map(|name| names(&schema["properties"][name]["items"]));
+        let explained: Vec<&str> = names(schema).chain(of_lists).collect();
+        let tool = &form.sent().name;
+        let hidden: Vec<&String> = all.iter().filter(|(_, is_sent)| !is_sent).map(|(name, _)| name).collect();
+        count += hidden.len();
+        for name in &hidden {
+            assert!(!sent.iter().any(|(sent, _)| sent == *name), "{tool}: {name} is sent and hidden");
+        }
+        // What is wrong, a slip in each name, and one thing that no tool takes.
+        let slips = all.iter().map(|(name, _)| json!({format!("{name}x"): true}));
+        for input in slips.chain([json!({}), json!([]), json!(7)]) {
+            let error = match prepare(&form, input.clone()) {
+                Ok(_) => refusal(&form, &["it failed".into()]).to_string(),
+                Err(error) => error.to_string(),
+            };
+            let words: Vec<&str> =
+                error.split(|c: char| !(c.is_alphanumeric() || "-_".contains(c))).collect();
+            for name in &hidden {
+                assert!(!words.contains(&name.as_str()), "{tool} names {name}, which isn't sent: {error}");
+            }
+            for name in &explained {
+                assert!(words.contains(name), "{tool} doesn't name {name}: {error}");
+            }
+        }
+    }
+    assert!(count > 5, "some are hidden, or this looks at nothing");
+}
+
+/// One that isn't sent and has a wrong value is told by the name that the model gave it.
+#[test]
+fn a_hidden_field_has_only_the_name_it_came_with() {
+    let form =
+        spec(json!({"path": {"type": "string"}, "-A": crate::tool::quiet(json!({"type": "integer"}))}), &[]);
+    let error = message(prepare(&form, json!({"after_context": "some"})));
+    assert!(error.contains("`after_context` must be a number") && !error.contains("-A"), "{error}");
 }

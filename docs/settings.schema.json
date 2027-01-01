@@ -380,6 +380,22 @@
         "disableBypass": {
           "type": "boolean",
           "description": "Nobody can use the mode that never asks."
+        },
+        "blockReadsOutsideWorkingDirectories": {
+          "type": "boolean",
+          "description": "Read nothing outside the project and the folders you added, in every mode. Commands still read the system and the tools they need."
+        },
+        "blockWritesOutsideWorkingDirectories": {
+          "type": "boolean",
+          "description": "Change no file outside the project and the folders you added, in every mode. What commands write is a matter of the sandbox."
+        },
+        "disableAuto": {
+          "type": "boolean",
+          "description": "Nobody can use the mode in which a model judges in place of the person."
+        },
+        "denyInsteadOfPrompting": {
+          "type": "boolean",
+          "description": "What would be a question is refused, so that a session nobody watches goes on. Ignored in a project's file."
         }
       },
       "additionalProperties": false,
@@ -390,26 +406,34 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Run commands in the sandbox. This is on unless you switch it off. In a project's file it counts once you trust it."
+          "description": "Run commands in the sandbox. This is on unless you switch it off. In a project's file it counts once you trust it. A project can't take back your own `true`."
         },
         "required": {
           "type": "boolean",
-          "description": "Run nothing when the sandbox can't be enforced here."
+          "description": "Run no command when the sandbox can't be enforced here, and none outside it. The session still starts, other than with `failIfUnavailable`."
+        },
+        "failIfUnavailable": {
+          "type": "boolean",
+          "description": "Don't start when the sandbox can't be enforced here. Where it can, commands may still ask to run outside it, other than with `required`."
         },
         "autoAllow": {
           "type": "boolean",
-          "description": "Run sandboxed commands without a question. In a project's file it counts once you trust it."
+          "description": "Run sandboxed commands without a question. In a project's file it counts once you trust it. A project can't take back your own `false`."
         },
         "allowUnconfined": {
           "type": "boolean",
-          "description": "Let a command that fails in the sandbox ask to run outside it. In a project's file it counts once you trust it."
+          "description": "Let a command that fails in the sandbox ask to run outside it. With `false` nothing runs outside, not even `excludedCommands`. In a project's file it counts once you trust it. A project can't take back your own `false`."
+        },
+        "onlyExcludedLeave": {
+          "type": "boolean",
+          "description": "Let no command ask to run outside the sandbox. `excludedCommands` still do, other than with `\"allowUnconfined\": false`."
         },
         "excludedCommands": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Commands that always run outside the sandbox. In a project's file it counts once you trust it."
+          "description": "Commands that run outside the sandbox: `docker` is that command alone, `docker *` is that with anything behind it. In a project's file it counts once you trust it."
         },
         "writable": {
           "type": "array",
@@ -439,6 +463,13 @@
           },
           "description": "Places that may be read although they are hidden by default. In a project's file it counts once you trust it."
         },
+        "withoutVariables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Variables that commands in the sandbox don't get."
+        },
         "network": {
           "type": "object",
           "properties": {
@@ -458,7 +489,7 @@
             },
             "local": {
               "type": "boolean",
-              "description": "Let commands open ports on this computer and connect to them. In a project's file it counts once you trust it."
+              "description": "Let commands open ports on this computer and connect to them. In a project's file it counts once you trust it. A project can't take back your own `false`."
             },
             "unixSockets": {
               "type": "array",
@@ -888,7 +919,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Keep and read notes. This is on unless you switch it off."
+          "description": "Keep and read notes. This is on unless you switch it off. A project can't take back your own `false`."
         },
         "directory": {
           "type": "string",

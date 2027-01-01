@@ -311,6 +311,7 @@ async fn be_killed(step: &str) {
         unreadable: vec![],
         read_only: vec![],
         readable: vec![],
+        without_variables: Vec::new(),
         unix_sockets: vec![],
         network: false,
         only_hosts: None,

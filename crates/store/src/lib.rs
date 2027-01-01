@@ -50,6 +50,7 @@ pub use export::{ExportFormat, ExportOptions};
 pub use fsio::open_output;
 pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSummary};
 pub use live::{LiveList, LiveSession, SessionState, WaitsFor};
+pub use meta::MadeFolder;
 pub use project::{Project, ProjectId};
 pub use session::{
     AgentLeft, Appended, BrokenLine, CommandLeft, EventKind, ForkPoint, LongText, NewSession, OutputFile,

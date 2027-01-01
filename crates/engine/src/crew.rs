@@ -16,7 +16,9 @@ use std::{
 
 use blinkcode_api::{AgentRequest, Isolation, Tool, ToolError, ToolOutput};
 use blinkcode_models::estimate_tokens;
-use blinkcode_protocol::{Effort, EventBody, Message, Part, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{
+    Effort, EventBody, McpName, Message, Part, PermissionMode, TurnOutcome, names_a_server,
+};
 use serde_json::json;
 use tokio::{
     sync::{Notify, Semaphore},
@@ -801,22 +803,31 @@ impl AgentHost {
             list.iter().map(|rule| rule.split('(').next().unwrap_or(rule).trim().to_owned()).collect()
         };
         let (only, without) = (kind.tools.as_deref().map(names), names(&kind.without_tools));
-        let has = |name: &str| only.iter().flatten().any(|listed| names_tool(listed, name));
+        let has = |name: &str| only.iter().flatten().any(|listed| fits(listed, name));
         let only_edits = has("Edit") && !has("Write") && !has(PATCH);
         // Who may use tools of servers needs the way to them.
         let has_servers = only.as_ref().is_some_and(|only| only.iter().any(|name| name.starts_with("mcp__")));
-        let may_use: MayUse = Arc::new(move |name: &str| {
+        let may_use: MayUse = Arc::new(move |name: &str, of_server: Option<&McpName>| {
             // A patch changes and makes files, so it stands for both tools that do.
-            let fits = |listed: &String| {
+            let is_ours = |listed: &str| {
                 let stands_for: &[&str] = if name == PATCH { &["Edit", "Write"] } else { &[] };
-                names_tool(listed, name) || stands_for.iter().any(|name| names_tool(listed, name))
+                fits(listed, name) || stands_for.iter().any(|name| fits(listed, name))
+            };
+            let is_given = |listed: &String| match of_server {
+                // With a star for the server it is for every server.
+                Some(tool) if !names_a_server(listed) => tool.is_meant(name, listed, fits),
+                Some(tool) => tool.is_given(name, listed, fits),
+                None => is_ours(listed),
+            };
+            let is_taken = |listed: &String| {
+                of_server.map_or_else(|| is_ours(listed), |tool| tool.is_meant(name, listed, fits))
             };
             // Only the main agent talks with the person about plans.
             name != PLAN
                 && !(deepest && name == TASK)
-                && (only.as_ref().is_none_or(|only| only.iter().any(fits))
+                && (only.as_ref().is_none_or(|only| only.iter().any(is_given))
                     || has_servers && [SEARCH, CALL_TOOL].contains(&name))
-                && !without.iter().any(fits)
+                && !without.iter().any(is_taken)
         });
         let info = self.shared.parts.catalog.info(model);
         let servers = self.shared.parts.servers.as_ref();
@@ -1148,14 +1159,9 @@ impl AgentHost {
     }
 }
 
-/// Whether an entry of a list means this tool. `mcp__server` stands for all tools of that server, and
-/// `*` for any letters.
-fn names_tool(listed: &str, name: &str) -> bool {
-    let Some((first, rest)) = listed.split_once('*') else {
-        return name
-            .strip_prefix(listed)
-            .is_some_and(|rest| rest.is_empty() || listed.starts_with("mcp__") && rest.starts_with("__"));
-    };
+/// Whether an entry of a list is this name, with `*` for any letters.
+fn fits(listed: &str, name: &str) -> bool {
+    let Some((first, rest)) = listed.split_once('*') else { return listed == name };
     let Some(mut left) = name.strip_prefix(first) else { return false };
     let mut parts: Vec<&str> = rest.split('*').collect();
     let last = parts.pop().unwrap_or_default();
@@ -1227,15 +1233,13 @@ mod tests {
             ("Read", "Read", true),
             ("Read", "ReadMcpResource", false),
             ("*", "Read", true),
-            ("mcp__db", "mcp__db__ask", true),
-            ("mcp__db", "mcp__dbx__ask", false),
             ("mcp__db__*", "mcp__db__ask", true),
             ("mcp__*__create*", "mcp__git__create_issue", true),
             ("mcp__*__create*", "mcp__git__list", false),
             ("mcp__*_issue", "mcp__git__create_issue", true),
             ("mcp__*ab", "mcp__a", false),
         ] {
-            assert_eq!(names_tool(listed, name), fits, "{listed} {name}");
+            assert_eq!(super::fits(listed, name), fits, "{listed} {name}");
         }
     }
 

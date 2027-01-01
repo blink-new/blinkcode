@@ -1,12 +1,15 @@
 //! The settings of a session: the files, with what the command line says on top, and everything
 //! they and the folder bring.
 
-use std::{path::PathBuf, sync::PoisonError};
+use std::{
+    path::{Path, PathBuf},
+    sync::PoisonError,
+};
 
 use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths, PullRequest};
 use serde_json::{Value, json};
 
-use super::{Failure, Headline, Notes, company, live, own_models, rules, usage};
+use super::{Failure, Headline, Notes, company, live, own_models, rules, told, usage};
 use crate::{
     headless::args::{Extra, RunArgs, split_rules},
     import, servers,
@@ -82,14 +85,34 @@ pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> 
         // It changes what counts.
         notes.speak_up(read_from);
     }
+    let remembers = !cli.no_session_persistence;
+    let is_news =
+        |file: &Path, all: &str| !remembers || told::is_news(&config.paths().data, told::SETTINGS, file, all);
+    live::said_once(&config, is_news).into_iter().for_each(|note| notes.take(note));
+    if let Some(text) =
+        asks_nothing(&config).filter(|text| notes.has_screen && is_news(Path::new(NO_QUESTIONS), text))
+    {
+        notes.speak_up(text);
+    }
     live::said(&config).into_iter().for_each(|note| notes.take(note));
     company::may_start(&config).map_err(usage)?;
     company::not_applied(&config).into_iter().for_each(|text| notes.speak_up(text));
     own_models::check(cli, &config, notes);
     if !cli.bare {
-        from_others(&config, !cli.no_session_persistence, notes);
+        from_others(&config, remembers, notes);
     }
     Ok(config)
+}
+
+const NO_QUESTIONS: &str = "permissions.denyInsteadOfPrompting";
+
+/// For somebody who would wonder why the agent never asks.
+fn asks_nothing(config: &Config) -> Option<String> {
+    let origin =
+        config.origin(NO_QUESTIONS).filter(|_| config.settings().permissions.deny_instead_of_prompting)?;
+    Some(format!(
+        "`{NO_QUESTIONS}` is on ({origin}). What would need your yes is refused, and the agent can't ask you anything."
+    ))
 }
 
 /// What other programs have for us. The first start names it, and `/doctor` says what to do.

@@ -774,8 +774,8 @@ impl Questions {
     }
 }
 
-/// Would this rule have allowed this access? When we can't tell, no.
-fn covers(rule: &str, access: &Access) -> bool {
+/// Would this rule have allowed this access of the tool `called`? When we can't tell, no.
+fn covers(rule: &str, called: &str, access: &Access) -> bool {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
     match access {
         Access::Execute { command, .. } => {
@@ -802,10 +802,7 @@ fn covers(rule: &str, access: &Access) -> bool {
                 !url.contains('@') && (host == domain || host.ends_with(&format!(".{domain}")))
             })
         }
-        Access::Mcp { server, tool } => {
-            let whole_server = format!("mcp__{server}");
-            rule == whole_server || rule == format!("{whole_server}__{tool}")
-        }
+        Access::Mcp(name) => name.is_given(called, rule, |rule, name| rule == name),
         Access::Read { .. } => inside("Read").is_some_and(|rule| !rule.is_empty()),
         Access::Write { .. } => {
             ["Edit", "Write"].iter().any(|name| inside(name).is_some_and(|rule| !rule.is_empty()))
@@ -906,7 +903,7 @@ impl Permission {
     /// The rule that "don't ask again" would add. Only one that would have allowed this very
     /// call: anything else promises what it can't keep.
     pub fn lasting_rule(&self) -> Option<&str> {
-        self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
+        self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.call.name, &self.access))
     }
 
     /// The files the call names, and the places that some of them lead to, because they are links or lie
@@ -949,8 +946,8 @@ impl Permission {
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
-            Access::Mcp { server, tool } => {
-                format!("Use {} from {}?", text::exact(tool), text::exact(server))
+            Access::Mcp(name) => {
+                format!("Use {} from {}?", text::exact(&name.tool), text::exact(&name.server))
             }
         };
         if let Some(agent) = &self.agent {
@@ -1074,7 +1071,7 @@ impl Permission {
             Access::Execute { command, cwd, .. } => command.contains('`') || in_path(cwd),
             Access::Read { paths } | Access::Write { paths } => paths.iter().any(|path| in_path(path)),
             Access::Network { url } => url.contains('`'),
-            Access::Mcp { server, tool } => server.contains('`') || tool.contains('`'),
+            Access::Mcp(name) => name.server.contains('`') || name.tool.contains('`'),
             Access::None => self.call.name.contains('`'),
         }
     }
@@ -1154,6 +1151,7 @@ fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use blinkcode_protocol::McpName;
     use serde_json::json;
 
     use super::*;
@@ -1503,7 +1501,7 @@ mod tests {
             unconfined_reason: None,
         };
         let open = |url: &str| Access::Network { url: url.into() };
-        let tool = Access::Mcp { server: "linear".into(), tool: "list".into() };
+        let tool = Access::Mcp(McpName::new("linear", "list"));
         for (rule, access, covered) in [
             ("Bash(make:*)", run("make"), true),
             ("Bash(make:*)", run("make test"), true),
@@ -1522,7 +1520,7 @@ mod tests {
             ("Edit(//work/made)", run("mkdir made"), true),
             ("Edit(//work/other)", run("mkdir made"), false),
         ] {
-            assert_eq!(covers(rule, &access), covered, "{rule} for {access:?}");
+            assert_eq!(covers(rule, "mcp__linear__list", &access), covered, "{rule} for {access:?}");
         }
     }
 

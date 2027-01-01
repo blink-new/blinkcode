@@ -19,7 +19,9 @@
 //! # Ok(()) }
 //! ```
 
+mod by_name;
 mod check;
+mod claude_sandbox;
 mod company;
 mod config;
 mod effect;
@@ -41,6 +43,7 @@ mod merge;
 mod on_disk;
 mod origin;
 mod paths;
+mod patterns;
 mod plugins;
 mod policy;
 mod project;
@@ -75,17 +78,21 @@ pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
 #[cfg(unix)]
 pub use on_disk::OnDisk;
 pub use origin::{Level, Levels, Origin, Problem, Severity};
-pub use paths::{NoHome, Paths};
+pub use paths::{NoHome, Paths, with_tilde};
+pub use patterns::is_pattern;
 pub use plugins::{Download, Fetched, LanguageServer, MarketplaceInfo, Missing, Offer, PluginError, Plugins};
 pub use policy::{
     Customization, ExtraPolicy, McpMatch, Policies, Policy, PolicyError, PolicySource, Refused, Versions,
 };
 pub use project::Project;
 pub use pull_request::{ProjectFiles, PullRequest};
-pub use secrets::{SECRET_VARIABLES, find_secrets, has_secret, hide_secrets, replace_secrets};
+pub use secrets::{
+    SECRET_VARIABLES, asks_for, find_secrets, git_settings_hold_a_key, has_secret, hide_secrets,
+    is_git_setting, keys_among, keys_on_view, names_a_key, replace_secrets,
+};
 pub use settings::*;
 pub use shape::settings_schema;
 pub use spending::{Period, Room, SetAside, Spending, SpendingLimit, Totals};
 pub use start::{Cleared, NotStarted, Program, Refusal, RunFile, Start};
-pub use tool_names::{TOOLS, with_our_name};
+pub use tool_names::{THEIRS, TOOLS, has_parameter, is_elsewhere, parameters, with_our_name};
 pub use trust::Trust;

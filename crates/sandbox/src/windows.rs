@@ -78,6 +78,7 @@ fn start(bash: &Path, request: &CommandRequest) -> io::Result<Running> {
     command.arg("-c").arg(format!(" {}", request.command));
     command.current_dir(&request.cwd);
     command.env_clear().envs(crate::environment::environment(&request.env, &request.cwd, None));
+    command.envs(blinkcode_api::only_from_path());
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // It waits until it is in the job, so nothing it starts can be outside.
     command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);

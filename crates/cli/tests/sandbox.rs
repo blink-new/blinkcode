@@ -122,6 +122,53 @@ async fn a_command_writes_where_it_works_and_nowhere_else() {
     assert!(session.path().join("new").exists());
 }
 
+/// The person's own folder for temporary files, as every Mac has one and some computers with Linux: a command has another
+/// one in its place. A file there that it names is no question, and it is open to this command, also for somebody who
+/// started right there.
+#[tokio::test]
+async fn a_file_that_a_command_names_in_the_temporary_folder_is_open() {
+    let another = folder_apart();
+    names_files_in(another.path(), another.path()).await;
+    // The one of this computer, unless it is `/tmp`: that is open to every command.
+    let usual = std::env::temp_dir();
+    if !usual.canonicalize().unwrap().starts_with(Path::new("/tmp").canonicalize().unwrap()) {
+        names_files_in(tempfile::tempdir().unwrap().path(), &usual).await;
+    }
+}
+
+/// In this folder, which is `all` of the temporary one or lies in it.
+async fn names_files_in(temp: &Path, all: &Path) {
+    let stage = Stage::apart().await;
+    let (named, folder, beside) = (temp.join("named"), temp.join("new/one"), temp.join("beside"));
+    let calls = [
+        run(&format!("echo done > '{}'", named.display())),
+        run(&format!("mkdir -p '{}'", folder.display())),
+        hidden(&stage, &format!("echo done > '{}'", beside.display())),
+        run("echo done > right-here"),
+    ];
+    for (mode, is_home) in [("default", false), ("acceptEdits", false), ("bypass", false), ("bypass", true)] {
+        plan(&stage, &calls);
+        let mut command = stage.command(&["-p", "go", "--permission-mode", mode]);
+        command.env("TMPDIR", all);
+        if is_home {
+            std::fs::create_dir(temp.join("scripts")).unwrap();
+            std::fs::copy(stage.project.path().join("scripts/0.sh"), temp.join("scripts/0.sh")).unwrap();
+            command.env("HOME", temp).current_dir(temp);
+        }
+        stage.end(command, None).await;
+        let got = results(&stage);
+        assert!(named.exists(), "{mode}, {is_home}: {got:?}");
+        // On Linux a folder that isn't there can't be opened by its name.
+        assert!(folder.exists() || cfg!(target_os = "linux"), "{mode}, {is_home}: {got:?}");
+        assert!(!beside.exists(), "{mode}, {is_home}: nothing else there is open: {}", got[2]);
+        let here = if is_home { temp.join("right-here") } else { stage.project.path().join("right-here") };
+        assert_eq!(here.exists(), mode != "default", "{mode}, {is_home}: {}", got[3]);
+        std::fs::remove_file(&named).unwrap();
+        let _ = std::fs::remove_dir_all(temp.join("new"));
+        let _ = std::fs::remove_file(here);
+    }
+}
+
 /// A linked worktree keeps its commits in another folder. Commands may commit there, and still
 /// can't leave a hook behind.
 #[tokio::test]
@@ -362,6 +409,155 @@ async fn without_a_sandbox_a_person_decides() {
         assert_eq!(stage.project.path().join("made").exists(), runs, "{args:?}: {said}");
         assert!(runs || said.contains("sandbox is unavailable on this computer"), "{said}");
         let _ = std::fs::remove_file(stage.project.path().join("made"));
+    }
+}
+
+/// Git replaces the file with its settings, and Linux calls that busy. The agent hears that it can be the sandbox, and not
+/// that it may write in all of the project.
+#[tokio::test]
+async fn what_git_cannot_change_is_named() {
+    let stage = Stage::apart().await;
+    plan(
+        &stage,
+        &[run("git config user.foo bar"), run("git remote add origin https://a.example/b"), run("git init")],
+    );
+    let ended = stage.run(GO).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    for got in results(&stage) {
+        let says = "This may be the sandbox: it allows writing only in the project, and there not to what .git keeps";
+        assert!(got.contains(says) && got.contains("unconfined_reason"), "{got}");
+    }
+}
+
+/// CC-489: whoever asked for a sandbox gets no session without one, by our name and by that of Claude Code. Nothing
+/// has been sent to a model then.
+#[tokio::test]
+async fn a_session_that_needs_a_sandbox_does_not_start_without_one() {
+    for (ours, claude) in [
+        (json!({"failIfUnavailable": true}), json!({})),
+        (json!({}), json!({"enabled": true, "failIfUnavailable": true})),
+    ] {
+        let stage = Stage::apart().await;
+        at_home(&stage, ".claude/settings.json", &json!({"sandbox": claude}).to_string());
+        let settings = json!({"sandbox": ours}).to_string();
+        let args = [GO, &["--settings", &settings]].concat();
+        plan(&stage, &[run("echo ran > made")]);
+        let ended = stage.end(where_nothing_is_confined(&stage, &args), None).await;
+        assert_ne!(ended.code, Some(0), "{}", ended.stderr);
+        assert!(
+            ended.stderr.contains(
+                "because `sandbox.failIfUnavailable` is on. The sandbox is unavailable on this computer: "
+            ),
+            "{}",
+            ended.stderr
+        );
+        let place = if ours == json!({}) { "~/.claude/settings.json, line 1." } else { "<--settings>" };
+        let what = format!("Repair that, or take the setting out of {place}");
+        assert!(ended.stderr.contains(&what) && !ended.stderr.contains("needs approval"), "{}", ended.stderr);
+        assert!(stage.asked().is_empty() && !stage.project.path().join("made").exists());
+        // Where there is one it starts, and a command may still ask to leave it.
+        let ended = stage.run(&args).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        assert!(stage.project.path().join("made").exists());
+    }
+}
+
+/// F-0477: what keeps the sandbox from working is a problem that `doctor` names, and switched off is said as well.
+#[tokio::test]
+async fn doctor_says_whether_the_sandbox_works() {
+    let stage = Stage::apart().await;
+    let missing = stage.end(where_nothing_is_confined(&stage, &["doctor"]), None).await.stdout;
+    let line = missing.lines().find(|line| line.contains("The sandbox is unavailable on this computer"));
+    assert!(line.is_some_and(|line| line.starts_with("PROBLEM") && line.contains("sandbox")), "{missing}");
+    at_home(&stage, "blinkcode/settings.json", &json!({"sandbox": {"enabled": false}}).to_string());
+    let off = stage.run(&["doctor"]).await.stdout;
+    assert!(off.contains("The sandbox is off, because `sandbox.enabled` is false in "), "{off}");
+}
+
+/// CC-475, CC-488: no reason leads out of the sandbox then, in any mode. What the settings name still leaves it, and
+/// takes nothing along.
+#[tokio::test]
+async fn only_what_the_settings_name_leaves_the_sandbox() {
+    let stage = Stage::apart().await;
+    let claude = json!({"sandbox": {"enabled": true, "allowUnsandboxedCommands": false, "excludedCommands": ["sh out.sh *"]}});
+    at_home(&stage, ".claude/settings.json", &claude.to_string());
+    stage.write("out.sh", "echo x > \"$1\"");
+    let home = stage.home.path().canonicalize().unwrap();
+    let made = |name: &str| home.join(name);
+    let to = |name: &str| format!("sh out.sh '{}'", made(name).display());
+    let calls = [
+        (
+            "Bash",
+            json!({"command": format!("echo x > '{}'", made("reason").display()), "unconfined_reason": "why not"}),
+        ),
+        run(&format!("{}; echo beside", to("beside"))),
+        run(&to("named")),
+        ("Bash", json!({"command": to("named-with-a-reason"), "unconfined_reason": "why not"})),
+    ];
+    plan(&stage, &calls);
+    let ended = stage.run(GO).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage);
+    assert_eq!(
+        ["reason", "beside", "named", "named-with-a-reason"].map(|name| made(name).exists()),
+        [false, false, true, true],
+        "{got:?}"
+    );
+    assert!(got[0].contains("let only `sandbox.excludedCommands` run outside the sandbox"), "{}", got[0]);
+    assert!(got[1].contains("beside"), "the whole line stays inside: {}", got[1]);
+}
+
+/// CC-481, CC-482: what somebody has closed by Claude Code's names no command gets to see.
+#[tokio::test]
+async fn files_and_variables_that_claude_code_hides_are_hidden() {
+    let stage = Stage::apart().await;
+    let claude = json!({"sandbox": {"credentials": {
+        "files": [{"path": "~/pw.txt", "mode": "deny"}, {"path": "./beside.txt", "mode": "mask"}],
+        "envVars": [{"name": "HARMLESS", "mode": "deny"}, {"name": "OTHER", "mode": "mask"}],
+    }}, "env": {"OTHER": "maple"}});
+    at_home(&stage, ".claude/settings.json", &claude.to_string());
+    at_home(&stage, "pw.txt", "maple");
+    at_home(&stage, ".claude/beside.txt", "maple");
+    stage.write("look.sh", "cat ~/pw.txt ~/.claude/beside.txt; echo \"[$HARMLESS$OTHER]\"; echo \"$PLAIN\"");
+    plan(&stage, &[run("sh look.sh")]);
+    let mut command = stage.command(GO);
+    command.env("HARMLESS", "maple").env("PLAIN", "birch");
+    let ended = stage.end(command, None).await;
+    let got = results(&stage).concat();
+    assert!(!got.contains("maple") && got.contains("[]") && got.contains("birch"), "{got}");
+    assert!(ended.stderr.contains("`OTHER` can't be masked here"), "{}", ended.stderr);
+}
+
+/// What protects in another way than Claude Code's settings say is said once for each state of the file. What only opens
+/// something there is nothing to hear at a start.
+#[tokio::test]
+async fn what_protects_in_another_way_is_said_once() {
+    const ASKS: &str = "`sandbox.filesystem.ask` stay closed to commands";
+    let stage = Stage::apart().await;
+    let write = |more: Value| {
+        let mut settings = json!({"sandbox": {"enabled": false, "filesystem": {"ask": ["~/Notes"]}}});
+        settings.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        at_home(&stage, ".claude/settings.json", &settings.to_string());
+    };
+    let says = async |args: &[&str]| {
+        plan(&stage, &[]);
+        let ended = stage.run(args).await;
+        assert!(!ended.stderr.contains("sandbox.enabled"), "{}", ended.stderr);
+        ended.stderr.contains(ASKS)
+    };
+    write(json!({}));
+    assert!(says(&[GO, &["--no-session-persistence"]].concat()).await, "nothing is kept of such a run");
+    assert_eq!([says(GO).await, says(GO).await], [true, false]);
+    write(json!({"language": "german"}));
+    assert!(!says(GO).await, "a line beside it changes nothing about it");
+    write(
+        json!({"sandbox": {"filesystem": {"ask": ["~/Notes"]}, "credentials": {"envVars": [{"name": "A", "mode": "mask"}]}}}),
+    );
+    assert_eq!([says(GO).await, says(GO).await], [true, false]);
+    write(json!({}));
+    let doctor = stage.run(&["doctor"]).await;
+    for said in [ASKS, "`sandbox.enabled` switches the sandbox off only in Blink Code's own settings"] {
+        assert!(doctor.stdout.contains(said), "{}", doctor.stdout);
     }
 }
 
@@ -631,6 +827,48 @@ async fn a_background_command_reports_its_end() {
     assert!(at_once[0].contains("shell_1 runs in the background"), "{}", at_once[0]);
     let told = last_text(&asked[2]);
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
+}
+
+/// macOS gives the variables of a program to every other one. Ours hides its own first of all, so a command
+/// finds none of the keys that the person's shell exports. What it has as arguments shows that it looked at
+/// the right one.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn no_command_can_read_the_variables_of_the_program() {
+    let stage = Stage::apart().await;
+    let look = "import ctypes, sys\n\
+                call, size = ctypes.CDLL(None).sysctl, ctypes.c_size_t(1 << 20)\n\
+                name, text = (ctypes.c_int * 3)(1, 49, int(sys.argv[1])), ctypes.create_string_buffer(1 << 20)\n\
+                print(call(name, 3, text, ctypes.byref(size), None, 0), b'bypass' in text.raw, b'maple' in text.raw)\n";
+    stage.write("look.py", look);
+    plan(&stage, &[run("python3 look.py $PPID")]);
+    let mut command = stage.command(GO);
+    command.env("EXPORTED_TOKEN", "maple");
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    // Where System Integrity Protection is off, the system hides nothing, and `doctor` says so.
+    let doctor = stage.command(&["doctor"]).output().await.unwrap().stdout;
+    let is_shown = String::from_utf8_lossy(&doctor).contains("can't hide the variables");
+    let status = std::process::Command::new("/usr/bin/csrutil").arg("status").output().unwrap().stdout;
+    assert_eq!(is_shown, !String::from_utf8_lossy(&status).contains("enabled"));
+    assert_eq!(results(&stage), [format!("0 True {}\n", if is_shown { "True" } else { "False" })]);
+}
+
+/// What stays beside Blink Code for the whole session shows its variables all that time, such as `npx`.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn doctor_names_a_parent_that_shows_keys() {
+    let stage = Stage::apart().await;
+    let ours = stage.command(&["doctor"]);
+    let mut parent = tokio::process::Command::new("python3");
+    parent.args(["-c", "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"]);
+    parent.arg(ours.as_std().get_program()).args(ours.as_std().get_args()).env_clear();
+    let variables = ours.as_std().get_envs().filter_map(|(name, value)| Some((name, value?)));
+    let said = parent.envs(variables).env("EXPORTED_TOKEN", "maple").output().await.unwrap();
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    let named = said.lines().find(|line| line.contains("EXPORTED_TOKEN")).unwrap_or_else(|| panic!("{said}"));
+    assert!(named.starts_with("note") && named.to_lowercase().contains("python"), "{named}");
+    assert!(named.contains("to every command") && !said.contains("maple"), "{said}");
 }
 
 /// While a command runs, the sandbox puts empty folders and files into the project, where nothing may be made.
@@ -1190,6 +1428,31 @@ async fn single_places_are_opened_and_closed_for_commands() {
     assert!(ended.stderr.contains(told), "{}", ended.stderr);
 }
 
+/// The home folder can be a link, as on computers of a school or a company. Its start-up files are protected
+/// however `HOME` is written.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_home_folder_that_is_a_link_is_protected() {
+    for end in ["", "/"] {
+        let stage = Stage::apart().await;
+        let home = stage.home.path().canonicalize().unwrap();
+        let ways = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let link = ways.path().canonicalize().unwrap().join("link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        std::fs::write(home.join("settings.json"), r#"{"sandbox": {"writable": ["~"]}}"#).unwrap();
+        let settings = home.join("settings.json").display().to_string();
+        // In a script, because full access opens what a command names itself.
+        std::fs::write(home.join("a.sh"), "echo x > .bashrc; echo y > plain; cat plain").unwrap();
+        plan(&stage, &[run("sh a.sh")]);
+        let mut command = stage.command(&[GO, &["--settings", &settings]].concat());
+        command.current_dir(&home).env("HOME", format!("{}{end}", link.display()));
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        assert!(!home.join(".bashrc").exists(), "{end:?}: {:?}", results(&stage));
+        assert!(results(&stage)[0].ends_with("y\n"), "the folder itself is open: {:?}", results(&stage));
+    }
+}
+
 /// F-0471: who closes a folder closes what is in it, under every name it has. Two parts hold this: the rules give the
 /// sandbox the real path beside the name, and the sandbox finds it by itself. So this goes red only when both are gone.
 #[tokio::test]
@@ -1360,7 +1623,7 @@ async fn a_rule_that_comes_later_holds_for_formatters_too() {
     let seen = stage.home.path().join("seen");
     std::fs::remove_file(&seen).expect("without walls it reaches the home folder");
 
-    settings(json!({"deny": ["Xyzzy(rm *)"]}));
+    settings(json!({"deny": ["Read(a[:x:]b)"]}));
     write("two.list");
     talk.say(&said("and another")).await;
     let question = talk.until("permission_requested").await;

@@ -55,6 +55,9 @@ pub enum Confinement {
         /// same.
         #[serde(default)]
         readable: Vec<PathBuf>,
+        /// Variables that it doesn't get, whoever set them.
+        #[serde(default)]
+        without_variables: Vec<String>,
         /// Sockets of programs outside that the command may talk to. Whoever listens there acts
         /// without a sandbox.
         #[serde(default)]
