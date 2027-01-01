@@ -544,11 +544,26 @@ impl Config {
         self.write_with(level, |_| edits.to_vec())
     }
 
+    /// The same for something that stood there before and comes back. That is no yes to it: what waited for one goes
+    /// on waiting, and what had one still has it.
+    pub fn write_back(&self, level: Level, edits: &[Edit]) -> Result<Self, WriteError> {
+        self.change(level, |_| edits.to_vec(), false)
+    }
+
     /// The same with changes that depend on what the file says at that moment.
     pub(crate) fn write_with(
         &self,
         level: Level,
         edits: impl Fn(&str) -> Vec<Edit>,
+    ) -> Result<Self, WriteError> {
+        self.change(level, edits, true)
+    }
+
+    fn change(
+        &self,
+        level: Level,
+        edits: impl Fn(&str) -> Vec<Edit>,
+        is_yes: bool,
     ) -> Result<Self, WriteError> {
         let Some(file) = self.file_of(level) else {
             let message = format!("the {} settings can't be changed from here", level.name());
@@ -602,7 +617,7 @@ impl Config {
         if let Some(message) = refused {
             return Err(refuse(message));
         }
-        if !approved.is_empty() {
+        if is_yes && !approved.is_empty() {
             trust::change(&self.options.paths, &self.trust.folder, |folder| {
                 folder.approved.extend(approved)
             })?;

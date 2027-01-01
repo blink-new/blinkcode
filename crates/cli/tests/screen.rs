@@ -440,6 +440,8 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     ask("about apples", "Apples are red.");
     say(&terminal, "/rename all the fruit");
     terminal.wait_for("It is called “all the fruit” now").unwrap();
+    let head = |screen: &str| screen.lines().find(|row| row.contains("Blink Code")).unwrap().to_owned();
+    assert!(head(&terminal.screen()).contains("all the fruit"), "{}", terminal.screen());
     say(&terminal, "/fork");
     let is_copy = |screen: &str| screen.contains("Apples are red.") && !screen.contains("/fork");
     terminal.wait_until("the copy to be there", is_copy).unwrap();
@@ -447,6 +449,7 @@ async fn a_session_is_copied_and_named_at_the_screen() {
         &terminal,
         "This is a copy, called “all the fruit (fork)”. The original session stays as it is",
     );
+    assert!(head(&terminal.screen()).contains("all the fruit (fork)"), "{}", terminal.screen());
     ask("about pears", "Pears are green.");
 
     // The first one has only what was said in it.
@@ -981,17 +984,18 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
         terminal.wait_until(prompt, |screen| screen.lines().any(is_marked)).unwrap();
     };
     marked("third");
-    let screen = terminal.screen();
     for prompt in ["third", "second", "first"] {
         let says_it = |row: &str| row.contains(prompt) && row.contains("1 changed  +1  −1");
-        assert!(screen.lines().any(says_it), "{prompt}\n{screen}");
+        terminal.wait_until(prompt, |screen| screen.lines().any(says_it)).unwrap();
     }
     terminal.type_text("seco").unwrap();
     marked("second");
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Back to before “second”").unwrap();
+    let screen = terminal.wait_for("Back to before “second”").unwrap();
+    assert!(screen.contains("Choose another prompt") && !screen.contains("Go back further"), "{screen}");
     take("Undo only the files");
-    terminal.wait_for("1 file is back").unwrap();
+    let screen = terminal.wait_for("1 file restored").unwrap();
+    assert_eq!(screen.matches("1 changed   undone").count(), 2, "{screen}");
     assert_eq!(stage.read("count.txt"), "two\n");
     assert!(terminal.screen().contains("It is four."), "the conversation stays: {}", terminal.screen());
 
@@ -1004,6 +1008,119 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
     terminal.wait_until("the last turn to go", |screen| !screen.contains("It is four.")).unwrap();
     assert!(terminal.screen().contains("It is three."), "{}", terminal.screen());
     assert_eq!(stage.read("count.txt"), "two\n");
+}
+
+/// Going back to before the first prompt takes both files, and to before the second only its own. What Git
+/// ignores is counted, and a key names it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn each_prompt_says_what_going_back_there_takes() {
+    let stage = Stage::new([]).await;
+    stage.write(".gitignore", "*.log\n");
+    for name in ["one", "two"] {
+        let command =
+            json!({"command": format!("echo x > {name}.txt; mkdir -p out; echo x > out/{name}.log")});
+        stage.model.push(Reply::tool_calls(&[("c1", "Bash", command)]));
+        stage.model.push(Reply::text(&format!("Made {name}.")));
+    }
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    for name in ["one", "two"] {
+        say(&terminal, &format!("make {name}"));
+        terminal.wait_for(&format!("Made {name}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    }
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Go back further").unwrap();
+    assert!(screen.contains("1 file goes back") && screen.contains("and 1 ignored file "), "{screen}");
+    terminal.press(Key::Ctrl('o')).unwrap();
+    let screen = terminal.wait_for("Ignored by Git").unwrap();
+    assert!(screen.contains("two.txt") && screen.contains("out/two.log"), "{screen}");
+    assert!(!screen.contains("one."), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the plan to take an answer", |screen| is_chosen(screen, "1 ")).unwrap();
+    terminal.type_text("4").unwrap();
+    let says = |screen: &str, prompt: &str, count: &str| {
+        screen.lines().any(|row| row.contains(prompt) && row.contains(count))
+    };
+    let counted = |screen: &str| says(screen, "make two", "1 new") && says(screen, "make one", "2 new");
+    terminal.wait_until("both prompts to say what goes", counted).unwrap();
+}
+
+/// `/diff turn` shows how the files were before the turn and after it, not each edit on the way there. Going back
+/// says what happened to each file.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_changes_of_a_turn_are_its_result() {
+    let stage = Stage::new([]).await;
+    stage.write("old.txt", "kept\n");
+    let [new, old] = ["new.txt", "old.txt"].map(|name| stage.project.path().join(name));
+    let edit =
+        |path: &Path, from: &str, to: &str| json!({"file_path": path, "old_string": from, "new_string": to});
+    stage.model.push(Reply::tool_calls(&[("a", "Read", json!({"file_path": old}))]));
+    let write = json!({"file_path": new, "content": "one\ntwo\nthree\n"});
+    stage.model.push(Reply::tool_calls(&[("b", "Write", write)]));
+    stage.model.push(Reply::tool_calls(&[("c", "Edit", edit(&new, "two", "second"))]));
+    stage.model.push(Reply::tool_calls(&[("d", "Edit", edit(&new, "second", "zwei"))]));
+    stage.model.push(Reply::text("Written."));
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let turn = |prompt: &str, answer: &str| {
+        say(&terminal, prompt);
+        terminal.wait_until("the turn to end", |screen| is_over(screen, answer)).unwrap();
+    };
+    turn("write it", "Written.");
+    say(&terminal, "/diff turn");
+    let screen = terminal.wait_for("Changed in the last turn that changed files: 1 file, +3").unwrap();
+    assert!(screen.contains("zwei") && !screen.contains("second") && !screen.contains("+4"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", |screen| !screen.contains("Changed in the")).unwrap();
+
+    // The first turn stays what it was, whatever the next one does to the same file.
+    stage.model.push(Reply::tool_calls(&[("e", "Edit", edit(&new, "zwei", "2"))]));
+    stage.model.push(Reply::tool_calls(&[("f", "Edit", edit(&old, "kept", "changed"))]));
+    stage.model.push(Reply::text("Both changed."));
+    turn("change both", "Both changed.");
+    say(&terminal, "/diff turn 1");
+    let screen = terminal.wait_for("Changed in turn 1: 1 file, +3").unwrap();
+    assert!(screen.contains("zwei"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", |screen| !screen.contains("Changed in turn")).unwrap();
+
+    let undo = |said: &str| {
+        say(&terminal, "/undo");
+        terminal.wait_until("the plan to take keys", |screen| is_chosen(screen, "1 ")).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for(said).unwrap();
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    };
+    undo("2 files restored");
+    undo("1 file removed");
+    assert!(!new.exists());
+}
+
+/// Undo takes the file back, and leaves what Git did. That is said before anybody answers.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_says_that_a_commit_stays() {
+    let stage = Stage::new([]).await;
+    let who = "[user]\n\tname = t\n\temail = t@example.com\n";
+    std::fs::write(stage.home.path().join(".gitconfig"), who).unwrap();
+    let init =
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(stage.project.path()).status();
+    assert!(init.unwrap().success());
+    let command = "echo x > one.txt && git add one.txt && git commit -qm one";
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", json!({"command": command}))]));
+    stage.model.push(Reply::text("Committed."));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "make a file and commit it");
+    terminal.wait_for("Committed.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_until("the plan to take an answer", |screen| is_chosen(screen, "1 ")).unwrap();
+    assert!(screen.contains("one.txt") && screen.contains("The commit made since then stays."), "{screen}");
 }
 
 /// The first screen suggests a question about the file that was changed last, and says once what is new since

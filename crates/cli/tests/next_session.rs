@@ -176,6 +176,8 @@ async fn long_words_are_whole_when_a_session_goes_on() {
     assert!(!terminal.screen().contains("<pasted>"), "nobody wrote that mark\n{}", terminal.screen());
     terminal.type_text("1").unwrap();
     terminal.wait_until("its end in the prompt", |screen| screen.contains("line 399")).unwrap();
+    let screen = terminal.wait_for("The conversation went back").unwrap();
+    assert!(!screen.contains("0 files"), "{screen}");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Again.").unwrap();
     let said = last_text(&stage.asked()[1]);

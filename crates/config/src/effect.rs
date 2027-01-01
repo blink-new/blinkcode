@@ -39,9 +39,6 @@ pub const IDLE: &[Idle] = &[
         ),
         ..idle("sessions.keepDays")
     },
-    idle("worktree.base"),
-    idle("worktree.link"),
-    idle("worktree.only"),
     idle("commands.maxOutput"),
     Idle { usual: Some("normal"), ..idle("screen.editorMode") },
 ];

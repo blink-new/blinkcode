@@ -17,7 +17,7 @@ use crate::{
     receipt,
     style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
-    transcript::{Body, Calls, Detail, Fold, State, Tool},
+    transcript::{Back, Body, Calls, Detail, Fold, State, Tool},
 };
 
 /// Of what a call is about so much stays, whoever works on it.
@@ -103,10 +103,10 @@ impl Body {
                 }
             }
             Self::Tool(tool) => tool.rows(width, all, out),
-            Self::Receipt { receipt, ms, open, is_told, .. } => {
-                receipt::rows(receipt, *ms, (open.unwrap_or(all), *is_told), width, out)
+            Self::Receipt { receipt, ms, open, told, .. } => {
+                receipt::rows(receipt, *ms, (open.unwrap_or(all), *told), width, out)
             }
-            Self::Counted { count, .. } => out.push(counted(*count)),
+            Self::WentBack { back, .. } => out.push(went_back(back)),
             Self::Todos(todos) => todos.iter().for_each(|todo| step_rows(todo, width, out)),
             Self::Note { text, style } => {
                 for line in text::prose(text).split('\n') {
@@ -153,12 +153,26 @@ impl Tool {
         if self.is_own || width < WIDE_OUTPUT { Line::default() } else { frame::indent() }
     }
 
+    /// A command that failed, which nobody has opened.
+    fn is_at_a_glance(&self, all: bool) -> bool {
+        let is_output = matches!(&self.detail, Detail::Output(printed) if !printed.is_message);
+        is_output
+            && self.state == State::Failed
+            && !self.is_own
+            && !all
+            && self.open.is_none()
+            && !self.is_declined
+    }
+
     /// Its rows say how many more there are.
     pub fn is_cut(&self, all: bool) -> bool {
         self.is_open(all)
             && match &self.detail {
                 Detail::None => false,
                 Detail::Diff(diff) => diff.len() > self.limit(DIFF_PREVIEW, all).saturating_add(2),
+                Detail::Output(printed) if self.is_at_a_glance(all) => {
+                    printed.beside(printed.failure().len()) != Hidden::Nothing
+                }
                 Detail::Output(printed) => match printed.before(self.limit(FAILURE_PREVIEW, all)) {
                     Hidden::Nothing | Hidden::Lines(1) => false,
                     Hidden::Lines(_) | Hidden::Many => true,
@@ -252,6 +266,28 @@ impl Tool {
             Detail::Diff(diff) => {
                 let limit = self.limit(DIFF_PREVIEW, all);
                 diff.rows(width, limit, out);
+            }
+            Detail::Output(printed) if self.is_at_a_glance(all) => {
+                let indent = self.margin(width);
+                let room = width.saturating_sub(indent.width());
+                let shown = printed.failure();
+                for line in &shown {
+                    let mut row = indent.clone();
+                    row.push(&text::shorten(&text::output(line), room), SOFT);
+                    out.push(row);
+                }
+                let more = match printed.beside(shown.len()) {
+                    Hidden::Nothing => return,
+                    Hidden::Lines(count) => format::plural(count, "more line", "more lines"),
+                    Hidden::Many => "More lines".to_owned(),
+                };
+                let mut row = indent;
+                row.push_line(&to_read(
+                    &more,
+                    if printed.can_be_read() { "them" } else { "a part of them" },
+                    room,
+                ));
+                out.push(row);
             }
             Detail::Output(printed) => {
                 let limit = self.limit(FAILURE_PREVIEW, all);
@@ -471,10 +507,17 @@ fn output_rows(
     kept.into_iter().rev().for_each(|line| row(line, out));
 }
 
-/// `41,208 files are back`
-pub fn counted(count: u64) -> Line {
-    let mut line = Line::new(&format::thousands(count), TEXT.bold());
-    line.push(if count == 1 { " file is back" } else { " files are back" }, TEXT);
+/// `41,208 files restored, 3 removed`
+pub fn went_back(back: &Back) -> Line {
+    let mut line = Line::default();
+    for (count, words) in back.parts() {
+        line.push(if line.is_empty() { "" } else { ", " }, TEXT);
+        line.push(&format::thousands(count), TEXT.bold());
+        line.push(words, TEXT);
+    }
+    if line.is_empty() {
+        line.push(back.without_files(), TEXT);
+    }
     line.push("   /redo returns to where you were", SOFT);
     line
 }

@@ -15,8 +15,9 @@ use blinkcode_models::{Catalog, Endpoint, ModelInfo, Prices, RECOMMENDED, ZeroRe
 use blinkcode_protocol::{Effort, ErrorKind};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
-    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleRow,
-    ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted, is_usual_file,
+    AllOutput, Choice, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Price, RuleOrder,
+    RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile, Trusted,
+    is_usual_file,
     settings::{Configured, Kept},
     usage::News,
 };
@@ -185,10 +186,15 @@ impl Host for Folder {
     }
 
     /// Without words the last used ones, with words those in which they were said.
-    fn sessions(&self, query: &str) -> Vec<Choice> {
+    fn sessions(&self, query: &str, everywhere: bool) -> Vec<Choice> {
         let find = || {
             let store = Store::open(Paths::from_env().ok()?.data).ok()?;
-            let project = Some(store.project(&self.path).ok()?.id);
+            let here = store.project(&self.path).ok()?.id;
+            let project = (!everywhere).then(|| here.clone());
+            let earlier = |session: &SessionSummary, said: Option<&str>| {
+                let folder = Some(&session.project).filter(|project| **project != here);
+                earlier(session, folder.and_then(|project| store.project_path(project)), said)
+            };
             if query.trim().is_empty() {
                 let page = store.list(&ListQuery { project, ..ListQuery::default() }).ok()?;
                 return Some(page.sessions.iter().map(|session| earlier(session, None)).collect());
@@ -266,7 +272,7 @@ impl Host for Folder {
         let title = rows.iter().find(|(name, _)| name == "Session").and_then(|(_, id)| self.title_of(id));
         // The id is what one types to come back, so it stands in the command that does it.
         for (name, value) in rows.iter_mut().filter(|(name, _)| name == "Session") {
-            (*name, *value) = ("Come back".to_owned(), format!("blinkcode --resume {value}"));
+            (*name, *value) = ("Come back".to_owned(), self.args.to_come_back(value));
         }
         rows.splice(0..0, title.map(|title| ("Session".to_owned(), title)));
         rows
@@ -290,6 +296,12 @@ impl Host for Folder {
 
     fn rules(&self) -> Vec<RuleRow> {
         self.waiting.rules()
+    }
+
+    fn change_rules(&self, order: &RuleOrder) -> Result<(), RuleTrouble> {
+        self.waiting.change_rules(order)?;
+        self.waiting.saved();
+        Ok(())
     }
 
     fn settings(&self) -> Kept {
@@ -523,6 +535,13 @@ fn of_blink(mut models: Vec<ModelInfo>, asks_behind: bool, used: &[String]) -> V
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
 
+/// The name that somebody gave this session.
+pub fn given_name(id: &str) -> Option<String> {
+    let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+    let summary = store.summary(&id.parse().ok()?).ok()?;
+    summary.named.then_some(summary.title)
+}
+
 /// Whether there is a session to go on with in this folder.
 pub fn has_sessions(here: &Path) -> bool {
     let latest = || {
@@ -533,9 +552,13 @@ pub fn has_sessions(here: &Path) -> bool {
     latest().is_none_or(|latest| latest.is_some())
 }
 
-fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
+/// `2 hours ago   ~/code/orders   3 prompts`, with the folder when it is another one.
+fn earlier(session: &SessionSummary, folder: Option<PathBuf>, said: Option<&str>) -> Choice {
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
     let mut detail = ago(now.saturating_sub(session.used_at));
+    if let Some(folder) = folder {
+        detail.push_str(&format!("   {}", name(&folder)));
+    }
     if let Some(said) = said.filter(|said| !said.trim().is_empty()) {
         detail.push_str(&format!("   {said}"));
     } else if session.prompts > 0 {

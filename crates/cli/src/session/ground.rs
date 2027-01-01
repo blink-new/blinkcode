@@ -58,6 +58,7 @@ impl<'a> Ground<'a> {
         let Request { args: cli, attended, has_screen, reads_first, folder, priced, goes_on } = request;
         let is_for_program = folder.is_some();
         let notes = Notes::new(has_screen);
+        cli.began.iter().for_each(|text| notes.speak_up(text));
         // Whoever has a program between them and us wouldn't read that they are in a copy.
         let may_copy = has_screen && folder.is_none();
         let cwd = folder.map_or_else(std::env::current_dir, Ok);

@@ -1,6 +1,6 @@
 //! `blinkcode mcp`
 
-use std::{path::PathBuf, sync::Arc};
+use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
 use blinkcode_config::{Config, Options, Paths};
 use blinkcode_mcp::{Added, Error, Kept, Keys, NewServer, Scope, Settings};
@@ -142,6 +142,54 @@ impl From<Where> for Scope {
     }
 }
 
+/// `mcp add files npx -y server` as many servers print it, with the `--` that says where the command
+/// begins.
+pub fn with_dashes(mut words: Vec<OsString>) -> Vec<OsString> {
+    /// Ours, each with a value.
+    const OPTIONS: [&str; 12] = [
+        "-C",
+        "--cd",
+        "-s",
+        "--scope",
+        "-t",
+        "--transport",
+        "-e",
+        "--env",
+        "-H",
+        "--header",
+        "--client-id",
+        "--callback-port",
+    ];
+    let text = |word: &OsString| word.to_string_lossy().into_owned();
+    let is_add = words.len() > 3 && words[1] == "mcp" && words[2] == "add";
+    if !is_add || words.iter().any(|word| word == "--") {
+        return words;
+    }
+    let mut at = 3;
+    let mut has_name = false;
+    while let Some(word) = words.get(at).map(text) {
+        if OPTIONS.contains(&&*word) {
+            at += 2;
+        } else if word.starts_with('-') {
+            at += 1;
+        } else if !has_name {
+            has_name = true;
+            at += 1;
+        } else {
+            let first_option = words[at..].iter().map(text).find(|word| word.starts_with('-'));
+            let is_ours = |option: &String| {
+                let name = option.split('=').next().unwrap_or_default();
+                OPTIONS.contains(&name) || ["-h", "--help", "--save-in-file", "--in-file"].contains(&name)
+            };
+            if !word.contains("://") && first_option.is_some_and(|option| !is_ours(&option)) {
+                words.insert(at, "--".into());
+            }
+            break;
+        }
+    }
+    words
+}
+
 fn find() -> Result<Config, Failure> {
     Ok(Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?)
 }
@@ -178,7 +226,14 @@ pub fn run(arguments: Arguments) -> Exit {
                 let server = NewServer { transport, target, env, headers, client_id, callback_port };
                 let keys = keys_for(&place, &files, keys);
                 let added = blinkcode_mcp::add(&*files, &keys, place.scope.into(), &name, &server).await;
-                say_added(&name, &added.map_err(not_added)?, place.save_in_file);
+                let added = added.map_err(not_added)?;
+                say_added(&name, &added, place.save_in_file);
+                // Where its command begins was a guess, so a wrong one is seen at once.
+                let is_guess = !std::env::args_os().any(|word| word == "--");
+                if let Some(runs) = added.runs.filter(|_| is_guess) {
+                    out::line(&format!("Runs: {runs}"));
+                }
+                say_how_to_try(&name);
                 Ok(Exit::Done)
             }
             Command::AddJson { place, name, json } => {
@@ -187,6 +242,7 @@ pub fn run(arguments: Arguments) -> Exit {
                 let keys = keys_for(&place, &files, keys);
                 let added = blinkcode_mcp::add_json(&*files, &keys, place.scope.into(), &name, &entry).await;
                 say_added(&name, &added.map_err(not_added)?, place.save_in_file);
+                say_how_to_try(&name);
                 Ok(Exit::Done)
             }
             Command::List { json } => show::list(&files, json).await,
@@ -265,7 +321,7 @@ fn not_added(error: Error) -> Failure {
     Failure::new(format!("{}{}", failure.words, more.unwrap_or_default()), failure.exit)
 }
 
-fn say_added(name: &str, Added { file, kept }: &Added, in_file: bool) {
+fn say_added(name: &str, Added { file, kept, .. }: &Added, in_file: bool) {
     out::line(&format!("Added {name} to {}", file.display()));
     match kept {
         Some(Kept::File(key)) if in_file => out::line(&format!(
@@ -275,5 +331,53 @@ fn say_added(name: &str, Added { file, kept }: &Added, in_file: bool) {
         Some(kept) => out::line(&keys::place(kept)),
         None => {}
     }
+}
+
+fn say_how_to_try(name: &str) {
     out::note(&format!("Run `blinkcode mcp get {name}` to test the connection"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As the documentation of servers prints them for Claude Code and Codex.
+    #[test]
+    fn a_line_without_dashes_means_the_command() {
+        let read = |line: &str| {
+            let words = line.split(' ').map(OsString::from).collect();
+            let words: Vec<String> =
+                with_dashes(words).iter().map(|word| word.to_string_lossy().into()).collect();
+            words.join(" ")
+        };
+        for (line, meant) in [
+            ("b mcp add think npx -y server", "b mcp add think -- npx -y server"),
+            ("b mcp add --in-file think npx -y server", "b mcp add --in-file think -- npx -y server"),
+            (
+                "b mcp add --save-in-file think npx -y server",
+                "b mcp add --save-in-file think -- npx -y server",
+            ),
+            ("b mcp add -C /work files npx -y server", "b mcp add -C /work files -- npx -y server"),
+            (
+                "b mcp add -s user -e A=1 x npx -y @a/b@1 --stdio -e K",
+                "b mcp add -s user -e A=1 x -- npx -y @a/b@1 --stdio -e K",
+            ),
+        ] {
+            assert_eq!(read(line), meant);
+        }
+        for same in [
+            "b mcp add think -- npx -y server",
+            "b mcp add browser npx server@latest",
+            "b mcp add files npx server --env A=1",
+            "b mcp add files npx server --scope=user",
+            "b mcp add web -t http https://a.example/mcp -H X:1",
+            "b mcp add web https://a.example/mcp --web",
+            "b mcp add files npx server --in-file",
+            "b mcp add",
+            "b mcp list --json x y",
+            "b -p add npx -y",
+        ] {
+            assert_eq!(read(same), same);
+        }
+    }
 }

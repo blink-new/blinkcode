@@ -46,6 +46,8 @@ use unix as system;
 #[cfg(windows)]
 use windows as system;
 
+pub use system::window;
+
 use crate::{
     Abilities, App, Depth, Ground, Look, Rgb, Screen, Sight, SignedIn, Theme,
     app::{Effect, key_name},
@@ -281,6 +283,11 @@ fn restore_after_a_panic() {
         std::panic::set_hook(Box::new(move |info| {
             // The release build aborts right after this, so no destructor will ever run.
             let was_active = system::is_active();
+            // A second panic in here ends the program at once.
+            #[cfg(debug_assertions)]
+            if std::env::var("BLINKCODE_TEST_BREAKS").is_ok_and(|asked| asked.contains("giving-back")) {
+                panic!("broken on purpose");
+            }
             system::restore();
             before(info);
             if was_active {
@@ -432,10 +439,10 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
                     }
-                    Effect::FindSessions { asked, query } => {
+                    Effect::FindSessions { asked, query, everywhere } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
-                            let sessions = host.sessions(&query);
+                            let sessions = host.sessions(&query, everywhere);
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
@@ -471,17 +478,17 @@ impl Window<'_> {
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        let notices = app.notices();
+                        let wish = app.wish();
                         self.saver.add(move || {
                             inbox.system(match host.save(key, &value) {
-                                Ok(()) => Message::Saved { said: format!("{value}, from now on"), notices },
+                                Ok(()) => Message::Saved { said: format!("{value}, from now on"), wish },
                                 Err(why) => Message::Said(format!("{value}, for this session: {why}")),
                             });
                         });
                     }
                     Effect::KeepChoice { choices, said } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        let notices = app.notices();
+                        let wish = app.wish();
                         self.saver.add(move || {
                             let said = match host.keep_choice(&choices) {
                                 Ok(None) => format!("{said}, also for new sessions"),
@@ -492,12 +499,12 @@ impl Window<'_> {
                                         .system(Message::Said(format!("{said}, for this session: {why}")));
                                 }
                             };
-                            inbox.system(Message::Saved { said, notices });
+                            inbox.system(Message::Saved { said, wish });
                         });
                     }
                     Effect::OwnLevel { stays } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        let notices = app.notices();
+                        let wish = app.wish();
                         self.saver.add(move || {
                             let said = match host.keep_choice(&[("effort", None)]) {
                                 Ok(None) => "New sessions think as long as their model does by itself".into(),
@@ -505,7 +512,7 @@ impl Window<'_> {
                                 Err(why) => why,
                             };
                             let said = format!("{said}. This one stays at {}", effort_name(stays));
-                            inbox.system(Message::Saved { said, notices });
+                            inbox.system(Message::Saved { said, wish });
                         });
                     }
                     Effect::ReadOutput { call, file } => {
@@ -652,6 +659,14 @@ impl Window<'_> {
                     Effect::Hooks => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
+                    }
+                    Effect::ChangeRules(order) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        // It writes a file, and that is finished before the program ends.
+                        self.saver.add(move || {
+                            let result = host.change_rules(&order);
+                            inbox.system(Message::RulesChanged(order, host.rules(), result));
+                        });
                     }
                     Effect::Rules => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -800,6 +815,10 @@ impl Window<'_> {
                     app.set_models(models, more_come);
                     self.is_dirty = true;
                 }
+                Message::Named(name) => {
+                    app.set_name(&name);
+                    self.is_dirty = true;
+                }
                 Message::Payer(payer) => {
                     app.set_payer(payer);
                     self.is_dirty = true;
@@ -913,8 +932,12 @@ impl Window<'_> {
                     app.show_hooks(&hooks);
                     self.is_dirty = true;
                 }
+                Message::RulesChanged(order, rules, result) => {
+                    app.rules_changed(order, rules, result);
+                    self.is_dirty = true;
+                }
                 Message::Rules(rules) => {
-                    app.show_rules(&rules);
+                    app.show_rules(rules);
                     self.is_dirty = true;
                 }
                 Message::Held(held) => {
@@ -953,8 +976,8 @@ impl Window<'_> {
                     self.codes.extend(codes);
                     self.is_dirty = true;
                 }
-                Message::Saved { said, notices } => {
-                    app.say_unless_newer(&said, notices);
+                Message::Saved { said, wish } => {
+                    app.say_unless_newer(&said, wish);
                     self.is_dirty = true;
                 }
                 Message::Said(text) => {

@@ -6,6 +6,7 @@ mod support;
 
 use std::io::{Seek, Write};
 
+use blinkcode_protocol::Command;
 use blinkcode_tui::{AllOutput, Code, Effect, Input, Key, Mouse, MouseKind};
 use serde_json::{Value, json};
 use support::*;
@@ -188,9 +189,30 @@ fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
     edits(&mut person, "c2", "style.css", "red", "blue");
     edits(&mut person, "c3", "page.html", "two", "three");
     person.turn_ends();
+    // The record of the session says how the files were before the turn and after it.
+    let answers = |person: &mut Person, diff: Option<&str>| {
+        let from = person.sent().iter().find_map(|command| match command {
+            Command::DiffTurn { from, .. } => Some(*from),
+            _ => None,
+        });
+        person.sees(None, json!({"type": "turn_diffed", "from": from.unwrap(), "diff": diff}));
+        person.screen()
+    };
     person.types("/diff turn");
-    let screen = person.press(Code::Enter);
-    assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
+    person.press(Code::Enter);
+    let whole =
+        "diff --git a/page.html b/page.html\n--- a/page.html\n+++ b/page.html\n@@ -7 +7 @@\n-one\n+three\n";
+    let screen = answers(&mut person, Some(whole));
+    assert!(screen.contains("changed files: 1 file, +1 −1") && !screen.contains("two"), "{screen}");
+    person.press(Code::Escape);
+
+    // Where that has nothing, as in a copy, there are the edits. Whoever waits for long is told for what.
+    person.types("/diff turn");
+    assert!(!person.press(Code::Enter).contains("Comparing"));
+    person.waits(600);
+    assert!(person.screen().contains("Comparing the files …"), "{}", person.screen());
+    let screen = answers(&mut person, None);
+    assert!(screen.contains("changed files: 2 files, +3 −3") && !screen.contains("Comparing"), "{screen}");
     let page = &screen[screen.find("2 files").unwrap()..];
     assert_eq!(page.matches("page.html").count(), 1, "{screen}");
     let at = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words}: {screen}"));
@@ -199,7 +221,8 @@ fn one_file_edited_twice_is_one_file_in_the_diff_of_the_turn() {
 
     // Without Git that is all there is to show, and nobody has to know another command for it.
     person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(None));
-    assert!(person.screen().contains("changed files: 2 files, +3 −3"), "{}", person.screen());
+    let screen = answers(&mut person, None);
+    assert!(screen.contains("changed files: 2 files, +3 −3"), "{screen}");
 }
 
 /// 2N9: and where nothing was changed yet, that is said.
@@ -245,7 +268,8 @@ fn what_is_cut_short_is_read_with_one_key() {
     let before = person.screen();
     assert!(before.contains("44 more lines    ctrl+o to read them"), "{before}");
 
-    let page = person.ctrl('o');
+    assert!(person.ctrl('o').contains("line 60"), "what it came to is seen first");
+    let page = person.press(Code::Home);
     assert!(page.contains("python3 -m unittest") && page.contains("exit 1  1.2s"), "{page}");
     assert!(page.contains("line 1 ") || page.contains("line 1\n"), "{page}");
     assert!(page.contains("the end\n") && page.contains("of it\n") && page.contains("more ↓"), "{page}");
@@ -288,7 +312,7 @@ fn a_very_long_output_says_how_much_was_printed() {
     assert!(screen.contains(" 5\n") && !screen.contains(" 6\n"), "{screen}");
     assert!(screen.contains(" 19990\n") && !screen.contains("19989\n"), "{screen}");
     person.ctrl('o');
-    let mut page = String::new();
+    let mut page = person.press(Code::Home);
     (0..8).for_each(|_| page.push_str(&person.press(Code::PageDown)));
     assert!(page.contains("19700 lines, 100 KB left out. The whole output is in /out/own1.txt"), "{page}");
     // A session of an earlier version doesn't tell the number, so nobody says one.
@@ -523,8 +547,9 @@ fn the_page_has_all_that_was_printed() {
     prints_twenty_thousand(&mut person, false, true);
     let screen = person.screen();
     assert!(screen.contains("more lines    ctrl+o to read them"), "{screen}");
-    let before = person.ctrl('o');
+    person.ctrl('o');
     assert_eq!(asked(&mut person).as_deref(), Some("/out/a.txt"));
+    let before = person.press(Code::Home);
     person.app.output_is_read("o", Ok(file_of(20_000)));
     assert_eq!(person.screen().lines().nth(8), before.lines().nth(8), "the first rows stay");
     assert!(looks_for(&mut person, "10000").contains("1 of 1"));

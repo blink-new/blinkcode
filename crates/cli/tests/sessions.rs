@@ -406,7 +406,7 @@ async fn a_word_finds_an_old_session_and_shows_where_it_was_said() {
     assert_eq!(leave(terminal), 0);
 }
 
-/// F-0515, F-0601: the list says what each prompt changed. Only the
+/// F-0515, F-0601: the list says what going back to each prompt takes. Only the
 /// conversation, only the files, or both go back, and a file the person changed since is named and
 /// kept.
 #[tokio::test(flavor = "multi_thread")]
@@ -440,8 +440,8 @@ async fn a_person_goes_back_to_any_prompt() {
                     screen.lines().any(|line| line.contains(prompt) && line.contains(what))
                 };
                 has("make three", "1 new  +1")
-                    && has("make two", "1 changed, 1 new")
-                    && has("make one", "1 new  +1")
+                    && has("make two", "1 changed, 2 new")
+                    && has("make one", "3 new  +3")
             })
             .unwrap();
         terminal.type_text(to).unwrap();
@@ -469,7 +469,7 @@ async fn a_person_goes_back_to_any_prompt() {
     // The plan hides that answer too, so it has to be gone first. What is typed before that comes
     // together with the digit, and text is no answer.
     let is_gone =
-        |screen: &str| !screen.contains("Back to before") && !screen.contains("Answer to make two.");
+        |screen: &str| !screen.contains("Back to before “") && !screen.contains("Answer to make two.");
     terminal.wait_until("the prompt to go", is_gone).unwrap();
     // It comes back to be changed and sent again.
     let is_back = |screen: &str| screen.marks("make two");
@@ -482,7 +482,7 @@ async fn a_person_goes_back_to_any_prompt() {
 
     go_back("make two");
     terminal.type_text("2").unwrap();
-    terminal.wait_until("the plan to close", |screen| !screen.contains("Back to before")).unwrap();
+    terminal.wait_until("the plan to close", |screen| !screen.contains("Back to before “")).unwrap();
     let said = asks("what now");
     assert!(said.contains("make one") && said.contains("make three"), "only the files: {said}");
     assert_eq!(files(), ["one\n", "two, by hand\n", ""]);

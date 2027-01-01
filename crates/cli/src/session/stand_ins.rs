@@ -16,6 +16,10 @@ pub async fn add(ground: &Ground<'_>, draft: &mut Draft) {
     // works as well, and only the help after a refused key is missing.
     draft.handles.payer =
         Payer::of(&provider.client, &found, &provider.net, &ground.config, named, &notes.live).ok().flatten();
+    if let Some((client, _)) = found.iter().find(|(client, _)| client.endpoint().id == BLINK) {
+        // Nobody else sets it.
+        draft.handles.stands_in_at_blink.set(client.clone()).ok();
+    }
     draft.parts.model = Arc::new(Fallback::new(draft.handles.providers.clone(), found));
 }
 

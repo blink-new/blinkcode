@@ -21,6 +21,7 @@ use tempfile::TempDir;
 
 use crate::{
     exit::Exit,
+    mistakes,
     out::{self, error, note},
     plan_credits,
     servers::Servers,
@@ -133,6 +134,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
             start["commands_because"] = json!(why);
         }
     }
+    let come_back = args.to_come_back(&session_id);
     let run = Run {
         _scratch: scratch,
         format: args.output_format,
@@ -150,6 +152,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         payer: handles.payer,
         servers: handles.servers,
         session_id,
+        come_back,
         start,
         switch: handles.switch,
         live,
@@ -179,6 +182,8 @@ struct Run {
     payer: Option<Payer>,
     servers: Option<Servers>,
     session_id: String,
+    /// The command that opens it again.
+    come_back: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
     switch: Switch,
@@ -634,6 +639,9 @@ fn is_piece(body: &EventBody) -> bool {
 
 async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Printer) {
     report.take(event);
+    if matches!(event.body, EventBody::TurnStarted { .. }) && run._scratch.is_none() {
+        mistakes::goes_on_with(Some(run.come_back.clone()));
+    }
     if run.format == OutputFormat::StreamJson {
         let is_wanted = match &event.body {
             EventBody::HookStarted { .. } | EventBody::HookFinished { .. } => run.hook_events,

@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_testkit::{Reply, look::is_idle};
+use blinkcode_testkit::{Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{calls::*, person::*, *};
 
@@ -213,6 +213,31 @@ async fn a_command_in_the_background_ends_with_the_screen() {
     assert_eq!(stage.read("beats"), last, "it goes on without us");
 }
 
+/// F-0202: words that were sent while a command runs don't have to wait for it. It goes on by itself, and
+/// the words are in the next request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_gets_past_a_running_command() {
+    let stage = Stage::apart().await;
+    let wait = json!({"command": "touch runs; until [ -e go ]; do sleep 0.02; done; touch went_on"});
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", wait)]));
+    stage.model.push(Reply::text("Green it is."));
+    stage.model.push(Reply::text("And it is done."));
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "Paint the shop");
+    until("the command", || stage.project.path().join("runs").exists()).await;
+    say(&terminal, "Make it green");
+    terminal.press(Key::Ctrl('b')).unwrap();
+    terminal.wait_for("Green it is.").unwrap();
+    let asked = stage.asked()[1]["messages"].to_string();
+    assert!(asked.contains("Make it green") && asked.contains("sent it to the background"), "{asked}");
+    assert!(!stage.project.path().join("went_on").exists());
+    stage.write("go", "");
+    until("its end", || stage.project.path().join("went_on").exists()).await;
+    terminal.wait_for("And it is done.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// The program is killed while a command runs in the background. The next one says so to the person, and to the
 /// model, which else would wait for it. Whoever only looks and leaves uses nothing up.
 #[tokio::test(flavor = "multi_thread")]
@@ -249,6 +274,26 @@ async fn after_a_kill_both_hear_what_is_gone() {
     assert!(!ended.stderr.contains("shell_1"), "{}", ended.stderr);
     let sent = stage.asked().last().unwrap()["messages"].to_string();
     assert_eq!(sent.matches("they ended with it: shell_1").count(), 1, "{sent}");
+}
+
+/// It writes a file after the program is gone. The next session of that kind asks about it, and what the person
+/// writes later is nobody's.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_asks_about_what_was_written_after_the_program() {
+    let stage = Stage::new([]).await;
+    let work = "(until [ -e go ]; do sleep 0.02; done; echo late > late.txt) & echo up";
+    let (result, _) = play(&stage, &[("Bash", json!({"command": work}))]).await;
+    let id = result["session_id"].as_str().unwrap();
+    stage.write("go", "");
+    let late = stage.project.path().join("late.txt");
+    until("the command to write", || late.exists()).await;
+
+    let terminal = open(&stage, &["--resume", id], &[]);
+    terminal.wait_for("Ask a follow-up").unwrap();
+    say(&terminal, "/undo");
+    let screen = terminal.wait_for("Leave everything as it is").unwrap();
+    let is_kept = |name: &str| screen.lines().any(|row| row.contains("Keep") && row.contains(name));
+    assert!(is_kept("late.txt") && screen.contains("maybe by you"), "{screen}");
 }
 
 /// What a run left running on purpose isn't called gone. But nobody watches it any more.

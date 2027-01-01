@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::Tool;
 use blinkcode_config::{Config, Extensions};
-use blinkcode_engine::{ModelInfo, ToolSource};
+use blinkcode_engine::{MayUse, ModelInfo, ToolSource};
 use blinkcode_mcp::{ServerState, Toolset};
 use blinkcode_protocol::{ToolContent, ToolSpec};
 use serde_json::{Value, json};
@@ -98,10 +98,10 @@ impl blinkcode_engine::Servers for SessionServers {
         told.collect()
     }
 
-    fn for_agent(&self, model: &ModelInfo) -> Arc<dyn ToolSource> {
+    fn for_agent(&self, model: &ModelInfo, may_use: Option<MayUse>) -> Arc<dyn ToolSource> {
         let rereads_cheaply = model.price.is_some_and(|price| price.rereads_cheaply());
         let tools = self.0.mcp.toolset(model.context_window).rereads_cheaply(rereads_cheaply);
-        Arc::new(OfAgent { tools, knows_of_notes: AtomicBool::new(false) })
+        Arc::new(OfAgent { tools: tools.of_those(may_use), knows_of_notes: AtomicBool::new(false) })
     }
 
     fn starting(&self) -> Vec<String> {

@@ -23,7 +23,7 @@ pub struct About {
     /// With `--bare` nothing of the project is read, so nothing waits.
     pub is_bare: bool,
     pub masker: Masker,
-    pub rules: Option<crate::session::Look>,
+    pub rules: Option<crate::session::Ledger>,
     pub providers: Providers,
 }
 

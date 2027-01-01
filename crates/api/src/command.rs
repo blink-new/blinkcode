@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::Receiver;
@@ -11,6 +14,12 @@ pub trait CommandRunner: Send + Sync {
     /// Whether this machine can enforce a confinement. When it can't, a command that needs
     /// one is asked about, and never run without it in silence.
     fn can_confine(&self) -> bool;
+
+    /// What a command sees as empty folders in the project although nothing is there. Some sandboxes need them to keep
+    /// these places from being made. The model is told, or it looks into each.
+    fn kept_empty(&self, _project: &Path, _confinement: &Confinement) -> Vec<&'static str> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -98,6 +98,10 @@ pub(crate) struct Origin {
 /// One file of one change.
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
+    /// Later ones have higher numbers.
+    pub change: i64,
+    /// The one it belongs to.
+    pub event: u64,
     pub path: String,
     pub before: Kept,
     pub after: Kept,
@@ -239,13 +243,20 @@ impl Db {
     /// What this session's changes since `event`, and every other change after the first of
     /// them, did, oldest first.
     pub fn rows_since(&self, session: &str, event: u64) -> Result<Vec<Row>> {
+        self.rows_between(session, event, None)
+    }
+
+    /// The same, where only what the session did before `until` counts as its own.
+    pub fn rows_between(&self, session: &str, event: u64, until: Option<u64>) -> Result<Vec<Row>> {
         let first: Option<i64> = self.db.query_row(
             "SELECT MIN(id) FROM changes WHERE session = ?1 AND event >= ?2 AND done = 1",
             params![session, event as i64],
             |row| row.get(0),
         )?;
         let Some(first) = first else { return Ok(Vec::new()) };
-        self.rows("c.id >= ?1 AND c.done = 1", params![first], |s, e| s == session && e >= event)
+        self.rows("c.id >= ?1 AND c.done = 1", params![first], |s, e| {
+            s == session && e >= event && until.is_none_or(|until| e < until)
+        })
     }
 
     /// Changes made after one that was seen already.
@@ -272,6 +283,8 @@ impl Db {
         while let Some(row) = rows.next()? {
             let text = |i| row.get_ref(i).and_then(|v| v.as_str().map_err(Into::into));
             all.push(Row {
+                change: row.get(0)?,
+                event: row.get::<_, i64>(6)? as u64,
                 path: row.get(1)?,
                 before: from_json(text(2)?)?,
                 after: from_json(text(3)?)?,

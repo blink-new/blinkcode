@@ -179,6 +179,7 @@ async fn each_server_is_offered_once_and_the_tool_used_most_comes_first() {
     assert_eq!(row(&all, "files").tools, ["Claude Code"], "Codex has it switched off");
     assert_eq!(row(&all, "db-claude-code").server.target, "db-server");
     assert!(row(&all, "db-claude-code").about[0].contains("another server is named db"));
+    assert_eq!(row(&all, "db-claude-code").why_not, "runs on this computer", "not that it is renamed");
 
     // Taken over, also with its key put away and under a longer name, it isn't offered again.
     let picked: Vec<_> = all.into_iter().map(|row| row.server).collect();
@@ -215,6 +216,16 @@ async fn what_needs_thought_says_why() {
     assert!(row(&all, "own").is_plain && row(&all, "plain").is_plain, "{all:#?}");
 
     let all = elsewhere(&bench, &[]);
+    // What a server does here says more than where its entry stands.
+    for (name, why) in [
+        ("plain", ""),
+        ("open", "not encrypted"),
+        ("program", "runs on this computer"),
+        ("helper", "runs a command here"),
+        ("theirs", "from this project's files"),
+    ] {
+        assert_eq!(row(&all, name).why_not, why, "{name}");
+    }
     for (name, is_plain, has_key, says) in [
         ("plain", true, false, ""),
         ("key", true, true, ""),

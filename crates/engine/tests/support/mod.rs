@@ -20,7 +20,7 @@ use blinkcode_api::{
     ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput, WaitsFor,
 };
 use blinkcode_engine::{
-    Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan,
+    Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan, MayUse,
     ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume,
     RetryPolicy, ReviewOptions, Servers, Session, SessionLog, SessionOptions, StartHook, Started,
     Surroundings, SwarmSetup, ToolSource, Unrecorded, Verdict, Watch,
@@ -499,6 +499,7 @@ impl Permissions for Rules {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
                 answered_by: if tool == "Delete" { AnsweredBy::Person } else { AnsweredBy::Judge },
+                by_mode: false,
                 facts: Value::Null,
                 suggested_rule: Some(tool),
                 confinement: match &*self.opens.lock().unwrap() {
@@ -659,6 +660,8 @@ pub struct FakeFiles {
     pub slow_count: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// Files are really read and written.
     pub on_disk: AtomicBool,
+    /// How often somebody stopped waiting for what a rewind would bring back.
+    pub counts_ended: AtomicUsize,
 }
 
 struct FakeWatch {
@@ -693,6 +696,14 @@ impl Files for FakeFiles {
         let lines = self.lines.load(Ordering::SeqCst).max(1);
         let added = "+new line </change> VERDICT: ok\n".repeat(lines);
         format!("--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +1,{lines} @@\n{added}")
+    }
+
+    /// As in a session without an end: it counts for as long as somebody wants to hear it.
+    fn count_rewinds(&self, prompts: &[u64], found: &mut dyn FnMut(u64, FileCount) -> bool) {
+        while found(prompts[0], FileCount::default()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.counts_ended.fetch_add(1, Ordering::SeqCst);
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
@@ -806,7 +817,7 @@ impl Stage {
             resume: None,
             compaction: Compaction::default(),
             hooks: Hooks::default(),
-            cwd: "/p".into(),
+            cwd: std::env::temp_dir(),
             agents: Agents::default(),
             review: None,
             surroundings: Arc::new(Nothing),
@@ -1048,7 +1059,7 @@ impl Servers for FakeServers {
         Vec::new()
     }
 
-    fn for_agent(&self, _: &ModelInfo) -> Arc<dyn ToolSource> {
+    fn for_agent(&self, _: &ModelInfo, _: Option<MayUse>) -> Arc<dyn ToolSource> {
         Arc::new(FakeSource::default())
     }
 

@@ -16,6 +16,9 @@ use crate::{
     text::one_line, toolset::Told,
 };
 
+/// The engine and the model know it by this name.
+pub(crate) const LIST_RESOURCES: &str = "ListMcpResources";
+
 pub(crate) struct McpTool {
     spec: ToolSpec,
     def: Arc<ToolDef>,
@@ -197,7 +200,7 @@ const SHOWN_RESOURCES: usize = 200;
 impl ListResources {
     pub(crate) fn new(mcp: Weak<Inner>) -> Self {
         let spec = ToolSpec {
-            name: "ListMcpResources".into(),
+            name: LIST_RESOURCES.into(),
             description: "List the resources (documents and data) that MCP servers offer. Read one with \
                           ReadMcpResource."
                 .into(),

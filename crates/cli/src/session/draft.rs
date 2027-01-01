@@ -1,13 +1,16 @@
 //! A session while it is put together. It starts as one that has nothing and may do nothing, and
 //! every part of the program adds its own from a file of its own.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use blinkcode_engine::{
     Compaction, Limits, Parts, PermissionCheck, Permissions, RetryPolicy, ReviewOptions, ReviewWhen,
     SessionOptions, Verdict,
 };
-use blinkcode_models::Providers;
+use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Effort, PermissionMode, RuleScope};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::{Background, ToolOptions};
@@ -23,6 +26,7 @@ use super::{
     saved::undo_limits,
     servers, stand_ins, start, swarm, tools,
     walls::Held,
+    who_pays::WhoPays,
 };
 
 pub type Refuses = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -44,6 +48,8 @@ pub struct Draft {
 pub struct Handles {
     /// For what depends on the model of the moment, such as the effort it really works at.
     pub providers: Providers,
+    /// Set when a model of Blink stands in and the session began with another provider.
+    pub stands_in_at_blink: Arc<OnceLock<Client>>,
     /// Another model than the person chose answers, and nothing may go out before they have read that.
     pub has_stand_in: bool,
     /// Every command goes through it on its way to the session.
@@ -60,8 +66,8 @@ pub struct Handles {
     pub goes_on_in: Option<PermissionMode>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
-    /// The rules, as they count at that moment.
-    pub rules: Option<super::rules::Look>,
+    /// The rules, to look at and to change.
+    pub rules: Option<super::rules::Ledger>,
     /// What still runs when the session is over.
     pub background: Background,
     /// The session's file, for a session that nobody wants after all.
@@ -96,6 +102,7 @@ impl Draft {
         let providers = Providers::new(provider.name.clone(), provider.client.clone());
         let limits = undo_limits(&ground.config);
         let journal = saved.store.journal(&saved.writer, ground.roots.clone(), limits).map_err(failed)?;
+        let stands_in_at_blink = Arc::default();
         let parts = Parts::new(
             Arc::new(providers.clone()),
             Arc::new(Models {
@@ -104,6 +111,8 @@ impl Draft {
                 live: Arc::clone(&ground.live),
                 learned: std::sync::Mutex::default(),
                 looked: tokio::sync::Mutex::default(),
+                who_pays: WhoPays::new(&provider.net),
+                stands_in_at_blink: Arc::clone(&stands_in_at_blink),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {
@@ -159,6 +168,7 @@ impl Draft {
             refuses: Arc::new(|_| true),
             handles: Handles {
                 providers,
+                stands_in_at_blink,
                 has_stand_in: provider.is_stand_in,
                 switch,
                 effort,

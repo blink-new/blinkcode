@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Price, Tool};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
+    Access, AnsweredBy, Cost, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
     ToolSpec,
     report::{FileCount, RewindPlan},
 };
@@ -107,6 +107,20 @@ pub trait ModelCatalog: Send + Sync {
     /// time. What it finds is in the next [`info`](Self::info).
     async fn look_for_price(&self, _model: &str) {}
 
+    /// Who pays can take more for a call than the provider's price, at which this one costs `usd` at most. Every call
+    /// asks before it waits for anything, and holds the answer until it is counted, so that several at the same time
+    /// don't all count on the same money.
+    fn claim(&self, _model: &str, _usd: f64) -> Claim {
+        Claim::default()
+    }
+
+    /// Finds out who pays, for a short time and once in a session. `has_limit` means that somebody gave this session a
+    /// limit in dollars, so that the next [`claim`](Self::claim) has to be right.
+    async fn look_who_pays(&self, _model: &str, _has_limit: bool) {}
+
+    /// A call cost this. Said before its claim goes. `at_price` is what it costs at the provider's price, in dollars.
+    fn learn_cost(&self, _model: &str, _cost: &Cost, _at_price: Option<f64>) {}
+
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
     fn learn_window(&self, _model: &str, _window: u64) {}
@@ -148,6 +162,29 @@ impl Default for ModelInfo {
             compact_at: None,
             remind_to_check: false,
         }
+    }
+}
+
+/// What one call counts on.
+#[derive(Default)]
+pub struct Claim {
+    pub surcharge: Surcharge,
+    /// Gives back what it held when it is dropped.
+    pub held: Option<Box<dyn Send + Sync>>,
+}
+
+/// How much more than the provider's price a call may take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surcharge {
+    /// So many times that price.
+    pub times: f64,
+    /// And at least so much for a call, in dollars.
+    pub least: f64,
+}
+
+impl Default for Surcharge {
+    fn default() -> Self {
+        Self { times: 1.0, least: 0.0 }
     }
 }
 
@@ -203,6 +240,17 @@ pub trait Files: Send + Sync {
     /// What going back to just before an event would do. Without one it is the last prompt.
     fn plan_rewind(&self, _to_event: Option<u64>) -> Result<RewindPlan, String> {
         Err("There is no undo in this session.".into())
+    }
+
+    /// Tells `found` for each of these prompts, the newest first, what going back to before it would bring back.
+    /// It ends when `found` says no.
+    fn count_rewinds(&self, _prompts: &[u64], _found: &mut dyn FnMut(u64, FileCount) -> bool) {}
+
+    /// What changed from one event on and before another one, as Git writes it: each file as it was and as it was
+    /// then. After that how many files more there were than it has room for. `None` when nothing is known of that
+    /// time.
+    fn diff_between(&self, _from: u64, _until: Option<u64>) -> Option<(String, u64)> {
+        None
     }
 
     /// Goes back, files first. When this returns, the session file knows it.
@@ -274,6 +322,9 @@ pub struct HooksNow {
     pub late: Vec<Hook>,
 }
 
+/// Whether an agent may have the tool of this name.
+pub type MayUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The tools of other people's servers. All agents of a session share the connections.
 #[async_trait::async_trait]
 pub trait Servers: Send + Sync {
@@ -281,8 +332,9 @@ pub trait Servers: Send + Sync {
     /// request. Gives what the person should know, such as one that doesn't answer.
     async fn ready(&self) -> Vec<String>;
 
-    /// The tools for one agent. Its model decides how many of them stand in the list whole.
-    fn for_agent(&self, model: &ModelInfo) -> Arc<dyn ToolSource>;
+    /// The tools for one agent. Its model decides how many of them stand in the list whole. It hears only of
+    /// those it `may_use`, and `None` is all of them.
+    fn for_agent(&self, model: &ModelInfo, may_use: Option<MayUse>) -> Arc<dyn ToolSource>;
 
     /// The names of those that are still starting.
     fn starting(&self) -> Vec<String> {
@@ -511,6 +563,8 @@ pub enum Verdict {
         destructive: bool,
         /// Who may say yes, at the least.
         answered_by: AnsweredBy,
+        /// Only the mode asks: no rule does, and nothing about the call itself.
+        by_mode: bool,
         /// What the call does, worked out by whoever asks, for a judge. Only in the mode `auto`.
         facts: serde_json::Value,
         /// What applies when the person says yes.
@@ -528,7 +582,15 @@ impl Verdict {
     pub(crate) fn asks_the_same(&self, other: &Self) -> bool {
         match (self, other) {
             (
-                Self::Ask { reason, destructive, answered_by, facts, confinement, suggested_rule: _ },
+                Self::Ask {
+                    reason,
+                    destructive,
+                    answered_by,
+                    facts,
+                    confinement,
+                    suggested_rule: _,
+                    by_mode: _,
+                },
                 Self::Ask {
                     reason: other_reason,
                     destructive: other_destructive,
@@ -536,6 +598,7 @@ impl Verdict {
                     facts: other_facts,
                     confinement: other_confinement,
                     suggested_rule: _,
+                    by_mode: _,
                 },
             ) => {
                 (reason, destructive, answered_by, facts)

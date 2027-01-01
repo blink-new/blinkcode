@@ -23,7 +23,7 @@ use crate::{
     hooks::HookRow,
     own_theme::ThemeFile,
     payer::Help,
-    rules_page::RuleRow,
+    rules_page::{RuleOrder, RuleRow, RuleTrouble},
     servers::{MoreServers, Server},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
@@ -45,6 +45,8 @@ pub enum Message {
     Gone,
     /// Who is paid for the model, or `None` when nobody is signed in.
     Payer(Option<String>),
+    /// The name somebody gave the session.
+    Named(String),
     /// What the empty prompt can suggest.
     Idea(String),
     News(String),
@@ -111,6 +113,8 @@ pub enum Message {
     Usage(News),
     Hooks(Vec<HookRow>),
     Rules(Vec<RuleRow>),
+    /// An order about them was carried out or not, and these count now.
+    RulesChanged(RuleOrder, Vec<RuleRow>, Result<(), RuleTrouble>),
     Settings(Kept),
     Configured(Result<Configured, String>),
     /// The kinds of agents, those of the person and ours.
@@ -151,7 +155,7 @@ pub enum Message {
     /// Something was kept that somebody wanted when so many notices had been there.
     Saved {
         said: String,
-        notices: u64,
+        wish: u64,
     },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
@@ -215,6 +219,11 @@ impl Inbox {
     /// Who is paid for the model, such as `Blink Max` or `OpenRouter`. `None` when nobody is signed in.
     pub fn payer(&self, payer: Option<String>) {
         self.system(Message::Payer(payer));
+    }
+
+    /// The name somebody gave this session.
+    pub fn named(&self, name: String) {
+        self.system(Message::Named(name));
     }
 
     /// What came with the version that runs for the first time, in a few words.

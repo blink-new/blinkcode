@@ -4,7 +4,7 @@
 mod support;
 
 use blinkcode_testkit::Reply;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::*;
 
 const STREAM: [&str; 5] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
@@ -97,4 +97,39 @@ async fn a_planned_prompt_comes_once_and_a_daily_one_stays() {
     talk.until("unscheduled").await;
     talk.finish().await;
     assert_eq!((ended(child).await.code, stage.asked().len()), (Some(0), 1));
+}
+
+/// AGENT-240, AGENT-241: a prompt comes due while the person's own turn waits for an answer. The question
+/// stays, the turn comes to its end, and only then the planned one begins, as what it is.
+#[tokio::test]
+async fn a_planned_prompt_waits_for_the_end_of_the_turn() {
+    let stage = Stage::new([]).await;
+    let write = json!({"file_path": "note.txt", "content": "plums"});
+    stage.model.push(Reply::tool_calls(&[("w", "Write", write)]));
+    stage.model.push(Reply::text("Written."));
+    stage.model.push(Reply::text("Called."));
+    let args = [&STREAM[..], &["--attended", "--permission-mode", "default"]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(r#"{"type":"schedule","words":"in 1s call them"}"#).await;
+    let due = talk.until("scheduled").await["schedule"]["next"].as_u64().unwrap();
+    talk.say(&said("write a note")).await;
+    let question = talk.until("permission_requested").await;
+    let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    while now() < due + 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // It is answered in order, so by then the planned one could have begun.
+    talk.say(r#"{"type":"usage"}"#).await;
+    talk.until("usage").await;
+    assert_eq!(stage.asked().len(), 1);
+    let yes = json!({"type": "permission", "request_id": question["request_id"],
+        "decision": {"decision": "allow"}});
+    talk.say(&yes.to_string()).await;
+    assert_eq!(talk.until("result").await["result"], "Written.");
+    assert_eq!(talk.until("result").await["result"], "Called.");
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+    let planned = last_text(&stage.asked()[2]);
+    assert!(planned.contains("call them") && planned.contains("planned this prompt for now"), "{planned}");
 }

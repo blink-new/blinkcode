@@ -117,6 +117,8 @@ impl Waits {
             | EventBody::TakeoverFound { .. }
             | EventBody::TakeoverShown { .. }
             | EventBody::RewindPlanned { .. }
+            | EventBody::RewindCounted { .. }
+            | EventBody::TurnDiffed { .. }
             | EventBody::BackgroundStarted { .. }
             | EventBody::BackgroundFinished { .. }
             | EventBody::BackgroundLeft { .. }

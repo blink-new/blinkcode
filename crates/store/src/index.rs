@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::{Read as _, Seek, SeekFrom},
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -114,11 +115,15 @@ pub enum IndexState {
 
 /// Another version uses another file, so two versions can run side by side. The number goes up when a
 /// session is read in another way, so that all of them are read once more.
-const NAME: &str = "index-v2";
+const NAME: &str = "index-v3";
 /// The same of earlier versions. They hold what was said in sessions.
-const EARLIER: [&str; 1] = ["index-v1"];
+const EARLIER: [&str; 2] = ["index-v1", "index-v2"];
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PAGE: usize = 50;
+/// A list waits for so many sessions to be read. With more the newest files are read instead.
+const MOST_TO_CATCH_UP: usize = 100;
+/// A line without an end may be half of one. A longer one is looked at in any case.
+const LONGEST_HALF: u64 = 64 * 1024;
 /// More of one message than this is not searched.
 const MOST_TEXT: usize = 32 * 1024;
 /// A word that is in more messages than this shows the newest only.
@@ -157,6 +162,19 @@ pub(crate) struct Index {
     done: AtomicUsize,
     /// 0 when nothing is being built.
     total: AtomicUsize,
+}
+
+/// Nothing that was said stays in a list that was put aside. One that others go on from stays as a mark, empty.
+fn clear(list: &Path, is_mark: bool) {
+    for ending in ["", "-wal", "-shm"] {
+        let mut name = list.as_os_str().to_owned();
+        name.push(ending);
+        if !(ending.is_empty() && is_mark) {
+            let _ = fs::remove_file(name);
+        } else if fs::metadata(list).is_ok_and(|meta| meta.len() > 0) {
+            let _ = fsio::replace(list, b"");
+        }
+    }
 }
 
 /// What was read from one session file.
@@ -311,7 +329,7 @@ impl Index {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The file in use: `index-v2.sqlite`, or the last `index-v2.<n>.sqlite` after damage.
+    /// The file in use: `index-v3.sqlite`, or the last `index-v3.<n>.sqlite` after damage.
     fn file(&self) -> PathBuf {
         let last = (1..).take_while(|n| self.numbered(*n).exists()).last();
         last.map_or_else(|| self.dir.join(format!("{NAME}.sqlite")), |n| self.numbered(n))
@@ -330,16 +348,14 @@ impl Index {
         if fsio::private_file().write(true).create_new(true).open(self.numbered(next)).is_err() {
             return;
         }
-        for ending in ["", "-wal", "-shm"] {
-            let mut name = old.as_os_str().to_owned();
-            name.push(ending);
-            // One that others go on from stays as a mark, empty of what was in it.
-            if ending.is_empty() && next > 1 {
-                let _ = fsio::replace(&old, b"");
-            } else {
-                let _ = fs::remove_file(name);
-            }
-        }
+        clear(&old, next > 1);
+    }
+
+    /// What was put aside goes now, if it couldn't then: Windows removes no file that another window has open.
+    fn drop_put_aside(&self) {
+        let Some(last) = (1..).take_while(|n| self.numbered(*n).exists()).last() else { return };
+        clear(&self.dir.join(format!("{NAME}.sqlite")), false);
+        (1..last).for_each(|n| clear(&self.numbered(n), true));
     }
 
     pub fn state(&self) -> IndexState {
@@ -380,6 +396,34 @@ impl Index {
             self.put_all(&[read])?;
         }
         Ok(())
+    }
+
+    /// Read what the files of one project have more of than the index. A program tells it a moment after it writes, and
+    /// one that was killed never did. It fails when that is too much to wait for. For all projects, and for any
+    /// number, there is [`refresh`](Self::refresh).
+    fn catch_up(&self, project: &ProjectId) -> Result<()> {
+        // Without all of them in it, lists are made from the files anyway.
+        if !self.complete()? {
+            return Ok(());
+        }
+        let covered: HashMap<String, u64> = self.ask(|db| {
+            let mut rows = db.prepare_cached("SELECT id, covered FROM sessions WHERE project = ?1")?;
+            let rows =
+                rows.query_map([project.as_str()], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?;
+            rows.collect()
+        })?;
+        let is_behind = |(paths, len, _): &(Paths, u64, SystemTime)| match covered.get(paths.id().as_str()) {
+            Some(covered) if covered == len => false,
+            // Whoever writes to it now tells the index itself, and a list is asked for with every key.
+            Some(covered) if covered < len => !Lock::is_held(&paths.lock()) && has_a_line(paths, *covered),
+            _ => true,
+        };
+        let mut behind = session_files(&self.dir, Some(project));
+        behind.retain(is_behind);
+        if behind.len() > MOST_TO_CATCH_UP {
+            return Err(StoreError::Index(format!("it lacks {} sessions", behind.len())));
+        }
+        behind.iter().try_for_each(|(paths, ..)| self.update(paths))
     }
 
     /// One session, from here or else from its file.
@@ -429,6 +473,7 @@ impl Index {
     pub fn remove(&self, id: &SessionId) -> Result<()> {
         // It must not live on in one of them.
         self.drop_earlier(Duration::ZERO);
+        self.drop_put_aside();
         self.with(|db| {
             let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             drop_session(&transaction, id.as_str())?;
@@ -482,6 +527,7 @@ impl Index {
             transaction.commit()
         })?;
         self.drop_earlier(A_DAY);
+        self.drop_put_aside();
         Ok(())
     }
 
@@ -523,7 +569,10 @@ impl Index {
         let limit = if query.limit == 0 { PAGE } else { query.limit };
         // A list that began with the files goes on with them, or it would skip some.
         let began_with_files = query.after.as_deref().is_some_and(|after| after.starts_with("files."));
-        if began_with_files || !self.complete().unwrap_or(false) {
+        // To go on with an older session without a word is worse than to read a few files.
+        let is_behind = query.after.is_none()
+            && query.project.as_ref().is_some_and(|project| self.catch_up(project).is_err());
+        if began_with_files || is_behind || !self.complete().unwrap_or(false) {
             return Ok(self.list_files(query, limit));
         }
         let listed = self.with(|db| {
@@ -609,6 +658,8 @@ impl Index {
         let limit = if query.limit == 0 { PAGE } else { query.limit };
         let Some(mut wanted) = match_expression(&query.text) else { return Ok(Vec::new()) };
         if let Some(project) = &query.project {
+            // What can't be read into it now is missing in what is found.
+            let _ = self.catch_up(project);
             wanted = format!("scope : \"{}\" AND {wanted}", scope(project.as_str()));
         }
         let found = self.with(|db| {
@@ -717,6 +768,20 @@ fn session_files(sessions: &Path, project: Option<&ProjectId>) -> Vec<(Paths, u6
     all
 }
 
+/// Whether a whole line, or a very long one, stands behind this place. Half a line is what a program that was killed
+/// leaves, and nobody can read it.
+fn has_a_line(paths: &Paths, from: u64) -> bool {
+    let read = || {
+        let mut file = fsio::open_ours(&paths.log(), fsio::private_file().read(true)).ok()?;
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut next = Vec::new();
+        file.take(LONGEST_HALF).read_to_end(&mut next).ok()?;
+        Some(next.contains(&b'\n') || next.len() as u64 == LONGEST_HALF)
+    };
+    // What can't be read is for whoever reads all of it.
+    read().unwrap_or(true)
+}
+
 /// Tells one version of the names file from another. Its time is too coarse for that.
 fn names_of(paths: &Paths) -> i64 {
     match fs::read(paths.meta()) {
@@ -729,6 +794,21 @@ fn modified(path: &Path) -> i64 {
     let time = fs::metadata(path).and_then(|meta| meta.modified()).ok();
     let since = time.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
     since.map_or(0, |d| d.as_nanos() as i64)
+}
+
+/// Prompts that a step back has taken away are no longer part of the conversation. The name stays when none is
+/// left, or nobody would find the session again.
+fn leave_out_what_was_taken_back(
+    reader: &SessionReader,
+    summary: &mut SessionSummary,
+    first_prompt: &mut String,
+) {
+    let Ok(mut prompts) = reader.prompts() else { return };
+    prompts.retain(|prompt| prompt.text != "/swarm apply");
+    summary.prompts = prompts.len() as u64;
+    if let Some(first) = prompts.first() {
+        *first_prompt = meta::one_line(first.text.strip_prefix("/goal ").unwrap_or(&first.text));
+    }
 }
 
 /// Read a session, or only what was added to it. `None` when nothing is new or it is gone.
@@ -842,6 +922,9 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
             }
             _ => {}
         }
+    }
+    if (0..reader.len()).any(|at| reader.kind(at) == Some(EventKind::Rewound) && !reader.of_agent(at)) {
+        leave_out_what_was_taken_back(&reader, &mut summary, &mut first_prompt);
     }
     summary.events = reader.len() as u64;
     let recovery = reader.recovery();

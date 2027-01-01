@@ -26,6 +26,7 @@ mod paying;
 mod prompts;
 mod reading;
 mod reading_page;
+mod rules;
 mod selecting;
 mod skills_page;
 mod steady;
@@ -63,7 +64,7 @@ use crate::{
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     quiet::{Quiet, WRITING_MS},
-    rules_page::{self, RuleRow},
+    rules_page::RuleOrder,
     screen::Screen,
     servers::{OtherServer, Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
@@ -73,7 +74,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{self, Doing, Point, Transcript, View},
+    transcript::{self, Back, Doing, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
     words::Words,
@@ -184,7 +185,7 @@ pub enum Sandbox {
 impl Sandbox {
     /// For `/status`. What the person types after `!` runs outside in every mode, so this is about the agent.
     fn in_words(&self, mode: PermissionMode) -> String {
-        match (self, mode) {
+        let says: String = match (self, mode) {
             (Self::Missing, _) => "Off. Any command that runs can read and change anything you can".into(),
             (Self::NothingRuns(why), _) => format!("Not available, so the agent runs no commands. {why}"),
             (_, PermissionMode::Plan) => {
@@ -197,7 +198,13 @@ impl Sandbox {
             (_, PermissionMode::DontAsk) => "On. Only a rule lets a command of the agent run outside it".into(),
             _ => "On. The agent's commands write only to allowed folders, unless you, a rule or a hook allows more"
                 .into(),
+        };
+        // macOS needs nothing in these places. In a plan commands can't write to the project.
+        let stands = matches!(self, Self::Holds { .. }) && mode != PermissionMode::Plan;
+        if !(cfg!(target_os = "linux") && stands) {
+            return says;
         }
+        format!("{says}. Empty folders such as .claude can stand in the project while a command runs")
     }
 }
 
@@ -247,6 +254,20 @@ const QUIET_MS: u64 = 60_000;
 
 /// Whoever waits this long wants to know why.
 const LONG_WAIT_MS: u64 = 5_000;
+
+/// Somebody waits for the changes of a turn.
+#[derive(Debug)]
+struct TurnAsked {
+    since: Since,
+    /// Its first event.
+    from: u64,
+    at: u64,
+    /// The screen says that it is looking.
+    is_told: bool,
+}
+
+/// After this somebody who waits is told for what.
+const LOOKS_LONG_MS: u64 = 500;
 
 pub struct App {
     options: Options,
@@ -322,10 +343,10 @@ pub struct App {
     asked_for_older: bool,
     /// How many panels there have been.
     panels: u64,
-    /// How many notices.
-    notices: u64,
-    /// How many there were when somebody wanted what the newest one says.
-    wanted_at: u64,
+    /// How much was wanted until now. Each wish has its own number, and so has each thing said at once.
+    wishes: u64,
+    /// The wish that the newest notice belongs to.
+    said_for: u64,
     /// The steps of the work stand above the prompt.
     shows_steps: bool,
     models: Vec<commands::Choice>,
@@ -341,6 +362,8 @@ pub struct App {
     /// Who is paid for the model, as in `Blink Max` or `OpenRouter`. Empty until somebody knows.
     payer: String,
     is_signed_out: bool,
+    /// The name of the session. Empty when nobody gave it one.
+    name: String,
     /// So many notes about the set-up of the person the start page names.
     set_up: usize,
     /// What other programs have for the person, and the command that shows it. Only the very first start says it.
@@ -425,12 +448,20 @@ pub struct App {
     /// What a key on the page of the changes has asked for last. Any other answer comes too late.
     changes_asked: Option<Since>,
     receipt: Option<Receipt>,
+    /// The list of sessions has those of other folders too.
+    everywhere: bool,
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     /// The last step, and whether it was a return: going back to before a step returns to what was there.
     rewound: Option<(u64, bool)>,
-    /// Ignored files among those that go back now. The plan has told them apart from the others.
-    uncounted: u64,
+    /// What going back to before each prompt would bring back, as far as it is counted.
+    rewinds: HashMap<u64, FileCount>,
+    /// The prompts whose numbers were asked for last.
+    counts_asked: HashSet<u64>,
+    /// The turn whose changes somebody wants to see, until the answer is here.
+    turn_asked: Option<TurnAsked>,
+    /// The prompt that somebody chose in the list, until the plan for it is here.
+    prompt_chosen: Option<u64>,
     /// The prompt that a step back has put into the line, as long as nothing came after it.
     given_back: Option<Words>,
     /// How full the conversation was after which event, for the way back.
@@ -462,6 +493,8 @@ pub enum Effect {
     },
     /// Find sessions for the list; answer with [`App::found_sessions`].
     FindSessions {
+        /// Also those of other folders.
+        everywhere: bool,
         asked: u64,
         query: String,
     },
@@ -563,6 +596,8 @@ pub enum Effect {
     Hooks,
     /// Collect the rules that count; answer with [`App::show_rules`].
     Rules,
+    /// Add a rule, take one away or put it back; answer with [`App::rules_changed`].
+    ChangeRules(RuleOrder),
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
     SaveKey {
         key: String,
@@ -649,7 +684,8 @@ pub struct Sight {
 enum What {
     /// The card, and over it what would be sent when the person asked for that.
     Takeover(Box<Takeover>, Option<takeover::Shown>),
-    Undo(RewindPlan),
+    /// And whether its prompt was chosen in the list.
+    Undo(RewindPlan, bool),
     Trust(trust::Question),
     Payer(payer::Question),
     /// One server, and how far its tools are scrolled.
@@ -661,7 +697,7 @@ impl What {
     fn count(&self) -> usize {
         match self {
             Self::Takeover(..) => 3,
-            Self::Undo(plan) => undo::choices(plan).len(),
+            Self::Undo(plan, chosen) => undo::choices(plan, *chosen).len(),
             Self::Trust(question) => question.choices().len(),
             Self::Payer(question) => question.answers().len(),
             Self::Server(server, _) => server.choices().0.len(),
@@ -719,8 +755,8 @@ impl App {
             kinds: Default::default(),
             asked_for_older: false,
             panels: 0,
-            notices: 0,
-            wanted_at: 0,
+            wishes: 0,
+            said_for: 0,
             shows_steps: false,
             models: Vec::new(),
             more_models_come: true,
@@ -729,6 +765,7 @@ impl App {
             has_alt: true,
             payer: String::new(),
             is_signed_out: false,
+            name: String::new(),
             set_up: 0,
             others_have: None,
             idea: None,
@@ -777,9 +814,13 @@ impl App {
             page: None,
             changes_asked: None,
             receipt: None,
+            everywhere: false,
             redo: None,
             rewound: None,
-            uncounted: 0,
+            rewinds: HashMap::new(),
+            counts_asked: HashSet::new(),
+            turn_asked: None,
+            prompt_chosen: None,
             given_back: None,
             contexts: Vec::new(),
             plans: Vec::new(),
@@ -808,6 +849,12 @@ impl App {
     /// way to us: from then on a question can take an answer.
     pub fn set_time(&mut self, now: u64) {
         self.set_time_before_keys(now);
+        if let Some(asked) = self.turn_asked.as_mut().filter(|asked| !asked.is_told)
+            && self.now >= asked.at + LOOKS_LONG_MS
+        {
+            asked.is_told = true;
+            self.said = Some(("Comparing the files …".into(), UNTIL_A_KEY));
+        }
         self.settle(self.now);
     }
 
@@ -906,6 +953,7 @@ impl App {
                 reason,
                 suggested_rule,
                 destructive,
+                by_mode,
             } => {
                 let agent = self.asker(event.agent_id);
                 self.asked_about.push((request_id.clone(), call.id.clone()));
@@ -918,6 +966,7 @@ impl App {
                     reason,
                     rule: suggested_rule,
                     destructive,
+                    by_mode,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
                     is_new: false,
@@ -938,7 +987,29 @@ impl App {
                     *shown = Some(takeover::Shown::new(text));
                 }
             }
-            EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
+            EventBody::RewindPlanned { plan } => {
+                let is_chosen = self.prompt_chosen.take() == Some(plan.to_event);
+                self.open(What::Undo(plan, is_chosen));
+            }
+            EventBody::TurnDiffed { from, diff, more } => {
+                if let Some(TurnAsked { since, is_told, .. }) =
+                    self.turn_asked.take_if(|asked| asked.from == from)
+                    && !self.has_gone_on(&since)
+                {
+                    self.said.take_if(|_| is_told);
+                    match diff {
+                        Some(diff) => self.show_files(&since, changes::read(&diff), more),
+                        // Undo is off, or this is a copy: the edits themselves are all there is.
+                        None => self.show_edits(&since),
+                    }
+                }
+            }
+            EventBody::RewindCounted { to_event, files } => {
+                self.rewinds.insert(to_event, files);
+                if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Turn) {
+                    self.list_again();
+                }
+            }
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "not answered");
                 let agent = self.asker(event.agent_id);
@@ -1003,9 +1074,13 @@ impl App {
                     agent.was_stopped = stopped;
                 }
             }
-            EventBody::Rewound { to_event, files, conversation } => {
-                let files = files.len() as u64;
-                self.in_main_prompt(|app| app.rewound(event.seq, to_event, files, conversation));
+            EventBody::Rewound { to_event, files, conversation, count } => {
+                let back = Back::new(files.len(), count, conversation);
+                let has_files = count.is_some() || !files.is_empty();
+                if has_files {
+                    self.transcript_of(None).files_went_back(event.seq, to_event);
+                }
+                self.in_main_prompt(|app| app.rewound(event.seq, to_event, back, conversation));
             }
             body if is_main => self.in_main_prompt(|app| app.main_event(body)),
             body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
@@ -1246,7 +1321,7 @@ impl App {
         }
     }
 
-    fn rewound(&mut self, seq: u64, to_event: u64, files: u64, conversation: bool) {
+    fn rewound(&mut self, seq: u64, to_event: u64, back: Back, conversation: bool) {
         self.redo = Some(seq);
         let is_redo = self.rewound == Some((to_event, false));
         self.rewound = Some((seq, is_redo));
@@ -1268,11 +1343,11 @@ impl App {
             self.plan = before.and_then(|(_, plan)| plan.clone());
             self.plans.push((seq, self.plan.clone()));
         }
+        self.transcript_of(None).mark_what_is_undone();
         // After a return everything is as it was, and no note says that something was undone.
         if !is_redo {
-            let (now, uncounted) = (self.now, std::mem::take(&mut self.uncounted));
-            let known = files.saturating_sub(uncounted);
-            self.transcript_of(None).files_are_back(if known == 0 { files } else { known }, now);
+            let now = self.now;
+            self.transcript_of(None).went_back(back, now);
         }
     }
 
@@ -1449,6 +1524,7 @@ impl App {
 
     /// What to send to the engine since the last call.
     pub fn take_commands(&mut self) -> Vec<Command> {
+        self.count_what_is_shown();
         std::mem::take(&mut self.commands)
     }
 
@@ -1573,6 +1649,11 @@ impl App {
         self.transcript.set_view(self.look.view);
     }
 
+    /// The name somebody gave this session. It stands in the first row.
+    pub fn set_name(&mut self, name: &str) {
+        self.name = text::exact(name).replace('\n', " ");
+    }
+
     /// Who is paid for the model. `None` when nobody is signed in.
     pub fn set_payer(&mut self, payer: Option<String>) {
         self.is_signed_out = payer.is_none();
@@ -1688,10 +1769,7 @@ impl App {
 
     fn look_at_changes(&mut self, since: Since) {
         match since {
-            Since::Turn(turn) => match self.transcript.changes_of_turn(turn) {
-                Some(files) => self.show_files(&since, files),
-                None => self.no_changes(&since, "There is no such turn in this session"),
-            },
+            Since::Turn(turn) => self.look_at_turn(turn),
             since => self.effects.push(Effect::Changes(since)),
         }
     }
@@ -1701,16 +1779,16 @@ impl App {
     pub fn show_changes(&mut self, since: &Since, found: Result<Option<String>, String>) {
         let no_git = "This folder isn't in a Git repository";
         let is_from_a_page = self.changes_asked.is_some();
-        if is_from_a_page && !(self.changes_asked.as_ref() == Some(since) && self.is_on_changes()) {
-            // Whoever has gone on meanwhile isn't interrupted.
+        if self.has_gone_on(since) {
             return;
         }
         match found {
-            Ok(Some(unified)) => self.show_files(since, changes::read(&unified)),
+            Ok(Some(unified)) => self.show_files(since, changes::read(&unified), 0),
             Ok(None) if *since == Since::Commit && !is_from_a_page => {
-                match self.transcript.changes_of_turn(None) {
-                    Some(files) if !files.is_empty() => self.show_files(&Since::Turn(None), files),
-                    _ => self.say(&format!("{no_git}, and no file was changed in this session")),
+                if self.transcript.span_of_turn(None).is_some() {
+                    self.look_at_turn(None);
+                } else {
+                    self.say(&format!("{no_git}, and no file was changed in this session"));
                 }
             }
             Ok(None) => self.no_changes(since, no_git),
@@ -1718,16 +1796,44 @@ impl App {
         }
     }
 
+    /// Whoever asked on the page of the changes and has gone on meanwhile isn't interrupted.
+    fn has_gone_on(&self, since: &Since) -> bool {
+        self.changes_asked.as_ref().is_some_and(|asked| asked != since || !self.is_on_changes())
+    }
+
     fn is_on_changes(&self) -> bool {
         matches!(&self.page, Some(Page { about: About::Changes(_), .. }))
     }
 
-    fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>) {
+    /// Asks how the files were before a turn and after it. Its edits one after the other would show lines that
+    /// the next one has changed again.
+    pub(super) fn look_at_turn(&mut self, turn: Option<usize>) {
+        let since = Since::Turn(turn);
+        match self.transcript.span_of_turn(turn) {
+            Some((from, until)) => {
+                self.turn_asked = Some(TurnAsked { since, from, at: self.now, is_told: false });
+                self.commands.push(Command::DiffTurn { from, until });
+            }
+            None if turn.is_some() => self.no_changes(&since, "There is no such turn in this session"),
+            None => self.show_files(&since, Vec::new(), 0),
+        }
+    }
+
+    fn show_edits(&mut self, since: &Since) {
+        let turn = if let Since::Turn(turn) = since { *turn } else { None };
+        self.show_files(since, self.transcript.changes_of_turn(turn).unwrap_or_default(), 0);
+    }
+
+    /// `more` files changed than there is room for.
+    fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>, more: u64) {
         if files.is_empty() {
             let title = since.title();
             return self.no_changes(since, &format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
         }
-        let (title, files) = transcript::changes(&since.title(), files);
+        let (mut title, files) = transcript::changes(&since.title(), files);
+        if more > 0 {
+            title.push_str(&format!(", and {}", format::plural(more as usize, "more file", "more files")));
+        }
         let changes = Changes { since: since.clone(), files, says: String::new() };
         self.open_page(Page::new(&title, About::Changes(changes)));
     }
@@ -1785,12 +1891,6 @@ impl App {
         self.open_page(Page::in_columns("Agents", &page));
     }
 
-    pub fn show_rules(&mut self, rows: &[RuleRow]) {
-        let has_none = matches!(self.sandbox, Some(Sandbox::Missing | Sandbox::NothingRuns(_)));
-        let does = commands::about_mode(self.mode, !has_none);
-        self.open_words("Permissions", &rules_page::page(foot::mode_name(self.mode), &does, rows));
-    }
-
     /// The hooks that count, and what they have told the model. Its instruction files are listed in `/context`.
     pub fn show_hooks(&mut self, rows: &[HookRow]) {
         let mut page = hooks::page(rows);
@@ -1827,6 +1927,10 @@ impl App {
             Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
             Ok(SessionReply::Go(_)) if !self.own.is_empty() => self.say("Not now: your command still runs"),
             Ok(SessionReply::Go(id)) => self.go(Some(id)),
+            Ok(SessionReply::Named(name)) => {
+                self.set_name(&name);
+                self.say(&format!("It is called “{name}” now"));
+            }
             Ok(SessionReply::Said(words)) => self.say(&words),
             // Several fit, one on each line, which in Markdown takes two spaces.
             Err(why) if why.contains('\n') => {
@@ -1848,12 +1952,16 @@ impl App {
 
     /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
+        let wish = self.wish();
+        self.say_for(wish, text);
+    }
+
+    fn say_for(&mut self, wish: u64, text: &str) {
         let until = self.now + time_to_read(text);
         // Whatever asked for a second press isn't there any more, so that press does nothing.
         self.pressed_once = None;
         self.said = Some((text.to_owned(), if self.is_answering { UNTIL_A_KEY } else { until }));
-        self.notices += 1;
-        self.wanted_at = self.notices;
+        self.said_for = wish;
     }
 
     /// A hook refused a prompt of this agent, or of the main one.
@@ -1885,17 +1993,17 @@ impl App {
         if is_of_a_hook { Line::new(&clean, WARN) } else { Line::with_code(&clean, SOFT) }
     }
 
-    /// How much has been said until now, for [`Self::say_unless_newer`].
-    pub fn notices(&self) -> u64 {
-        self.notices
+    /// A number for something that is wanted now and answered later, for [`Self::say_unless_newer`].
+    pub fn wish(&mut self) -> u64 {
+        self.wishes += 1;
+        self.wishes
     }
 
     /// Something has gone well, a while after somebody wanted it. What was wanted since then matters more, and not
     /// what was wanted before and is only said later.
-    pub fn say_unless_newer(&mut self, text: &str, notices: u64) {
-        if self.wanted_at <= notices || self.said.as_ref().is_none_or(|(_, until)| *until <= self.now) {
-            self.say(text);
-            self.wanted_at = notices;
+    pub fn say_unless_newer(&mut self, text: &str, wish: u64) {
+        if self.said_for <= wish || self.said.as_ref().is_none_or(|(_, until)| *until <= self.now) {
+            self.say_for(wish, text);
         }
     }
 
@@ -1920,6 +2028,7 @@ impl App {
         times.push(self.steady.changes_at().and_then(after));
         times.push(self.answered_one.and_then(|at| after(at + BETWEEN_MS)));
         times.push(self.selecting_wakes_at());
+        times.push(self.turn_asked.as_ref().and_then(|asked| after(asked.at + LOOKS_LONG_MS)));
         if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }

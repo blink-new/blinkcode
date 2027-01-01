@@ -38,7 +38,7 @@ use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
-use blinkcode_store::SessionWriter;
+use blinkcode_store::{SessionWriter, Store};
 use blinkcode_tools::Background;
 use blinkcode_tui::{
     App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, mode_name,
@@ -68,10 +68,10 @@ use crate::{
         args::{RunArgs, WHICH_SESSION},
         stdin::read_pipe,
     },
-    out, plan_credits,
+    mistakes, out, plan_credits,
     servers::Servers,
     session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
-    sessions,
+    sessions, worktree,
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -171,11 +171,22 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     let mut chooses = chooses;
     let begins_with_earlier = args.resume.is_some() || args.continue_last;
     let mut chosen = if begins_with_earlier { Source::File(None) } else { Source::Start };
+    // `--worktree` has settled where the first one works.
+    let mut is_settled = args.in_worktree;
+    let (mut works_in, mut held) = (here, Vec::new());
     loop {
-        place::settle(&args);
+        if !std::mem::take(&mut is_settled) {
+            place::settle(&args);
+        }
         // It can go on in another folder than it was started in.
         if let Ok(here) = std::env::current_dir() {
             (wanted.entrance.folder, wanted.entrance.branch) = (folder::name(&here), folder::branch(&here));
+            if here != works_in {
+                let worktree = worktree::hold_here();
+                args.in_worktree = worktree.is_some();
+                held.push(worktree);
+                works_in = here;
+            }
         }
         let begins = Begins {
             waits: waits.take(),
@@ -205,6 +216,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 chosen = if session.is_some() { Source::File(Some(mode)) } else { Source::Before(before) };
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
+                args.began.clear();
                 (args.continue_last, args.fork_session) = (false, false);
             }
         }
@@ -313,8 +325,10 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    /// The name somebody gave it.
+    name: Option<String>,
     held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
-    rules: Option<crate::session::Look>,
+    rules: Option<crate::session::Ledger>,
     /// Who pays, when that is a Blink account.
     payer: Option<Payer>,
     /// What the project would run, and may not yet.
@@ -375,8 +389,10 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     })
     .await?;
     let mut before = Vec::new();
+    let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
+        name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
     // The one it begins with. Another one can come later, and what is asked here is before that.
@@ -405,6 +421,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         live,
         id,
         before,
+        name,
         held_by: handles.held_by,
         rules: handles.rules,
         payer: handles.payer,
@@ -483,7 +500,7 @@ fn show(
         }
     };
     let (commands, received) = mpsc::channel(COMMAND_QUEUE);
-    let has_task = first.is_some();
+    let (has_task, args) = (first.is_some(), start.0.clone());
     if let Some(parts) = first {
         // The channel is new, so there is room.
         let _ = commands.try_send(Command::Prompt { parts });
@@ -521,7 +538,7 @@ fn show(
         )),
     }
     if let Some(id) = again.as_ref().filter(|_| matches!(ended, Ok(Ended::Left | Ended::Signal(_)))) {
-        out::note(&format!("To go on: blinkcode --resume {id}"));
+        out::note(&format!("To go on: {}", args.to_come_back(id)));
     }
     Next::Leave(match ended {
         Ok(Ended::Switched { session, draft, look, mode }) => {
@@ -623,6 +640,7 @@ async fn relay(
             return Over { exit, ..Over::default() };
         }
     };
+    now.say_how_to_come_back(&args);
     background.is_now(&now.started);
     let mut chosen = background.chosen().clone();
     if is_its_own && now.started.has_stand_in {
@@ -654,6 +672,10 @@ async fn relay(
         asked.plan().into_iter().for_each(|plan| answered.payer(Some(plan)));
         help.into_iter().for_each(|help| answered.trouble(help));
     });
+    // Lists of all folders and their search have the sessions of programs that were killed, too. Nobody waits for it, and
+    // neither does the end of the program.
+    let refresh = || Store::open(Paths::from_env().ok()?.data).ok()?.refresh_index().ok();
+    let _ = std::thread::Builder::new().name("session-index".into()).spawn(refresh);
     // While a new provider is made ready, events go on and later commands wait: the next prompt is
     // for the new model.
     let mut switching: Option<JoinHandle<Command>> = None;
@@ -743,6 +765,7 @@ async fn relay(
                 );
                 now.was_used |= begins_work;
                 now.started.is_copy &= changes_nothing(&command);
+                now.say_how_to_come_back(&args);
                 match command {
                     Command::TakeOver { id } => {
                         if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
@@ -761,6 +784,7 @@ async fn relay(
                                 let command = now.started.switch.ready(command).await;
                                 now.started.session.send(command).await;
                             }
+                            now.say_how_to_come_back(&args);
                             now.started.session.send(prompt).await;
                         }
                     }
@@ -825,6 +849,7 @@ struct Current {
 impl Current {
     fn show(mut started: Started, inbox: &Inbox, waiting: &Waiting) -> Self {
         let before = std::mem::take(&mut started.before);
+        started.name.take().into_iter().for_each(|name| inbox.named(name));
         let is_use = |body: &EventBody| {
             matches!(
                 body,
@@ -881,6 +906,12 @@ impl Current {
         }
         current.count_notes(inbox);
         current
+    }
+
+    /// For the line with which the program ends when something of ours breaks.
+    fn say_how_to_come_back(&self, args: &RunArgs) {
+        let id = self.started.id.as_ref().filter(|_| self.was_used);
+        mistakes::goes_on_with(id.map(|id| args.to_come_back(id)));
     }
 
     /// The start page says how many notes about the set-up there are. A conversation that goes on doesn't.

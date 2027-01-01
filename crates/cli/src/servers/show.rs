@@ -18,9 +18,7 @@ const FOR_A_PERSON: Duration = Duration::from_secs(10);
 pub async fn list(files: &Arc<ServerFiles>, as_json: bool) -> Result<Exit, Failure> {
     let servers = start(files);
     let count = servers.list().len();
-    if count > 0 && std::io::stderr().is_terminal() {
-        out::note(&format!("Trying {count} server{} …", if count == 1 { "" } else { "s" }));
-    }
+    say_that_it_takes_time(count);
     if as_json {
         let servers = tried(&servers).await;
         let all: Vec<Value> = servers.iter().map(|server| to_json(files, server)).collect();
@@ -94,7 +92,16 @@ pub async fn one(files: &Arc<ServerFiles>, name: &str, as_json: bool) -> Result<
 
 /// For `doctor`, which tells how each is after as long as a person waits.
 pub async fn tried_for_a_person(files: &Arc<ServerFiles>) -> Vec<ServerStatus> {
-    tried_within(&start(files), FOR_A_PERSON).await
+    let servers = start(files);
+    say_that_it_takes_time(servers.list().len());
+    tried_within(&servers, FOR_A_PERSON).await
+}
+
+/// On a screen only, where somebody waits.
+fn say_that_it_takes_time(count: usize) {
+    if count > 0 && std::io::stderr().is_terminal() {
+        out::note(&format!("Checking {count} server{} …", if count == 1 { "" } else { "s" }));
+    }
 }
 
 /// The servers after each of them started or failed to. They are ended then.

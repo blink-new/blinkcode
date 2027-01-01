@@ -24,7 +24,7 @@ use crate::{
     },
     made::clock,
     paths::{self, Device, Guard, Spot},
-    rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
+    rules::{Applies, CommandRule, Covers, NotTaken, ReadyPath, Rule, name_in, new_rule},
     sums,
     syntax::Unreadable,
     table::table,
@@ -64,6 +64,8 @@ pub struct Evaluation {
     pub destructive: bool,
     /// Who may say yes to a question, at the least.
     pub answered_by: AnsweredBy,
+    /// Only the mode asks: no rule does, and nothing about the call itself.
+    pub by_mode: bool,
     /// What it does, for a judge that answers in the place of the person. Only for a question in
     /// the mode `auto`.
     pub facts: Option<Facts>,
@@ -186,22 +188,52 @@ struct Ready {
     path: Option<ReadyPath>,
     /// It was given for this project or this session, not for all projects.
     here: bool,
-    /// It lets anything run.
+    /// It lets anything run, or any file be changed.
     broad: bool,
 }
 
 impl Ready {
     fn new(rule: Rule, places: &Places) -> Self {
+        let broad = is_broad(&rule) || opens_every_folder(&rule, places);
+        Self { broad, ..Self::unweighed(rule, places) }
+    }
+
+    fn unweighed(rule: Rule, places: &Places) -> Self {
         let path = match &rule.covers {
             Covers::File { path, .. } => Some(path.ready(rule.behavior, &rule.origin, places)),
             _ => None,
         };
-        Self { here: rule.origin.level > Level::User, broad: is_broad(&rule), rule, path }
+        Self { here: rule.origin.level > Level::User, broad: false, rule, path }
     }
 
     fn given_here(rule: Rule, places: &Places) -> Self {
         Self { here: true, ..Self::new(rule, places) }
     }
+}
+
+/// The tools that change files by their names.
+const CHANGE_FILES: [&str; 5] = ["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"];
+
+/// Whether with this permission alone a file can be changed in a folder that it doesn't name, of the disk or of the
+/// person: then also where programs lie that others start.
+fn opens_every_folder(rule: &Rule, places: &Places) -> bool {
+    const NOBODY_NAMES: &str = "a-folder-that-no-rule-names/x";
+    let may_change = matches!(rule.covers, Covers::File { changes: true, .. } | Covers::Tool(_));
+    if rule.behavior != Behavior::Allow || !may_change {
+        return false;
+    }
+    let (engine, ready) =
+        (PermissionEngine::new(RuleSet::new(), places.clone()), Ready::unweighed(rule.clone(), places));
+    // With a rule to try, nothing is offered. An offer would be weighed here again.
+    let view = engine.view(Some(&ready));
+    let disk = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    let folders = places.home.iter().chain([&disk]);
+    folders.map(|folder| Access::Write { paths: vec![folder.join(NOBODY_NAMES)] }).any(|access| {
+        CHANGE_FILES.iter().any(|tool| {
+            let call = Call { tool, input: &Value::Null, access: &access, mode: PermissionMode::Default };
+            view.answer(&call).action == Action::Allow
+        })
+    })
 }
 
 /// `Bash`, `Bash(python3 *)`: whoever has this needs no other permission. `Bash(python3 x.py)`
@@ -223,6 +255,7 @@ struct Finding {
     rule: Option<Rule>,
     destructive: bool,
     answered_by: AnsweredBy,
+    by_mode: bool,
     /// What a judge reads in the place of `why`: without a reason in the agent's words, and of a line only its first
     /// part that needs a yes. It knows the others by what they do.
     for_judge: Option<Cow<'static, str>>,
@@ -245,6 +278,7 @@ impl Finding {
             rule: None,
             destructive: false,
             answered_by: AnsweredBy::Judge,
+            by_mode: false,
             for_judge: None,
             file: None,
         }
@@ -257,6 +291,14 @@ impl Finding {
 
     fn at_least(self, answered_by: AnsweredBy) -> Self {
         Self { answered_by: self.answered_by.max(answered_by), ..self }
+    }
+
+    /// Two that weigh the same. The first one is told, unless only the mode asks there: that everybody knows, and what
+    /// else asks has to be read. Whoever answers has to be good enough for both.
+    fn beside(self, other: Self) -> Self {
+        let (first, second) = (self.answered_by, other.answered_by);
+        let told = if self.by_mode && !other.by_mode { other } else { self };
+        told.at_least(first).at_least(second)
     }
 
     fn by(level: Answer, why: impl Into<String>, rule: &Rule) -> Self {
@@ -405,7 +447,13 @@ impl PermissionEngine {
         }
     }
 
-    /// Permissions that don't count in the mode `auto`, because they let anything run.
+    /// Whether somebody may write this rule into their settings now.
+    pub fn may_add(&self, behavior: Behavior, text: &str) -> Result<(), NotTaken> {
+        let rule = new_rule(behavior, text)?;
+        if Ready::new(rule, &self.places).broad { Err(NotTaken::TooWide) } else { Ok(()) }
+    }
+
+    /// Permissions that don't count in the mode `auto`, because they let anything run, or any file be changed.
     pub fn too_broad_for_auto(&self) -> Vec<&Rule> {
         self.rules.iter().filter(|ready| ready.broad).map(|ready| &ready.rule).collect()
     }
@@ -752,7 +800,7 @@ impl<'e> View<'e> {
             let finding = Self { shows_edit: true, ..self }.file(call.mode, &file, self.tool_allowed(call));
             worst = Some(match worst {
                 Some(worst) if finding.level < worst.level => worst,
-                Some(worst) if finding.level == worst.level => worst.at_least(finding.answered_by),
+                Some(worst) if finding.level == worst.level => worst.beside(finding),
                 _ => finding,
             });
         }
@@ -985,7 +1033,8 @@ impl<'e> View<'e> {
                 format!("it changes {}, but the exact file is unknown until the command runs", file.shown)
             }
             Where::At(_) if fine(in_reach) && self.shows_edit => {
-                "this mode asks before changing files".into()
+                let finding = Finding::new(Answer::Ask, "this mode asks before changing files");
+                return Finding { by_mode: true, ..finding }.about(file);
             }
             Where::At(_) if fine(in_reach) => {
                 format!("this command changes {}, {BY_MODE}", file.shown)
@@ -1786,21 +1835,16 @@ fn names_destruction(rule: &Rule) -> bool {
     })
 }
 
-/// Several reasons to ask at once. The first one is told, and whoever may answer has to be good enough
-/// for each of them.
+/// Several reasons to ask at once.
 fn together(questions: impl Iterator<Item = Finding>) -> Option<Finding> {
-    questions.reduce(|first, next| first.at_least(next.answered_by))
+    questions.reduce(Finding::beside)
 }
 
 /// A question that stands whatever comes after it, unless that is a refusal.
 fn stricter(question: Option<Finding>, rest: Finding) -> Finding {
     match question {
-        Some(question)
-            if question.level > rest.level || question.level == rest.level && rest.level == Answer::Ask =>
-        {
-            let answered_by = if rest.level == Answer::Ask { rest.answered_by } else { AnsweredBy::Judge };
-            question.at_least(answered_by)
-        }
+        Some(question) if question.level > rest.level => question,
+        Some(question) if question.level == rest.level && rest.level == Answer::Ask => question.beside(rest),
         _ => rest,
     }
 }
@@ -1857,6 +1901,7 @@ fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Eva
         offer,
         destructive: finding.destructive,
         answered_by: finding.answered_by,
+        by_mode: finding.by_mode,
         facts: None,
     }
 }

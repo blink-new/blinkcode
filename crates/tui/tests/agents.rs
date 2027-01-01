@@ -231,6 +231,132 @@ fn a_plan_goes_back_with_the_conversation() {
     assert!(asks(&mut person).contains("Sort the shelves."));
 }
 
+/// A turn whose files were taken back says so and offers no undo, until a redo returns to before that. Going back
+/// with the conversation alone changes nothing about the files.
+#[test]
+fn a_turn_that_was_undone_says_so() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 40);
+    let mut prompts = Vec::new();
+    for (turn, lines) in [(1, 11), (2, 22)] {
+        person.sees(None, message("user", &format!("prompt {turn}")));
+        prompts.push(person.last_event());
+        let files =
+            json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": lines, "lines_removed": 0});
+        let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+        let receipt = json!({"checks": [], "unproved": [], "files": files, "usage": usage});
+        person.sees(None, json!({"type": "turn_receipt", "turn": turn, "receipt": receipt}));
+        person.turn_ends();
+    }
+    let mut back = |to: u64, files: bool| {
+        let count = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
+        let (names, count) = if files { (json!(["a"]), count) } else { (json!([]), json!(null)) };
+        let event = json!({"type": "rewound", "to_event": to, "files": names, "count": count,
+            "conversation": !files});
+        person.sees(None, event);
+        let screen = person.screen();
+        (
+            person.last_event(),
+            screen.matches("1 changed   undone").count(),
+            screen.contains("1 file changed"),
+            screen,
+        )
+    };
+    let (second, undone, is_told, screen) = back(prompts[1], true);
+    assert!(undone == 1 && is_told && screen.contains("+11"), "the first turn stands as it was\n{screen}");
+    let (first, undone, is_told, screen) = back(prompts[0], true);
+    assert!(undone == 2 && !is_told && !screen.contains("/undo"), "{screen}");
+    let (_, undone, _, screen) = back(first, true);
+    assert_eq!(undone, 1, "back to where only the second one was undone\n{screen}");
+    let (_, undone, _, screen) = back(second, true);
+    assert_eq!(undone, 0, "{screen}");
+    let (alone, undone, _, screen) = back(prompts[1], false);
+    assert!(undone == 0 && screen.contains("The conversation went back"), "{screen}");
+    let (_, undone, _, screen) = back(alone, false);
+    assert!(undone == 0 && screen.contains("+22"), "{screen}");
+}
+
+/// The name of a session is the first thing to go where there is no room, and never takes any from the folder.
+#[test]
+fn the_name_of_the_session_stands_in_the_first_row() {
+    let mut person = Person::with_agents(0);
+    person.size = (80, 30);
+    let head = |person: &mut Person| {
+        let screen = person.screen();
+        screen.lines().find(|row| !row.trim().is_empty()).unwrap().trim_end().to_owned()
+    };
+    let without = head(&mut person);
+    person.app.set_name("the refund bug");
+    let named = head(&mut person);
+    assert!(named.starts_with(&without) && named.ends_with("   the refund bug"), "{named}");
+    person.app.set_name(&"long ".repeat(50));
+    let long = head(&mut person);
+    assert!(long.starts_with(&without) && long.contains("long long") && long.ends_with('…'), "{long}");
+    person.size = (32, 30);
+    assert!(!head(&mut person).contains("long"), "{}", head(&mut person));
+}
+
+/// Each row says what going back to exactly there would take back, as soon as it is counted. The mark stays where
+/// somebody has put it, also between two prompts with the same words.
+#[test]
+fn the_list_of_prompts_fills_with_what_goes_back() {
+    let mut person = Person::new();
+    let mut prompts = Vec::new();
+    for text in ["first", "go on", "go on"] {
+        person.sees(None, message("user", text));
+        prompts.push(person.last_event());
+    }
+    person.press(Code::Escape);
+    let screen = person.press(Code::Escape);
+    assert!(screen.contains("first") && !screen.contains("changed"), "{screen}");
+    let all = prompts.iter().rev().copied().collect();
+    assert!(person.sent().contains(&Command::CountRewinds { prompts: all }));
+    person.press(Code::Down);
+    for (at, count) in [(2, 0), (1, 1), (0, 2)] {
+        let files =
+            json!({"changed": count, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
+        person.sees(None, json!({"type": "rewind_counted", "to_event": prompts[at], "files": files}));
+    }
+    let screen = person.screen();
+    let row = |words: &str| screen.lines().find(|row| row.contains(words)).unwrap().to_owned();
+    assert!(row("2 changed").contains("first") && row("1 changed").marks("go on"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::PlanRewind { to_event: Some(prompts[1]) }]);
+}
+
+/// Fifty at a time are counted, more only where somebody looks, and nothing once the list is closed.
+#[test]
+fn only_what_is_in_sight_is_counted() {
+    let mut person = Person::with_agents(0);
+    let mut prompts = Vec::new();
+    for n in 0..120 {
+        person.sees(None, message("user", &format!("prompt {n}")));
+        prompts.push(person.last_event());
+    }
+    prompts.reverse();
+    person.turn_ends();
+    person.sent();
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let asks = |prompts: &[u64]| [Command::CountRewinds { prompts: prompts.to_vec() }];
+    assert_eq!(person.sent(), asks(&prompts[..50]));
+    let counted = |person: &mut Person, prompts: &[u64]| {
+        let files = json!({"changed": 1, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
+        for prompt in prompts {
+            person.sees(None, json!({"type": "rewind_counted", "to_event": prompt, "files": files}));
+        }
+    };
+    counted(&mut person, &prompts[..50]);
+    (0..49).for_each(|_| drop(person.press(Code::Down)));
+    assert_eq!(person.sent(), []);
+    person.press(Code::Down);
+    assert_eq!(person.sent(), asks(&prompts[50..100]));
+    person.press(Code::Escape);
+    assert_eq!(person.sent(), asks(&[]));
+    person.press(Code::Down);
+    assert_eq!(person.sent(), [], "said once");
+}
+
 /// An earlier session is read in a moment. Its agents have worked as long as they did then.
 #[test]
 fn agents_of_an_earlier_session_keep_their_time() {

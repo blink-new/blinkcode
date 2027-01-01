@@ -11,12 +11,13 @@ use blinkcode_api::FileJournal;
 use blinkcode_engine::{Does, Files, NOT_SHOWN, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
-    report::{self, FileCount, RewindAction},
+    report::{self, FileCount},
 };
 use blinkcode_store::{
     BaselineState, ChangeJournal, ChangedFile, CommandChanges, CommandWatch, FileState, OnConflict,
     RewindScope, SessionWriter, StoreError,
 };
+use blinkcode_tools::compare;
 
 use crate::presence;
 
@@ -34,6 +35,11 @@ fn patience() -> Duration {
 
 /// What a reviewer gets to read, in bytes.
 const LONGEST_DIFF: usize = 120_000;
+/// The largest file whose lines a person gets to see.
+const LONGEST_SHOWN: usize = 1 << 20;
+/// What a page shows of one turn, in bytes, and how long somebody waits for it. The other files are counted.
+const LONGEST_PAGE: usize = 4 << 20;
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
 
 /// How many files a plan lists.
 const SHOWN: usize = 200;
@@ -73,11 +79,12 @@ impl Work {
         Self(real.chain(folders.iter().cloned()).collect())
     }
 
-    /// Whether programs fill this file's folder by themselves, so that it isn't the work.
+    /// Whether programs fill this file's folder by themselves, so that it isn't the work. Outside of the folders
+    /// only what was edited by name is known at all, and that is.
     fn is_by_the_way(&self, path: &Path) -> bool {
         let is = |path: &Path| path.iter().any(|part| BY_THE_WAY.iter().any(|name| part == *name));
         let mut inside = self.0.iter().filter_map(|folder| path.strip_prefix(folder).ok()).peekable();
-        if inside.peek().is_some() { inside.all(is) } else { is(path) }
+        if inside.peek().is_some() { inside.all(is) } else { path.is_relative() && is(path) }
     }
 }
 
@@ -120,25 +127,9 @@ impl Files for ProjectFiles {
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
-        let mut count = FileCount::default();
-        // Going back would do the opposite of what was done.
-        let Ok(mut plan) = self.journal.plan_known(event, patience()) else { return count };
-        // It changed, whoever did it.
-        plan.conflicts.clear();
-        for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
-            if self.work.is_by_the_way(Path::new(&file.path)) {
-                continue;
-            }
-            match file.action {
-                RewindAction::Restore => count.deleted += 1,
-                RewindAction::Revert => count.changed += 1,
-                RewindAction::Remove => count.created += 1,
-            }
-            let (back, away) = file.lines.unwrap_or_default();
-            count.lines_added += away;
-            count.lines_removed += back;
-        }
-        count
+        let skips = |path: &Path, _| self.work.is_by_the_way(path);
+        let count = self.journal.backwards(event, patience(), &skips).and_then(|mut all| all.since(event));
+        count.unwrap_or_default()
     }
 
     fn diff_since(&self, event: u64) -> String {
@@ -149,10 +140,13 @@ impl Files for ProjectFiles {
                 continue;
             }
             let name = self.name(&file.path);
-            let part = self.text_of(&file.before).zip(self.text_of(&file.after)).map(|(before, after)| {
-                let names = [format!("a/{name}"), format!("b/{name}")];
-                blinkcode_tools::compare::unified(&before, &after, AROUND, Some((&names[0], &names[1])))
-            });
+            let part = self
+                .text_of(&file.before, LONGEST_DIFF)
+                .zip(self.text_of(&file.after, LONGEST_DIFF))
+                .map(|(before, after)| {
+                    let names = [format!("a/{name}"), format!("b/{name}")];
+                    compare::unified(&before, &after, AROUND, Some((&names[0], &names[1])))
+                });
             match part {
                 Some(part) if diff.len() + part.len() <= LONGEST_DIFF => diff.push_str(&part),
                 _ => left_out.push(name),
@@ -186,8 +180,42 @@ impl Files for ProjectFiles {
         let at = prompts.iter().position(|prompt| prompt.seq == to_event);
         let text = at.map(|at| prompts[at].text.clone()).unwrap_or_default();
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
-        let plan = self.journal.describe(&plan, text, SHOWN);
+        let mut plan = self.journal.describe(&plan, text, SHOWN);
+        plan.notes.extend(at.and_then(|at| self.journal.commits_stay(prompts[at].at)));
         Ok(report::RewindPlan { is_only, prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
+    }
+
+    fn count_rewinds(&self, prompts: &[u64], found: &mut dyn FnMut(u64, FileCount) -> bool) {
+        let Some(oldest) = prompts.iter().min() else { return };
+        // What `/undo` doesn't list doesn't count here either.
+        let skips = |path: &Path, is_ignored: bool| is_ignored || self.work.is_by_the_way(path);
+        let Ok(mut all) = self.journal.backwards(*oldest, patience(), &skips) else { return };
+        for prompt in prompts {
+            let Ok(count) = all.since(*prompt) else { return };
+            if !found(*prompt, count) {
+                return;
+            }
+        }
+    }
+
+    fn diff_between(&self, from: u64, until: Option<u64>) -> Option<(String, u64)> {
+        let is_then = |event: &u64| *event >= from && until.is_none_or(|until| *event < until);
+        if !self.journal.changes_after().ok()?.iter().any(is_then) {
+            return None;
+        }
+        let (mut diff, mut more, began) = (String::new(), 0, Instant::now());
+        for file in self.journal.changed_between(from, until).ok()? {
+            let is_folder = |state| matches!(state, &FileState::Folder { .. });
+            if is_folder(&file.before) || is_folder(&file.after) || self.work.is_by_the_way(&file.path) {
+                continue;
+            }
+            if diff.len() >= LONGEST_PAGE || began.elapsed() >= LONGEST_WAIT {
+                more += 1;
+            } else {
+                diff.push_str(&self.as_git(&file));
+            }
+        }
+        Some((diff, more))
     }
 
     fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
@@ -233,11 +261,31 @@ impl ProjectFiles {
         path.strip_prefix(&self.root).unwrap_or(path).display().to_string()
     }
 
+    /// One file of a diff as Git writes it.
+    fn as_git(&self, file: &ChangedFile) -> String {
+        let name = self.name(&file.path).replace('\\', "/");
+        let [old, new] = [("a/", &file.before), ("b/", &file.after)].map(|(side, state)| match state {
+            FileState::Absent => "/dev/null".to_owned(),
+            _ => format!("{side}{name}"),
+        });
+        let head = match (&file.before, &file.after) {
+            (FileState::Absent, _) => "new file mode 100644\n",
+            (_, FileState::Absent) => "deleted file mode 100644\n",
+            _ => "",
+        };
+        let lines =
+            match self.text_of(&file.before, LONGEST_SHOWN).zip(self.text_of(&file.after, LONGEST_SHOWN)) {
+                Some((before, after)) => compare::unified(&before, &after, 3, Some((&old, &new))),
+                None => format!("Binary files {old} and {new} differ\n"),
+            };
+        format!("diff --git a/{name} b/{name}\n{head}{lines}")
+    }
+
     /// `None` for what isn't text or is too long to read.
-    fn text_of(&self, state: &FileState) -> Option<String> {
+    fn text_of(&self, state: &FileState, most: usize) -> Option<String> {
         match state {
             FileState::Absent => Some(String::new()),
-            FileState::File { content, bytes, .. } if *bytes <= LONGEST_DIFF as u64 => {
+            FileState::File { content, bytes, .. } if *bytes <= most as u64 => {
                 String::from_utf8(self.journal.content(content).ok()?).ok()
             }
             _ => None,
@@ -293,8 +341,8 @@ mod tests {
             // Somebody added that folder.
             ("/home/me/.cache/app/target/made/a.rs", false),
             ("/home/me/.cache/app/target/made/node_modules/a.js", true),
-            // Elsewhere nothing says where the work begins.
-            ("/home/me/.cache/other/a.rs", true),
+            // Elsewhere only what was edited by name is known, and somebody wanted that.
+            ("/home/me/.cache/other/a.rs", false),
             ("/home/me/notes.md", false),
         ] {
             assert_eq!(work.is_by_the_way(Path::new(path)), wanted, "{path}");

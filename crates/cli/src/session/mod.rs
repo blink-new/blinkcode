@@ -16,6 +16,7 @@ mod facts;
 mod files;
 mod ground;
 mod live;
+mod main_folder;
 mod notes;
 pub mod offered;
 mod outputs;
@@ -41,13 +42,14 @@ mod tools;
 mod trial;
 mod used_skills;
 mod walls;
+mod who_pays;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
-use blinkcode_config::{Config, HeldBack, Skill};
+use blinkcode_config::{Config, HeldBack, Paths, Skill};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Masker, PermissionMode, Swarm};
 use blinkcode_store::StoreError;
@@ -68,7 +70,7 @@ pub use live::{Live, said as problems};
 pub use own_models::{may_be_shown, zero_retention};
 pub use own_providers::{complaint, other_provider};
 use provider::connect;
-pub use rules::{Listed, Look, refuses};
+pub use rules::{Ledger, Listed, refuses};
 pub use servers::PATIENCE;
 pub use swarm::homes as swarm_homes;
 pub use switch::Switch;
@@ -212,6 +214,13 @@ pub struct Assembled {
     pub handles: Handles,
     /// The last swarm of the session, as it was before now.
     pub swarm: Option<Swarm>,
+}
+
+/// The settings that a session in this folder would have.
+pub fn settings_at(cli: &RunArgs, folder: &Path) -> Result<Config, Failure> {
+    let paths = Paths::from_env().map_err(usage)?;
+    // The session says itself what is wrong with them.
+    settings::load_config(cli, paths, folder.to_owned(), &Notes::new(true))
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is

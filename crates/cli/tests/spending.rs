@@ -342,3 +342,188 @@ async fn a_model_without_a_price_is_said_to_be_uncounted() {
     let ended = as_employee(&company).await;
     assert_eq!((ended.code, asked(&stage).len()), (Some(0), 2), "{}", ended.stderr);
 }
+
+/// A plan's credits pay 3.33 times the provider's price, and they take over when the AI balance is empty. So a limit sets
+/// that aside before the call, and not the provider's price.
+#[tokio::test]
+async fn a_limit_sets_aside_what_credits_pay() {
+    let limit = ["-p", "go", "--model", "lab/big", "--max-budget-usd", "0.10"];
+    // $5 for a million tokens: $0.10 pay for 20,000, and only for 6,000 by credits.
+    let usage = json!({"prompt_tokens": 1_000, "completion_tokens": 10, "cost": 0.025, "credits": 0.1,
+        "paid_with": "plan_credits"});
+    let look = || {
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "g", "function":
+                {"name": "Glob", "arguments": "{\"pattern\": \"*.txt\"}"}}]}, "finish_reason": "tool_calls"}]}),
+            json!({"choices": [], "usage": usage}),
+        ])
+    };
+    for (left, first, second) in [
+        (json!({"remaining": 20.0, "plan_credits": 100}), 8_000..=8_000, 1..=4_500),
+        (json!({"remaining": 0.01, "plan_credits": 100}), 1..=6_000, 1..=4_500),
+        (json!({"remaining": 0, "plan_credits": 100}), 1..=6_000, 1..=4_500),
+        // It doesn't say who pays, and the first answer does.
+        (json!({}), 8_000..=8_000, 1..=4_500),
+    ] {
+        let stage = Stage::new([look(), Reply::text("Done.")]).await;
+        stage.has_models(&[("lab/big", 200_000)]);
+        stage.model.route("/api/v1/ai/credits", Reply::json(json!({ "data": left })));
+        let ended = stage.run(&limit).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let most = |call: usize| stage.asked()[call]["max_tokens"].as_u64().unwrap();
+        assert!(first.contains(&most(0)) && second.contains(&most(1)), "{left}: {} {}", most(0), most(1));
+    }
+}
+
+/// The most that these calls take when the account pays them one after the other, in the worst order: the balance as
+/// long as it can, and then credits at 3.33 times the price.
+fn worst(balance: f64, costs: &[f64]) -> f64 {
+    let one_first = |at: usize| {
+        let mut rest = costs.to_vec();
+        let cost = rest.remove(at);
+        if cost <= balance {
+            cost + worst(balance - cost, &rest)
+        } else {
+            cost * 10.0 / 3.0 + worst(balance, &rest)
+        }
+    };
+    (0..costs.len()).map(one_first).fold(0.0, f64::max)
+}
+
+/// Five agents side by side with $1 in the balance, and each could take $0.50 of it. They don't all count on that.
+#[tokio::test]
+async fn agents_side_by_side_do_not_count_on_the_same_balance() {
+    let gate = Arc::new(Barrier::new(5));
+    let prompts = [1, 2, 3, 4, 5].map(|n| format!("Part {n}."));
+    let calls: Vec<(&str, &str, Value)> = ["c1", "c2", "c3", "c4", "c5"]
+        .into_iter()
+        .zip(&prompts)
+        .map(|(id, prompt)| (id, "Task", json!({"description": "part", "prompt": prompt})))
+        .collect();
+    let stage = Stage::new([Reply::tool_calls(&calls), Reply::text("Done.")]).await;
+    prompts.iter().for_each(|prompt| stage.model.answer_to(prompt, Reply::text("Ok.").waits_at(&gate)));
+    let model = json!({"id": "lab/long", "type": "language", "context_window": 1_000_000, "max_tokens": 100_000,
+        "modalities": {"input": ["text"]}, "supported_parameters": ["tools"],
+        "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 0.0},
+                   {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({ "data": [model] })));
+    let left = json!({"data": {"remaining": 1.0, "plan_credits": 1_000}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(left));
+    let ended = stage.run(&["-p", "go", "--model", "lab/long", "--max-budget-usd", "4"]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let of_agents = stage.asked().into_iter().filter(|request| last_text(request).contains("Part "));
+    let costs: Vec<f64> =
+        of_agents.map(|request| request["max_tokens"].as_u64().unwrap() as f64 * 5e-6).collect();
+    assert_eq!(costs.len(), 5);
+    assert!(worst(1.0, &costs) <= 4.0, "{costs:?} can take {}", worst(1.0, &costs));
+}
+
+/// An answer of 100,000 tokens costs $0.30 at the model that is asked and $0.80 at each that stands in. $2 pay for all
+/// of it at either price, and for less than 40,000 of the dear one when credits may take over.
+struct StandsIn {
+    stage: Stage,
+    elsewhere: FakeModel,
+}
+
+const IN_FULL: u64 = 100_000;
+const BY_CREDITS: std::ops::RangeInclusive<u64> = 2_000..=40_000;
+
+impl StandsIn {
+    async fn new(left: Value) -> Self {
+        let stage = Stage::new([]).await;
+        let row = |id: &str, usd: f64| {
+            json!({"id": id, "type": "language", "context_window": 1_000_000, "max_tokens": IN_FULL,
+                "modalities": {"input": ["text"]}, "supported_parameters": ["tools"],
+                "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 0.0},
+                           {"unit": "output_token", "per": 1_000_000, "usd": usd}]})
+        };
+        let models = json!({"data": [row("lab/small", 3.0), row("lab/dear", 8.0)]});
+        stage.model.route("/api/v1/ai/models", Reply::json(models));
+        stage.model.route("/api/v1/ai/credits", Reply::json(json!({ "data": left })));
+        let elsewhere = FakeModel::start([]).await.unwrap();
+        let other = json!({"data": [{"id": "dear", "context_length": 1_000_000,
+            "top_provider": {"max_completion_tokens": IN_FULL},
+            "pricing": {"prompt": "0", "completion": "0.000008"}}]});
+        elsewhere.route("/v1/models", Reply::json(other));
+        let acme = json!({"baseUrl": format!("{}/v1", elsewhere.url()), "apiKeyEnv": "ACME_KEY"});
+        settings(&stage, &json!({"providers": {"acme": acme}}));
+        Self { stage, elsewhere }
+    }
+
+    async fn run(&self, model: &str, stand_in: &str) -> Ended {
+        let args = ["-p", "go", "--max-budget-usd", "2", "--model", model, "--fallback-model", stand_in];
+        let mut command = self.stage.command(&args);
+        command.env("ACME_KEY", "sk-of-acme");
+        self.stage.end(command, None).await
+    }
+}
+
+fn gone() -> Reply {
+    Reply::error(404, json!({"error": {"message": "No such model", "code": "model_not_found"}}))
+}
+
+/// How long an answer each call to a model may bring.
+fn longest(model: &FakeModel) -> Vec<u64> {
+    let requests = model.requests();
+    let asked = requests.iter().filter(|request| request.path.ends_with("/chat/completions"));
+    let most = |body: &Value| body["max_tokens"].as_u64().or(body["max_completion_tokens"].as_u64()).unwrap();
+    asked.map(|request| most(&request.body)).collect()
+}
+
+/// The balance pays for the model that was asked, and may not for a dearer one. So credits may take over there, and
+/// they pay 3.33 times the price.
+#[tokio::test]
+async fn a_stand_in_at_blink_sets_aside_what_credits_pay_for_it() {
+    for (balance, dear) in [(0.5, BY_CREDITS), (20.0, IN_FULL..=IN_FULL)] {
+        let both = StandsIn::new(json!({"remaining": balance, "plan_credits": 100})).await;
+        both.stage.model.push(gone());
+        both.stage.model.push(Reply::text("Done."));
+        let ended = both.run("lab/small", "lab/dear").await;
+        assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+        let most = longest(&both.stage.model);
+        assert!(most.len() == 2 && most[0] == IN_FULL && dear.contains(&most[1]), "{balance}: {most:?}");
+    }
+}
+
+/// Credits pay nothing elsewhere, so a stand-in there keeps the whole answer, also where credits pay for the model
+/// that was asked.
+#[tokio::test]
+async fn a_stand_in_with_a_key_of_its_own_knows_no_credits() {
+    let both = StandsIn::new(json!({"remaining": 0, "plan_credits": 100})).await;
+    both.stage.model.push(gone());
+    both.elsewhere.push(Reply::text("Done."));
+    let ended = both.run("lab/small", "acme:dear").await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    assert_eq!(longest(&both.elsewhere), [IN_FULL]);
+}
+
+/// The session began elsewhere. What the account has left is asked with its own key, before the first call to it.
+#[tokio::test]
+async fn blink_standing_in_for_another_provider_is_asked_with_its_own_key() {
+    let both = StandsIn::new(json!({"remaining": 0.5, "plan_credits": 100})).await;
+    both.elsewhere.push(gone());
+    both.stage.model.push(Reply::text("Done."));
+    let ended = both.run("acme:dear", "blink:lab/dear").await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    assert_eq!(longest(&both.elsewhere), [IN_FULL]);
+    let most = longest(&both.stage.model);
+    assert!(most.len() == 1 && BY_CREDITS.contains(&most[0]), "{most:?}");
+    let requests = both.stage.model.requests();
+    let keys: Vec<_> = requests.iter().filter_map(|request| request.header("authorization")).collect();
+    assert!(!keys.is_empty() && keys.iter().all(|key| key.ends_with(KEY)), "{keys:?}");
+}
+
+/// What a stand-in elsewhere costs doesn't leave the account, so the next call there still counts on all of the balance.
+#[tokio::test]
+async fn what_a_stand_in_elsewhere_costs_is_not_taken_from_the_balance() {
+    let both = StandsIn::new(json!({"remaining": 0.5, "plan_credits": 100})).await;
+    both.stage.model.push(gone());
+    let part = json!({"description": "part", "prompt": "Part 1."}).to_string();
+    let task = json!({"index": 0, "id": "c1", "function": {"name": "Task", "arguments": part}});
+    both.elsewhere.push(finished(json!({"tool_calls": [task]}), "tool_calls", Some(0.45)));
+    both.elsewhere.push(Reply::text("Done."));
+    both.stage.model.answer_to("Part 1.", Reply::text("Ok."));
+    let ended = both.run("lab/small", "acme:dear").await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    assert_eq!(longest(&both.stage.model), [IN_FULL, IN_FULL]);
+}

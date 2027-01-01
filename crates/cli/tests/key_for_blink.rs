@@ -179,6 +179,32 @@ async fn a_search_asks_for_the_key_like_a_request() {
     assert!(key.starts_with(PRINTED) && !person.keys().contains(&key), "{key} {:?}", person.keys());
 }
 
+/// A limit in dollars has to know who pays before the first call, and then nobody may have asked for the key yet: the
+/// second start has the list of models on disk.
+#[tokio::test]
+async fn a_limit_asks_the_account_with_the_printed_key() {
+    let person = Person::new([Reply::text("Done."), Reply::text("Done.")]).await;
+    person.stage.has_models(&[(MODEL, 200_000)]);
+    let left = json!({"data": {"remaining": 0, "plan_credits": 100}});
+    person.stage.model.route("/api/v1/ai/credits", Reply::json(left));
+    person.settings(&json!({"apiKeyHelper": person.line()}));
+    for start in 1..=2 {
+        let ended = person.run(&["-p", "go", "--max-budget-usd", "0.10"], &[]).await;
+        assert_eq!(
+            (ended.code, person.keys().last().unwrap()),
+            (Some(0), &printed(start)),
+            "{}",
+            ended.stderr
+        );
+        let requests = person.stage.model.requests();
+        let asked = requests.iter().filter(|request| request.path == "/api/v1/ai/credits");
+        let keys: Vec<_> = asked.map(|request| request.header("authorization").unwrap()).collect();
+        assert!(keys.len() == start && keys[start - 1].ends_with(&printed(start)), "{keys:?}");
+        let sent = person.stage.asked()[start - 1]["max_tokens"].as_u64().unwrap();
+        assert!(sent <= 6_000, "credits pay for no more: {sent}");
+    }
+}
+
 /// After a sign-out the command isn't asked again: not for the next prompt, and not when the session comes back
 /// to Blink from another provider.
 #[tokio::test(flavor = "multi_thread")]

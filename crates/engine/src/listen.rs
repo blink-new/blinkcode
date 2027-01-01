@@ -19,7 +19,7 @@ use crate::{
     answer::Draft,
     host::AgentHost,
     lock,
-    meter::{SetAside, Wallet, share_of_reading},
+    meter::{SetAside, StandIn, Wallet, at_price, share_of_reading},
 };
 
 /// How long to wait for the price once an answer has ended.
@@ -89,7 +89,7 @@ impl Call<'_> {
         let shared = &self.host.shared;
         let mut draft = Draft::new(shared.masker.clone());
         let model = request.model.clone();
-        let wallet = Wallet::new(self.host, reservation);
+        let wallet = Wallet::new(self.host, &model, reservation);
         let asked = Asked { at: Instant::now(), connections: self.line(&model).0 };
         let mut stream = tokio::select! {
             biased;
@@ -106,7 +106,7 @@ impl Call<'_> {
             },
             never = self.say_what_it_waits_for(&model) => match never {},
         };
-        let Some(reservation) = wallet.into_aside() else {
+        let Some((reservation, stand_in)) = wallet.into_aside() else {
             let message = "Nothing is set aside for this answer, so it was not read.".into();
             return Heard::Failed {
                 error: ModelError::Limit { message },
@@ -124,7 +124,7 @@ impl Call<'_> {
         // An error instead of an answer costs nothing.
         let nothing_came =
             matches!(end, End::Failed(_)) && draft.written_tokens() == 0 && bill.usage.is_none();
-        let usd = if nothing_came { 0.0 } else { self.pay(&bill, &model, &draft, reservation) };
+        let usd = if nothing_came { 0.0 } else { self.pay(&bill, &model, stand_in, &draft, reservation) };
         match end {
             End::Interrupted => Heard::Interrupted(draft),
             End::Failed(error) => {
@@ -240,13 +240,26 @@ impl Call<'_> {
 
     /// Counts a call that was made, however it ended. A count that never came is guessed, so
     /// an interrupted call is never shown as free.
-    fn pay(&self, bill: &Bill, model: &str, draft: &Draft, reservation: SetAside) -> f64 {
+    fn pay(
+        &self,
+        bill: &Bill,
+        model: &str,
+        stand_in: Option<StandIn>,
+        draft: &Draft,
+        reservation: SetAside,
+    ) -> f64 {
+        let (answered, price) =
+            stand_in.map_or_else(|| (model.to_owned(), self.info.price), |one| (one.model, one.price));
         let guess = || Usage { input: self.input, output: draft.written_tokens(), ..Usage::default() };
         let mut usage = bill.usage.unwrap_or_else(guess);
         if usage.input == 0 {
             usage.input = self.input;
         }
-        let (cost, news) = reservation.settle(usage, bill.cost, self.info.price);
+        let at_price = at_price(price, &usage);
+        if let Some(cost) = bill.cost.or(at_price.map(Cost::estimated)) {
+            self.host.shared.parts.catalog.learn_cost(&answered, &cost, at_price);
+        }
+        let (cost, news) = reservation.settle(usage, bill.cost, price);
         self.host.emit(EventBody::UsageUpdated {
             model: model.to_owned(),
             usage,
@@ -255,7 +268,7 @@ impl Call<'_> {
         });
         news.into_iter().for_each(|text| self.host.emit(EventBody::Notice { text }));
         let usd = cost.map_or(0.0, |cost| cost.usd);
-        self.tell_carried(&usage, usd * share_of_reading(self.info.price, &usage));
+        self.tell_carried(&usage, usd * share_of_reading(price, &usage));
         usd
     }
 

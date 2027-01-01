@@ -859,3 +859,32 @@ async fn going_back_right_after_the_answer_is_not_refused() {
     // These files keep nothing, so they say no themselves: it got as far as asking them.
     assert_eq!(said(wait_for(&session, "the files", is_notice).await), "There is no undo in this session.");
 }
+
+/// Nobody counts for a list that is closed, for one that was opened again, or for a session that is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn counting_ends_when_nobody_waits_for_it() {
+    let stage = Stage::new([]);
+    let session = stage.start();
+    let ended = async |count: usize| {
+        let all = async {
+            while stage.files.counts_ended.load(Ordering::SeqCst) < count {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(HANGS, all).await.expect("it still counts");
+        assert_eq!(stage.files.counts_ended.load(Ordering::SeqCst), count);
+    };
+    let begins = async |prompt: u64| {
+        session.send(Command::CountRewinds { prompts: vec![prompt] }).await;
+        let is_it = |body: &EventBody| matches!(body, EventBody::RewindCounted { to_event, .. } if *to_event == prompt);
+        wait_for(&session, "a number", is_it).await;
+    };
+    begins(1).await;
+    session.send(Command::CountRewinds { prompts: vec![] }).await;
+    ended(1).await;
+    begins(2).await;
+    begins(3).await;
+    ended(2).await;
+    session.send(Command::Shutdown).await;
+    ended(3).await;
+}

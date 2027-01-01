@@ -35,7 +35,6 @@ use crate::{
     listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
-    meter::Wish,
     receipt::Mark,
     record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
@@ -515,7 +514,8 @@ impl Agent {
         let hooks = look_at(&mut self.start_hooks).unwrap_or_default().context.into_iter().map(from_hook);
         // The toolset of the agent remembers what the model was told. This one is thrown away.
         let info = self.info();
-        let servers = self.host.shared.parts.servers.as_ref().map(|servers| servers.for_agent(&info));
+        let servers = self.host.shared.parts.servers.as_ref();
+        let servers = servers.map(|servers| servers.for_agent(&info, self.host.tools.allowed()));
         let told = servers.as_ref().and_then(|servers| servers.update());
         texts.extend(hooks.chain(told).map(|note| from_program(&note)));
         let Some(servers) = servers.filter(|servers| servers.has_any()) else { return (Vec::new(), texts) };
@@ -977,17 +977,19 @@ impl Agent {
                     () = shared.parts.catalog.look_for_price(&self.using.model) => info = self.info(),
                 }
             }
-            let wish = Wish {
-                price: shared.parts.catalog.dearest(&self.using.model, input),
-                input,
-                cached: self.surely_cached(input),
-                output: longest_answer(&info, input).into(),
-                stands_in: false,
-            };
+            let has_limit = self.host.purses.need_a_price();
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                () = shared.parts.catalog.look_who_pays(&self.using.model, has_limit) => {}
+            }
+            let cached = self.surely_cached(input);
+            let output = longest_answer(&info, input).into();
+            let wish = self.host.wish(&self.using.model, (input, cached), output);
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                reserved = self.host.set_aside(wish) => reserved.map_err(Stop::Budget)?,
+                reserved = self.host.set_aside(&self.using.model, wish) => reserved.map_err(Stop::Budget)?,
             };
             let mut request = self.request(&info, input);
             // Nobody may write more than what is left pays for.

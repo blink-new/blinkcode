@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 
@@ -67,17 +67,6 @@ impl SandboxRunner {
         &self.session.network
     }
 
-    /// The names that a command sees as empty folders in this project although they aren't there. On
-    /// Linux they keep others from putting something in these places, which programs would run.
-    /// Tell the model, or it looks into each. Git and what copies a project leave them alone.
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables, reason = "nothing stands there"))]
-    pub fn empty_folders(&self, project: &Path) -> Vec<&'static str> {
-        #[cfg(target_os = "linux")]
-        return crate::plan::missing_in(project);
-        #[cfg(not(target_os = "linux"))]
-        Vec::new()
-    }
-
     /// Why no command can be confined on this computer, as one sentence for the person. `None`
     /// when it can. The first call tries it out, which takes a few milliseconds.
     pub fn why_unconfined(&self) -> Option<&'static str> {
@@ -113,6 +102,21 @@ impl CommandRunner for SandboxRunner {
 
     fn can_confine(&self) -> bool {
         self.why_unconfined().is_none()
+    }
+
+    /// Programs would run what somebody puts in one of these. Git and what copies a project leave empty folders alone.
+    #[cfg(target_os = "linux")]
+    fn kept_empty(
+        &self,
+        project: &std::path::Path,
+        confinement: &blinkcode_api::Confinement,
+    ) -> Vec<&'static str> {
+        use crate::plan::{missing_in, real};
+        let blinkcode_api::Confinement::Sandbox { writable, .. } = confinement else { return Vec::new() };
+        let root = real(project);
+        // Where commands can't write, nothing has to stand.
+        let is_open = writable.iter().any(|place| real(&project.join(place)) == root);
+        if is_open { missing_in(&root) } else { Vec::new() }
     }
 }
 

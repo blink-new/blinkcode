@@ -65,10 +65,11 @@ pub trait Purse: Send + Sync {
     /// About how many tokens the call sends. The price can depend on it.
     fn input(&self) -> u64;
 
-    /// Gives back what was set aside, and sets it aside anew for a model with this price. Returns the longest
+    /// Gives back what was set aside, and sets it aside anew for this model with this price. One that stands in
+    /// goes by `provider:model`, whichever provider the session began with. Returns the longest
     /// answer that this pays for, when that is less than the call would like, or why nothing is set aside now.
     /// Then nobody may be asked.
-    async fn change_price(&self, price: Option<Price>) -> Result<Option<u32>, String>;
+    async fn change_price(&self, model: &str, price: Option<Price>) -> Result<Option<u32>, String>;
 }
 
 /// Why a call failed, sorted by what should happen next. `message` is written for a person.
