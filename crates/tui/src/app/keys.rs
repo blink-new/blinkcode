@@ -2093,7 +2093,10 @@ impl App {
 
     /// Who gets the next key while a panel stands there. The same as with a question of the agent.
     pub(super) fn keyboard_of_panel(&self) -> Keyboard {
-        let Some(panel) = &self.panel else { return Keyboard::Question };
+        // What stands in the prompt is what it asks about, and nobody is writing it any more.
+        let Some(panel) = self.panel.as_ref().filter(|panel| !matches!(panel.what, What::Key(_))) else {
+            return Keyboard::Question;
+        };
         match (!self.draft.is_blank(), panel.is_lent) {
             (true, true) => Keyboard::Lent,
             (true, false) => Keyboard::Words,

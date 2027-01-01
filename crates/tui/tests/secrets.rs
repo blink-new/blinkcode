@@ -385,6 +385,21 @@ fn a_key_in_a_prompt_goes_out_as_a_name() {
     assert!(screen.contains("$STRIPE_KEY (a secret)") && !screen.contains("4eC39"), "{screen}");
 }
 
+/// The next sentence begins with a 2, and the key would go out as it is.
+#[test]
+fn a_sentence_right_after_it_sends_no_key() {
+    for pause in [0, 600, 1_800] {
+        let mut person = writer();
+        person.app.input(Input::Paste(format!("list my payments with {VALUE}")));
+        person.screen();
+        person.press(Code::Enter);
+        person.screen();
+        person.waits(pause);
+        person.types("2 more things");
+        assert!(person.sent().is_empty(), "{pause}: {}", person.screen());
+    }
+}
+
 /// It can't be kept, so nothing is sent and the prompt is as it was.
 #[test]
 fn a_key_that_was_not_kept_stays_in_the_prompt() {

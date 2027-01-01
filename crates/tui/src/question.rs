@@ -25,7 +25,7 @@ use crate::{
     look::frame,
     own_folder::without_cd,
     plan::Plan,
-    quiet::Quiet,
+    quiet::{QUIET_MS, Quiet, WRITING_MS},
     secret::{SecretCard, reach_in_words},
     style::{Paper, SOFT, TEXT, WARN},
     text::{self, Line, wrap},
@@ -377,18 +377,31 @@ impl Questions {
 
     /// No key is on its way to us.
     pub fn settle(&mut self, now: u64) {
-        self.quiet.settle(now);
+        self.quiet.settle_after(self.pause(), now);
         self.last_page.iter_mut().for_each(|page| page.settle(now));
     }
 
     /// When a key will count, if none is pressed before.
     pub fn arms_at(&self) -> Option<u64> {
         let page = self.last_page.and_then(|page| page.arms_at());
-        [self.quiet.arms_at(), page].into_iter().flatten().min()
+        [self.quiet.arms_after(self.pause()), page].into_iter().flatten().min()
+    }
+
+    fn is_secret(&self) -> bool {
+        matches!(self.waiting.front(), Some(Pending::Secret(_)))
+    }
+
+    /// How long nothing is pressed before a key counts.
+    fn pause(&self) -> u64 {
+        if self.is_secret() && self.has_words { WRITING_MS } else { QUIET_MS }
     }
 
     /// Who gets the next key.
     pub fn keyboard(&self) -> Keyboard {
+        if self.is_secret() {
+            // In the prompt everybody could read it, so after its time the card has the keys, whatever stands there.
+            return Keyboard::Question;
+        }
         let is = |question: &Option<String>| question.is_some() && question.as_deref() == self.id();
         match (self.has_words, is(&self.lent_to)) {
             (true, true) => Keyboard::Lent,
@@ -1178,7 +1191,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::quiet::QUIET_MS;
 
     fn run(id: &str, command: &str) -> Permission {
         Permission {

@@ -63,7 +63,7 @@ use crate::{
     payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
-    quiet::Quiet,
+    quiet::{self, Quiet},
     rules_page::{self, RuleRow},
     screen::Screen,
     secret::{Given, SecretCard, Wanted},
@@ -660,6 +660,13 @@ struct Panel {
     is_written_beside: bool,
 }
 
+impl Panel {
+    /// How long nothing is pressed before a key counts.
+    fn pause(&self) -> u64 {
+        if matches!(self.what, What::Key(_)) { quiet::WRITING_MS } else { quiet::QUIET_MS }
+    }
+}
+
 /// What stands in a frame for somebody to read before they answer. Two are equal only when nothing has
 /// changed between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -843,7 +850,7 @@ impl App {
     pub fn settle(&mut self, at: u64) {
         self.questions.settle(at);
         if let Some(panel) = &mut self.panel {
-            panel.quiet.settle(at);
+            panel.quiet.settle_after(panel.pause(), at);
         }
         if let Some(page) = &mut self.page {
             page.quiet.settle(at);
@@ -859,7 +866,7 @@ impl App {
 
     /// When a question can take an answer, if nothing is pressed before. `None` when none waits for that.
     pub fn arms_at(&self) -> Option<u64> {
-        let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
+        let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_after(panel.pause()));
         let page = self.page.as_ref().and_then(|page| page.quiet.arms_at());
         [self.questions.arms_at(), panel, page].into_iter().flatten().min()
     }

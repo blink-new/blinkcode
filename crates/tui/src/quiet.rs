@@ -4,6 +4,9 @@
 
 /// Shorter pauses happen between two words of somebody who types.
 pub const QUIET_MS: u64 = 500;
+/// Where a letter that was meant for the prompt could show a secret, or send one, somebody in the middle of a sentence
+/// gets the time to see what stands there now. Everywhere else what is written never answers, however long they pause.
+pub const WRITING_MS: u64 = 2_000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Quiet {
@@ -29,7 +32,12 @@ impl Quiet {
     /// To be called only when no key is on its way, wherever: a program that stood still for a while
     /// would otherwise take a key from before the standstill for an answer.
     pub fn settle(&mut self, now: u64) {
-        self.is_armed |= self.arms_at().is_some_and(|at| at <= now);
+        self.settle_after(QUIET_MS, now);
+    }
+
+    /// The same where it takes another time than usual.
+    pub fn settle_after(&mut self, ms: u64, now: u64) {
+        self.is_armed |= self.arms_after(ms).is_some_and(|at| at <= now);
     }
 
     pub fn is_armed(&self) -> bool {
@@ -43,7 +51,11 @@ impl Quiet {
 
     /// When it can take an answer, if nothing is pressed before. `None` once it does.
     pub fn arms_at(&self) -> Option<u64> {
-        self.since.filter(|_| !self.is_armed).map(|since| since + QUIET_MS)
+        self.arms_after(QUIET_MS)
+    }
+
+    pub fn arms_after(&self, ms: u64) -> Option<u64> {
+        self.since.filter(|_| !self.is_armed).map(|since| since + ms)
     }
 }
 
