@@ -238,3 +238,36 @@ async fn whoever_lends_hears_whose_skill_it_is() {
         [("tool", Author::Plugin, edit), ("ours", Author::Project, None), ("mine", Author::Person, None)];
     assert_eq!(wishes, expected.map(|(name, from, approved)| (name.to_owned(), from, approved)));
 }
+
+/// What is answered from the conversation runs nothing, until the next prompt. In the middle of work it takes nothing
+/// away, or a question on how far it is would end it.
+#[tokio::test]
+async fn a_recap_runs_nothing_and_ends_no_work() {
+    let recap = SkillText { without_tools: true, ..skill(&[], &[]) };
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let scripts = [
+        call(&[("a", "Look", "{}")]),
+        say("Nothing yet."),
+        call(&[("b", "Wait", "{}")]),
+        call(&[("c", "Look", "{}")]),
+        say("Done."),
+    ];
+    let stage = stage(scripts, vec![("recap", recap)]).with(FakeTool::echo("Wait").waits_for(&gate));
+    let session = stage.start();
+    go(&session, "/recap").await;
+    let refused = results(&stage.requests()[1]).pop().unwrap();
+    assert!(refused.is_error && text_of(&refused).contains("It was not run"), "{refused:?}");
+
+    session.send(prompt_of("work on it")).await;
+    wait_for(&session, "the call", |body| matches!(body, EventBody::ToolStarted { .. })).await;
+    session.send(prompt_of("/recap")).await;
+    gate.notify_one();
+    until_turn_ends(&session).await;
+    let requests = stage.requests();
+    assert!(
+        format!("{:?}", requests[3].messages).matches("Be careful.").count() == 2,
+        "it has heard the wish"
+    );
+    let ran = results(&requests[4]).pop().unwrap();
+    assert!(!ran.is_error, "{ran:?}");
+}

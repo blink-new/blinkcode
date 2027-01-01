@@ -409,7 +409,7 @@ impl Agent {
             let came = inbox.len();
             let inbox = self.take_out_unseen(inbox);
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
-            let inbox = self.bring_skills(inbox, cancel).await?;
+            let inbox = self.bring_skills(inbox, tries.calls == 0, cancel).await?;
             let inbox = self.bring_mentions(inbox).await;
             if tries.calls == 0 {
                 self.hear_changes().await;
@@ -657,10 +657,14 @@ impl Agent {
     async fn bring_skills(
         &mut self,
         inputs: Vec<Input>,
+        begins: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<Input>, Stop> {
         let mut ready = Vec::with_capacity(inputs.len());
         for mut input in inputs {
+            if matches!(input, Input::Prompt(_)) {
+                lock(&self.host.in_use).go_without_tools(false);
+            }
             if let Input::Prompt(parts) = &mut input
                 && let Some(Part::Text { text }) = parts.first()
                 && let Some((name, arguments)) = skill_call(text)
@@ -674,6 +678,7 @@ impl Agent {
                     continue;
                 }
                 self.host.take_in(name, &skill, true);
+                lock(&self.host.in_use).go_without_tools(skill.without_tools && begins);
                 parts.insert(1, Part::Text { text: skill.text });
                 parts.extend(self.host.attach_for_skill(&skill.files).await);
             }

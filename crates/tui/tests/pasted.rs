@@ -304,6 +304,7 @@ fn a_pasted_command_is_that_command() {
         "/mention src",
         "/import",
         "/init",
+        "/recap",
         "/fix-it",
     ] {
         let does = |write: &dyn Fn(&mut Person)| {
@@ -320,7 +321,7 @@ fn a_pasted_command_is_that_command() {
         let typed = does(&|person| drop(person.types(line.trim())));
         let pasted = does(&|person| person.app.input(Input::Paste(line.into())));
         assert_eq!(pasted, typed, "{line:?}");
-        let asks = ["/plan the move", "/init", "/fix-it"].contains(&line);
+        let asks = ["/plan the move", "/init", "/recap", "/fix-it"].contains(&line);
         assert_eq!(pasted.contains("Prompt"), asks, "{pasted}");
     }
 }
