@@ -102,7 +102,7 @@ mod tests {
         }
         assert!(
             prompt.contains("- Commit, amend, rebase,")
-                && prompt.contains("Commits that are there stay as they are.")
+                && prompt.contains("- Changes and commits you didn't make belong to the person.")
         );
     }
 
